@@ -1419,6 +1419,7 @@ fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext)
             version: None,
             auth: Auth::SignedOut,
             email: None,
+            program: None,
             home: None,
             checked: std::time::Instant::now(),
         };
@@ -1596,6 +1597,7 @@ fn send_and_preset_wait_for_hidden_check_then_deliver_or_show_failure(
                 version: None,
                 auth: Auth::Unknown,
                 email: None,
+                program: None,
                 home: None,
                 checked: std::time::Instant::now(),
             },
@@ -1644,6 +1646,7 @@ fn send_and_preset_wait_for_hidden_check_then_deliver_or_show_failure(
                 version: None,
                 auth: Auth::SignedIn(None),
                 email: None,
+                program: None,
                 home: None,
                 checked: std::time::Instant::now(),
             },
@@ -1931,6 +1934,7 @@ fn a_chosen_provider_that_cannot_be_used_is_not_replaced(cx: &mut gpui::TestAppC
             version: None,
             auth: crate::assistant::providers::account::Auth::SignedOut,
             email: None,
+            program: None,
             home: None,
             checked: std::time::Instant::now(),
         };
@@ -2687,6 +2691,68 @@ fn disabled_send_button_offers_neither_click_nor_focus(cx: &mut gpui::TestAppCon
 }
 
 #[gpui::test]
+fn waiting_revisions_share_the_image_limit_and_leave_excess_in_the_composer(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::assistant::{attachments::MAX_IMAGES, chat::Outgoing};
+    let (_dir, owner, key, host, visual) = setup_send_harness(cx, "tab-queue");
+    visual.update(|window, cx| {
+        let target = Target {
+            owner: owner.clone(),
+            viewer: host.read(cx).viewer.clone(),
+        };
+        let (_, mut earlier) = key_of(&target, cx).unwrap();
+        earlier.content = Some("before edit".into());
+        let instance = selected_instance(&owner, cx).unwrap();
+        let mut png = Vec::new();
+        image::RgbImage::new(2, 2)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            png,
+        )));
+        assert!(paste_image(&owner, cx));
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        let field = panel.field.clone();
+        let outgoing = Outgoing {
+            text: "earlier".into(),
+            shown: "earlier".into(),
+            images: vec![panel.images[0].attachment.clone(); MAX_IMAGES - 1],
+            settings: Default::default(),
+        };
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        chats.open_for_test(&key, instance.driver).status = Status::Streaming;
+        chats.send(&key, &instance, 1, earlier, outgoing).unwrap();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "last allowed", window, cx)
+        });
+        send(&target, window, cx);
+        assert!(cx.global::<Assistant>().panels[&owner].images.is_empty());
+        assert!(paste_image(&owner, cx));
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "keep me", window, cx)
+        });
+        send(&target, window, cx);
+        let assistant = cx.global::<Assistant>();
+        let panel = &assistant.panels[&owner];
+        assert_eq!(field.read(cx).text(), "keep me");
+        assert_eq!(panel.images.len(), 1);
+        assert!(panel.error.is_some());
+        assert_eq!(
+            assistant
+                .chats
+                .as_ref()
+                .unwrap()
+                .get(&key)
+                .unwrap()
+                .queued(),
+            ["earlier", "last allowed"]
+        );
+    });
+}
+
+#[gpui::test]
 fn enter_during_ime_preserves_the_draft_and_attachment(cx: &mut gpui::TestAppContext) {
     let (_dir, owner, key, _host, visual) = setup_send_harness(cx, "tab-ime");
     // Starting an IME composition with an attached image disables Send again.
@@ -3073,6 +3139,7 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         version: None,
         auth,
         email: email.map(str::to_owned),
+        program: None,
         home: None,
         checked: std::time::Instant::now(),
     };
@@ -3290,8 +3357,10 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         a.selected = None;
         a.panels.get_mut(&owner).unwrap().instance = None;
         for id in ["c1", "cl1"] {
-            a.catalogs
-                .insert(id.into(), runtime::Catalog::Failed("Missing".into()));
+            a.catalogs.insert(
+                id.into(),
+                runtime::Catalog::Blocked(providers::Blocked::Missing),
+            );
         }
     });
     btns(visual, "none-installed", false, true);
@@ -3975,4 +4044,140 @@ fn narrow_chooser_shows_distinguishing_detail_inside_button_for_long_equal_names
             );
         }
     }
+}
+
+#[gpui::test]
+fn probe_blocked_uses_localized_notice_and_secret_paste_failure_reports_error(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::assistant::{
+        providers::{Blocked, Driver, Instance},
+        runtime::Catalog,
+        secrets::{
+            Secret,
+            double::{Memory, Mode},
+        },
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        crate::field::install(cx);
+        cx.set_global(Settings::load(None));
+        Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+        crate::ui::install(cx);
+        runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
+        let memory = Memory::new();
+        *memory.mode.lock().unwrap() = Mode::FailWrites;
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.test_keyring = Some(memory);
+        let mut codex = Instance::slot(Driver::Codex, "codex");
+        codex.display_name = "Work Codex".into();
+        let claude = Instance::slot(Driver::Claude, "claude");
+        assistant.instances = Some(vec![codex, claude]);
+        assistant.selected = Some("codex".into());
+        assistant
+            .catalogs
+            .insert("codex".into(), Catalog::Blocked(Blocked::Missing));
+        assistant
+            .catalogs
+            .insert("claude".into(), Catalog::Ready(Vec::new()));
+    });
+
+    let owner = DocumentTab {
+        tab: "tab-b8a".into(),
+        document: Some(7),
+    };
+    let secret_owner = owner.clone();
+    struct SecretHost {
+        owner: DocumentTab,
+    }
+    impl gpui::Render for SecretHost {
+        fn render(
+            &mut self,
+            _: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let theme = Theme::new(false);
+            div().w(px(360.)).p_2().child(header::secret_row(
+                &self.owner,
+                "codex",
+                0,
+                "API_KEY",
+                &Secret::NeedsReauthorization,
+                theme,
+                cx,
+            ))
+        }
+    }
+    let (_, visual) = cx.add_window_view(|_, cx| {
+        ensure(&secret_owner, cx);
+        SecretHost {
+            owner: secret_owner.clone(),
+        }
+    });
+
+    visual.update(|window, cx| {
+        // Missing on one provider while another is installed must NEVER emit raw "Missing".
+        let reason = composer::provider_disabled_reason(&owner, true, cx).unwrap();
+        assert_ne!(reason, "Missing");
+        assert!(
+            reason.contains("Codex was not found"),
+            "expected localized codexMissing notice, got: {reason}"
+        );
+        // Reauthorize must emit localized secretUnreadable, never Debug format.
+        cx.global_mut::<Assistant>().catalogs.insert(
+            "codex".into(),
+            Catalog::Blocked(Blocked::Reauthorize("API_KEY".into())),
+        );
+        let reauth = composer::provider_disabled_reason(&owner, true, cx).unwrap();
+        assert!(!reauth.contains("Reauthorize("));
+        assert!(
+            reauth.contains("Work Codex") && reauth.contains("API_KEY"),
+            "expected localized secretUnreadable notice, got: {reauth}"
+        );
+
+        // Secret Paste failure must report panel.error without leaking the pasted secret.
+        let secret_token = "sk-super-secret-value-never-echo";
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(secret_token.into()));
+        window.draw(cx).clear(cx);
+    });
+    let paste_bounds = visual.debug_bounds("assistant-secret-paste-0").or_else(|| {
+        visual.update(|w, cx| {
+            w.draw(cx).clear(cx);
+        });
+        visual.debug_bounds("assistant-secret-paste-0")
+    });
+    if let Some(bounds) = paste_bounds {
+        visual.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::default());
+        visual.simulate_mouse_down(
+            bounds.center(),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        visual.simulate_mouse_up(
+            bounds.center(),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+    } else {
+        // Exercise the exact secret_row keyboard activation path if debug_selector is absent.
+        visual.update(|window, cx| {
+            window.blur(cx);
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+            let enter = gpui::Keystroke::parse("enter").unwrap();
+            window.dispatch_keystroke(enter, cx);
+        });
+    }
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let error = cx.global::<Assistant>().panels[&owner]
+            .error
+            .clone()
+            .expect("failed secret paste must report panel.error");
+        assert!(
+            !error.contains("sk-super-secret-value-never-echo"),
+            "panel.error must never leak secret text: {error}"
+        );
+    });
 }

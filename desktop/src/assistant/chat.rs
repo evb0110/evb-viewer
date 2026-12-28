@@ -30,7 +30,7 @@ use super::{
 use crate::worker;
 use futures::channel::mpsc::UnboundedSender;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
     thread,
@@ -84,7 +84,38 @@ impl Notice {
                 }
                 text
             }
+            Self::ProviderError(detail) if detail.is_empty() => strings
+                .text("dialogs.agentAssistant.providerFailureFallback")
+                .to_owned(),
             Self::ProviderError(detail) => detail.clone(),
+        }
+    }
+
+    pub(crate) fn from_blocked(instance: &Instance, blocked: &Blocked) -> Self {
+        let label = instance.label();
+        let label = label.as_str();
+        match blocked {
+            Blocked::Missing => Self::new(
+                match instance.driver {
+                    Driver::Codex => "dialogs.agentAssistant.codexMissing",
+                    Driver::Claude => "dialogs.agentAssistant.claudeMissing",
+                    Driver::Pi => "dialogs.agentAssistant.piMissing",
+                },
+                &[],
+            ),
+            Blocked::MissingNode => Self::missing_node(instance.driver),
+            Blocked::Refused(key) => Self::new(key, &[]),
+            Blocked::Disabled => Self::new("dialogs.agentAssistant.instanceUnavailable", &[]),
+            Blocked::Reauthorize(name) => Self::new(
+                "dialogs.agentAssistant.secretUnreadable",
+                &[("label", label), ("name", name)],
+            ),
+            Blocked::Storage(_) => {
+                Self::new("dialogs.agentAssistant.secureStorageUnavailable", &[])
+            }
+            Blocked::SecretArguments => {
+                Self::new("dialogs.agentAssistant.argsUnreadable", &[("label", label)])
+            }
         }
     }
 
@@ -255,7 +286,7 @@ impl Message {
         msg
     }
 
-    fn notice(notice: Notice) -> Self {
+    pub(super) fn notice(notice: Notice) -> Self {
         Self {
             notice: Some(notice.clone()),
             ..Self::says(Role::Notice, notice.english())
@@ -394,13 +425,13 @@ pub struct Outgoing {
 }
 
 /// A message that goes once the running turn has settled: a steer, or one to repeat.
-struct Queued {
+pub(super) struct Queued {
     outgoing: Outgoing,
     /// Each submission's own transcript line, in order.
     shown: Vec<(String, Vec<String>)>,
     instance: Instance,
-    window: u64,
-    guard: Guard,
+    pub(super) window: u64,
+    pub(super) guard: Guard,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -412,7 +443,8 @@ pub enum Status {
     Blocked(Notice),
 }
 
-type Shared = Arc<Mutex<Option<Box<dyn Session>>>>;
+type Running = (Box<dyn Session>, super::Diagnostics);
+type Shared = Arc<Mutex<Option<Running>>>;
 
 pub struct Conversation {
     pub driver: Driver,
@@ -432,7 +464,7 @@ pub struct Conversation {
     pub resumable: Option<String>,
     /// The settings the running process started with (Claude fixes them).
     started_with: Option<Settings>,
-    queued: Option<Queued>,
+    queued: VecDeque<Queued>,
     session_key: String,
     generation: u64,
     turn: Option<u64>,
@@ -444,12 +476,32 @@ pub struct Conversation {
     children: Children,
     /// The message that resumes a Claude session, until the session is known to be there.
     resuming: Option<Queued>,
-    /// Set when the current turn is stopped or steered before it was sent:
-    /// its start then submits nothing, as Electron's start does.
+    /// The conversation owns the only strong reference. Replacing it for a new
+    /// turn invalidates both the old send and its interrupt.
     cancel: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(test)]
+    pub(crate) last_dispatched_window: Option<u64>,
+    #[cfg(test)]
+    pub(crate) last_dispatched_guard: Option<Guard>,
+    #[cfg(test)]
+    pub(crate) dispatch_count: usize,
 }
 
 impl Conversation {
+    fn interrupt_task(&self) -> impl FnOnce() + use<> {
+        let process = self.process.clone();
+        let turn = Arc::downgrade(&self.cancel);
+        move || {
+            // Check under the send lock. A later turn either waits for this interrupt
+            // or has replaced the cancellation handle already.
+            if let Some((session, _)) = process.lock().unwrap().as_mut()
+                && turn.upgrade().is_some()
+            {
+                let _ = session.interrupt();
+            }
+        }
+    }
+
     pub fn busy(&self) -> bool {
         matches!(
             self.status,
@@ -460,7 +512,12 @@ impl Conversation {
     /// Ends the provider's process and answers once it is told to go. Never waits here: a worker can
     /// hold the session for good, in a write that the provider does not read. The next message starts
     /// another process.
-    fn end_process(&mut self) -> std::sync::mpsc::Receiver<()> {
+    fn retire(&mut self, scopes: &Scopes) -> std::sync::mpsc::Receiver<()> {
+        // No worker may submit, issue a new grant, or settle another turn after retirement.
+        self.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        scopes.revoke_session(&self.session_key);
+        self.generation = 0;
+        self.started_with = None;
         let process = std::mem::take(&mut self.process);
         let children = std::mem::take(&mut self.children);
         let (tell, told) = std::sync::mpsc::channel();
@@ -473,7 +530,7 @@ impl Conversation {
             }
             let (stopped, by_itself) = std::sync::mpsc::channel();
             let _ = worker::builder("evb-chat-stop").spawn(move || {
-                if let Some(mut session) = process.lock().unwrap().take() {
+                if let Some((mut session, _)) = process.lock().unwrap().take() {
                     session.stop();
                 }
                 let _ = stopped.send(());
@@ -513,12 +570,12 @@ impl Conversation {
             .lock()
             .unwrap()
             .as_ref()
-            .and_then(|s| s.process_id())
+            .and_then(|(s, _)| s.process_id())
     }
 
     /// The provider's process, or `None` while a worker talks to it. Never waits.
     pub fn idle_process_id(&self) -> Option<u32> {
-        self.process.try_lock().ok()?.as_ref()?.process_id()
+        self.process.try_lock().ok()?.as_ref()?.0.process_id()
     }
 }
 
@@ -550,7 +607,6 @@ pub struct Chats {
     scopes: Scopes,
     environment: Arc<Environment>,
     events: UnboundedSender<Tagged>,
-    next_generation: u64,
     stop_limit: Duration,
 }
 
@@ -565,7 +621,6 @@ impl Chats {
             scopes,
             environment,
             events,
-            next_generation: 0,
             stop_limit: STOP_LIMIT,
         }
     }
@@ -594,7 +649,7 @@ impl Chats {
                 retry: None,
                 resumable: None,
                 started_with: None,
-                queued: None,
+                queued: VecDeque::new(),
                 session_key: format!(
                     "{}:{}:{}",
                     key.instance,
@@ -609,14 +664,52 @@ impl Chats {
                 children: Children::default(),
                 resuming: None,
                 cancel: Arc::default(),
+                #[cfg(test)]
+                last_dispatched_window: None,
+                #[cfg(test)]
+                last_dispatched_guard: None,
+                #[cfg(test)]
+                dispatch_count: 0,
             })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queue_followup_for_test(
+        &mut self,
+        key: &Key,
+        instance: Instance,
+        stale_window: u64,
+        guard: Guard,
+        text: &str,
+        images: Vec<String>,
+    ) {
+        let conversation = self.open(key, instance.driver);
+        conversation.turn = Some(1);
+        conversation.status = Status::Streaming;
+        conversation.queued.push_back(Queued {
+            outgoing: Outgoing {
+                shown: text.into(),
+                text: text.into(),
+                ..Outgoing::default()
+            },
+            shown: vec![(text.into(), images)],
+            instance,
+            window: stale_window,
+            guard,
+        });
+        let generation = conversation.generation;
+        let _ = self.events.unbounded_send(Tagged {
+            key: key.clone(),
+            generation,
+            event: Ok(Event::Done),
+        });
     }
 
     /// Sends one user message for the document `guard` names. Starts the
     /// provider on first use; nothing starts before a user sends. While a
     /// turn runs, the message steers: it is kept and sent once the
-    /// interrupted turn settles. Refused only when a steer would carry more
-    /// images than one message may; the draft then stays in the composer.
+    /// interrupted turn settles. All waiting steers share one message's
+    /// image limit. A refused draft stays in the composer.
     pub fn send(
         &mut self,
         key: &Key,
@@ -640,16 +733,23 @@ impl Chats {
             self.dispatch(key, instance.clone(), window, guard, outgoing);
             return Ok(());
         }
+        if !outgoing.images.is_empty() {
+            let waiting: usize = conversation
+                .queued
+                .iter()
+                .map(|q| q.outgoing.images.len())
+                .sum();
+            if waiting + outgoing.images.len() > MAX_IMAGES {
+                return Err(Refused::Limit);
+            }
+        }
         let line = (
             outgoing.shown.clone(),
             outgoing.images.iter().map(|i| i.name.clone()).collect(),
         );
-        match conversation.queued.as_mut() {
+        match conversation.queued.back_mut().filter(|q| q.guard == guard) {
             Some(queued) => {
-                if queued.outgoing.images.len() + outgoing.images.len() > MAX_IMAGES {
-                    return Err(Refused::Limit);
-                }
-                // Steers sent before the first one ran go together, in order.
+                // Only adjacent steers for the same document revision go together.
                 let merged = &mut queued.outgoing;
                 merged.text = [merged.text.as_str(), outgoing.text.as_str()]
                     .into_iter()
@@ -661,10 +761,9 @@ impl Chats {
                 queued.shown.push(line);
                 queued.instance = instance.clone();
                 queued.window = window;
-                queued.guard = guard;
             }
             None => {
-                conversation.queued = Some(Queued {
+                conversation.queued.push_back(Queued {
                     outgoing,
                     shown: vec![line],
                     instance: instance.clone(),
@@ -700,7 +799,6 @@ impl Chats {
         let scopes = self.scopes.clone();
         let environment = self.environment.clone();
         let events = self.events.clone();
-        let started = self.next_generation + 1;
         let conversation = self.open(key, instance.driver);
         let lines = lines.unwrap_or_else(|| {
             vec![(
@@ -727,9 +825,15 @@ impl Chats {
                 .as_ref()
                 .is_some_and(|with| *with != outgoing.settings)
         {
-            conversation.end_process();
+            conversation.retire(&scopes);
         }
         let sent_for = guard.clone();
+        #[cfg(test)]
+        {
+            conversation.last_dispatched_window = Some(window);
+            conversation.last_dispatched_guard = Some(guard.clone());
+            conversation.dispatch_count += 1;
+        }
         scopes.bind(Binding {
             session: conversation.session_key.clone(),
             turn,
@@ -742,7 +846,8 @@ impl Chats {
             .try_lock()
             .is_ok_and(|process| process.is_none());
         if needs_start {
-            conversation.generation = started;
+            // Turn IDs are unique and nonzero even after a conversation is discarded.
+            conversation.generation = turn;
             conversation.children = Children::default();
             conversation.started_with = Some(outgoing.settings.clone());
         }
@@ -755,8 +860,9 @@ impl Chats {
         let process = conversation.process.clone();
         let children = conversation.children.clone();
         conversation.cancel = Arc::default();
-        let cancel = conversation.cancel.clone();
-        let session_key = conversation.session_key.clone();
+        let cancel = Arc::downgrade(&conversation.cancel);
+        // Issue before handing off to the worker. A delayed start cannot mint a grant after Stop.
+        let token = needs_start.then(|| scopes.issue(&conversation.session_key));
         let resume = conversation.resumable.clone();
         conversation.resuming = (needs_start
             && conversation.driver == Driver::Claude
@@ -781,9 +887,6 @@ impl Chats {
                 .collect(),
             settings: outgoing.settings,
         };
-        if needs_start {
-            self.next_generation = started;
-        }
         worker::run("evb-chat-send", move |refused| {
             let tag = |event| Tagged {
                 key: key.clone(),
@@ -791,14 +894,18 @@ impl Chats {
                 event,
             };
             if let Some(error) = refused {
-                let _ = events.unbounded_send(tag(Ok(Event::Failed(error.to_string()))));
+                let failure = if needs_start {
+                    Err(Notice::ProviderError(error.to_string()))
+                } else {
+                    Ok(Event::Failed(error.to_string()))
+                };
+                let _ = events.unbounded_send(tag(failure));
                 return;
             }
-            if needs_start {
+            if let Some(token) = token {
                 match start(
                     &environment,
-                    &scopes,
-                    &session_key,
+                    token,
                     &instance,
                     turn.settings.clone(),
                     resume,
@@ -820,13 +927,20 @@ impl Chats {
             // The lock orders this with an interrupt: a turn cancelled before
             // it was sent ends here, one sent first is interrupted by it.
             let mut running = process.lock().unwrap();
-            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            let Some(cancelled) = cancel
+                .upgrade()
+                .map(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+            else {
+                return;
+            };
+            if cancelled {
                 let _ = events.unbounded_send(tag(Ok(Event::Interrupted)));
                 return;
             }
-            let sent = running
-                .as_mut()
-                .map_or(Err("the provider is not running".into()), |s| s.send(&turn));
+            let sent = running.as_mut().map_or(
+                Err("the provider is not running".into()),
+                |(s, diagnostics)| s.send(&turn).map_err(|e| diagnostics.filter(&e)),
+            );
             drop(running);
             if let Err(error) = sent {
                 let _ = events.unbounded_send(tag(Ok(Event::Failed(error))));
@@ -840,18 +954,34 @@ impl Chats {
         let Some(conversation) = self.conversations.get_mut(key) else {
             return;
         };
-        if let Some(queued) = conversation.queued.take() {
-            for (text, images) in queued.shown {
-                conversation.messages.push(Message {
-                    images,
-                    ..Message::says(Role::User, text)
-                });
-            }
-            conversation
-                .messages
-                .push(Message::notice(Notice::new("assistant.interrupted", &[])));
+        while let Some(queued) = conversation.queued.pop_front() {
+            Self::push_unsent_queued(
+                conversation,
+                queued,
+                Notice::new("assistant.interrupted", &[]),
+            );
         }
         self.interrupt(key);
+    }
+
+    pub(super) fn refuse_queued(&mut self, key: &Key, queued: Queued, notice: Notice) {
+        let Some(conversation) = self.conversations.get_mut(key) else {
+            return;
+        };
+        Self::push_unsent_queued(conversation, queued, notice.clone());
+        while let Some(next) = conversation.queued.pop_front() {
+            Self::push_unsent_queued(conversation, next, notice.clone());
+        }
+    }
+
+    fn push_unsent_queued(conversation: &mut Conversation, queued: Queued, notice: Notice) {
+        for (text, images) in queued.shown {
+            conversation.messages.push(Message {
+                images,
+                ..Message::says(Role::User, text)
+            });
+        }
+        conversation.messages.push(Message::notice(notice));
     }
 
     fn interrupt(&mut self, key: &Key) {
@@ -881,25 +1011,15 @@ impl Chats {
                 let _ = events.unbounded_send(expired);
             });
         }
-        let process = conversation.process.clone();
         // If the interrupt cannot start, the turn's deadline still ends its process.
-        let _ = worker::builder("evb-chat-interrupt").spawn(move || {
-            if let Some(session) = process.lock().unwrap().as_mut() {
-                let _ = session.interrupt();
-            }
-        });
+        let _ = worker::builder("evb-chat-interrupt").spawn(conversation.interrupt_task());
     }
 
     /// Discards one conversation: its process, token, grant and transcript.
     /// No remote erasure is implied; the provider may keep its own history.
     pub fn discard(&mut self, key: &Key) {
         if let Some(mut conversation) = self.conversations.remove(key) {
-            self.scopes.revoke_session(&conversation.session_key);
-            // A start still running sends nothing and drops the session it made.
-            conversation
-                .cancel
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            conversation.end_process();
+            conversation.retire(&self.scopes);
         }
     }
 
@@ -919,24 +1039,7 @@ impl Chats {
                 self.discard(&key);
                 continue;
             }
-            self.stop(&key);
-            let conversation = self.conversations.get_mut(&key).expect("listed above");
-            self.scopes.revoke_session(&conversation.session_key);
-            // A start still running sees its cancelled turn and sends nothing.
-            conversation.end_process();
-            conversation.started_with = None;
-            let generation = conversation.generation;
-            if conversation.busy() {
-                self.apply_event(Tagged {
-                    key: key.clone(),
-                    generation,
-                    event: Ok(Event::Interrupted),
-                });
-            }
-            // What the old process still reports is dropped as late.
-            self.next_generation += 1;
-            let conversation = self.conversations.get_mut(&key).expect("listed above");
-            conversation.generation = self.next_generation;
+            self.stop_provider_process(&key);
         }
     }
 
@@ -948,10 +1051,19 @@ impl Chats {
         let Some(conversation) = self.conversations.get_mut(key) else {
             return;
         };
-        conversation.turn = None;
-        conversation.tool = None;
+        if conversation.busy() {
+            let generation = conversation.generation;
+            self.apply_event(Tagged {
+                key: key.clone(),
+                generation,
+                event: Ok(Event::Interrupted),
+            });
+        }
+        let conversation = self.conversations.get_mut(key).expect("still open");
         conversation.status = Status::Idle;
-        conversation.end_process();
+        if conversation.generation != 0 {
+            conversation.retire(&self.scopes);
+        }
     }
 
     /// Retire every provider instance when its document tab goes away.
@@ -974,11 +1086,10 @@ impl Chats {
             .conversations
             .drain()
             .map(|(_, mut conversation)| {
-                self.scopes.revoke_session(&conversation.session_key);
-                conversation
-                    .cancel
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                (conversation.children.clone(), conversation.end_process())
+                (
+                    conversation.children.clone(),
+                    conversation.retire(&self.scopes),
+                )
             })
             .collect();
         for (_, told) in &ending {
@@ -988,33 +1099,42 @@ impl Chats {
         for (children, _) in ending {
             children.end();
         }
-        self.scopes.clear();
     }
 
     /// Applies one event on the UI thread. Returns false for a late event.
     /// A steer waiting for this conversation goes once its turn settles.
+    #[cfg(test)]
     pub fn apply(&mut self, tagged: Tagged) -> bool {
         let key = tagged.key.clone();
         if !self.apply_event(tagged) {
             return false;
         }
-        if let Some(conversation) = self.conversations.get_mut(&key)
-            && !conversation.busy()
-            && let Some(queued) = conversation.queued.take()
-        {
-            self.dispatch_lines(
-                &key,
-                queued.instance,
-                queued.window,
-                queued.guard,
-                queued.outgoing,
-                Some(queued.shown),
-            );
+        if let Some(queued) = self.take_ready_queued(&key) {
+            let window = queued.window;
+            self.dispatch_queued(&key, window, queued);
         }
         true
     }
 
-    fn apply_event(&mut self, tagged: Tagged) -> bool {
+    pub(super) fn take_ready_queued(&mut self, key: &Key) -> Option<Queued> {
+        let conversation = self.conversations.get_mut(key)?;
+        (!conversation.busy())
+            .then(|| conversation.queued.pop_front())
+            .flatten()
+    }
+
+    pub(super) fn dispatch_queued(&mut self, key: &Key, window: u64, queued: Queued) {
+        self.dispatch_lines(
+            key,
+            queued.instance,
+            window,
+            queued.guard,
+            queued.outgoing,
+            Some(queued.shown),
+        );
+    }
+
+    pub(super) fn apply_event(&mut self, tagged: Tagged) -> bool {
         let Some(conversation) = self.conversations.get_mut(&tagged.key) else {
             return false;
         };
@@ -1064,6 +1184,7 @@ impl Chats {
         match tagged.event {
             Err(notice) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
+                conversation.retire(&self.scopes);
                 conversation.status = Status::Blocked(notice.clone());
                 conversation.messages.push(Message::notice(notice));
             }
@@ -1073,7 +1194,7 @@ impl Chats {
                 let waited = conversation.turn.is_some();
                 end_turn(conversation, &self.scopes, WorkItemStatus::Interrupted);
                 conversation.resumable = None;
-                conversation.end_process();
+                conversation.retire(&self.scopes);
                 conversation.status = Status::Idle;
                 if stopped {
                     conversation
@@ -1086,7 +1207,7 @@ impl Chats {
                     && waited
                     && !stopped
                 {
-                    conversation.queued = Some(message);
+                    conversation.queued.push_front(message);
                 }
             }
             Ok(Event::Resumable(id)) => {
@@ -1205,47 +1326,60 @@ impl Chats {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Completed);
                 conversation.status = Status::Idle;
             }
-            Ok(Event::Interrupted) => {
+            Ok(event @ (Event::Interrupted | Event::StopUnconfirmed(_))) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Interrupted);
+                let forced = matches!(event, Event::StopUnconfirmed(_));
+                if forced {
+                    // The stop deadline already elapsed. Do not wait for a graceful exit.
+                    conversation.children.end();
+                }
+                // A cancelled start may never have established a session. Pi deliberately
+                // keeps its context in the process and has no session ID.
+                let retire = forced
+                    || (conversation.driver != Driver::Pi && conversation.resumable.is_none());
+                if retire {
+                    conversation.retire(&self.scopes);
+                }
                 conversation.status = Status::Idle;
                 conversation
                     .messages
                     .push(Message::notice(Notice::new("assistant.interrupted", &[])));
-            }
-            Ok(Event::StopUnconfirmed(_)) => {
-                end_turn(conversation, &self.scopes, WorkItemStatus::Interrupted);
-                // A worker can hold the session, so its process ends from outside, and what it still
-                // reports belongs to no conversation. The next message starts a new one.
-                conversation.children.end();
-                let old = std::mem::take(&mut conversation.process);
-                worker::run("evb-chat-drop", move |_| drop(old));
-                self.next_generation += 1;
-                conversation.generation = self.next_generation;
-                conversation.status = Status::Idle;
-                conversation
-                    .messages
-                    .push(Message::notice(Notice::new("assistant.interrupted", &[])));
-                // Pi keeps its context only in the process.
-                if conversation.resumable.is_none() {
+                if retire && conversation.resumable.is_none() {
                     fresh(conversation);
                 }
             }
             Ok(Event::Failed(detail)) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
+                // A late exit must not end a queued turn, even if Claude gave us no session ID.
+                // Pi keeps its context only in the running process, even after a failed turn.
+                if conversation.driver != Driver::Pi {
+                    conversation.retire(&self.scopes);
+                }
                 conversation.status = Status::Idle;
                 conversation
                     .messages
                     .push(Message::notice(Notice::ProviderError(detail)));
+                if conversation.driver != Driver::Pi && conversation.resumable.is_none() {
+                    fresh(conversation);
+                }
             }
             Ok(Event::Exited(reason)) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
-                conversation.end_process();
+                conversation.retire(&self.scopes);
                 // The next message starts a new process, resuming when it can.
                 if conversation.status != Status::Idle || conversation.driver == Driver::Pi {
-                    conversation.messages.push(Message::notice(Notice::new(
-                        "dialogs.agentAssistant.providerStopped",
-                        &[("provider", provider), ("reason", &reason)],
-                    )));
+                    let notice = if reason.is_empty() {
+                        Notice::new(
+                            "dialogs.agentAssistant.replyFailed",
+                            &[("provider", provider)],
+                        )
+                    } else {
+                        Notice::new(
+                            "dialogs.agentAssistant.providerStopped",
+                            &[("provider", provider), ("reason", &reason)],
+                        )
+                    };
+                    conversation.messages.push(Message::notice(notice));
                 }
                 conversation.status = Status::Idle;
             }
@@ -1257,8 +1391,7 @@ impl Chats {
 #[allow(clippy::too_many_arguments)]
 fn start(
     environment: &Environment,
-    scopes: &Scopes,
-    session_key: &str,
+    token: std::io::Result<String>,
     instance: &Instance,
     settings: Settings,
     resume: Option<String>,
@@ -1266,34 +1399,14 @@ fn start(
     generation: u64,
     events: UnboundedSender<Tagged>,
     children: &Children,
-) -> Result<Box<dyn Session>, Notice> {
-    let label = instance.label();
-    let label = label.as_str();
-    let launch = providers::prepare(instance, &environment.secrets, &environment.shell).map_err(
-        |blocked| match blocked {
-            Blocked::Missing => Notice::new(
-                match instance.driver {
-                    Driver::Codex => "dialogs.agentAssistant.codexMissing",
-                    Driver::Claude => "dialogs.agentAssistant.claudeMissing",
-                    Driver::Pi => "dialogs.agentAssistant.piMissing",
-                },
-                &[],
-            ),
-            Blocked::MissingNode => Notice::missing_node(instance.driver),
-            Blocked::Refused(key) => Notice::new(key, &[]),
-            Blocked::Disabled => Notice::new("dialogs.agentAssistant.instanceUnavailable", &[]),
-            Blocked::Reauthorize(name) => Notice::new(
-                "dialogs.agentAssistant.secretUnreadable",
-                &[("label", label), ("name", &name)],
-            ),
-            Blocked::Storage(_) => {
-                Notice::new("dialogs.agentAssistant.secureStorageUnavailable", &[])
-            }
-            Blocked::SecretArguments => {
-                Notice::new("dialogs.agentAssistant.argsUnreadable", &[("label", label)])
-            }
-        },
-    )?;
+) -> Result<Running, Notice> {
+    let launch = providers::prepare(
+        instance,
+        &environment.secrets,
+        &environment.shell,
+        &environment.cwd,
+    )
+    .map_err(|blocked| Notice::from_blocked(instance, &blocked))?;
     let reported = |detail: String| {
         Notice::new(
             "dialogs.agentAssistant.providerReported",
@@ -1301,10 +1414,9 @@ fn start(
         )
     };
     let url = (environment.server_url)().map_err(reported)?;
-    let token = scopes
-        .issue(session_key)
-        .map_err(|e| reported(e.to_string()))?;
+    let token = token.map_err(|e| reported(e.to_string()))?;
     let (send, receive) = std::sync::mpsc::channel();
+    let diagnostics = launch.diagnostics.clone();
     let started = providers::start(
         instance.driver,
         providers::Start {
@@ -1319,10 +1431,14 @@ fn start(
         },
         send,
     )
-    .map_err(Notice::ProviderError)?;
+    .map_err(|e| Notice::ProviderError(diagnostics.filter(&e)))?;
+    let output = diagnostics.clone();
     worker::builder("evb-chat-events")
         .spawn(move || {
-            while let Ok(event) = receive.recv() {
+            while let Ok(mut event) = receive.recv() {
+                if let Event::Failed(detail) | Event::Exited(detail) = &mut event {
+                    *detail = output.filter(detail);
+                }
                 let exit = matches!(event, Event::Exited(_));
                 if events
                     .unbounded_send(Tagged {
@@ -1338,7 +1454,7 @@ fn start(
             }
         })
         .map_err(|error| Notice::ProviderError(error.to_string()))?;
-    Ok(started)
+    Ok((started, diagnostics))
 }
 
 #[cfg(all(test, unix))]

@@ -8,7 +8,7 @@ use crate::shell::catalog::Strings;
 use regex::Regex;
 use serde_json::Value;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -31,6 +31,8 @@ pub struct Status {
     pub auth: Auth,
     /// Account email reported by the CLI, when known.
     pub email: Option<String>,
+    /// The resolved executable path that was probed, when known.
+    pub program: Option<PathBuf>,
     /// The account directory the CLI was started with, if not its own default.
     pub home: Option<String>,
     pub checked: Instant,
@@ -50,6 +52,11 @@ impl Status {
 
     /// How to sign in: with the CLI and the account directory this instance uses.
     pub fn sign_in_message(&self, instance: &Instance, strings: &Strings) -> String {
+        if has_secret_home(instance) {
+            return strings
+                .text("dialogs.agentAssistant.signInConfiguredFolder")
+                .to_owned();
+        }
         let home = self.home.as_deref();
         let key = match (instance.driver, home.is_some()) {
             (Driver::Codex, false) => "dialogs.agentAssistant.codexSignIn",
@@ -59,7 +66,7 @@ impl Status {
             (Driver::Pi, false) => "dialogs.agentAssistant.piSignIn",
             (Driver::Pi, true) => "dialogs.agentAssistant.piSignInHome",
         };
-        let command = match &instance.binary_path {
+        let command = match self.program.as_deref().or(instance.binary_path.as_deref()) {
             None => instance.driver.id().to_owned(),
             Some(path) if cfg!(windows) => {
                 format!("& '{}'", path.to_string_lossy().replace('\'', "''"))
@@ -78,6 +85,7 @@ pub fn version(driver: Driver, launch: &Launch, cwd: &Path, within: &Children) -
     let (lines, received) = mpsc::channel();
     let mut cli = Provider::spawn(
         Spec {
+            diagnostics: launch.diagnostics.clone(),
             program: &launch.program,
             args: vec!["--version".into()],
             env: launch.env.clone(),
@@ -111,14 +119,34 @@ fn read_version(driver: Driver, line: &str) -> Option<String> {
     Some(version[1].to_owned())
 }
 
-/// The account directory in a launch's environment.
-pub fn home(driver: Driver, launch: &Launch) -> Option<String> {
-    let name = match driver {
+pub(crate) fn home_var(driver: Driver) -> &'static str {
+    match driver {
         Driver::Codex => "CODEX_HOME",
         Driver::Claude => "CLAUDE_CONFIG_DIR",
         Driver::Pi => "PI_CODING_AGENT_DIR",
-    };
-    let home = value(&launch.env, name)?
+    }
+}
+
+/// True when the instance's effective account folder comes from a secret-marked env entry.
+pub(crate) fn has_secret_home(instance: &Instance) -> bool {
+    if instance.home_path.is_some()
+        || (instance.driver == Driver::Codex && instance.shadow_home_path.is_some())
+    {
+        return false;
+    }
+    let name = home_var(instance.driver);
+    instance
+        .environment
+        .iter()
+        .any(|entry| entry.secret && entry.name.eq_ignore_ascii_case(name))
+}
+
+/// The account directory in a launch's environment, omitted if marked secret.
+pub fn home(instance: &Instance, launch: &Launch) -> Option<String> {
+    if has_secret_home(instance) {
+        return None;
+    }
+    let home = value(&launch.env, home_var(instance.driver))?
         .to_string_lossy()
         .trim()
         .to_owned();
@@ -225,6 +253,7 @@ mod tests {
 
     fn launch(env: &[(&str, &str)]) -> Launch {
         Launch {
+            diagnostics: Default::default(),
             program: "cli".into(),
             env: env.iter().map(|(k, v)| (k.into(), v.into())).collect(),
             launch_args: Vec::new(),
@@ -308,5 +337,73 @@ mod tests {
         assert_eq!(claude(&json!(null), &proxy), Auth::Endpoint);
         assert!(is_signed_out(Driver::Claude, "Not logged in"));
         assert!(!is_signed_out(Driver::Claude, "Rate limit"));
+    }
+
+    #[test]
+    fn sign_in_message_uses_resolved_program_and_absolute_home() {
+        let strings = Strings::new(crate::shell::catalog::language("en"));
+        let mut instance = Instance::slot(Driver::Codex, "codex");
+        instance.binary_path = Some(PathBuf::from("~/bin/codex"));
+        let status = Status {
+            version: None,
+            auth: Auth::SignedOut,
+            email: None,
+            program: Some(PathBuf::from(
+                "/Applications/Codex.app/Contents/Resources/codex",
+            )),
+            home: Some("/abs/codex-home".into()),
+            checked: Instant::now(),
+        };
+        let message = status.sign_in_message(&instance, &strings);
+        assert!(
+            message.contains("/Applications/Codex.app/Contents/Resources/codex"),
+            "must use resolved program path, got: {message}"
+        );
+        assert!(
+            !message.contains("~/bin/codex"),
+            "must not emit unexpanded tilde path, got: {message}"
+        );
+        assert!(
+            message.contains("CODEX_HOME set to \"/abs/codex-home\""),
+            "must include absolute account home, got: {message}"
+        );
+    }
+
+    #[test]
+    fn secret_account_folder_is_omitted_from_home_and_sign_in_message() {
+        let strings = Strings::new(crate::shell::catalog::language("en"));
+        let mut instance = Instance::slot(Driver::Codex, "codex");
+        instance.environment.push(super::super::EnvEntry {
+            name: "CODEX_HOME".into(),
+            value: None,
+            secret: true,
+            legacy_blob: false,
+        });
+        let launched = launch(&[("CODEX_HOME", "/secret/codex-home")]);
+        assert_eq!(home(&instance, &launched), None);
+        let status = Status {
+            version: None,
+            auth: Auth::SignedOut,
+            email: None,
+            program: Some(PathBuf::from("/usr/local/bin/codex")),
+            home: Some("/secret/codex-home".into()),
+            checked: Instant::now(),
+        };
+        let message = status.sign_in_message(&instance, &strings);
+        assert!(
+            !message.contains("/secret/codex-home"),
+            "sign-in hint must not disclose secret account folder, got: {message}"
+        );
+        assert!(
+            message.contains("account folder configured for this provider"),
+            "{message}"
+        );
+        assert!(!message.contains("codex login"));
+        // Explicitly configured non-secret home_path overrides the secret env var.
+        instance.home_path = Some(PathBuf::from("/public/codex-home"));
+        assert_eq!(
+            home(&instance, &launch(&[("CODEX_HOME", "/public/codex-home")])).as_deref(),
+            Some("/public/codex-home")
+        );
     }
 }

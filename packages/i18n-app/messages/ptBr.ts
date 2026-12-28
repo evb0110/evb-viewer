@@ -1857,6 +1857,7 @@ export default {
             claudeMissing:
                 'O Claude Code não foi encontrado. Instale o Claude Code ou defina o executável claude desta instância nas Configurações.',
             piMissing: 'O Pi não foi encontrado. Instale o Pi ou defina o executável pi desta instância nas Configurações.',
+            signInConfiguredFolder: 'Entre usando a pasta da conta configurada para este provedor e atualize o status.',
             codexSignIn: 'O Codex CLI não está autenticado. Execute `{command} login` e atualize o status.',
             codexSignInHome:
                 'O Codex CLI não está autenticado. Execute `{command} login` com CODEX_HOME definido como {home} e atualize o status.',

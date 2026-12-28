@@ -18,7 +18,7 @@ use crate::{
         codex_registration::{self, State as Registration},
         models::Model,
         panel::provider_icon,
-        providers::{Driver, Instance, account::Auth},
+        providers::{Blocked, Driver, Instance, account::Auth},
         runtime::{self, Assistant, Catalog},
         secrets::Secret,
     },
@@ -107,14 +107,6 @@ pub(super) struct SettingsModelItem {
     pub(super) is_favorite: bool,
 }
 
-fn driver_missing_message_key(driver: Driver) -> &'static str {
-    match driver {
-        Driver::Codex => "dialogs.agentAssistant.codexMissing",
-        Driver::Claude => "dialogs.agentAssistant.claudeMissing",
-        Driver::Pi => "dialogs.agentAssistant.piMissing",
-    }
-}
-
 pub(super) fn provider_status(
     instance: &Instance,
     assistant: Option<&Assistant>,
@@ -190,29 +182,23 @@ pub(super) fn provider_status(
             message: Some(checked.sign_in_message(instance, strings)),
         };
     }
-    if let Some(Catalog::Failed(why)) = catalog {
-        if why == "Missing" {
-            return ProviderStatus {
-                tone: ProviderTone::Error,
-                headline: strings.text("assistant.statusNotFound").to_owned(),
-                message: Some(
-                    strings
-                        .text(driver_missing_message_key(instance.driver))
-                        .to_owned(),
-                ),
-            };
-        }
-        if why == "Disabled" {
+    if let Some(catalog @ (Catalog::Blocked(_) | Catalog::Failed(_))) = catalog {
+        if matches!(catalog, Catalog::Blocked(Blocked::Disabled)) {
             return ProviderStatus {
                 tone: ProviderTone::Disabled,
                 headline: strings.text("assistant.stateDisabled").to_owned(),
                 message: None,
             };
         }
+        let headline = if catalog.is_missing() {
+            "assistant.statusNotFound"
+        } else {
+            "assistant.statusUnavailable"
+        };
         return ProviderStatus {
             tone: ProviderTone::Error,
-            headline: strings.text("assistant.statusUnavailable").to_owned(),
-            message: Some(why.clone()),
+            headline: strings.text(headline).to_owned(),
+            message: catalog.reason(instance, strings),
         };
     }
     let method = match checked.map(|c| &c.auth) {
@@ -3226,7 +3212,7 @@ mod tests {
             };
             assert_eq!(tone(&disabled, assistant), ProviderTone::Disabled);
             assert_eq!(tone(&codex, assistant), ProviderTone::Ready);
-            let missing = Catalog::Failed("Missing".into());
+            let missing = Catalog::Blocked(Blocked::Missing);
             assistant.catalogs.insert("codex".into(), missing);
             assert_eq!(tone(&codex, assistant), ProviderTone::Error);
             assistant.catalogs.insert("codex".into(), Catalog::Checking);
@@ -3238,6 +3224,7 @@ mod tests {
                 version: Some("1.2.3".into()),
                 auth: Auth::SignedIn(Some("ChatGPT".into())),
                 email: None,
+                program: None,
                 home: Some("/work".into()),
                 checked: Instant::now(),
             };

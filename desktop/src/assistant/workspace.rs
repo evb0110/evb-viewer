@@ -600,7 +600,7 @@ pub mod double {
             let overrides = self.page_texts.lock().unwrap();
             let unavailable = self.unavailable_pages.lock().unwrap();
             let incomplete = self.incomplete_pages.lock().unwrap();
-            Ok(pages
+            let result = pages
                 .iter()
                 .map(|&p| {
                     if unavailable.contains(&p) {
@@ -625,7 +625,11 @@ pub mod double {
                         incomplete_text: incomplete.contains(&p),
                     }
                 })
-                .collect())
+                .collect();
+            if let Some(user) = self.after_page_read.lock().unwrap().take() {
+                user(&mut self.view.lock().unwrap());
+            }
+            Ok(result)
         }
 
         fn read_page_data(&self, _: &TabView, page: u64, _: &Cancel) -> Result<Value, String> {

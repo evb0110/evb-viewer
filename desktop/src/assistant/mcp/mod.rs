@@ -14,7 +14,7 @@ mod schema;
 
 use super::{
     http::Cancel,
-    scope::{Binding, Scopes, Turn},
+    scope::{Binding, Turn},
     workspace::{Command, Kind, TabView, Workspace, WorkspaceView},
 };
 use flate2::read::GzDecoder;
@@ -368,25 +368,23 @@ impl Identity {
 #[derive(Clone)]
 pub enum Caller {
     External,
-    Internal { scopes: Scopes, session: String },
+    Internal(Turn),
 }
+
+const NO_TURN: &str = "No active assistant turn is bound to the internal EVB MCP session.";
 
 impl Caller {
     fn kind(&self) -> &'static str {
         match self {
             Self::External => "external",
-            Self::Internal { .. } => "internal",
+            Self::Internal(_) => "internal",
         }
     }
 
     fn binding(&self) -> Result<Option<Binding>, String> {
         match self {
             Self::External => Ok(None),
-            Self::Internal { scopes, session } => {
-                scopes.current(session).map(Some).ok_or_else(|| {
-                    "No active assistant turn is bound to the internal EVB MCP session.".into()
-                })
-            }
+            Self::Internal(turn) => turn.binding().map(Some).ok_or_else(|| NO_TURN.into()),
         }
     }
 }
@@ -456,18 +454,23 @@ fn tab_of(params: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn cancelled(cancel: &Cancel) -> Result<(), String> {
-    if cancel.is_cancelled() {
-        Err("MCP HTTP request was aborted.".into())
-    } else {
+impl Context<'_> {
+    /// Check both ways a request can end while the workspace is reading.
+    pub(super) fn check_live(&self) -> Result<(), String> {
+        if self.cancel.is_cancelled() {
+            return Err("MCP HTTP request was aborted.".into());
+        }
+        if let Caller::Internal(turn) = &self.caller
+            && turn.over()
+        {
+            return Err(NO_TURN.into());
+        }
         Ok(())
     }
-}
 
-impl Context<'_> {
     /// The window as this caller may see it.
     fn view(&self, window: Option<u64>) -> Result<WorkspaceView, String> {
-        cancelled(self.cancel)?;
+        self.check_live()?;
         let result = match self.caller.binding()? {
             None => self.workspace.view(window, self.cancel)?,
             Some(binding) => {
@@ -477,7 +480,7 @@ impl Context<'_> {
                 view.project(&binding.guard.tab_id)
             }
         };
-        cancelled(self.cancel)?;
+        self.check_live()?;
         Ok(result)
     }
 
@@ -522,21 +525,21 @@ impl Context<'_> {
             .as_ref()
             .map_or_else(|| tab.guard(), |b| b.guard.clone());
         let edits = command.edits();
-        let turn = match (&binding, &self.caller) {
-            (Some(binding), Caller::Internal { scopes, .. }) => Turn::of(scopes, binding),
-            _ => Turn::default(),
+        let external = Turn::default();
+        let turn = match &self.caller {
+            Caller::Internal(turn) => turn,
+            Caller::External => &external,
         };
         let outcome =
             self.workspace
-                .run(Some(view.window), command, Some(guard), &turn, self.cancel);
-        if edits && let (Some(binding), Caller::Internal { scopes, .. }) = (&binding, &self.caller)
-        {
+                .run(Some(view.window), command, Some(guard), turn, self.cancel);
+        if edits && let Some(binding) = &binding {
             let successor = match &outcome {
                 Ok(outcome) => &outcome.successor,
                 Err(failure) => &failure.successor,
             };
             if let Some(successor) = successor {
-                scopes.adopt(binding, successor);
+                turn.adopt(binding, successor);
             }
         }
         let mut result = outcome.map_err(|failure| failure.message)?.result;
@@ -545,7 +548,7 @@ impl Context<'_> {
         {
             result["activeTabId"] = binding.guard.tab_id.clone().into();
         }
-        cancelled(self.cancel)?;
+        self.check_live()?;
         Ok(result)
     }
 
@@ -565,7 +568,7 @@ impl Context<'_> {
                 id: id.into(),
                 input,
                 dry_run,
-                scoped: matches!(self.caller, Caller::Internal { .. }),
+                scoped: matches!(self.caller, Caller::Internal(_)),
                 edits: !template(id)
                     .is_some_and(|t| matches!(t["risk"].as_str(), Some("read" | "navigate"))),
             },
@@ -612,7 +615,7 @@ impl Context<'_> {
             index..occurrence,
             self.cancel,
         )?;
-        cancelled(self.cancel)?;
+        self.check_live()?;
         let missing =
             || format!("{id} could not find occurrence {occurrence} of \"{text}\" on page {page}.");
         let hit = results
@@ -621,7 +624,7 @@ impl Context<'_> {
             .filter(|hit| u64::from(hit.page_number) == page && hit.page_match_index == index)
             .ok_or_else(missing)?;
         let data = self.workspace.read_page_data(&tab, page, self.cancel)?;
-        cancelled(self.cancel)?;
+        self.check_live()?;
         let found = markup::place(data, hit)?.ok_or_else(missing)?;
         input["page"] = page.into();
         input["occurrence"] = occurrence.into();
@@ -654,7 +657,7 @@ impl Context<'_> {
                     with_text += 1;
                 }
             }
-            cancelled(self.cancel)?;
+            self.check_live()?;
         }
         let status = match (total, with_text) {
             (0, _) => "unknown",
@@ -707,7 +710,7 @@ impl Context<'_> {
             return Err(format!("Page labels are not ready for tab {}.", tab.tab_id));
         };
         let snapshot = labels.agent_snapshot(total as usize);
-        cancelled(self.cancel)?;
+        self.check_live()?;
         Ok(snapshot)
     }
 
@@ -730,7 +733,7 @@ impl Context<'_> {
             .filter(|n| n.is_finite() && *n >= 0.0)
             .map_or(0, |n| n.trunc() as usize);
         let texts = self.workspace.read_pages(&tab, &plan.pages, self.cancel)?;
-        cancelled(self.cancel)?;
+        self.check_live()?;
         let text_status = requested_pages_text_status(&texts, &plan.pages);
         let mut result = Map::new();
         result.insert("tabId".into(), tab.tab_id.clone().into());
@@ -821,7 +824,7 @@ impl Context<'_> {
             result_offset..result_offset.saturating_add(limit),
             self.cancel,
         )?;
-        cancelled(self.cancel)?;
+        self.check_live()?;
         let tool_truncated = window.results.len() > limit;
         let results: Vec<Value> = window
             .results
@@ -1614,7 +1617,7 @@ fn tools_for(caller: &Caller) -> Vec<Value> {
                 c.internal_overrides
                     .get(tool["name"].as_str().unwrap_or_default()),
             ) {
-                (Caller::Internal { .. }, Some(over)) => {
+                (Caller::Internal(_), Some(over)) => {
                     let mut tool = tool.clone();
                     tool["annotations"] = over["annotations"].clone();
                     tool
@@ -1669,7 +1672,7 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
                 // Embedded providers already receive the role prompt, including the safety rules.
                 "instructions": match cx.caller {
                     Caller::External => c.instructions.as_str(),
-                    Caller::Internal { .. } => "Read at most 50 pages per call. If truncated, pass every continuation field returned. For navigation, search and read candidate pages before selecting a destination. Read notes and annotations before updating them. For labels and bookmarks, verify against text and images when uncertain. For DjVu or images, suggest PDF conversion before deep analysis.",
+                    Caller::Internal(_) => "Read at most 50 pages per call. If truncated, pass every continuation field returned. For navigation, search and read candidate pages before selecting a destination. Read notes and annotations before updating them. For labels and bookmarks, verify against text and images when uncertain. For DjVu or images, suggest PDF conversion before deep analysis.",
                 },
                 "_meta": {"evb": {"appName": cx.identity.app_name, "isPackaged": cx.identity.is_packaged,
                     "userDataPath": cx.identity.user_data_path,
@@ -1689,7 +1692,7 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
             let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
             // An embedded provider is limited to the assistant tools even if
             // its CLI ignored the restriction it was launched with.
-            if matches!(cx.caller, Caller::Internal { .. })
+            if matches!(cx.caller, Caller::Internal(_))
                 && !c.assistant_tools.iter().any(|t| t == name)
             {
                 return Some(result_response(

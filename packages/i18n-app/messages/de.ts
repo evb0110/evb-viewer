@@ -1871,6 +1871,8 @@ export default {
                 'Claude Code wurde nicht gefunden. Installieren Sie Claude Code oder legen Sie die claude-Programmdatei für diese Instanz in den Einstellungen fest.',
             piMissing:
                 'Pi wurde nicht gefunden. Installieren Sie Pi oder legen Sie die pi-Programmdatei für diese Instanz in den Einstellungen fest.',
+            signInConfiguredFolder:
+                'Melden Sie sich mit dem für diesen Anbieter eingerichteten Kontoordner an und aktualisieren Sie dann den Status.',
             codexSignIn: 'Codex CLI ist nicht authentifiziert. Führen Sie `{command} login` aus und aktualisieren Sie den Status.',
             codexSignInHome:
                 'Codex CLI ist nicht authentifiziert. Führen Sie `{command} login` mit CODEX_HOME auf {home} aus und aktualisieren Sie den Status.',

@@ -169,13 +169,9 @@ fn strict_contract_matches_typescript_and_discovery_is_compact() {
         old,
         tool(&external, "evb_search_document", json!({"query":"example"}))
     );
-    let scopes = Scopes::default();
     let internal = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes,
-            session: "s".into(),
-        },
+        caller: Caller::Internal(Turn::default()),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -455,6 +451,35 @@ fn bound(scopes: &Scopes, guard: Guard) -> Binding {
 }
 
 #[test]
+fn an_admitted_write_cannot_follow_the_session_to_a_new_turn() {
+    let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+    let scopes = Scopes::default();
+    let guard = fake.view.lock().unwrap().tabs[0].guard();
+    let first = bound(&scopes, guard.clone());
+    let token = scopes.issue(&first.session).unwrap();
+    let request = || Caller::Internal(scopes.authenticate(&token).unwrap());
+    let cx = Context {
+        identity: &identity(),
+        caller: request(),
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    scopes.unbind(&first.session, first.turn);
+    bound(&scopes, guard);
+    let write = json!({"id":"annotation.create_note_at_point","input":{"pageX":0.5,"pageY":0.5}});
+    let late = tool(&cx, "evb_run_action", write.clone());
+    assert_eq!(late["isError"], true, "{late}");
+    assert!(fake.applied.lock().unwrap().is_empty());
+    let current = Context {
+        caller: request(),
+        ..cx
+    };
+    let accepted = tool(&current, "evb_run_action", write);
+    assert_eq!(accepted["structuredContent"]["ok"], true, "{accepted}");
+    assert_eq!(fake.applied.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn an_embedded_turn_sees_and_touches_only_its_own_document() {
     let fake = Fake::new(vec![
         tab("tab-a", "a.pdf", "r1"),
@@ -467,10 +492,7 @@ fn an_embedded_turn_sees_and_touches_only_its_own_document() {
     let binding = bound(&scopes, guard);
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-a".into(),
-        },
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -528,10 +550,7 @@ fn an_embedded_turn_sees_and_touches_only_its_own_document() {
     );
     // Another conversation's token has no turn.
     let other = Context {
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-b".into(),
-        },
+        caller: Caller::Internal(Turn::default()),
         ..cx
     };
     denied(
@@ -546,10 +565,7 @@ fn an_embedded_turn_sees_and_touches_only_its_own_document() {
         a.file_name = Some("other.pdf".into());
     }
     let cx = Context {
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-a".into(),
-        },
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
         ..other
     };
     denied(
@@ -591,15 +607,12 @@ fn go_to_page_without_a_tab_moves_only_the_linked_view_it_was_planned_for() {
     let fake = Fake::new(vec![left, right]);
     let scopes = Scopes::default();
     let guard = fake.view.lock().unwrap().tab("left").unwrap().guard();
-    bound(&scopes, guard);
+    let binding = bound(&scopes, guard);
     let id = identity();
     let cancel = Cancel::default();
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes,
-            session: "chat-a".into(),
-        },
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -679,13 +692,10 @@ fn a_late_effect_after_the_user_switches_documents_is_denied() {
     let id = identity();
     let scopes = Scopes::default();
     let guard = fake.view.lock().unwrap().tab("tab-a").unwrap().guard();
-    bound(&scopes, guard);
+    let binding = bound(&scopes, guard);
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-a".into(),
-        },
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -732,13 +742,10 @@ fn a_turn_goes_on_through_saves_and_reads_what_the_user_changed() {
     let id = identity();
     let scopes = Scopes::default();
     let guard = fake.view.lock().unwrap().tab("tab-a").unwrap().guard();
-    bound(&scopes, guard);
+    let binding = bound(&scopes, guard);
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-a".into(),
-        },
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -771,6 +778,29 @@ fn a_turn_goes_on_through_saves_and_reads_what_the_user_changed() {
 }
 
 #[test]
+fn a_document_read_finishing_after_its_turn_returns_no_text() {
+    let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+    let scopes = Scopes::default();
+    let binding = bound(&scopes, fake.view.lock().unwrap().tabs[0].guard());
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    *fake.after_page_read.lock().unwrap() = Some(Box::new(move |_| {
+        scopes.unbind(&binding.session, binding.turn);
+    }));
+    let read = tool(
+        &cx,
+        "evb_read_action",
+        json!({"id":"document.read_pages","input":{"pages":[1]}}),
+    );
+    assert_eq!(read["isError"], true, "{read}");
+    assert!(!read.to_string().contains("tab-a page 1"));
+}
+
+#[test]
 fn a_cancelled_request_applies_nothing() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
     let cancel = Cancel::default();
@@ -794,13 +824,10 @@ fn an_embedded_turn_is_denied_the_tools_its_cli_was_told_to_drop() {
     let id = identity();
     let scopes = Scopes::default();
     let guard = fake.view.lock().unwrap().tab("tab-a").unwrap().guard();
-    bound(&scopes, guard);
+    let binding = bound(&scopes, guard);
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes,
-            session: "chat-a".into(),
-        },
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -940,10 +967,7 @@ fn an_embedded_write_follows_its_own_successor_and_a_stale_one_changes_nothing()
     let binding = bound(&scopes, guard);
     let cx = Context {
         identity: &id,
-        caller: Caller::Internal {
-            scopes: scopes.clone(),
-            session: "chat-a".into(),
-        },
+        caller: Caller::Internal(Turn::of(&scopes, &binding)),
         workspace: &fake,
         cancel: &cancel,
     };
@@ -1376,11 +1400,8 @@ fn a_failed_write_does_not_take_over_the_edit_made_meanwhile() {
     let id = identity();
     let scopes = Scopes::default();
     let guard = fake.view.lock().unwrap().tab("tab-a").unwrap().guard();
-    let _binding = bound(&scopes, guard.clone());
-    let caller = || Caller::Internal {
-        scopes: scopes.clone(),
-        session: "chat-a".into(),
-    };
+    let binding = bound(&scopes, guard.clone());
+    let caller = || Caller::Internal(Turn::of(&scopes, &binding));
     let write = json!({"id": "bookmarks.update", "input": {"path": [0], "title": "X"}});
     let cancel = Cancel::default();
     let gone = cancel.clone();
