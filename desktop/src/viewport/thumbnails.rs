@@ -1389,21 +1389,23 @@ impl Viewer {
             return;
         }
         use super::pages::{RailKey::*, rail_key};
-        let page = self.page.clamp(1, count);
         let cols = self.rail.columns();
-        let arrow = |page: usize, forward| match (key, forward) {
-            ("down", _) if (page - 1) / cols < (count - 1) / cols => (page + cols).min(count),
-            ("up", _) if page > cols => page - cols,
-            ("down" | "up", _) => page,
-            (_, true) => (page + 1).min(count),
-            (_, false) => page.saturating_sub(1).max(1),
+        let arrow = |page: usize| match key {
+            "right" => (page + 1).min(count),
+            "left" => page.saturating_sub(1).max(1),
+            "down" if (page - 1) / cols < (count - 1) / cols => (page + cols).min(count),
+            "up" if page > cols => page - cols,
+            _ => page,
         };
+        let page = self.page.clamp(1, count);
         let target = match rail_key(key, m) {
-            Some(Extend(forward)) => {
-                let end = self
-                    .rail
-                    .selection
-                    .extend(page, count, |p| arrow(p, forward));
+            Some(Move(_)) if key == "pagedown" => (page + self.rail.page_step()).min(count),
+            Some(Move(_)) if key == "pageup" => page.saturating_sub(self.rail.page_step()).max(1),
+            Some(Move(_)) => arrow(page),
+            Some(First) => 1,
+            Some(Last) => count,
+            Some(Extend(_)) => {
+                let end = self.rail.selection.extend(page, count, arrow);
                 self.rail.ticked = Some(end);
                 self.rested = false;
                 self.sidebar_jump(end, cx);
@@ -1418,11 +1420,6 @@ impl Viewer {
                 cx.stop_propagation();
                 return;
             }
-            Some(Move(step @ (1 | -1))) => arrow(page, step > 0),
-            Some(Move(step)) if step > 0 => (page + self.rail.page_step()).min(count),
-            Some(Move(_)) => page.saturating_sub(self.rail.page_step()).max(1),
-            Some(First) => 1,
-            Some(Last) => count,
             None => return,
         };
         self.rail.selection.move_cursor(target);

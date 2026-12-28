@@ -785,6 +785,7 @@ fn docx_reads_one_revision_even_if_the_pdf_changes_between_catalog_windows() {
 fn output_source(check: &Check) -> crate::output::Source {
     let pages = boxes(check);
     crate::output::Source {
+        preview: None,
         originals: Vec::new(),
         grant: crate::application::grant::Grant::acquire(current(check)).unwrap(),
         destination: check.edits.source(),
@@ -1239,7 +1240,7 @@ fn image_export_active_job_summary_names_the_actual_document() {
         };
         let mut saw_active = false;
         let result = export.run(
-            &source,
+            source.clone(),
             export
                 .choose(
                     &source,
@@ -1505,6 +1506,7 @@ fn a_converted_pdf_that_the_system_touches_keeps_all_that_is_made_for_it() {
         let fixture = "../tests/fixtures/djvu/sources/searchable-mixed-dpi.djvu";
         fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture), &djvu).unwrap();
         let source = output::Source {
+            preview: None,
             originals: Vec::new(),
             grant: Grant::acquire(djvu.clone()).unwrap(),
             destination: djvu,
@@ -1524,7 +1526,7 @@ fn a_converted_pdf_that_the_system_touches_keeps_all_that_is_made_for_it() {
         let strings = crate::shell::catalog::Strings::default();
         let chosen = export.choose(&source, pdf, &strings).unwrap();
         let stop = crate::jobs::Stop::default();
-        let made = export.run(&source, chosen, &stop, &strings, &mut |_, _| {});
+        let made = export.run(source, chosen, &stop, &strings, &mut |_, _| {});
         assert!(matches!(made, output::Outcome::Saved { .. }));
         // The conversion itself is done with the file when it opens.
         let opened = Grant::acquire(pdf.to_owned()).unwrap();
@@ -7604,6 +7606,8 @@ fn reply_free_markup_creation_edit_and_undo_stay_on_one_object() {
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn reply_free_namesakes_survive_undo_and_external_renumbering() {
     let write = |path: &Path, refs: &str| {
+        // Recovery identifies the page by its paint, independently of the replaced annotation.
+        let paint = "0 0 0 rg 10 10 20 20 re f";
         let mark = |text: &str| {
             format!(
                 "<< /Type /Annot /Subtype /Highlight /NM (M) /Rect [30 120 180 140] /Contents ({text}) >>"
@@ -7615,10 +7619,11 @@ fn reply_free_namesakes_survive_undo_and_external_renumbering() {
                 "<< /Type /Catalog /Pages 2 0 R >>".into(),
                 "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
                 format!(
-                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [{refs}] >>"
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Contents 6 0 R /Annots [{refs}] >>"
                 ),
                 mark("Original"),
                 mark("Survivor"),
+                format!("<< /Length {} >>\nstream\n{paint}\nendstream", paint.len()),
             ],
         );
     };

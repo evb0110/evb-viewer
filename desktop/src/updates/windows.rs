@@ -272,7 +272,7 @@ impl Installer for Windows {
             "channel": match request.channel { Channel::Stable => "stable", Channel::Nightly => "nightly" },
             "cohort": request.cohort,
         });
-        if let Some(on) = request.native_nightly {
+        if let Some(on) = request.handoff_nightly() {
             manifest["native_nightly"] = on.into();
         }
         let copy = || -> io::Result<File> {

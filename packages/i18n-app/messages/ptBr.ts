@@ -147,6 +147,7 @@ export default {
             useMixedOutput: 'Usar saída mista',
             delete: 'Excluir a zona selecionada',
             resizeHandle: 'Redimensionar a zona ({direction})',
+            added: 'Zona adicionada. Use as setas para movê-la.',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'canto superior esquerdo',
@@ -921,6 +922,7 @@ export default {
         copyMessageCopied: 'Copiado',
         working: 'Trabalhando',
         toolPhaseFailed: 'Falhou',
+        toolPhaseUnconfirmed: 'Não confirmado',
         turnRetry: 'Tentar novamente',
         changeModel: 'Trocar modelo',
         work: {
@@ -1573,6 +1575,9 @@ export default {
             compact: 'Compacto',
             quarterResolution: 'Um quarto da resolução',
             sourceDetailCompact: 'Compacto com detalhes de origem',
+            adaptiveSmall: 'Ajusta a qualidade da imagem em cada página para reduzir o PDF.',
+            adaptiveText: 'Mantém o texto pesquisável quando possível e adapta as imagens a cada página.',
+            jpegHint: 'Dimensões fixas em pixels com compressão JPEG.',
             sourceDetailCompactDescription:
                 'Preserva os detalhes das imagens em um PDF pequeno. O texto original é omitido; execute OCR após a exportação para tornar o PDF pesquisável.',
             sourceDetailCompactSizeNote: 'O tamanho final depende do documento.',
@@ -1607,6 +1612,22 @@ export default {
         pageInteractionFailed: 'Não foi possível carregar os links e as interações com as anotações da página {page}.',
     },
     print: {
+        previewFailed: 'Não foi possível carregar a prévia.',
+        djvuNote: 'A conversão pode causar perda de texto ou favoritos.',
+        exportPdf: 'Exportar PDF…',
+        printLayout: 'Imprimir este layout…',
+        ownSize: 'Tamanho original',
+        size: 'Tamanho da página',
+        editable: 'Manter editável',
+        planFailed: 'Não foi possível criar o PDF porque a preparação das páginas selecionadas falhou.',
+        missing: 'Não é possível mostrar um campo ou uma marca na página {page}. Mantenha o PDF editável ou escolha outras páginas.',
+        marks: 'Anotações e campos',
+        printable: 'Aparências imprimíveis',
+        composedNote:
+            'Marcas não imprimíveis, comentários e respostas, links, marcadores, anexos, campos interativos e assinaturas são omitidos. Camadas ocultas podem permanecer.',
+        sourcePages: 'Páginas {left} e {right}',
+        sheet: 'Folha {page} de {total}',
+        tryPreview: 'Tentar novamente',
         title: 'Imprimir',
         dialogDescription: 'Escolha quais páginas e layout imprimir antes de abrir a caixa de diálogo do sistema.',
         action: 'Imprimir...',
@@ -2388,6 +2409,7 @@ export default {
             other: 'Excluir {count} marcadores selecionados',
         }),
         defaultPageTitle: 'Página {page}',
+        moved: 'Marcadores movidos',
         removed: 'Marcador removido',
         removedMany: plural({
             one: '{count} marcador removido',

@@ -91,6 +91,15 @@ pub(crate) enum PageData {
 }
 
 impl PageData {
+    pub fn decode_for_page(data: Value, geometry: Option<([f64; 4], u16)>) -> Option<Self> {
+        let mut reply = Self::decode(data)?;
+        if let (Self::Text(text), Some((view, turn))) = (&mut reply, geometry) {
+            text.index_search(view);
+            text.place_zones(view, turn);
+        }
+        Some(reply)
+    }
+
     pub fn decode(mut data: Value) -> Option<Self> {
         if data.get("op").and_then(Value::as_str) == Some("page-text") {
             return Inventory::from_data(data).ok().map(Self::Text);
@@ -606,6 +615,15 @@ impl Layer {
         };
         self.pending = Some((request_id, number, read));
         Some(query)
+    }
+
+    /// Even pages read solely for an offscreen selection can later become visible.
+    pub fn pending_text_box(&self, pages: &[crate::layout::PageBox]) -> Option<([f64; 4], u16)> {
+        let (_, number, Read::Text) = self.pending? else {
+            return None;
+        };
+        let view = pages.get(number.checked_sub(1)?)?.view_box;
+        Some((view, turn_of(&self.djvu_turns, number)))
     }
 
     /// Reads a DjVu page's text anew and answers, as its view session would.
@@ -1264,9 +1282,13 @@ impl Layer {
 
     /// The text of a page, while it is placed or the selection keeps it.
     pub fn resident(&self, number: usize) -> Option<&Inventory> {
+        self.resident_arc(number).map(Arc::as_ref)
+    }
+
+    pub fn resident_arc(&self, number: usize) -> Option<&Arc<Inventory>> {
         match self.pages.get(&number).map(|p| &p.state) {
-            Some(State::Ready(text)) => Some(text.as_ref()),
-            _ => self.retained.get(&number).map(Arc::as_ref),
+            Some(State::Ready(text)) => Some(text),
+            _ => self.retained.get(&number),
         }
     }
 

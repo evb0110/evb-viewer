@@ -22,7 +22,7 @@ use crate::{
     },
     ui::{self, tokens},
     workspace::{
-        checkpoint::TabState,
+        checkpoint::{ScanCheckpoint, TabState},
         close::{Changes, Scope},
         document::{self, SharedDocument},
         navigation::{self, Distance, History, Step},
@@ -224,6 +224,7 @@ pub struct ViewState {
     search: Option<super::find::Repeat>,
     /// The scan cleanup workspace stands in for the pages (`surfaceMode: 'scan-cleanup'`).
     scan: bool,
+    scan_review: Option<ScanCheckpoint>,
 }
 
 impl super::HeldView {
@@ -314,6 +315,7 @@ impl ViewState {
             history: History::default(),
             sidebar: None,
             search: None,
+            scan_review: tab.scan_review.clone(),
             scan: tab.surface_mode.as_deref() == Some("scan-cleanup"),
         }
     }
@@ -331,6 +333,7 @@ impl ViewState {
             sidebar: None,
             search: None,
             scan: false,
+            scan_review: None,
         }
     }
 }
@@ -352,6 +355,7 @@ pub(crate) fn opening_state(
             .map(|name| shown(&name.to_string_lossy()).into_owned()),
         requires_save_as_on_first_save: owner.filter(|owner| owner.requires_save_as).map(|_| true),
         was_encrypted: owner.map(|owner| owner.protected),
+        scan_review: view.and_then(|v| v.scan_review.clone()),
         current_page: view.map(|v| v.page as u64),
         zoom: view.map(|v| match v.zoom {
             Zoom::Manual(z) => z,
@@ -1388,6 +1392,7 @@ impl Viewer {
                 .map(|s| (s.open, s.text.clone(), s.selected, s.panel, s.search_scope)),
             search: None,
             scan: self.scan_open(),
+            scan_review: None,
         }
     }
 
@@ -1454,7 +1459,7 @@ impl Viewer {
         if shared.is_some_and(|s| s.requires_save_as) {
             return None;
         }
-        let (path, view) = if let Some(document) = &self.document {
+        let (path, mut view) = if let Some(document) = &self.document {
             let path =
                 shared.map_or_else(|| document.grant.path.clone(), SharedDocument::destination);
             (path, self.persisted_view(false).0)
@@ -1483,6 +1488,7 @@ impl Viewer {
                 shown
             }
         };
+        view.scan_review = None;
         Some(crate::workspace::session::ClosedTab { path, title, view })
     }
 
@@ -1552,6 +1558,11 @@ impl Viewer {
     /// The view as the window's checkpoint records it.
     pub fn checkpoint_tab(&self, tab: &str, pane: &str, cx: &gpui::App) -> TabState {
         let mut state = self.shown_state(tab, pane, cx);
+        if let Some(owner) = self.shared() {
+            state.scan_review = owner.read(cx).scan_checkpoint();
+        } else if let Some(tab) = &self.tab.restoring {
+            state.scan_review.clone_from(&tab.scan_review);
+        }
         if let Some(path) = self.shared().and_then(|doc| doc.read(cx).clean_picture()) {
             state.picture = true;
             state.source_ref = Some(path.to_string_lossy().into_owned());
@@ -1733,6 +1744,13 @@ impl Viewer {
             let joins_at = self.tab.joins_at;
             shared.update(cx, |shared, cx| {
                 shared.adopt_grant(&grant);
+                if shared.views() == 0 {
+                    let pending = self.tab.pending_view.as_ref().filter(|_| !replaced);
+                    shared.start_scan_review(
+                        pending.and_then(|v| v.scan_review.clone()),
+                        &document.revision,
+                    );
+                }
                 if joins_at.is_none_or(|generation| generation == shared.generation) {
                     shared.set_pages(pages);
                     shared.import(cx);
@@ -1917,6 +1935,7 @@ impl Viewer {
         };
         self.end_dropped_commit(cx);
         self.invalidate_optimize(cx);
+        self.refresh_pdf(false, cx);
         let was_editable = self.editable();
         if let Some(document) = &mut self.document {
             if generation != self.tab.generation
@@ -2424,6 +2443,7 @@ impl Viewer {
         };
         self.clear_quiet();
         self.wheel.fence();
+        let before = self.scroll;
         let mut anchor = Anchor::page_start(target.sheet);
         if let (Some(point), Some(page)) = (target.point, self.displayed_box(target.sheet)) {
             let clamped = [0, 1].map(|i| {
@@ -2459,6 +2479,8 @@ impl Viewer {
         );
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
+            "sheet": target.sheet, "fromPage": live.page, "fromSheet": live.sheet,
+            "distancePx": (self.scroll.left - before.left).hypot(self.scroll.top - before.top),
             "pageY": anchor.page_y_fraction}),
         );
         cx.notify();
@@ -6341,6 +6363,90 @@ pub(super) mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|_, cx| viewer.update(cx, |v, _| v.viewport = (1000.0, 760.0)));
         (dir, path, viewer, cx)
+    }
+
+    #[gpui::test]
+    fn a_scan_review_follows_the_open_tab_but_not_a_new_open(cx: &mut gpui::TestAppContext) {
+        let (dir, path, viewer, cx) = open_remembering("scan-review", cx);
+        let owner = cx.read(|cx| viewer.read(cx).shared().unwrap().clone());
+        cx.update(|_, cx| owner.update(cx, |d, cx| d.open_scan(6, cx)));
+        cx.run_until_parked();
+        let (checkpoint, linked) = cx.update(|window, cx| {
+            owner.update(cx, |d, cx| {
+                d.edit_scan(
+                    6,
+                    |o| {
+                        o.edit_page(2, |p| {
+                            p.excluded = true;
+                            p.manual_split = Some(crate::scan::settings::Split {
+                                x_normalized: 0.494,
+                                rotation_degrees: 0,
+                            });
+                        })
+                    },
+                    cx,
+                );
+                d.flush_scan_preferences_sync(cx);
+            });
+            let seed = viewer.read(cx).linked_seed(cx).unwrap();
+            let linked = cx.new(|cx| Viewer::tab(test_options(), seed, window, cx));
+            let cp = viewer.read(cx).checkpoint_tab("review", "pane", cx);
+            viewer.update(cx, |v, cx| v.detach(false, cx));
+            (serde_json::to_vec(&cp).unwrap(), linked)
+        });
+        cx.run_until_parked();
+        let (resume, upgraded, fresh) = cx.update(|_, cx| {
+            let shared = linked.read(cx).shared().unwrap().read(cx);
+            assert!(shared.scan.options.page(2).excluded);
+            let cp: TabState = serde_json::from_slice(&checkpoint).unwrap();
+            let resume = ViewState::from_checkpoint(&cp);
+            let mut legacy: serde_json::Value = serde_json::from_slice(&checkpoint).unwrap();
+            legacy.as_object_mut().unwrap().remove("scanReview");
+            let upgraded = ViewState::from_checkpoint(&serde_json::from_value(legacy).unwrap());
+            let fresh = linked.read(cx).closed_tab_record(cx).unwrap().view;
+            linked.update(cx, |v, cx| v.detach(false, cx));
+            (resume, upgraded, fresh)
+        });
+        cx.run_until_parked();
+        let hash = crate::preview_cache::hash_file(&path).unwrap();
+        let settings = crate::scan::preferences::path(&dir);
+        fs::write(&settings, json!({"schemaVersion":2,"settings":{},"documentOverrides":{
+            hash: {"lastUsedAtMs":1, "overrides":{"2":{"rotationDegrees":0,"layoutOverride":"auto",
+                "excluded":true, "manualSplit":{"xNormalized":0.494,"rotationDegrees":0}}}}
+        }}).to_string()).unwrap();
+        let readers = cx.read(|cx| cx.global::<session::Session>().readers.clone());
+        for (view, expected) in [(upgraded, false), (resume, true), (fresh, false)] {
+            // A fresh reader opens its own file. A split-pane clone deliberately lacks that handle.
+            let opened = Opened::open(path.clone(), None, readers.clone(), None).unwrap();
+            let tab = cx.update(|window, cx| {
+                let seed = TabSeed {
+                    initial: Some(Ok(opened)),
+                    path: Some(path.clone()),
+                    view: Some(view),
+                    ..Default::default()
+                };
+                cx.new(|cx| Viewer::tab(test_options(), seed, window, cx))
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                tab.read(cx)
+                    .shared()
+                    .unwrap()
+                    .clone()
+                    .update(cx, |d, cx| d.open_scan(6, cx))
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let p = tab.read(cx).shared().unwrap().read(cx).scan.options.page(2);
+                assert_eq!(p.excluded, expected);
+                assert_eq!(
+                    p.manual_split.map(|s| s.x_normalized),
+                    expected.then_some(0.494)
+                );
+                tab.update(cx, |v, cx| v.detach(false, cx));
+            });
+        }
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

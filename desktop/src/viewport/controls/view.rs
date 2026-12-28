@@ -1327,8 +1327,9 @@ impl Viewer {
                     btn.child(
                         div()
                             .text_color(theme.text)
-                            .whitespace_nowrap()
-                            .child(self.page.to_string()),
+                            .min_w_0()
+                            .truncate()
+                            .child(page),
                     )
                 });
             let press: Press = Rc::new(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
@@ -3180,6 +3181,14 @@ impl Viewer {
         }
         let toast = update::toast(cx)?;
         let seq = toast.seq;
+        let click = |command| {
+            let shown = update::offer_frame(cx);
+            move |_: &mut Window, cx: &mut App| {
+                if update::toast(cx).is_some_and(|t| t.seq == seq) {
+                    update::perform_shown(command, &shown, cx);
+                }
+            }
+        };
         let id = match &toast.kind {
             update::UpdateToastKind::UpToDate(update::UpToDateStatus::Current { .. }) => {
                 "app-update-current".to_owned()
@@ -3202,7 +3211,7 @@ impl Viewer {
                     ToastAction::new(
                         "download-update",
                         strings.text(command.label(cx)).to_owned(),
-                        move |_, cx| update::perform(command, cx),
+                        click(command),
                     )
                     .primary(),
                 )
@@ -3224,7 +3233,7 @@ impl Viewer {
                     ToastAction::new(
                         "install-update",
                         strings.text(update::Command::Install.label(cx)).to_owned(),
-                        |_, cx| update::perform(update::Command::Install, cx),
+                        click(update::Command::Install),
                     )
                     .primary(),
                 );
@@ -3232,7 +3241,7 @@ impl Viewer {
                     Some(other) => item.action(ToastAction::new(
                         "other-update",
                         strings.text(other.label(cx)).to_owned(),
-                        move |_, cx| update::perform(other, cx),
+                        click(other),
                     )),
                     None => item,
                 }
@@ -3281,7 +3290,10 @@ impl Viewer {
                     Some(description),
                     Some(details),
                 );
-                if let Some(command) = retry {
+                if let Some(command) = retry
+                    && (command != update::Command::Install
+                        || matches!(update::offer_frame(cx), Some(update::StateSummary::Ready { version: ready }) if Some(&ready) == version.as_ref()))
+                {
                     let label = match command {
                         update::Command::DownloadPage => command.label(cx),
                         _ => "common.retry",
@@ -3289,7 +3301,7 @@ impl Viewer {
                     err = err.action(ToastAction::new(
                         "retry-update",
                         strings.text(label).to_owned(),
-                        move |_, cx| update::perform(command, cx),
+                        click(command),
                     ));
                 }
                 // The app may have been away for minutes, so the reader need not be there.
@@ -4252,6 +4264,7 @@ impl Viewer {
         };
         match &dialog.panel {
             Panel::Updates { selected } => {
+                self.controls.shown_update = update::offer_frame(cx);
                 let presentation = update::dialog_presentation(cx);
                 let selected_index = (*selected).and_then(|action| {
                     presentation
@@ -4319,9 +4332,13 @@ impl Viewer {
                     .child(body);
                 for item in presentation.actions {
                     let action = item.action;
+                    let shown = self.controls.shown_update.clone();
                     let on_press = {
                         let entity = entity.clone();
                         move |window: &mut Window, cx: &mut App| {
+                            if shown != update::offer_frame(cx) {
+                                return;
+                            }
                             entity.update(cx, |viewer, cx| {
                                 viewer.perform_updates_action(action, window, cx)
                             });
@@ -4748,6 +4765,8 @@ fn recent_reveal_presentation(
 #[cfg(test)]
 #[path = "chrome_layout_tests.rs"]
 mod chrome_layout_tests;
+#[cfg(test)]
+pub(in crate::viewport) use chrome_layout_tests::capture_text;
 
 #[cfg(test)]
 mod tests {
@@ -5173,7 +5192,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn back_skips_the_top_page_even_when_the_indicator_shows_the_next_page(
+    fn back_returns_to_the_start_of_the_sheet_when_the_indicator_advances(
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::workspace::navigation;
@@ -5220,7 +5239,18 @@ mod tests {
                 let viewer = view.read(cx);
                 assert_eq!((viewer.page, viewer.live_anchor().page), (3, 2));
                 let back = Action::Reader(Command::NavigateBack);
-                assert_eq!(back.state(viewer.focus_state(window, cx)).enabled, earlier);
+                assert!(back.state(viewer.focus_state(window, cx)).enabled);
+            });
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            assert!(tree.contains("Back to page \u{2068}2\u{2069}"));
+            let back = cx.debug_bounds("navigate-back").unwrap();
+            cx.simulate_click(back.center(), gpui::Modifiers::default());
+            settle(cx);
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert_eq!(viewer.page, 2);
+                let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+                assert!(viewer.scroll.top <= rect.top + 1.);
             });
             if earlier {
                 let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
@@ -5230,7 +5260,12 @@ mod tests {
                 cx.run_until_parked();
                 assert_eq!(cx.read(|cx| view.read(cx).page), 1);
             } else {
-                assert!(cx.debug_bounds("navigate-back").is_none());
+                // Forward is possible now, so both buttons stay and Back is only disabled.
+                cx.update(|window, cx| {
+                    let back = Action::Reader(Command::NavigateBack);
+                    let focus = view.read(cx).focus_state(window, cx);
+                    assert!(!back.state(focus).enabled);
+                });
             }
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -6381,6 +6416,122 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_second_windows_old_download_button_cannot_accept_a_new_offer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::application::update::{Command, StateSummary, UpdateToastKind, test_support};
+
+        struct Surface;
+        impl gpui::Render for Surface {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+        let offer = |v: &str, cx: &mut App| {
+            test_support::set_state(StateSummary::Available { version: v.into() }, cx);
+            test_support::emit_toast(UpdateToastKind::OfferAvailable { version: v.into() }, cx);
+        };
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(StateSummary::Idle, cx);
+            offer("0.2.1", cx);
+        });
+        let (_first, first) = cx.add_window_view(|_, _| Surface);
+        let first = first.update(|window, _| window.window_handle());
+        let (_second, second) = cx.add_window_view(|_, _| Surface);
+        let old = second.update(|_, cx| Viewer::update_toast(false, cx).unwrap());
+        second.update(|_, cx| first.update(cx, |_, _, cx| offer("0.2.2", cx)).unwrap());
+        second.update(|window, cx| {
+            (old.actions[0].on_click)(window, cx);
+            assert!(test_support::performed(cx).is_empty());
+            let current = Viewer::update_toast(false, cx).unwrap();
+            (current.actions[0].on_click)(window, cx);
+            assert_eq!(test_support::performed(cx), [Command::Download]);
+        });
+    }
+
+    #[gpui::test]
+    fn a_failed_update_image_opener_still_reports_the_error_when_idle(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use update::{Origin, StateSummary, test_support};
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(
+                StateSummary::Rechecking {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            test_support::set_way(evb_desktop::updates::Way::Administrator, cx);
+            test_support::simulate_event(
+                evb_desktop::updates::Event::InstallBlocked(
+                    evb_updater::Problem::NotOpened,
+                    "cannot launch opener".into(),
+                ),
+                StateSummary::Idle,
+                Origin::Manual,
+                false,
+                true,
+                false,
+                cx,
+            );
+            let error =
+                Viewer::update_toast(false, cx).expect("the reader needs the failure reason");
+            assert_eq!(error.tone, ToastTone::Error);
+            assert_eq!(error.lifetime, ToastLifetime::Persistent);
+            assert!(
+                error
+                    .description
+                    .as_deref()
+                    .is_some_and(|text| !text.is_empty())
+            );
+            assert!(error.actions.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn a_failed_update_preference_retry_is_bound_to_the_original_ready_version(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::application::update::{Command, StateSummary, test_support};
+        let (dir, _view, cx) = crate::viewport::tab::tests::editable_tab("update-retry", cx);
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join("settings.json");
+        cx.update(|_, cx| {
+            cx.set_global(Settings::load(Some(profile.path())));
+            test_support::install_mock(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            test_support::native_build(true, cx);
+            std::fs::write(&file, b"external edit").unwrap();
+            update::perform(Command::Install, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let retry = Viewer::update_toast(false, cx).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.2.2".into(),
+                },
+                cx,
+            );
+            (retry.actions[0].on_click)(window, cx);
+            assert!(Viewer::update_toast(false, cx).unwrap().actions.is_empty());
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(test_support::performed(cx).is_empty());
+            assert_eq!(cx.global::<Settings>().native_nightly(), None);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn update_toasts_match_stable_actions_tones_and_never_overlap_modal(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -7341,6 +7492,41 @@ mod tests {
                 cx,
             );
             view.update(cx, |viewer, cx| {
+                assert!(viewer.open_updates_dialog(window, cx));
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // Another window changes the offer before this one repaints.
+        cx.update(|window, cx| {
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.1.639".into(),
+                },
+                cx,
+            );
+            view.update(cx, |viewer, cx| {
+                for key in ["enter", "shift-tab", "space", "escape"] {
+                    assert!(viewer.shell_key(
+                        &gpui::KeyDownEvent {
+                            keystroke: gpui::Keystroke::parse(key).unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx
+                    ));
+                    if key == "shift-tab" {
+                        assert!(matches!(
+                            viewer.controls.dialog.as_ref().unwrap().panel,
+                            Panel::Updates { selected: Some(_) }
+                        ));
+                    }
+                }
+                assert!(!viewer.updates_dialog_open());
+                assert_eq!(
+                    test_support::performed(cx),
+                    [UpdateCommand::Cancel, UpdateCommand::Defer]
+                );
                 assert!(viewer.open_updates_dialog(window, cx));
             });
         });
