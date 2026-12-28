@@ -3345,6 +3345,31 @@ mod tests {
     use crate::shell::catalog::{LANGUAGES, Strings};
 
     #[gpui::test]
+    fn failed_reload_keeps_the_confirmed_update_channel(cx: &mut gpui::TestAppContext) {
+        let mut choices = Vec::new();
+        for on in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            cx.update(|cx| {
+                cx.set_global(Settings::load(Some(dir.path())));
+                test_support::install_mock(StateSummary::Idle, cx);
+                test_support::native_build(!on, cx);
+                choose_nightly(on, cx);
+            });
+            cx.run_until_parked();
+            cx.update(|cx| {
+                assert_eq!(Settings::load(Some(dir.path())).native_nightly(), Some(on));
+                test_support::set_state(StateSummary::Idle, cx);
+                std::fs::rename(&file, dir.path().join("saved")).unwrap();
+                std::fs::create_dir(&file).unwrap();
+                Settings::reload(cx);
+                choices.push((nightly_choice(cx), Command::Check.enabled(cx)));
+            });
+        }
+        assert_eq!(choices, [(Some(false), true), (Some(true), true)]);
+    }
+
+    #[gpui::test]
     fn replacing_ready_while_saving_nightly_needs_a_fresh_install_click(
         cx: &mut gpui::TestAppContext,
     ) {
