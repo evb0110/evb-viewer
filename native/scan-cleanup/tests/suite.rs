@@ -16,6 +16,9 @@ mod oversized_selection;
 #[path = "suite/page_requests.rs"]
 mod page_requests;
 
+#[path = "suite/printed_edges.rs"]
+mod printed_edges;
+
 #[path = "suite/split_real_fixtures.rs"]
 mod split_real_fixtures;
 

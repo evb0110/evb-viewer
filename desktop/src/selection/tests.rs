@@ -2057,6 +2057,78 @@ fn dense_visible_page_evicts_offscreen_retained_text_instead_of_becoming_unselec
 }
 
 #[test]
+fn page_level_evidence_warns_only_when_copying_the_whole_single_page() {
+    let mut text = page_with_unreadable_text();
+    text.begin(pointer(110., 92.), 1);
+    text.extend(pointer(130., 92.));
+    text.end();
+    let layer::CopyPlan::Immediate(part) = text.copy_plan() else {
+        panic!("expected resident selection")
+    };
+    assert_eq!(part.text, "😀");
+    assert_eq!(part.problems.count, 0);
+    assert!(text.select_all_document(1));
+    let layer::CopyPlan::Immediate(all) = text.copy_plan() else {
+        panic!("expected resident page")
+    };
+    assert_eq!(all.text, "A😀");
+    assert_eq!(all.problems.count, 1);
+}
+
+#[test]
+fn copy_evidence_survives_inventory_and_search_projection() {
+    use crate::search::text::{PageText, ViewBox, page_text};
+    for (key, value) in [
+        ("hasUncountedText", json!(true)),
+        ("unmappedGlyphs", json!(2)),
+        ("hasUnsupportedActualText", json!(true)),
+        ("hasUnmappedText", json!(true)),
+        ("unmappedGlyphs", json!(0)),
+    ] {
+        let mut data = corpus()["emoji"].take();
+        data["content"][key] = value.clone();
+        let expected = value != 0;
+        let page = Inventory::from_data(data).unwrap();
+        assert_eq!(page.incomplete(), expected, "{key}");
+        let PageText::Text { incomplete, .. } = page_text(
+            page.content.as_ref(),
+            ViewBox::from_view([0., 0., 612., 792.]),
+        ) else {
+            panic!("readable text lost for {key}")
+        };
+        assert_eq!(incomplete, expected, "{key}");
+    }
+}
+
+#[test]
+fn copy_skips_the_untouched_edge_even_with_a_cold_middle_page() {
+    let mut text = layer::Layer::default();
+    text.place([placed(1), placed(3)].into_iter());
+    for page in [1, 3] {
+        assert_eq!(
+            text.request(page as u64, page),
+            Some(text_query(page as u32))
+        );
+        text.receive(page as u64, Some(layer::PageData::Text(inventory("emoji"))));
+    }
+    text.begin(pointer(101., 92.), 1);
+    assert!(text.extend(pointer(101., 92. + 2. * 812.)));
+    text.end();
+    let layer::CopyPlan::Portioned(req) = text.copy_plan() else {
+        panic!("expected streaming")
+    };
+    assert_eq!(req.last_page, 2);
+    assert_eq!(req.last_offset, None);
+}
+
+fn complete(text: impl Into<String>) -> copy::CopyPage {
+    copy::CopyPage {
+        text: text.into(),
+        incomplete: false,
+    }
+}
+
+#[test]
 fn copy_in_portions_streams_2000_pages_without_double_buffering_and_reports_failures() {
     let mut text = layer::Layer::default();
     text.place([placed(1)].into_iter());
@@ -2076,22 +2148,25 @@ fn copy_in_portions_streams_2000_pages_without_double_buffering_and_reports_fail
     };
     assert_eq!(req.first_page, 1);
     assert_eq!(req.last_page, 2_000);
-    assert_eq!(req.first_text.as_deref(), Some("A😀"));
+    assert_eq!(
+        req.first_text.as_ref().map(|p| p.text.as_str()),
+        Some("A😀")
+    );
 
     let mut chunk_sizes = Vec::new();
     let outcome = copy::copy_in_portions(&req, false, copy::MAX_COPY_BYTES, |chunk, emit| {
         let mut count = 0;
         for p in chunk {
             count += 1;
-            emit(p, Ok(format!("Page {p}")));
+            emit(p, Ok(complete(format!("Page {p}"))));
         }
         assert!((1..=copy::COPY_PORTION_PAGES).contains(&count));
         chunk_sizes.push(count);
         Ok(())
     })
     .unwrap();
-    assert_eq!(outcome.copied_pages, 2_000);
-    assert_eq!(outcome.failed_pages, 0);
+    assert_eq!(outcome.total_pages, 2_000);
+    assert_eq!(outcome.problems.count, 0);
     assert!(!outcome.truncated);
     assert!(chunk_sizes.len() >= 31);
     assert!(outcome.text.starts_with("A😀\nPage 2\n"));
@@ -2103,14 +2178,15 @@ fn copy_in_portions_streams_2000_pages_without_double_buffering_and_reports_fail
             if p == 500 || p == 1500 {
                 emit(p, Err(format!("page {p} unreadable")));
             } else {
-                emit(p, Ok(format!("P{p}")));
+                emit(p, Ok(complete(format!("P{p}"))));
             }
         }
         Ok(())
     })
     .unwrap();
-    assert_eq!(partial.copied_pages, 1_998);
-    assert_eq!(partial.failed_pages, 2);
+    assert_eq!(partial.total_pages - partial.problems.count, 1_998);
+    assert_eq!(partial.problems.count, 2);
+    assert_eq!(partial.problems.runs, [(500, 500), (1500, 1500)]);
     assert!(!partial.truncated);
 
     // Tight byte ceiling sets `truncated = true` instead of silently losing text.
@@ -2118,7 +2194,7 @@ fn copy_in_portions_streams_2000_pages_without_double_buffering_and_reports_fail
     let truncated = copy::copy_in_portions(&req, false, 64, |chunk, emit| {
         for p in chunk {
             requested.push(p);
-            emit(p, Ok(format!("Page {p} body text")));
+            emit(p, Ok(complete(format!("Page {p} body text"))));
         }
         Ok(())
     })
@@ -2144,14 +2220,14 @@ fn copy_full_buffer_never_pulls_another_page() {
             first_offset: 0,
             last_page: pages,
             last_offset: None,
-            first_text: first.map(str::to_owned),
-            last_text: last.map(str::to_owned),
+            first_text: first.map(complete),
+            last_text: last.map(complete),
         };
         let mut requests = 0;
         let result = copy::copy_in_portions(&request, false, cap, |pages, emit| {
             for page in pages {
                 requests += 1;
-                emit(page, Ok("X".into()));
+                emit(page, Ok(complete("X")));
             }
             Ok(())
         })
@@ -2275,8 +2351,8 @@ fn real_engine_proves_links_past_256_and_portioned_multipage_copy() {
     };
     let grant = crate::application::grant::Grant::acquire(book_pdf).unwrap();
     let outcome = copy::copy_file(copy::TextSource::pdf(grant, book_rev), &req, false).unwrap();
-    assert_eq!(outcome.copied_pages, 2_000);
-    assert_eq!(outcome.failed_pages, 0);
+    assert_eq!(outcome.total_pages, 2_000);
+    assert_eq!(outcome.problems.count, 0);
     assert!(!outcome.truncated);
     assert!(outcome.text.starts_with("Book page 1\n"));
     assert!(outcome.text.contains("\nBook page 1000\n"));
@@ -2299,7 +2375,7 @@ fn portioned_copy_refuses_a_replaced_pdf_even_with_cached_text() {
         first_offset: 0,
         last_page: 2,
         last_offset: None,
-        first_text: Some("Old text".to_owned()),
+        first_text: Some(complete("Old text")),
         last_text: None,
     };
     let error =
@@ -2368,13 +2444,13 @@ fn paragraph_copy_across_unloaded_pages_follows_the_selected_text() {
         first_offset: 3,
         last_page: 3,
         last_offset: Some(4),
-        first_text: Some("tail".into()),
-        last_text: Some("head".into()),
+        first_text: Some(complete("tail")),
+        last_text: Some(complete("head")),
     };
     let copy = |middle: &str, collapse| {
         copy::copy_in_portions(&request, collapse, 100, |pages, emit| {
             assert_eq!(pages.collect::<Vec<_>>(), [2]);
-            emit(2, Ok(middle.into()));
+            emit(2, Ok(complete(middle)));
             Ok(())
         })
         .unwrap()
@@ -3371,4 +3447,46 @@ fn partial_painted_cluster_is_not_a_whole_selection() {
     let mut layer = skipped_word_page();
     assert!(!layer.select_accessible((1, 0), (1, 2)));
     assert_eq!(layer.copy_text(), "");
+}
+
+#[test]
+fn page_worker_prepares_pdf_search_and_turned_djvu_geometry_before_delivery() {
+    let mut layer = layer::Layer::default();
+    layer.place([placed(1)].into_iter());
+    layer.request(10, 1).unwrap();
+    let pages = [crate::layout::PageBox {
+        view_box: placed(1).view,
+        rotation: 0,
+        user_unit: 1.,
+    }];
+    let geometry = layer.pending_text_box(&pages);
+    let Some(layer::PageData::Text(text)) =
+        layer::PageData::decode_for_page(corpus()["emoji"].take(), geometry)
+    else {
+        panic!()
+    };
+    assert!(text.search.is_some());
+    assert_eq!(layer.receive(9, None), None);
+    assert!(layer.request(11, 1).is_none());
+    assert_eq!(
+        layer.receive(10, Some(layer::PageData::Text(text))),
+        Some(1)
+    );
+    assert_eq!(layer.resident(1).unwrap().text(), inventory("emoji").text());
+
+    let value = djvu_page(
+        [300, 140],
+        "MARKER",
+        &[("word", 0, "MARKER", [45., 94., 105., 116.])],
+    );
+    let data = json!({"op":"page-text", "value":value});
+    let Some(layer::PageData::Text(text)) =
+        layer::PageData::decode_for_page(data, Some(([0., 0., 140., 300.], 90)))
+    else {
+        panic!()
+    };
+    assert_eq!(
+        text.select(0, 6).unwrap().quads,
+        [[24., 105., 46., 105., 24., 45., 46., 45.]]
+    );
 }

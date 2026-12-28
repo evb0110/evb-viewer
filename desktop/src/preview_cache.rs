@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, File},
+    fs,
     io::{self, Read},
     path::{Path, PathBuf},
     sync::{
@@ -177,29 +177,18 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Streams a document file in 64 KiB chunks to compute its SHA-256 content hash.
+/// Hash the whole document through one handle, including any tail.
 pub(crate) fn hash_file(path: &Path) -> io::Result<String> {
-    hash_reader(File::open(path)?)
-}
-
-/// `hash_file` of what is left to read of `file`.
-pub(crate) fn hash_reader(mut file: impl Read) -> io::Result<String> {
-    let mut hasher = Sha256::new();
+    let mut file = fs::File::open(path)?;
+    let mut hash = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {
-            break;
+            return Ok(crate::store::witness::hex(&hash.finalize()));
         }
-        hasher.update(&buf[..n]);
+        hash.update(&buf[..n]);
     }
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    Ok(hex)
 }
 
 /// Result of opening a document's content-hashed preview cache on a background thread.

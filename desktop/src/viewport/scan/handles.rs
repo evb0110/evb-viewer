@@ -141,6 +141,7 @@ pub(super) struct Handle {
     place: Place,
     focus: FocusHandle,
     _pick: Subscription,
+    just_added: bool,
 }
 
 #[cfg(test)]
@@ -315,6 +316,9 @@ impl Viewer {
                 self.scan_focus_workspace(window, cx);
             }
         }
+        for handle in &mut self.scan.handles {
+            handle.just_added &= handle.focus.is_focused(window);
+        }
         let places = self.scan_handle_places(cx);
         // Also when a new preview moves it, some frames after the key.
         if window.last_input_was_keyboard()
@@ -355,6 +359,7 @@ impl Viewer {
                     place,
                     focus,
                     _pick: pick,
+                    just_added: false,
                 }
             })
             .collect();
@@ -417,6 +422,56 @@ impl Viewer {
         matches!(self.scan_focused_handle(window), Some(Target::ContentBox(at, _)) if at == half)
     }
 
+    pub(super) fn scan_new_zone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = match self.scan.zone_mode {
+            super::ZoneToolMode::Picture => ZoneKind::Picture,
+            super::ZoneToolMode::Fill => ZoneKind::Fill,
+            super::ZoneToolMode::Off => return,
+        };
+        let options = self.scan_options(cx);
+        let page = options.page(self.scan.page);
+        if self.scan_stage_held(cx)
+            || self.scan_awaits_detection(cx)
+            || !self.scan_geometry_matches(&page, cx)
+            || self.scan_dragging()
+        {
+            return;
+        }
+        let (Some(image), Some(stage)) = (self.scan.image, self.scan.preview_ui.stage_bounds)
+        else {
+            return;
+        };
+        let visible = image.intersect(&stage);
+        if visible.is_empty() {
+            return;
+        }
+        let axis = |start: Pixels, length: Pixels, center: Pixels, span: Pixels| {
+            let width = (f64::from(span / length) * 0.25).max(super::overlays::MIN_BOX);
+            (
+                (f64::from((center - start) / length) - width / 2.).clamp(0., 1. - width),
+                width,
+            )
+        };
+        let size = visible.size;
+        let center = visible.center();
+        let (x, w) = axis(image.left(), image.size.width, center.x, size.width);
+        let (y, h) = axis(image.top(), image.size.height, center.y, size.height);
+        let Some(index) = self.scan_add_zone(kind, Area { x, y, w, h }, page.rotation_degrees, cx)
+        else {
+            return;
+        };
+        self.scan_sync_handles(window, cx);
+        if let Some(handle) = self
+            .scan
+            .handles
+            .iter_mut()
+            .find(|h| h.target == Target::Zone(kind, index))
+        {
+            handle.just_added = true;
+            window.focus(&handle.focus, cx);
+        }
+    }
+
     /// The keys of the focused handle. Returns whether it took the key.
     pub(super) fn scan_handle_key(
         &mut self,
@@ -433,6 +488,12 @@ impl Viewer {
         {
             return false;
         }
+        let fresh = self
+            .scan
+            .handles
+            .iter_mut()
+            .find(|h| h.target == target)
+            .is_some_and(|h| std::mem::take(&mut h.just_added));
         let step = if coarse { COARSE_STEP } else { STEP };
         let (dx, dy) = match key {
             "left" => (-step, 0.0),
@@ -447,6 +508,9 @@ impl Viewer {
                 return true;
             }
             "escape" => {
+                if fresh {
+                    self.scan_delete_zone(cx);
+                }
                 self.scan_focus_workspace(window, cx);
                 return true;
             }
@@ -549,6 +613,9 @@ impl Viewer {
                     )))
                     .role(Role::Button)
                     .aria_label(label(handle.target, strings))
+                    .when(handle.just_added, |el| {
+                        el.aria_description(strings.text("scanCleanup.zones.added").to_owned())
+                    })
                     .when(handle.target == Target::Cutter, |el| {
                         el.aria_description(
                             strings.text("scanCleanup.preview.cutterHint").to_owned(),
