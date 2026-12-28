@@ -560,8 +560,7 @@ impl Entry {
             current()?;
             #[cfg(test)]
             drill::point("export-create")?;
-            check()?;
-            fsio::move_to_new(&self.temp, &self.target)?;
+            fsio::move_to_new_checked(&self.temp, &self.target, check)?;
             fsio::sync_install(&self.target)?;
         }
         // A volume that lost the replaced file left no backup. The export is all there is.
