@@ -353,7 +353,10 @@ struct Looks(HashMap<PathBuf, witness::Look<String>>);
 
 impl Looks {
     fn at(files: &[&Entry]) -> Self {
-        let paths = files.iter().flat_map(|file| [&file.target, &file.backup]);
+        let paths = files
+            .iter()
+            .filter(|file| file.staged.is_some())
+            .flat_map(|file| [&file.target, &file.backup]);
         let mut looks: HashMap<_, _> = paths
             .filter_map(|path| {
                 #[cfg(test)]

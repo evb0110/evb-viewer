@@ -207,6 +207,26 @@ fn a_cancelled_verification_stops_reading_and_cleans_the_stage() {
 }
 
 #[test]
+fn stopping_during_staging_does_not_reread_the_original() {
+    let b = Batch::new();
+    let path = b.path("report.pdf");
+    fs::write(&path, b"original").unwrap();
+    let stop = crate::jobs::Stop::default();
+    let result =
+        b.select("report.pdf")
+            .write(&b.store, &|| crate::output::snapshot::check(&stop), |out| {
+                out.write_all(b"partial")?;
+                testing::take_read();
+                stop.stop();
+                Ok(())
+            });
+    assert!(matches!(result, Err(Failure::Failed(e)) if e.kind() == io::ErrorKind::Interrupted));
+    assert_eq!(testing::take_read(), 0);
+    assert_eq!(fs::read(path).unwrap(), b"original");
+    assert_eq!(fs::read_dir(b.dir.path()).unwrap().count(), 3);
+}
+
+#[test]
 fn a_stream_accepts_cancel_only_before_replacement_starts() {
     for (point, saved) in [
         ("export-promote", false),
