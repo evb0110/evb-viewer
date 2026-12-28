@@ -535,6 +535,7 @@ export default {
             failed: 'Não foi possível guardar estas definições. Aplicam-se até fechar o documento.',
         },
         notSavedYet: 'Ainda não foi guardado.',
+        waitingCopyKept: 'A cópia pendente é mantida até poder ser verificada.',
         openResultFailed: 'O PDF limpo não pôde ser aberto',
         outputClosedBeforeSaveAs:
             'Guardar como já não está disponível nesta notificação. Use Guardar como no separador do PDF limpo ou reabra o PDF.',
