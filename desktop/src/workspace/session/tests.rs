@@ -16701,29 +16701,54 @@ fn late_keyboard_password_in_a_hidden_tab(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn late_keyboard_password_waits_for_window_activation(cx: &mut gpui::TestAppContext) {
-    let (root, handle, mut view) = window_of("late-password-window", &[], cx);
-    view.update(|window, _| window.activate_window());
-    view.run_until_parked();
-    view.deactivate_window();
-    view.run_until_parked();
-    let locked = handle
-        .update(&mut view, |w, window, cx| {
-            assert!(!window.is_window_active());
-            let locked = w.active_viewer().unwrap().clone();
-            locked.update(cx, |v, cx| {
-                v.show_password_for_test(root.join("locked.pdf"), false, window, cx);
-            });
-            locked
-        })
-        .unwrap();
-    view.run_until_parked();
-    view.update(|window, cx| {
-        assert!(!locked.read(cx).focus_handle(cx).is_focused(window));
-        window.activate_window();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        for _ in 0..2 {
+            window::open(options.clone(), vec![Seed::blank()], None, cx);
+        }
     });
-    view.run_until_parked();
-    view.update(|window, cx| assert!(locked.read(cx).focus_handle(cx).is_focused(window)));
-    std::fs::remove_dir_all(root).unwrap();
+    cx.run_until_parked();
+    let handles = cx.read(workspaces);
+    let mut first = gpui::VisualTestContext::from_window(handles[0].window(), cx);
+    let mut second = gpui::VisualTestContext::from_window(handles[1].window(), cx);
+    second.deactivate_window();
+    first.update(|window, _| window.activate_window());
+    first.run_until_parked();
+    let ask = |handle: WorkspaceHandle, view: &mut gpui::VisualTestContext| {
+        let locked = handle
+            .update(view, |w, window, cx| {
+                let locked = w.active_viewer().unwrap().clone();
+                locked.update(cx, |v, cx| {
+                    v.show_password_for_test("locked.pdf".into(), false, window, cx);
+                });
+                locked
+            })
+            .unwrap();
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        locked
+    };
+    let a = ask(handles[0], &mut first);
+    first.simulate_input("a");
+    let b = ask(handles[1], &mut second);
+    second.update(|window, cx| {
+        assert!(!window.is_window_active());
+        assert!(!b.read(cx).focus_handle(cx).is_focused(window));
+    });
+    first.update(|window, cx| {
+        assert!(window.is_window_active());
+        assert!(a.read(cx).focus_handle(cx).is_focused(window));
+    });
+    first.simulate_input("b");
+    first.run_until_parked();
+    first.update(|_, cx| assert_eq!(a.read(cx).password_rows(cx)[0], "field:2"));
+    first.deactivate_window();
+    second.update(|window, _| window.activate_window());
+    second.run_until_parked();
+    second.update(|window, cx| window.draw(cx).clear(cx));
+    second.simulate_input("xyz");
+    second.run_until_parked();
+    second.update(|_, cx| assert_eq!(b.read(cx).password_rows(cx)[0], "field:3"));
 }
 
 /// Two tabs with a password question each for the `locked.pdf` of `root`.
