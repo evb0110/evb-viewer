@@ -537,12 +537,14 @@ impl PageLabels {
                 })?
             })
             .or_else(|| {
-                input
-                    .bytes()
-                    .all(|b| b.is_ascii_digit())
-                    .then(|| input.parse::<usize>().ok())
-                    .flatten()
-                    .filter(|page| (1..=total).contains(page))
+                let digits = crate::ui::number_field::page_digits(input)?;
+                if digits != input
+                    && let Some(page) = self.find_in_segments(&digits, false)
+                {
+                    return Some(page);
+                }
+                let page = digits.parse().ok()?;
+                (1..=total).contains(&page).then_some(page)
             })
     }
 }
