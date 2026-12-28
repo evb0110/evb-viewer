@@ -3778,6 +3778,46 @@ mod tests {
     }
 
     #[test]
+    fn only_visible_shapes_are_available_to_the_eraser() {
+        for visible in [true, false] {
+            let square = dictionary! {
+                "Type" => "Annot", "Subtype" => "Square", "F" => 4,
+                "Rect" => rect(20., 20., 120., 60.), "Border" => vec![0.into(), 0.into(), 2.into()],
+            };
+            let line = dictionary! {
+                "Type" => "Annot", "Subtype" => "Line", "F" => 4,
+                "Rect" => rect(10., 10., 190., 90.),
+                "L" => vec![20.into(), 80.into(), 120.into(), 20.into()],
+            };
+            let mut doc = single_page_document(vec![(square, true), (line, true)]);
+            let page = doc.get_pages()[&1];
+            let id = get_page_annots(&doc, page).unwrap()[0]
+                .as_reference()
+                .unwrap();
+            let group = doc.add_object(dictionary! {"Type" => "OCG", "Name" => text("Layer")});
+            doc.get_dictionary_mut(id).unwrap().set("OC", group);
+            let off = if visible {
+                vec![]
+            } else {
+                vec![Object::Reference(group)]
+            };
+            doc.catalog_mut().unwrap().set(
+                "OCProperties",
+                dictionary! {
+                    "OCGs" => vec![Object::Reference(group)],
+                    "D" => dictionary! {"BaseState" => "ON", "OFF" => off}
+                },
+            );
+            let entries = collect_parsed_annotations(&doc, "").unwrap();
+            assert!(matches!(entries[1], PdfAnnotationParseEntry::Shape(_)));
+            assert_eq!(
+                matches!(entries[0], PdfAnnotationParseEntry::Shape(_)),
+                visible
+            );
+        }
+    }
+
+    #[test]
     fn restricted_shapes_and_two_color_closed_arrows_stay_foreign() {
         for flags in [2, 32, 36, 64, 128, 132, 512, 644, 4] {
             let square = dictionary! {

@@ -4936,6 +4936,37 @@ fn a_save_is_refused_while_an_earlier_step_waits_in_the_drive_of_its_file() {
 }
 
 #[test]
+fn deleting_a_highlight_preserves_a_foreign_stamp_with_a_shorter_name() {
+    let highlight = json!({
+        "kind":"highlight", "name":"review ", "pageIndex":0, "objectNumber":7,
+        "generationNumber":0, "subtype":"Highlight", "color":"#ffff00", "opacity":1.0,
+        "quadPoints":[{"left":0.1,"top":0.5,"width":0.3,"height":0.05}]
+    });
+    let stamp = json!({
+        "kind":"foreign", "name":"review", "pageIndex":0, "objectNumber":8, "generationNumber":0
+    });
+    for entries in [[&highlight, &stamp], [&stamp, &highlight]] {
+        let mut edits = PilotEdit::new("review.pdf".into(), None);
+        let imported = entries.into_iter().filter_map(kinds::from_parse).collect();
+        edits.import(imported, "initial").unwrap();
+        let id = edits.live().next().unwrap().identity.id.clone();
+        edits.remove(&id).unwrap();
+        let save = edits
+            .begin_save(None, "initial", Arc::from([page()]), false)
+            .unwrap();
+        let index = json!({"entries": entries}).to_string();
+        let targets = match_removals([Ok(index)].into_iter(), &save.deletes).unwrap();
+        let mutations = kinds::payload(&[], &targets, &[page()]).unwrap();
+        assert_eq!(
+            mutations["deletes"],
+            json!([{
+                "pageIndex":0, "objectNumber":7, "generationNumber":0
+            }])
+        );
+    }
+}
+
+#[test]
 fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
     let find = |entries: serde_json::Value, pdf_ref: Option<&str>| {
         let removal = Removal {

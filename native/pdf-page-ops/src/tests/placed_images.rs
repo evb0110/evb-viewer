@@ -1270,3 +1270,78 @@ fn unrebuildable_stamps_classify_as_foreign_and_refuse_geometry_mutations() {
         );
     }
 }
+
+#[test]
+fn repeated_stamp_name_on_another_page_keeps_each_image_bound_to_its_page() {
+    let _cleanup = PlacedImageTestCleanup;
+    let (source, first, second) = two_page_document();
+    let placed_images = (0..2)
+        .map(|index| {
+            let mut image = placed_jpeg_mutation();
+            image.page_index = index;
+            image.stable_key = Some(format!("seal-{index}"));
+            image.rotation_degrees = Some(0.);
+            image
+        })
+        .collect();
+    let mut source = recovery_save(
+        source,
+        &NativeMutationsFile {
+            placed_images,
+            ..Default::default()
+        },
+        false,
+    );
+    let ids = [first, second].map(|page| {
+        let id = get_page_annots(&source, page).unwrap()[0]
+            .as_reference()
+            .unwrap();
+        source
+            .get_dictionary_mut(id)
+            .unwrap()
+            .set("NM", Object::string_literal("seal"));
+        id
+    });
+    let read = |doc: &Document| {
+        let parsed = collect_parsed_annotations(doc, "").unwrap();
+        let [PdfAnnotationParseEntry::Stamp(a), PdfAnnotationParseEntry::Stamp(b)] =
+            parsed.as_slice()
+        else {
+            panic!("{parsed:?}");
+        };
+        [a.clone(), b.clone()]
+    };
+    let before = read(&source);
+    assert_ne!(before[0].name, before[1].name);
+    for (selected, stamp) in before.iter().enumerate() {
+        let entry = serde_json::to_value(stamp).unwrap();
+        let name = entry.get("sourceName").unwrap_or(&entry["name"]);
+        let update = serde_json::from_value(serde_json::json!({
+            "pageIndex":selected, "annotationId":format_pdf_object_ref(ids[selected]),
+            "stableKey":name, "sourceImage":stamp.image, "x":0.5, "y":0.25,
+            "width":0.3, "height":0.2, "rotationDegrees":0
+        }))
+        .unwrap();
+        let changes = NativeMutationsFile {
+            placed_image_geometry_updates: vec![update],
+            ..Default::default()
+        };
+        for append in [false, true] {
+            let saved = recovery_save(source.clone(), &changes, append);
+            for (i, after) in read(&saved).iter().enumerate() {
+                assert_eq!(after.object_number, before[i].object_number);
+                assert_eq!(after.image, before[i].image);
+                assert_eq!(
+                    read_annotation_name(saved.get_dictionary(ids[i]).unwrap()).as_deref(),
+                    Some("seal")
+                );
+                let left = if i == selected {
+                    0.5
+                } else {
+                    before[i].rect.left
+                };
+                assert!((after.rect.left - left).abs() < 1e-6);
+            }
+        }
+    }
+}
