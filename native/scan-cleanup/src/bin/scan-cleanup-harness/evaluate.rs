@@ -840,13 +840,12 @@ fn evaluate_content(
     else {
         return;
     };
-    if mask.count_black() == 0 {
+    let (truth_pixels, lost) = crop_ink_counts(mask, expected_box, detected);
+    if truth_pixels == 0 {
         return;
     }
     let iou = detected.map_or(0.0, |rect| rect_iou(expected_box, rect));
-    let lost = mask_pixels_outside(mask, expected_box, detected);
-    let truth_pixels = mask.count_black();
-    let lost_fraction = lost as f64 / truth_pixels.max(1) as f64;
+    let lost_fraction = lost as f64 / truth_pixels as f64;
     let loss_limit = ((truth_pixels as f64 * CONTENT_LOSS_FRACTION).ceil() as usize).max(4);
     if lost > loss_limit {
         accumulator.content_lost_outside_crop += 1;
@@ -1526,20 +1525,51 @@ fn rect_iou(left: Rect, right: Rect) -> f64 {
     }
 }
 
-/// Ink of the true content that `rect` leaves out. Ink beside the content is dust.
-fn mask_pixels_outside(mask: &BinaryImage, content: Rect, rect: Option<Rect>) -> usize {
-    let mut count = 0usize;
-    for y in 0..mask.height() {
-        for x in 0..mask.width() {
-            let pixel = Point::new(x as f64 + 0.5, y as f64 + 0.5);
-            count += usize::from(
-                mask.get(x, y)
-                    && content.contains(pixel)
-                    && !rect.is_some_and(|rect| rect.contains(pixel)),
-            );
+/// Count only annotated ink, both for the loss and its denominator.
+/// Rect::contains includes pixel centres exactly on either boundary.
+fn crop_ink_counts(mask: &BinaryImage, content: Rect, detected: Option<Rect>) -> (usize, usize) {
+    let count = |left: f64, top: f64, right: f64, bottom: f64| {
+        let x0 = (left - 0.5).ceil() as usize;
+        let x1 = (right + 0.5).floor() as usize;
+        if x0 >= x1 {
+            return 0;
+        }
+        let y0 = (top - 0.5).ceil() as usize;
+        let y1 = (bottom + 0.5).floor() as usize;
+        (y0..y1.min(mask.height()))
+            .map(|y| mask.count_black_in_row_range(y, x0, x1 - 1))
+            .sum::<usize>()
+    };
+    let total = count(content.x, content.y, content.right(), content.bottom());
+    let kept = detected.map_or(0, |rect| {
+        count(
+            content.x.max(rect.x),
+            content.y.max(rect.y),
+            content.right().min(rect.right()),
+            content.bottom().min(rect.bottom()),
+        )
+    });
+    (total, total - kept)
+}
+
+#[test]
+fn crop_loss_excludes_dust_and_counts_boundary_pixel_centres() {
+    let mut mask = BinaryImage::new(64, 40);
+    for y in 10..20 {
+        for x in 26..36 {
+            mask.set(x, y, true);
         }
     }
-    count
+    let truth = Rect::new(26.5, 10.5, 9., 9.);
+    for outside in [0, 8] {
+        for x in 0..outside {
+            mask.set(x, 5, true);
+        }
+        assert_eq!(crop_ink_counts(&mask, truth, None), (100, 100));
+        assert_eq!(crop_ink_counts(&mask, truth, Some(truth)), (100, 0));
+        let partial = Rect::new(-1., 0., 31.5, 40.);
+        assert_eq!(crop_ink_counts(&mask, truth, Some(partial)), (100, 50));
+    }
 }
 
 fn has_ink_near(image: &BinaryImage, x: usize, y: usize, radius: usize) -> bool {
