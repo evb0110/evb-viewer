@@ -1172,7 +1172,7 @@ struct Ready {
 
 fn ready_texts(way: &Way) -> Ready {
     match way {
-        Way::NewerCopy => Ready {
+        Way::NewerCopy(_) => Ready {
             title: "updates.newerCopyTitle",
             description: "updates.newerCopyDescription",
             action: "updates.openNewerCopyAction",
@@ -1203,7 +1203,7 @@ fn other_ready<'a>(owner: &Owner, state: &'a StateSummary) -> Option<(Ready, &'a
     let way = owner.way();
     matches!(
         way,
-        Way::NewerCopy | Way::CopyDidNotStart { .. } | Way::Administrator
+        Way::NewerCopy(_) | Way::CopyDidNotStart { .. } | Way::Administrator
     )
     .then(|| (ready_texts(way), &**version))
 }
@@ -1212,7 +1212,7 @@ fn other_ready<'a>(owner: &Owner, state: &'a StateSummary) -> Option<(Ready, &'a
 fn ready_text(way: &Way, version: &str, strings: &Strings) -> String {
     let text = offer_text(ready_texts(way).description, version, strings);
     match way {
-        Way::CopyDidNotStart { folder } => text.replace(
+        Way::CopyDidNotStart { folder, .. } => text.replace(
             "{folder}",
             &crate::app_log::redact_private_paths(&folder.to_string_lossy()),
         ),
@@ -2072,8 +2072,6 @@ enum EventResolution {
     /// A quiet automatic check succeeded with no newer version; clears an old
     /// failed check in Settings while keeping any unfinished installation error.
     QuietCheckSucceeded,
-    /// Restart found a newer release. The user asked for the update, so fetch it.
-    Download,
     DismissSkippedOffer,
     OpenModalOrToast(UpdateToastKind),
     ShowToast {
@@ -2160,9 +2158,6 @@ fn resolve_event(
             };
             if origin == Origin::Auto && skipped {
                 return EventResolution::DismissSkippedOffer;
-            }
-            if was_installing && !skipped {
-                return EventResolution::Download;
             }
             let toast = UpdateToastKind::OfferAvailable {
                 version: version.clone(),
@@ -2517,6 +2512,20 @@ impl Command {
     }
 }
 
+/// The version and action phase actually painted in this window.
+pub(crate) fn offer_frame(cx: &App) -> Option<StateSummary> {
+    use StateSummary::{Available, Ready};
+    cx.try_global::<Owner>()
+        .map(Owner::summary)
+        .filter(|s| matches!(s, Available { .. } | Ready { .. }))
+}
+
+pub(crate) fn perform_shown(command: Command, shown: &Option<StateSummary>, cx: &mut App) {
+    if &offer_frame(cx) == shown {
+        perform(command, cx);
+    }
+}
+
 pub(crate) fn perform(command: Command, cx: &mut App) {
     if !command.enabled(cx) {
         return;
@@ -2785,6 +2794,7 @@ pub(crate) fn choose_nightly(on: bool, cx: &mut App) {
 }
 
 fn save_choice(edit: UpdateEdit, next: Option<Command>, cx: &mut App) {
+    let shown = offer_frame(cx);
     cx.global_mut::<Owner>().changing = true;
     cx.refresh_windows();
     let saved = Settings::save_update(edit, cx);
@@ -2798,7 +2808,7 @@ fn save_choice(edit: UpdateEdit, next: Option<Command>, cx: &mut App) {
             let owner = cx.global_mut::<Owner>();
             owner.changing = false;
             if committed && next == Some(Command::Install) {
-                perform(Command::Install, cx);
+                perform_shown(Command::Install, &shown, cx);
             } else if committed {
                 owner.download_failed = false;
                 owner.last_error = None;
@@ -2816,7 +2826,10 @@ fn save_choice(edit: UpdateEdit, next: Option<Command>, cx: &mut App) {
                 crate::app_log::error(&reason);
                 owner.set_toast(UpdateToastKind::Error {
                     key: "errors.settings.save",
-                    version: None,
+                    version: match shown {
+                        Some(StateSummary::Ready { version }) => Some(version),
+                        _ => None,
+                    },
                     reason,
                     step: UpdateStep::Check,
                     occurred_at: local_time_now(),
@@ -2982,7 +2995,6 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
         EventResolution::QuietCheckSucceeded => {
             cx.global_mut::<Owner>().clear_check_error();
         }
-        EventResolution::Download => perform(Command::Download, cx),
         EventResolution::DismissSkippedOffer => {
             let owner = cx.global_mut::<Owner>();
             if let Some(updates) = owner.source.live_mut() {
@@ -3097,7 +3109,7 @@ fn run(job: Job, cx: &mut App) {
                 let step = match &event {
                     Event::Available if !(origin == Origin::Auto && skipped) => "offered",
                     Event::Ready
-                        if matches!(way(cx), Way::NewerCopy | Way::CopyDidNotStart { .. }) =>
+                        if matches!(way(cx), Way::NewerCopy(_) | Way::CopyDidNotStart { .. }) =>
                     {
                         "found in the user's own copy"
                     }
@@ -3302,6 +3314,36 @@ mod tests {
     use crate::shell::catalog::{LANGUAGES, Strings};
 
     #[gpui::test]
+    fn replacing_ready_while_saving_nightly_needs_a_fresh_install_click(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let replacement = StateSummary::Ready {
+            version: "0.2.2".into(),
+        };
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            test_support::install_mock(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            test_support::native_build(true, cx);
+            perform(Command::Install, cx);
+            test_support::set_state(replacement.clone(), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(cx.global::<Settings>().native_nightly(), Some(true));
+            assert!(test_support::performed(cx).is_empty());
+            assert_eq!(test_support::summary(cx), replacement);
+            perform(Command::Install, cx);
+            assert_eq!(test_support::performed(cx), [Command::Install]);
+        });
+    }
+
+    #[gpui::test]
     fn native_nightly_must_survive_a_stable_restart_even_after_a_failed_save(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3329,8 +3371,9 @@ mod tests {
                 toast(cx).unwrap().kind,
                 UpdateToastKind::Error {
                     retry: Some(Command::Install),
+                    version: Some(version),
                     ..
-                }
+                } if version == "0.2.1"
             ));
             std::fs::remove_file(&file).unwrap();
             perform(Command::Install, cx);
@@ -3728,7 +3771,7 @@ mod tests {
                 cx,
             );
             assert_eq!(ready_title(cx), "updates.readyTitle");
-            test_support::set_way(Way::NewerCopy, cx);
+            test_support::set_way(Way::NewerCopy(false), cx);
             let (title, open) = {
                 let strings = &cx.global::<Settings>().active.strings;
                 (
@@ -3762,7 +3805,13 @@ mod tests {
                 cx,
             );
             let folder = PathBuf::from("/Users/example/Applications");
-            test_support::set_way(Way::CopyDidNotStart { folder }, cx);
+            test_support::set_way(
+                Way::CopyDidNotStart {
+                    folder,
+                    for_me: false,
+                },
+                cx,
+            );
             assert_eq!(ready_title(cx), "updates.copyNotStartedTitle");
             let dialog = dialog_presentation(cx);
             assert!(!dialog.description.contains("/Users/example"));
@@ -3873,7 +3922,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn restart_that_finds_a_newer_release_fetches_it_without_another_click(
+    fn restart_that_finds_a_newer_release_waits_for_a_click_on_that_version(
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(|cx| {
@@ -3894,15 +3943,24 @@ mod tests {
                 false,
                 cx,
             );
-            assert_eq!(test_support::performed(cx), [Command::Download]);
+            assert!(test_support::performed(cx).is_empty());
             assert_eq!(
                 test_support::summary(cx),
-                StateSummary::Downloading {
-                    version: "0.1.639".into(),
-                    percent: 0
+                StateSummary::Available {
+                    version: "0.1.639".into()
                 }
             );
-            assert_eq!(toast(cx), None);
+            let stale = Some(StateSummary::Available {
+                version: "0.1.638".into(),
+            });
+            perform_shown(Command::Download, &stale, cx);
+            assert!(
+                test_support::performed(cx).is_empty(),
+                "stale button in another window"
+            );
+            let current = offer_frame(cx);
+            perform_shown(Command::Download, &current, cx);
+            assert_eq!(test_support::performed(cx), [Command::Download]);
 
             // Nothing newer and nothing for this system: calm, never an error.
             let gone = ReleaseTag::parse_version("0.1.639").unwrap();

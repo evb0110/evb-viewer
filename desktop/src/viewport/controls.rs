@@ -306,6 +306,7 @@ pub(super) struct Controls {
     after_ocr: Option<stop_ocr::AfterOcr>,
     /// Settings rendered as a page inside this tab (C8, W25).
     settings_page: Option<settings_page::SettingsPage>,
+    shown_update: Option<update::StateSummary>,
     /// Combine Files to PDF rendered as a page inside this tab.
     combine_page: Option<combine::CombinePage>,
     /// Task Manager rendered as a page inside this tab.
@@ -401,6 +402,7 @@ impl Controls {
             closing: None,
             after_ocr: None,
             settings_page: None,
+            shown_update: None,
             combine_page: None,
             task_manager_page: None,
             equalize_notice: None,
@@ -3414,6 +3416,10 @@ impl Viewer {
         let key = event.keystroke.key.as_str();
         let m = event.keystroke.modifiers;
         if m.control || m.platform || m.alt {
+            return true;
+        }
+        if matches!(key, "enter" | "space") && self.controls.shown_update != update::offer_frame(cx)
+        {
             return true;
         }
         let presentation = update::dialog_presentation(cx);
