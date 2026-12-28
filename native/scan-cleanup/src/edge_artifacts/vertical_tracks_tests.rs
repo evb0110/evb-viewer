@@ -1593,3 +1593,61 @@ fn divider_final_rows_are_the_only_cut_authority() {
         );
     }
 }
+
+#[test]
+fn slanted_divider_cannot_round_outward_onto_unchecked_color() {
+    let ink = local_ink(&Sheet::new().image, DPI);
+    let (w, h) = (4 * WIDTH, 4 * HEIGHT);
+    let mut erased = Vec::new();
+    for mirror in [false, true] {
+        let mut divider = Divider {
+            tilt: if mirror { -10. } else { 10. },
+            divider_rows: (0..HEIGHT)
+                .map(|y| {
+                    let a = 600 + y.div_ceil(100);
+                    let b = 606 + (y + 11) / 100;
+                    (
+                        y,
+                        Some(if mirror {
+                            (WIDTH - b, WIDTH - a)
+                        } else {
+                            (a, b)
+                        }),
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        };
+        // Row 88 ends at 606. Interpolation at its last native row reaches
+        // one column past the checked edge, still inside the dark run.
+        let stem = if mirror { w - 2425 } else { 2424 };
+        divider.check_source(&ink, w, h, |x, y| {
+            let x = if mirror { w - 1 - x } else { x };
+            let left = 2398 + 4 * (y / 400);
+            if x == 2424 && (352..356).contains(&y) {
+                [42, 0, 0]
+            } else if (left..left + 32).contains(&x) {
+                [0; 3]
+            } else {
+                [255; 3]
+            }
+        });
+        let reaches_stem = |knots: &Vec<Knot>| {
+            ribbon_columns_at(knots, 355, w, h).is_some_and(|(a, b)| (a..b).contains(&stem))
+        };
+        assert!(fit_divider(
+            &divider,
+            WIDTH,
+            &Scale {
+                px_per_mm: DPI / 25.4
+            }
+        )
+        .iter()
+        .any(reaches_stem));
+        let (pieces, _) = divider.beside_cut(600, &ink.ink, DPI, None);
+        if pieces.iter().any(reaches_stem) {
+            erased.push(stem);
+        }
+    }
+    assert!(erased.is_empty(), "erased colored stems at {erased:?}");
+}
