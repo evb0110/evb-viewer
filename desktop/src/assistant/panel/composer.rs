@@ -134,33 +134,35 @@ pub(super) fn deliver_in_window(
     let Some(instance) = selected_instance(&target.owner, cx).filter(|i| {
         i.enabled
             && sign_in_needed(i, cx).is_none()
-            && !matches!(
-                cx.global::<Assistant>().catalogs.get(&i.id),
-                Some(Catalog::Failed(_))
-            )
+            && !cx
+                .global::<Assistant>()
+                .catalogs
+                .get(&i.id)
+                .is_some_and(Catalog::is_failed)
     }) else {
         return false;
     };
+    let live = runtime::live_target(&target.owner, Some((window_id, guard)), cx);
+    let strings = cx.global::<Settings>().active.strings.clone();
     let Some(chats) = runtime::chats(cx) else {
         return false;
     };
-    let result = chats.send(&key, &instance, window_id, guard, outgoing);
-    let strings = cx.global::<Settings>().active.strings.clone();
-    let sent = match result {
-        Ok(()) => {
-            // The conversation stays with its provider, whatever is switched on later.
-            if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
-                panel.instance = Some(key.instance);
-            }
-            true
-        }
-        Err(refused) => {
-            if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
-                panel.error = Some(refused.render(&strings));
-            }
-            false
-        }
+    let error = match live {
+        Some((live_window, guard)) => chats
+            .send(&key, &instance, live_window, guard, outgoing)
+            .err()
+            .map(|refused| refused.render(&strings)),
+        None => Some(strings.text("dialogs.agentAssistant.noDocumentTab").into()),
     };
+    let sent = error.is_none();
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
+        if let Some(message) = error {
+            panel.error = Some(message);
+        } else {
+            // The conversation stays with its provider, whatever is switched on later.
+            panel.instance = Some(key.instance);
+        }
+    }
     runtime::trace(cx);
     cx.refresh_windows();
     sent
@@ -266,7 +268,7 @@ pub(super) fn complete_pending_send(owner: DocumentTab, mut pending: PendingSend
     if sign_in_needed(&instance, cx).is_some()
         || matches!(
             cx.global::<Assistant>().catalogs.get(&instance.id),
-            Some(Catalog::Checking | Catalog::Failed(_))
+            Some(Catalog::Checking | Catalog::Blocked(_) | Catalog::Failed(_))
         )
     {
         return;
@@ -687,8 +689,13 @@ pub(super) fn provider_disabled_reason(
     if sign_in_needed(&instance, cx).is_some() {
         return Some(text(cx, "assistant.signInRequired"));
     }
-    if let Some(Catalog::Failed(why)) = cx.global::<Assistant>().catalogs.get(&instance.id) {
-        return Some(why.clone());
+    if let Some(reason) = cx
+        .global::<Assistant>()
+        .catalogs
+        .get(&instance.id)
+        .and_then(|c| c.reason(&instance, &cx.global::<Settings>().active.strings))
+    {
+        return Some(reason);
     }
     None
 }

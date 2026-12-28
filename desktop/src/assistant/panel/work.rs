@@ -404,117 +404,6 @@ pub(super) fn render_work_group(
         .status_key
         .map(|status_key| strings.text(status_key).to_owned());
     let steps_label = (items.len() > 1).then(|| strings.count("assistant.work.steps", items.len()));
-    let mono = mono_font(cx);
-
-    let entries: Vec<AnyElement> = items
-        .iter()
-        .enumerate()
-        .map(|(entry_index, item)| {
-            let desc = describe_work_item(item);
-            let entry_label = strings.text(desc.label_key).to_owned();
-            let entry_status = desc.status_key.map(|key| strings.text(key).to_owned());
-            let detail_text = item
-                .detail
-                .as_deref()
-                .filter(|detail| !detail.trim().is_empty())
-                .or_else(|| (!item.text.trim().is_empty()).then_some(item.text.as_str()));
-            let icon_color = if desc.state == WorkState::Failed {
-                theme.error
-            } else {
-                theme.muted
-            };
-            let status_color = if desc.state == WorkState::Failed {
-                theme.error
-            } else {
-                theme.dimmed
-            };
-
-            let mut entry = div()
-                .id(("assistant-work-entry", item.id))
-                .debug_selector(move || format!("assistant-work-entry-{group_id}-{entry_index}"))
-                .flex()
-                .flex_col()
-                .w_full()
-                .min_w_0()
-                .gap(px(tokens::SPACE_SM))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .w_full()
-                        .min_w_0()
-                        .min_h(px(tokens::SPACE_16XL))
-                        .gap(px(tokens::SPACE_LG))
-                        .child(crate::ui::motion::icon(
-                            desc.state.icon(),
-                            px(tokens::ICON_SIZE_XS),
-                            icon_color,
-                        ))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(tokens::TEXT_SIZE_BODY_SM))
-                                .text_color(theme.muted)
-                                .child(entry_label),
-                        )
-                        .when_some(entry_status, |row, status| {
-                            row.child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
-                                    .text_color(status_color)
-                                    .child(status),
-                            )
-                        }),
-                );
-
-            if item.kind == WorkItemKind::Reasoning {
-                if !item.text.trim().is_empty() {
-                    let markdown_slot = usize::MAX.saturating_sub(item.id as usize);
-                    entry = entry.child(div().w_full().min_w_0().child(render_markdown(
-                        owner,
-                        markdown_slot,
-                        &item.text,
-                        panel_copied,
-                        cx,
-                    )));
-                }
-            } else {
-                let tool_label = item.action.as_deref().or(item.tool_name.as_deref());
-                if let Some(tool_name) = tool_label.filter(|t| !t.is_empty()) {
-                    entry = entry.child(
-                        div()
-                            .debug_selector(move || {
-                                format!("assistant-work-tool-{group_id}-{entry_index}")
-                            })
-                            .mt(px(tokens::SPACE_SM))
-                            .font_family(mono)
-                            .text_size(px(tokens::TEXT_SIZE_MICRO))
-                            .text_color(theme.dimmed)
-                            .whitespace_normal()
-                            .child(tool_name.to_owned()),
-                    );
-                }
-                if let Some(detail) = detail_text {
-                    entry = entry.child(
-                        div()
-                            .debug_selector(move || {
-                                format!("assistant-work-detail-{group_id}-{entry_index}")
-                            })
-                            .mt(px(tokens::SPACE_SM))
-                            .mb(px(tokens::SPACE_3XL))
-                            .text_size(px(tokens::TEXT_SIZE_KICKER))
-                            .text_color(theme.muted)
-                            .whitespace_normal()
-                            .child(detail.to_owned()),
-                    );
-                }
-            }
-
-            entry.into_any_element()
-        })
-        .collect();
 
     let summary_icon_color = if summary.state == WorkState::Failed {
         theme.error
@@ -568,7 +457,121 @@ pub(super) fn render_work_group(
         .pb(px(tokens::SPACE_3XL))
         .child(trigger);
 
-    if open && !entries.is_empty() {
+    if open && !items.is_empty() {
+        #[cfg(test)]
+        BUILT_WORK_ENTRIES.fetch_add(items.len(), std::sync::atomic::Ordering::Relaxed);
+        let mono = mono_font(cx);
+        let entries: Vec<AnyElement> = items
+            .iter()
+            .enumerate()
+            .map(|(entry_index, item)| {
+                let desc = describe_work_item(item);
+                let entry_label = strings.text(desc.label_key).to_owned();
+                let entry_status = desc.status_key.map(|key| strings.text(key).to_owned());
+                let detail_text = item
+                    .detail
+                    .as_deref()
+                    .filter(|detail| !detail.trim().is_empty())
+                    .or_else(|| (!item.text.trim().is_empty()).then_some(item.text.as_str()));
+                let icon_color = if desc.state == WorkState::Failed {
+                    theme.error
+                } else {
+                    theme.muted
+                };
+                let status_color = if desc.state == WorkState::Failed {
+                    theme.error
+                } else {
+                    theme.dimmed
+                };
+
+                let mut entry = div()
+                    .id(("assistant-work-entry", item.id))
+                    .debug_selector(move || {
+                        format!("assistant-work-entry-{group_id}-{entry_index}")
+                    })
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(tokens::SPACE_SM))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .w_full()
+                            .min_w_0()
+                            .min_h(px(tokens::SPACE_16XL))
+                            .gap(px(tokens::SPACE_LG))
+                            .child(crate::ui::motion::icon(
+                                desc.state.icon(),
+                                px(tokens::ICON_SIZE_XS),
+                                icon_color,
+                            ))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                                    .text_color(theme.muted)
+                                    .child(entry_label),
+                            )
+                            .when_some(entry_status, |row, status| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                                        .text_color(status_color)
+                                        .child(status),
+                                )
+                            }),
+                    );
+
+                if item.kind == WorkItemKind::Reasoning {
+                    if !item.text.trim().is_empty() {
+                        let markdown_slot = usize::MAX.saturating_sub(item.id as usize);
+                        entry = entry.child(div().w_full().min_w_0().child(render_markdown(
+                            owner,
+                            markdown_slot,
+                            &item.text,
+                            panel_copied,
+                            cx,
+                        )));
+                    }
+                } else {
+                    let tool_label = item.action.as_deref().or(item.tool_name.as_deref());
+                    if let Some(tool_name) = tool_label.filter(|t| !t.is_empty()) {
+                        entry = entry.child(
+                            div()
+                                .debug_selector(move || {
+                                    format!("assistant-work-tool-{group_id}-{entry_index}")
+                                })
+                                .mt(px(tokens::SPACE_SM))
+                                .font_family(mono)
+                                .text_size(px(tokens::TEXT_SIZE_MICRO))
+                                .text_color(theme.dimmed)
+                                .whitespace_normal()
+                                .child(tool_name.to_owned()),
+                        );
+                    }
+                    if let Some(detail) = detail_text {
+                        entry = entry.child(
+                            div()
+                                .debug_selector(move || {
+                                    format!("assistant-work-detail-{group_id}-{entry_index}")
+                                })
+                                .mt(px(tokens::SPACE_SM))
+                                .mb(px(tokens::SPACE_3XL))
+                                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                .text_color(theme.muted)
+                                .whitespace_normal()
+                                .child(detail.to_owned()),
+                        );
+                    }
+                }
+
+                entry.into_any_element()
+            })
+            .collect();
         group = group.child(
             div()
                 .flex()
@@ -582,6 +585,9 @@ pub(super) fn render_work_group(
 
     group.into_any_element()
 }
+
+#[cfg(test)]
+static BUILT_WORK_ENTRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(test)]
 mod tests {
@@ -1215,5 +1221,95 @@ mod tests {
             trigger_before
         );
         assert!(cx.debug_bounds("assistant-work-entry-1-0").is_none());
+    }
+
+    #[gpui::test]
+    fn collapsed_work_group_skips_building_detail_entries(cx: &mut gpui::TestAppContext) {
+        use std::sync::atomic::Ordering;
+
+        struct BulkHost {
+            items: Vec<WorkItem>,
+            open: bool,
+        }
+
+        impl gpui::Render for BulkHost {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                let owner = DocumentTab {
+                    tab: "bulk-tab".into(),
+                    document: Some(1),
+                };
+                let strings = Strings::new(crate::shell::catalog::language("en"));
+                let refs: Vec<&WorkItem> = self.items.iter().collect();
+                let settlements = write_settlements(&self.items);
+                div().w(px(360.)).p_2().child(render_work_group(
+                    &owner,
+                    99,
+                    &refs,
+                    Some(WorkItemStatus::Completed),
+                    &settlements,
+                    self.open,
+                    |_, _, _| {},
+                    None,
+                    &strings,
+                    Theme::new(false),
+                    cx,
+                ))
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let items: Vec<WorkItem> = (0..200u64)
+            .map(|id| WorkItem {
+                id,
+                turn: 1,
+                before_message: 1,
+                kind: WorkItemKind::Reasoning,
+                status: WorkItemStatus::Completed,
+                tool_name: None,
+                action: None,
+                target: None,
+                dry_run: false,
+                call: None,
+                detail: None,
+                text: format!("Step **{id}**: inspected `page_{id}` and verified layout."),
+            })
+            .collect();
+        let (view, cx) = cx.add_window_view(|_, _| BulkHost { items, open: false });
+
+        BUILT_WORK_ENTRIES.store(0, Ordering::SeqCst);
+        let t_collapsed = std::time::Instant::now();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let collapsed_us = t_collapsed.elapsed().as_micros();
+        let collapsed_built = BUILT_WORK_ENTRIES.load(Ordering::SeqCst);
+        assert_eq!(
+            collapsed_built, 0,
+            "collapsed work group must build 0 detail entries"
+        );
+
+        BUILT_WORK_ENTRIES.store(0, Ordering::SeqCst);
+        let t_open = std::time::Instant::now();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open = true;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        let open_us = t_open.elapsed().as_micros();
+        let open_built = BUILT_WORK_ENTRIES.load(Ordering::SeqCst);
+        assert_eq!(
+            open_built, 200,
+            "expanded work group builds all 200 entries"
+        );
+        eprintln!(
+            "work_group_200_items: collapsed_built={collapsed_built} ({collapsed_us}us) vs open_built={open_built} ({open_us}us)"
+        );
     }
 }

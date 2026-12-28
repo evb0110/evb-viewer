@@ -88,6 +88,34 @@ impl Notice {
         }
     }
 
+    pub(crate) fn from_blocked(instance: &Instance, blocked: &Blocked) -> Self {
+        let label = instance.label();
+        let label = label.as_str();
+        match blocked {
+            Blocked::Missing => Self::new(
+                match instance.driver {
+                    Driver::Codex => "dialogs.agentAssistant.codexMissing",
+                    Driver::Claude => "dialogs.agentAssistant.claudeMissing",
+                    Driver::Pi => "dialogs.agentAssistant.piMissing",
+                },
+                &[],
+            ),
+            Blocked::MissingNode => Self::missing_node(instance.driver),
+            Blocked::Refused(key) => Self::new(key, &[]),
+            Blocked::Disabled => Self::new("dialogs.agentAssistant.instanceUnavailable", &[]),
+            Blocked::Reauthorize(name) => Self::new(
+                "dialogs.agentAssistant.secretUnreadable",
+                &[("label", label), ("name", name)],
+            ),
+            Blocked::Storage(_) => {
+                Self::new("dialogs.agentAssistant.secureStorageUnavailable", &[])
+            }
+            Blocked::SecretArguments => {
+                Self::new("dialogs.agentAssistant.argsUnreadable", &[("label", label)])
+            }
+        }
+    }
+
     pub(super) fn missing_node(driver: Driver) -> Self {
         Self::new(
             "dialogs.agentAssistant.nodeMissing",
@@ -255,7 +283,7 @@ impl Message {
         msg
     }
 
-    fn notice(notice: Notice) -> Self {
+    pub(super) fn notice(notice: Notice) -> Self {
         Self {
             notice: Some(notice.clone()),
             ..Self::says(Role::Notice, notice.english())
@@ -394,13 +422,13 @@ pub struct Outgoing {
 }
 
 /// A message that goes once the running turn has settled: a steer, or one to repeat.
-struct Queued {
+pub(super) struct Queued {
     outgoing: Outgoing,
     /// Each submission's own transcript line, in order.
     shown: Vec<(String, Vec<String>)>,
     instance: Instance,
-    window: u64,
-    guard: Guard,
+    pub(super) window: u64,
+    pub(super) guard: Guard,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -447,6 +475,8 @@ pub struct Conversation {
     /// Set when the current turn is stopped or steered before it was sent:
     /// its start then submits nothing, as Electron's start does.
     cancel: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(test)]
+    pub(crate) last_dispatched_window: Option<u64>,
 }
 
 impl Conversation {
@@ -609,7 +639,40 @@ impl Chats {
                 children: Children::default(),
                 resuming: None,
                 cancel: Arc::default(),
+                #[cfg(test)]
+                last_dispatched_window: None,
             })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queue_followup_for_test(
+        &mut self,
+        key: &Key,
+        instance: Instance,
+        stale_window: u64,
+        guard: Guard,
+        text: &str,
+    ) {
+        let conversation = self.open(key, instance.driver);
+        conversation.turn = Some(1);
+        conversation.status = Status::Streaming;
+        conversation.queued = Some(Queued {
+            outgoing: Outgoing {
+                shown: text.into(),
+                text: text.into(),
+                ..Outgoing::default()
+            },
+            shown: vec![(text.into(), Vec::new())],
+            instance,
+            window: stale_window,
+            guard,
+        });
+        let generation = conversation.generation;
+        let _ = self.events.unbounded_send(Tagged {
+            key: key.clone(),
+            generation,
+            event: Ok(Event::Done),
+        });
     }
 
     /// Sends one user message for the document `guard` names. Starts the
@@ -730,6 +793,10 @@ impl Chats {
             conversation.end_process();
         }
         let sent_for = guard.clone();
+        #[cfg(test)]
+        {
+            conversation.last_dispatched_window = Some(window);
+        }
         scopes.bind(Binding {
             session: conversation.session_key.clone(),
             turn,
@@ -998,23 +1065,32 @@ impl Chats {
         if !self.apply_event(tagged) {
             return false;
         }
-        if let Some(conversation) = self.conversations.get_mut(&key)
-            && !conversation.busy()
-            && let Some(queued) = conversation.queued.take()
-        {
-            self.dispatch_lines(
-                &key,
-                queued.instance,
-                queued.window,
-                queued.guard,
-                queued.outgoing,
-                Some(queued.shown),
-            );
+        if let Some(queued) = self.take_ready_queued(&key) {
+            let (window, guard) = (queued.window, queued.guard.clone());
+            self.dispatch_queued(&key, window, guard, queued);
         }
         true
     }
 
-    fn apply_event(&mut self, tagged: Tagged) -> bool {
+    pub(super) fn take_ready_queued(&mut self, key: &Key) -> Option<Queued> {
+        let conversation = self.conversations.get_mut(key)?;
+        (!conversation.busy())
+            .then(|| conversation.queued.take())
+            .flatten()
+    }
+
+    pub(super) fn dispatch_queued(&mut self, key: &Key, window: u64, guard: Guard, queued: Queued) {
+        self.dispatch_lines(
+            key,
+            queued.instance,
+            window,
+            guard,
+            queued.outgoing,
+            Some(queued.shown),
+        );
+    }
+
+    pub(super) fn apply_event(&mut self, tagged: Tagged) -> bool {
         let Some(conversation) = self.conversations.get_mut(&tagged.key) else {
             return false;
         };
@@ -1267,33 +1343,8 @@ fn start(
     events: UnboundedSender<Tagged>,
     children: &Children,
 ) -> Result<Box<dyn Session>, Notice> {
-    let label = instance.label();
-    let label = label.as_str();
-    let launch = providers::prepare(instance, &environment.secrets, &environment.shell).map_err(
-        |blocked| match blocked {
-            Blocked::Missing => Notice::new(
-                match instance.driver {
-                    Driver::Codex => "dialogs.agentAssistant.codexMissing",
-                    Driver::Claude => "dialogs.agentAssistant.claudeMissing",
-                    Driver::Pi => "dialogs.agentAssistant.piMissing",
-                },
-                &[],
-            ),
-            Blocked::MissingNode => Notice::missing_node(instance.driver),
-            Blocked::Refused(key) => Notice::new(key, &[]),
-            Blocked::Disabled => Notice::new("dialogs.agentAssistant.instanceUnavailable", &[]),
-            Blocked::Reauthorize(name) => Notice::new(
-                "dialogs.agentAssistant.secretUnreadable",
-                &[("label", label), ("name", &name)],
-            ),
-            Blocked::Storage(_) => {
-                Notice::new("dialogs.agentAssistant.secureStorageUnavailable", &[])
-            }
-            Blocked::SecretArguments => {
-                Notice::new("dialogs.agentAssistant.argsUnreadable", &[("label", label)])
-            }
-        },
-    )?;
+    let launch = providers::prepare(instance, &environment.secrets, &environment.shell)
+        .map_err(|blocked| Notice::from_blocked(instance, &blocked))?;
     let reported = |detail: String| {
         Notice::new(
             "dialogs.agentAssistant.providerReported",

@@ -360,6 +360,7 @@ fn describe(instance: &Instance, record: &mut Map<String, Value>) {
             let mut fields = vec![("secret", Some(json!(entry.secret))), ("value", value)];
             if !entry.legacy_blob {
                 fields.push(("encrypted", None));
+                fields.push(("needsReauthorization", None));
             }
             (entry.name.as_str(), fields)
         })

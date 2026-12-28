@@ -8,7 +8,7 @@ use crate::shell::catalog::Strings;
 use regex::Regex;
 use serde_json::Value;
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -31,6 +31,8 @@ pub struct Status {
     pub auth: Auth,
     /// Account email reported by the CLI, when known.
     pub email: Option<String>,
+    /// The resolved executable path that was probed, when known.
+    pub program: Option<PathBuf>,
     /// The account directory the CLI was started with, if not its own default.
     pub home: Option<String>,
     pub checked: Instant,
@@ -59,7 +61,7 @@ impl Status {
             (Driver::Pi, false) => "dialogs.agentAssistant.piSignIn",
             (Driver::Pi, true) => "dialogs.agentAssistant.piSignInHome",
         };
-        let command = match &instance.binary_path {
+        let command = match self.program.as_deref().or(instance.binary_path.as_deref()) {
             None => instance.driver.id().to_owned(),
             Some(path) if cfg!(windows) => {
                 format!("& '{}'", path.to_string_lossy().replace('\'', "''"))
@@ -308,5 +310,35 @@ mod tests {
         assert_eq!(claude(&json!(null), &proxy), Auth::Endpoint);
         assert!(is_signed_out(Driver::Claude, "Not logged in"));
         assert!(!is_signed_out(Driver::Claude, "Rate limit"));
+    }
+
+    #[test]
+    fn sign_in_message_uses_resolved_program_and_absolute_home() {
+        let strings = Strings::new(crate::shell::catalog::language("en"));
+        let mut instance = Instance::slot(Driver::Codex, "codex");
+        instance.binary_path = Some(PathBuf::from("~/bin/codex"));
+        let status = Status {
+            version: None,
+            auth: Auth::SignedOut,
+            email: None,
+            program: Some(PathBuf::from(
+                "/Applications/Codex.app/Contents/Resources/codex",
+            )),
+            home: Some("/abs/codex-home".into()),
+            checked: Instant::now(),
+        };
+        let message = status.sign_in_message(&instance, &strings);
+        assert!(
+            message.contains("/Applications/Codex.app/Contents/Resources/codex"),
+            "must use resolved program path, got: {message}"
+        );
+        assert!(
+            !message.contains("~/bin/codex"),
+            "must not emit unexpanded tilde path, got: {message}"
+        );
+        assert!(
+            message.contains("CODEX_HOME set to \"/abs/codex-home\""),
+            "must include absolute account home, got: {message}"
+        );
     }
 }

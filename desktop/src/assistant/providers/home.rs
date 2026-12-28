@@ -60,17 +60,14 @@ pub(super) fn apply(
         }
         // Setting even the default directory changes Claude's macOS Keychain
         // identity. Only pass it explicitly if the variable was already set.
+        let path = absolute(path).map_err(|_| UNAVAILABLE)?;
         if instance.driver == Driver::Claude
             && variable.is_none()
-            && absolute(&path).map_err(|_| UNAVAILABLE)? == user_home(shell)?.join(".claude")
+            && path == user_home(shell)?.join(".claude")
         {
             return Ok(());
         }
-        if instance.driver == Driver::Pi {
-            absolute(path).map_err(|_| UNAVAILABLE)?
-        } else {
-            path
-        }
+        path
     };
     set_env(env, key, home.into());
     Ok(())

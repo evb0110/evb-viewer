@@ -823,3 +823,53 @@ fn only_allowlisted_whole_artifact_writes_produce_settlement_targets() {
         None
     );
 }
+
+#[test]
+fn bare_names_searches_windows_suffixes_without_changing_explicit_extensions() {
+    assert_eq!(
+        bare_names(Path::new("codex"), true),
+        vec![
+            PathBuf::from("codex"),
+            PathBuf::from("codex.exe"),
+            PathBuf::from("codex.cmd"),
+        ]
+    );
+    assert_eq!(
+        bare_names(Path::new("codex.cmd"), true),
+        vec![PathBuf::from("codex.cmd")]
+    );
+    assert_eq!(
+        bare_names(Path::new("codex"), false),
+        vec![PathBuf::from("codex")]
+    );
+}
+
+#[test]
+fn codex_and_claude_resolve_relative_home_paths_to_absolute_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = std::env::current_exe().unwrap();
+    let secrets = Store::open(dir.path(), Box::new(Memory::new()));
+    let shell = ShellEnvironment::new(vec![(
+        OsString::from("HOME"),
+        dir.path().as_os_str().to_owned(),
+    )]);
+
+    for (driver, var) in [
+        (Driver::Codex, "CODEX_HOME"),
+        (Driver::Claude, "CLAUDE_CONFIG_DIR"),
+    ] {
+        let mut instance = Instance::slot(driver, driver.id());
+        instance.binary_path = Some(bin.clone());
+        instance.home_path = Some(PathBuf::from("relative-assistant-home"));
+        let launch = prepare(&instance, &secrets, &shell).expect("prepare succeeds");
+        let resolved = value(&launch.env, var).expect("home env var set");
+        assert!(
+            Path::new(resolved).is_absolute(),
+            "{var} must be absolute, got {resolved:?}"
+        );
+        assert!(
+            Path::new(resolved).ends_with("relative-assistant-home"),
+            "{var} must preserve relative tail, got {resolved:?}"
+        );
+    }
+}
