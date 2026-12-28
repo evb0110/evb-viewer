@@ -2224,7 +2224,10 @@ mod tests {
                     doc.scan.begin(basis, 3);
                     assert_eq!(run(doc, cx), Ok(()));
                     let queued = doc.scan.queued_run.as_ref().unwrap();
-                    assert!(queued.options.page_overrides.is_empty(), "flushed: {flushed}");
+                    assert!(
+                        queued.options.page_overrides.is_empty(),
+                        "flushed: {flushed}"
+                    );
                     assert!(doc.scan.options.page_overrides.is_empty());
                     assert!(!queued.options.page(1).excluded);
                     doc.stop_scan_run(cx);
