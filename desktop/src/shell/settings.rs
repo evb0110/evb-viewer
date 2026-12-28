@@ -1854,6 +1854,36 @@ mod tests {
     use super::*;
 
     #[gpui::test]
+    fn settings_retry_keeps_the_author_through_an_unreadable_reload(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let original = r#"{"authorName":"Ada","usageCountEnabled":true}"#;
+        fs::write(&file, original).unwrap();
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        cx.update(|cx| Settings::set_preference(PreferenceEdit::AuthorName("Bea".into()), cx));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<Settings>().error.is_some()));
+
+        cx.update(Settings::reload);
+        cx.read(|cx| {
+            let store = cx.global::<Settings>();
+            assert_eq!(store.error, Some("errors.settings.fileUnusable"));
+            assert!(!store.active.usage_count);
+            assert_eq!(store.active.error_reports, Consent::Denied);
+            assert_eq!(store.active.author_name, "Bea");
+        });
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, original).unwrap();
+        cx.update(Settings::reload);
+        cx.run_until_parked();
+        let saved = Settings::load(Some(dir.path()));
+        assert_eq!(saved.active.author_name, "Bea");
+        assert!(saved.active.usage_count);
+    }
+
+    #[gpui::test]
     fn settings_retry_without_a_profile_never_waits_for_a_writer(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
