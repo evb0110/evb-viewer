@@ -4207,7 +4207,7 @@ fn publish(
                 during_save::Change::Save(Box::new(pending.clone()), bindings.clone()),
                 next,
             ) {
-                Ok((drafts, outgrown)) => {
+                Ok((drafts, outgrown, _)) => {
                     keep_outgrown(slot, document, &outgrown);
                     DraftsAfter::Replace(drafts)
                 }

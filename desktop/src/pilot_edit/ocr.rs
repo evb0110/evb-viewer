@@ -212,13 +212,10 @@ impl PilotEdit {
         let (files, _) = document.begin_meanwhile();
         during.begin(files.clone(), document.id(), basis.revision());
         let result = (|| {
-            let protect = || {
-                during
-                    .write_anew()
-                    .then_some(())
-                    .ok_or_else(|| Error::new("drafts", "Cannot protect edits during OCR"))
-            };
-            protect()?;
+            let refused = || Error::new("drafts", "Cannot protect edits during OCR");
+            if !during.write_anew() {
+                return Err(refused());
+            }
             #[cfg(test)]
             store::drill::point("ocr-before-source-check")?;
             if let Some(read) = &basis.file_revision {
@@ -234,8 +231,10 @@ impl PilotEdit {
                 self.document.describe_opened(document)?;
             }
             store::drill::delay_at("ocr-adoption");
-            let (drafts, _) = during.settle(during_save::Change::Ocr(review), next)?;
-            protect()?;
+            let (drafts, _, snapshot) = during.settle(during_save::Change::Ocr(review), next)?;
+            if during.write() != Some(true) {
+                return Err(refused());
+            }
             let mutation = Mutation {
                 change: Change::Rewrite {
                     source: Source::Path(candidate),
@@ -252,7 +251,11 @@ impl PilotEdit {
             }
             #[cfg(test)]
             store::drill::point("ocr-before-regular")?;
-            document.mutate(expected, mutation).map_err(store_error)
+            let result = document.mutate(expected, mutation).map_err(store_error)?;
+            if matches!(result, MutationResult::Committed(_)) {
+                during.ocr_committed(snapshot, &files);
+            }
+            Ok(result)
         })();
         document.leave_meanwhile(files);
         match result? {

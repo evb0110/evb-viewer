@@ -198,21 +198,26 @@ impl DuringSave {
     }
 
     /// The Save is about to commit `revision`: the drafts for that commit, with the latest open notes, and the
-    /// ids of the notes too long for them.
+    /// ids of the notes too long for them and the state captured by this commit.
     pub(super) fn settle(
         &self,
         change: Change,
         revision: u64,
-    ) -> Result<(Value, Vec<String>), Error> {
+    ) -> Result<(Value, Vec<String>, u64), Error> {
         let settling = Arc::new(Settling { revision, change });
-        let (edits, mut notes, document) = {
+        let (edits, mut notes, document, state) = {
             let mut latest = self.0.latest.lock().unwrap();
+            // OCR needs the side record over both revisions before rewriting.
+            if matches!(settling.change, Change::Ocr(_)) {
+                latest.state += 1;
+            }
             latest.settling = Some(settling.clone());
             let document = latest.place.as_ref().map(|place| place.document.clone());
             (
                 latest.edits.clone(),
                 latest.notes.clone(),
                 document.unwrap_or_default(),
+                latest.state,
             )
         };
         // Such a note must not stop the Save.
@@ -226,7 +231,19 @@ impl DuringSave {
             !is_too_long
         });
         let drafts = record(edits, &notes, Some(&settling), &document, revision)?;
-        Ok((drafts, outgrown))
+        Ok((drafts, outgrown, state))
+    }
+
+    /// A pane can write newer work even after the regular drafts were captured.
+    /// Serialize removal with those writes, without holding the UI state during I/O.
+    pub(super) fn ocr_committed(&self, state: u64, files: &Meanwhile) {
+        let _writer = self.0.writing.lock().unwrap();
+        let current = self.0.latest.lock().unwrap().state;
+        if current == state
+            && let Err(error) = files.remove_after_commit()
+        {
+            log::warn!("Cannot retire OCR side drafts: {error}");
+        }
     }
 
     /// The Save is over: no further write starts here. One that runs has nothing the next drafts lack.
