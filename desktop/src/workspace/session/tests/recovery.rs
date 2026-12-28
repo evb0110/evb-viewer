@@ -2846,3 +2846,115 @@ fn a_held_quit_warns_about_a_picture_left_out_during_a_save(cx: &mut TestAppCont
     assert_eq!(title, PROTECT, "after the Save");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn a_restored_split_picture_converts_once_and_keeps_one_note_history(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    let source = root.path().join("photo.jpg");
+    image::RgbImage::new(16, 16).save(&source).unwrap();
+    let converted = || {
+        let pdf = root.path().join("converted.pdf");
+        std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        PilotEdit::viewed_picture(&disk.store, &source, &pdf).unwrap()
+    };
+    cx.update(|cx| {
+        let edits = converted();
+        let path = edits.working().unwrap().path.clone();
+        let mut seed = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, PAGE)));
+        seed.tab.shared = Some(document::recovered(
+            "photo.pdf".into(),
+            edits,
+            Default::default(),
+            cx,
+        ));
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    cx.read(|cx| workspaces(cx)[0])
+        .update(cx, |workspace, window, cx| {
+            workspace.choose_split_for_test(crate::workspace::layout::Direction::Right, window, cx);
+        })
+        .unwrap();
+    disk.settle(cx);
+    let stored = disk.ledger.checkpoints.read_all().unwrap()[0]
+        .1
+        .clone()
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.directories.len(), 2);
+    assert_eq!(
+        stored.directories.values().collect::<BTreeSet<_>>().len(),
+        1
+    );
+    end(cx);
+    PICTURE_REPLIES.set(Some(Vec::new()));
+    disk.restore(cx);
+    let mut replies = PICTURE_REPLIES.take().unwrap();
+    assert_eq!(replies.len(), 1);
+    let edits = converted();
+    let _reader = cx.update(|cx| {
+        let reader = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(edits.working().unwrap().path.clone(), PAGE);
+        replies.pop().unwrap()(Ok((edits, "photo.pdf".into())), cx);
+        reader
+    });
+    disk.settle(cx);
+    let owners = cx.read(|cx| {
+        workspaces(cx)[0]
+            .read(cx)
+            .unwrap()
+            .agent_tabs()
+            .1
+            .iter()
+            .map(|tab| tab.3.read(cx).shared().unwrap().clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(owners.len(), 2);
+    assert_eq!(owners[0].entity_id(), owners[1].entity_id());
+    owners[0].update(cx, |doc, cx| {
+        doc.set_note("first", Some(written("linked")), cx)
+    });
+    cx.read(|cx| {
+        let doc = owners[1].read(cx);
+        assert_eq!(doc.note("first").unwrap().text, "linked");
+        assert_eq!(doc.save_as_name().as_deref(), Some("photo.pdf"));
+    });
+    disk.settle(cx);
+    end(cx);
+}
+
+#[gpui::test]
+fn cancelling_picture_restore_answers_both_windows(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let disk = Disk::open(root.path(), cx);
+    let group = Rc::new(PictureGroup::default());
+    PICTURE_REPLIES.set(Some(Vec::new()));
+    cx.update(|cx| {
+        for _ in 0..2 {
+            let seed = Seed::of(crate::viewport::TabSeed {
+                picture_open: Some(group.clone()),
+                path: Some(root.path().join("scan.jpg")),
+                ..Default::default()
+            });
+            window::open(disk.options.clone(), vec![seed], None, cx);
+        }
+    });
+    disk.settle(cx);
+    let mut replies = PICTURE_REPLIES.take().unwrap();
+    assert_eq!(replies.len(), 1);
+    cx.update(|cx| replies.pop().unwrap()(Err(None), cx));
+    disk.settle(cx);
+    cx.read(|cx| {
+        let windows = workspaces(cx);
+        assert_eq!(windows.len(), 2);
+        for handle in windows {
+            let tabs = handle.read(cx).unwrap().agent_tabs().1;
+            let viewer = tabs[0].3.read(cx);
+            assert!(viewer.settled() && !viewer.opened_ok() && viewer.owner().is_none());
+        }
+    });
+    end(cx);
+}

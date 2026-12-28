@@ -19143,8 +19143,13 @@ fn viewed_picture_dropped_restore_leaves_the_bounded_queue(cx: &mut gpui::TestAp
             cx,
         )
     });
+    let first = Rc::new(PictureGroup::default());
+    assert!(first.work.set(pending).is_ok());
+    let second = first.clone();
     assert_eq!(lanes.waiting_count(), 1);
-    drop(pending);
+    drop(first);
+    assert_eq!(lanes.waiting_count(), 1, "the linked view still waits");
+    drop(second);
     assert_eq!(lanes.waiting_count(), 0);
     lanes.release();
 }

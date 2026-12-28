@@ -1943,10 +1943,15 @@ impl DocumentDirectory {
                 Err(error) => Err(error.into()),
             };
         }
-        if let Some(image) = self.manifest.picture()
-            && image.matches(target, witness::path_fact(target)?.as_deref())
-        {
-            return Err(StoreError::NameTaken);
+        if let Some(image) = self.manifest.picture() {
+            match image.check(target, witness::path_fact(target)?.as_deref()) {
+                Some(false) => {}
+                Some(true) => return Err(StoreError::NameTaken),
+                None => return Err(StoreError::Refused(
+                    "Cannot check the original picture. Reconnect its drive or choose a new name."
+                        .into(),
+                )),
+            }
         }
         if let Some(protected) = &self.protected
             && signed::is_same(target, protected)

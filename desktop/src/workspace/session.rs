@@ -1910,6 +1910,12 @@ pub(crate) fn convert_image(
         }
         return None;
     };
+    #[cfg(test)]
+    if let Some(mut replies) = PICTURE_REPLIES.take() {
+        replies.push(restore.unwrap());
+        PICTURE_REPLIES.set(Some(replies));
+        return None;
+    }
     let (reporter, events) = combine_progress::reports(cx.background_executor().clone());
     let stop = Stop::default();
     let (image, stopped) = (path.clone(), stop.clone());
@@ -1926,6 +1932,18 @@ pub(crate) fn convert_image(
 }
 
 pub(crate) struct PictureOpen(Stop, files::Cancel);
+
+#[derive(Default)]
+pub(crate) struct PictureGroup {
+    pub work: std::cell::OnceCell<Option<PictureOpen>>,
+    pub tabs: std::cell::RefCell<Vec<WeakEntity<Viewer>>>,
+    pub result: std::cell::OnceCell<Result<Entity<SharedDocument>, Option<Error>>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static PICTURE_REPLIES: std::cell::Cell<Option<Vec<ImageRestore>>> = const { std::cell::Cell::new(None) };
+}
 
 impl Drop for PictureOpen {
     fn drop(&mut self) {
@@ -4133,12 +4151,20 @@ fn restore_windows(
         });
     }
     let mut ids = Vec::with_capacity(claim.windows.len());
+    let mut pictures = BTreeMap::<_, Rc<PictureGroup>>::new();
     for mut stored in claim.windows {
         // The restored window takes its tabs over from the claimed file, which may stay behind.
         for tab in &mut stored.workspace.tabs {
             tab.holders += 1;
         }
-        let seeds = window::seeds(&stored, &shared, &notices, &documents, cx);
+        let mut seeds = window::seeds(&stored, &shared, &notices, &documents, cx);
+        for (seed, tab) in seeds.iter_mut().zip(&stored.workspace.tabs) {
+            if tab.picture && seed.tab.shared.is_none() {
+                let lost = seed.tab.lost_work.as_ref();
+                let id = lost.map_or(&tab.tab_id, |lost| &lost.directory);
+                seed.tab.picture_open = Some(pictures.entry(id.clone()).or_default().clone());
+            }
+        }
         log(
             json!({"event": "restore-window", "tabs": seeds.len(),
             "notReopened": stored.workspace.not_reopened.as_ref().map_or(0, Vec::len)}),

@@ -5253,3 +5253,68 @@ fn viewed_picture_save_as_refuses_alias_without_signed_wording() {
         assert_eq!(std::fs::read(target).unwrap(), b"original");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn viewed_picture_rejects_non_utf8_before_manifest_serialization() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let path = root.path().join(OsStr::from_bytes(b"bad\xff.png"));
+    std::fs::write(&path, b"original").unwrap();
+    let original = crate::workspace::document::Original {
+        protected_pdf: false,
+        version: crate::store::witness::path_fact(&path).unwrap(),
+        path,
+    };
+    assert!(serde_json::to_value(&original).is_err());
+    let result = PilotEdit::convert_picture(
+        &store,
+        &original.path,
+        &crate::jobs::Stop::default(),
+        &mut |_| {},
+    );
+    assert!(matches!(result, Err(Some(error)) if error.code == "invalid-source"));
+}
+
+#[test]
+fn viewed_picture_save_as_distinguishes_equal_length_files() {
+    use crate::store::{directory::SaveOptions, publication::Expected, witness};
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let source = root.path().join("photo.jpg");
+    let target = root.path().join("other.pdf");
+    let pdf = root.path().join("converted.pdf");
+    let mut bytes = crate::whiteboard::build_blank_pdf(1);
+    bytes.resize(bytes.len() + 128, b' ');
+    std::fs::write(&source, vec![42; bytes.len()]).unwrap();
+    std::fs::copy(&source, &target).unwrap();
+    std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let edits = PilotEdit::viewed_picture(&store, &source, &pdf).unwrap();
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    let mut dir = DocumentDirectory::open(&store, &id).unwrap();
+    let mut save = || {
+        dir.save(SaveOptions {
+            expected: Some(1),
+            save_as: Some(&target),
+            save_as_expected: Expected::Version(witness::approval(&target).unwrap().unwrap()),
+            ..Default::default()
+        })
+    };
+    assert!(matches!(save(), Err(StoreError::NameTaken)));
+    std::fs::write(&target, &bytes).unwrap();
+    std::fs::rename(&source, root.path().join("away")).unwrap();
+    assert!(save().unwrap_err().to_string().contains("original picture"));
+    std::fs::rename(root.path().join("away"), &source).unwrap();
+    assert!(matches!(
+        save(),
+        Ok(crate::store::directory::SaveResult::Saved { .. })
+    ));
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        crate::whiteboard::build_blank_pdf(1)
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), vec![42; bytes.len()]);
+}

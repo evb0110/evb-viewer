@@ -505,6 +505,7 @@ impl PilotEdit {
             combined_name(&[image.to_owned()]),
             bytes,
             Some(&crate::workspace::document::Original {
+                protected_pdf: false,
                 path: image.to_owned(),
                 version: crate::store::witness::path_fact(image)?,
             }),
@@ -520,6 +521,7 @@ impl PilotEdit {
     ) -> Result<(Self, PathBuf), Option<Error>> {
         let grant = crate::application::grant::Grant::acquire(image.to_owned()).map_err(Some)?;
         let original = crate::workspace::document::Original {
+            protected_pdf: false,
             path: image.to_owned(),
             version: Some(grant.fact()),
         };

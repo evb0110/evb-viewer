@@ -1705,7 +1705,6 @@ impl Viewer {
 
     /// Read the bytes without giving up this tab's owner (initial open or Retry).
     fn start_open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.tab.picture_open = None;
         self.options.file = Some(path.clone());
         self.status = Status::Opening;
         self.observations = Default::default();
@@ -1714,6 +1713,12 @@ impl Viewer {
         self.opening_delay.active(true, cx);
         self.next_document += 1;
         let id = self.next_document;
+        if self.tab.picture_open.is_some()
+            || (self.owner().is_none() && crate::pilot_edit::combine::is_image(&path))
+        {
+            self.restore_picture(cx);
+            return;
+        }
         #[cfg(test)]
         if SLOW_FILES.get() {
             cx.notify();
@@ -1730,15 +1735,7 @@ impl Viewer {
         #[cfg(test)]
         let gate = readers.take_start_gate();
         let task = files::run(path.clone(), cx.background_executor(), move || {
-            let grant = Grant::acquire(path)?;
-            if lease.is_none()
-                && grant
-                    .format
-                    .is_some_and(crate::pilot_edit::combine::image_format)
-            {
-                return Ok(None);
-            }
-            Opened::from_grant(grant, edits, readers, lease).map(Some)
+            Opened::open(path, edits, readers, lease)
         });
         cx.spawn(async move |this, cx| {
             #[cfg(test)]
@@ -1746,54 +1743,10 @@ impl Viewer {
                 let _ = gate.await;
             }
             let opened = task.await;
-            let _ = this.update(cx, |viewer, cx| match opened.transpose() {
-                Some(result) => viewer.opened(id, result, cx),
-                None if id == viewer.next_document => viewer.restore_picture(id, cx),
-                None => {}
-            });
+            let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
         })
         .detach();
         cx.notify();
-    }
-
-    fn restore_picture(&mut self, id: u64, cx: &mut Context<Self>) {
-        use crate::workspace::session;
-        let Some(path) = self.options.file.clone() else {
-            return;
-        };
-        let this = cx.weak_entity();
-        let restore: session::ImageRestore = Box::new(move |made, cx| {
-            let mut result = Some(made);
-            let _ = this.update(cx, |viewer, cx| {
-                if id != viewer.next_document {
-                    return;
-                }
-                viewer.tab.picture_open = None;
-                match result.take().unwrap() {
-                    Ok((edits, name)) => {
-                        let owner = crate::workspace::document::recovered(
-                            name,
-                            edits,
-                            Default::default(),
-                            cx,
-                        );
-                        let path = owner.read(cx).view_path();
-                        viewer.set_owner(owner);
-                        viewer.start_open(path, cx);
-                    }
-                    Err(Some(error)) => viewer.opened(id, Err(error), cx),
-                    Err(None) => {
-                        viewer.status = Status::Empty;
-                        viewer.open_failed(cx);
-                        cx.notify();
-                    }
-                }
-            });
-            if let Some(Ok((edits, _))) = result {
-                session::discard_picture(edits, cx);
-            }
-        });
-        self.tab.picture_open = session::convert_image(path, None, false, Some(restore), cx);
     }
 
     fn opened(&mut self, id: u64, opened: Result<Opened, Error>, cx: &mut Context<Self>) {
