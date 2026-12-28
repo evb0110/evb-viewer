@@ -1611,6 +1611,7 @@ impl Viewer {
                 viewer.dismiss(window, cx)
             }));
 
+        let dpi_range = djvu.then(|| d.djvu_dpi_range(cx)).flatten();
         // DjVu conversion metadata header (file, page count with loading state,
         // source resolution DPI) + error alert with Retry button.
         if djvu {
@@ -1621,12 +1622,8 @@ impl Viewer {
             } else {
                 "-".to_owned()
             };
-            let dpi_text = if let Some(info) = d.djvu_info_ok() {
-                format!(
-                    "{} {}",
-                    s.format_uint(u64::from(info.source_dpi)),
-                    s.text("common.unitDpi")
-                )
+            let dpi_text = if let Some(range) = dpi_range {
+                dpi_label(s, range, 1)
             } else if d.djvu_info.waiting_shown() {
                 s.text("common.loading").to_owned()
             } else {
@@ -1962,7 +1959,6 @@ impl Viewer {
             let eff_pages = d.djvu_effective_page_count(cx);
             let total_pages = d.djvu_info_ok().map_or(d.total, |info| info.page_count);
             let recommended_direct = djvu_convert::recommended_direct_subsample(eff_pages, source);
-            let dpi_range = d.djvu_dpi_range(cx);
             let direct_cards: Vec<RadioCard<Conversion>> = Conversion::DIRECT_ALL
                 .into_iter()
                 .map(|preset| {
