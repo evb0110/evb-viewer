@@ -3248,8 +3248,9 @@ pub(super) mod tests {
         });
         let mut draft = Draft::new(&page);
         draft.edit(0, "first\n\nsecond".into(), Choice::Auto);
-        for undo in [true, false] {
-            assert!(draft.step(undo));
+        for (undo, expected) in [(true, "source"), (false, "first\n\nsecond")] {
+            draft.step(undo);
+            assert_eq!(draft.paragraphs[0].text, expected);
             let groups = draft.regions.iter().flat_map(|r| &r.groups);
             let ids = groups.flat_map(|g| g.paragraphs.iter().copied());
             assert!(ids.eq(0..draft.paragraphs.len()));
