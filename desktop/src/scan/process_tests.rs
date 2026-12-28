@@ -325,7 +325,7 @@ fn cleanup_writes_a_checked_output_and_leaves_the_source() {
 #[test]
 #[ignore = "requires evb-engine beside the test executable"]
 fn cleanup_keeps_the_checked_scan_when_its_path_is_replaced() {
-    use crate::{engine, layout::PageBox, pilot_edit::PilotEdit, store::drill::testing};
+    use crate::{engine, store::drill::testing};
     use std::fs;
 
     // The same page size, byte count and timestamp, but a horizontal bar instead of a vertical one.
