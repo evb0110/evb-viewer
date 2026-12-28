@@ -2461,3 +2461,140 @@ fn divider_native_color_survives_subcell_reduction() {
     }
     assert!(lost.is_empty(), "removed native color rows {lost:?}");
 }
+
+#[test]
+fn thin_round_seals_survive_bw_without_restoring_scanner_outlines() {
+    // On the uncropped page a dark stroke can be a seal or part of the
+    // scanner surround. Count original ink in the delivered B&W raster.
+
+    for dpi in [100usize, 150] {
+        let (w, h) = (6 * dpi, 8 * dpi);
+        for kind in ["edge", "shadow", "clamp", "stamp"] {
+            for thick in [1, 2, 3] {
+                for inset in [0, dpi / 20, dpi / 5] {
+                    let mut page = GrayImage::new(w, h, 248);
+                    for y in (dpi..h - dpi).step_by(dpi / 5) {
+                        for x in (dpi..w - dpi).step_by(dpi / 10) {
+                            for j in y..y + dpi / 10 {
+                                page.row_mut(j)[x..x + dpi / 20].fill(0);
+                            }
+                        }
+                    }
+                    let mut probe = vec![];
+                    for y in 0..h {
+                        for x in inset..dpi {
+                            let a = x - inset;
+                            let b = y.abs_diff(h / 2);
+                            let s = dpi / 3;
+                            let paint = match kind {
+                                "edge" => {
+                                    (a < thick && y > 0 && y + 1 < h)
+                                        || (a < s && (y < thick || y + thick >= h))
+                                }
+                                "shadow" => {
+                                    b < h * 2 / 5
+                                        && (a.abs_diff(s / 2 + b / 16) < thick
+                                            || (a < s / 2 + b / 16 && b + thick >= h * 2 / 5))
+                                }
+                                "clamp" => {
+                                    b < s
+                                        && a < s
+                                        && (a < thick || b + thick >= s || a + thick >= s)
+                                }
+                                _ => {
+                                    (s - thick).pow(2) <= a.abs_diff(s).pow(2) + b * b
+                                        && a.abs_diff(s).pow(2) + b * b < s * s
+                                }
+                            };
+                            if paint {
+                                page.set(x, y, if kind == "shadow" { 80 } else { 0 });
+                                probe.push((x, y));
+                            }
+                        }
+                    }
+                    let mut opts = options(None, None);
+                    opts.layout = crate::LayoutMode::Single;
+                    opts.dpi = dpi as f64;
+                    opts.crop_content = false;
+                    opts.manual_skew_degrees = Some(0.);
+                    let out = clean_page(&page, &opts, 0).unwrap();
+                    let seen = probe
+                        .iter()
+                        .filter(|&&(x, y)| dark(&out.outputs[0], x, y))
+                        .count();
+
+                    if kind == "stamp" {
+                        assert_eq!(
+                            seen,
+                            probe.len(),
+                            "seal {dpi} dpi, {thick}px, inset {inset}"
+                        );
+                    } else {
+                        // Only this thick corner already has ink on main.
+                        let limit = if (kind, dpi, thick, inset) == ("edge", 100, 3, 0) {
+                            174
+                        } else {
+                            0
+                        };
+                        assert!(seen <= limit, "{kind} {dpi} dpi, {thick}px, inset {inset}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn isolated_punch_hole_shadows_stay_removed_on_clean_paper() {
+    // A narrow text column leaves both margins free of nearby ink that
+    // might otherwise anchor a shadow. The right ring has a darker side.
+    for dpi in [100usize, 150, 300] {
+        let px = |mm: f64| (mm * dpi as f64 / 25.4).round() as usize;
+        let (w, h) = (7 * dpi, 8 * dpi);
+        let mut page = GrayImage::new(w, h, 248);
+        for y in (dpi..h - dpi).step_by(dpi / 5) {
+            for x in (5 * dpi / 2..w - 5 * dpi / 2).step_by(dpi / 10) {
+                for j in y..y + dpi / 10 {
+                    page.row_mut(j)[x..x + dpi / 20].fill(0);
+                }
+            }
+        }
+        let mut probes = vec![];
+        for (i, diameter) in [5.5, 6.5, 8.0].into_iter().enumerate() {
+            let r = px(diameter / 2.);
+            for (j, stroke) in [0.25, 0.5, 0.75].into_iter().enumerate() {
+                let cy = (1 + 3 * i + j) * h / 10;
+                for side in [false, true] {
+                    let cx = if side { w - px(12.) } else { px(10.) };
+                    let mut probe = vec![];
+                    for y in cy - r..=cy + r {
+                        for x in cx - r..=cx + r {
+                            let d = x.abs_diff(cx).pow(2) + y.abs_diff(cy).pow(2);
+                            if ((r - px(stroke)).pow(2)..r * r).contains(&d) {
+                                page.set(x, y, if side && x < cx { 25 } else { 80 });
+                                probe.push((x, y));
+                            }
+                        }
+                    }
+                    probes.push((diameter, stroke, side, probe));
+                }
+            }
+        }
+        let mut opts = options(None, None);
+        opts.layout = crate::LayoutMode::Single;
+        opts.dpi = dpi as f64;
+        opts.crop_content = false;
+        opts.manual_skew_degrees = Some(0.);
+        let out = clean_page(&page, &opts, 0).unwrap();
+        for (diameter, stroke, side, probe) in probes {
+            let seen = probe
+                .iter()
+                .filter(|&&(x, y)| dark(&out.outputs[0], x, y))
+                .count();
+            assert_eq!(
+                seen, 0,
+                "{dpi} dpi, {diameter} mm, stroke {stroke} mm, shaded {side}"
+            );
+        }
+    }
+}

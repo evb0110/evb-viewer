@@ -97,8 +97,17 @@ pub struct Output {
     holder: Option<Workspace>,
 }
 
+impl Output {
+    pub(crate) fn snapshot(folder: OwnedScratch, edits: Option<crate::engine::Scratch>) -> Self {
+        Self {
+            path: folder.path().to_owned(),
+            holder: Some(Workspace::Scratch(folder, edits)),
+        }
+    }
+}
+
 enum Workspace {
-    Scratch(OwnedScratch),
+    Scratch(OwnedScratch, Option<crate::engine::Scratch>),
     Checkpoint(Arc<dyn CheckpointStore>, Slot),
     #[cfg(test)]
     Barrier(mpsc::SyncSender<()>),
@@ -142,7 +151,7 @@ impl Output {
         let path = holder.path().join("output");
         Self {
             path,
-            holder: Some(Workspace::Scratch(holder)),
+            holder: Some(Workspace::Scratch(holder, None)),
         }
     }
 }
@@ -600,7 +609,7 @@ impl Supervisor {
         fs::write(&path, bytes)?;
         Ok(Output {
             path,
-            holder: Some(Workspace::Scratch(holder)),
+            holder: Some(Workspace::Scratch(holder, None)),
         })
     }
 
@@ -937,7 +946,7 @@ impl Default for Stop {
 }
 
 /// Whether work has been stopped, and the job running now.
-type StopSlot = (bool, Option<(Supervisor, JobId)>);
+type StopSlot = (bool, Option<(Supervisor, JobId)>, Option<files::Cancel>);
 
 impl Stop {
     fn lock(&self) -> MutexGuard<'_, StopSlot> {
@@ -949,9 +958,26 @@ impl Stop {
     pub fn stop(&self) {
         let mut slot = self.lock();
         slot.0 = true;
+        if let Some(queued) = slot.2.take() {
+            queued.cancel();
+        }
         if let Some((supervisor, id)) = &slot.1 {
             supervisor.cancel(*id);
         }
+    }
+
+    pub(crate) async fn file<T>(&self, answer: files::Answer<T>) -> Option<T> {
+        let (cancel, work) = answer.cancellable();
+        {
+            let mut slot = self.lock();
+            if slot.0 {
+                return None;
+            }
+            slot.2 = Some(cancel);
+        }
+        let result = work.await;
+        self.lock().2 = None;
+        result
     }
 
     pub fn stopped(&self) -> bool {
@@ -1024,8 +1050,7 @@ impl Shared {
 
     /// Takes the next job that may start: short ones first, and with all places taken only a short
     /// one while no other runs.
-    fn next(&self, state: &mut State) -> Option<JobId> {
-        let is_full = state.running >= self.effective_max_running();
+    fn next(state: &mut State, is_full: bool) -> Option<JobId> {
         let runs_short = || {
             state
                 .jobs
@@ -1046,11 +1071,11 @@ impl Shared {
 
     /// What the next job may use. One beyond the limit leaves the running jobs the memory they
     /// were promised, down to what reads an ordinary file.
-    fn budget(&self, state: &State) -> JobBudget {
+    fn budget(state: &State, is_full: bool) -> JobBudget {
         const LEAST_MB: u64 = 512;
         let active_jobs = state.running + 1;
         let mut budget = run_budget(active_jobs);
-        if active_jobs > self.effective_max_running() {
+        if is_full {
             let granted = state.jobs.values().map(|job| job.granted_mb).sum::<u64>();
             let left = budget
                 .memory_mb
@@ -1062,8 +1087,13 @@ impl Shared {
 
     /// Starts queued jobs while the limit allows.
     fn admit(self: &Arc<Self>, state: &mut State) {
-        while let Some(id) = self.next(state) {
-            let budget = self.budget(state);
+        while !state.queue.is_empty() {
+            // The budget must use the capacity that admitted this job.
+            let is_full = state.running >= self.effective_max_running();
+            let Some(id) = Self::next(state, is_full) else {
+                break;
+            };
+            let budget = Self::budget(state, is_full);
             let Some(job) = state.jobs.get_mut(&id) else {
                 continue;
             };
@@ -1246,7 +1276,7 @@ impl Shared {
             if resumable && let Ok(Some(slot)) = self.checkpoints.claim(&identity(), attempt) {
                 return Ok(Workspace::Checkpoint(self.checkpoints.clone(), slot));
             }
-            OwnedScratch::create(root).map(Workspace::Scratch)
+            OwnedScratch::create(root).map(|folder| Workspace::Scratch(folder, None))
         };
         let holder = match claim() {
             Ok(holder) => holder,
@@ -1254,7 +1284,7 @@ impl Shared {
         };
         let (dir, resumed) = match &holder {
             Workspace::Checkpoint(_, slot) => (slot.dir.as_path(), slot.resumed),
-            Workspace::Scratch(scratch) => (scratch.path(), false),
+            Workspace::Scratch(folder, _) => (folder.path(), false),
             #[cfg(test)]
             Workspace::Barrier(_) => unreachable!(),
         };
@@ -1358,12 +1388,17 @@ impl Workspace {
         match self {
             Self::Checkpoint(store, slot) if proven => store.settle(slot, keep),
             Self::Checkpoint(_, slot) => slot.hold_until_exit(),
-            Self::Scratch(scratch) if !proven => scratch.retain(),
+            Self::Scratch(folder, edits) if !proven => {
+                folder.retain();
+                if let Some(edits) = edits {
+                    edits.keep();
+                }
+            }
+            Self::Scratch(folder, edits) => drop((edits, folder)),
             #[cfg(test)]
             Self::Barrier(done) => {
                 let _ = done.send(());
             }
-            _ => {}
         }
     }
 }

@@ -56,6 +56,8 @@ pub struct LayerLine {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LayerWord {
+    #[serde(skip)]
+    pub confidence: f64,
     pub text: String,
     pub bbox: Rect,
     pub direction: Direction,
@@ -114,6 +116,19 @@ impl Layer {
             r * self.raster_width_px,
             b * self.raster_height_px,
         ]
+    }
+
+    pub fn filter_picture_lines(&mut self) {
+        let label = |c| letter(c) || number(c);
+        self.blocks.retain_mut(|block| {
+            block.lines.retain(|line| {
+                let words = &line.words;
+                words.iter().any(|w| w.text.contains(label))
+                    && words.iter().map(|w| w.confidence).sum::<f64>() >= 62. * words.len() as f64
+            });
+            !block.lines.is_empty()
+        });
+        self.reindex();
     }
 
     pub fn filter_painted(&mut self, boxes: &[Rect]) {
@@ -281,6 +296,7 @@ pub fn build(pages: &[Page], r: &Raster, edits: &Edits, painted: &[Rect]) -> Lay
                     let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
                     if !text.is_empty() {
                         words.push(LayerWord {
+                            confidence: w.confidence,
                             text: text.into(),
                             bbox,
                             direction: w.direction,

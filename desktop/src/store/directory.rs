@@ -1444,7 +1444,7 @@ impl DocumentDirectory {
     fn original(&self) -> Option<publication::Original> {
         use publication::Original;
         // First, as a copy made after the opening can hold a later change.
-        if let Some(content) = self.manifest.opened_content() {
+        if let Some(content) = self.known_content() {
             return Some(Original::Content(content.into()));
         }
         self.baseline_copy().map(Original::Copy)
@@ -1459,6 +1459,7 @@ impl DocumentDirectory {
     }
 
     /// What the destination holds now, after a time in which this directory was closed.
+    #[cfg(test)]
     pub fn judge_destination(&self) -> io::Result<publication::Destination> {
         let manifest = &self.manifest;
         let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
@@ -1498,7 +1499,7 @@ impl DocumentDirectory {
         destination.is_some_and(|path| reach::is_known_silent(Path::new(path)))
     }
 
-    fn is_destination(&self, path: &Path) -> bool {
+    pub(crate) fn is_destination(&self, path: &Path) -> bool {
         self.manifest
             .destination
             .as_deref()
@@ -1513,10 +1514,16 @@ impl DocumentDirectory {
         expected: publication::Expected,
     ) -> io::Result<publication::Expected> {
         if self.is_destination(target) && self.original().is_some() {
-            let fact = expected.version().and_then(witness::approved_fact);
-            return Ok(match fact {
-                Some(fact) => publication::Expected::Version(fact.into()),
-                None => expected,
+            use publication::Expected;
+            let Some(version) = expected.version() else {
+                return Ok(expected);
+            };
+            let fact = witness::approved_fact(version).unwrap_or(version);
+            return Ok(match self.manifest.baseline_approval() {
+                Some(stamp) if witness::same(Some(fact), self.manifest.baseline.as_deref()) => {
+                    Expected::Stamped(fact.into(), stamp.into())
+                }
+                _ => Expected::Version(fact.into()),
             });
         }
         publication::with_content(target, expected)
@@ -1832,21 +1839,6 @@ impl DocumentDirectory {
             let sha256 =
                 witness::sha256_of_path(&self.dir.join(&current.file), current.length).ok();
             return Ok(saved_result(Some(current), sha256));
-        }
-        // The check at the replacement compares only the file's numbers. A baseline that names its content
-        // tells another version under the same ones, which only a Save As may replace.
-        if save_as.is_none()
-            && baseline
-                .as_deref()
-                .and_then(witness::content_fact)
-                .is_some()
-            && !matches!(self.judge_destination()?, publication::Destination::Same(_))
-        {
-            return Ok(SaveResult::Conflict {
-                kept_original: None,
-                acknowledgment_error: None,
-                pending_publish: None,
-            });
         }
         let mut destination = PathBuf::from(destination);
         let expected = if creates {
@@ -2169,7 +2161,10 @@ impl DocumentDirectory {
             } => {
                 acknowledged = drill::point("s5-before-acknowledge");
                 match installed.witness() {
-                    Some(witness) => (Some((witness, sha256, lost_rights)), kept_original),
+                    Some(witness) => (
+                        Some((witness, sha256, lost_rights, installed.verified)),
+                        kept_original,
+                    ),
                     None => (None, kept_original),
                 }
             }
@@ -2199,7 +2194,7 @@ impl DocumentDirectory {
                     pending_publish: left_staged,
                 })
             }
-            Some((published, sha256, lost_rights)) => {
+            Some((published, sha256, lost_rights, verified)) => {
                 let revision = Revision {
                     witness: Some(published.clone()),
                     foreign: current.foreign.map(|_| Foreign::Committed),
@@ -2211,6 +2206,7 @@ impl DocumentDirectory {
                     ..self.manifest.clone()
                 };
                 next.acknowledge_publication(destination_text.clone(), published);
+                next.note_approval(verified);
                 if save_as && let Some(protected) = &self.protected {
                     next.end_protection(protected);
                 }

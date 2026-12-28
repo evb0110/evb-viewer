@@ -673,7 +673,9 @@ pub struct OnDisk {
     pub file: preferences::FileId,
     /// Known once it was needed.
     pub sha256: Option<String>,
-    /// The same, as a Save that may replace the file finds it out while it runs.
+    /// Only a proven opening or Save receipt can identify pages in a checkpoint.
+    pub checkpoint_sha256: Option<String>,
+    /// The settings digest, as a Save that may replace the file finds it out while it runs.
     pub before_save: Arc<std::sync::OnceLock<String>>,
     /// First choices for this generation, before a worker writes edits the review
     /// made while loading. Missing pages belong to Undo, never to the saved file.
@@ -683,11 +685,20 @@ pub struct OnDisk {
 }
 
 impl OnDisk {
+    pub fn known_hash(&self, checkpoint: bool) -> Option<&String> {
+        if checkpoint {
+            self.checkpoint_sha256.as_ref()
+        } else {
+            self.sha256.as_ref()
+        }
+    }
+
     pub fn new(generation: u64, file: preferences::FileId) -> Self {
         Self {
             generation,
             file,
             sha256: None,
+            checkpoint_sha256: None,
             before_save: Arc::default(),
             before_edits: Arc::default(),
             stored: StoredChoices::default(),
@@ -745,6 +756,7 @@ impl OcrOffer {
 
 #[derive(Default)]
 pub struct Review {
+    checkpoint: std::cell::OnceCell<String>,
     pub options: Options,
     /// Monotonic counter bumped whenever choices, detection records, detection end state, or
     /// size warnings change so top-row UI summaries stay O(1) across repeated frames.
@@ -841,7 +853,57 @@ impl Review {
         }
     }
 
+    pub fn clear_page_choices(&mut self) {
+        self.checkpoint.take();
+        self.forget_history();
+        self.left.clear();
+        self.gone.clear();
+        self.load_state = LoadState::Unloaded;
+        self.choices_due = None;
+        self.carried_from = None;
+        if let Some(d) = self.on_disk.take() {
+            self.on_disk = Some(OnDisk::new(d.generation, d.file));
+        }
+    }
+
+    pub fn checkpoint(&self) -> Option<String> {
+        let o = &self.options;
+        if o.page_overrides.is_empty() && o.page_override_defaults.is_default() {
+            return None;
+        }
+        Some(
+            self.checkpoint
+                .get_or_init(|| Self::encode_pages(o))
+                .clone(),
+        )
+    }
+
+    pub fn encode_pages(o: &Options) -> String {
+        let mut pages = serde_json::json!({
+            "pageOverrideDefaults":o.page_override_defaults, "overrides":o.page_overrides
+        });
+        let remember = |value: &mut serde_json::Value, page: &PageOverride| {
+            if let Some(x) = page.box_seam {
+                value["boxSeam"] = x.into();
+            }
+            if let Some(turns) = &page.turns
+                && turns.spreads.iter().any(|s| *s != Default::default())
+            {
+                value["parkedSpreads"] = serde_json::json!(turns.spreads);
+            }
+        };
+        remember(
+            &mut pages["pageOverrideDefaults"],
+            &o.page_override_defaults,
+        );
+        for (number, page) in &o.page_overrides {
+            remember(&mut pages["overrides"][number.to_string()], page);
+        }
+        pages.to_string()
+    }
+
     fn note_prefs_change(&mut self, before: &Options) {
+        self.checkpoint.take();
         let patch = preferences::GeneralPatch::diff(before, &self.options);
         let own = preferences::document_choices_differ(before, &self.options);
         self.document_dirty |= own;
@@ -940,7 +1002,6 @@ impl Review {
     }
 
     /// Clears in-memory undo/redo history while keeping the current choices.
-    #[cfg(test)]
     pub fn forget_history(&mut self) {
         self.undo.clear();
         self.redo.clear();
@@ -954,6 +1015,7 @@ impl Review {
     /// Moves the choices and their history to the pages after a change. Returns what choices that arrive
     /// later need to follow it; empty once they have arrived.
     pub fn moved(&mut self, map: &PageMap, checkpoint: Option<u64>) -> Carried {
+        self.checkpoint.take();
         let became = map.invert();
         let mut carry = Carry::new(map);
         if let Some(key) = checkpoint {
@@ -1062,6 +1124,7 @@ impl Review {
     /// rebases the in-memory undo/redo deltas so Undo returns to the loaded choices instead of
     /// defaults. `gone` is what they have for the pages that are gone.
     pub fn apply_loaded(&mut self, base: &Options, loaded: Options, gone: &Gone) {
+        self.checkpoint.take();
         self.options = preferences::merge_edits(base, &loaded, &self.options);
         for (id, choice) in &mut self.gone {
             merge_gone(base, gone, *id, choice);
@@ -1230,6 +1293,10 @@ impl Review {
                 if let Some((signature, review)) = records.matched_size() {
                     self.insert_matched_size_review(records.basis.generation, signature, review);
                 }
+                if records.basis.same_bytes(&detecting.basis) {
+                    Self::measure_folds(&mut self.options, &records);
+                    self.checkpoint.take();
+                }
                 self.records = Some(Arc::new(records));
                 self.revision = self.revision.wrapping_add(1);
                 self.rebuild_size_warnings();
@@ -1240,6 +1307,46 @@ impl Review {
             }
         }
         true
+    }
+
+    /// Reset or Undo can make an earlier detection current again without starting another job.
+    pub fn reuse_folds(&mut self, generation: u64) {
+        if let Some(records) = &self.records
+            && records.basis.generation == generation
+        {
+            Self::measure_folds(&mut self.options, records);
+        }
+    }
+
+    pub(crate) fn measure_folds(options: &mut Options, records: &Records) {
+        if !options.crop || records.detection != options.detection_signature() {
+            return;
+        }
+        let mode = options.layout_mode;
+        let fold = |page: &PageOverride, record: &super::job::PageRecord| {
+            if record.rotation != page.rotation_degrees
+                || !super::findings::uses_halves(mode, page, record)
+            {
+                return None;
+            }
+            page.manual_split
+                .map(|s| s.x_normalized)
+                .or(record.cut)
+                .filter(|x| *x > 0.0 && *x < 1.0)
+        };
+        if options.page_override_defaults.waiting_for_fold() {
+            for record in &records.pages {
+                if let Some(cut) = fold(options.page_ref(record.page), record) {
+                    options.edit_page(record.page, |page| page.measured_fold(cut));
+                }
+            }
+        } else {
+            for (&number, page) in &mut options.page_overrides {
+                if let Some(cut) = records.page(number).and_then(|record| fold(page, record)) {
+                    page.measured_fold(cut);
+                }
+            }
+        }
     }
 
     fn insert_matched_size_review(
@@ -1627,6 +1734,219 @@ mod tests {
     use super::*;
     use crate::scan::settings::{LayoutMode, Rect};
     use std::path::PathBuf;
+
+    #[test]
+    fn turn_restore_reset_uses_the_automatic_fold_even_when_detection_is_late() {
+        use crate::scan::{
+            job::{Layout, PageRecord},
+            settings::Split,
+        };
+        // The stale 0.40 fold used to move the physical crop to 0.55–0.75.
+        for (late, cached) in [(false, false), (true, false), (false, true)] {
+            let mut review = Review::default();
+            let dir = tempfile::tempdir().unwrap();
+            let detect = |review: &mut Review, rotation, cut| {
+                let serial = review.begin(basis(1), 1).serial;
+                let record = PageRecord {
+                    page: 1,
+                    layout: Layout::Spread,
+                    confidence: 0.95,
+                    recommended: None,
+                    reason: None,
+                    rotation,
+                    content: Default::default(),
+                    cut: Some(cut),
+                    conflict: false,
+                    cohort_conflict: None,
+                    decision_basis: None,
+                    text_axis_sideways: false,
+                    suggested_keep_half: None,
+                    alternate_view: false,
+                };
+                let records = Records::for_test(
+                    dir.path(),
+                    basis(1),
+                    review.options.detection_signature(),
+                    vec![record],
+                );
+                assert!(review.settle(serial, Ok(records)));
+            };
+            detect(&mut review, 0, 0.6);
+            review.edit(|o| {
+                o.edit_page(1, |p| {
+                    p.manual_split = Some(Split {
+                        rotation_degrees: 0,
+                        x_normalized: 0.4,
+                    });
+                })
+            });
+            if !cached {
+                detect(&mut review, 0, 0.4);
+            }
+            review.edit(|o| {
+                o.edit_page(1, |p| {
+                    p.box_seam = Some(0.4);
+                    p.manual_content_boxes.left = Some(Rect {
+                        rotation_degrees: 0,
+                        x_normalized: 0.05,
+                        y_normalized: 0.1,
+                        width_normalized: 0.2,
+                        height_normalized: 0.8,
+                    });
+                })
+            });
+            review.edit(|o| o.edit_page(1, |p| p.manual_split = None));
+            if cached {
+                review.reuse_folds(1);
+            } else if !late {
+                detect(&mut review, 0, 0.6);
+            }
+            review.edit(|o| o.edit_page(1, |p| p.rotate_to(180)));
+            if late {
+                assert!(review.options.page(1).manual_content_boxes.right.is_none());
+                detect(&mut review, 180, 0.4);
+            }
+            let crop = review.options.page(1).manual_content_boxes.right.unwrap();
+            assert!((0.4 + crop.x_normalized - 0.75).abs() < 1e-12);
+            assert!((0.4 + crop.x_normalized + crop.width_normalized - 0.95).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn turn_restore_one_damaged_axis_keeps_the_other_axis_and_active_pages() {
+        let mut review = parked_leaf();
+        review.edit(|o| o.edit_page(2, |p| p.excluded = true));
+        let mut value: serde_json::Value =
+            serde_json::from_str(&review.checkpoint().unwrap()).unwrap();
+        // One bad optional axis used to discard the whole checkpoint.
+        for damaged in [
+            serde_json::json!("broken"),
+            serde_json::json!({"xNormalized":2.0,"rotationDegrees":180}),
+        ] {
+            value["overrides"]["1"]["parkedSpreads"][2]["split"] = damaged;
+            let restored = preferences::Saved::pages(&value, Options::default()).unwrap();
+            assert!(restored.page(2).excluded);
+            let mut page = restored.page(1);
+            assert_eq!(page.rotation_degrees, 90);
+            page.rotate_to(0);
+            assert_eq!(page.manual_split.unwrap().x_normalized, 0.4);
+            assert_eq!(page.manual_content_boxes.left.unwrap().x_normalized, 0.05);
+        }
+    }
+
+    fn parked_leaf() -> Review {
+        use crate::scan::settings::{PageLayout, Split};
+        let mut review = Review::default();
+        review.edit(|o| {
+            o.edit_page(1, |p| {
+                p.layout_override = PageLayout::KeepLeft;
+                p.manual_split = Some(Split {
+                    x_normalized: 0.4,
+                    rotation_degrees: 0,
+                });
+                p.manual_content_boxes.left = Some(Rect {
+                    rotation_degrees: 0,
+                    x_normalized: 0.05,
+                    y_normalized: 0.1,
+                    width_normalized: 0.2,
+                    height_normalized: 0.8,
+                });
+                p.rotate_to(90);
+            })
+        });
+        review
+    }
+
+    #[test]
+    fn turn_restore_explicit_layout_supersedes_only_the_kept_side() {
+        use crate::scan::{
+            findings::{FindingAnswer, apply_override_answer},
+            settings::PageLayout,
+        };
+        let mut page = parked_leaf().options.page(1);
+        assert!(apply_override_answer(
+            FindingAnswer::Spread,
+            None,
+            &mut page
+        ));
+        page.rotate_to(0);
+        assert_eq!(page.layout_override, PageLayout::Spread);
+        assert_eq!(page.manual_split.unwrap().x_normalized, 0.4);
+        assert_eq!(page.manual_content_boxes.left.unwrap().x_normalized, 0.05);
+    }
+
+    #[test]
+    fn turn_restore_parked_leaf_survives_restart() {
+        use crate::scan::settings::PageLayout;
+        let review = parked_leaf();
+        let value = serde_json::from_str(&review.checkpoint().unwrap()).unwrap();
+        let restored = preferences::Saved::pages(&value, Options::default()).unwrap();
+        assert!(
+            !restored
+                .engine_settings()
+                .to_string()
+                .contains("parkedSpreads")
+        );
+        let mut page = restored.page(1);
+        page.rotate_to(0);
+        assert_eq!(page.layout_override, PageLayout::KeepLeft);
+        assert_eq!(page.manual_split.unwrap().x_normalized, 0.4);
+        assert_eq!(page.manual_content_boxes.left.unwrap().x_normalized, 0.05);
+    }
+
+    #[test]
+    fn turn_restore_uses_the_measured_seam_only_in_the_checkpoint() {
+        let mut review = Review::default();
+        review.edit(|options| {
+            options.edit_page(2, |p| {
+                p.box_seam = Some(0.4);
+                p.manual_content_boxes.left = Some(Rect {
+                    rotation_degrees: 0,
+                    x_normalized: 0.05,
+                    y_normalized: 0.1,
+                    width_normalized: 0.2,
+                    height_normalized: 0.8,
+                });
+            })
+        });
+        let value = serde_json::from_str(&review.checkpoint().unwrap()).unwrap();
+        let restored = preferences::Saved::pages(&value, Options::default()).unwrap();
+        let mut page = restored.page(2);
+        page.rotate_to(180);
+        assert!((page.manual_content_boxes.right.unwrap().x_normalized - 0.15).abs() < 1e-12);
+        assert!(!restored.engine_settings().to_string().contains("boxSeam"));
+        page.rotate_to(0);
+        assert_eq!(page, review.options.page(2));
+    }
+
+    #[test]
+    fn turn_restore_survives_rebase_undo_and_redo() {
+        use crate::scan::settings::Split;
+        let mut review = Review::default();
+        let cut = Split {
+            x_normalized: 0.37,
+            rotation_degrees: 0,
+        };
+        review.edit(|o| {
+            o.edit_page(1, |p| {
+                p.manual_split = Some(cut);
+                p.box_seam = Some(0.37);
+            })
+        });
+        review.edit(|o| o.edit_page(1, |p| p.rotate_to(90)));
+        review.apply_loaded(&Options::default(), Options::default(), &Gone::new());
+        for redo in [false, true] {
+            if redo {
+                assert!(review.undo());
+                assert_eq!(review.options.page(1).box_seam, Some(0.37));
+                assert!(review.redo());
+            }
+            let mut page = review.options.page(1);
+            page.rotate_to(0);
+            assert_eq!(page.manual_split, Some(cut));
+            assert_eq!(page.box_seam, Some(0.37));
+        }
+    }
 
     fn basis(generation: u64) -> Basis {
         Basis {

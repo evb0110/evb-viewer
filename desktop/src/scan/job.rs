@@ -1214,13 +1214,17 @@ pub fn convert(
         stop,
         progress,
     )?;
-    let output = output.ok_or_else(|| protocol("no output"))?;
-    let summary: Summary =
-        serde_json::from_value(report["summary"].clone()).map_err(|_| protocol("summary"))?;
-    let read = engine::read_page_sizes(&output.path).map_err(Some)?;
-    if read.page_count != summary.output_pages || summary.output_pages == 0 {
-        return Err(protocol("page count"));
-    }
+    let mut output = output.ok_or_else(|| protocol("no output"))?;
+    let validate = || {
+        let summary: Summary =
+            serde_json::from_value(report["summary"].clone()).map_err(|_| protocol("summary"))?;
+        let read = engine::read_page_sizes(&output.path).map_err(Some)?;
+        if read.page_count != summary.output_pages || summary.output_pages == 0 {
+            return Err(protocol("page count"));
+        }
+        Ok(summary)
+    };
+    let summary = validate().inspect_err(|_| output.release_waiting())?;
     Ok(Cleaned { output, summary })
 }
 

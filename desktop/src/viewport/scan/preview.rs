@@ -2758,6 +2758,31 @@ impl Viewer {
 
                 div()
                     .id("scan-original")
+                    .when(
+                        self.scan.zone_editing && !options.preserve_original_quality,
+                        |el| {
+                            el.focusable()
+                                .tab_stop(true)
+                                .role(Role::Group)
+                                .aria_label(
+                                    strings.text("scanCleanup.zones.editorLabel").to_owned(),
+                                )
+                                .focus_visible(move |s| {
+                                    s.border_2().border_color(theme_copy.primary)
+                                })
+                                .on_key_down(cx.listener(
+                                    |viewer, e: &gpui::KeyDownEvent, window, cx| {
+                                        if e.keystroke.key == "enter"
+                                            && !e.keystroke.modifiers.modified()
+                                            && viewer.scan_focused_handle(window).is_none()
+                                        {
+                                            viewer.scan_new_zone(window, cx);
+                                            cx.stop_propagation();
+                                        }
+                                    },
+                                ))
+                        },
+                    )
                     .debug_selector(|| "scan-original".into())
                     .relative()
                     .when_some(wait.clone(), |el, wait| el.app_tooltip(wait, ""))

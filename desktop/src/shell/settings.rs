@@ -1000,6 +1000,8 @@ pub struct Settings {
     // coalesced into a single follow-up against the resulting bytes.
     pub saving: bool,
     pending: bool,
+    /// Pending JSON held apart from the no-consent defaults while the profile is unreadable.
+    deferred: Option<Value>,
     /// Explicit local refusals until a successful flush contains them.
     refused: Privacy,
     installed_mcp: bool,
@@ -1013,7 +1015,7 @@ impl Global for Settings {}
 
 fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     use io::Read;
-    crate::store::replace::read_recovered(path, || {
+    let bytes = crate::store::replace::read_recovered(path, || {
         let meta = path.symlink_metadata()?;
         if !meta.is_file() || meta.len() > MAX_SETTINGS {
             return Err(io::Error::other("invalid settings file"));
@@ -1026,7 +1028,12 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
             return Err(io::Error::other("settings file grew"));
         }
         Ok(bytes)
-    })
+    })?;
+    // A disconnected profile is not a first start. Listing it may be forbidden.
+    if bytes.is_none() && !fs::metadata(path.parent().expect("profile directory"))?.is_dir() {
+        return Err(io::Error::other("invalid profile directory"));
+    }
+    Ok(bytes)
 }
 
 fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> Result<(), fsio::AtomicWriteError> {
@@ -1079,12 +1086,16 @@ fn aside(path: &Path) -> PathBuf {
 
 /// Stands in for settings that cannot be read, in memory and as the new file.
 /// The user may have refused what is on by default, so unreadable means no consent.
-fn unreadable() -> Value {
-    json!({
+fn unreadable(nightly: Option<bool>) -> Value {
+    let mut data = json!({
         "version": VERSION,
         "usageCountEnabled": false,
         "clientDiagnosticsPreference": "denied",
-    })
+    });
+    if let Some(on) = nightly {
+        UpdateEdit::Nightly(on).apply(&mut data);
+    }
+    data
 }
 
 impl Settings {
@@ -1099,6 +1110,10 @@ impl Settings {
     }
 
     pub fn load(profile: Option<&Path>) -> Self {
+        Self::load_profile(profile, None)
+    }
+
+    fn load_profile(profile: Option<&Path>, nightly: Option<bool>) -> Self {
         let profile = profile.map(Path::to_path_buf);
         let path = profile.as_deref().map(|dir| dir.join("settings.json"));
         let Some(file) = path.as_deref() else {
@@ -1123,7 +1138,7 @@ impl Settings {
                 return Self::from_state(
                     profile,
                     path,
-                    unreadable(),
+                    unreadable(nightly),
                     None,
                     Some(key),
                     Some(detail),
@@ -1145,7 +1160,7 @@ impl Settings {
         let quarantined = aside(file);
         match fsio::write_atomic(&quarantined, &bytes) {
             Ok(()) => {
-                let data = unreadable();
+                let data = unreadable(nightly);
                 let default_bytes = serde_json::to_vec_pretty(&data).expect("settings object");
                 let mut written = write(file, Some(&bytes), &default_bytes);
                 if written.is_err() {
@@ -1153,7 +1168,7 @@ impl Settings {
                         Ok(None) => written = write(file, None, &default_bytes),
                         // Another program, such as a sync tool, has put other settings there.
                         Ok(Some(now)) if now != bytes && now != default_bytes => {
-                            return Self::load(profile.as_deref());
+                            return Self::load_profile(profile.as_deref(), nightly);
                         }
                         _ => {}
                     }
@@ -1187,7 +1202,7 @@ impl Settings {
                 Self::from_state(
                     profile,
                     path,
-                    unreadable(),
+                    unreadable(nightly),
                     Some(bytes),
                     Some("errors.settings.load"),
                     Some(detail),
@@ -1205,11 +1220,29 @@ impl Settings {
         if store.saving || store.path.is_none() {
             return;
         }
-        let mut reloaded = Self::load(store.profile.as_deref());
+        let mut reloaded = Self::load_profile(store.profile.as_deref(), store.native_nightly());
         if store.pending && reloaded.error.is_none() && reloaded.saved == store.saved {
             Self::flush(cx);
             return;
         }
+        if !reloaded.writable && (store.pending || store.deferred.is_some()) {
+            reloaded.saved = store.saved.clone();
+            reloaded.deferred = Some(store.deferred.as_ref().unwrap_or(&store.data).clone());
+            reloaded.active = Preferences {
+                usage_count: false,
+                error_reports: Consent::Denied,
+                agent_mcp: false,
+                ..store.active.clone()
+            };
+        } else if reloaded.error.is_none()
+            && reloaded.saved == store.saved
+            && let Some(data) = &store.deferred
+        {
+            reloaded.data = data.clone();
+            reloaded.active = Preferences::from_json(data);
+            reloaded.pending = true;
+        }
+        let replaying = reloaded.pending;
         // An outside edit belongs to its writer. Reapply only outstanding refusals.
         let refused = store.refused;
         if store.refusal_unsaved() {
@@ -1228,8 +1261,15 @@ impl Settings {
         reloaded.keep_refused(refused);
         let usage = reloaded.active.usage_count;
         reloaded.usage_consent.store(usage, Ordering::Relaxed);
-        crash_report::obey(reloaded.active.error_reports);
+        let previous = super::update::nightly_choice(cx);
+        // Even matching bytes can be awaiting directory sync. Only flush confirms a grant.
+        if !replaying || reloaded.active.error_reports != Consent::Granted {
+            crash_report::obey(reloaded.active.error_reports);
+        }
         cx.set_global(reloaded);
+        if ok && previous != super::update::nightly_choice(cx) {
+            super::update::choice_changed(cx);
+        }
         Self::flush(cx);
         if language_changed {
             super::menus(cx);
@@ -1304,6 +1344,7 @@ impl Settings {
             writable,
             saving: false,
             pending: false,
+            deferred: None,
             refused: Privacy::default(),
             pending_placement: None,
             proposed: None,
@@ -1454,6 +1495,9 @@ impl Settings {
             return;
         }
         store.active.ocr_languages = languages.to_vec();
+        if let Some(data) = &mut store.deferred {
+            data["lastOcrLanguages"] = languages.into();
+        }
         if !store.writable {
             return;
         }
@@ -1852,6 +1896,151 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn settings_retry_keeps_the_author_through_an_unreadable_reload(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let original = r#"{"authorName":"Ada","usageCountEnabled":true}"#;
+        fs::write(&file, original).unwrap();
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        cx.update(|cx| Settings::set_preference(PreferenceEdit::AuthorName("Bea".into()), cx));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<Settings>().error.is_some()));
+
+        cx.update(Settings::reload);
+        cx.read(|cx| {
+            let store = cx.global::<Settings>();
+            assert_eq!(store.error, Some("errors.settings.fileUnusable"));
+            assert!(!store.active.usage_count);
+            assert_eq!(store.active.error_reports, Consent::Denied);
+            assert!(!crate::assistant::usage::State::from_settings(store.raw()).enabled);
+            assert_eq!(store.active.author_name, "Bea");
+        });
+        cx.update(Settings::reload);
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, original).unwrap();
+        cx.update(Settings::reload);
+        cx.run_until_parked();
+        let saved = Settings::load(Some(dir.path()));
+        assert_eq!(saved.active.author_name, "Bea");
+        assert!(saved.active.usage_count);
+    }
+
+    #[gpui::test]
+    fn settings_retry_when_the_profile_directory_returns(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let away = dir.path().join("away");
+        fs::create_dir(&profile).unwrap();
+        fs::write(profile.join("settings.json"), r#"{"authorName":"Ada"}"#).unwrap();
+        cx.update(|cx| cx.set_global(Settings::load(Some(&profile))));
+        fs::rename(&profile, &away).unwrap();
+        cx.update(|cx| Settings::set_preference(PreferenceEdit::AuthorName("Bea".into()), cx));
+        cx.run_until_parked();
+        cx.update(Settings::reload);
+        assert!(cx.read(|cx| cx.global::<Settings>().error.is_some()));
+        fs::rename(&away, &profile).unwrap();
+        cx.update(Settings::reload);
+        cx.run_until_parked();
+        assert_eq!(Settings::load(Some(&profile)).active.author_name, "Bea");
+    }
+
+    #[gpui::test]
+    fn settings_retry_waits_for_a_deferred_grant_to_commit(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let denied = r#"{"clientDiagnosticsPreference":"denied"}"#;
+        fs::write(&file, denied).unwrap();
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        cx.update(|cx| {
+            Settings::set_preference(PreferenceEdit::ErrorReports(Consent::Granted), cx)
+        });
+        cx.run_until_parked();
+        cx.update(Settings::reload);
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, denied).unwrap();
+        cx.update(|cx| {
+            Settings::reload(cx);
+            assert_eq!(crash_report::OBEYED.get(), Consent::Denied);
+        });
+        cx.run_until_parked();
+        assert_eq!(crash_report::OBEYED.get(), Consent::Granted);
+    }
+
+    #[gpui::test]
+    fn settings_retry_does_not_trust_a_grant_after_directory_sync_failed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::store::drill::testing;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let away = dir.path().join("away");
+        fs::write(&file, r#"{"clientDiagnosticsPreference":"denied"}"#).unwrap();
+        crash_report::OBEYED.set(Consent::Denied);
+        testing::on("atomic-directory-sync", || {
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            Settings::set_preference(PreferenceEdit::ErrorReports(Consent::Granted), cx);
+        });
+        cx.run_until_parked();
+        testing::clear();
+        assert!(cx.read(|cx| cx.global::<Settings>().error.is_some()));
+        assert_eq!(
+            Settings::load(Some(dir.path())).active.error_reports,
+            Consent::Granted
+        );
+        assert_eq!(crash_report::OBEYED.get(), Consent::Denied);
+        fs::rename(&file, &away).unwrap();
+        fs::create_dir(&file).unwrap();
+        cx.update(Settings::reload);
+        fs::remove_dir(&file).unwrap();
+        fs::rename(&away, &file).unwrap();
+        cx.update(|cx| {
+            Settings::reload(cx);
+            assert_eq!(crash_report::OBEYED.get(), Consent::Denied);
+        });
+        cx.run_until_parked();
+        assert_eq!(crash_report::OBEYED.get(), Consent::Granted);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_retry_accepts_a_profile_without_listing_permission() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        fs::set_permissions(profile, fs::Permissions::from_mode(0o300)).unwrap();
+        let loaded = Settings::load(Some(profile));
+        fs::set_permissions(profile, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(loaded.writable);
+        assert_eq!(loaded.error, None);
+    }
+
+    #[gpui::test]
+    fn settings_retry_keeps_the_latest_ocr_languages(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        fs::create_dir(&file).unwrap();
+        cx.update(|cx| Settings::remember_ocr_languages(&["eng"], cx));
+        cx.run_until_parked();
+        cx.update(Settings::reload);
+        cx.update(|cx| Settings::remember_ocr_languages(&["rus"], cx));
+        fs::remove_dir(&file).unwrap();
+        cx.update(Settings::reload);
+        cx.run_until_parked();
+        assert_eq!(
+            Settings::load(Some(dir.path())).active.ocr_languages,
+            ["rus"]
+        );
+    }
 
     #[gpui::test]
     fn settings_retry_without_a_profile_never_waits_for_a_writer(cx: &mut gpui::TestAppContext) {

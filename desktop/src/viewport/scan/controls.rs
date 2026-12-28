@@ -1991,7 +1991,7 @@ impl Viewer {
                     if let Some(ui) = viewer.scan.controls_ui.as_mut() {
                         ui.synced_page_layout = Some(layout);
                     }
-                    viewer.scan_edit_scope(|p| p.layout_override = layout, cx);
+                    viewer.scan_edit_scope(|p| p.choose_layout(layout), cx);
                 },
             ));
             subs.push(cx.subscribe(
@@ -2453,7 +2453,7 @@ impl Viewer {
                     return;
                 }
                 document.scan.retry();
-                document.ensure_scan_detection(pages, cx);
+                document.open_scan(pages, cx);
             });
             cx.notify();
         }
@@ -4027,9 +4027,10 @@ impl Viewer {
 
         // --- 2. Page Findings (ScanCleanupPageFindings) ---
         if !is_multi {
-            let current_findings = findings::page_findings(
+            let current_findings = findings::for_page(
+                options,
+                page,
                 current_record.as_ref(),
-                &page_override,
                 current_size.as_ref(),
             );
             if !current_findings.is_empty() {
@@ -4249,7 +4250,7 @@ impl Viewer {
                         true,
                         Some(Box::new(move |_, _, cx| {
                             viewer_layout_reset.update(cx, |viewer, cx| {
-                                viewer.scan_edit_scope(|p| p.layout_override = default_layout, cx);
+                                viewer.scan_edit_scope(|p| p.choose_layout(default_layout), cx);
                             });
                         })),
                         strings,
@@ -5380,10 +5381,10 @@ mod tests {
                 viewer.scan_edit(
                     |o| {
                         o.edit_page(1, |p| {
+                            p.rotate_to(90);
                             p.layout_override = PageLayout::KeepLeft;
                             p.margins_mm = Some(Margins::all(15.));
                             p.output_mode_override = Some(OutputMode::Bw);
-                            p.rotate_to(90);
                         })
                     },
                     cx,
@@ -5444,6 +5445,7 @@ mod tests {
         }
         let path = dir.join("sample.pdf");
         let document = DocumentWrite {
+            review: "test".into(),
             file: FileId::of(&path).unwrap(),
             path,
             sha256: None,
@@ -7057,6 +7059,46 @@ mod reset_tests {
         workspace::document::SharedDocument,
     };
     use gpui::prelude::*;
+
+    #[gpui::test]
+    fn stable_auto_book_does_not_label_scan_one_changed(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.pdf");
+        std::fs::write(&path, crate::whiteboard::build_blank_pdf(4)).unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let hash = crate::preview_cache::hash_file(&path).unwrap();
+        install(cx, Some(dir.path().to_owned()), None);
+        cx.update(crate::field::install);
+        for schema in [1, 2] {
+            let stored = serde_json::json!({
+                "schemaVersion":schema, "settings":{},
+                "documentOverrides": {hash.clone(): {
+                    "lastUsedAtMs": preferences::now_ms() - 6. * 86_400_000.,
+                    "overrides":{"1":{"excluded":false, "rotationDegrees":0,
+                        "layoutOverride":"auto", "manualSplit":{"xNormalized":0.494,"rotationDegrees":0}}}
+                }}
+            });
+            std::fs::write(preferences::path(dir.path()), stored.to_string()).unwrap();
+            let shared = cx.update(|cx| {
+                cx.new(|cx| {
+                    let mut d = SharedDocument::new(path.clone(), revision.clone(), None, cx);
+                    d.adopt_grant(&grant);
+                    d
+                })
+            });
+            let (view, wc) = cx
+                .add_window_view(|window, cx| test_tab("auto", shared.clone(), &grant, window, cx));
+            wc.update(|window, cx| view.update(cx, |v, cx| v.toggle_scan(window, cx)));
+            wc.run_until_parked();
+            let options = wc.read(|cx| view.read(cx).scan_options(cx));
+            assert_eq!(options.layout_mode, super::LayoutMode::Auto);
+            assert!(
+                super::page_changed_fields(&options, &[options.page(1)], &super::Strings::new(0))
+                    .is_empty()
+            );
+        }
+    }
 
     #[gpui::test]
     fn unreadable_settings_are_explained_inside_scan_cleanup(cx: &mut gpui::TestAppContext) {

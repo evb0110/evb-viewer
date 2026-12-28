@@ -9,7 +9,7 @@ use crate::{
     layout::ViewMode,
     ocr::chooser,
     output::{
-        Conversion, Export, Format, Orientation, Print,
+        Conversion, Export, Format, Orientation, Paper, PdfLayout, Print,
         djvu_convert::{self, DjvuConvertInfo, PageMetric, SizeEstimate, SourceEstimate},
     },
     page_range,
@@ -57,13 +57,10 @@ fn image_format_options() -> Vec<SelectOption<Format>> {
     ]
 }
 
-fn page_metrics_from_boxes(
-    pages: &[crate::layout::PageBox],
-    fallback_dpi: u32,
-) -> Option<Vec<PageMetric>> {
+fn page_metrics_from_boxes(pages: &[crate::layout::PageBox]) -> Option<Vec<PageMetric>> {
     let metrics: Vec<PageMetric> = pages
         .iter()
-        .filter_map(|page| {
+        .map(|page| {
             let w = page.view_box[2];
             let h = page.view_box[3];
             if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
@@ -72,15 +69,15 @@ fn page_metrics_from_boxes(
             let dpi = if page.user_unit.is_finite() && page.user_unit > 0.0 {
                 (72.0 / page.user_unit).round() as u32
             } else {
-                fallback_dpi
+                0
             };
             Some(PageMetric {
                 width: w.trunc() as u32,
                 height: h.trunc() as u32,
-                dpi: dpi.max(1),
+                dpi,
             })
         })
-        .collect();
+        .collect::<Option<_>>()?;
     (!metrics.is_empty()).then_some(metrics)
 }
 
@@ -94,6 +91,15 @@ enum Row {
     Format,
     Layout,
     Orientation,
+    Paper,
+    Order,
+    Marks,
+    Attachments,
+    Metadata,
+    Previous,
+    Next,
+    Retry,
+    PrintLayout,
     Conversion,
     AdvancedRaster,
     Bookmarks,
@@ -105,7 +111,13 @@ impl Row {
     fn cycles(self) -> bool {
         matches!(
             self,
-            Self::Format | Self::Conversion | Self::Layout | Self::Orientation
+            Self::Format
+                | Self::Conversion
+                | Self::Layout
+                | Self::Orientation
+                | Self::Paper
+                | Self::Order
+                | Self::Marks
         )
     }
 }
@@ -117,7 +129,136 @@ enum Target {
     Print(Print),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Setting {
+    Layout(ViewMode),
+    Order(bool),
+    Size(Paper),
+    Turn(Orientation),
+    Marks(bool),
+}
+
+const LAYOUTS: [ViewMode; 3] = [
+    ViewMode::Single,
+    ViewMode::Facing,
+    ViewMode::FacingFirstSingle,
+];
+
+const ORIENTATIONS: [Orientation; 3] = [
+    Orientation::Auto,
+    Orientation::Portrait,
+    Orientation::Landscape,
+];
+
+struct PdfSelect {
+    row: Row,
+    field: Entity<Select<Setting>>,
+    _sub: gpui::Subscription,
+}
+impl PdfSelect {
+    fn new(row: Row, cx: &mut Context<Viewer>) -> Self {
+        let s = &cx.global::<Settings>().active.strings;
+        let option = |setting, key| SelectOption::new(setting, s.text(key).to_owned());
+        let options = match row {
+            Row::Layout => LAYOUTS
+                .map(|v| option(Setting::Layout(v), layout_key(v)))
+                .to_vec(),
+            Row::Order => vec![
+                option(Setting::Order(false), "scanCleanup.layout.leftToRight"),
+                option(Setting::Order(true), "scanCleanup.layout.rightToLeft"),
+            ],
+            Row::Paper => Paper::ALL
+                .map(|v| {
+                    SelectOption::new(
+                        Setting::Size(v),
+                        match v {
+                            Paper::Original => s.text("print.ownSize"),
+                            Paper::A4 => "A4",
+                            Paper::A3 => "A3",
+                            Paper::Letter => s.text("equalizeSizes.targetLetter"),
+                            Paper::Tabloid => "Tabloid",
+                        }
+                        .to_owned(),
+                    )
+                })
+                .to_vec(),
+            Row::Orientation => ORIENTATIONS
+                .map(|v| option(Setting::Turn(v), orientation_key(v)))
+                .to_vec(),
+            Row::Marks => vec![
+                option(Setting::Marks(false), "print.editable"),
+                option(Setting::Marks(true), "print.printable"),
+            ],
+            _ => unreachable!(),
+        };
+        let field = Select::new(options, None, cx);
+        let sub = cx.subscribe(&field, move |v, _, event: &SelectChanged<Setting>, cx| {
+            let Some(Dialog {
+                panel: Panel::Output(d),
+                selected,
+                ..
+            }) = &mut v.controls.dialog
+            else {
+                return;
+            };
+            match event.0 {
+                Setting::Layout(mode) => d.layout.print.layout = mode,
+                Setting::Order(rtl) => d.layout.rtl = rtl,
+                Setting::Size(paper) => d.layout.paper = paper,
+                Setting::Turn(turn) => d.layout.print.orientation = turn,
+                Setting::Marks(marks) => d.layout.marks = marks,
+            }
+            if let Some(index) = d.rows().iter().position(|r| *r == row) {
+                *selected = index;
+            }
+            v.refresh_pdf(false, cx);
+            cx.notify();
+        });
+        Self {
+            row,
+            field,
+            _sub: sub,
+        }
+    }
+    fn sync(&self, l: PdfLayout, cx: &mut App) {
+        let value = match self.row {
+            Row::Layout => Setting::Layout(l.print.layout),
+            Row::Order => Setting::Order(l.rtl),
+            Row::Paper => Setting::Size(l.paper),
+            Row::Orientation => Setting::Turn(l.print.orientation),
+            Row::Marks => Setting::Marks(l.imposed() || l.marks),
+            _ => unreachable!(),
+        };
+        self.field
+            .update(cx, |f, cx| f.set_selected(Some(value), cx));
+    }
+}
+
+type Revision = Option<(u64, u64, Option<u64>)>;
+#[derive(Clone, PartialEq, Eq)]
+struct PdfRequest {
+    revision: Revision,
+    export: Export,
+    layout: crate::output::PdfLayout,
+    sheet: u32,
+}
+type Preview = Result<
+    (
+        u32,
+        Vec<u32>,
+        [f64; 2],
+        Option<std::sync::Arc<gpui::RenderImage>>,
+    ),
+    &'static str,
+>;
 pub(super) struct OutputDialog {
+    selects: Vec<PdfSelect>,
+    extras: (bool, bool),
+    djvu: bool,
+    layout: crate::output::PdfLayout,
+    sheet: u32,
+    picture: Kept<PdfRequest, Preview>,
+    frozen: (Revision, crate::output::PreviewSource),
     target: Target,
     scope: Row,
     total: u32,
@@ -177,6 +318,17 @@ fn layout_key(mode: ViewMode) -> &'static str {
     }
 }
 
+fn dpi_label(s: &Strings, (min, max): (u32, u32), sub: u32) -> String {
+    let dpi = |v| s.format_uint(u64::from(djvu_convert::resulting_dpi(v, sub)));
+    let (low, high) = (dpi(min), dpi(max));
+    let label = if low == high {
+        low
+    } else {
+        format!("{low}–{high}")
+    };
+    format!("{label} {}", s.text("common.unitDpi"))
+}
+
 fn orientation_key(orientation: Orientation) -> &'static str {
     match orientation {
         Orientation::Auto => "print.orientationAuto",
@@ -195,9 +347,46 @@ pub(crate) fn print_summary(s: &Strings, print: Print, selected_pages: usize) ->
 }
 
 impl OutputDialog {
+    fn sheets(&self) -> u32 {
+        self.picture
+            .wanted_key()
+            .or_else(|| self.picture.shown_key())
+            .map_or(1, |k| k.layout.groups(k.export.pages.len()).len as u32)
+    }
+    fn request(&self, revision: Revision, pages: Vec<u32>) -> PdfRequest {
+        PdfRequest {
+            revision,
+            layout: self.layout,
+            sheet: self.sheet,
+            export: Export {
+                pages,
+                format: Format::Pdf,
+                conversion: self.conversion,
+                bookmarks: self.bookmarks
+                    && self.has_bookmarks
+                    && !self.layout.imposed()
+                    && !self.layout.marks,
+            },
+        }
+    }
+
+    fn accepts(&self, key: &PdfRequest) -> bool {
+        key.revision.is_some_and(|(_, n, _)| n == self.generation)
+            && self
+                .picture
+                .wanted_key()
+                .or_else(|| self.picture.shown_key())
+                == Some(key)
+            && !matches!(self.picture.current(), Some(Err("print.planFailed")))
+    }
+
+    fn retry_preview(&self) -> bool {
+        matches!(self.picture.current(), Some(Err(_) | Ok((_, _, _, None))))
+    }
+
     fn rows(&self) -> Vec<Row> {
         let mut rows = vec![Row::Close];
-        if self.target == Target::File(Format::Pdf) {
+        if self.djvu {
             rows.extend([Row::Conversion, Row::AdvancedRaster]);
         }
         rows.extend([Row::All, Row::Current]);
@@ -206,7 +395,34 @@ impl OutputDialog {
         }
         rows.push(Row::Range);
         match self.target {
-            Target::File(Format::Pdf) => rows.push(Row::Bookmarks),
+            Target::File(Format::Pdf) => {
+                if self.djvu && !self.layout.imposed() && !self.layout.marks {
+                    rows.push(Row::Bookmarks)
+                }
+                rows.push(Row::Layout);
+                if self.layout.print.layout != ViewMode::Single {
+                    rows.push(Row::Order)
+                }
+                rows.push(Row::Paper);
+                if self.layout.paper != Paper::Original {
+                    rows.push(Row::Orientation)
+                }
+                if !self.layout.imposed() && !self.djvu {
+                    rows.push(Row::Marks);
+                    if !self.layout.marks {
+                        if self.extras.0 {
+                            rows.push(Row::Attachments);
+                        }
+                        if self.extras.1 {
+                            rows.push(Row::Metadata);
+                        }
+                    }
+                }
+                if self.retry_preview() {
+                    rows.push(Row::Retry);
+                }
+                rows.extend([Row::Previous, Row::Next, Row::PrintLayout]);
+            }
             Target::Docx | Target::File(Format::MultipageTiff) => {}
             Target::Print(_) => rows.extend([Row::Layout, Row::Orientation]),
             Target::File(Format::Png | Format::Jpeg | Format::Tiff) => rows.push(Row::Format),
@@ -222,7 +438,7 @@ impl OutputDialog {
     fn title(&self) -> &'static str {
         match self.target {
             Target::Docx => "toolbar.exportDocx",
-            Target::File(Format::Pdf) => "djvu.convertDialog.title",
+            Target::File(Format::Pdf) => "print.exportPdf",
             Target::File(Format::MultipageTiff) => "dialogs.exportMultiPageTiff",
             Target::Print(_) => "print.title",
             Target::File(_) => "dialogs.exportImages",
@@ -267,20 +483,17 @@ impl OutputDialog {
                 _ => "TIFF",
             }
             .to_owned(),
-            Row::Layout | Row::Orientation => {
-                let Target::Print(options) = self.target else {
-                    unreachable!()
-                };
-                let (label, choice) = if row == Row::Layout {
-                    ("print.layoutLabel", layout_key(options.layout))
-                } else {
-                    (
-                        "print.orientationLabel",
-                        orientation_key(options.orientation),
-                    )
-                };
-                format!("{} · {}", s.text(label), s.text(choice))
-            }
+            Row::Layout => s.text("print.layoutLabel").to_owned(),
+            Row::Orientation => s.text("print.orientationLabel").to_owned(),
+            Row::Order => s.text("scanCleanup.layout.readingOrder").to_owned(),
+            Row::Paper => s.text("print.size").to_owned(),
+            Row::Attachments => s.text("pageOps.extractOmitAttachments").to_owned(),
+            Row::Metadata => s.text("pageOps.extractOmitMetadata").to_owned(),
+            Row::Marks => s.text("print.marks").to_owned(),
+            Row::Previous => s.text("pageDropdown.previousPage").to_owned(),
+            Row::Retry => s.text("print.tryPreview").to_owned(),
+            Row::Next => s.text("pageDropdown.nextPage").to_owned(),
+            Row::PrintLayout => s.text("print.printLayout").to_owned(),
             Row::Conversion => s.text(self.conversion.label()).to_owned(),
             Row::AdvancedRaster => s.text("djvu.convertDialog.advancedRaster").to_owned(),
             Row::Bookmarks => s.text("djvu.convertDialog.preserveBookmarks").to_owned(),
@@ -288,7 +501,7 @@ impl OutputDialog {
                 .text(match self.target {
                     Target::Docx => "toolbar.exportDocx",
                     Target::File(Format::MultipageTiff) => "export.exportTiffAction",
-                    Target::File(Format::Pdf) => "common.convert",
+                    Target::File(Format::Pdf) => "dialogs.savePdf",
                     Target::Print(_) => "print.action",
                     Target::File(_) => "export.exportImagesAction",
                 })
@@ -348,14 +561,7 @@ impl OutputDialog {
         };
         let list = || div().flex().flex_col().gap(pad(tokens::SPACE_3XS));
         let mut layouts = list();
-        for (index, mode) in [
-            ViewMode::Single,
-            ViewMode::Facing,
-            ViewMode::FacingFirstSingle,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (index, mode) in LAYOUTS.into_iter().enumerate() {
             let entity = cx.entity();
             let selected = options.layout == mode;
             layouts = layouts.child(
@@ -369,14 +575,7 @@ impl OutputDialog {
             );
         }
         let mut orientations = list();
-        for (index, orientation) in [
-            Orientation::Auto,
-            Orientation::Portrait,
-            Orientation::Landscape,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (index, orientation) in ORIENTATIONS.into_iter().enumerate() {
             let entity = cx.entity();
             let selected = options.orientation == orientation;
             orientations = orientations.child(
@@ -429,10 +628,20 @@ impl OutputDialog {
         self.djvu_estimates.shown().map_or(&[], Vec::as_slice)
     }
 
-    fn djvu_source_dpi(&self) -> Option<u32> {
-        self.djvu_info_ok()
-            .map(|info| info.source_dpi)
-            .or(self.fallback_source_dpi)
+    fn djvu_dpi_range(&self, cx: &App) -> Option<(u32, u32)> {
+        let metrics = self
+            .djvu_info_ok()
+            .and_then(|info| info.page_sizes.as_deref())
+            .or(self.fallback_page_metrics.as_deref())?;
+        let mut range = (u32::MAX, 0);
+        for page in self.pages(cx)? {
+            let dpi = metrics.get(page as usize - 1)?.dpi;
+            if dpi == 0 {
+                return None;
+            }
+            range = (range.0.min(dpi), range.1.max(dpi));
+        }
+        (range.1 > 0).then_some(range)
     }
 
     fn djvu_source_estimate(&self, cx: &App) -> SourceEstimate {
@@ -521,7 +730,7 @@ impl Viewer {
             Action::Reader(Command::ExportDocx) => Target::Docx,
             Action::ExportTiff => Target::File(Format::MultipageTiff),
             Action::ExportImages => Target::File(Format::Png),
-            Action::ConvertDjvu => Target::File(Format::Pdf),
+            Action::ExportPdf | Action::ConvertDjvu => Target::File(Format::Pdf),
             _ => return,
         };
         let total = self.pages().len() as u32;
@@ -573,8 +782,11 @@ impl Viewer {
                 cx.notify();
             }
         });
-        let range_change = cx.observe(&field, |_, _, cx| cx.notify());
-        let scope = if matches!(target, Target::File(Format::Pdf)) || selection.is_empty() {
+        let range_change = cx.observe(&field, |viewer, _, cx| {
+            viewer.refresh_pdf(false, cx);
+            cx.notify()
+        });
+        let scope = if selection.is_empty() {
             Row::All
         } else {
             Row::Selected
@@ -587,10 +799,7 @@ impl Viewer {
                         djvu.outline
                             .as_ref()
                             .is_some_and(|outline| !outline.is_empty()),
-                        page_metrics_from_boxes(
-                            &doc.pages,
-                            djvu.source_dpi.unwrap_or(djvu_convert::DEFAULT_SOURCE_DPI),
-                        ),
+                        page_metrics_from_boxes(&doc.pages),
                     ),
                     _ => (None, false, None),
                 },
@@ -628,8 +837,33 @@ impl Viewer {
                 .replace("{page}", &current.to_string());
             format!("{printed} · {physical}")
         };
-        let is_djvu = matches!(target, Target::File(Format::Pdf));
+        let is_djvu = action == Action::ConvertDjvu
+            || (action == Action::ExportPdf && fallback_page_metrics.is_some());
         let dialog = OutputDialog {
+            selects: if target == Target::File(Format::Pdf) {
+                [
+                    Row::Layout,
+                    Row::Order,
+                    Row::Paper,
+                    Row::Orientation,
+                    Row::Marks,
+                ]
+                .map(|row| PdfSelect::new(row, cx))
+                .into_iter()
+                .collect()
+            } else {
+                vec![]
+            },
+            extras: self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.document_extras())
+                .unwrap_or((true, true)),
+            djvu: is_djvu,
+            layout: Default::default(),
+            sheet: 1,
+            picture: Kept::new(),
+            frozen: Default::default(),
             target,
             scope,
             selection,
@@ -668,6 +902,8 @@ impl Viewer {
         }
         if is_djvu {
             self.start_djvu_info_load(cx);
+        } else {
+            self.refresh_pdf(false, cx);
         }
     }
 
@@ -707,6 +943,155 @@ impl Viewer {
             }) => Some(dialog),
             _ => None,
         }
+    }
+
+    pub(in crate::viewport) fn pdf_revision(&self, cx: &gpui::App) -> Revision {
+        let doc = self.shared()?.read(cx);
+        Some((
+            doc.key,
+            doc.generation,
+            doc.edits.as_ref().map(|e| e.generation()),
+        ))
+    }
+    pub(in crate::viewport) fn suspend_pdf(
+        &mut self,
+        print: Option<&mut crate::output::Source>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let owner = self.shared()?.read(cx).key;
+        let revision = self.pdf_revision(cx);
+        let d = self.output_dialog_mut()?;
+        if d.target != Target::File(Format::Pdf) {
+            return None;
+        }
+        if let Some(source) = print
+            && revision.is_some()
+            && d.frozen.0 == revision
+        {
+            d.frozen.1.hand_over(source);
+        }
+        self.pause_pdf();
+        let dialog = self.controls.dialog.take()?;
+        if self.pane_visible {
+            window.focus(&dialog.previous, cx);
+        }
+        let id = super::super::export::next_export_outcome_seq();
+        self.controls.parked.pdf = Some((id, owner, dialog));
+        Some(id)
+    }
+    pub(in crate::viewport) fn finish_pdf(
+        &mut self,
+        attempt: Option<u64>,
+        restore: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, owner, dialog)) = self
+            .controls
+            .parked
+            .pdf
+            .take_if(|(id, _, _)| Some(*id) == attempt)
+            && restore
+            && self.controls.dialog.is_none()
+            && let Panel::Output(d) = &dialog.panel
+            && self.shared().is_some_and(|doc| doc.read(cx).key == owner)
+            && self
+                .shared()
+                .is_some_and(|doc| doc.read(cx).current(d.generation).is_ok())
+            && self.accepts_input()
+        {
+            if self.pane_visible {
+                window.focus(&dialog.focus, cx);
+            }
+            self.controls.dialog = Some(dialog);
+            self.refresh_pdf(false, cx);
+            cx.notify();
+        }
+    }
+    pub(in crate::viewport) fn pause_pdf(&mut self) {
+        if let Some(d) = self.output_dialog_mut() {
+            d.picture.forget();
+            d.frozen = Default::default();
+        }
+    }
+    pub(in crate::viewport) fn refresh_pdf(&mut self, navigate: bool, cx: &mut Context<Self>) {
+        if !self.pane_visible {
+            return;
+        }
+        let revision = self.pdf_revision(cx);
+        let Some(d) = self.output_dialog_mut() else {
+            return;
+        };
+        if d.target != Target::File(Format::Pdf) {
+            return;
+        }
+        if d.frozen.0 != revision {
+            d.frozen = (revision, Default::default());
+        }
+        if d.layout.paper == Paper::Original {
+            d.layout.print.orientation = Orientation::Auto;
+        }
+        for select in &d.selects {
+            select.sync(d.layout, cx);
+        }
+        let Some(pages) = d.pages(cx) else {
+            d.sheet = 1;
+            d.picture.forget();
+            return;
+        };
+        let mut key = d.request(revision, pages);
+        if !navigate
+            && !d
+                .picture
+                .wanted_key()
+                .or_else(|| d.picture.shown_key())
+                .is_some_and(|old| old.layout == key.layout && old.export == key.export)
+        {
+            d.sheet = 1;
+            key.sheet = 1;
+        }
+
+        let stop = Stop::default();
+        let cancel = stop.clone();
+        let generation = d.generation;
+        let frozen = d.frozen.1.clone();
+        let current = move |v: &Viewer, key: &PdfRequest, cx: &App| {
+            generation == v.shown_generation()
+                && key.revision == v.pdf_revision(cx)
+                && key.revision.is_some_and(|(_, n, _)| n == generation)
+        };
+        d.picture.load_staged(
+            key,
+            (!navigate).then_some(std::time::Duration::from_millis(260)),
+            Some(Box::new(move || cancel.stop())),
+            cx,
+            |v| v.output_dialog_mut().map(|d| &mut d.picture),
+            move |v, key, cx| {
+                if current(v, key, cx)
+                    && let Some(source) = v.output_source(cx)
+                {
+                    ui::kept::Stage::Read((source, key.clone()))
+                } else {
+                    ui::kept::Stage::Ready(Err("print.planFailed"))
+                }
+            },
+            move |(source, key)| {
+                frozen.read(source, &stop).map(|(source, snapshot)| {
+                    key.export
+                        .preview_pdf(&source, snapshot, key.layout, key.sheet, &stop)
+                })
+            },
+            move |v, key, result, cx| {
+                Some(match result {
+                    Ok(Ok((n, p, size, img))) if current(v, key, cx) => {
+                        Ok((n, p, size, img.map(super::optimize::image_of)))
+                    }
+                    Ok(Err(_)) if current(v, key, cx) => Err("print.previewFailed"),
+                    _ => Err("print.planFailed"),
+                })
+            },
+        );
     }
 
     fn start_djvu_info_load(&mut self, cx: &mut Context<Self>) {
@@ -814,6 +1199,7 @@ impl Viewer {
                 entity.update(cx, |viewer, cx| viewer.start_djvu_estimates_load(cx));
             });
         }
+        self.refresh_pdf(false, cx);
         mapped
     }
 
@@ -946,6 +1332,7 @@ impl Viewer {
             dialog.conversion = preset;
             cx.notify();
         }
+        self.refresh_pdf(false, cx);
         if should_load_estimates {
             self.start_djvu_estimates_load(cx);
         }
@@ -956,44 +1343,9 @@ impl Viewer {
         let mut toggle_advanced: Option<bool> = None;
         let mut start_estimates = false;
         {
-            let allowed_presets = self
-                .controls
-                .dialog
-                .as_ref()
-                .and_then(|d| match &d.panel {
-                    Panel::Output(out) => Some(
-                        [
-                            Conversion::CompactSmall,
-                            Conversion::CompactBalanced,
-                            Conversion::CompactArchival,
-                            Conversion::Original,
-                            Conversion::Half,
-                            Conversion::Quarter,
-                        ]
-                        .into_iter()
-                        .filter(|&preset| {
-                            out.djvu_preset_allowed(preset, cx)
-                                && (preset.is_compact() || !out.djvu_estimates.is_waiting())
-                        })
-                        .collect::<Vec<_>>(),
-                    ),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            let conversion_allowed = self
-                .controls
-                .dialog
-                .as_ref()
-                .and_then(|d| match &d.panel {
-                    Panel::Output(out) => Some(out.djvu_preset_allowed(out.conversion, cx)),
-                    _ => None,
-                })
-                .unwrap_or(true);
-            let chosen_pages = self.controls.dialog.as_ref().and_then(|d| match &d.panel {
-                Panel::Output(out) => out.pages(cx),
-                _ => None,
-            });
-
+            let revision = self.pdf_revision(cx);
+            let blocked =
+                matches!(row, Row::Apply | Row::PrintLayout) && self.text_source(cx).is_none();
             let Some(Dialog {
                 panel: Panel::Output(d),
                 focus,
@@ -1009,6 +1361,12 @@ impl Viewer {
             };
             *selected = index;
             window.focus(focus, cx);
+            if let Some(select) = d.selects.iter().find(|select| select.row == row) {
+                select
+                    .field
+                    .update(cx, |field, cx| field.cycle(delta, window, cx));
+                return;
+            }
             match row {
                 Row::All | Row::Current | Row::Selected | Row::Range => {
                     d.scope = row;
@@ -1028,31 +1386,24 @@ impl Viewer {
                 }
                 Row::Layout | Row::Orientation => {
                     let Target::Print(options) = &mut d.target else {
-                        unreachable!()
+                        return;
                     };
                     if row == Row::Layout {
-                        options.layout = chooser::step(
-                            &[
-                                ViewMode::Single,
-                                ViewMode::Facing,
-                                ViewMode::FacingFirstSingle,
-                            ],
-                            options.layout,
-                            delta,
-                        );
+                        options.layout = chooser::step(&LAYOUTS, options.layout, delta);
                     } else {
-                        options.orientation = chooser::step(
-                            &[
-                                Orientation::Auto,
-                                Orientation::Portrait,
-                                Orientation::Landscape,
-                            ],
-                            options.orientation,
-                            delta,
-                        );
+                        options.orientation =
+                            chooser::step(&ORIENTATIONS, options.orientation, delta);
                     }
                 }
                 Row::Conversion => {
+                    let allowed_presets: Vec<_> = Conversion::COMPACT_ALL
+                        .into_iter()
+                        .chain(Conversion::DIRECT_ALL)
+                        .filter(|&preset| {
+                            d.djvu_preset_allowed(preset, cx)
+                                && (preset.is_compact() || !d.djvu_estimates.is_waiting())
+                        })
+                        .collect();
                     if !allowed_presets.is_empty() {
                         d.conversion = chooser::step(&allowed_presets, d.conversion, delta);
                         if !d.conversion.is_compact() && !d.advanced_open {
@@ -1073,13 +1424,23 @@ impl Viewer {
                     self.dismiss(window, cx);
                     return;
                 }
-                Row::Apply => {
-                    let is_djvu = matches!(d.target, Target::File(Format::Pdf));
+                Row::Paper | Row::Order | Row::Marks => return,
+                Row::Attachments => {
+                    d.layout.extras.include_attachments = !d.layout.extras.include_attachments
+                }
+                Row::Metadata => {
+                    d.layout.extras.include_metadata = !d.layout.extras.include_metadata
+                }
+                Row::Retry => d.picture.forget(),
+                Row::Previous => d.sheet = d.sheet.saturating_sub(1).max(1),
+                Row::Next => d.sheet = (d.sheet + 1).min(d.sheets()),
+                Row::Apply | Row::PrintLayout => {
+                    let is_djvu = d.djvu;
                     if is_djvu && !d.djvu_info.current().is_some_and(Result::is_ok) {
                         cx.notify();
                         return;
                     }
-                    let Some(pages) = chosen_pages else {
+                    let Some(pages) = d.pages(cx) else {
                         if d.scope == Row::Range {
                             d.range_touched = true;
                             window.focus(&d.field.focus_handle(cx), cx);
@@ -1087,13 +1448,61 @@ impl Viewer {
                         cx.notify();
                         return;
                     };
-                    let conversion = if is_djvu && !conversion_allowed {
-                        Conversion::CompactArchival
-                    } else {
-                        d.conversion
-                    };
+                    let conversion = d.conversion;
                     let (target, bookmarks) = (d.target, d.bookmarks && d.has_bookmarks);
                     let generation = d.generation;
+                    if target == Target::File(Format::Pdf) {
+                        let key = d.request(revision, pages);
+                        if blocked
+                            || !d.accepts(&key)
+                            || (is_djvu && !d.djvu_preset_allowed(conversion, cx))
+                        {
+                            self.refresh_pdf(false, cx);
+                            return;
+                        }
+                        let layout = crate::output::PdfLayout {
+                            expected: Some(key.layout.groups(key.export.pages.len()).len as u32),
+                            ..key.layout
+                        };
+                        let mut request = key.export;
+                        if row == Row::PrintLayout {
+                            self.prepare_print(
+                                std::mem::take(&mut request.pages),
+                                generation,
+                                window,
+                                cx,
+                                move |source, pages, stop, progress| {
+                                    request.pages = pages;
+                                    request.prepare_layout(layout, source, stop, progress)
+                                },
+                            );
+                        } else {
+                            d.picture.cancel_pending();
+                            let mut frozen = d.frozen.1.clone();
+                            let Some(mut source) = self.output_source(cx) else {
+                                self.open_error("errors.export.writeFailed", None, cx);
+                                return;
+                            };
+                            frozen.hand_over(&mut source);
+                            let dialog = self.controls.dialog.take();
+                            self.confirm_pdf_copy(window, cx, move |v, accepted, w, cx| {
+                                v.controls.dialog = dialog;
+                                if accepted && revision == v.pdf_revision(cx) {
+                                    let clicked = Some((layout, source));
+                                    v.choose_layout(request, clicked, generation, w, cx)
+                                } else {
+                                    if v.pane_visible
+                                        && let Some(d) = &v.controls.dialog
+                                    {
+                                        w.focus(&d.focus, cx);
+                                    }
+                                    v.refresh_pdf(false, cx);
+                                }
+                                cx.notify();
+                            });
+                        }
+                        return;
+                    }
                     self.dismiss(window, cx);
                     match target {
                         Target::Docx => self.export_docx_pages(pages, generation, cx),
@@ -1123,6 +1532,7 @@ impl Viewer {
             self.set_advanced_open(open, cx);
             return;
         }
+        self.refresh_pdf(matches!(row, Row::Previous | Row::Next | Row::Retry), cx);
         if start_estimates {
             self.start_djvu_estimates_load(cx);
         }
@@ -1146,6 +1556,9 @@ impl Viewer {
             return false;
         };
         let rows = d.rows();
+        if d.selects.iter().any(|f| f.field.read(cx).is_open()) {
+            return false;
+        }
         let key = event.keystroke.key.as_str();
         let in_field = d.field.focus_handle(cx).is_focused(window);
         // A focused page range is the Range row, however it got the focus.
@@ -1153,7 +1566,26 @@ impl Viewer {
             *selected = range;
         }
         let row = rows[(*selected).min(rows.len().saturating_sub(1))];
+        if matches!(key, "enter" | "space")
+            && !in_field
+            && let Some(f) = d.selects.iter().find(|f| f.row == row)
+        {
+            f.field.update(cx, |field, cx| field.open(window, cx));
+            return true;
+        }
         match key {
+            "pageup" | "pagedown" | "home" | "end"
+                if !in_field && matches!(row, Row::Previous | Row::Next) =>
+            {
+                let total = d.sheets();
+                d.sheet = match key {
+                    "home" => 1,
+                    "end" => total,
+                    "pageup" => d.sheet.saturating_sub(1).max(1),
+                    _ => (d.sheet + 1).min(total),
+                };
+                self.refresh_pdf(true, cx);
+            }
             "escape" => self.dismiss(window, cx),
             "tab" | "down" | "up" if !in_field || key == "tab" => {
                 let back = key == "up" || (key == "tab" && event.keystroke.modifiers.shift);
@@ -1186,17 +1618,26 @@ impl Viewer {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
         let s = settings.active.strings.clone();
-        let title = s.text(d.title()).to_owned();
+        let title = if d.target == Target::File(Format::Pdf) {
+            s.text(d.title()).trim_end_matches(['…', '.']).to_owned()
+        } else {
+            s.text(d.title()).to_owned()
+        };
         let print = matches!(d.target, Target::Print(_));
-        let djvu = matches!(d.target, Target::File(Format::Pdf));
+        let pdf = d.target == Target::File(Format::Pdf);
+        let djvu = d.djvu;
         let selected_pages = d.pages(cx);
         let djvu_source = djvu.then(|| d.djvu_source_estimate(cx));
         let conversion_allowed =
             djvu_source.is_none_or(|source| djvu_convert::preset_allowed(source, d.conversion));
         let djvu_ready = !djvu || d.djvu_info.current().is_some_and(Result::is_ok);
         let can_apply = selected_pages.is_some() && conversion_allowed && djvu_ready;
-        let show_range_error = d.range_has_syntax_error(cx)
-            && (!print || d.range_touched || !d.field.focus_handle(cx).is_focused(window));
+        let show_range_error = if pdf {
+            selected_pages.is_none()
+        } else {
+            d.range_has_syntax_error(cx)
+                && (!print || d.range_touched || !d.field.focus_handle(cx).is_focused(window))
+        };
 
         let scale = settings.active.scale();
         let pad = |value: f32| px(value * scale);
@@ -1206,7 +1647,11 @@ impl Viewer {
             .flex()
             .flex_col()
             .flex_none()
-            .gap(pad(tokens::SPACE_12XL))
+            .gap(pad(if pdf {
+                tokens::SPACE_3XL
+            } else {
+                tokens::SPACE_12XL
+            }))
             .on_action(cx.listener(|viewer, _: &field::CommitSearch, window, cx| {
                 viewer.choose_row(Row::Apply, 1, window, cx)
             }))
@@ -1214,6 +1659,7 @@ impl Viewer {
                 viewer.dismiss(window, cx)
             }));
 
+        let dpi_range = djvu.then(|| d.djvu_dpi_range(cx)).flatten();
         // DjVu conversion metadata header (file, page count with loading state,
         // source resolution DPI) + error alert with Retry button.
         if djvu {
@@ -1224,12 +1670,8 @@ impl Viewer {
             } else {
                 "-".to_owned()
             };
-            let dpi_text = if let Some(info) = d.djvu_info_ok() {
-                format!(
-                    "{} {}",
-                    s.format_uint(u64::from(info.source_dpi)),
-                    s.text("common.unitDpi")
-                )
+            let dpi_text = if let Some(range) = dpi_range {
+                dpi_label(&s, range, 1)
             } else if d.djvu_info.waiting_shown() {
                 s.text("common.loading").to_owned()
             } else {
@@ -1440,12 +1882,21 @@ impl Viewer {
                 "output-error",
                 Voice::Alert,
                 theme.error,
-                s.text(if print {
-                    "print.invalidRange"
+                if pdf {
+                    s.text(if d.scope == Row::Range {
+                        "crop.invalidRange"
+                    } else {
+                        "export.selectionTooLarge"
+                    })
+                    .replace("{total}", &d.total.to_string())
                 } else {
-                    "export.invalidRange"
-                })
-                .to_owned(),
+                    s.text(if print {
+                        "print.invalidRange"
+                    } else {
+                        "export.invalidRange"
+                    })
+                    .to_owned()
+                },
             )
         } else if let Target::Print(options) = d.target {
             (
@@ -1483,7 +1934,7 @@ impl Viewer {
                     .border_color(theme.border)
             })
             .child(scope)
-            .when(!djvu || d.scope == Row::Range, |el| el.child(range));
+            .child(range);
         let mut scope = Some(scope);
         if !djvu {
             body = body.children(scope.take());
@@ -1556,7 +2007,6 @@ impl Viewer {
             let eff_pages = d.djvu_effective_page_count(cx);
             let total_pages = d.djvu_info_ok().map_or(d.total, |info| info.page_count);
             let recommended_direct = djvu_convert::recommended_direct_subsample(eff_pages, source);
-            let base_dpi = d.djvu_source_dpi();
             let direct_cards: Vec<RadioCard<Conversion>> = Conversion::DIRECT_ALL
                 .into_iter()
                 .map(|preset| {
@@ -1569,9 +2019,6 @@ impl Viewer {
                     let allowed = djvu_convert::preset_allowed(source, preset);
                     let estimate_loading = d.djvu_estimates.waiting_shown() && estimate.is_none();
                     let disabled = !allowed || d.djvu_estimates.controls_dimmed();
-                    let out_dpi = estimate
-                        .map(|e| e.resulting_dpi)
-                        .or_else(|| base_dpi.map(|dpi| djvu_convert::resulting_dpi(dpi, sub)));
                     let base_desc = s.text(preset.description());
                     let desc = if !allowed {
                         base_desc.to_owned()
@@ -1590,12 +2037,8 @@ impl Viewer {
                     let mut card = RadioCard::new(preset, s.text(preset.label()).to_owned())
                         .description(desc)
                         .disabled(disabled);
-                    if let Some(dpi) = out_dpi {
-                        card = card.title_meta(format!(
-                            "{} {}",
-                            s.format_uint(u64::from(dpi)),
-                            s.text("common.unitDpi")
-                        ));
+                    if let Some(range) = dpi_range {
+                        card = card.title_meta(dpi_label(&s, range, sub));
                     }
                     if allowed && sub == recommended_direct {
                         card = card.badge(
@@ -1653,7 +2096,7 @@ impl Viewer {
                             .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
                             .text_color(theme.muted)
                             .whitespace_normal()
-                            .child(s.text("djvu.convertDialog.advancedRasterHint").to_owned()),
+                            .child(s.text("djvu.convertDialog.jpegHint").to_owned()),
                     )
                     .child(direct_group),
             );
@@ -1671,7 +2114,8 @@ impl Viewer {
                 .child(div().pt(pad(tokens::SPACE_MD)).child(disclosure));
 
             let bm_label = s.text("djvu.convertDialog.preserveBookmarks").to_owned();
-            let bm_available = d.djvu_info_ok().is_some_and(|info| info.has_bookmarks);
+            let bm_available =
+                !d.layout.imposed() && d.djvu_info_ok().is_some_and(|info| info.has_bookmarks);
             let bm_checked = d.bookmarks && bm_available;
             let bm_entity = cx.entity();
             let bm_row = div()
@@ -1694,6 +2138,7 @@ impl Viewer {
                                     && out.has_bookmarks
                                 {
                                     out.bookmarks = checked;
+                                    viewer.refresh_pdf(false, cx);
                                     cx.notify();
                                 }
                             });
@@ -1734,7 +2179,7 @@ impl Viewer {
                     ))),
             );
         }
-        if !djvu {
+        if !djvu && (!pdf || show_range_error) {
             let narrow_summary = window.viewport_size().width < px(27.0 * tokens::FONT_SIZE_BASE);
             body = body.children(summary.take().map(|summary_el| {
                 div()
@@ -1751,15 +2196,249 @@ impl Viewer {
             }));
         }
 
+        let blocked = pdf && self.text_source(cx).is_none();
+        let ready = !blocked
+            && pdf
+            && selected_pages
+                .is_some_and(|pages| d.accepts(&d.request(self.pdf_revision(cx), pages)));
+        let body = if pdf {
+            let handle = cx.entity();
+            let nav = |row: Row, disabled: bool| {
+                let viewer = handle.clone();
+                let icon = if row == Row::Previous {
+                    "ph:caret-left"
+                } else {
+                    "ph:caret-right"
+                };
+                ui::IconButton::new(("pdf-nav", row as usize), icon, d.caption(row, &s))
+                    .size(pad(tokens::CONTROL_HEIGHT_SM))
+                    .icon_size(pad(tokens::CONTROL_ICON_SM))
+                    .bg(if active_row == Some(row) {
+                        theme.raised.on
+                    } else {
+                        theme.chrome
+                    })
+                    .border_color(theme.border)
+                    .disabled(disabled)
+                    .on_click(move |_, w, cx| {
+                        viewer.update(cx, |v, cx| v.choose_row(row, 1, w, cx))
+                    })
+            };
+            let mut rows = d.rows();
+            if d.layout.imposed() {
+                rows.push(Row::Marks);
+            }
+            for row in rows {
+                if let Some(select) = d.selects.iter().find(|f| f.row == row) {
+                    let label = d.caption(row, &s);
+                    body = body.child(
+                        div()
+                            .id(("pdf-setting", row as usize))
+                            .when(row == Row::Layout, |el| el.mt(pad(tokens::SPACE_3XL)))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(pad(tokens::SPACE_MD))
+                            .control_states(theme.raised, active_row == Some(row))
+                            .child(
+                                div()
+                                    .w(pad(112.))
+                                    .flex_none()
+                                    .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                                    .child(label.clone()),
+                            )
+                            .child(
+                                div().min_w_0().flex_1().child(
+                                    ui::select(
+                                        &select.field,
+                                        ("pdf-select", row as usize),
+                                        label,
+                                        cx,
+                                    )
+                                    .whole_label()
+                                    .disabled(row == Row::Marks && d.layout.imposed()),
+                                ),
+                            ),
+                    );
+                }
+                if matches!(row, Row::Metadata | Row::Attachments) {
+                    let omit = if row == Row::Metadata {
+                        !d.layout.extras.include_metadata
+                    } else {
+                        !d.layout.extras.include_attachments
+                    };
+                    let viewer = handle.clone();
+                    body = body.child(
+                        div()
+                            .id(("pdf-extra-row", row as usize))
+                            .control_states(theme.raised, active_row == Some(row))
+                            .child(
+                                Checkbox::new(("pdf-extras", row as usize), omit)
+                                    .label(d.caption(row, &s))
+                                    .on_change(move |_, w, cx| {
+                                        viewer.update(cx, |v, cx| v.choose_row(row, 1, w, cx))
+                                    }),
+                            ),
+                    );
+                }
+            }
+            let note = |key| {
+                div()
+                    .text_color(theme.muted)
+                    .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                    .child(s.text(key).to_owned())
+            };
+            if d.layout.imposed() || d.layout.marks {
+                body = body.child(note("print.composedNote"));
+            }
+            if d.djvu {
+                body = body.child(note("print.djvuNote"));
+            }
+            let narrow = window.viewport_size().width < pad(760.);
+            let mut preview = div()
+                .flex()
+                .flex_col()
+                .when(!narrow, |el| el.flex_1())
+                .when(narrow, |el| el.flex_none().w_full())
+                .min_w_0()
+                .gap(pad(tokens::SPACE_MD));
+            let height = pad(if narrow { 125. } else { 300. })
+                .min((window.viewport_size().height - pad(400.)).max(pad(96.)));
+            let mut canvas = div()
+                .h(height)
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center();
+            if d.retry_preview() {
+                let message = match d.picture.current() {
+                    Some(Err(error)) => s.text(error).to_owned(),
+                    _ => s.text("print.previewFailed").to_owned(),
+                };
+                let retry = d.caption(Row::Retry, &s);
+                canvas = canvas
+                    .flex_col()
+                    .gap(pad(tokens::SPACE_3XL))
+                    .child(
+                        div()
+                            .id("pdf-preview-error")
+                            .message(Voice::Alert, message.clone())
+                            .child(message),
+                    )
+                    .child(
+                        div()
+                            .id("pdf-preview-retry")
+                            .role(Role::Button)
+                            .aria_label(SharedString::from(retry.clone()))
+                            .px(pad(12.))
+                            .py(pad(5.))
+                            .rounded(pad(tokens::CONTROL_RADIUS))
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.chrome)
+                            .control_states(theme.raised, active_row == Some(Row::Retry))
+                            .on_click(cx.listener(|v, _: &ClickEvent, w, cx| {
+                                v.choose_row(Row::Retry, 1, w, cx)
+                            }))
+                            .child(retry),
+                    );
+            } else if let Some(Ok((_, _, size, Some(image)))) = d.picture.shown() {
+                let width = if narrow {
+                    window.viewport_size().width - pad(115.)
+                } else {
+                    pad(455.).min(window.viewport_size().width - pad(515.))
+                };
+                let ratio = (size[0] / size[1]) as f32;
+                let h = height.min(width / ratio);
+                canvas = canvas
+                    .opacity(if ready && !d.picture.is_waiting() {
+                        1.
+                    } else {
+                        0.35
+                    })
+                    .child(
+                        div()
+                            .h(h)
+                            .w(h * ratio)
+                            .border_1()
+                            .border_color(theme.border)
+                            .shadow_sm()
+                            .child(
+                                gpui::img(image.clone())
+                                    .size_full()
+                                    .object_fit(gpui::ObjectFit::Contain),
+                            ),
+                    );
+            }
+            preview = preview.child(canvas);
+            let total = d.sheets();
+            let page = s
+                .text(if d.layout.print.layout == ViewMode::Single {
+                    "scanCleanup.preview.page"
+                } else {
+                    "print.sheet"
+                })
+                .replace("{page}", &d.sheet.to_string())
+                .replace("{total}", &total.to_string());
+            preview = preview.items_center().child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(pad(tokens::SPACE_MD))
+                    .child(nav(Row::Previous, d.sheet == 1))
+                    .child(page)
+                    .child(nav(Row::Next, d.sheet == total)),
+            );
+            match d.picture.current() {
+                Some(Ok((_, pages, size, Some(_)))) => {
+                    let source = if let [left, right] = pages.as_slice() {
+                        s.text("print.sourcePages")
+                            .replace("{left}", &left.to_string())
+                            .replace("{right}", &right.to_string())
+                    } else {
+                        s.text("common.pdfPage")
+                            .replace("{page}", &pages[0].to_string())
+                    };
+                    let mm = |pt: f64| s.format_decimal(pt * 25.4 / 72., 1);
+                    preview = preview.child(div().text_color(theme.muted).child(format!(
+                        "{source} · {} × {} mm",
+                        mm(size[0]),
+                        mm(size[1])
+                    )));
+                }
+                _ if blocked => preview = preview.child(s.text("print.planFailed").to_owned()),
+                None if d.picture.is_waiting() => {
+                    preview = preview.child(s.text("common.loading").to_owned())
+                }
+                _ => {}
+            }
+            div()
+                .flex_none()
+                .when(!narrow, |el| {
+                    el.min_h(pad(if d.djvu { 680. } else { 420. }))
+                })
+                .flex()
+                .gap(pad(tokens::SPACE_12XL))
+                .when(narrow, |el| el.flex_col())
+                .child(body.when(!narrow, |el| el.w(pad(370.))))
+                .child(preview)
+                .into_any_element()
+        } else {
+            body.into_any_element()
+        };
+
         // The footer cursor follows the existing output keyboard order.
         let cancel_label = d.caption(Row::Cancel, &s);
         let apply_label = d.caption(Row::Apply, &s);
         let footer_selected = match active_row {
-            Some(Row::Cancel) => Some(0),
-            Some(Row::Apply) => Some(1),
+            Some(Row::PrintLayout) => Some(0),
+            Some(Row::Cancel) => Some(usize::from(pdf)),
+            Some(Row::Apply) => Some(1 + usize::from(pdf)),
             _ => None,
         };
-        let target_width = if print {
+        let target_width = if pdf {
+            940.
+        } else if print {
             tokens::PRINT_DIALOG_MAX_WIDTH
         } else {
             tokens::MODAL_MAX_WIDTH
@@ -1772,7 +2451,9 @@ impl Viewer {
                 viewer.choose_row(Row::Cancel, 1, window, cx)
             })
         };
-        let apply_disabled = if djvu {
+        let apply_disabled = if pdf {
+            !can_apply || !ready
+        } else if djvu {
             !djvu_ready || (!can_apply && d.scope != Row::Range)
         } else {
             !can_apply && (print || d.scope != Row::Range)
@@ -1783,14 +2464,26 @@ impl Viewer {
             })
         })
         .disabled(apply_disabled);
-        ui::Dialog::new(&dialog.focus, title)
+        let mut modal = ui::Dialog::new(&dialog.focus, title)
             .width(target_width)
             .keyboard(false)
+            .body_scroll(&dialog.scroll)
             .selected(footer_selected)
             .close_ring(active_row == Some(Row::Close))
             .on_dismiss(s.text("common.close").to_owned(), move |window, cx| {
                 dismiss.update(cx, |viewer, cx| viewer.dismiss(window, cx))
-            })
+            });
+        if pdf {
+            let viewer = cx.entity();
+            modal = modal.button(
+                ui::DialogButton::secondary(d.caption(Row::PrintLayout, &s), move |w, cx| {
+                    viewer.update(cx, |v, cx| v.choose_row(Row::PrintLayout, 1, w, cx))
+                })
+                .leading()
+                .disabled(apply_disabled),
+            );
+        }
+        modal
             .button(ui::DialogButton::ghost(cancel_label, on_cancel))
             .button(if print {
                 apply.icon("ph:printer")
@@ -1842,6 +2535,541 @@ mod tests {
             print_summary(&en, facing, 5),
             "Printing 5 pages with Facing with first page single and Landscape orientation."
         );
+    }
+
+    #[gpui::test]
+    fn selecting_facing_pages_locks_marks_until_original_single_returns(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-settings", cx);
+        cx.update(|w, cx| view.update(cx, |v, cx| v.open_output(Action::ExportPdf, w, cx)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab tab tab enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("select-listbox").is_some());
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        let forced = |expected: bool, cx: &App| {
+            let Panel::Output(d) = &view.read(cx).controls.dialog.as_ref().unwrap().panel else {
+                panic!("missing export")
+            };
+            let marks = d.selects.iter().find(|f| f.row == Row::Marks).unwrap();
+            assert!(marks.field.read(cx).selected() == Some(&Setting::Marks(expected)));
+            assert_eq!(d.rows().contains(&Row::Marks), !expected);
+            assert_eq!(d.rows().contains(&Row::Order), expected);
+        };
+        cx.read(|cx| forced(true, cx));
+        cx.simulate_keystrokes("left");
+        cx.run_until_parked();
+        cx.read(|cx| forced(false, cx));
+        for expected in [true, false] {
+            view.update_in(cx, |v, w, cx| v.choose_row(Row::Marks, 1, w, cx));
+            cx.run_until_parked();
+            view.update_in(cx, |v, _, _| {
+                let d = v.output_dialog_mut().unwrap();
+                assert_eq!(d.layout.marks, expected);
+                assert!(d.rows().contains(&Row::Marks));
+            });
+        }
+    }
+
+    fn ready_export(v: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>) {
+        v.open_output(Action::ExportPdf, w, cx);
+        let revision = v.pdf_revision(cx);
+        let d = v.output_dialog_mut().unwrap();
+        let pages = d.pages(cx).unwrap();
+        d.picture.set_ready(
+            d.request(revision, pages),
+            Ok((1, vec![1], [612., 792.], None)),
+        );
+    }
+
+    fn click_pdf_save<'a>(
+        name: &str,
+        existing: bool,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        std::path::PathBuf,
+        Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(name, cx);
+        let target = dir.join("chosen.pdf");
+        if existing {
+            std::fs::write(&target, b"original").unwrap();
+        }
+        view.update_in(cx, |v, w, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("profile")).unwrap());
+            ready_export(v, w, cx);
+        });
+        cx.run_until_parked();
+        let save = cx.debug_bounds("dialog-button-2").unwrap();
+        cx.simulate_click(save.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        (target, view, cx)
+    }
+
+    #[gpui::test]
+    fn a_linked_page_change_explains_why_the_pdf_was_not_written(cx: &mut gpui::TestAppContext) {
+        let (target, view, cx) = click_pdf_save("export-reordered", true, cx);
+        view.update_in(cx, |v, _, cx| {
+            v.shared().unwrap().update(cx, |doc, _| doc.generation += 1);
+        });
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let toast = v.export_toast("t", &view, cx).unwrap();
+            assert_eq!(
+                toast.title.as_ref(),
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .text("errors.export.documentChanged")
+            );
+            assert!(v.accepts_input());
+        });
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        let _ = std::fs::remove_dir_all(target.parent().unwrap());
+    }
+
+    #[gpui::test]
+    fn a_silent_export_destination_names_the_file_and_preserves_it(cx: &mut gpui::TestAppContext) {
+        use crate::store::reach::drills;
+        let (target, view, cx) = click_pdf_save("export-unresponsive", true, cx);
+        let drive = drills::Dead::in_reads(&target);
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let toast = v.export_toast("t", &view, cx).unwrap();
+            assert!(
+                toast.title.contains("chosen.pdf") && toast.title.contains("does not answer"),
+                "{}",
+                toast.title
+            );
+            assert!(!v.exporting());
+        });
+        assert!(cx.debug_bounds("dialog-button-2").is_some());
+        drive.answer();
+        drills::next_start(&target);
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        let _ = std::fs::remove_dir_all(target.parent().unwrap());
+    }
+
+    // The native dialog has answered but its drive hasn't. Use a held folder
+    // so clicks go through the real modal while destination approval waits.
+    fn pending_destination<'a>(
+        name: &str,
+        existing: bool,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        std::path::PathBuf,
+        Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+        crate::jobs::files::testing::Guard,
+    ) {
+        let (target, view, cx) = click_pdf_save(name, existing, cx);
+        let mut drive =
+            crate::jobs::files::testing::Guard::new(2, std::time::Duration::from_secs(3600));
+        drive.hold(target.with_file_name("other.pdf"));
+        cx.simulate_new_path_selection(|_| Some(target.clone()));
+        cx.run_until_parked();
+        assert_eq!(drive.waiting_count(), 1);
+        (target, view, cx, drive)
+    }
+
+    #[gpui::test]
+    fn a_pending_pdf_save_cannot_be_replaced_by_print(cx: &mut gpui::TestAppContext) {
+        let (target, view, cx, mut drive) = pending_destination("save-before-print", true, cx);
+        // This is Print this layout in the original window, Cancel during the save.
+        let first = cx.debug_bounds("dialog-button-0").unwrap();
+        cx.simulate_click(first.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("dialog-button-2").is_some(),
+            "return to the export settings"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).accepts_input()));
+        use crate::workspace::close::{Confirmations, Decision, Scope};
+        let decision = view.update_in(cx, |v, w, cx| {
+            v.may_close(Scope::Quit, false, &Confirmations::default(), w, cx)
+        });
+        assert_eq!(decision, Decision::Ready);
+        drive.release();
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        let _ = std::fs::remove_dir_all(target.parent().unwrap());
+    }
+
+    #[gpui::test]
+    fn cancel_withdraws_pdf_replacement_before_the_drive_answers(cx: &mut gpui::TestAppContext) {
+        let (target, view, cx, mut drive) = pending_destination("cancel-before-replace", true, cx);
+        let cancel = cx
+            .debug_bounds("dialog-button-1")
+            .or_else(|| cx.debug_bounds("dialog-button-0"))
+            .unwrap();
+        cx.simulate_click(cancel.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            drive.waiting_count(),
+            0,
+            "cancel must withdraw the save immediately"
+        );
+        drive.release();
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert!(!cx.read(|cx| view.read(cx).exporting()));
+        assert!(cx.debug_bounds("dialog-button-2").is_some());
+        let _ = std::fs::remove_dir_all(target.parent().unwrap());
+    }
+
+    #[gpui::test]
+    fn escape_withdraws_a_new_pdf_before_the_drive_answers(cx: &mut gpui::TestAppContext) {
+        let (target, view, cx, mut drive) = pending_destination("escape-before-create", false, cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(drive.waiting_count(), 0);
+        assert!(!cx.read(|cx| view.read(cx).exporting()));
+        assert!(cx.debug_bounds("dialog-button-2").is_some());
+        drive.release();
+        cx.run_until_parked();
+        assert!(!target.exists());
+        let _ = std::fs::remove_dir_all(target.parent().unwrap());
+    }
+
+    #[gpui::test]
+    fn pdf_export_asks_before_a_decrypted_copy(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("copy-protection", cx);
+        view.update_in(cx, |v, w, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("profile")).unwrap());
+            v.shared()
+                .unwrap()
+                .update(cx, |doc, _| doc.protected = true);
+            ready_export(v, w, cx);
+            v.choose_row(Row::Apply, 1, w, cx);
+            assert_eq!(
+                v.unprotected_rows(),
+                ["dont-show:false", "cancel", "continue", "close"]
+            );
+            let active = cx.focus_handle();
+            v.reconcile_visibility(false, cx);
+            w.focus(&active, cx);
+            v.activate_row(1, 1, w, cx);
+            assert!(active.is_focused(w));
+            assert!(v.output_dialog_mut().is_some());
+        });
+        assert!(!cx.did_prompt_for_new_path());
+    }
+
+    #[gpui::test]
+    fn pdf_export_refuses_an_edit_made_in_another_pane(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("copy-revision", cx);
+        view.update_in(cx, |v, w, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("profile")).unwrap());
+            ready_export(v, w, cx);
+            v.shared().unwrap().update(cx, |doc, cx| {
+                let mut edits = doc.edits.clone().unwrap();
+                edits
+                    .create(
+                        crate::history::annotations::Kind::TextBox,
+                        0,
+                        serde_json::json!({"contents":"new"}),
+                    )
+                    .unwrap();
+                assert!(doc.set_edits("linked", edits, cx));
+            });
+            v.choose_row(Row::Apply, 1, w, cx);
+        });
+        assert!(!cx.did_prompt_for_new_path());
+        cx.run_until_parked();
+        view.update_in(cx, |v, _, _| {
+            assert!(v.output_dialog_mut().unwrap().picture.is_waiting())
+        });
+    }
+
+    #[gpui::test]
+    fn pdf_export_refused_print_keeps_the_draft(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("copy-admission", cx);
+        view.update_in(cx, |v, w, cx| {
+            ready_export(v, w, cx);
+            v.shared().unwrap().update(cx, |doc, _| doc.generation += 1);
+            v.choose_row(Row::PrintLayout, 1, w, cx);
+            assert!(v.output_dialog_mut().is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn pdf_export_busy_source_offers_retry_and_close_discards_the_attempt(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("busy-export", cx);
+        view.update_in(cx, |v, w, cx| {
+            v.open_output(Action::ExportPdf, w, cx);
+            v.shared().unwrap().update(cx, |doc, _| doc.saving = true);
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        view.update_in(cx, |v, w, cx| {
+            assert!(v.output_dialog_mut().unwrap().retry_preview());
+            v.shared().unwrap().update(cx, |doc, _| doc.saving = false);
+            v.choose_row(Row::Retry, 1, w, cx);
+            assert!(v.output_dialog_mut().unwrap().picture.is_waiting());
+            let attempt = v.suspend_pdf(None, w, cx);
+            v.close_document(false, cx);
+            v.finish_pdf(attempt, true, w, cx);
+            assert!(v.output_dialog_mut().is_none());
+            assert!(v.controls.parked.pdf.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn cached_estimates_follow_selected_page_dpi(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-dpi", cx);
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.open_output(Action::ExportPdf, w, cx);
+                let d = v.output_dialog_mut().unwrap();
+                d.total = 2;
+                d.djvu_info.set_ready(
+                    1,
+                    Ok(DjvuConvertInfo {
+                        source_dpi: 72,
+                        page_count: 2,
+                        has_bookmarks: false,
+                        page_sizes: Some(
+                            [72, 300]
+                                .map(|dpi| PageMetric {
+                                    width: 512,
+                                    height: 512,
+                                    dpi,
+                                })
+                                .to_vec(),
+                        ),
+                    }),
+                );
+                d.djvu_estimates.set_ready(
+                    1,
+                    vec![SizeEstimate {
+                        subsample: 2,
+                        estimated_bytes: 1000,
+                        bytes_per_page: 500.,
+                    }],
+                );
+                let s = &cx.global::<Settings>().active.strings;
+                for (scope, current, expected) in [
+                    (Row::Current, 1, "36"),
+                    (Row::Current, 2, "150"),
+                    (Row::All, 2, "36–150"),
+                ] {
+                    d.scope = scope;
+                    d.current = current;
+                    let sub = d.djvu_estimates_slice()[0].subsample;
+                    assert_eq!(
+                        dpi_label(s, d.djvu_dpi_range(cx).unwrap(), sub),
+                        format!("{expected} {}", s.text("common.unitDpi"))
+                    );
+                }
+                assert!(
+                    s.text(Conversion::CompactBalanced.description())
+                        .contains("searchable text")
+                );
+                assert!(
+                    s.text(Conversion::CompactSmall.description())
+                        .contains("each page")
+                );
+                assert!(s.text("djvu.convertDialog.jpegHint").contains("JPEG"));
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn omissions_stay_visible_and_reversible_across_scopes(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-omissions", cx);
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.open_output(Action::ExportPdf, w, cx);
+                v.output_dialog_mut().unwrap().extras = (true, true);
+                for setting in [Row::Metadata, Row::Attachments] {
+                    v.choose_row(Row::Range, 1, w, cx);
+                    v.choose_row(setting, 1, w, cx);
+                    v.choose_row(Row::All, 1, w, cx);
+                    let d = v.output_dialog_mut().unwrap();
+                    assert!(d.rows().contains(&setting));
+                    assert_ne!(d.layout.extras, Default::default());
+                    v.choose_row(setting, 1, w, cx);
+                    v.choose_row(Row::Range, 1, w, cx);
+                    assert_eq!(
+                        v.output_dialog_mut().unwrap().layout.extras,
+                        Default::default()
+                    );
+                }
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn failed_first_sheet_has_independent_retry_and_next(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-failed-sheet", cx);
+        view.update_in(cx, |v, w, cx| {
+            v.open_output(Action::ExportPdf, w, cx);
+            let revision = v.pdf_revision(cx);
+            let d = v.output_dialog_mut().unwrap();
+            d.total = 2;
+            d.scope = Row::All;
+            let first = d.request(revision, vec![1, 2]);
+            d.picture
+                .set_ready(first.clone(), Err("print.previewFailed"));
+            v.choose_row(Row::Retry, 1, w, cx);
+            let d = v.output_dialog_mut().unwrap();
+            assert_eq!(d.picture.wanted_key().unwrap().sheet, 1);
+            d.picture.set_ready(first, Err("print.previewFailed"));
+            v.choose_row(Row::Next, 1, w, cx);
+            let d = v.output_dialog_mut().unwrap();
+            let second = d.picture.wanted_key().unwrap().clone();
+            assert_eq!(second.sheet, 2);
+            d.picture
+                .set_ready(second.clone(), Err("print.previewFailed"));
+            v.choose_row(Row::Retry, 1, w, cx);
+            let d = v.output_dialog_mut().unwrap();
+            assert_eq!(d.picture.wanted_key().unwrap().sheet, 2);
+            let image = super::super::optimize::image_of(image::RgbaImage::new(2, 2));
+            d.picture
+                .set_ready(second, Ok((2, vec![2], [100., 200.], Some(image))));
+            assert!(!d.rows().contains(&Row::Retry));
+            v.choose_row(Row::Previous, 1, w, cx);
+            assert_eq!(v.output_dialog_mut().unwrap().sheet, 1);
+        });
+    }
+
+    #[gpui::test]
+    fn hiding_with_the_picker_open_keeps_the_clicked_input_until_cancel(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("picker-preview", cx);
+        let path = view.update_in(cx, |v, w, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("profile")).unwrap());
+            ready_export(v, w, cx);
+            let source = v.output_source(cx).unwrap();
+            let path = v
+                .output_dialog_mut()
+                .unwrap()
+                .frozen
+                .1
+                .read(source, &Stop::default())
+                .unwrap()
+                .1
+                .preview_path_for_test();
+            v.choose_row(Row::Apply, 1, w, cx);
+            v.reconcile_visibility(false, cx);
+            path
+        });
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        crate::jobs::cleanup_done();
+        assert!(path.exists(), "hiding lost the clicked input");
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        crate::jobs::cleanup_done();
+        assert!(!path.exists());
+    }
+
+    #[gpui::test]
+    fn save_opens_immediately_and_hiding_cancels_the_pending_preview(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-immediate", cx);
+        view.update_in(cx, |v, w, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("profile")).unwrap());
+            v.open_output(Action::ExportPdf, w, cx);
+            assert!(v.output_dialog_mut().unwrap().picture.is_waiting());
+            v.reconcile_visibility(false, cx);
+            assert!(!v.output_dialog_mut().unwrap().picture.is_waiting());
+            v.reconcile_visibility(true, cx);
+            assert!(v.output_dialog_mut().unwrap().picture.is_waiting());
+        });
+        cx.run_until_parked();
+        let save = cx.debug_bounds("dialog-button-2").unwrap();
+        cx.simulate_click(save.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| None);
+    }
+
+    #[gpui::test]
+    fn save_requires_admission_but_not_a_preview_image(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-preview", cx);
+        let store = crate::store::Store::open(&dir.join("profile")).unwrap();
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store = Some(store);
+        });
+        cx.update(|w, cx| view.update(cx, |v, cx| v.open_output(Action::ExportPdf, w, cx)));
+        for (result, allowed) in [
+            (Err("print.planFailed"), false),
+            (Err("print.previewFailed"), true),
+            (Ok((1, vec![1], [612., 792.], None)), true),
+        ] {
+            cx.update(|_, cx| {
+                view.update(cx, |v, cx| {
+                    let revision = v.pdf_revision(cx);
+                    let d = v.output_dialog_mut().unwrap();
+                    let pages = d.pages(cx).unwrap();
+                    d.picture.set_ready(d.request(revision, pages), result);
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let save = cx.debug_bounds("dialog-button-2").unwrap();
+            cx.simulate_click(save.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(cx.did_prompt_for_new_path(), allowed);
+            if allowed {
+                cx.simulate_new_path_selection(|_| None);
+                cx.run_until_parked();
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn pdf_export_returns_to_the_same_range_and_layout(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-layout", cx);
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.open_output(Action::ExportPdf, w, cx);
+                v.choose_row(Row::Range, 1, w, cx);
+            })
+        });
+        cx.simulate_input("1");
+        cx.simulate_keystrokes("tab right");
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                let attempt = v.suspend_pdf(None, w, cx);
+                v.finish_pdf(None, true, w, cx);
+                assert!(v.output_dialog_mut().is_none());
+                let active = cx.focus_handle();
+                v.reconcile_visibility(false, cx);
+                w.focus(&active, cx);
+                v.finish_pdf(attempt, true, w, cx);
+                assert!(active.is_focused(w));
+                v.reconcile_visibility(true, cx);
+                w.focus(&v.focus_handle(cx), cx);
+                assert!(v.controls.dialog.as_ref().unwrap().focus.is_focused(w));
+                let d = v.output_dialog_mut().expect("restored PDF draft");
+                assert_eq!(d.pages(cx), Some(vec![1]));
+                assert!(d.layout.print.layout == ViewMode::Facing);
+            })
+        });
+        cx.simulate_keystrokes("escape");
+        cx.read(|cx| assert!(view.read(cx).controls.dialog.is_none()));
     }
 
     #[gpui::test]
@@ -2391,7 +3619,13 @@ mod tests {
             rotation: 0,
             user_unit: 72.0 / 300.0,
         };
-        let metrics_1000 = page_metrics_from_boxes(&vec![page; 1000], 300).unwrap();
+        // Never shift another page's resolution into the missing position.
+        let invalid = crate::layout::PageBox {
+            view_box: [0.; 4],
+            ..page
+        };
+        assert!(page_metrics_from_boxes(&[invalid, page]).is_none());
+        let metrics_1000 = page_metrics_from_boxes(&vec![page; 1000]).unwrap();
         let src_1000 = djvu_convert::estimate_source(1000, 300, Some(&metrics_1000), None);
         assert_eq!(src_1000.source_pixels, 8_000_000_000);
         assert_eq!(src_1000.recommended_subsample, 1);
@@ -2399,7 +3633,7 @@ mod tests {
         assert!(djvu_convert::preset_allowed(src_1000, Conversion::Half));
         assert!(djvu_convert::preset_allowed(src_1000, Conversion::Quarter));
 
-        let metrics_1001 = page_metrics_from_boxes(&vec![page; 1001], 300).unwrap();
+        let metrics_1001 = page_metrics_from_boxes(&vec![page; 1001]).unwrap();
         let src_1001 = djvu_convert::estimate_source(1001, 300, Some(&metrics_1001), None);
         assert_eq!(src_1001.source_pixels, 8_008_000_000);
         assert_eq!(src_1001.recommended_subsample, 2);
@@ -2511,19 +3745,16 @@ mod tests {
                     Ok(vec![
                         SizeEstimate {
                             subsample: 1,
-                            resulting_dpi: djvu_convert::resulting_dpi(info.source_dpi, 1),
                             estimated_bytes: 50_000_000,
                             bytes_per_page: 50_000_000.0 / f64::from(info.page_count),
                         },
                         SizeEstimate {
                             subsample: 2,
-                            resulting_dpi: djvu_convert::resulting_dpi(info.source_dpi, 2),
                             estimated_bytes: 12_500_000,
                             bytes_per_page: 12_500_000.0 / f64::from(info.page_count),
                         },
                         SizeEstimate {
                             subsample: 4,
-                            resulting_dpi: djvu_convert::resulting_dpi(info.source_dpi, 4),
                             estimated_bytes: 3_125_000,
                             bytes_per_page: 3_125_000.0 / f64::from(info.page_count),
                         },
@@ -2600,8 +3831,11 @@ mod tests {
         let body = cx.debug_bounds("dialog-body").unwrap();
         assert!(body.contains(&full_quality.bottom_right()));
         assert!(body.contains(&adv_trigger.bottom_right()));
-        assert!(cx.debug_bounds("scope-range").is_none());
-        cx.simulate_resize(size(px(1024.), px(1200.)));
+        assert!(
+            cx.debug_bounds("scope-range").is_some(),
+            "Export keeps the range field visible before selection"
+        );
+        cx.simulate_resize(size(px(1100.), px(1500.)));
         cx.run_until_parked();
         let adv_trigger = cx.debug_bounds("djvu-advanced-toggle-trigger").unwrap();
         cx.simulate_click(adv_trigger.center(), Modifiers::none());
@@ -2705,8 +3939,8 @@ mod tests {
         cx.simulate_resize(size(px(960.), px(460.)));
         cx.run_until_parked();
         let low_header = cx.debug_bounds("dialog-header").expect("low header");
-        let low_cancel = cx.debug_bounds("dialog-button-0").expect("low cancel");
-        let low_apply = cx.debug_bounds("dialog-button-1").expect("low apply");
+        let low_cancel = cx.debug_bounds("dialog-button-1").expect("low cancel");
+        let low_apply = cx.debug_bounds("dialog-button-2").expect("low apply");
         assert!(low_header.top() >= px(32.), "low window header top margin");
         assert!(
             low_cancel.bottom() <= px(460. - 12.),
@@ -2732,10 +3966,10 @@ mod tests {
             });
             cx.run_until_parked();
             let footer_cancel = cx
-                .debug_bounds("dialog-button-0")
+                .debug_bounds("dialog-button-1")
                 .expect("footer cancel visible on narrow 125%");
             let footer_apply = cx
-                .debug_bounds("dialog-button-1")
+                .debug_bounds("dialog-button-2")
                 .expect("footer convert visible on narrow 125%");
             assert!(
                 footer_cancel.bottom() <= px(640. - 12.),
@@ -2842,19 +4076,16 @@ mod tests {
                 Ok(vec![
                     SizeEstimate {
                         subsample: 1,
-                        resulting_dpi: 300,
                         estimated_bytes: 20_000_000,
                         bytes_per_page: 2_000_000.0,
                     },
                     SizeEstimate {
                         subsample: 2,
-                        resulting_dpi: 150,
                         estimated_bytes: 5_000_000,
                         bytes_per_page: 500_000.0,
                     },
                     SizeEstimate {
                         subsample: 4,
-                        resulting_dpi: 75,
                         estimated_bytes: 1_500_000,
                         bytes_per_page: 150_000.0,
                     },

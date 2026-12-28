@@ -280,6 +280,7 @@ export default {
         copyMessageCopied: 'Copied',
         working: 'Working',
         toolPhaseFailed: 'Failed',
+        toolPhaseUnconfirmed: 'Unconfirmed',
         turnRetry: 'Retry',
         changeModel: 'Change model',
         work: {
@@ -509,6 +510,7 @@ export default {
     annotations: {
         externalLink: 'Link to {url}',
         internalLink: 'Link to another place in this document',
+        noClipboardImage: 'The clipboard contains no supported image.',
         clipboardImageReadBlocked: 'The browser blocked reading the clipboard. Press Ctrl+V (⌘V on a Mac) to paste the image.',
         toolDefaults: 'Tool defaults',
         selectedProperties: 'Selected annotation properties',
@@ -1039,6 +1041,7 @@ export default {
             useMixedOutput: 'Use mixed output',
             delete: 'Delete selected zone',
             resizeHandle: 'Resize zone from the {direction}',
+            added: 'Zone added. Use the arrow keys to move it.',
             zoneLabel: 'Zone {number}: {kind}',
             corners: {
                 nw: 'top-left corner',
@@ -1557,6 +1560,9 @@ export default {
             compact: 'Compact',
             quarterResolution: 'Quarter resolution',
             sourceDetailCompact: 'Compact with source detail',
+            adaptiveSmall: 'Adapts image quality to each page for a smaller PDF.',
+            adaptiveText: 'Keeps searchable text where possible and adapts images to each page.',
+            jpegHint: 'Fixed raster dimensions with JPEG compression.',
             sourceDetailCompactDescription:
                 'Preserves image detail in a small PDF. Source text is omitted; run OCR after export to make it searchable.',
             sourceDetailCompactSizeNote: 'Final size depends on the document.',
@@ -1590,6 +1596,22 @@ export default {
         pageInteractionFailed: 'Page {page} links and annotation interactions could not be loaded.',
     },
     print: {
+        previewFailed: 'Couldn’t load the preview.',
+        djvuNote: 'Some text or bookmarks may be lost during conversion.',
+        exportPdf: 'Export PDF…',
+        printLayout: 'Print this layout…',
+        ownSize: 'Original size',
+        size: 'Page size',
+        editable: 'Keep editable',
+        planFailed: 'Can’t create the PDF. The selected pages couldn’t be prepared.',
+        missing: 'Page {page} has a field or mark we can’t show. Keep editable or choose different pages.',
+        marks: 'Marks and fields',
+        printable: 'Printable appearances',
+        composedNote:
+            'Nonprinting marks, comments and replies, links, bookmarks, attachments, interactive form fields and signatures are omitted. Hidden layers may remain.',
+        sourcePages: 'Pages {left} and {right}',
+        sheet: 'Sheet {page} of {total}',
+        tryPreview: 'Try Again',
         title: 'Print',
         dialogDescription: 'Choose which pages and layout to print before opening the system print dialog.',
         action: 'Print...',
@@ -2365,6 +2387,7 @@ export default {
             other: 'Delete {count} selected bookmarks',
         }),
         defaultPageTitle: 'Page {page}',
+        moved: 'Bookmarks moved',
         removed: 'Bookmark removed',
         removedMany: plural({
             one: '{count} bookmark removed',
@@ -2422,6 +2445,7 @@ export default {
         scriptDisabled: 'Some document scripts were disabled.',
         visibilityDisabled: 'Some field visibility actions were disabled.',
         keystrokeDisabled: 'Some input filters were disabled.',
+        fieldDetached: 'Some form fields can no longer be edited.',
         importDisabled: 'Form data import was disabled.',
         deletePages: 'Delete Pages',
         extractPages: 'Extract to New PDF',

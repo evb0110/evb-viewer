@@ -11,7 +11,7 @@ pub type Entry = (PathBuf, io::Result<Value>);
 
 pub enum Selected<'a> {
     AlreadyAdopted(String),
-    Pdf(&'a Path),
+    Pdf { file: &'a Path, id: String },
 }
 
 const RESULTS: &str = "finished-v1";
@@ -91,6 +91,8 @@ fn identity(dir: &Path) -> io::Result<Value> {
     let mut file = dir.join(WAITING);
     if !file.try_exists()? {
         file.set_file_name(PREPARED);
+        #[cfg(test)]
+        crate::store::drill::point("scan-read-prepared")?;
     }
     let mut receipt: Value = serde_json::from_slice(&fs::read(file)?)?;
     let id = receipt["id"].as_str().unwrap_or_default();
@@ -127,6 +129,14 @@ impl Output {
         }
     }
 
+    // A failed conversion or adoption announces its result immediately. Release
+    // the claim here on the worker, before the asynchronous scratch cleanup.
+    pub(crate) fn release_waiting(&mut self) {
+        if self.result_dir().is_some() {
+            drop(self.holder.take());
+        }
+    }
+
     pub fn recover(profile: &Path, store: &Store) -> Vec<Entry> {
         let entries = Self::list(profile, store, &mut Default::default());
         DirCheckpoints::new(&profile.join(RESULTS)).sweep(super::MAX_AGE);
@@ -157,6 +167,17 @@ impl Output {
             if absent(WAITING) && absent(PREPARED) {
                 continue;
             }
+            // A conversion owns its result through validation and adoption.
+            // A refresh for another scan must never advertise this one yet.
+            let owner = lock(&entry);
+            if matches!(owner, Ok(None)) {
+                // The owner can rename PREPARED to WAITING during this read.
+                // Reserve what we can, but only the owner can report a failure.
+                if let Ok(receipt) = identity(&entry) {
+                    adoptions.insert(receipt["id"].as_str().unwrap().to_owned());
+                }
+                continue;
+            }
             let result = identity(&entry).and_then(|mut receipt| {
                 let id = receipt["id"].as_str().unwrap();
                 let doc = store.root().join(manifest::DOCUMENTS_DIR).join(id);
@@ -166,9 +187,9 @@ impl Output {
                     adoptions.insert(id.to_owned());
                 }
 
+                let _owner = owner?;
                 let marker = store.root().join(format!(".{id}"));
                 if marker.try_exists()? {
-                    let _owner = claim(&entry, &receipt)?;
                     if fs::read(&marker)? != b"consumed" {
                         return Err(fsio::invalid("invalid result acknowledgement"));
                     }
@@ -178,6 +199,10 @@ impl Output {
                     return Ok(None);
                 }
                 if exists? {
+                    if receipt["kind"] == "scan-convert" && unfinished(&doc)? {
+                        receipt["verify"] = true.into();
+                        return with_file(&entry, receipt).map(Some);
+                    }
                     if store.leaves_alone(id) {
                         return Err(fsio::invalid("adoption refused"));
                     }
@@ -197,16 +222,24 @@ impl Output {
     }
 }
 
+fn unfinished(doc: &Path) -> io::Result<bool> {
+    Ok(doc.symlink_metadata()?.is_dir() && !manifest::is_in(doc)?)
+}
+
+fn lock(dir: &Path) -> io::Result<Option<Slot>> {
+    if !dir.symlink_metadata()?.is_dir() {
+        return Err(fsio::invalid("invalid result directory"));
+    }
+    Ok(DirCheckpoints::lock(dir, true)?.map(|owner| Slot {
+        dir: dir.to_owned(),
+        owner: Some(owner),
+        resumed: false,
+    }))
+}
+
 fn claim(dir: &Path, expected: &Value) -> io::Result<Slot> {
     let changed = || fsio::invalid("finished result changed or busy");
-    if !dir.symlink_metadata()?.is_dir() {
-        return Err(changed());
-    }
-    let slot = Slot {
-        dir: dir.to_owned(),
-        owner: Some(DirCheckpoints::lock(dir, true)?.ok_or_else(changed)?),
-        resumed: false,
-    };
+    let slot = lock(dir)?.ok_or_else(changed)?;
     let mut found = identity(dir)?;
     if expected["file"].is_string() {
         found = with_file(dir, found)?;
@@ -246,12 +279,14 @@ pub fn act<T>(
 ) -> io::Result<Option<T>> {
     let existing = r.as_object_mut().unwrap().remove("verify").is_some();
     let mut slot = claim(dir, &r)?;
-    let id = r["id"].as_str().unwrap();
-    let doc = store.root().join(manifest::DOCUMENTS_DIR).join(id);
+    let mut id = r["id"].as_str().unwrap().to_owned();
+    let doc = store.root().join(manifest::DOCUMENTS_DIR).join(&id);
     let changed = || fsio::invalid("scan result changed or damaged");
-    if store.leaves_alone(id)
-        || store.root().join(format!(".{id}")).try_exists()?
+    let interrupted = existing && r["file"].is_string();
+    if store.root().join(format!(".{id}")).try_exists()?
         || doc.try_exists()? != existing
+        || (interrupted && !unfinished(&doc)?)
+        || (!interrupted && store.leaves_alone(&id))
     {
         return Err(changed());
     }
@@ -262,7 +297,7 @@ pub fn act<T>(
         }
         Ok(hash)
     };
-    let made = if existing {
+    let made = if existing && !interrupted {
         let m = crate::store::meanwhile::read_manifest(&doc)?;
         if m.current.is_none() && m.baseline.is_none() {
             return Err(changed());
@@ -277,7 +312,7 @@ pub fn act<T>(
             return Err(changed());
         }
         fsio::sync_dir(doc.parent().unwrap())?;
-        let made = adopt(Selected::AlreadyAdopted(id.to_owned()))?;
+        let made = adopt(Selected::AlreadyAdopted(id.clone()))?;
         let verified = match find_payload(dir) {
             Ok(None) => true,
             Ok(Some(path)) => check(&dir.join(path)).is_ok_and(|hash| {
@@ -297,11 +332,33 @@ pub fn act<T>(
         None
     } else {
         let file = dir.join(r["file"].as_str().unwrap());
-        check(&file)?;
-        Some(adopt(Selected::Pdf(&file))?)
+        let hash = check(&file)?;
+        if interrupted {
+            // Startup protects the old folder for this entire session. Leave it
+            // untouched. Commit the new identity BEFORE creating any new bytes
+            // so a second crash also has just one document to reconcile.
+            id = format!("finished-{}", fsio::random_uuid());
+            r["id"] = id.clone().into();
+            r["content"] = hash.into();
+            fsio::write_private(&dir.join(WAITING), &serde_json::to_vec(&r)?)?;
+        }
+        let made = adopt(Selected::Pdf {
+            file: &file,
+            id: id.clone(),
+        })?;
+        if interrupted {
+            let copy = store.root().join(manifest::DOCUMENTS_DIR).join(&id);
+            let first = crate::store::meanwhile::read_manifest(&copy)?
+                .current
+                .ok_or_else(changed)?;
+            if !witness::holds(&copy.join(first.file), r["content"].as_str().unwrap())? {
+                return Err(changed());
+            }
+        }
+        Some(made)
     };
     if made.is_some() {
-        consume(dir, store, id)?;
+        consume(dir, store, &id)?;
     }
     if !Slot::waiting(dir) {
         let _ = DirCheckpoints::discard(dir, slot.owner.take().unwrap());
@@ -309,5 +366,5 @@ pub fn act<T>(
     Ok(made)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;

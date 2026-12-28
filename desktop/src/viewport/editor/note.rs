@@ -516,6 +516,7 @@ impl Viewer {
                 Some(
                     cx.on_focus(&draft.field.focus_handle(cx), window, move |v, _, cx| {
                         if v.editor.raise_card(&id) {
+                            v.sync_note(cx);
                             v.editor.select(Some(id.clone()));
                             cx.notify();
                         }
