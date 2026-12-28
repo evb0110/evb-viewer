@@ -3448,3 +3448,45 @@ fn partial_painted_cluster_is_not_a_whole_selection() {
     assert!(!layer.select_accessible((1, 0), (1, 2)));
     assert_eq!(layer.copy_text(), "");
 }
+
+#[test]
+fn page_worker_prepares_pdf_search_and_turned_djvu_geometry_before_delivery() {
+    let mut layer = layer::Layer::default();
+    layer.place([placed(1)].into_iter());
+    layer.request(10, 1).unwrap();
+    let pages = [crate::layout::PageBox {
+        view_box: placed(1).view,
+        rotation: 0,
+        user_unit: 1.,
+    }];
+    let geometry = layer.pending_text_box(&pages);
+    let Some(layer::PageData::Text(text)) =
+        layer::PageData::decode_for_page(corpus()["emoji"].take(), geometry)
+    else {
+        panic!()
+    };
+    assert!(text.search.is_some());
+    assert_eq!(layer.receive(9, None), None);
+    assert!(layer.request(11, 1).is_none());
+    assert_eq!(
+        layer.receive(10, Some(layer::PageData::Text(text))),
+        Some(1)
+    );
+    assert_eq!(layer.resident(1).unwrap().text(), inventory("emoji").text());
+
+    let value = djvu_page(
+        [300, 140],
+        "MARKER",
+        &[("word", 0, "MARKER", [45., 94., 105., 116.])],
+    );
+    let data = json!({"op":"page-text", "value":value});
+    let Some(layer::PageData::Text(text)) =
+        layer::PageData::decode_for_page(data, Some(([0., 0., 140., 300.], 90)))
+    else {
+        panic!()
+    };
+    assert_eq!(
+        text.select(0, 6).unwrap().quads,
+        [[24., 105., 46., 105., 24., 45., 46., 45.]]
+    );
+}

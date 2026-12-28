@@ -147,6 +147,7 @@ export default {
             useMixedOutput: 'Utiliser la sortie mixte',
             delete: 'Supprimer la zone sélectionnée',
             resizeHandle: 'Redimensionner la zone depuis le {direction}',
+            added: 'Zone ajoutée. Utilisez les flèches pour la déplacer.',
             zoneLabel: 'Zone {number} : {kind}',
             corners: {
                 nw: 'coin supérieur gauche',
@@ -924,6 +925,7 @@ export default {
         copyMessageCopied: 'Copié',
         working: 'En cours',
         toolPhaseFailed: 'Échec',
+        toolPhaseUnconfirmed: 'Non confirmé',
         turnRetry: 'Réessayer',
         changeModel: 'Changer de modèle',
         work: {
@@ -1580,6 +1582,9 @@ export default {
             compact: 'Compact',
             quarterResolution: 'Quart de résolution',
             sourceDetailCompact: 'Compact avec détails source',
+            adaptiveSmall: 'Adapte la qualité des images à chaque page pour réduire la taille du PDF.',
+            adaptiveText: 'Préserve si possible la recherche dans le texte et adapte les images à chaque page.',
+            jpegHint: 'Dimensions fixes en pixels avec compression JPEG.',
             sourceDetailCompactDescription:
                 'Conserve les détails des images dans un petit PDF. Le texte source est omis ; lancez l’OCR après l’export pour permettre la recherche.',
             sourceDetailCompactSizeNote: 'La taille finale dépend du document.',
@@ -1615,6 +1620,22 @@ export default {
         pageInteractionFailed: 'Les liens et les interactions avec les annotations de la page {page} n’ont pas pu être chargés.',
     },
     print: {
+        previewFailed: 'Impossible de charger l’aperçu.',
+        djvuNote: 'Du texte ou des signets peuvent être perdus lors de la conversion.',
+        exportPdf: 'Exporter en PDF…',
+        printLayout: 'Imprimer cette mise en page…',
+        ownSize: 'Taille d’origine',
+        size: 'Format de page',
+        editable: 'Garder modifiable',
+        planFailed: 'Impossible de créer le PDF. La préparation des pages sélectionnées a échoué.',
+        missing: 'Impossible d’afficher un champ ou une marque de la page {page}. Gardez le PDF modifiable ou choisissez d’autres pages.',
+        marks: 'Annotations et champs',
+        printable: 'Aspects imprimables',
+        composedNote:
+            'Les marques non imprimables, commentaires et réponses, liens, signets, pièces jointes, champs interactifs et signatures sont omis. Des calques masqués peuvent subsister.',
+        sourcePages: 'Pages {left} et {right}',
+        sheet: 'Feuille {page} sur {total}',
+        tryPreview: 'Réessayer',
         title: 'Imprimer',
         dialogDescription: 'Choisissez les pages et la disposition à imprimer avant d’ouvrir la boîte de dialogue d’impression du système.',
         action: 'Imprimer...',
@@ -2405,6 +2426,7 @@ export default {
             other: 'Supprimer {count} signets sélectionnés',
         }),
         defaultPageTitle: 'Page {page}',
+        moved: 'Signets déplacés',
         removed: 'Signet supprimé',
         removedMany: plural({
             one: '{count} signet supprimé',

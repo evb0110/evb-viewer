@@ -8,7 +8,7 @@ use crate::{
     output::annotations::{Form, Target},
     pilot_edit::geometry::Rect,
     shell::catalog::Strings,
-    viewport::marked_words::Passage,
+    viewport::marked_words::{FilterGaps, Passage},
 };
 use std::collections::HashMap;
 
@@ -147,12 +147,7 @@ fn partial(words: &Marked) -> bool {
 struct Done {
     text: String,
     count: usize,
-    /// Marks whose page could not be read.
-    unread: usize,
-    /// Whether words of the other marks may be missing.
-    partial: bool,
-    /// Whether the marks are unread because the file is no longer the open one.
-    file_changed: bool,
+    gaps: FilterGaps,
 }
 
 fn file_name(document: &Path, form: Form, strings: &Strings) -> String {
@@ -173,11 +168,23 @@ impl Viewer {
         how: TakeOut,
         cx: &mut Context<Self>,
     ) {
-        if self.exporting() || self.reopening() {
+        if self.reopening() {
+            self.editor.feedback_key(FilterGaps::CHANGED);
+            cx.notify();
             return;
         }
+        if self.exporting() {
+            return;
+        }
+        let filtered = self.annotations_filter_active(cx);
+        let Some(mut filter_gaps) = self.filter_gaps(filtered) else {
+            self.editor.feedback_key("common.loading");
+            cx.notify();
+            return;
+        };
         let mut list = self.annotations_to_take_out(cx);
         if list.is_empty() {
+            cx.notify();
             return;
         }
         let mut words = self.words_of(&list.iter().map(|item| item.id.as_str()).collect());
@@ -186,24 +193,26 @@ impl Viewer {
         };
         let (grant, revision) = (document.grant.clone(), document.revision.to_string());
         let owner = shared.read(cx).key;
+        let source_id = document.id;
         let strings = cx.global::<Settings>().active.strings.clone();
-        let notice = shared
-            .read(cx)
-            .inventory()
-            .filter(|read| !read.complete)
-            .map(|read| {
-                if read.unreadable_pages.is_empty() {
+        let mut notices = Vec::new();
+        if let Some(read) = shared.read(cx).inventory().filter(|read| !read.complete) {
+            if read.unreadable_pages.is_empty() {
+                notices.push(
                     strings
                         .text("annotations.inventoryIncompleteTitle")
-                        .to_owned()
-                } else {
-                    crate::viewport::comments::unreadable_pages_detail(
-                        &read.unreadable_pages,
-                        &strings,
-                        false,
-                    )
-                }
-            });
+                        .to_owned(),
+                );
+            } else {
+                notices.push(crate::viewport::comments::unreadable_pages_detail(
+                    &read.unreadable_pages,
+                    &strings,
+                    false,
+                ));
+            }
+        }
+        notices.extend(filter_gaps.notes(&strings));
+        let notice = (!notices.is_empty()).then(|| notices.join("\n"));
         let pages = words.pages_to_read();
         let mut target = None;
         if let Some(form) = how.form() {
@@ -219,15 +228,21 @@ impl Viewer {
         }
         self.export.outcome = None;
         cx.notify();
-        if target.is_none() && pages == 0 {
-            let done = Done {
-                text: compose(&mut list, &words.found, &strings, notice),
+        let format = strings.clone();
+        let compose_list = move |words: crate::viewport::marked_words::AllWords| {
+            filter_gaps.partial |= partial(&words.found);
+            filter_gaps.file_changed |= words.file_changed;
+            filter_gaps.unread = filter_gaps
+                .unread
+                .max(words.found.values().filter(|w| w.is_none()).count());
+            Done {
+                text: compose(&mut list, &words.found, &format, notice),
                 count: list.len(),
-                unread: 0,
-                partial: partial(&words.found),
-                file_changed: false,
-            };
-            self.annotations_taken_out(Ok(Some(done)), None, cx);
+                gaps: filter_gaps,
+            }
+        };
+        if target.is_none() && pages == 0 {
+            self.annotations_taken_out(Ok(Some(compose_list(words))), None, cx);
             return;
         }
         self.export._task = Some(cx.spawn(async move |viewer, cx| {
@@ -278,8 +293,17 @@ impl Viewer {
                 }
             };
             let stop = Stop::default();
+            let current = move |v: &Viewer, cx: &gpui::App| {
+                v.document.as_ref().is_some_and(|doc| doc.id == source_id)
+                    && v.shared().is_some_and(|doc| doc.read(cx).key == owner)
+            };
+            let changed = || {
+                let line = strings.text(FilterGaps::CHANGED);
+                output::OutputNotice::diagnostic(line.to_owned(), "document changed")
+            };
             let started = viewer.update(cx, |viewer, cx| {
-                if viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
+                if !current(viewer, cx) {
+                    viewer.annotations_taken_out(Err(changed()), None, cx);
                     return false;
                 }
                 viewer.export.running = Some((Running::Annotations(stop.clone()), 0, pages));
@@ -291,35 +315,67 @@ impl Viewer {
             }
             let (target, saved) = target.unzip();
             let (tx, rx) = futures::channel::mpsc::unbounded();
-            let work = files::run(grant.path.clone(), cx.background_executor(), move || {
-                words.read(grant, revision, &stop, &|done| {
-                    let _ = tx.unbounded_send((done, pages));
-                });
+            let executor = cx.background_executor().clone();
+            let work = async {
+                let mut memory = words.resident_only();
+                let offset = memory.pages_to_read();
+                if offset > 0 {
+                    let (source, rev, cpu, progress) =
+                        (grant.clone(), revision.clone(), stop.clone(), tx.clone());
+                    words = executor
+                        .spawn(async move {
+                            memory.read(source, rev, &cpu, &|n| {
+                                let _ = progress.unbounded_send((n, pages));
+                            });
+                            words.found.extend(memory.found);
+                            words
+                        })
+                        .await;
+                }
+                if offset < pages && !stop.stopped() {
+                    let read = stop.clone();
+                    let Some(done) = stop
+                        .file(files::run(grant.path.clone(), &executor, move || {
+                            words.read(grant, revision, &read, &|n| {
+                                let _ = tx.unbounded_send((offset + n, pages));
+                            });
+                            words
+                        }))
+                        .await
+                    else {
+                        return Ok(None);
+                    };
+                    words = done;
+                }
                 if stop.stopped() {
                     return Ok(None);
                 }
-                let text = compose(&mut list, &words.found, &strings, notice);
-                if let Some(target) = target
-                    && !target.save(&text, &stop, &strings)?
-                {
-                    return Ok(None);
+                let done = executor.spawn(async move { compose_list(words) }).await;
+                if let Some((target, path)) = target.zip(saved.clone()) {
+                    let (write, labels) = (stop.clone(), strings.clone());
+                    let save = move || {
+                        target
+                            .save(&done.text, &write, &labels)
+                            .map(|ok| ok.then_some(done))
+                    };
+                    return stop
+                        .file(files::run(path, &executor, save))
+                        .await
+                        .unwrap_or(Ok(None));
                 }
-                Ok::<_, output::OutputNotice>(Some(Done {
-                    text,
-                    count: list.len(),
-                    partial: partial(&words.found),
-                    file_changed: words.file_changed,
-                    unread: words.found.values().filter(|words| words.is_none()).count(),
-                }))
-            });
+                Ok::<_, output::OutputNotice>((!stop.stopped()).then_some(done))
+            };
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
             let (result, ()) = futures::join!(work, progress);
             let _ = viewer.update(cx, |viewer, cx| {
                 viewer.export.running = None;
                 cx.notify();
-                if viewer.shared().is_some_and(|doc| doc.read(cx).key == owner) {
-                    viewer.annotations_taken_out(result, saved, cx);
-                }
+                let result = if saved.is_none() && !current(viewer, cx) {
+                    Err(changed())
+                } else {
+                    result
+                };
+                viewer.annotations_taken_out(result, saved, cx);
             });
         }));
     }
@@ -348,21 +404,9 @@ impl Viewer {
                     .iter()
                     .map(|name| name.to_string_lossy().into())
                     .collect();
-                if done.file_changed {
-                    notes.push(
-                        strings
-                            .text("annotations.fileChangedWhileReading")
-                            .to_owned(),
-                    );
-                    outcome.warn = true;
-                } else if done.unread > 0 {
-                    notes.push(strings.count("annotations.unreadMarks", done.unread));
-                    outcome.warn = true;
-                }
-                if done.partial {
-                    notes.push(strings.text("annotations.partlyReadMarks").to_owned());
-                    outcome.warn = true;
-                }
+                let gaps = done.gaps.notes(&strings);
+                outcome.warn = !gaps.is_empty();
+                notes.extend(gaps);
                 outcome.description = (!notes.is_empty()).then(|| notes.join("\n"));
                 if saved.is_some() {
                     outcome.line = strings.text("annotations.saved").to_owned();

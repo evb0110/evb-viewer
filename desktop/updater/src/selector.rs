@@ -58,6 +58,13 @@ pub struct CheckRequest<'a> {
 }
 
 impl CheckRequest<'_> {
+    /// Older helpers reject unknown fields. Only send an override when
+    /// following the running build would select a different feed.
+    pub fn handoff_nightly(&self) -> Option<bool> {
+        self.native_nightly
+            .filter(|&on| on != (self.running.channel() == Channel::Nightly))
+    }
+
     /// EVB Viewer with a dated version keeps its own identity, distinct from Next.
     fn follows_native_nightly(&self) -> bool {
         self.channel == Channel::Stable
@@ -691,6 +698,11 @@ impl Updater {
         crate::sync_file(&file).map_err(storage)?;
         drop(file);
         self.seal(dir, &fresh, verifier)
+    }
+
+    /// A replacement can remove the stage before the new offer can be read.
+    pub fn no_stage(dir: &Path) -> bool {
+        matches!(dir.join(RECEIPT).try_exists(), Ok(false))
     }
 
     /// Removes the staged update, for example when health suppresses it.

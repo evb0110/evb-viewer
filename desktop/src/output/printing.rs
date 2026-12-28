@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -29,7 +30,7 @@ pub struct Print {
 
 /// Keep the backing lease until the helper or spooler consumes the file.
 enum Pdf {
-    Original(snapshot::Snapshot),
+    Original(Arc<snapshot::Snapshot>),
     Generated(Output),
     #[cfg(test)]
     Test(PathBuf),
@@ -86,6 +87,7 @@ pub(crate) fn remap_warnings(data: &Value, selected_pages: &[u32]) -> Vec<Warnin
 }
 
 pub struct Prepared {
+    pub attempt: Option<u64>,
     layout: bool,
     pdf: Pdf,
     title: PathBuf,
@@ -98,6 +100,7 @@ impl Prepared {
     #[cfg(test)]
     pub(crate) fn for_test(omitted: u32, warnings: Vec<Warning>) -> Self {
         Self {
+            attempt: None,
             layout: false,
             pdf: Pdf::Test(PathBuf::from("test.pdf")),
             title: PathBuf::from("test.pdf"),
@@ -145,15 +148,20 @@ impl Source {
     ) -> Result<(Self, T), Error> {
         use crate::store::reach;
         let path = self.grant.path.clone();
-        reach::while_it_delivers(&path, reach::patience_for(&path), move || {
-            read(&self).map(|value| (self, value))
-        })
+        let frozen = self.preview.is_some();
+        let work = move || read(&self).map(|value| (self, value));
+        if frozen {
+            // Only recheck the revision. A progress probe would read the original again.
+            reach::within(&path, reach::patience_for(&path), work)
+        } else {
+            reach::while_it_delivers(&path, reach::patience_for(&path), work)
+        }
         .ok_or_else(|| Error::new("timeout", "Print source stopped responding"))?
     }
 }
 
 impl Print {
-    fn payload(self) -> String {
+    fn names(self) -> (&'static str, &'static str) {
         let layout = match self.layout {
             ViewMode::Single => "single",
             ViewMode::Facing => "facing",
@@ -164,6 +172,10 @@ impl Print {
             Orientation::Portrait => "portrait",
             Orientation::Landscape => "landscape",
         };
+        (layout, orientation)
+    }
+    fn payload(self) -> String {
+        let (layout, orientation) = self.names();
         format!("{layout} {orientation}")
     }
 
@@ -180,7 +192,12 @@ impl Print {
             conversion: Conversion::Original,
             bookmarks: false,
         };
-        let (source, pdf, _) = export.selected_pdf(source, Default::default(), stop, progress)?;
+        if !valid_pages(&export.pages, source.total) {
+            return Err(Error::new("pages", "Invalid print selection"));
+        }
+        let (source, snapshot) = source.layout_input(stop)?;
+        let (pdf, _) =
+            export.selected_pdf(&source, snapshot, Default::default(), stop, progress)?;
         pdf.compose(
             &source,
             &export.pages,
@@ -196,33 +213,264 @@ impl Export {
     /// Resolve the original ordinals once. Subsequent layout always sees local pages.
     fn selected_pdf(
         &self,
-        source: Source,
+        source: &Source,
+        snapshot: Arc<snapshot::Snapshot>,
         extras: super::ExtractOptions,
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
-    ) -> Result<(Source, Pdf, super::ConversionReport), Error> {
+    ) -> Result<(Pdf, super::ConversionReport), Error> {
+        snapshot::check(stop)?;
         if !valid_pages(&self.pages, source.total) {
             return Err(Error::new("pages", "Invalid print selection"));
         }
-        let copying = stop.clone();
-        let (source, snapshot) = source.read_for_print(move |s| s.snapshot(&copying))?;
-        snapshot::check(stop)?;
+
         if source.components.is_some() {
             let job = self.job(Format::Pdf, true, &snapshot.components);
-            let (output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
+            let (output, report) =
+                run_job(source.owner, snapshot.inputs.clone(), job, stop, progress)?;
             let notices = self.conversion_report(&report)?;
-            return Ok((source, Pdf::Generated(output), notices));
+            return Ok((Pdf::Generated(output), notices));
         }
         let pdf = if extras.requires_extraction(self.pages.len(), source.total) {
             Pdf::Generated(source.selected(&snapshot, &self.pages, extras, stop)?.0)
         } else {
             Pdf::Original(snapshot)
         };
-        Ok((source, pdf, Default::default()))
+        Ok((pdf, Default::default()))
     }
 }
 
-type SheetPreview = (engine::PreviewSheet, image::RgbaImage);
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Paper {
+    #[default]
+    Original,
+    A4,
+    A3,
+    Letter,
+    Tabloid,
+}
+impl Paper {
+    pub const ALL: [Self; 5] = [
+        Self::Original,
+        Self::A4,
+        Self::A3,
+        Self::Letter,
+        Self::Tabloid,
+    ];
+    fn target(self) -> Value {
+        let (width, height) = match self {
+            Self::Original => return json!("natural"),
+            Self::A4 => (210. * 72. / 25.4, 297. * 72. / 25.4),
+            Self::A3 => (297. * 72. / 25.4, 420. * 72. / 25.4),
+            Self::Letter => (612., 792.),
+            Self::Tabloid => (792., 1224.),
+        };
+        json!({"fixed":{"width":width,"height":height}})
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct PdfLayout {
+    pub print: Print,
+    pub rtl: bool,
+    pub paper: Paper,
+    pub marks: bool,
+    pub extras: super::ExtractOptions,
+    pub expected: Option<u32>,
+}
+
+impl PdfLayout {
+    pub fn groups(self, count: usize) -> grouping::Groups {
+        grouping::Groups::new(count, self.print.layout, self.rtl)
+    }
+    pub fn rewrites(self, count: usize, total: u32) -> bool {
+        self.imposed() || self.marks || self.extras.requires_extraction(count, total)
+    }
+    pub fn imposed(self) -> bool {
+        self.print.layout != ViewMode::Single || self.paper != Paper::Original
+    }
+    fn payload(self) -> Value {
+        let (mode, orientation) = self.print.names();
+        let target = self.paper.target();
+        json!({"choice":"all","viewMode":mode,"direction":if self.rtl{"rtl"}else{"ltr"},"orientation":orientation,"target":target})
+    }
+}
+
+// The writer has already validated the sheet. A missing raster must not invalidate it.
+fn preview_image(
+    path: &std::path::Path,
+    ordinal: u32,
+    page: &engine::PageSize,
+    stop: &Stop,
+) -> Option<image::RgbaImage> {
+    crate::pilot_edit::optimize::render_preview(path, ordinal, page, &|| stop.stopped())
+        .ok()
+        .filter(|r| !r.partial)
+        .map(|r| r.image)
+}
+
+use crate::layout::ViewMode as PrintViewMode;
+#[path = "../../../packages/contracts/print_groups.rs"]
+mod grouping;
+
+type PreviewPage = (u32, Vec<u32>, [f64; 2], Option<image::RgbaImage>);
+
+impl Export {
+    pub fn preview_pdf(
+        mut self,
+        source: &Source,
+        snapshot: Arc<snapshot::Snapshot>,
+        layout: PdfLayout,
+        number: u32,
+        stop: &Stop,
+    ) -> Result<PreviewPage, Error> {
+        let invalid = || Error::new("preview", "Invalid page plan");
+        let groups = layout.groups(self.pages.len());
+        let total = groups.len as u32;
+        let indices = groups
+            .at(number.checked_sub(1).ok_or_else(invalid)? as usize)
+            .ok_or_else(invalid)?;
+        let mut selected: Vec<_> = indices
+            .into_iter()
+            .flatten()
+            .map(|i| self.pages[i])
+            .collect();
+        selected.sort_unstable();
+        let slots = indices.map(|slot| slot.map(|i| usize::from(self.pages[i] != selected[0])));
+        // A literal copy must not depend on a stricter subset rewrite just for its preview.
+        let ordinal =
+            if source.components.is_none() && !layout.rewrites(self.pages.len(), source.total) {
+                number
+            } else {
+                self.pages = selected;
+                1
+            };
+        let (pdf, _) = self.selected_pdf(source, snapshot, layout.extras, stop, &mut |_, _| {})?;
+        if !layout.imposed() && !layout.marks {
+            let sizes = engine::read_page_sizes_cancellable(pdf.path(), &|| stop.stopped())?;
+            let page = sizes.pages.get(ordinal as usize - 1).ok_or_else(invalid)?;
+            let image = preview_image(pdf.path(), ordinal, page, stop);
+            let mut size = [
+                page.width_points * page.user_unit,
+                page.height_points * page.user_unit,
+            ];
+            if page.rotation.rem_euclid(180) == 90 {
+                size.swap(0, 1);
+            }
+            return Ok((total, vec![self.pages[ordinal as usize - 1]], size, image));
+        }
+        let mut plan = layout.payload();
+        plan["sheet"] = json!([slots, total]);
+        plan["previewPage"] = number.into();
+        plan["renderPreview"] = true.into();
+        let (_, preview) = pdf.compose(source, &self.pages, plan, stop, &mut |_, _| {})?;
+        let (sheet, image) = preview.ok_or_else(invalid)?;
+        if sheet.output_count != total {
+            return Err(invalid());
+        }
+        Ok((
+            total,
+            sheet
+                .placements
+                .iter()
+                .map(|p| self.pages[p.page as usize - 1])
+                .collect(),
+            [sheet.width, sheet.height],
+            image,
+        ))
+    }
+
+    pub fn prepare_layout(
+        &self,
+        layout: PdfLayout,
+        source: Source,
+        stop: &Stop,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<Prepared, Error> {
+        let (source, snapshot) = source.layout_input(stop)?;
+        let (pdf, _) = self.selected_pdf(&source, snapshot, layout.extras, stop, progress)?;
+        self.compose_layout(pdf, layout, &source, stop, progress)
+    }
+
+    fn compose_layout(
+        &self,
+        pdf: Pdf,
+        layout: PdfLayout,
+        source: &Source,
+        stop: &Stop,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<Prepared, Error> {
+        let payload = if layout.imposed() || layout.marks {
+            layout.payload()
+        } else {
+            json!("single auto")
+        };
+        let (mut prepared, _) = pdf.compose(source, &self.pages, payload, stop, progress)?;
+        if layout.expected.is_some_and(|n| n != prepared.sheets) {
+            return Err(Error::new("protocol", "Unexpected output count"));
+        }
+        prepared.layout = true;
+        if prepared.omitted > 0 {
+            return Err(Error::new(
+                "omitted",
+                prepared.warnings.first().map_or(0, |w| w.page),
+            ));
+        }
+        Ok(prepared)
+    }
+
+    pub(super) fn save_layout(
+        &self,
+        layout: PdfLayout,
+        source: Source,
+        copy: super::pdf_copy::PdfCopy,
+        stop: &Stop,
+        strings: &crate::shell::catalog::Strings,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> super::Outcome {
+        let result = (|| {
+            let (source, snapshot) = source.layout_input(stop)?;
+            let warn = source.components.is_none()
+                && (layout.rewrites(self.pages.len(), source.total)
+                    || snapshot.edited
+                    || !source.originals.is_empty())
+                && snapshot.signature_warning(stop)?;
+            let (file, mut report) =
+                self.selected_pdf(&source, snapshot, layout.extras, stop, progress)?;
+            report.signature_warning = warn;
+            if layout.imposed() || layout.marks {
+                Ok((
+                    self.compose_layout(file, layout, &source, stop, progress)?
+                        .pdf,
+                    report,
+                ))
+            } else {
+                let count = engine::read_page_sizes_cancellable(file.path(), &|| stop.stopped())?
+                    .page_count;
+                if count as usize != self.pages.len() || layout.expected.is_some_and(|n| n != count)
+                {
+                    return Err(Error::new("protocol", "Unexpected output count"));
+                }
+                Ok((file, report))
+            }
+        })();
+        match result {
+            Ok((pdf, report)) => report.published(
+                copy.publish(stop, pdf.path()).map(|file| vec![file.path]),
+                stop,
+                strings,
+            ),
+            Err(e) if stop.stopped() || e.code == "cancelled" => super::Outcome::Cancelled,
+            Err(e) => super::Outcome::Warning(super::OutputNotice::plain(if e.code == "omitted" {
+                strings.text("print.missing").replace("{page}", &e.message)
+            } else {
+                e.message
+            })),
+        }
+    }
+}
+
+type SheetPreview = (engine::PreviewSheet, Option<image::RgbaImage>);
 
 impl Pdf {
     fn compose(
@@ -259,24 +507,13 @@ impl Pdf {
         };
         let sizes = engine::read_page_sizes_cancellable(pdf.path(), &|| stop.stopped())?;
         let (sheets, preview) = engine::layout_result(&report, &sizes, count, &payload)?;
-        let preview = if let Some(sheet) = preview {
-            let raster = crate::pilot_edit::optimize::render_preview(
-                pdf.path(),
-                1,
-                &sizes.pages[0],
-                &|| stop.stopped(),
-            )?;
-            if raster.partial {
-                return Err(Error::new("preview", "Incomplete page picture"));
-            }
-            Some((sheet, raster.image))
-        } else {
-            None
-        };
+        let preview =
+            preview.map(|sheet| (sheet, preview_image(pdf.path(), 1, &sizes.pages[0], stop)));
         snapshot::check(stop)?;
         progress(count, count);
         Ok((
             Prepared {
+                attempt: None,
                 layout: payload.is_object(),
                 pdf,
                 title: source.destination.clone(),
@@ -292,6 +529,265 @@ impl Pdf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn save_and_print_use_preview_bytes_when_the_file_fact_is_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join("book.pdf");
+        let bytes = super::super::tests::pdf_with_attachments_and_metadata();
+        fs::write(&path, &bytes).unwrap();
+        let source = super::super::tests::local_source(&root, path.clone());
+        let stop = Stop::default();
+        let mut preview = super::super::PreviewSource::default();
+        let request = Export {
+            format: Format::Pdf,
+            pages: vec![1, 2],
+            conversion: Conversion::Original,
+            bookmarks: false,
+        };
+        let layout = PdfLayout::default();
+        let (mut source, frozen) = preview.read(source, &stop).unwrap();
+        let (_, _, size, _) = request
+            .clone()
+            .preview_pdf(&source, frozen, layout, 1, &stop)
+            .unwrap();
+        assert_eq!(size, [200., 200.]);
+        let time = path.metadata().unwrap().modified().unwrap();
+        let changed = String::from_utf8(bytes.clone())
+            .unwrap()
+            .replace("200 200", "300 300");
+        assert_eq!(bytes.len(), changed.len());
+        fs::write(&path, &changed).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        source.grant.recheck().unwrap();
+        let dest = root.join("saved.pdf");
+        let strings = crate::shell::catalog::Strings::default();
+        let copy = source
+            .choose_copy(std::time::SystemTime::now(), dest.clone(), &strings)
+            .unwrap();
+        preview.hand_over(&mut source);
+        let print = request
+            .prepare_layout(layout, source.clone(), &stop, &mut |_, _| {})
+            .unwrap();
+        let sizes = engine::read_page_sizes(print.pdf.path()).unwrap();
+        assert_eq!(sizes.pages[0].width_points, 200.);
+        assert!(matches!(
+            request.save_layout(
+                layout,
+                source.clone(),
+                copy,
+                &stop,
+                &strings,
+                &mut |_, _| {}
+            ),
+            super::super::Outcome::Saved { .. }
+        ));
+        assert_eq!(fs::read(dest).unwrap(), bytes);
+        assert_eq!(fs::read(path).unwrap(), changed.as_bytes());
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn literal_preview_uses_the_actual_page_without_strict_extraction() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join("book.pdf");
+        // Filespec points to a missing attachment stream. Page content is intact.
+        let bytes = super::super::tests::two_page_pdf(99, "/MediaBox [0 0 100 300]");
+        fs::write(&path, &bytes).unwrap();
+        let source = super::super::tests::local_source(&root, path.clone());
+        let strings = crate::shell::catalog::Strings::default();
+        let stop = Stop::default();
+        let request = |pages| Export {
+            format: Format::Pdf,
+            pages,
+            conversion: Conversion::Original,
+            bookmarks: false,
+        };
+        let layout = PdfLayout::default();
+        for (n, size) in [(1, [200., 200.]), (2, [100., 300.])] {
+            let (count, pages, actual, _) = request(vec![1, 2])
+                .preview_pdf(
+                    &source,
+                    source.snapshot(&Stop::default()).unwrap().into(),
+                    layout,
+                    n,
+                    &stop,
+                )
+                .unwrap();
+            assert_eq!((count, pages, actual), (2, vec![n], size));
+        }
+        let dest = root.join("copy.pdf");
+        let copy = source
+            .choose_copy(std::time::SystemTime::now(), dest.clone(), &strings)
+            .unwrap();
+        assert!(matches!(
+            request(vec![1, 2]).save_layout(
+                layout,
+                source.clone(),
+                copy,
+                &stop,
+                &strings,
+                &mut |_, _| {}
+            ),
+            super::super::Outcome::Saved { .. }
+        ));
+        assert_eq!(fs::read(dest).unwrap(), bytes);
+        assert!(
+            request(vec![1])
+                .preview_pdf(
+                    &source,
+                    source.snapshot(&Stop::default()).unwrap().into(),
+                    layout,
+                    1,
+                    &stop
+                )
+                .is_err()
+        );
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn export_pdf_respects_each_all_page_omission() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join("book.pdf");
+        fs::write(
+            &path,
+            super::super::tests::pdf_with_attachments_and_metadata(),
+        )
+        .unwrap();
+        let source = super::super::tests::local_source(&root, path);
+        let strings = crate::shell::catalog::Strings::default();
+        for (include_attachments, include_metadata) in [(false, true), (true, false)] {
+            let destination = root.join(format!("selection-{include_metadata}.pdf"));
+            let copy = source
+                .choose_copy(std::time::SystemTime::now(), destination.clone(), &strings)
+                .unwrap();
+            let request = Export {
+                format: Format::Pdf,
+                pages: vec![1, 2],
+                conversion: Conversion::Original,
+                bookmarks: false,
+            };
+            let layout = PdfLayout {
+                extras: super::super::ExtractOptions {
+                    include_attachments,
+                    include_metadata,
+                },
+                ..Default::default()
+            };
+            assert!(matches!(
+                request.save_layout(
+                    layout,
+                    source.clone(),
+                    copy,
+                    &Stop::default(),
+                    &strings,
+                    &mut |_, _| {}
+                ),
+                super::super::Outcome::Saved { .. }
+            ));
+            let catalog = engine::read_pdf_catalog(&destination).unwrap();
+            assert_eq!(
+                (catalog.has_attachments, catalog.has_metadata),
+                (include_attachments, include_metadata)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn export_pdf_late_cancel_keeps_recovery_warning() {
+        use crate::store::drill::testing;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let source = super::super::tests::fixture_source(&root, "release/packaged-core-smoke.pdf");
+        let strings = crate::shell::catalog::Strings::default();
+        let destination = root.join("copy.pdf");
+        fs::write(&destination, b"original").unwrap();
+        let copy = source
+            .choose_copy(std::time::SystemTime::now(), destination, &strings)
+            .unwrap();
+        let request = Export {
+            pages: vec![1, 2],
+            format: Format::Pdf,
+            conversion: Conversion::Original,
+            bookmarks: false,
+        };
+        let stop = Stop::default();
+        let stopping = stop.clone();
+        testing::on("export-installed", move || {
+            stopping.stop();
+            Err(std::io::Error::other("late stop"))
+        });
+        testing::on("export-restore", || {
+            Err(std::io::Error::other("cannot restore"))
+        });
+        let result = request.save_layout(
+            PdfLayout::default(),
+            source.clone(),
+            copy,
+            &stop,
+            &strings,
+            &mut |_, _| {},
+        );
+        testing::clear();
+        assert!(
+            matches!(result,super::super::Outcome::Warning(warning) if warning.line.contains("copy.pdf"))
+        );
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn export_pdf_preserves_lost_text_notice_after_imposition() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = super::super::tests::fixture_source(&root, "djvu/sources/search-marker.djvu")
+            .destination;
+        let mut bytes = fs::read(&path).unwrap();
+        let at = bytes.windows(4).position(|id| id == b"TXTz").unwrap();
+        bytes[at + 3] = b'a';
+        fs::write(&path, bytes).unwrap();
+        let mut source = super::super::tests::local_source(&root, path);
+        source.total = 1;
+        let strings = crate::shell::catalog::Strings::default();
+        for paper in [Paper::Original, Paper::A4] {
+            let copy = source
+                .choose_copy(
+                    std::time::SystemTime::now(),
+                    root.join(format!("converted-{}.pdf", paper == Paper::A4)),
+                    &strings,
+                )
+                .unwrap();
+            let request = Export {
+                pages: vec![1],
+                format: Format::Pdf,
+                conversion: Conversion::CompactBalanced,
+                bookmarks: false,
+            };
+            let result = request.save_layout(
+                PdfLayout {
+                    paper,
+                    ..Default::default()
+                },
+                source.clone(),
+                copy,
+                &Stop::default(),
+                &strings,
+                &mut |_, _| {},
+            );
+            assert!(matches!(result,super::super::Outcome::Saved{text_lost,..} if text_lost==[1]));
+        }
+    }
 
     #[test]
     fn print_warnings_remap_subset_indices_to_original_physical_pages() {
@@ -322,6 +818,70 @@ mod tests {
 
     #[test]
     #[ignore = "requires evb-engine beside the test executable"]
+    fn guarded_pdf_copy_keeps_source_and_replaced_destination() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let source = super::super::tests::fixture_source(&root, "release/packaged-core-smoke.pdf");
+        let before = fs::read(&source.destination).unwrap();
+        let strings = crate::shell::catalog::Strings::default();
+        let destination = root.join("sheet.pdf");
+        let request = || Export {
+            pages: vec![1, 2],
+            format: Format::Pdf,
+            conversion: Conversion::Original,
+            bookmarks: false,
+        };
+        let mut layout = PdfLayout::default();
+        layout.print.layout = ViewMode::Facing;
+        layout.rtl = true;
+        let (count, pages, _, image) = request()
+            .preview_pdf(
+                &source,
+                source.snapshot(&Stop::default()).unwrap().into(),
+                layout,
+                1,
+                &Stop::default(),
+            )
+            .unwrap();
+        assert_eq!((count, pages), (1, vec![2, 1]));
+        let choose = || {
+            source
+                .choose_copy(std::time::SystemTime::now(), destination.clone(), &strings)
+                .unwrap()
+        };
+        let save = |copy, stop: &Stop| {
+            request().save_layout(layout, source.clone(), copy, stop, &strings, &mut |_, _| {})
+        };
+        assert!(matches!(
+            save(choose(), &Stop::default()),
+            super::super::Outcome::Saved { .. }
+        ));
+        let sizes = engine::read_page_sizes(&destination).unwrap();
+        assert_eq!(sizes.page_count, 1);
+        let raster =
+            crate::pilot_edit::optimize::render_preview(&destination, 1, &sizes.pages[0], &|| {
+                false
+            })
+            .unwrap();
+        assert_eq!(image.unwrap(), raster.image);
+        let copy = choose();
+        fs::write(&destination, b"replacement").unwrap();
+        assert!(matches!(
+            save(copy, &Stop::default()),
+            super::super::Outcome::Warning(_)
+        ));
+        let stop = Stop::default();
+        stop.stop();
+        assert!(matches!(
+            save(choose(), &stop),
+            super::super::Outcome::Cancelled
+        ));
+        assert_eq!(fs::read(destination).unwrap(), b"replacement");
+        assert_eq!(fs::read(&source.destination).unwrap(), before);
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
     fn a_print_finishes_from_the_snapshot_after_the_original_drive_disappears() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -334,8 +894,9 @@ mod tests {
             conversion: Conversion::Original,
             bookmarks: false,
         };
-        let (source, pdf, _) = export
-            .selected_pdf(source, Default::default(), &stop, &mut |_, _| {})
+        let (source, snapshot) = source.layout_input(&stop).unwrap();
+        let (pdf, _) = export
+            .selected_pdf(&source, snapshot, Default::default(), &stop, &mut |_, _| {})
             .unwrap();
         fs::remove_file(&source.grant.path).unwrap();
         let _silent = crate::store::reach::drills::Dead::in_reads(&source.grant.path);
@@ -361,7 +922,7 @@ mod tests {
         let before = fs::read(&source.destination).unwrap();
         let stop = Stop::default();
         let compose = |payload| {
-            Pdf::Original(source.snapshot(&stop).unwrap())
+            Pdf::Original(source.snapshot(&stop).unwrap().into())
                 .compose(&source, &[1, 2], payload, &stop, &mut |_, _| {})
                 .unwrap()
         };
@@ -371,6 +932,7 @@ mod tests {
         plan["previewPage"] = 1.into();
         let (_, preview) = compose(plan);
         let (sheet, image) = preview.unwrap();
+        let image = image.unwrap();
         assert_eq!(
             sheet.placements.iter().map(|p| p.page).collect::<Vec<_>>(),
             [2, 1]
@@ -436,6 +998,7 @@ mod tests {
             }
             inputs.push(natural.pdf.path().to_owned());
         }
+        crate::jobs::cleanup_done();
         assert!(inputs.iter().all(|path| !path.exists()));
     }
 }

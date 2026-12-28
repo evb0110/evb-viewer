@@ -11,7 +11,7 @@ mod printing;
 mod publication;
 #[cfg(test)]
 pub use printing::Warning;
-pub use printing::{Orientation, Prepared, Print};
+pub use printing::{Orientation, Paper, PdfLayout, Prepared, Print};
 #[cfg(test)]
 pub(crate) use publication::tests::{Cut, Interrupted};
 pub(crate) use publication::{Recovered, recover};
@@ -130,7 +130,7 @@ impl Format {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 mod snapshot;
 use crate::{
@@ -140,7 +140,7 @@ use crate::{
     shell::catalog::Strings,
 };
 use serde_json::{Value, json};
-pub use snapshot::Source;
+pub use snapshot::{PreviewSource, Source};
 use std::fs;
 
 /// DjVu-to-PDF conversion presets matching Stable (`djvuConvertDialogPresets.ts`, §7):
@@ -201,8 +201,8 @@ impl Conversion {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::CompactSmall => "djvu.convertDialog.quarterResolution",
-            Self::CompactBalanced => "djvu.convertDialog.sourceDetailCompactDescription",
+            Self::CompactSmall => "djvu.convertDialog.adaptiveSmall",
+            Self::CompactBalanced => "djvu.convertDialog.adaptiveText",
             Self::CompactArchival => "djvu.convertDialog.original",
             Self::Original => "djvu.convertDialog.original",
             Self::Half => "djvu.convertDialog.halfResolution",
@@ -211,6 +211,7 @@ impl Conversion {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub struct Export {
     pub format: Format,
     pub pages: Vec<u32>,
@@ -219,13 +220,14 @@ pub struct Export {
 }
 
 /// The file an `Export` may write, and the format its extension names.
-pub struct Chosen {
-    destination: Destination,
-    format: Format,
+pub enum Chosen {
+    File(Destination, Format),
+    Layout(pdf_copy::PdfCopy, PdfLayout),
 }
 
 #[derive(Default)]
 struct ConversionReport {
+    signature_warning: bool,
     text_lost: Vec<u32>,
     dpi_clamped: Option<(u32, u32, u32)>,
 }
@@ -286,6 +288,7 @@ impl ConversionReport {
     ) -> Outcome {
         match result {
             Ok(paths) => Outcome::Saved {
+                signature_warning: self.signature_warning,
                 paths,
                 text_lost: self.text_lost,
                 dpi_clamped: self.dpi_clamped,
@@ -308,6 +311,7 @@ impl ConversionReport {
 
 pub enum Outcome {
     Saved {
+        signature_warning: bool,
         paths: Vec<PathBuf>,
         /// The pages of a converted DjVu whose text the PDF does not hold in full.
         text_lost: Vec<u32>,
@@ -540,10 +544,7 @@ impl Export {
         })?;
         source
             .approve(path)
-            .map(|destination| Chosen {
-                destination,
-                format,
-            })
+            .map(|destination| Chosen::File(destination, format))
             .map_err(|error| OutputNotice::selection_failure(path, error, strings))
     }
 
@@ -570,16 +571,18 @@ impl Export {
 
     pub fn run(
         &self,
-        source: &Source,
+        source: Source,
         chosen: Chosen,
         stop: &Stop,
         strings: &Strings,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Outcome {
-        let Chosen {
-            destination,
-            format,
-        } = chosen;
+        let (destination, format) = match chosen {
+            Chosen::File(destination, format) => (destination, format),
+            Chosen::Layout(copy, layout) => {
+                return self.save_layout(layout, source, copy, stop, strings, progress);
+            }
+        };
         let prepared = (|| -> Result<_, Error> {
             let djvu = source.components.is_some();
             if !valid_pages(&self.pages, source.total) || (format == Format::Pdf && !djvu) {

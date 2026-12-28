@@ -247,8 +247,7 @@ impl Viewer {
         if !text.is_empty() {
             return (text.to_owned(), false);
         }
-        let words = self.words_of(&[entity.identity.id.as_str()].into()).found;
-        let words = words.into_values().flatten().next().unwrap_or_default();
+        let words = self.word_of(entity).unwrap_or_default();
         (words.text, !words.complete)
     }
 
