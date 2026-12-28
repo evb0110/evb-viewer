@@ -5016,6 +5016,17 @@ impl WorkspaceWindow {
             self.notice("bookmarks.exitEditMode", "", cx);
             return;
         }
+        if viewer.read(cx).has_parked_optimization() {
+            if self.model.active_tab().is_none_or(|id| id != tab) {
+                self.activate(tab, window, cx);
+            }
+            if viewer.read(cx).accepts_input() {
+                viewer.update(cx, |v, cx| v.optimize_open(window, cx));
+            } else {
+                self.notice("tabs.transferErrors.rolledBack", "", cx);
+            }
+            return;
+        }
         // The document carries the picture to the other window.
         let applied = viewer.update(cx, |viewer, cx| viewer.finish_image(true, cx));
         let snapshot = viewer.read(cx).snapshot(cx).filter(|_| applied);

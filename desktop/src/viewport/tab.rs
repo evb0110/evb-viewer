@@ -1541,6 +1541,7 @@ impl Viewer {
         if !self.movable()
             || self.composing_card(cx).is_some()
             || self.composing_bookmark_title(cx).is_some()
+            || self.has_parked_optimization()
         {
             return None;
         }

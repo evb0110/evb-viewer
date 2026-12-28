@@ -654,6 +654,11 @@ impl Viewer {
         }
     }
 
+    pub(crate) fn has_parked_optimization(&self) -> bool {
+        matches!(self.controls.parked.optimize.as_ref().map(|dialog| &dialog.panel),
+            Some(Panel::Optimize(dialog)) if matches!(dialog.state, State::Running(_) | State::Ready(..)))
+    }
+
     /// The Optimize run behind a hidden dialog, which ends with this view. A dialog on screen
     /// holds the close itself.
     pub(super) fn optimize_job(&self) -> Option<Job> {
@@ -686,7 +691,7 @@ impl Viewer {
     }
 
     /// Opening the dialog inspects the document on a worker.
-    pub(super) fn optimize_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn optimize_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(&self.controls.dialog, Some(Dialog { panel: Panel::Optimize(dialog), .. }) if dialog.running())
         {
             return;
@@ -3995,6 +4000,46 @@ mod tests {
             });
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn tab_move_reveals_a_hidden_optimize_without_losing_its_work(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::{session, window::Target};
+        let dir = tempfile::tempdir().unwrap();
+        let (source, _) = session::tests::three_tabs(dir.path(), cx);
+        let stop = Stop::default();
+        let candidate = test_candidate(dir.path().join("copy.pdf"), Choice::Preset(0), 1);
+        source.update(cx, |w, window, cx| {
+            let view = w.active_viewer().unwrap().clone();
+            let tab = w.agent_tabs().0.unwrap().clone();
+            view.update(cx, |v, cx| {
+                v.optimize_open(window, cx);
+                v.optimize_dialog().unwrap().1.state = State::Running(Run::new(stop.clone()));
+                v.dismiss(window, cx);
+                assert!(v.has_parked_optimization());
+                assert!(v.snapshot(cx).is_none());
+            });
+            w.transfer(&tab, Target::NewWindow, window, cx);
+            assert!(w.active_viewer() == Some(&view));
+            view.update(cx, |v, cx| {
+                assert!(!v.has_parked_optimization());
+                assert!(matches!(v.optimize_dialog().unwrap().1.state, State::Running(_)));
+                assert!(!stop.stopped());
+                v.dismiss(window, cx);
+                v.optimize_dialog().unwrap().1.state = State::Ready(candidate.clone(), 0);
+                assert!(v.has_parked_optimization());
+                assert!(v.snapshot(cx).is_none());
+            });
+            w.transfer(&tab, Target::NewWindow, window, cx);
+            assert!(w.active_viewer() == Some(&view));
+            view.update(cx, |v, _| {
+                assert!(!v.has_parked_optimization());
+                assert!(matches!(&v.optimize_dialog().unwrap().1.state,
+                    State::Ready(found, _) if Arc::ptr_eq(found, &candidate)));
+            });
+        }).unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read(session::workspaces).len(), 1);
     }
 
     #[gpui::test]
