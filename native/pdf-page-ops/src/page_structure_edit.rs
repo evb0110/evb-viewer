@@ -876,21 +876,42 @@ fn page_subset<S: ByteSource>(
                 },
             )?;
             if let (PageStructureEdit::Insert { .. }, Some(tree)) = (edit, &mut tree) {
-                // A heading travels with its children. Parents precede children in the arena.
+                // Parents precede children. Keep a heading if any descendant has a target.
                 let mut keep = vec![false; tree.nodes.len()];
-                for (i, node) in tree.nodes.iter_mut().enumerate().rev() {
-                    if source_index > 0 {
-                        node.children.retain(|&child| keep[child]);
-                    }
+                for (i, node) in tree.nodes.iter().enumerate().rev() {
                     keep[i] = node.children.iter().any(|&child| keep[child])
                         || marked(source_doc.get_dictionary(node.source_id)?);
                 }
-                let roots = &mut tree.root_children;
                 if source_index > 0 {
-                    roots.retain(|&i| keep[i]);
+                    // Discard unused payloads before copying references or scoping actions.
+                    let mut index = vec![0; keep.len()];
+                    for (i, node) in std::mem::take(&mut tree.nodes).into_iter().enumerate() {
+                        if keep[i] {
+                            index[i] = tree.nodes.len();
+                            tree.nodes.push(node);
+                        }
+                    }
+                    let remap = |i: &mut usize| {
+                        let kept = keep[*i];
+                        *i = index[*i];
+                        kept
+                    };
+                    tree.root_children.retain_mut(remap);
+                    for node in &mut tree.nodes {
+                        node.children.retain_mut(remap);
+                    }
                 } else {
-                    let at = roots.iter().rposition(|&i| keep[i]).map_or(0, |i| i + 1);
-                    insertion = Some(at..roots.len());
+                    let cut =
+                        |ids: &[usize]| ids.iter().rposition(|&i| keep[i]).map_or(0, |i| i + 1);
+                    let mut siblings = &tree.root_children;
+                    insertion = Some((None, cut(siblings)));
+                    while let Some(&parent) = siblings.iter().rev().find(|&&i| keep[i]) {
+                        siblings = &tree.nodes[parent].children;
+                        let at = cut(siblings);
+                        if at > 0 && at < siblings.len() {
+                            insertion = Some((Some(parent), at));
+                        }
+                    }
                 }
             }
             tree
@@ -1091,15 +1112,11 @@ fn page_subset<S: ByteSource>(
         let pdf = &clone_context.target;
         let attached: HashSet<_> = form_nodes(pdf, |_, _| true).into_iter().collect();
         for &input in &contributing_indices {
-            let source = sources[input];
-            if form_nodes(source, |_, _| true).into_iter().any(|id| {
-                clone_context
-                    .object_map
-                    .get(&(input, id))
-                    .is_some_and(|copy| {
-                        !attached.contains(copy) && is_widget(pdf, &Object::Reference(*copy))
-                    })
-            }) {
+            if form_nodes(sources[input], |_, _| true)
+                .into_iter()
+                .filter_map(|id| clone_context.object_map.get(&(input, id)))
+                .any(|id| !attached.contains(id) && is_widget(pdf, &Object::Reference(*id)))
+            {
                 disabled_actions.push(DisabledAction {
                     input,
                     action: FormAction::Field,
@@ -1503,13 +1520,9 @@ fn add_imported_fields(
         let data = if visited_forms.insert(source_index) {
             // Terminal data fields have no annotation in a page's /Annots.
             form_nodes(source, |field, leaf| {
-                leaf && matches!(
-                    field.get_deref(b"Subtype", source),
-                    Err(_) | Ok(Object::Null)
-                ) && field
-                    .get_deref(b"T", source)
-                    .and_then(Object::as_str)
-                    .is_ok()
+                let subtype = field.get_deref(b"Subtype", source);
+                leaf && matches!(subtype, Err(_) | Ok(Object::Null))
+                    && matches!(field.get_deref(b"T", source), Ok(Object::String(..)))
             })
         } else {
             Vec::new()
@@ -2456,10 +2469,7 @@ fn field_root_chain(source: &Document, field: ObjectId) -> Option<(ObjectId, Vec
     loop {
         let field = source.get_dictionary(id).ok().filter(|_| seen.insert(id))?;
         chain.push(id);
-        typed |= field
-            .get_deref(b"FT", source)
-            .and_then(Object::as_name)
-            .is_ok();
+        typed |= matches!(field.get_deref(b"FT", source), Ok(Object::Name(_)));
         match field.get(b"Parent") {
             Ok(parent) => id = deref_local_with_id(source, parent)?.0?,
             Err(_) => return typed.then_some((id, chain)),
