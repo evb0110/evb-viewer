@@ -1,6 +1,6 @@
 //! What the next start finds after a crash: the session files are real, and so is the kill.
 use super::*;
-use crate::{pilot_edit::NoteDraft, store::drill::testing as drill};
+use crate::{pilot_edit::NoteDraft, store::drill::testing as drill, workspace::recent};
 use gpui::{TestAppContext, VisualTestContext};
 use std::{io, path::PathBuf, process::Command, time::Duration};
 
