@@ -9836,11 +9836,20 @@ mod tests {
     }
 
     #[gpui::test]
-    fn only_continuous_predictions_serialize_the_next_page(cx: &mut gpui::TestAppContext) {
+    fn continuous_turn_waits_for_sharp_rest_then_serializes_while_paged_turns_pipeline(
+        cx: &mut gpui::TestAppContext,
+    ) {
         for continuous in [false, true] {
-            let (dir, view, cx) = tab::tests::editable_tab("prediction-delay", cx);
+            let (dir, host, cx) = tab::tests::editable_tab("prediction-delay", cx);
+            // Advancing the clock can redraw the host at its actual window size.
+            // Keep the generated 2x viewport fixed while its reader wakes.
+            let view = cx.update(|window, cx| {
+                let shared = host.read(cx).owner().unwrap().clone();
+                let grant = host.read(cx).document.as_ref().unwrap().grant.clone();
+                cx.new(|cx| tab::tests::test_tab("landing", shared, &grant, window, cx))
+            });
             let (wake, _asked) = std::sync::mpsc::sync_channel(1);
-            cx.update(|window, cx| {
+            let visible = cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
                     let area = tall_scan(viewer, 16 << 30);
                     viewer.continuous = continuous;
@@ -9880,6 +9889,7 @@ mod tests {
                                 .is_empty()
                         );
                     }
+                    viewer.planned.clone()
                 })
             });
             if continuous {
@@ -9896,8 +9906,17 @@ mod tests {
                 cx.executor().advance_clock(Duration::from_millis(60));
             }
             view.update(cx, |viewer, cx| {
+                assert_eq!(
+                    viewer.planned, visible,
+                    "no resize or change of destination"
+                );
                 let reader = &viewer.document.as_ref().unwrap().reader;
                 assert!(reader.queued_tiles().len() > 1);
+                assert_eq!(
+                    reader.queued_tiles()[0],
+                    (2, false),
+                    "next sharp page first"
+                );
                 assert_eq!(reader.take_page(), Some(2));
                 assert_eq!(reader.take_page(), (!continuous).then_some(2));
                 if continuous {
