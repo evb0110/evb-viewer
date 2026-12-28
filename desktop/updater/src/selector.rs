@@ -734,7 +734,19 @@ impl Updater {
     ) -> Result<Option<Selected>, Refusal> {
         let native_url;
         let (url, prefix) = match (self.channel, channel) {
-            (_, Channel::Stable) => (&self.endpoints.landing_latest, ""),
+            (_, Channel::Stable) => {
+                let os = match self.target.os {
+                    crate::Os::MacOs => "macos",
+                    crate::Os::Windows => "windows",
+                    crate::Os::Linux => "linux",
+                };
+                native_url = format!(
+                    "{}?os={os}&arch={}",
+                    self.endpoints.landing_latest,
+                    self.target.arch.token()
+                );
+                (&native_url, "")
+            }
             (Channel::Nightly, Channel::Nightly) => (&self.endpoints.landing_next, "next-"),
             (Channel::Stable, Channel::Nightly) => {
                 let platform = if self.target.os == crate::Os::MacOs {

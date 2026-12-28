@@ -5922,6 +5922,181 @@ fn edits_differing_only_in_zero_width_space_or_bom_are_kept_and_imported_ones_st
 }
 
 #[test]
+fn viewed_picture_first_note_recovers_and_undo_returns_to_the_picture() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let image = root.path().join("scan.png");
+    let pdf = root.path().join("converted.pdf");
+    let bytes = crate::whiteboard::build_blank_pdf(1);
+    std::fs::write(&image, b"original").unwrap();
+    std::fs::write(&pdf, &bytes).unwrap();
+    let mut edits = PilotEdit::viewed_picture(&store, &image, &pdf).unwrap();
+    let id = edits.directory_id().unwrap();
+    let revision = crate::engine::file_revision(&edits.working().unwrap().path).unwrap();
+    edits.import(vec![], &revision).unwrap();
+    assert!(!edits.dirty());
+    let mut note = NoteDraft::sticky(0, page(), [80., 80.], "#f59e0b").unwrap();
+    note.text = "First change".into();
+    let key = note.base.identity.id.clone();
+    edits.accept_sticky(note).unwrap();
+    assert!(edits.dirty() && edits.needs_save_as());
+    assert!(edits.undo());
+    assert!(!edits.dirty());
+    assert!(edits.redo());
+    let permit = Arc::new(());
+    edits
+        .clone()
+        .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+        .unwrap();
+    drop(edits);
+    let moved = root.path().join("moved.pdf");
+    std::fs::rename(&image, &moved).unwrap();
+    std::fs::write(&image, b"replacement").unwrap();
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (mut back, _) = PilotEdit::recover(
+        root.path().join("scan.pdf"),
+        &store,
+        directory,
+        "tab",
+        |_| Some(page()),
+    )
+    .unwrap();
+    back.import(vec![], &revision).unwrap();
+    assert_eq!(back.get(&key).unwrap().fields["contents"], "First change");
+    assert!(back.dirty() && back.needs_save_as());
+    let original = back.projection().picture.unwrap();
+    assert_eq!(original.path, image);
+    let fact = crate::store::witness::path_fact(&moved).unwrap();
+    assert!(original.matches(&moved, fact.as_deref()));
+    assert_eq!(
+        back.save(None, &revision, &[page()]).err().unwrap().code,
+        "save-as"
+    );
+    assert_eq!(std::fs::read(&image).unwrap(), b"replacement");
+    std::fs::remove_file(&image).unwrap();
+    assert_eq!(
+        std::fs::read(back.working().unwrap().path.clone()).unwrap(),
+        bytes
+    );
+    assert!(back.save(Some(&image), &revision, &[page()]).is_err());
+    assert!(!image.exists());
+}
+
+#[test]
+fn viewed_picture_save_as_refuses_alias_without_signed_wording() {
+    use crate::store::directory::SaveOptions;
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let image = root.path().join("scan.png");
+    let alias = root.path().join("alias.pdf");
+    let pdf = root.path().join("converted.pdf");
+    std::fs::write(&image, b"original").unwrap();
+    std::fs::hard_link(&image, &alias).unwrap();
+    std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let edits = PilotEdit::viewed_picture(&store, &image, &pdf).unwrap();
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    let mut dir = DocumentDirectory::open(&store, &id).unwrap();
+    assert!(dir.state().protected_original.is_none());
+    let saved = root.path().join("published.pdf");
+    dir.save(SaveOptions {
+        expected: Some(1),
+        save_as: Some(&saved),
+        save_as_expected: crate::store::publication::Expected::Missing,
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(saved.exists());
+    assert!(dir.snapshot().picture().is_some());
+    assert!(
+        PilotEdit::new(saved, Some(store.clone()))
+            .projection()
+            .picture
+            .is_none()
+    );
+    for target in [&image, &alias] {
+        let error = dir
+            .save(SaveOptions {
+                expected: Some(1),
+                save_as: Some(target),
+                ..Default::default()
+            })
+            .err()
+            .unwrap();
+        assert!(matches!(
+            error,
+            StoreError::ReservedTarget(_) | StoreError::NameTaken
+        ));
+        assert_eq!(std::fs::read(target).unwrap(), b"original");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn viewed_picture_rejects_non_utf8_before_manifest_serialization() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let path = root.path().join(OsStr::from_bytes(b"bad\xff.png"));
+    std::fs::write(&path, b"original").unwrap();
+    let original = crate::workspace::document::Original {
+        protected_pdf: false,
+        version: crate::store::witness::path_fact(&path).unwrap(),
+        path,
+    };
+    assert!(serde_json::to_value(&original).is_err());
+    let result = PilotEdit::convert_picture(
+        &store,
+        &original.path,
+        &crate::jobs::Stop::default(),
+        &mut |_| {},
+    );
+    assert!(matches!(result, Err(Some(error)) if error.code == "invalid-source"));
+}
+
+#[test]
+fn viewed_picture_save_as_distinguishes_equal_length_files() {
+    use crate::store::{directory::SaveOptions, publication::Expected, witness};
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let source = root.path().join("photo.jpg");
+    let target = root.path().join("other.pdf");
+    let pdf = root.path().join("converted.pdf");
+    let mut bytes = crate::whiteboard::build_blank_pdf(1);
+    bytes.resize(bytes.len() + 128, b' ');
+    std::fs::write(&source, vec![42; bytes.len()]).unwrap();
+    std::fs::copy(&source, &target).unwrap();
+    std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let edits = PilotEdit::viewed_picture(&store, &source, &pdf).unwrap();
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    let mut dir = DocumentDirectory::open(&store, &id).unwrap();
+    let mut save = || {
+        dir.save(SaveOptions {
+            expected: Some(1),
+            save_as: Some(&target),
+            save_as_expected: Expected::Version(witness::approval(&target).unwrap().unwrap()),
+            ..Default::default()
+        })
+    };
+    assert!(matches!(save(), Err(StoreError::NameTaken)));
+    std::fs::write(&target, &bytes).unwrap();
+    std::fs::rename(&source, root.path().join("away")).unwrap();
+    assert!(save().unwrap_err().to_string().contains("original picture"));
+    std::fs::rename(root.path().join("away"), &source).unwrap();
+    assert!(matches!(
+        save(),
+        Ok(crate::store::directory::SaveResult::Saved { .. })
+    ));
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        crate::whiteboard::build_blank_pdf(1)
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), vec![42; bytes.len()]);
+}
+
+#[test]
 fn comment_thread_reaches_the_writer_only_after_a_saved_deletion() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let mut source: Vec<Value> = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();

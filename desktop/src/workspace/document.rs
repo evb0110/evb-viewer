@@ -138,6 +138,7 @@ pub struct SharedDocument {
     destination: PathBuf,
     /// False while destination is only the suggested name of an unpublished document.
     published_destination: bool,
+    picture: Option<Original>,
     directory: Option<String>,
     /// The revision its first view read: the first drafts or Save checks the file still has it.
     revision: String,
@@ -330,6 +331,7 @@ impl SharedDocument {
             || DocumentProjection {
                 destination: path,
                 published_destination: true,
+                picture: None,
                 directory: None,
                 requires_save_as: false,
                 pages_missing: false,
@@ -354,6 +356,7 @@ impl SharedDocument {
             grant: None,
             destination: projection.destination,
             published_destination: projection.published_destination,
+            picture: projection.picture,
             directory: projection.directory,
             revision,
             working: projection.working.map(std::sync::Arc::new),
@@ -843,6 +846,7 @@ impl SharedDocument {
         if !projection.published_destination || self.destination != projection.destination {
             self.grant = None;
         }
+        self.picture = projection.picture;
         self.destination = projection.destination;
         self.published_destination = projection.published_destination;
         self.directory = projection.directory;
@@ -888,8 +892,16 @@ impl SharedDocument {
         self.view_source().0
     }
 
+    pub(crate) fn clean_picture(&self) -> Option<&Path> {
+        self.picture
+            .as_ref()
+            .map(|image| image.path.as_path())
+            .filter(|_| !self.published_destination && !self.unsaved())
+    }
+
     pub fn name(&self) -> String {
-        self.destination()
+        self.clean_picture()
+            .unwrap_or(&self.destination)
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default()

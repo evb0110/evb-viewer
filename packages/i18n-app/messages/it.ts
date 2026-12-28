@@ -993,6 +993,7 @@ export default {
         openPdf: 'Apri file',
         save: 'Salva',
         saveAs: 'Salva con nome…',
+        saveAsPdf: 'Salva come PDF…',
         saveOptions: 'Opzioni di salvataggio',
         print: 'Stampa',
         printCurrentPage: 'Stampa pagina corrente',
