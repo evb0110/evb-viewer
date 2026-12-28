@@ -880,7 +880,7 @@ impl SharedDocument {
     }
 
     pub fn start_scan_review(&mut self, data: Option<&str>) {
-        self.scan_review = super::model::new_id("review");
+        self.scan_review = crate::workspace::model::new_id("review");
         self.scan.clear_page_choices();
         self.scan.options = data
             .and_then(|text| serde_json::from_str(text).ok())
