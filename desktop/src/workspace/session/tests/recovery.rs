@@ -60,7 +60,7 @@ impl Disk {
         shared.update(cx, |shared, cx| shared.set_note(&tab, note.clone(), cx));
         seed.tab.tab_id = Some(tab);
         seed.tab.shared = Some(shared);
-        seed.tab.note = note;
+        seed.tab.notes = note.into_iter().collect();
         seed
     }
 
@@ -3015,7 +3015,7 @@ fn a_held_quit_warns_about_edits_only_while_they_are_not_on_the_disk(cx: &mut Te
     // The reader chose not to keep the note: only the tabs are left to lose.
     let mut answers = Confirmations::default();
     answers.record(&close::Changes {
-        note: Some((tab, note)),
+        notes: vec![(tab, note)],
         ..Default::default()
     });
     let (title, _) = held_on_a_full_disk(answers, cx);
@@ -3275,5 +3275,28 @@ fn retry_drive_click(cx: &mut TestAppContext, linked: bool) {
     }
     end(cx);
     files.iter().for_each(|file| drills::next_start(file));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn one_restored_tab_reopens_all_three_stored_cards_once(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("three-stored-cards");
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        let mut seed = disk.seed("Book.pdf", Some(written("first")), cx);
+        seed.tab.notes.extend([written("second"), written("third")]);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+    disk.restore(cx);
+    cx.read(|cx| {
+        let windows = workspaces(cx);
+        let tabs = windows[0].read(cx).unwrap().agent_tabs().1;
+        assert_eq!(tabs.len(), 1);
+        let mut texts = tabs[0].3.read(cx).open_note_texts(cx);
+        texts.sort();
+        assert_eq!(texts, ["first", "second", "third"]);
+    });
     std::fs::remove_dir_all(root).unwrap();
 }
