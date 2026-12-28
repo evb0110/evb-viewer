@@ -552,7 +552,7 @@ impl Seen {
             .ok()
             .flatten();
         #[cfg(test)]
-        let changed = changed.map(super::drill::testing::clock);
+        let changed = changed.map(|time| super::drill::testing::clock(time, stat));
         let is_past = changed.is_some_and(|changed| {
             let now = SystemTime::now().duration_since(UNIX_EPOCH);
             #[cfg(test)]
