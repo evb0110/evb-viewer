@@ -5266,7 +5266,7 @@ mod tests {
     fn only_a_press_on_the_grip_moves_a_bookmark(cx: &mut gpui::TestAppContext) {
         let initial = vec![new_entry("A", 0), new_entry("B", 1), new_entry("C", 2)];
         let (dir, view, cx) = outline_tab("bookmark-grip", initial.clone(), cx);
-        let drag = |selector: &str, cx: &mut gpui::VisualTestContext| {
+        let drag = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
             let bounds = cx.debug_bounds(selector).expect(selector);
             let mut start = bounds.center();
             start.y += px(6.);
