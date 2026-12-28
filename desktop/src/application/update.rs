@@ -308,7 +308,6 @@ struct MockUpdates {
     obstacle: Option<Blocked>,
     way: Way,
     performed: Vec<Command>,
-    attempt: u64,
 }
 
 enum Source {
@@ -489,23 +488,6 @@ impl Owner {
             seq: self.next_toast_seq,
             kind,
         });
-    }
-
-    fn record_toast(&mut self, kind: UpdateToastKind, settings_visible: bool) {
-        let hold_back = settings_visible
-            && (kind.is_offer()
-                || matches!(
-                    kind,
-                    UpdateToastKind::UpToDate(_)
-                        | UpdateToastKind::Error {
-                            step: UpdateStep::Check,
-                            ..
-                        }
-                ));
-        self.set_toast(kind);
-        if hold_back {
-            self.toast = None;
-        }
     }
 
     fn clear_check_error(&mut self) {
@@ -2569,16 +2551,12 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
         let owner = cx.global_mut::<Owner>();
         match command {
             Command::Check => {
-                let was_quiet = owner.checking_quietly();
                 owner.check_origin = Origin::Manual;
                 owner.download_failed = false;
                 owner.last_up_to_date = None;
                 owner.last_error = None;
                 owner.clear_toast();
                 if let Source::Mock(mock) = &mut owner.source {
-                    if !was_quiet {
-                        mock.attempt += 1;
-                    }
                     mock.state = StateSummary::Checking;
                 }
             }
@@ -2629,7 +2607,6 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 owner.clear_toast();
                 let mut clear_restart = false;
                 if let Source::Mock(mock) = &mut owner.source {
-                    mock.attempt += 1;
                     clear_restart = matches!(
                         mock.state,
                         StateSummary::Preserving { .. }
@@ -2759,38 +2736,24 @@ fn check(origin: Origin, cx: &mut App) {
     let owner = cx.global_mut::<Owner>();
     // The running check answers the user, a second one would tell no more.
     let taken_over = origin == Origin::Manual && owner.checking_quietly();
-    #[cfg(test)]
-    if let Source::Mock(mock) = &mut owner.source {
-        let can_start = Command::Check.admitted_summary(&mock.state);
-        if taken_over || can_start {
+    let (started, job) = match &mut owner.source {
+        Source::Live(updates) => {
+            updates.set_native_nightly(nightly);
+            updates.set_skipped(skipped);
+            let job = updates.check();
+            (job.is_some(), job)
+        }
+        #[cfg(test)]
+        Source::Mock(mock) => {
+            let can_start = Command::Check.admitted_summary(&mock.state);
             if can_start {
-                mock.attempt += 1;
                 mock.state = StateSummary::Checking;
                 mock.performed.push(Command::Check);
             }
-            owner.check_origin = origin;
-            owner.download_failed = false;
-            owner.last_up_to_date = None;
-            if origin == Origin::Manual {
-                owner.last_error = None;
-                if owner
-                    .toast
-                    .as_ref()
-                    .is_some_and(|t| !matches!(t.kind, UpdateToastKind::Applied { .. }))
-                {
-                    owner.clear_toast();
-                }
-            }
-            cx.refresh_windows();
+            (can_start, None)
         }
-        return;
-    }
-    let job = owner.source.live_mut().and_then(|updates| {
-        updates.set_native_nightly(nightly);
-        updates.set_skipped(skipped);
-        updates.check()
-    });
-    if taken_over || job.is_some() {
+    };
+    if taken_over || started {
         let owner = cx.global_mut::<Owner>();
         owner.check_origin = origin;
         owner.download_failed = false;
@@ -3064,6 +3027,25 @@ fn format_failure_log_line(
     )
 }
 
+fn record_toast(kind: UpdateToastKind, cx: &mut App) {
+    use UpdateToastKind as K;
+    let suppress = session::shows_updates(cx)
+        && (kind.is_offer()
+            || matches!(
+                kind,
+                K::UpToDate(_)
+                    | K::Error {
+                        step: UpdateStep::Check,
+                        ..
+                    }
+            ));
+    let owner = cx.global_mut::<Owner>();
+    owner.set_toast(kind);
+    if suppress {
+        owner.clear_toast();
+    }
+}
+
 fn apply_resolution(resolution: EventResolution, cx: &mut App) {
     match resolution {
         // A quiet outcome may still have ended an ongoing status. Let it
@@ -3086,9 +3068,7 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
             owner.last_error = None;
             owner.clear_toast();
             if !session::open_updates_dialog(cx) {
-                let settings_visible = session::updates_settings_visible(cx);
-                cx.global_mut::<Owner>()
-                    .record_toast(toast, settings_visible);
+                record_toast(toast, cx);
             }
         }
         EventResolution::ShowToast {
@@ -3100,11 +3080,10 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
             if close_modal {
                 session::close_updates_dialog(cx);
             }
-            let settings_visible = session::updates_settings_visible(cx);
             let owner = cx.global_mut::<Owner>();
             owner.download_failed = mark_download_failed;
             owner.last_up_to_date = mark_up_to_date;
-            owner.record_toast(toast, settings_visible);
+            record_toast(toast, cx);
         }
     }
     cx.refresh_windows();
@@ -3275,7 +3254,6 @@ pub(crate) mod test_support {
                 obstacle: None,
                 way: Way::Itself,
                 performed: Vec::new(),
-                attempt: 0,
             }),
             check_origin: Origin::Auto,
             download_failed: false,
@@ -3395,21 +3373,6 @@ pub(crate) mod test_support {
             Source::Mock(mock) => mock.performed.clone(),
             Source::Live(_) => Vec::new(),
         }
-    }
-
-    pub(crate) fn check_attempt(cx: &App) -> u64 {
-        match &cx.global::<Owner>().source {
-            Source::Mock(mock) => mock.attempt,
-            Source::Live(_) => 0,
-        }
-    }
-
-    pub(crate) fn finish_check(attempt: u64, event: Event, next_state: StateSummary, cx: &mut App) {
-        if check_attempt(cx) != attempt {
-            return;
-        }
-        let origin = cx.global::<Owner>().check_origin;
-        simulate_event(event, next_state, origin, false, false, false, cx);
     }
 
     pub(crate) fn summary(cx: &App) -> StateSummary {

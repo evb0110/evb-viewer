@@ -325,7 +325,6 @@ pub(super) struct SettingsPage {
     show_shortcuts: Cell<bool>,
     /// The next frame scrolls to EVB Assistant, once its place is known.
     show_assistant: Cell<bool>,
-    updates_visible: Rc<Cell<bool>>,
     synced_language: usize,
     last_author: String,
     #[cfg(test)]
@@ -467,7 +466,6 @@ impl SettingsPage {
             about: None,
             show_shortcuts: Cell::new(false),
             show_assistant: Cell::new(false),
-            updates_visible: Rc::new(Cell::new(false)),
             synced_language: lang_idx,
             last_author: author_text,
             #[cfg(test)]
@@ -690,12 +688,6 @@ fn settings_button(
 impl Viewer {
     pub(crate) fn is_settings_page(&self) -> bool {
         self.controls.settings_page.is_some()
-    }
-
-    pub(crate) fn shows_updates_settings(&self, cx: &App) -> bool {
-        self.controls.settings_page.as_ref().is_some_and(|page| {
-            page.about.is_none() && !page.provider_modal_open(cx) && page.updates_visible.get()
-        })
     }
 
     pub(crate) fn open_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1307,7 +1299,6 @@ impl Viewer {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        page.updates_visible.set(false);
         let settings = cx.global::<Settings>();
         let active = &settings.active;
         let palette = crate::ui::contrast::palette(active.dark);
@@ -2311,25 +2302,12 @@ impl Viewer {
             } else {
                 theme.muted
             };
-            let updates_visible = page.updates_visible.clone();
             let mut status_row = div()
                 .id("settings-updates-status")
-                .relative()
                 .min_h(px(18. * scale))
                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                 .text_color(status_color)
-                .whitespace_normal()
-                .child(
-                    gpui::canvas(
-                        |_, _, _| (),
-                        move |bounds, (), window, _| {
-                            updates_visible
-                                .set(!bounds.intersect(&window.content_mask().bounds).is_empty());
-                        },
-                    )
-                    .absolute()
-                    .inset_0(),
-                );
+                .whitespace_normal();
             let mut status_detail = None;
             if let Some(status) = panel_status {
                 // The status bar and the update toast speak this.

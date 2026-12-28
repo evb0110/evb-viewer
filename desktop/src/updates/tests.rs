@@ -560,40 +560,26 @@ fn native_nightly_installs_in_place_and_has_its_own_release_page() {
 
 #[test]
 fn cancelling_slow_channel_check_drops_late_nightly_answer() {
-    let probe = Probe::new();
-    let server = Server::new();
-    server.set(
-        "/landing/api/releases/latest",
-        Response::ok(r#"{"release":{"tag":"v0.1.630"}}"#).header(
-            "Set-Cookie",
-            &format!("evb_release_cohort={COHORT}; Secure"),
-        ),
-    );
-    publish_as(
-        &server,
-        VERSION,
-        &format!("native-v{VERSION}"),
-        "/landing/api/releases/native-nightly?platform=all",
-        [
-            "native-nightly-win-x64.yml",
-            &format!("EVB-Viewer-{VERSION}-x64-setup.exe"),
-        ],
-        &[],
-    );
+    let (probe, server) = (Probe::new(), Server::new());
+    let body = r#"{"release":{"tag":"v0.1.630"}}"#;
+    let cookie = format!("evb_release_cohort={COHORT}; Secure");
+    let resp = Response::ok(body).header("Set-Cookie", &cookie);
+    server.set("/landing/api/releases/latest", resp);
+    let exe = format!("EVB-Viewer-{VERSION}-x64-setup.exe");
+    let tag = format!("native-v{VERSION}");
+    let url = "/landing/api/releases/native-nightly?platform=all";
+    let files = ["native-nightly-win-x64.yml", exe.as_str()];
+    publish_as(&server, VERSION, &tag, url, files, &[]);
     let mut app = viewer(&probe, &server, "0.1.630");
     app.set_native_nightly(Some(true));
-    let nightly_job = app.check().unwrap();
-    // Switch back to Stable before the earlier Nightly check returns.
+    let nightly = app.check().unwrap();
     assert!(app.cancel_check());
     app.set_native_nightly(Some(false));
-    let stable_job = app.check().unwrap();
-    // Even if the Nightly check finishes after switching back, its answer is dropped as stale.
-    assert_eq!(app.finish(nightly_job.run()), Event::Stale);
+    let stable = app.check().unwrap();
+    assert_eq!(app.finish(nightly.run()), Event::Stale);
     assert!(matches!(app.state(), State::Checking));
-    assert_eq!(
-        app.finish(stable_job.run()),
-        Event::UpToDate(Some(release("0.1.630")))
-    );
+    let expected = Event::UpToDate(Some(release("0.1.630")));
+    assert_eq!(app.finish(stable.run()), expected);
     assert!(matches!(app.state(), State::Idle));
 }
 
