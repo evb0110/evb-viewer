@@ -91,6 +91,8 @@ fn identity(dir: &Path) -> io::Result<Value> {
     let mut file = dir.join(WAITING);
     if !file.try_exists()? {
         file.set_file_name(PREPARED);
+        #[cfg(test)]
+        crate::store::drill::point("scan-read-prepared")?;
     }
     let mut receipt: Value = serde_json::from_slice(&fs::read(file)?)?;
     let id = receipt["id"].as_str().unwrap_or_default();
@@ -168,6 +170,14 @@ impl Output {
             // A conversion owns its result through validation and adoption.
             // A refresh for another scan must never advertise this one yet.
             let owner = lock(&entry);
+            if matches!(owner, Ok(None)) {
+                // The owner can rename PREPARED to WAITING during this read.
+                // Reserve what we can, but only the owner can report a failure.
+                if let Ok(receipt) = identity(&entry) {
+                    adoptions.insert(receipt["id"].as_str().unwrap().to_owned());
+                }
+                continue;
+            }
             let result = identity(&entry).and_then(|mut receipt| {
                 let id = receipt["id"].as_str().unwrap();
                 let doc = store.root().join(manifest::DOCUMENTS_DIR).join(id);
@@ -177,9 +187,7 @@ impl Output {
                     adoptions.insert(id.to_owned());
                 }
 
-                let Some(_owner) = owner? else {
-                    return Ok(None);
-                };
+                let _owner = owner?;
                 let marker = store.root().join(format!(".{id}"));
                 if marker.try_exists()? {
                     if fs::read(&marker)? != b"consumed" {

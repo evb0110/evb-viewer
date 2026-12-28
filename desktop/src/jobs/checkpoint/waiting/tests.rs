@@ -101,6 +101,44 @@ fn interrupted_first_copy_has_one_recoverable_scan_after_two_crashes() {
 }
 
 #[test]
+fn a_receipt_renamed_during_refresh_never_reports_a_failed_conversion() {
+    use crate::store::drill::testing;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let store = Store::open(&root.join("store")).unwrap();
+    let action = serde_json::json!({"kind":"scan-convert","id":"finished-moving"});
+    let id = Identity {
+        key: "b".repeat(64),
+        engine: "engine".into(),
+    };
+    let holder = Workspace::prepare(root, id, 1, &action).unwrap();
+    let Workspace::Checkpoint(_, slot) = &holder else {
+        panic!()
+    };
+    let dir = slot.dir.clone();
+    fs::create_dir(dir.join("job")).unwrap();
+    fs::write(
+        dir.join("job/output"),
+        crate::whiteboard::build_blank_pdf(1),
+    )
+    .unwrap();
+    testing::on("scan-read-prepared", move || {
+        fs::rename(dir.join(PREPARED), dir.join(WAITING))
+    });
+    let mut reserved = Default::default();
+    let during = Output::list(root, &store, &mut reserved);
+    testing::clear();
+    assert!(slot.dir.join(WAITING).is_file());
+    assert!(during.is_empty(), "{during:?}");
+    assert!(Output::list(root, &store, &mut reserved).is_empty());
+    assert!(reserved.contains("finished-moving"));
+    drop(holder);
+    let visible = Output::recover(root, &store);
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].1.as_ref().unwrap()["id"], "finished-moving");
+}
+
+#[test]
 fn a_refresh_only_offers_the_scan_after_its_owner_gives_it_up() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
