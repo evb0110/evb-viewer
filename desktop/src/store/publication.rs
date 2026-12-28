@@ -412,7 +412,7 @@ pub fn keep_original_beside(
     target: &Path,
     cause: Option<KeptCause>,
 ) -> io::Result<KeptOriginal> {
-    keep_beside(source, target, cause, None, false)
+    keep_beside(source, target, cause, None, false, None)
 }
 
 /// The metadata and content witness of `source`, read undisturbed before an owed move is recorded.
@@ -449,12 +449,13 @@ fn failed_before_move(source: &Path, kept: &Path, witness: &str) -> bool {
 
 /// Where the list takes nothing, `owe` gets the name before the file does. Without it, or when that fails too,
 /// `source` stays where it is; with `allow_left_owed` an owed notice naming `source` is returned instead of failing.
-fn keep_beside(
+pub(crate) fn keep_beside(
     source: &Path,
     target: &Path,
     cause: Option<KeptCause>,
     mut owe: Option<Owe<'_>>,
     allow_left_owed: bool,
+    folder: Option<&Path>,
 ) -> io::Result<KeptOriginal> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let mut limit = MAX_PATH_COMPONENT_BYTES;
@@ -492,7 +493,7 @@ fn keep_beside(
         let mut from_witness = None;
         let mut notice = None;
         if let Some(cause) = cause {
-            let (expected, written) = kept_notices::expect(target, source, &kept, cause);
+            let (expected, written) = kept_notices::expect(folder, target, source, &kept, cause);
             if let Err(error) = written {
                 let written = match &mut owe {
                     Some(owe) => source_witness(source).and_then(|witness| {
@@ -585,7 +586,8 @@ fn settle_displaced(
     };
     // The Save is done, so the version may stay where it is. The record of the Save names it then.
     let is_done = installed.is_some();
-    let keep_beside = || keep_beside(&displaced, destination, Some(cause), owe, is_done).map(Some);
+    let keep_beside =
+        || keep_beside(&displaced, destination, Some(cause), owe, is_done, None).map(Some);
     let Some(found) = witness::path_fact(&displaced)? else {
         return Ok(None);
     };
@@ -725,8 +727,9 @@ pub(super) fn owed_files(record: &PendingPublish) -> [Option<&Path>; 2] {
 }
 
 /// Result of settling an interrupted publish (`settleInterruptedPublish`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Settled {
+    pub sync_error: Option<io::Error>,
     pub witness: Option<String>,
     pub kept_originals: Vec<KeptOriginal>,
 }
@@ -830,7 +833,7 @@ pub fn settle(
                                     return Err(replace::changed());
                                 }
                                 let (notice, written) =
-                                    kept_notices::expect(destination, temp, temp, cause);
+                                    kept_notices::expect(None, destination, temp, temp, cause);
                                 written?;
                                 if !fsio::is_proved_same_file(temp, from).unwrap_or(false) {
                                     kept_notices::take_back(&notice);
@@ -851,7 +854,7 @@ pub fn settle(
                                 finish_linked(&mut kept_originals)?;
                             } else {
                                 let (notice, written) =
-                                    kept_notices::expect(destination, temp, temp, cause);
+                                    kept_notices::expect(None, destination, temp, temp, cause);
                                 written?;
                                 kept_originals.push(notice);
                             }
@@ -870,8 +873,7 @@ pub fn settle(
                                 finish_linked(&mut kept_originals)?;
                             } else {
                                 regular_file(destination)?;
-                                let kept =
-                                    keep_beside(from, destination, Some(cause), None, false)?;
+                                let kept = keep_original_beside(from, destination, Some(cause))?;
                                 kept_originals.push(kept);
                             }
                         } else if temp_match.is_none()
@@ -884,7 +886,7 @@ pub fn settle(
                     let cause = record.kept_cause();
                     // An absent destination is safe too. A directory or other special entry is not.
                     regular_file(destination)?;
-                    let kept = keep_beside(temp, destination, Some(cause), None, false)?;
+                    let kept = keep_original_beside(temp, destination, Some(cause))?;
                     kept_originals.push(kept);
                 }
             }
@@ -918,7 +920,7 @@ pub fn settle(
                     }
                     Err(_) => {
                         let cause = KeptCause::FailedSave;
-                        let kept = keep_beside(temp, destination, Some(cause), None, false)?;
+                        let kept = keep_original_beside(temp, destination, Some(cause))?;
                         kept_originals.push(kept);
                     }
                 }
@@ -926,15 +928,29 @@ pub fn settle(
         }
     }
     let after = witness::path_fact(destination)?;
+    // Only a possible installation needs confirmation. A flush can take long enough for
+    // another writer to replace the file, so take the content proof after it.
+    let mut sync_error = if !record.is_installed()
+        && (witness::same(after.as_deref(), published)
+            || (expected.is_some() && witness::same_length(after.as_deref(), published)))
+    {
+        fsio::sync_install(destination).err()
+    } else {
+        None
+    };
     let mut installed_content = None;
     if let (Some(found), Some(expected)) = (&after, expected)
         && witness::same_length(Some(found), published)
         && let Some((content, approval)) =
             witness::read_approved(destination, witness::content_of_file)?
         && witness::approved_fact(&approval) == Some(found)
-        && expected().is_ok_and(|expected| expected == content)
+        && let Ok(expected) = expected()
     {
-        installed_content = Some(content);
+        if expected == content {
+            installed_content = Some(content);
+        } else {
+            sync_error = None;
+        }
     }
     // A name that is only owed says nothing of a file moved aside, and the reader may have chosen the
     // destination because it is free.
@@ -949,6 +965,7 @@ pub fn settle(
         _ => last,
     };
     Ok(Settled {
+        sync_error,
         witness,
         kept_originals,
     })
@@ -1027,6 +1044,7 @@ pub fn publish(
             Some(KeptCause::FailedSave),
             Some(&mut *journal.owe),
             false,
+            None,
         )?);
     }
     if !is_fresh {
