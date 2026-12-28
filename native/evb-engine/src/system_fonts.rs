@@ -869,6 +869,34 @@ mod tests {
     }
 
     #[test]
+    fn live_glyphs_keep_counting_after_cache_eviction() {
+        let root = env::temp_dir().join(format!("font-live-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let fonts = [
+            ("Arial", "arial.ttf"),
+            ("Verdana", "verdana.ttf"),
+            ("Calibri", "calibri.ttf"),
+            ("Georgia", "georgia.ttf"),
+        ];
+        for (_, file) in fonts {
+            let path = root.join(file);
+            std::fs::copy(fixture(), &path).unwrap();
+            File::options().write(true).open(path).unwrap().set_len(25 << 20).unwrap();
+        }
+        let mut resolver = Resolver::new(vec![root.clone()]).0;
+        let mut held = Vec::new();
+        for (name, _) in &fonts[..3] {
+            held.push(resolved(resolver.lookup(&query(name.as_bytes(), 'Б', None), Instant::now() + WAIT)));
+        }
+        let _ = resolver.lookup(&query(b"Georgia", 'Б', None), Instant::now() + WAIT);
+        assert!(!resolver.files.contains_key(&root.join("georgia.ttf")));
+        drop(held);
+        let _ = resolver.lookup(&query(b"Georgia", 'Б', None), Instant::now() + WAIT);
+        assert!(resolver.files.get(&root.join("georgia.ttf")).is_some_and(Option::is_some));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn four_large_fonts_work_in_every_visit_order() {
         let root = env::temp_dir().join(format!("font-orders-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
