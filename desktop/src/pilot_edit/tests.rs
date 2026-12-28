@@ -2224,7 +2224,10 @@ fn ocr_records_only_a_lasting_baseline_approval() {
         std::fs::write(&source, ORIGINAL).unwrap();
         std::fs::write(&candidate, b"%PDF-1.7 recognized\n%%EOF\n").unwrap();
         if weak {
-            testing::on("change-time", || Err(std::io::ErrorKind::Unsupported.into()));
+            testing::on(
+                "change-time",
+                || Err(std::io::ErrorKind::Unsupported.into()),
+            );
         } else {
             testing::let_time_pass();
         }
