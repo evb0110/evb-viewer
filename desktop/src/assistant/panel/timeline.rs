@@ -2666,21 +2666,22 @@ mod tests {
             tab: "tab-calm-320".into(),
             document: Some(1),
         };
-        let key = Key::for_test(owner.clone(), "codex");
-        let mut user = Message::says(
+        let mut user = test_message(
             Role::User,
             "Check the table on page 14 and add bookmarks for each genus.",
+            None,
         );
         user.images = vec!["p14-table-crop.png".into()];
-        let answer = Message::says(
+        let answer = test_message(
             Role::Assistant,
             "Added six genus bookmarks from the identification key on page 14 through the appendix without gaps or overlap.",
+            None,
         );
-        cx.update(|cx| {
+        let key = cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
             runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
-            seed_conversation(&owner, &key, vec![user, answer], Vec::new(), cx);
+            install_test_chat(&owner, vec![user, answer], Vec::new(), cx)
         });
         let harness_owner = owner.clone();
         let handle = cx.open_window(size(px(320.), px(440.)), |_, _| TimelineHarness {
@@ -2728,22 +2729,24 @@ mod tests {
             tab: "tab-error-retry".into(),
             document: Some(1),
         };
-        let key = Key::for_test(owner.clone(), "codex");
-        let err = Message::notice(Notice::localized(
-            "dialogs.agentAssistant.turnFailed",
-            &[("provider", "Codex"), ("detail", "timeout")],
-        ));
-        cx.update(|cx| {
+        let err = test_message(
+            Role::Notice,
+            "Provider error",
+            Some(Notice::new(
+                "dialogs.agentAssistant.providerReported",
+                &[("provider", "Codex"), ("detail", "timeout")],
+            )),
+        );
+        let key = cx.update(|cx| {
             cx.set_global(Settings::load(None));
             crate::ui::install(cx);
             runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
-            seed_conversation(
+            install_test_chat(
                 &owner,
-                &key,
-                vec![Message::says(Role::User, "Compare page 18."), err],
+                vec![test_message(Role::User, "Compare page 18.", None), err],
                 Vec::new(),
                 cx,
-            );
+            )
         });
         let harness_owner = owner.clone();
         let harness_key = key.clone();
@@ -2767,8 +2770,8 @@ mod tests {
                 .chats
                 .as_mut()
                 .unwrap()
-                .open(&key, crate::assistant::providers::Driver::Codex);
-            chat.status = Status::Running;
+                .open_for_test(&key, Driver::Codex);
+            chat.status = Status::Streaming;
             window.draw(cx).clear(cx);
         });
         assert!(cx.debug_bounds("assistant-error-1").is_none());
@@ -2781,10 +2784,10 @@ mod tests {
                 .chats
                 .as_mut()
                 .unwrap()
-                .open(&key, crate::assistant::providers::Driver::Codex);
+                .open_for_test(&key, Driver::Codex);
             chat.status = Status::Idle;
             chat.messages
-                .push(Message::says(Role::Assistant, "Retried answer."));
+                .push(test_message(Role::Assistant, "Retried answer.", None));
             window.draw(cx).clear(cx);
         });
         assert!(cx.debug_bounds("assistant-error-1").is_none());
