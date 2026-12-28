@@ -6,13 +6,14 @@
 //! with always-visible language label and icon-only Copy button.
 
 use crate::shell::{settings::Settings, theme::Theme};
-use crate::ui::{bidi_text, mono_font, tokens, tooltip::tooltip_body};
+use crate::ui::{Heading as _, bidi_text, mono_font, tokens, tooltip::tooltip_body};
 use gpui::{
     AnyElement, App, Axis, ClickEvent, ClipboardItem, ElementId, FontStyle, FontWeight,
     HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _, StyledText,
     UnderlineStyle, Window, div, prelude::FluentBuilder as _, px, relative, rems, rgba,
 };
+pub use gpui_component::text::TextViewState;
 use gpui_component::{
     highlighter::HighlightTheme,
     scroll::{ScrollableElement as _, ScrollableMask},
@@ -1398,6 +1399,36 @@ fn text_view_style(dark: bool, mono: &'static str) -> TextViewStyle {
         is_dark: super::contrast::is_dark(dark),
         ..TextViewStyle::default()
     }
+}
+
+/// A bounded, selectable document. TextView virtualizes blocks in scrollable mode.
+pub fn document(state: &gpui::Entity<TextViewState>, scale: f32, cx: &App) -> TextView {
+    let dark = cx.global::<Settings>().active.dark;
+    let extensions = MarkdownExtensions::default()
+        .raw_html(false)
+        .block_parser(parse_custom_block)
+        .block_renderer(HEADING_BLOCK_NODE, |node, _, cx| {
+            let Some(data) = node.data::<ParsedHeading>() else {
+                return div().into_any_element();
+            };
+            div()
+                .id(data.inline.text.clone())
+                .heading(data.depth.into())
+                .aria_label(data.inline.text.clone())
+                .child(render_heading_block(data, cx))
+                .into_any_element()
+        })
+        .parser_revision(1);
+    TextView::new(state)
+        .selectable(true)
+        .scrollable(true)
+        .markdown_extensions(extensions)
+        .style(text_view_style(dark, mono_font(cx)))
+        .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+        .line_height(relative(tokens::LINE_HEIGHT_BODY))
+        .text_color(Theme::new(dark).text)
+        .link(|_, _| None)
+        .size_full()
 }
 
 /// Renders Markdown source on `TextView` with Stable's `AssistantMarkdown.vue`

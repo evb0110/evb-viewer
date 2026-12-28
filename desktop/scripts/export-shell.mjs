@@ -22,7 +22,8 @@ registerHooks({
     },
 });
 
-const { DEFAULT_LOCALE, LOCALE_DEFINITIONS, getNestedTranslationLeaf, isPluralMessage } = await import('../../packages/i18n-core/index.ts');
+const { DEFAULT_LOCALE, LOCALE_DEFINITIONS, PRIVACY_MESSAGES, getNestedTranslationLeaf, isPluralMessage } =
+    await import('../../packages/i18n-core/index.ts');
 const { LOCALE_MESSAGES } = await import('../../packages/i18n-app/locales.ts');
 const { READER_COMMANDS, READER_COMMAND_DESCRIPTORS } = await import('../../packages/contracts/readerCommands.ts');
 
@@ -143,6 +144,13 @@ for (const { code, name } of LOCALE_DEFINITIONS) {
         throw new Error(`Missing Next About description for ${code}`);
     }
     values['settings.aboutDescription'] = aboutDescription;
+    // The website renders these same sections from i18n-core.
+    const privacy = PRIVACY_MESSAGES[code];
+    values['about.privacyDocument'] = [
+        privacy.hero.subtitle,
+        privacy.hero.effectiveDate,
+        ...Object.values(privacy).flatMap((section) => ('heading' in section ? [`## ${section.heading}`, section.body] : [])),
+    ].join('\n\n');
     // One zlib stream per locale. Loading the active language does not expand the others.
     writeFileSync(join(output, `${code}.json.gz`), gzipSync(JSON.stringify(values), { level: 9 }));
     names.push(`(${JSON.stringify(code)}, ${JSON.stringify(name)})`);

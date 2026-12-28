@@ -12,6 +12,7 @@ mod settings_providers;
 use super::{super::editor::SWATCHES, Viewer};
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
+use crate::ui::markdown::TextViewState;
 use crate::{
     application::update,
     crash_report::Consent,
@@ -76,8 +77,6 @@ const SETTINGS_TWO_COL_MIN_WIDTH: f32 = 544.0;
 const SETTINGS_SINGLE_COL_MIN_WIDTH: f32 = 360.0;
 
 // The destinations of Stable's `about.vue`.
-const LICENSE_URL: &str = "https://github.com/evb0110/evb-viewer/blob/main/LICENSE";
-const NOTICES_URL: &str = "https://github.com/evb0110/evb-viewer/blob/main/THIRD_PARTY_NOTICES.md";
 const PRIVACY_URL: &str = "https://evb-viewer.com/privacy";
 
 fn is_nightly_version(version: &str) -> bool {
@@ -103,17 +102,47 @@ fn packaged_notices(executable: &Path) -> Option<PathBuf> {
     Some(resources.join("THIRD-PARTY-NOTICES.txt"))
 }
 
-/// Opens the notices that ship with this installation; an unpackaged build has
-/// none, so it opens the published list.
-fn open_third_party_notices(cx: &mut App) {
-    let shipped = std::env::current_exe()
+const LICENSE: &str = "about.licenseLinkLabel";
+const NOTICES: &str = "about.thirdPartyNoticesLinkLabel";
+const PRIVACY: &str = "about.privacyPolicyLinkLabel";
+
+fn notices_markdown() -> String {
+    let Some(source) = std::env::current_exe()
         .ok()
         .and_then(|exe| packaged_notices(&exe))
-        .filter(|path| path.is_file());
-    match shipped {
-        Some(path) => cx.open_with_system(&path),
-        None => cx.open_url(NOTICES_URL),
+        .and_then(|path| std::fs::read_to_string(path).ok())
+    else {
+        return include_str!("../../../../THIRD_PARTY_NOTICES.md").to_owned();
+    };
+    // The generated file concatenates arbitrary plain text licenses. Preserve
+    // line breaks and keep punctuation literal, including HTML and image links.
+    let mut out = String::with_capacity(source.len());
+    for line in source.lines() {
+        let heading = line
+            .strip_prefix("=== ")
+            .and_then(|s| s.strip_suffix(" ==="));
+        if heading.is_some() {
+            out.push_str("\n## ");
+        }
+        let raw = heading.unwrap_or(line);
+        let body = raw.trim_start();
+        // Literal indentation would turn the paragraph into a code block.
+        for space in raw[..raw.len() - body.len()].chars() {
+            out.push_str(if space == '\t' { "&#9;" } else { "&#32;" });
+        }
+        for ch in body.chars() {
+            if ch.is_ascii_punctuation() {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+        out.push_str(if body.is_empty() || heading.is_some() {
+            "\n"
+        } else {
+            "  \n"
+        });
     }
+    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -321,6 +350,7 @@ pub(super) struct SettingsPage {
     pub(super) shortcuts_open: bool,
     /// About and Acknowledgements is open in place of the settings, from here.
     pub(super) about: Option<AboutFrom>,
+    document: Option<(&'static str, Entity<TextViewState>)>,
     /// The next frame scrolls to Keyboard Shortcuts, once its place is known.
     show_shortcuts: Cell<bool>,
     /// The next frame scrolls to EVB Assistant, once its place is known.
@@ -454,6 +484,7 @@ impl SettingsPage {
             observed_scroll: Cell::new(None),
             shortcuts_open: false,
             about: None,
+            document: None,
             show_shortcuts: Cell::new(false),
             show_assistant: Cell::new(false),
             synced_language: lang_idx,
@@ -687,6 +718,7 @@ impl Viewer {
             self.controls.settings_page = Some(SettingsPage::new(window, cx));
             crate::default_app::settings_page_opened(cx);
         } else if let Some(page) = &mut self.controls.settings_page {
+            page.document = None;
             page.about = None;
             window.focus(&page.search.focus_handle(cx), cx);
         }
@@ -698,6 +730,7 @@ impl Viewer {
     #[cfg(test)]
     pub(crate) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.controls.settings_page {
+            page.document = None;
             page.about = None;
             page.search.update(cx, |s, cx| s.clear(window, cx));
             page.scroll.scroll_to_bottom();
@@ -708,6 +741,7 @@ impl Viewer {
     /// Opens About and Acknowledgements on the open Settings page.
     pub(crate) fn show_acknowledgements(&mut self, from: AboutFrom, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.controls.settings_page {
+            page.document = None;
             page.about = Some(from);
             cx.notify();
         }
@@ -716,6 +750,7 @@ impl Viewer {
     /// Unfolds Keyboard Shortcuts on the open Settings page and brings it to the top.
     pub(crate) fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.controls.settings_page {
+            page.document = None;
             page.about = None;
             page.shortcuts_open = true;
             page.search.update(cx, |s, cx| s.clear(window, cx));
@@ -727,6 +762,7 @@ impl Viewer {
     /// Brings the open Settings page to EVB Assistant.
     pub(crate) fn show_assistant_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.controls.settings_page {
+            page.document = None;
             page.about = None;
             page.search.update(cx, |s, cx| s.clear(window, cx));
             page.show_assistant.set(true);
@@ -762,8 +798,39 @@ impl Viewer {
         }
     }
 
+    fn open_document(&mut self, label: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.controls.settings_page else {
+            return;
+        };
+        let body = match label {
+            LICENSE => include_str!("../../../../LICENSE").to_owned(),
+            PRIVACY => text(cx, "about.privacyDocument"),
+            _ => text(cx, "common.loading"),
+        };
+        let state = cx.new(|cx| TextViewState::markdown(&body, cx));
+        if label == NOTICES {
+            let target = state.downgrade();
+            let read = cx.background_spawn(async { notices_markdown() });
+            cx.spawn(async move |_, cx| {
+                let markdown = read.await;
+                let _ = target.update(cx, |state, cx| state.set_text(&markdown, cx));
+            })
+            .detach();
+        }
+        window.focus(state.read(cx).focus_handle(), cx);
+        page.document = Some((label, state));
+        cx.notify();
+    }
+
     /// Back, or Escape, on About and Acknowledgements. False when it is not open.
     pub(super) fn leave_about(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(page) = &mut self.controls.settings_page
+            && page.document.take().is_some()
+        {
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return true;
+        }
         let Some(from) = self
             .controls
             .settings_page
@@ -859,7 +926,13 @@ impl Viewer {
             };
         let stacked = !layout.side_rail && viewport_width <= 448.0 * scale;
         let page_scrolls = page_scrolls
-            || active == StartRailSection::Settings && self.settings_page_scrolls(window, scale);
+            || active == StartRailSection::Settings
+                && self
+                    .controls
+                    .settings_page
+                    .as_ref()
+                    .is_none_or(|page| page.document.is_none())
+                && self.settings_page_scrolls(window, scale);
         let max_vertical_padding = START_PANE_PADDING.0 + tokens::SPACE_12XL;
         let queued = active == StartRailSection::Combine
             && self
@@ -1388,6 +1461,95 @@ impl Viewer {
                 .child(label)
         };
 
+        if let Some((label, state)) = &page.document {
+            let title = t(label);
+            let back = t("about.backTo").replace("{name}", &t("about.title"));
+            let main = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .gap(px(tokens::SPACE_9XL * scale))
+                .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
+                    viewer.leave_about(window, cx);
+                    cx.stop_propagation();
+                }))
+                .on_key_down(cx.listener(move |viewer, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.modifiers != gpui::Modifiers::default() {
+                        return;
+                    }
+                    let Some((_, state)) = viewer
+                        .controls
+                        .settings_page
+                        .as_ref()
+                        .and_then(|page| page.document.as_ref())
+                    else {
+                        return;
+                    };
+                    let state = state.read(cx);
+                    let list = state.list_state();
+                    let line = px(tokens::TEXT_SIZE_BODY * scale * tokens::LINE_HEIGHT_BODY);
+                    let page = (state.bounds().size.height - line).max(line);
+                    match event.keystroke.key.as_str() {
+                        "up" | "left" => list.scroll_by(-line),
+                        "down" | "right" => list.scroll_by(line),
+                        "pageup" => list.scroll_by(-page),
+                        "pagedown" => list.scroll_by(page),
+                        "home" => list.scroll_to(Default::default()),
+                        "end" => list.scroll_to_end(),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(tokens::SPACE_9XL * scale))
+                        .child(
+                            settings_button(
+                                "settings-document-back",
+                                back.clone(),
+                                true,
+                                theme,
+                                &palette,
+                                scale,
+                            )
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                viewer.leave_about(window, cx);
+                            }))
+                            .child(back),
+                        )
+                        .child(
+                            div()
+                                .id("settings-document-title")
+                                .heading(1)
+                                .aria_label(title.clone())
+                                .text_size(px(tokens::TEXT_SIZE_TITLE_MD * scale))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.strong)
+                                .child(title),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(ui::markdown::document(state, scale, cx)),
+                )
+                .into_any_element();
+            return self.start_shell(StartRailSection::Settings, main, window, cx);
+        }
+
+        let open = |label| {
+            cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                viewer.open_document(label, window, cx)
+            })
+        };
         // Dedicated About & Acknowledgements view matching Stable's `/about` page
         // (`app/pages/about.vue`).
         if let Some(from) = &page.about {
@@ -1489,26 +1651,20 @@ impl Viewer {
                                 )
                                 .child(
                                     div().flex().child(
-                                        link("settings-about-license", t("about.licenseLinkLabel"))
-                                            .on_click(|_, _, cx| cx.open_url(LICENSE_URL)),
+                                        link("settings-about-license", t(LICENSE))
+                                            .on_click(open(LICENSE)),
                                     ),
                                 )
                                 .child(
                                     div().flex().child(
-                                        link(
-                                            "settings-about-notices",
-                                            t("about.thirdPartyNoticesLinkLabel"),
-                                        )
-                                        .on_click(|_, _, cx| open_third_party_notices(cx)),
+                                        link("settings-about-notices", t(NOTICES))
+                                            .on_click(open(NOTICES)),
                                     ),
                                 )
                                 .child(
                                     div().flex().child(
-                                        link(
-                                            "settings-about-privacy",
-                                            t("about.privacyPolicyLinkLabel"),
-                                        )
-                                        .on_click(|_, _, cx| cx.open_url(PRIVACY_URL)),
+                                        link("settings-about-privacy", t(PRIVACY))
+                                            .on_click(open(PRIVACY)),
                                     ),
                                 ),
                         )
@@ -3774,6 +3930,40 @@ mod tests {
         assert!(cx.debug_bounds("settings-about-notices").is_some());
         assert!(cx.debug_bounds("settings-about-privacy").is_some());
         assert!(cx.debug_bounds("settings-about-sentry").is_none());
+        for link in [
+            "settings-about-license",
+            "settings-about-notices",
+            "settings-about-privacy",
+        ] {
+            let bounds = cx.debug_bounds(link).unwrap();
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let page = view.read(cx).controls.settings_page.as_ref().unwrap();
+                let (label, state) = page.document.clone().unwrap();
+                let selected = state.update(cx, |state, cx| {
+                    state.select_all(cx);
+                    state.selected_text()
+                });
+                match label {
+                    LICENSE => assert!(selected.contains("OTHER DEALINGS IN THE")),
+                    NOTICES => assert!(selected.contains("EVB Viewer")),
+                    PRIVACY => assert!(
+                        selected
+                            .contains(text(cx, "about.privacyDocument").lines().last().unwrap())
+                    ),
+                    _ => unreachable!(),
+                }
+            });
+            let back = cx.debug_bounds("settings-document-back").unwrap();
+            if link == "settings-about-license" {
+                cx.simulate_click(back.center(), gpui::Modifiers::default());
+            } else {
+                cx.simulate_keystrokes("end home escape");
+            }
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("settings-about-page").is_some());
+        }
         let back = cx
             .debug_bounds("settings-about-back")
             .expect("About view must render Back to Viewer button");
@@ -4022,6 +4212,8 @@ mod tests {
             "about.eyebrow",
             "about.title",
             "about.backTo",
+            "about.privacyDocument",
+            "about.privacyPolicyLinkLabel",
             "about.legalHeading",
             "about.licenseLinkLabel",
             "about.thirdPartyNoticesLinkLabel",
