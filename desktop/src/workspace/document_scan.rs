@@ -3757,6 +3757,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_choice_made_before_the_opening_witness_is_checkpointed_without_another_edit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use futures::FutureExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        let (doc, revision, _) = annotated(&dir.path().join("profile"), &pdf, cx);
+        let (done, witness) = oneshot::channel();
+        cx.update(|cx| {
+            doc.update(cx, |d, cx| {
+                d.start_scan_review(None, &revision);
+                d.opening_witness = Some(witness.shared());
+                assert!(d.edit_scan(3, |o| o.edit_page(3, |p| p.excluded = true), cx));
+            })
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let d = doc.read(cx);
+            assert!(d.scan_checkpoint().is_none());
+            d.edits.as_ref().unwrap().remember_opening(1);
+        });
+        done.send(()).unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let (digest, pages) = doc.read(cx).scan_checkpoint().unwrap();
+            assert_eq!(digest, crate::preview_cache::hash_file(&pdf).unwrap());
+            assert!(
+                SharedDocument::decode_scan(&pages, Options::default())
+                    .unwrap()
+                    .page(3)
+                    .excluded
+            );
+        });
+    }
+
+    #[gpui::test]
     fn restoring_an_old_book_outside_the_sample_cannot_exclude_a_page(
         cx: &mut gpui::TestAppContext,
     ) {
