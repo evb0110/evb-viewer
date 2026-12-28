@@ -910,7 +910,7 @@ pub struct Viewer {
     last_scroll: Scroll,
     /// A facing spread can tie, and a low bookmark can show more of the next
     /// page. Keep the requested page until the reader moves away.
-    jump_landing: Option<Scroll>,
+    jump_landing: Option<usize>,
     /// Last non-zero scroll direction `(x, y)` (`-1`, `0`, `+1`) for read-ahead (V-R04).
     scroll_dir: (i8, i8),
     /// The page the indicator shows; in single mode the page shown.
@@ -3184,7 +3184,7 @@ impl Viewer {
         let previous = self.page;
         self.set_current_page(page);
         place(self);
-        self.jump_landing = self.continuous.then_some(self.scroll);
+        self.jump_landing = self.continuous.then_some(self.page);
         self.resize_anchor = None;
         self.rested = false;
         if self.page != previous {
@@ -3572,6 +3572,9 @@ impl Viewer {
         }
         let before = self.scroll;
         self.scroll = geometry.scrolled(self.scroll, dx, dy);
+        if self.scroll.left != before.left || self.scroll.top != before.top {
+            self.jump_landing = None;
+        }
         // Publish the thumb's landing before notifying the toolbar. The toolbar, the slow
         // bubble and the fast strip read this same page until the next move.
         if self.continuous && self.thumb_owns_page() && self.scroll != before {
@@ -3998,7 +4001,7 @@ impl Viewer {
     }
 
     fn indicated_page(&self, geometry: &Geometry, scroll: Scroll) -> usize {
-        if self.thumb_owns_page() || self.jump_landing == Some(scroll) {
+        if self.thumb_owns_page() || self.jump_landing == Some(self.page) {
             self.page
         } else {
             geometry.page_indicator(scroll, self.page)
@@ -4020,7 +4023,7 @@ impl Viewer {
                 if let Some(scroll) = self.tab.reopen_at.take().filter(|_| same_area) {
                     self.scroll = scroll;
                 }
-                self.jump_landing = self.continuous.then_some(self.scroll);
+                self.jump_landing = self.continuous.then_some(self.page);
                 // This size may not show all of it: the next one starts from it again.
                 self.resize_anchor = Some(anchor);
             }
@@ -4078,7 +4081,7 @@ impl Viewer {
                 self.last_scroll = self.scroll;
             }
         }
-        if self.jump_landing != Some(self.scroll) {
+        if self.jump_landing != Some(self.page) || self.page > self.pages().len() {
             self.jump_landing = None;
         }
         if self.continuous {
@@ -7073,7 +7076,7 @@ impl Viewer {
 
     #[cfg(test)]
     pub(crate) fn scroll_for_test(&mut self, dy: f64, cx: &mut Context<Self>) {
-        self.scroll.top = (self.scroll.top + dy).max(0.0);
+        self.scroll_by(0., dy);
         cx.notify();
     }
 
@@ -7872,6 +7875,33 @@ mod tests {
             viewer.scroll_by(0., -80.);
             viewer.prepare(bounds, 1., false, cx);
             assert_eq!(viewer.page, 1, "scrolling back must not replay the jump");
+        });
+    }
+
+    #[gpui::test]
+    fn a_jump_to_the_last_page_survives_a_resize_that_fits_the_book(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![
+                PageBox {
+                    view_box: [0., 0., 600., 200.],
+                    rotation: 0,
+                    user_unit: 1.,
+                };
+                3
+            ];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            viewer.zoom = Zoom::Manual(1.);
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Single;
+            let bounds = |height| Bounds::new(point(px(0.), px(0.)), size(px(800.), px(height)));
+            viewer.prepare(bounds(400.), 1., false, cx);
+            viewer.jump(3);
+            viewer.prepare(bounds(400.), 1., false, cx);
+            assert!(viewer.scroll.top > 0.);
+            viewer.prepare(bounds(900.), 1., false, cx);
+            assert_eq!(viewer.scroll.top, 0.);
+            assert_eq!(viewer.page, 3);
         });
     }
 
