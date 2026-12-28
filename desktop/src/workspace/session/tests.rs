@@ -5584,6 +5584,7 @@ fn window_of(
 
 #[gpui::test]
 fn opening_a_replacement_uses_a_new_document(cx: &mut gpui::TestAppContext) {
+    crate::store::drill::testing::let_time_pass();
     let (root, handle, mut view) = window_of("open-replaced-file", &["document.pdf"], cx);
     let path = root.join("document.pdf");
     let page = crate::layout::PageBox {
@@ -5618,10 +5619,23 @@ fn opening_a_replacement_uses_a_new_document(cx: &mut gpui::TestAppContext) {
         .update(&mut view, |w, _, _| w.active_viewer().unwrap().clone())
         .unwrap();
     view.update(|_, cx| {
-        viewer.update(cx, |v, _| {
-            v.set_view_for_test(2, crate::viewport::Zoom::Manual(1.5))
-        })
+        viewer.update(cx, |v, _| v.set_view_for_test(1, crate::viewport::Zoom::Manual(1.5)));
     });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::NextPage,
+                crate::shell::commands::Origin::Toolbar,
+                window,
+                cx,
+            );
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let before = view.read(|cx| viewer.read(cx).checkpoint_tab("active", "pane", cx));
+    assert_eq!((before.current_page, before.zoom), (Some(2), Some(1.5)));
+    assert_eq!(before.anchor.map(|anchor| anchor.page), Some(2));
     std::fs::write(&path, b"%PDF-1.4\n% rewritten again, four pages\n").unwrap();
     assert_eq!(show(4, &mut view), (1, Some(4)));
     let state = view.read(|cx| viewer.read(cx).checkpoint_tab("active", "pane", cx));
@@ -5636,6 +5650,7 @@ fn opening_a_replacement_uses_a_new_document(cx: &mut gpui::TestAppContext) {
         (2, Some(2)),
         "open the replacement's pages"
     );
+    crate::store::drill::testing::clear();
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -14519,6 +14534,82 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
 }
 
 #[gpui::test]
+fn opening_changed_file_into_other_pane_reloads_and_receives_the_new_owner(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::OpenTarget;
+    let (root, handle, mut view) = window_of("two-pane-changed-file", &[], cx);
+    let path = root.join("shared.pdf");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    view.dispatch_action(crate::shell::commands::NewPaneRight);
+    view.run_until_parked();
+    let (pane_a, pane_b) = view.read(|cx| {
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        (tabs[0].1.clone(), tabs.last().unwrap().1.clone())
+    });
+    assert_ne!(pane_a, pane_b);
+    let show = |pane: &str, count, view: &mut gpui::VisualTestContext| {
+        gpui::TestAppContext::update(view, |cx| {
+            let opened = cx
+                .global::<Session>()
+                .readers
+                .inert_pdf_pages(path.clone(), vec![page; count]);
+            present_in(
+                opened,
+                false,
+                Some(OpenTarget {
+                    window: handle,
+                    pane: pane.to_owned(),
+                }),
+                cx,
+            );
+        });
+        view.run_until_parked();
+    };
+    std::fs::write(&path, b"%PDF-1.4\n% first edition\n").unwrap();
+    show(&pane_b, 1, &mut view);
+    let viewer_b = view.read(|cx| {
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        tabs.iter().find(|tab| tab.1 == pane_b).unwrap().3.clone()
+    });
+    view.update(|_, cx| {
+        viewer_b.update(cx, |v, cx| v.commit_open_for_test(cx));
+    });
+    let old = view.read(|cx| {
+        let viewer = viewer_b.read(cx);
+        assert_eq!(viewer.page_count(), 1);
+        assert!(!viewer.is_eviction_protected(cx));
+        viewer.shared().unwrap().clone()
+    });
+
+    // Same inode, genuinely different bytes, and a different page tree.
+    std::fs::write(&path, b"%PDF-1.4\n% changed second edition\n").unwrap();
+    show(&pane_a, 3, &mut view);
+    view.read(|cx| {
+        let workspace = handle.read(cx).unwrap();
+        let tabs = workspace.agent_tabs().1;
+        let owner_in = |pane: &str| {
+            let matching: Vec<_> = tabs
+                .iter()
+                .filter(|tab| tab.1 == pane && tab.3.read(cx).shared().is_some())
+                .collect();
+            assert_eq!(matching.len(), 1, "pane {pane} must receive the file");
+            let viewer = matching[0].3.read(cx);
+            assert_eq!(viewer.page_count(), 3);
+            viewer.shared().unwrap().clone()
+        };
+        let a = owner_in(&pane_a);
+        assert_ne!(a, old);
+        assert_eq!(a, owner_in(&pane_b), "both panes must share the new owner");
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn same_file_queued_into_two_panes_reaches_both_while_identical_destinations_deduplicate(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -14526,6 +14617,8 @@ fn same_file_queued_into_two_panes_reaches_both_while_identical_destinations_ded
         OpenTarget, queued_requests_for_test, submit, submit_in_pane, submit_recent,
     };
 
+    // This test moves one unchanged, already settled file through the open queue.
+    crate::store::drill::testing::let_time_pass();
     let (root, handle, mut view) = window_of("two-pane-open-queue", &[], cx);
     let pdf = root.join("shared.pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
@@ -14651,6 +14744,7 @@ fn same_file_queued_into_two_panes_reaches_both_while_identical_destinations_ded
         );
     });
 
+    crate::store::drill::testing::clear();
     std::fs::remove_dir_all(root).unwrap();
 }
 

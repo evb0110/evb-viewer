@@ -13971,6 +13971,8 @@ mod tests {
     fn paged_turn_immediately_invalidates_old_plan_and_allows_new_visible_requests(
         cx: &mut gpui::TestAppContext,
     ) {
+        // Reuse the fixture that keeps the visible requests unanswered.
+        crate::store::drill::testing::let_time_pass();
         let dir = crate::store::testing::scratch("paged-turn");
         tab::tests::install(cx, Some(dir.clone()), None);
         let path = dir.join("paged-turn.pdf");
@@ -14028,6 +14030,7 @@ mod tests {
                 "expected visible page 2 tiles queued immediately, got {queued:?}"
             );
         });
+        crate::store::drill::testing::clear();
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -14035,6 +14038,7 @@ mod tests {
     fn rapid_paged_reversal_re_requests_page_a_without_waiting_for_abandoned_slots(
         cx: &mut gpui::TestAppContext,
     ) {
+        crate::store::drill::testing::let_time_pass();
         for plan_b in [false, true] {
             let label = if plan_b {
                 "rapid-reversal-with-b-planned"
@@ -14231,6 +14235,7 @@ mod tests {
             });
             let _ = std::fs::remove_dir_all(dir);
         }
+        crate::store::drill::testing::clear();
     }
 
     #[gpui::test]
