@@ -90,7 +90,10 @@ pub(crate) fn dir(root: &Path) -> PathBuf {
 
 pub(crate) fn keep_window(root: &Path, owner: &str, bytes: &[u8]) -> io::Result<()> {
     use sha2::{Digest, Sha256};
-    let name = format!("{owner}.{:x}.json", Sha256::digest(bytes));
+    let name = format!(
+        "{owner}.{}.json",
+        crate::store::witness::hex(&Sha256::digest(bytes))
+    );
     if durable_copy(root, &name, Some(bytes))? {
         return Ok(());
     }
