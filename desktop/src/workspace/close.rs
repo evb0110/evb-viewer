@@ -1,6 +1,6 @@
 //! Closing is a decision about a particular set of edits. Keep confirmations
 //! separate from the documents until every affected view agrees to close.
-use crate::pilot_edit::{NoteDraft, NoteDrafts};
+use crate::pilot_edit::NoteDraft;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +65,7 @@ pub struct Confirmations {
     documents: BTreeMap<u64, u64>,
     reviews: BTreeMap<u64, u64>,
     scan: BTreeMap<u64, u64>,
-    notes: NoteDrafts,
+    notes: BTreeMap<String, BTreeMap<String, NoteDraft>>,
     jobs: BTreeSet<Job>,
 }
 
@@ -81,7 +81,10 @@ impl Confirmations {
             self.scan.insert(key, generation);
         }
         for (tab, note) in &changes.notes {
-            self.notes.insert(tab.clone(), note.clone());
+            self.notes
+                .entry(tab.clone())
+                .or_default()
+                .insert(note.id().to_owned(), note.clone());
         }
         self.jobs.extend(&changes.jobs);
     }
@@ -109,7 +112,7 @@ impl Confirmations {
     }
 
     pub fn covers_note(&self, tab: &str, note: &NoteDraft) -> bool {
-        self.notes.for_tab(tab).any(|n| n == note)
+        self.notes.get(tab).and_then(|cards| cards.get(note.id())) == Some(note)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -124,6 +127,37 @@ impl Confirmations {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quit_remembers_both_edited_copies_of_a_template_and_another_card() {
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 200., 200.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let card = || NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        let mut first = card();
+        let mut copy = first.clone();
+        first.text = "first".into();
+        copy.text = "copy".into();
+        let mut extra = card();
+        extra.text = "extra".into();
+        let changes = |notes| Changes {
+            document: None,
+            review: None,
+            scan: None,
+            notes,
+            jobs: vec![],
+        };
+        let mut left = changes(vec![("left".into(), first), ("left".into(), extra)]);
+        let right = changes(vec![("right".into(), copy)]);
+        let mut answers = Confirmations::default();
+        answers.record(&left);
+        answers.record(&right);
+        assert!(answers.covers(&left) && answers.covers(&right));
+        left.notes[0].1.text.push('!');
+        assert!(!answers.covers(&left) && answers.covers(&right));
+    }
 
     #[test]
     fn linked_views_share_a_decision_only_for_unchanged_edits() {

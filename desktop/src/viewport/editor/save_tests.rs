@@ -1408,7 +1408,7 @@ fn a_dropped_label_commit_never_cancels_a_later_close(cx: &mut gpui::TestAppCont
                     _ => {
                         let shared = viewer.shared().unwrap().clone();
                         shared.update(cx, |doc, cx| {
-                            doc.edit_note("another", cx.entity_id(), label, cx)
+                            doc.edit_note("another", cx.entity_id(), label, cx).unwrap()
                         });
                     }
                 }
@@ -5360,6 +5360,62 @@ fn sibling_cards_missing_page_focuses_blocker(cx: &mut gpui::TestAppContext) {
             assert_eq!(v.editor.note_draft(cx).unwrap().text, "off page");
             assert_eq!(v.editor.last_publish_target, None);
         })
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn rejected_assistant_update_leaves_open_cards_out_of_history(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("cards-refused", cx);
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.open_draft(Ok(sticky("A")), window, cx);
+            v.open_draft(Ok(sticky("B")), window, cx);
+            let before = v.unsaved_notes(cx);
+            assert_eq!(before.len(), 2);
+            let request = serde_json::json!({"id":"missing","text":"changed"});
+            assert!(
+                v.agent_action(
+                    "annotation.update_note",
+                    request.as_object().unwrap(),
+                    false,
+                    window,
+                    cx
+                )
+                .is_err()
+            );
+            assert_eq!(v.edit_snapshot().unwrap().1.live().count(), 0);
+            assert!(v.unsaved_notes(cx) == before);
+        })
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn composing_card_stays_with_its_view(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let (views, cx) = linked(cx, "card-ime-transfer");
+    let (a, b, dir) = cx.read(|cx| {
+        let v = views.read(cx);
+        (v.a.clone(), v.b.clone(), v.dir.clone())
+    });
+    let note = sticky("before");
+    let field = cx.update(|window, cx| {
+        a.update(cx, |v, cx| {
+            v.edit_draft(note.clone(), window, cx);
+            v.editor.cards.first().unwrap().field.clone()
+        })
+    });
+    cx.update(|window, cx| {
+        field.update(cx, |f, cx| {
+            f.replace_and_mark_text_in_range(None, "に", Some(1..1), window, cx)
+        })
+    });
+    cx.update(|window, cx| b.update(cx, |v, cx| v.edit_draft(note, window, cx)));
+    cx.read(|cx| {
+        assert!(b.read(cx).editor.cards.is_empty());
+        assert!(a.read(cx).editor.cards.first().unwrap().field == field);
+        assert!(field.read(cx).is_composing());
     });
     let _ = fs::remove_dir_all(dir);
 }

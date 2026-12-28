@@ -1223,7 +1223,27 @@ impl Viewer {
         let view = cx.entity_id();
         let note = match self.shared() {
             Some(shared) => {
-                shared.update(cx, |doc, cx| doc.edit_note(&self.tab.id, view, note, cx))
+                match shared.update(cx, |doc, cx| doc.edit_note(&self.tab.id, view, note, cx)) {
+                    Ok(note) => note,
+                    Err((tab, id)) => {
+                        cx.defer(move |cx| {
+                            use crate::workspace::session;
+                            if let Some((handle, viewer)) = session::find_tab(&tab, cx) {
+                                let _ = handle.update(cx, |workspace, window, cx| {
+                                    session::activate_if_inactive(window);
+                                    workspace.activate_tab(&tab, window, cx);
+                                    viewer.update(cx, |v, cx| {
+                                        if v.editor.raise_card(&id) {
+                                            window.focus(&v.editor.draft_focus(cx).unwrap(), cx);
+                                            cx.notify();
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                        return;
+                    }
+                }
             }
             None => note,
         };

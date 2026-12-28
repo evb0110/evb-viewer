@@ -120,6 +120,13 @@ impl FailedSave {
     }
 }
 
+struct CardOwner {
+    tab: String,
+    view: gpui::EntityId,
+    pending: Option<usize>,
+    composing: bool,
+}
+
 pub struct SharedDocument {
     /// Unique for the process; the key of each view's navigation history.
     pub key: u64,
@@ -168,7 +175,7 @@ pub struct SharedDocument {
     views: usize,
     /// The views whose Scan Cleanup workspace shows this document's review.
     pub(super) scan_views: Vec<gpui::WeakEntity<crate::viewport::Viewer>>,
-    owners: std::collections::HashMap<String, (String, gpui::EntityId, Option<usize>)>,
+    owners: std::collections::HashMap<String, CardOwner>,
     notes: NoteDrafts,
     pictures: Vec<Picture>,
     drafts: Drafts,
@@ -1104,7 +1111,7 @@ impl SharedDocument {
     }
 
     pub fn release_cards(&mut self, view: gpui::EntityId) {
-        self.owners.retain(|_, (_, v, _)| *v != view);
+        self.owners.retain(|_, owner| owner.view != view);
     }
 
     pub fn sync_cards(
@@ -1114,15 +1121,22 @@ impl SharedDocument {
         mut notes: Vec<(NoteDraft, bool)>,
         cx: &mut Context<Self>,
     ) {
-        if self.owners.values().any(|(t, v, _)| t == tab && *v != view) {
+        if self.owners.values().any(|o| o.tab == tab && o.view != view) {
             return;
         }
         notes.retain(|(n, _)| self.note_owner(n.id()).is_none_or(|owner| owner == tab));
         self.release_cards(view);
         for (n, composing) in &notes {
             let pending = (*composing || n.has_local_changes()).then_some(n.page());
-            self.owners
-                .insert(n.id().to_owned(), (tab.to_owned(), view, pending));
+            self.owners.insert(
+                n.id().to_owned(),
+                CardOwner {
+                    tab: tab.to_owned(),
+                    view,
+                    pending,
+                    composing: *composing,
+                },
+            );
         }
         self.replace_notes(tab, notes.into_iter().map(|(n, _)| n).collect(), cx);
     }
@@ -1286,15 +1300,26 @@ impl SharedDocument {
     pub fn unfinished_note(&self) -> Option<(&str, usize)> {
         self.owners
             .iter()
-            .find_map(|(id, (_, _, page))| page.map(|p| (id.as_str(), p)))
+            .find_map(|(id, owner)| owner.pending.map(|p| (id.as_str(), p)))
+    }
+
+    pub fn note_pending(&self, id: &str) -> bool {
+        self.owners.get(id).is_some_and(|o| o.pending.is_some())
+            || self
+                .notes
+                .values()
+                .any(|n| n.id() == id && n.has_local_changes())
     }
 
     pub fn note_owner(&self, id: &str) -> Option<&str> {
-        self.owners.get(id).map(|(t, _, _)| t.as_str()).or_else(|| {
-            self.notes
-                .iter()
-                .find_map(|(t, n)| (n.id() == id).then_some(t.as_str()))
-        })
+        self.owners
+            .get(id)
+            .map(|owner| owner.tab.as_str())
+            .or_else(|| {
+                self.notes
+                    .iter()
+                    .find_map(|(t, n)| (n.id() == id).then_some(t.as_str()))
+            })
     }
 
     pub fn edit_note(
@@ -1303,16 +1328,26 @@ impl SharedDocument {
         view: gpui::EntityId,
         note: NoteDraft,
         cx: &mut Context<Self>,
-    ) -> NoteDraft {
-        self.owners
-            .insert(note.id().to_owned(), (tab.to_owned(), view, None));
+    ) -> Result<NoteDraft, (String, String)> {
+        if let Some(owner) = self.owners.get(note.id()).filter(|o| o.composing) {
+            return Err((owner.tab.clone(), note.id().to_owned()));
+        }
+        self.owners.insert(
+            note.id().to_owned(),
+            CardOwner {
+                tab: tab.to_owned(),
+                view,
+                pending: None,
+                composing: false,
+            },
+        );
         let live = self.notes.values().find(|n| n.id() == note.id()).cloned();
         if let Some(n) = &live {
             self.notes.insert(tab.to_owned(), n.clone());
             self.persist_drafts(cx);
         }
         cx.notify();
-        live.unwrap_or(note)
+        Ok(live.unwrap_or(note))
     }
 
     /// Why the newest edits are not protected. A write that lost to the new bytes of a running

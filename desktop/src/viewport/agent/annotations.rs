@@ -240,6 +240,16 @@ fn note_eligible(entity: &Entity) -> bool {
 }
 
 impl Viewer {
+    fn admit_note_update(&self, id: &str, cx: &gpui::App) -> Result<(), String> {
+        if self
+            .shared()
+            .is_some_and(|doc| doc.read(cx).note_pending(id))
+        {
+            return Err("Finish editing this note before updating it.".into());
+        }
+        Ok(())
+    }
+
     fn agent_edits(&self) -> Result<&PilotEdit, String> {
         self.document
             .as_ref()
@@ -525,9 +535,6 @@ impl Viewer {
                 done(json!({"comment": self.agent_comment(&entity)}))
             }
             "annotation.update_note" => {
-                if !self.flush_cards(false, window, cx) {
-                    return Err("The open notes could not be applied.".into());
-                }
                 let entity = self.agent_find(input)?;
                 if crate::pilot_edit::locked(&entity) {
                     return Err("This annotation is read-only.".into());
@@ -545,6 +552,7 @@ impl Viewer {
                 };
                 draft.text = text;
                 let id = entity.identity.id.clone();
+                self.admit_note_update(&id, cx)?;
                 if draft.sticky_note() {
                     self.agent_edit("annotation-note-updated", cx, |edits| {
                         edits.accept_sticky(draft)
@@ -568,6 +576,7 @@ impl Viewer {
                     let result = this
                         .update(cx, |viewer, cx| {
                             let prepared = prepared.map_err(|e| e.message)?;
+                            viewer.admit_note_update(&id, cx)?;
                             let change =
                                 viewer.agent_edit("annotation-note-updated", cx, |edits| {
                                     let before = edits.content();
