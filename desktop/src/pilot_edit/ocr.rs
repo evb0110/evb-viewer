@@ -7,7 +7,9 @@
 //! writes them onto the searchable copy. Saved ones are in those bytes, which the engine carries over,
 //! and a Save finds them again by their `/NM` name. The drafts a crash keeps are rebound to the new
 //! revision in the same commit.
-use super::{DuringSave, Error, PilotEdit, during_save, ensure_draft_directory, store_error};
+use super::{
+    CopyAttempt, DuringSave, Error, PilotEdit, during_save, ensure_draft_directory, store_error,
+};
 use crate::{
     engine, jobs,
     store::{
@@ -62,10 +64,26 @@ impl OcrBasis {
         };
         let path = &scratch.path;
         let copied = store::fsio::clone_new_working(&self.input, path).is_ok()
-            || match super::copy_version(&self.input, &fact, path, store::leaves_room, &wanted) {
-                Ok(false) if store::leaves_room(&jobs::root(), length) => return Err(changed()),
-                Err(e) if super::is_full_disk(&e.message) => false,
-                result => result?,
+            || match super::copy_version(
+                &self.input,
+                &fact,
+                None,
+                path,
+                store::leaves_room,
+                &wanted,
+            ) {
+                Ok(CopyAttempt::Copied) => true,
+                Ok(CopyAttempt::NoRoom) => false,
+                Ok(CopyAttempt::Interrupted | CopyAttempt::Stopped) => return Err(changed()),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+                    ) =>
+                {
+                    false
+                }
+                Err(e) => return Err(e.into()),
             };
         if !wanted() || Some(engine::file_revision(&self.input)?) != self.file_revision {
             return Err(changed());

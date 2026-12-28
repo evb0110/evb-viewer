@@ -4077,7 +4077,7 @@ fn ocr_accepts_the_background_copy_but_rechecks_the_proven_destination() {
             &revision,
             &candidate,
             || {
-                edits.document.keep_copy(|_, _| true).unwrap();
+                edits.keep_copy_with(&mut Default::default(), |_, _| true, |_| None);
                 assert!(copied(&edits));
                 if replace {
                     std::fs::write(&source, b"new file after proof").unwrap();
