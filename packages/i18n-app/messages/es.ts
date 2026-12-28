@@ -2385,6 +2385,8 @@ export default {
     },
     status: {
         saved: 'Guardado',
+        pageStart: 'Inicio de página',
+        pageEnd: 'Fin de página',
         noFileOpen: 'Ningún archivo abierto',
         unsavedChanges: 'Cambios sin guardar: haz clic para guardar',
         allSaved: 'Todos los cambios guardados',

@@ -2362,6 +2362,8 @@ export default {
     },
     status: {
         saved: 'Saved',
+        pageStart: 'Start of page',
+        pageEnd: 'End of page',
         noFileOpen: 'No file open',
         unsavedChanges: 'Unsaved changes – click to save',
         allSaved: 'All changes saved',

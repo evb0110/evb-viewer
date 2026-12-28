@@ -3143,6 +3143,12 @@ impl Viewer {
         {
             return false;
         }
+        if located.is_some()
+            && let Some(end) = document.text.match_end(&mark)
+            && let Some(doc) = &mut self.document
+        {
+            doc.text.search_caret(page, end);
+        }
         let moved = located.is_some_and(|hit| self.reveal_hit(page, hit));
         self.record(json!({"event": "search-revealed", "page": page,
             "located": located.is_some()}));

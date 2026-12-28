@@ -446,6 +446,38 @@ impl Run {
         })
     }
 
+    // Endpoints in logical order, even for a visually reversed run.
+    pub fn caret_edges(&self, zone: bool, mut emit: impl FnMut(Range<usize>, [f64; 4])) {
+        let [a, b, c, d, x, y] = self.matrix;
+        let edges = |l: f64, r: f64| {
+            [
+                x + c / 2. + a * l,
+                y + d / 2. + b * l,
+                x + c / 2. + a * r,
+                y + d / 2. + b * r,
+            ]
+        };
+        if zone {
+            let rtl = self.clusters.first().is_some_and(|cluster| cluster.rtl);
+            emit(
+                self.bytes.clone(),
+                if rtl { edges(1., 0.) } else { edges(0., 1.) },
+            );
+            return;
+        }
+        let mut start = 0.;
+        for cluster in &self.clusters {
+            let end = cluster.end;
+            let (l, r) = if cluster.rtl {
+                (end, start)
+            } else {
+                (start, end)
+            };
+            emit(cluster.bytes.clone(), edges(l, r));
+            start = end;
+        }
+    }
+
     fn quad(&self, start: f64, end: f64) -> [f64; 8] {
         let [a, b, c, d, x, y] = self.matrix;
         let (l, r) = (x + a * start, x + a * end);

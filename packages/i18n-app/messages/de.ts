@@ -2408,6 +2408,8 @@ export default {
     },
     status: {
         saved: 'Gespeichert',
+        pageStart: 'Seitenanfang',
+        pageEnd: 'Seitenende',
         noFileOpen: 'Keine Datei geöffnet',
         unsavedChanges: 'Ungespeicherte Änderungen – zum Speichern klicken',
         allSaved: 'Alle Änderungen gespeichert',

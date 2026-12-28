@@ -3372,3 +3372,88 @@ fn partial_painted_cluster_is_not_a_whole_selection() {
     assert!(!layer.select_accessible((1, 0), (1, 2)));
     assert_eq!(layer.copy_text(), "");
 }
+
+pub(crate) fn keyboard_page(rows: &[&str]) -> layer::Layer {
+    let mut widths = json!({});
+    let items: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            for ch in row.chars() {
+                widths[ch.to_string()] = json!(500);
+            }
+            json!({"str":row, "dir":"ltr", "fontName":"f", "spaceWidth":5.,
+        "transform":[10.,0.,0.,10.,20.,700.-20.*i as f64],
+        "width":row.graphemes(true).count() as f64*5., "height":10., "hasEOL": i+1<rows.len()})
+        })
+        .collect();
+    let data =
+        json!({"kind":"text","content":{"items":items,"styles":{"f":{"charWidths":widths}}}});
+    let mut text = layer::Layer::default();
+    text.place([placed(1)].into_iter());
+    text.request(1, 1);
+    text.receive(
+        1,
+        Some(layer::PageData::Text(Inventory::from_data(data).unwrap())),
+    );
+    text
+}
+
+fn extend_page(text: &mut layer::Layer, key: &str, word: bool) -> String {
+    text.keyboard_select(key, word, placed(1).bounds).unwrap();
+    text.copy_text()
+}
+
+#[test]
+fn keyboard_selection_keeps_marks_and_mixed_runs_in_copy_order() {
+    for letter in ["ܐܲ", "بَ"] {
+        let row = format!("{letter}abc");
+        let mut text = keyboard_page(&[&row]);
+        assert_eq!(extend_page(&mut text, "left", false), letter);
+        assert_eq!(extend_page(&mut text, "left", false), format!("{letter}a"));
+        assert_eq!(extend_page(&mut text, "end", false), row);
+        assert_eq!(extend_page(&mut text, "left", false), row);
+        assert_eq!(text.page_limit(), Some("status.pageEnd"));
+        assert_eq!(extend_page(&mut text, "home", false), "");
+        assert_eq!(text.page_limit(), None);
+    }
+}
+
+#[test]
+fn keyboard_selection_reverses_at_the_reader_caret_and_skips_spaces() {
+    let mut text = keyboard_page(&["Alpha Beta Gamma"]);
+    assert!(text.select_accessible((1, 6), (1, 10)));
+    assert_eq!(extend_page(&mut text, "left", true), "");
+    assert_eq!(extend_page(&mut text, "left", false), " ");
+    assert_eq!(extend_page(&mut text, "left", true), "Alpha ");
+    assert_eq!(extend_page(&mut text, "right", true), " ");
+    assert_eq!(extend_page(&mut text, "right", true), "Beta");
+    text.clear();
+    text.search_caret(1, 10);
+    assert_eq!(extend_page(&mut text, "right", true), " Gamma");
+}
+
+#[test]
+fn keyboard_selection_remembers_column_across_short_rows() {
+    let mut text = keyboard_page(&["abcdef", "x", "123456"]);
+    assert!(text.select_accessible((1, 4), (1, 4)));
+    assert_eq!(extend_page(&mut text, "down", false), "ef\nx");
+    assert_eq!(extend_page(&mut text, "down", false), "ef\nx\n1234");
+    assert_eq!(extend_page(&mut text, "up", false), "ef\nx");
+    assert_eq!(extend_page(&mut text, "home", false), "ef\n");
+    assert_eq!(extend_page(&mut text, "end", false), "ef\nx");
+}
+
+#[test]
+fn keyboard_selection_keeps_djvu_zones_whole() {
+    let mut text = djvu_layer(djvu_page(
+        [612, 792],
+        "The fox",
+        &[
+            ("word", 0, "The", [50., 700., 110., 720.]),
+            ("word", 0, "fox", [120., 700., 180., 720.]),
+        ],
+    ));
+    assert_eq!(extend_page(&mut text, "right", false), "The");
+    assert_eq!(extend_page(&mut text, "right", true), "The fox");
+}

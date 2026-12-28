@@ -9,6 +9,7 @@
 //! with their destination action, figures by their alternate text and text
 //! runs. Untagged pages use the selection geometry in logical reading order.
 //! Pages without text say so without inventing structure.
+mod keyboard;
 mod link;
 mod reading;
 pub(in crate::selection) mod structure;
@@ -418,6 +419,7 @@ pub(crate) struct Layer {
     /// document has text to read, but no structure, notes or links.
     pub djvu_turns: Option<Arc<BTreeMap<u32, u16>>>,
     range: Option<(End, End)>,
+    keyboard: keyboard::Navigation,
     drag: Option<Drag>,
     focused_link: Option<LinkKey>,
     // GPUI's debug tree omits the AccessKit node's active descendant. Share
@@ -1099,6 +1101,7 @@ impl Layer {
         self.unread.clear();
         self.streamed_all = false;
         let anchor = self.hit(position);
+        self.keyboard = Default::default();
         self.range = anchor.map(|anchor| {
             let State::Ready(text) = &self.pages[&anchor.page].state else {
                 return (anchor, anchor);
@@ -1189,6 +1192,8 @@ impl Layer {
     }
 
     fn set_focus(&mut self, anchor: End, focus: End) {
+        self.keyboard.column = None;
+        self.keyboard.limit = None;
         self.range = Some((anchor, focus));
         self.streamed_all = false;
         let pages = anchor.page.min(focus.page)..=anchor.page.max(focus.page);
@@ -1214,6 +1219,7 @@ impl Layer {
 
     pub fn clear(&mut self) {
         self.end();
+        self.keyboard = Default::default();
         self.range = None;
         self.retained.clear();
         self.deferred.clear();
@@ -1285,6 +1291,7 @@ impl Layer {
         self.deferred.clear();
         self.unread.clear();
         self.streamed_all = false;
+        self.keyboard = Default::default();
         self.range = Some((
             End {
                 page: first,
@@ -1315,6 +1322,7 @@ impl Layer {
         self.deferred.clear();
         self.unread.clear();
         self.streamed_all = true;
+        self.keyboard = Default::default();
         self.range = Some((
             End { page: 1, offset: 0 },
             End {

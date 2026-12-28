@@ -2394,6 +2394,8 @@ export default {
     },
     status: {
         saved: 'Opgeslagen',
+        pageStart: 'Begin van pagina',
+        pageEnd: 'Einde van pagina',
         noFileOpen: 'Geen bestand geopend',
         unsavedChanges: 'Niet-opgeslagen wijzigingen – klik om op te slaan',
         allSaved: 'Alle wijzigingen opgeslagen',

@@ -2401,6 +2401,8 @@ export default {
     },
     status: {
         saved: 'Enregistré',
+        pageStart: 'Début de page',
+        pageEnd: 'Fin de page',
         noFileOpen: 'Aucun fichier ouvert',
         unsavedChanges: 'Modifications non enregistrées : cliquez pour enregistrer',
         allSaved: 'Toutes les modifications sont enregistrées',

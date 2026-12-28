@@ -5767,7 +5767,9 @@ mod tests {
             cx.simulate_input(page);
         };
 
-        open_and_type(cx, "3");
+        open_and_type(cx, "2");
+        cx.simulate_keystrokes("shift-left");
+        cx.simulate_input("3");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -5792,6 +5794,90 @@ mod tests {
             assert!(viewer.controls.page_editor_field().is_none());
             assert!(viewer.focus.is_focused(window));
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn keyboard_selection_with_highlighter_waits_for_an_explicit_mark(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("keyboard-selection", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, cx| {
+                window.focus(&viewer.focus, cx);
+                viewer.arm(crate::viewport::editor::Tool::Highlight, cx);
+                let doc = viewer.document.as_mut().unwrap();
+                let placement = doc.text.placement(1);
+                doc.text = crate::selection::tests::keyboard_page(&["Alpha Beta"]);
+                if let Some(place) = placement {
+                    doc.text.place(std::iter::once(place));
+                }
+                assert!(doc.text.select_accessible((1, 0), (1, 0)));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("shift-right shift-right");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert_eq!(viewer.selected_text_for_test(), "Al");
+                let marks = |v: &crate::viewport::Viewer| {
+                    v.document
+                        .as_ref()
+                        .unwrap()
+                        .edits
+                        .as_ref()
+                        .unwrap()
+                        .live()
+                        .count()
+                };
+                assert_eq!(marks(viewer), 0);
+                viewer.mark_selection(Action::Highlight, cx);
+                assert_eq!(marks(viewer), 1);
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn keyboard_selection_repeats_on_a_dense_page(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("dense-selection", cx);
+        let row = "abcd ".repeat(20);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                window.focus(&viewer.focus, cx);
+                let doc = viewer.document.as_mut().unwrap();
+                let place = doc.text.placement(1).unwrap();
+                doc.text = crate::selection::tests::keyboard_page(&[row.as_str(); 200]);
+                doc.text.place(std::iter::once(place));
+                assert!(doc.text.select_accessible((1, 0), (1, 0)));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        let frame = |cx: &mut gpui::VisualTestContext, key: &str| {
+            cx.simulate_keystrokes(key);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        frame(cx, "shift-right");
+        for keys in [["shift-right", "shift-left"], ["down", "up"]] {
+            let start = std::time::Instant::now();
+            for _ in 0..40 {
+                for key in keys {
+                    frame(cx, key);
+                }
+            }
+            eprintln!("{keys:?} mean frame {:?}", start.elapsed() / 80);
+            assert_eq!(cx.read(|cx| view.read(cx).selected_text_for_test()), "a");
+        }
+        frame(cx, "escape");
+        assert!(
+            cx.read(|cx| view.read(cx).selected_text_for_test())
+                .is_empty()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

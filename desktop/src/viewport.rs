@@ -3826,8 +3826,43 @@ impl Viewer {
             cx.notify();
             return;
         }
-        // Local text and composition never enter the document shortcuts or log.
         let modifiers = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        let word = if cfg!(target_os = "macos") {
+            modifiers.alt && !modifiers.control
+        } else {
+            modifiers.control && !modifiers.alt
+        };
+        if modifiers.shift
+            && !modifiers.platform
+            && !modifiers.function
+            && !event.prefer_character_input
+            && !self.editor.composing()
+            && self.editor.selected.is_empty()
+            && !self.controls.entering_page()
+            && ((!modifiers.alt
+                && !modifiers.control
+                && matches!(key, "up" | "down" | "home" | "end" | "left" | "right"))
+                || (word && matches!(key, "left" | "right")))
+            && let Some(area) = self.page_hitbox.as_ref().map(|area| area.bounds)
+            && let Some(doc) = &mut self.document
+            && !doc.text.dragging()
+            && doc.text.focused_link().is_none()
+            && let Some(p) = doc.text.keyboard_select(key, word, area)
+        {
+            let delta = |v: Pixels, lo: Pixels, hi: Pixels| {
+                f64::from(f32::from(v) - f32::from(v).clamp(lo.into(), hi.into()))
+            };
+            let dx = delta(p.x, area.left(), area.right());
+            let dy = delta(p.y, area.top(), area.bottom());
+            if dx != 0. || dy != 0. {
+                self.scroll_by(dx, dy);
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        // Local text and composition never enter the document shortcuts or log.
         if self.editor.composing()
             || self.document.is_none()
             || modifiers.alt
@@ -6768,6 +6803,22 @@ impl Render for Viewer {
             .children(self.note_marker_tooltip(window, cx))
             .children(self.link_tooltip(window, cx))
             .children(self.fullscreen_page_editor(window, cx))
+            .children(
+                self.document
+                    .as_ref()
+                    .and_then(|doc| doc.text.page_limit())
+                    .map(|key| {
+                        div()
+                            .id("selection-page-limit")
+                            .absolute()
+                            .h(px(0.))
+                            .overflow_hidden()
+                            .message(
+                                Voice::Status,
+                                cx.global::<Settings>().active.strings.text(key).to_owned(),
+                            )
+                    }),
+            )
             .children(self.page_entry_mark(cx))
             .children(self.capture_controls(theme, cx))
             .children(self.capture_flash(theme));

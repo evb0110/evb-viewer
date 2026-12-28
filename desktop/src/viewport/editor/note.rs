@@ -2283,7 +2283,9 @@ mod tests {
             });
             window.draw(cx).clear(cx);
         });
-        cx.simulate_input("First note");
+        cx.simulate_input("First notx");
+        cx.simulate_keystrokes("shift-left");
+        cx.simulate_input("e");
         cx.run_until_parked();
 
         // While note #1 is open, tools/menus/page commands stay enabled (not blocked).
