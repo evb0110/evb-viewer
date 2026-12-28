@@ -1674,32 +1674,12 @@ pub fn load_instances(cx: &mut App) {
     };
     match providers::load_resolved(&profile) {
         Ok((instances, remapped)) => {
+            // A remapped ID always also names its driver's own default slot.
             if !assistant.selected_confirmed
                 && let Some(sel) = assistant.selected.clone()
+                && remapped.iter().any(|(old, _)| old == &sel)
             {
-                let mut targets: Vec<String> = remapped
-                    .into_iter()
-                    .filter(|(f, _)| f == &sel)
-                    .map(|(_, t)| t)
-                    .collect();
-                if !targets.is_empty() {
-                    if instances.iter().any(|i| i.id == sel) {
-                        targets.push(sel.clone());
-                    }
-                    if targets.len() == 1 {
-                        let target = targets.remove(0);
-                        assistant.selected = Some(target.clone());
-                        assistant.selected_confirmed = true;
-                        if !assistant.choices.contains_key(&target)
-                            && let Some(choice) = assistant.choices.get(&sel).cloned()
-                        {
-                            assistant.choices.insert(target, choice);
-                        }
-                        persist_preferences(assistant);
-                    } else {
-                        assistant.forget_choice(|used| used == sel);
-                    }
-                }
+                assistant.forget_choice(|used| used == sel);
             }
             // Also one that left the file in another way.
             assistant.forget_choice(|used| !instances.iter().any(|i| i.id == used));
