@@ -508,7 +508,8 @@ impl Divider {
             let start = a.max(((left + l) * w).div_ceil(sw));
             let end = b.min((left + r) * w / sw);
             self.divider_rows[row].1 = (clean && start < end).then_some((start, end));
-            *limit = left + l..left + r;
+            // Interpolated knots must stay inside both the dark run and the colour check.
+            *limit = (left + l).max(proposed.start)..(left + r).min(proposed.end);
             widths[row] = widths[row].max(r - l);
         }
         // A single stair step may move by one grid cell. Sustained widening is a contact.
