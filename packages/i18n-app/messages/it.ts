@@ -2921,6 +2921,7 @@ export default {
             incompleteOriginal: 'Questo file è danneggiato e potrebbe contenere ancora pagine che qui mancano. Scegli un altro nome.',
             nameTaken: 'Esiste già un file con questo nome. Scegli un altro nome.',
             reservedTarget: 'Non è possibile salvare il file in questa posizione. Scegli un’altra cartella.',
+            signatureUnknown: 'Non è possibile stabilire se questo file è firmato. Scegli un altro nome e l’originale resterà com’è.',
             chooseName: 'Scegli un nuovo nome di file per salvare una copia.',
             noPendingEdits: 'Non ci sono modifiche in sospeso da salvare.',
             reopenFailed: 'Il file è stato salvato, ma non è stato possibile riaprirlo.',

@@ -2938,6 +2938,7 @@ export default {
             incompleteOriginal: 'Ce fichier est endommagé et contient peut-être encore des pages absentes ici. Choisissez un autre nom.',
             nameTaken: 'Un fichier portant ce nom existe déjà à cet endroit. Choisissez un autre nom.',
             reservedTarget: 'Le fichier ne peut pas être enregistré à cet emplacement. Choisissez un autre dossier.',
+            signatureUnknown: 'Impossible de savoir si ce fichier est signé. Choisissez un autre nom et l’original restera tel quel.',
             chooseName: 'Choisissez un nouveau nom de fichier pour enregistrer une copie.',
             noPendingEdits: 'Aucune modification en attente d’enregistrement.',
             reopenFailed: 'Le fichier a été enregistré mais n’a pas pu être rouvert.',

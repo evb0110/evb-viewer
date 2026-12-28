@@ -2880,6 +2880,7 @@ export default {
             incompleteOriginal: 'That file is damaged and may still hold pages that are missing here. Choose another name.',
             nameTaken: 'A file with this name is already there. Choose another name.',
             reservedTarget: 'The file cannot be saved there. Choose another folder.',
+            signatureUnknown: 'Could not check whether this file is signed. Choose a new name to keep the original safe.',
             chooseName: 'Choose a new file name to save a copy.',
             noPendingEdits: 'There are no pending edits to save.',
             reopenFailed: 'The file was saved but could not reopen.',

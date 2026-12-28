@@ -673,6 +673,9 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
         let directory = DocumentDirectory::open(&store, case).unwrap();
         let (mut edits, notes) =
             PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+        if case != "inconclusive" {
+            edits.unsigned_fixture();
+        }
         // The inert reader never reports the blank PDF's annotation inventory.
         // Finish that read before clicking Save or Save As in the status bar.
         let revision = crate::engine::file_revision(&edits.working().unwrap().path).unwrap();
@@ -705,7 +708,7 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
                 cx.run_until_parked();
                 assert_eq!(fs::read(&source).unwrap(), original);
                 assert_eq!(
-                    cx.read(|cx| view.read(cx).edit_snapshot().unwrap().1.dirty()),
+                    cx.read(|cx| view.read(cx).shared().unwrap().read(cx).dirty()),
                     cancel
                 );
                 assert_eq!(copy.exists(), !cancel);
@@ -4000,6 +4003,7 @@ fn an_older_save_that_fails_leaves_the_newer_choice_of_a_copy(cx: &mut gpui::Tes
         let directory = DocumentDirectory::open(&store, case).unwrap();
         let (mut edits, notes) =
             PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+        edits.unsigned_fixture();
         edits.import(vec![], "").unwrap();
         let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
         let shared = cx.update(|cx| document::recovered(source.clone(), edits, notes, cx));
@@ -4135,6 +4139,7 @@ fn an_older_save_that_succeeds_keeps_a_newer_save_as_failure_and_retry(
     let directory = DocumentDirectory::open(&store, "older-save-succeeds").unwrap();
     let (mut edits, notes) =
         PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+    edits.unsigned_fixture();
     edits.import(vec![], "").unwrap();
     let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
     let shared = cx.update(|cx| document::recovered(source.clone(), edits, notes, cx));

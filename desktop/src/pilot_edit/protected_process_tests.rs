@@ -14,6 +14,8 @@ use std::{
 /// The user password of the protected fixtures: no store file, draft or log may ever hold it.
 const SENTINEL: &str = "Sentinel-Pw-7f3a";
 
+const MARK: [[f64; 8]; 1] = [[30., 130., 200., 130., 30., 100., 200., 100.]];
+
 fn root(name: &str) -> (PathBuf, Store) {
     let docs = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap()).join(name);
     fs::create_dir_all(&docs).unwrap();
@@ -40,26 +42,12 @@ fn plain(path: &Path, broken: bool) {
             content.len()
         ));
     }
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (index, object) in objects.iter().enumerate() {
-        offsets.push(pdf.len());
-        pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+    super::page_process_tests::write_pdf(path, objects);
+    if broken {
+        let pdf = fs::read_to_string(path).unwrap();
+        let (body, _) = pdf.split_once("startxref\n").unwrap();
+        fs::write(path, format!("{body}startxref\n0\n%%EOF\n")).unwrap();
     }
-    let xref = pdf.len();
-    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
-    for offset in offsets {
-        pdf.extend(format!("{offset:010} 00000 n \n").bytes());
-    }
-    let start = if broken { 0 } else { xref };
-    pdf.extend(
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n",
-            objects.len() + 1
-        )
-        .bytes(),
-    );
-    fs::write(path, pdf).unwrap();
 }
 
 /// `qpdf --encrypt`: AES-256 with `user` (empty for restrictions alone) and an owner password.
@@ -190,13 +178,7 @@ fn a_protected_pdf_opens_with_its_password_and_the_password_stays_out_of_the_sto
         .import(PilotEdit::read_annotations(&copy).unwrap(), &revision)
         .unwrap();
     let pages = boxes(&copy);
-    edits
-        .highlight(
-            0,
-            pages[0],
-            &[[30., 130., 200., 130., 30., 100., 200., 100.]],
-        )
-        .unwrap();
+    edits.highlight(0, pages[0], &MARK).unwrap();
     let permit = Arc::new(());
     edits
         .clone()
@@ -305,13 +287,7 @@ fn a_direct_encrypt_dictionary_opens_displays_and_saves() {
     edits
         .import(PilotEdit::read_annotations(&copy).unwrap(), &revision)
         .unwrap();
-    edits
-        .highlight(
-            0,
-            pages[0],
-            &[[30., 130., 200., 130., 30., 100., 200., 100.]],
-        )
-        .unwrap();
+    edits.highlight(0, pages[0], &MARK).unwrap();
     edits.save(None, &revision, &pages).unwrap();
     assert!(!encrypted(&source));
     assert!(text(&source).contains("Page number 1"));
@@ -385,23 +361,14 @@ fn marked(source: &Path, edits: &mut PilotEdit, delete: bool) -> (String, Arc<[P
             .import(PilotEdit::read_annotations(&current).unwrap(), &revision)
             .unwrap();
     }
-    edits
-        .highlight(
-            0,
-            pages[0],
-            &[[30., 130., 200., 130., 30., 100., 200., 100.]],
-        )
-        .unwrap();
+    edits.highlight(0, pages[0], &MARK).unwrap();
     (revision, pages)
 }
 
 fn assert_marked(path: &Path) {
-    assert!(
-        PilotEdit::read_annotations(path)
-            .unwrap()
-            .iter()
-            .any(|note| note.kind == crate::history::annotations::Kind::TextMarkup)
-    );
+    use crate::history::annotations::Kind;
+    let notes = PilotEdit::read_annotations(path).unwrap();
+    assert!(notes.iter().any(|note| note.kind == Kind::TextMarkup));
 }
 
 fn check_signed_save(source: &Path, mut edits: PilotEdit, delete: bool) {
@@ -430,12 +397,8 @@ fn check_signed_save(source: &Path, mut edits: PilotEdit, delete: bool) {
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn ordinary_save_preserves_signed_originals_even_after_deleting_the_signature_page() {
-    for delete in [false, true] {
-        let (docs, store) = root(if delete {
-            "signed-delete"
-        } else {
-            "signed-mark"
-        });
+    for (name, delete) in [("signed-mark", false), ("signed-delete", true)] {
+        let (docs, store) = root(name);
         let source = docs.join("signed.pdf");
         signature_field(&source, true);
         check_signed_save(&source, PilotEdit::new(source.clone(), Some(store)), delete);
@@ -509,13 +472,7 @@ fn a_cut_off_pdf_opens_as_an_incomplete_copy_that_never_replaces_it() {
     edits
         .import(PilotEdit::read_annotations(&copy).unwrap(), &revision)
         .unwrap();
-    edits
-        .highlight(
-            0,
-            pages[0],
-            &[[30., 130., 200., 130., 30., 100., 200., 100.]],
-        )
-        .unwrap();
+    edits.highlight(0, pages[0], &MARK).unwrap();
     // A plain Save, Repair PDF and Save, and a Save As that names the original.
     for (save_as, repair, code) in [
         (None, false, "save-as"),

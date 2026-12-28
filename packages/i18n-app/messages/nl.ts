@@ -2925,6 +2925,8 @@ export default {
             incompleteOriginal: 'Dit bestand is beschadigd en bevat misschien nog pagina’s die hier ontbreken. Kies een andere naam.',
             nameTaken: 'Er staat al een bestand met deze naam. Kies een andere naam.',
             reservedTarget: 'Het bestand kan daar niet worden opgeslagen. Kies een andere map.',
+            signatureUnknown:
+                'Het is niet vast te stellen of dit bestand is ondertekend. Kies een andere naam, dan blijft het origineel zoals het is.',
             chooseName: 'Kies een nieuwe bestandsnaam om een kopie op te slaan.',
             noPendingEdits: 'Er zijn geen wijzigingen die nog moeten worden opgeslagen.',
             reopenFailed: 'Het bestand is opgeslagen, maar kon niet opnieuw worden geopend.',

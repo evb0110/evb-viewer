@@ -16833,6 +16833,7 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
     // The test's reader reads no annotations, and Save As waits for them.
     let revision = crate::engine::file_revision(&working.path).unwrap();
     recovered.edits.import(vec![], &revision).unwrap();
+    recovered.edits.unsigned_fixture();
     let shared = cx.update(|cx| {
         let options = test_session(cx);
         cx.global_mut::<Session>().profile = Some(root.clone());

@@ -132,7 +132,7 @@ impl SharedDocument {
         let name = pdf_name(&self.destination())?;
         let other = if self.pages_missing {
             name_with_suffix(&name, "-repaired").ok()
-        } else if self.protected {
+        } else if self.protected || self.requires_save_as {
             self.published_path().and_then(|path| {
                 let own = path.to_owned();
                 reach::within(path, reach::BRIEF, move || copy_name(&own))

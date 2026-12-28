@@ -466,6 +466,8 @@ impl Editor {
                     | crate::engine::UserReason::TextBoxMoved
                     | crate::engine::UserReason::FreeTextDraftKept
                     | crate::engine::UserReason::PictureLost(_)
+                    | crate::engine::UserReason::SignedOriginal
+                    | crate::engine::UserReason::SignatureUnknown
                     | crate::engine::UserReason::ChangeUncertain
             )
         );
@@ -2782,6 +2784,11 @@ impl Viewer {
                     Err(error) => {
                         if repick {
                             viewer.pick_save_as(None, receipt.take(), cx);
+                            if error.user_reason.is_some() {
+                                viewer
+                                    .editor
+                                    .feedback_error("errors.save.chooseName", &error);
+                            }
                         } else {
                             viewer.show_save_failure(&error, failed, cx);
                         }

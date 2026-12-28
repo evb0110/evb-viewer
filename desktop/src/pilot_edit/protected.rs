@@ -82,17 +82,14 @@ impl Drop for Secret {
     }
 }
 
-/// `isSourceSignedOrInconclusive`: a signature, or a probe that could not tell, protects the original.
-pub(super) fn signed_or_inconclusive(path: &Path) -> bool {
-    let Ok(scratch) = Scratch::create() else {
-        return true;
-    };
+/// An unavailable engine or incomplete report cannot clear a file for replacement.
+pub(super) fn signed(path: &Path) -> Option<bool> {
+    let scratch = Scratch::create().ok()?;
     let job =
         json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": 0}});
     engine::run(&[path], &scratch, job)
         .ok()
         .and_then(|result| result.report["data"]["isSigned"].as_bool())
-        .unwrap_or(true)
 }
 
 /// What one attempt to open a protected PDF found.
@@ -204,7 +201,7 @@ impl PilotEdit {
                 // may lack, needs Save As.
                 let protected = if matches!(kind, PreparedOpen::Incomplete) {
                     directory.protect_incomplete_original(source)
-                } else if signed_or_inconclusive(prepared) {
+                } else if signed(prepared) != Some(false) {
                     directory.protect_signed_original(source)
                 } else {
                     Ok(())
@@ -223,7 +220,14 @@ impl PilotEdit {
             }
         }
         let mut edits = Self::new(PathBuf::from(source), Some(store.clone()));
-        Arc::make_mut(&mut edits.history).set_revision(super::history_revision(&directory));
+        let revision = super::history_revision(&directory);
+        Arc::make_mut(&mut edits.history).set_revision(revision);
+        if directory.state().protected_original.is_none() {
+            edits
+                .document
+                .unsigned
+                .store(revision, std::sync::atomic::Ordering::Relaxed);
+        }
         *edits.document.hold() = Some(directory);
         Ok(edits)
     }

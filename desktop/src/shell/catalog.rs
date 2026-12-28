@@ -202,6 +202,8 @@ impl NoticeText {
             UserReason::HistoryBusy => Self::Key("errors.annotation.historyBusy"),
             UserReason::HistoryAfterSave => Self::Key("errors.annotation.historyAfterSave"),
             UserReason::HistoryFileChanged => Self::Key("errors.annotation.historyFileChanged"),
+            UserReason::SignedOriginal => Self::Key("errors.save.signedOriginal"),
+            UserReason::SignatureUnknown => Self::Key("errors.save.signatureUnknown"),
             UserReason::SaveReadingAnnotations => Self::Key("errors.save.readingAnnotations"),
             UserReason::AnnotationsUnreadable => {
                 Self::Key("annotations.inventoryIncompleteDocumentParseFailure")
@@ -757,6 +759,8 @@ mod tests {
             UserReason::HistoryBusy,
             UserReason::HistoryAfterSave,
             UserReason::HistoryFileChanged,
+            UserReason::SignedOriginal,
+            UserReason::SignatureUnknown,
             UserReason::SaveReadingAnnotations,
             UserReason::AnnotationsUnreadable,
             UserReason::SaveApplyingOcr,

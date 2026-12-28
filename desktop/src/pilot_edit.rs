@@ -37,7 +37,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -242,6 +242,10 @@ struct Slot {
     /// The file is a result in the old app's own folder that the store could not take over. The reader
     /// never chose that place, so it is unsaved and only Save As writes it.
     unplaced: AtomicBool,
+    /// Revision checked together with its destination. Zero means neither is known to be unsigned.
+    unsigned: AtomicU64,
+    #[cfg(test)]
+    unsigned_fixture: AtomicBool,
 }
 
 /// What a view needs of a document's directory.
@@ -1679,6 +1683,9 @@ impl PilotEdit {
                 copied: Default::default(),
                 uncertain: Default::default(),
                 unplaced: Default::default(),
+                unsigned: Default::default(),
+                #[cfg(test)]
+                unsigned_fixture: Default::default(),
                 opened,
                 originals: Default::default(),
                 store,
@@ -1839,6 +1846,13 @@ impl PilotEdit {
         {
             stderr_line!("evb-viewer-next: cannot describe the open file: {error}");
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unsigned_fixture(&self) {
+        self.document
+            .unsigned_fixture
+            .store(true, Ordering::Relaxed);
     }
 
     #[cfg(test)]
@@ -4007,6 +4021,77 @@ fn keep_incomplete_original(
     Ok(())
 }
 
+/// A page edit can remove the signature from the working copy. Ask the original too, even when
+/// the reader picked it under another name. A failed probe refuses just this attempt.
+fn check_signature(
+    document: &mut DocumentDirectory,
+    slot: &Slot,
+    state: &store::directory::State,
+    input: &Path,
+    save_as: Option<&Path>,
+) -> Result<(), Error> {
+    use store::{signed, witness};
+    let Some(destination) = state.destination.as_deref().map(Path::new) else {
+        return Ok(());
+    };
+    if state.protected_original.is_some() {
+        // The store checks the name and aliases of an already protected original on Save As.
+        return if save_as.is_some() {
+            Ok(())
+        } else {
+            Err(Error::new(
+                "save-as",
+                "Choose a new file name to save a copy.",
+            ))
+        };
+    }
+    #[cfg(test)]
+    if slot.unsigned_fixture.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let baseline = state.baseline.as_deref();
+    let unsigned = if let Some(target) = save_as {
+        if !signed::is_same(target, &signed::capture_opened(destination, baseline)) {
+            return Ok(());
+        }
+        0
+    } else {
+        slot.unsigned.load(Ordering::Relaxed)
+    };
+    if unsigned == history_revision(document) {
+        return Ok(());
+    }
+    let original = save_as.unwrap_or(destination);
+    let current = state.current.as_ref().and_then(|r| r.witness.as_deref());
+    let mut answer = protected::signed(input);
+    // A private copy of the baseline already answered. Password-protected inputs were checked
+    // on the decrypted bytes at open, before any edits, and cannot be queried without a password.
+    if answer == Some(false)
+        && unsigned == 0
+        && input != original
+        && !document.snapshot().opened_decrypted()
+        && (save_as.is_some() || (baseline.is_some() && !witness::same(current, baseline)))
+    {
+        answer = protected::signed(original);
+    }
+    let reason = match answer {
+        Some(false) => return Ok(()),
+        Some(true) => {
+            document
+                .protect_signed_original(destination)
+                .map_err(store_error)?;
+            engine::UserReason::SignedOriginal
+        }
+        None => engine::UserReason::SignatureUnknown,
+    };
+    let code = if save_as.is_some() {
+        "signed-original"
+    } else {
+        "save-as"
+    };
+    Err(Error::new(code, "Choose a new file name to save a copy.").with_reason(reason))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn publish(
     document: &mut DocumentDirectory,
@@ -4061,6 +4146,9 @@ fn publish(
     let state = document.state();
     let expected = state.current.as_ref().map(|current| current.id);
     let input = base.path.clone();
+    if let Err(error) = check_signature(document, slot, &state, &input, save_as) {
+        return (Outcome::Unwritten, Err(error), Vec::new());
+    }
     // Before the bytes lose them.
     *kept_pictures = keep_pictures(&input, pictures);
     // After a refused publication the working revision already holds every edit: publish it as it is.
@@ -4075,21 +4163,6 @@ fn publish(
             // reader looks, `normalizePdfAppendBase`): the edits go on the repaired copy, as the open of a
             // file it cannot read does. A signed or unknown original is not rewritten in place.
             Err(error) if error.code == "corrupt-xref" => {
-                if save_as.is_none() && protected::signed_or_inconclusive(&input) {
-                    if let Some(destination) = &state.destination
-                        && let Err(error) = document.protect_signed_original(Path::new(destination))
-                    {
-                        return (Outcome::Unwritten, Err(store_error(error)), Vec::new());
-                    }
-                    return (
-                        Outcome::Unwritten,
-                        Err(Error::new(
-                            "save-as",
-                            "Choose a new file name to save a copy.",
-                        )),
-                        Vec::new(),
-                    );
-                }
                 let repaired = match protected::repaired_copy(&input, Some(pages.len()), &|| false)
                 {
                     Ok(repaired) => repaired,
@@ -4212,6 +4285,13 @@ fn publish(
             acknowledgment_error,
             ..
         }) => {
+            // An annotation Save adds no signature. A page operation gets a new revision.
+            let checked = if save_as.is_none() {
+                history_revision(document)
+            } else {
+                0
+            };
+            slot.unsigned.store(checked, Ordering::Relaxed);
             slot.replaced.store(false, Ordering::Relaxed);
             let kept_path = kept_original.as_ref().map(|kept| kept.kept.clone());
             if let Some(kept) = kept_original {
