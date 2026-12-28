@@ -788,6 +788,14 @@ export default {
         noModelsFound: 'Keine Modelle gefunden',
         showMore: 'Mehr anzeigen',
         showLess: 'Weniger anzeigen',
+        effortNone: 'Keine',
+        effortOff: 'Aus',
+        effortMinimal: 'Minimal',
+        effortLow: 'Niedrig',
+        effortMedium: 'Mittel',
+        effortHigh: 'Hoch',
+        effortExtraHigh: 'Sehr hoch',
+        effortMax: 'Maximal',
         effortDefault: 'Standard',
         noEffortLevels: 'Keine Denkstufen',
         selectInstance: 'Instanz auswählen',
@@ -2820,8 +2828,15 @@ export default {
         restartingStatus: 'Neustart für das Update...',
         retryStatus: 'Update wiederholen',
         restartHeldTitle: 'Neustart verschoben',
-        restartHeldDescription:
-            'EVB Viewer bleibt geöffnet, weil ein Teil Ihrer Arbeit nicht gespeichert werden konnte. Speichern Sie Ihre Dokumente und starten Sie dann zum Aktualisieren neu.',
+        restartHeldDescription: 'Es liefen noch andere Aufgaben. Wenn sie erledigt sind, schließen Sie diesen Hinweis und starten Sie neu.',
+        draftPending:
+            'In EVB Assistant blieb eine Nachricht ungesendet. Senden oder löschen Sie die Nachricht, schließen Sie diesen Hinweis und starten Sie neu.',
+        draftOff:
+            'EVB Assistant ist aus. Eine Nachricht blieb ungesendet. Schalten Sie ihn ein und senden oder löschen Sie die Nachricht. Schließen Sie den Hinweis und starten Sie neu.',
+        combinePending:
+            'Die Liste enthielt noch Dateien. Führen Sie diese zusammen oder leeren Sie die Liste. Schließen Sie dann den Hinweis und starten Sie neu.',
+        draftNotKept:
+            'Einige Änderungen konnten nicht gespeichert werden. Speichern Sie das Dokument, schließen Sie diesen Hinweis und starten Sie neu.',
         appliedTitle: 'Auf {version} aktualisiert',
         appliedDescription: 'Das Update wurde installiert.',
     },
@@ -3133,6 +3148,8 @@ export default {
         annotation: {
             gone: 'Diese Anmerkung ist nicht mehr vorhanden.',
             lockedNote: 'Dieser Kommentar ist in der Datei gesperrt. Er kann hier gelesen, aber nicht geändert werden.',
+            unmatchedNote: 'Diese Notiz konnte nicht mehr zugeordnet werden und wurde deshalb nicht gelöscht.',
+            keptThread: 'Bei der Wiederherstellung wurde ein Kommentar beibehalten, weil eine Antwort das Löschen verhindert.',
             lockedReply: 'Dieser Kommentar hat eine gesperrte Antwort in der Datei und kann daher nicht gelöscht werden.',
             readOnlyLabel:
                 'Der Rahmenstil dieses Textfelds kann hier nicht bearbeitet werden. Sein ursprüngliches Aussehen bleibt erhalten.',
