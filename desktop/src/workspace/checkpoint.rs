@@ -191,16 +191,13 @@ impl Workspace {
         };
         let panes = layout.panes();
         let mut placed = BTreeSet::new();
+        let mut listed = self.panes.iter().flat_map(|p| &p.tab_ids);
         panes.len() == self.panes.len()
             && panes.len() <= super::layout::MAX_PANES
             && panes
                 .iter()
                 .all(|id| self.panes.iter().any(|p| &p.pane_id == id))
-            && self
-                .panes
-                .iter()
-                .flat_map(|p| &p.tab_ids)
-                .all(|id| ids.contains(id) && placed.insert(id))
+            && listed.all(|id| ids.contains(id) && placed.insert(id))
             && placed.len() == ids.len()
     }
 }
@@ -272,6 +269,18 @@ impl Stored {
 
     /// Only a genuinely empty window is absent. A lost tab must leave evidence.
     pub fn decode(bytes: &[u8]) -> Result<Option<Self>, String> {
+        Ok(Self::record(bytes)?.filter(|s| {
+            !s.workspace.tabs.is_empty()
+                || !s.directories.is_empty()
+                || s.workspace
+                    .not_reopened
+                    .as_ref()
+                    .is_some_and(|lost| !lost.is_empty())
+        }))
+    }
+
+    /// Store inspection must distinguish a valid empty record from a broken one.
+    pub(crate) fn record(bytes: &[u8]) -> Result<Option<Self>, String> {
         let mut value: Value = bounded_json::from_slice(bytes).map_err(|e| e.to_string())?;
         if value["version"] != 1 || !value["tabs"].is_object() {
             return Err("not a workspace checkpoint".into());
@@ -308,21 +317,15 @@ impl Stored {
             .filter(|tab| !invalid.contains(&tab.tab_id) && ids.insert(tab.tab_id.clone()))
             .collect();
         let partial = !invalid.is_empty() || tabs.len() != count;
-        if tabs.is_empty() {
-            if !partial
-                && directories.is_empty()
-                && Workspace::deserialize(&*graph).is_ok_and(|w| {
-                    w.panes.iter().all(|p| p.tab_ids.is_empty())
-                        && w.not_reopened.is_none_or(|lost| lost.is_empty())
-                })
-            {
-                return Ok(None);
-            }
-            return Err("no readable tabs".into());
-        }
         let captured_at = graph["capturedAt"].as_i64().unwrap_or_default();
         let restoring = graph["restoring"].as_bool().unwrap_or_default();
         let workspace = match serde_json::from_value::<Workspace>(graph.take()) {
+            Ok(w)
+                if tabs.is_empty() && !partial && w.panes.iter().all(|p| p.tab_ids.is_empty()) =>
+            {
+                w
+            }
+            _ if tabs.is_empty() => return Err("no readable tabs".into()),
             Ok(mut w) if w.places(&ids) => {
                 w.tabs = tabs;
                 w
@@ -432,7 +435,10 @@ impl Checkpoints {
     /// Keep the damaged bytes beside unreadable checkpoints without claiming them again.
     pub(super) fn preserve(&self, owner: &str) -> io::Result<()> {
         let path = self.path(owner)?;
-        let evidence = path.with_extension(format!("{}.corrupt", super::model::new_id("partial")));
+        let dir = crate::store::installed::left_out::dir(self.store.root());
+        fsio::ensure_dir(&dir)?;
+        // The current claim already reports this loss. A .json name would report it again.
+        let evidence = dir.join(format!("{owner}.{}.corrupt", fsio::random_hex(8)));
         fsio::copy_new(&path, &evidence)
     }
 
@@ -1219,7 +1225,7 @@ mod tests {
         checkpoints
             .hand_over("owner", &["replacement".into()])
             .unwrap();
-        let saved = fs::read_dir(path.parent().unwrap())
+        let saved = fs::read_dir(root.join("left-out"))
             .unwrap()
             .filter_map(Result::ok)
             .find(|e| e.path().extension().is_some_and(|ext| ext == "corrupt"))

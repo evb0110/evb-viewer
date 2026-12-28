@@ -84,7 +84,7 @@ pub(super) fn publish(destination: &str, temp: Option<&str>) -> String {
     format!("{destination}\n{}", temp.unwrap_or_default())
 }
 
-fn dir(root: &Path) -> PathBuf {
+pub(crate) fn dir(root: &Path) -> PathBuf {
     root.join(DIR)
 }
 

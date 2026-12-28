@@ -215,7 +215,7 @@ fn is_out_of_reach(
 
 pub(super) fn window(path: &Path) -> io::Result<(Stored, u64)> {
     let bytes = read(path)?;
-    let stored = Stored::decode(&bytes)
+    let stored = Stored::record(&bytes)
         .map_err(fsio::invalid)?
         .ok_or_else(|| fsio::invalid("unrecognized workspace layout"))?;
     Ok((stored, bytes.len() as u64))
