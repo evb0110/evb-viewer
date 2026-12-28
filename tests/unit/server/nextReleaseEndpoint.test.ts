@@ -245,7 +245,10 @@ describe('GET /api/releases/next', () => {
     it('finds a complete Next prerelease beyond the first 200 catalog entries', async () => {
         const fullPage = Array.from({ length: 100 }, () => electronNightly);
         const { handler, github } = await nextHandler(fullPage);
-        github.mockResolvedValueOnce(fullPage).mockResolvedValueOnce(fullPage).mockResolvedValueOnce([githubRelease(older)]);
+        github
+            .mockResolvedValueOnce(fullPage)
+            .mockResolvedValueOnce(fullPage)
+            .mockResolvedValueOnce([githubRelease(older)]);
         expect((await handler(eventStub)).release.tag).toBe(older);
         expect(github).toHaveBeenCalledTimes(3);
     });
