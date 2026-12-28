@@ -285,7 +285,8 @@ impl SaveReceipt {
     /// Called directly after our own inline or note commit, never after a waiting dialog.
     pub(super) fn prepared(&mut self, viewer: &Viewer, cx: &gpui::App) {
         let tab = viewer.agent_tab(cx);
-        self.turn.prepared(&viewer.tab.id, tab.instance, tab.content);
+        self.turn
+            .prepared(&viewer.tab.id, tab.instance, tab.content);
     }
 
     pub(super) fn finish(self, result: Result<serde_json::Value, String>) {
@@ -941,7 +942,11 @@ impl Viewer {
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() || turn.as_ref().is_some_and(|turn| !self.agent_current(turn, cx)) {
+        if self.editor.busy()
+            || turn
+                .as_ref()
+                .is_some_and(|turn| !self.agent_current(turn, cx))
+        {
             return;
         }
         let Some((_, mut edits)) = self.edit_snapshot() else {
@@ -982,14 +987,7 @@ impl Viewer {
             Ok(Step::Done(false)) => self.editor.feedback_key(""),
             // Nothing ran yet: the answer asks for the step again.
             Ok(Step::File(ticket)) if self.ocr_reading(cx) && self.ocr_now(cx) != stops => {
-                self.ask_after_ocr(
-                    AfterOcr::Step {
-                        redo,
-                        turn,
-                        ticket,
-                    },
-                    cx,
-                );
+                self.ask_after_ocr(AfterOcr::Step { redo, turn, ticket }, cx);
             }
             Ok(Step::File(ticket)) => self.run_step(*ticket, redo, by_agent, stops, cx),
             Err(error) if picture_open && !note_open && error.code == "note" => {

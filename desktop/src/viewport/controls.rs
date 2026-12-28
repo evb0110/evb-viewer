@@ -2747,7 +2747,9 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         if receipt.as_ref().is_some_and(|r| r.stale(self, cx))
-            || turn.as_ref().is_some_and(|turn| !self.agent_current(turn, cx))
+            || turn
+                .as_ref()
+                .is_some_and(|turn| !self.agent_current(turn, cx))
         {
             return;
         }

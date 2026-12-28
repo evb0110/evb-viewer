@@ -41,7 +41,11 @@ impl StopOcrDialog {
                 r.stale(viewer, cx) || viewer.shown_generation() != *generation
             }
             AfterOcr::Save(_, Some(r)) | AfterOcr::Publish(_, Some(r)) => r.stale(viewer, cx),
-            AfterOcr::Step { turn: Some(turn), ticket, .. } => {
+            AfterOcr::Step {
+                turn: Some(turn),
+                ticket,
+                ..
+            } => {
                 !viewer.agent_current(turn, cx)
                     || !viewer.shared().is_some_and(|shared| {
                         shared
@@ -180,9 +184,7 @@ impl Viewer {
             AfterOcr::Pages(op, generation, agent) => {
                 self.run_page_op_for(op, generation, agent, cx)
             }
-            AfterOcr::Step { redo, turn, .. } => {
-                self.step_history(redo, turn, question.run, cx)
-            }
+            AfterOcr::Step { redo, turn, .. } => self.step_history(redo, turn, question.run, cx),
             AfterOcr::Equalize => self.equalize_apply(window, cx),
             AfterOcr::Optimize => self.optimize_start(cx),
             AfterOcr::Save(saving, receipt) => {
@@ -625,8 +627,8 @@ mod tests {
             if bookmark {
                 viewer.type_bookmark_title("Pending title", window, cx);
             } else {
-                let mut note = crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400")
-                    .unwrap();
+                let mut note =
+                    crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
                 note.text = "Pending note".into();
                 viewer.type_note_for_test(note, cx);
             }
@@ -642,9 +644,16 @@ mod tests {
             let viewer = view.read(cx);
             let edits = viewer.shared().unwrap().read(cx).edits.as_ref().unwrap();
             if bookmark {
-                assert_eq!(edits.metadata().bookmarks.as_ref().unwrap()[0]["title"], "Pending title");
+                assert_eq!(
+                    edits.metadata().bookmarks.as_ref().unwrap()[0]["title"],
+                    "Pending title"
+                );
             } else {
-                assert!(edits.live().any(|note| note.fields["contents"] == "Pending note"));
+                assert!(
+                    edits
+                        .live()
+                        .any(|note| note.fields["contents"] == "Pending note")
+                );
             }
             assert!(viewer.editor.last_publish_target.is_some());
         });
@@ -656,22 +665,33 @@ mod tests {
         use crate::viewport::tab::tests::PAGE;
         let (dir, view, cx) = editable_tab("scoped-save-as-preparation", cx);
         view.update_in(cx, |viewer, _, cx| {
-            let mut note = crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400")
-                .unwrap();
+            let mut note =
+                crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
             note.text = "Prepared note".into();
             viewer.type_note_for_test(note, cx);
         });
         cx.run_until_parked();
         let (_scopes, turn) = admitted(&view, cx);
         let mut wait = view.update_in(cx, |viewer, window, cx| {
-            let crate::viewport::agent::Run::Wait(wait) = viewer.agent_action_for_turn(
-                "file.save_as", &Default::default(), false, &turn, window, cx,
-            ).unwrap() else {
+            let crate::viewport::agent::Run::Wait(wait) = viewer
+                .agent_action_for_turn(
+                    "file.save_as",
+                    &Default::default(),
+                    false,
+                    &turn,
+                    window,
+                    cx,
+                )
+                .unwrap()
+            else {
                 panic!("Save As must wait");
             };
             wait
         });
-        assert!(cx.did_prompt_for_new_path(), "its own note commit is admitted");
+        assert!(
+            cx.did_prompt_for_new_path(),
+            "its own note commit is admitted"
+        );
         highlight(&view, cx);
         cx.simulate_new_path_selection(|_| Some(dir.join("copy.pdf")));
         cx.run_until_parked();
