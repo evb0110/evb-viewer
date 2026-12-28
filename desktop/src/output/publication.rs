@@ -865,10 +865,7 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
 #[derive(Debug, Default)]
 pub(crate) struct Recovered {
     pub kept: Vec<Kept>,
-    /// Journal, complete names and absent or unverified outputs.
-    partial: Vec<(PathBuf, [Vec<String>; 2])>,
-    /// Nonempty files left at reservation names without proof of ownership.
-    unfinished: Vec<PathBuf>,
+    batches: Vec<(PathBuf, kept_notices::ExportBatch)>,
     pub problems: Vec<Problem>,
     /// A record is settled that the reader was told is waiting.
     pub is_wait_over: bool,
@@ -926,15 +923,27 @@ impl Recovered {
     pub fn notices(&self, strings: &crate::shell::catalog::Strings) -> Vec<String> {
         let mut notices = Vec::new();
         let mut batches = BTreeMap::new();
-        for (folder, [missing, complete]) in &self.partial {
+        for (folder, [missing, complete, hidden]) in &self.batches {
+            let mut lines = Vec::new();
+            if !missing.is_empty() {
+                let done = if complete.is_empty() {
+                    "0".into()
+                } else {
+                    complete.join(", ")
+                };
+                lines.push(crate::ocr::session::fill(
+                    strings.text("errors.export.partialBatch"),
+                    &[("complete", done), ("missing", missing.join(", "))],
+                ));
+            }
+            lines.extend(hidden.iter().map(|path| {
+                crate::ocr::session::fill(
+                    strings.text("errors.export.unfinishedFile"),
+                    &[("path", path.clone())],
+                )
+            }));
             batches.insert(folder, notices.len());
-            notices.push(crate::ocr::session::fill(
-                strings.text("errors.export.partialBatch"),
-                &[
-                    ("complete", complete.join(", ")),
-                    ("missing", missing.join(", ")),
-                ],
-            ));
+            notices.push(lines.join("\n"));
         }
         for file in &self.kept {
             let text = file.notice(strings);
@@ -944,12 +953,6 @@ impl Recovered {
                 notices.push(text);
             }
         }
-        notices.extend(self.unfinished.iter().map(|path| {
-            crate::ocr::session::fill(
-                strings.text("errors.export.unfinishedFile"),
-                &[("path", path.display().to_string())],
-            )
-        }));
         // The reader's own file is out of sight, so this one comes at every start.
         let hidden = self.problems.iter().filter_map(|it| it.notice(strings));
         notices.extend(hidden);
@@ -967,8 +970,11 @@ impl Recovered {
     pub fn told(&self) {
         for (folder, notice) in self.kept.iter().filter_map(|k| k.receipt.as_ref()) {
             if notice.cause != KeptCause::Unverified {
-                let _ = acknowledge(folder, notice);
+                let _ = acknowledge(folder, Some(notice));
             }
+        }
+        for (folder, _) in &self.batches {
+            let _ = acknowledge(folder, None);
         }
         for problem in self.problems.iter().filter(|problem| !problem.is_told) {
             let record = problem.record.as_ref();
@@ -986,9 +992,8 @@ impl Recovered {
     }
 
     pub fn extend(&mut self, other: Self) {
-        self.partial.extend(other.partial);
+        self.batches.extend(other.batches);
         self.kept.extend(other.kept);
-        self.unfinished.extend(other.unfinished);
         self.problems.extend(other.problems);
         self.is_wait_over |= other.is_wait_over;
     }
@@ -1076,29 +1081,27 @@ pub(crate) fn settle(records: Vec<Pending>) -> Recovered {
     for record in records {
         let folder = record.folder;
         let told = folder.join(TOLD).is_file();
-        let kept = recovered.kept.len();
-        let unfinished = recovered.unfinished.len();
         let plan = record.plan;
         match recover_one(record.store, &folder, plan, &mut recovered, &mut silent) {
-            Ok(()) => {
-                recovered.is_wait_over |= told
-                    && matches!(folder.try_exists(), Ok(false))
-                    && recovered.kept.len() == kept
-                    && recovered.unfinished.len() == unfinished
-            }
+            Ok(()) => recovered.is_wait_over |= told && matches!(folder.try_exists(), Ok(false)),
             Err(problem) => report(&mut recovered.problems, folder, problem),
         }
     }
     recovered
 }
 
-fn acknowledge(folder: &Path, notice: &KeptOriginal) -> io::Result<()> {
+fn acknowledge(folder: &Path, notice: Option<&KeptOriginal>) -> io::Result<()> {
     let owner = File::open(folder.join(scratch::OWNER_FILE))?;
     owner.try_lock().map_err(io::Error::other)?;
-    let done = !folder.join(PLAN).try_exists()? && !folder.join(COMMIT).try_exists()?;
-    let empty = kept_notices::acknowledge(folder, notice)?;
+    if folder.join(PLAN).try_exists()? || folder.join(COMMIT).try_exists()? {
+        return Ok(());
+    }
+    let empty = match notice {
+        Some(copy) => kept_notices::acknowledge(folder, copy)?,
+        None => kept_notices::record_batch(folder, &Default::default())?,
+    };
     scratch::release(owner);
-    if empty && done {
+    if empty {
         remove_record(folder)?;
     }
     Ok(())
@@ -1152,8 +1155,11 @@ fn recover_one(
         fsio::remove_on_drive(&folder.join(COMMIT))?;
         fsio::remove_on_drive(&folder.join(TOLD))?;
         let copies = kept_notices::try_find(folder, None)?;
+        let batch = kept_notices::batch(folder)?;
         scratch::release(lock);
-        if copies.is_empty() {
+        if !batch[0].is_empty() || !batch[2].is_empty() {
+            recovered.batches.push((folder.to_owned(), batch));
+        } else if copies.is_empty() {
             remove_record(folder)?;
         }
         for copy in copies {
@@ -1289,6 +1295,7 @@ fn settle_record(
                 .push(Kept::from_notice(notice, Some(folder), exported));
         }
     }
+    let mut retained = !previous.kept.is_empty();
     let _ = notices.send(previous);
     let proven = proven_volume(files)
         .map_err(waits)?
@@ -1296,7 +1303,7 @@ fn settle_record(
         .ok_or_else(absent)?;
     // One file that waits does not hold up the others.
     let mut settled = Ok(());
-    let mut batch = [Vec::new(), Vec::new()];
+    let mut batch = kept_notices::ExportBatch::default();
     for group in groups(files) {
         let looks = Looks::at(&group);
         for file in group {
@@ -1305,35 +1312,35 @@ fn settle_record(
             let mut recovered = Recovered::default();
             let result = drill::point("export-settle")
                 .and_then(|()| file.settle(&looks, committed, &mut recovered.kept, Some(folder)));
-            // FAT on macOS can give the first write a new file number before
-            // the plan records the staged bytes. A different file could also
-            // have taken the name. Name what remains, never claim or remove it.
             if let Ok(installed) = &result {
                 batch[usize::from(*installed)].push(file.target.display().to_string());
+                if fs::symlink_metadata(&file.temp).is_ok_and(|m| m.is_file() && m.len() > 0) {
+                    batch[2].push(file.temp.display().to_string());
+                }
             }
-            if result.is_ok()
-                && fs::symlink_metadata(&file.temp).is_ok_and(|m| m.is_file() && m.len() > 0)
-            {
-                recovered.unfinished.push(file.temp.clone());
-            }
-            if !recovered.kept.is_empty() || !recovered.unfinished.is_empty() {
+            if !recovered.kept.is_empty() {
+                retained = true;
                 let _ = notices.send(recovered);
             }
             settled = settled.and(result.map(drop));
         }
     }
     settled.map_err(waits)?;
-    if batch.iter().all(|list| !list.is_empty()) {
-        let _ = notices.send(Recovered {
-            partial: vec![(folder.to_owned(), batch)],
-            ..Default::default()
-        });
-    }
     // A drive that went away meanwhile looks settled too.
     if volume(files).map_err(waits)? != Some(proven) {
         return Err(absent());
     }
     fsio::remove_on_drive(&folder.join(TOLD))?;
+    if files.len() == 1 || (batch[1].is_empty() && batch[2].is_empty() && !retained) {
+        batch[0].clear();
+    }
+    if !batch[0].is_empty() || !batch[2].is_empty() {
+        kept_notices::record_batch(folder, &batch)?;
+        let _ = notices.send(Recovered {
+            batches: vec![(folder.to_owned(), batch)],
+            ..Default::default()
+        });
+    }
     retire_plan(folder)?;
     if committed {
         drill::point("export-plan-flushed")?;
