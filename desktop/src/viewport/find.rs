@@ -2737,9 +2737,7 @@ impl Viewer {
             reveal: false,
             quiet: false,
             provisional: false,
-            folded: super::results::Folds::new(
-                self.found().is_some_and(|found| found.folded.collapsed),
-            ),
+            folded: Default::default(),
             header: None,
             wrapped: None,
         };
