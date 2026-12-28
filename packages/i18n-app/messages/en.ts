@@ -1546,6 +1546,9 @@ export default {
             compact: 'Compact',
             quarterResolution: 'Quarter resolution',
             sourceDetailCompact: 'Compact with source detail',
+            adaptiveSmall: 'Adapts image quality to each page for a smaller PDF.',
+            adaptiveText: 'Keeps searchable text where possible and adapts images to each page.',
+            jpegHint: 'Fixed raster dimensions with JPEG compression.',
             sourceDetailCompactDescription:
                 'Preserves image detail in a small PDF. Source text is omitted; run OCR after export to make it searchable.',
             sourceDetailCompactSizeNote: 'Final size depends on the document.',

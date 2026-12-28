@@ -267,10 +267,11 @@ impl PdfLayout {
 // The writer has already validated the sheet. A missing raster must not invalidate it.
 fn preview_image(
     path: &std::path::Path,
+    ordinal: u32,
     page: &engine::PageSize,
     stop: &Stop,
 ) -> Option<image::RgbaImage> {
-    crate::pilot_edit::optimize::render_preview(path, 1, page, &|| stop.stopped())
+    crate::pilot_edit::optimize::render_preview(path, ordinal, page, &|| stop.stopped())
         .ok()
         .filter(|r| !r.partial)
         .map(|r| r.image)
@@ -303,7 +304,14 @@ impl Export {
             .collect();
         selected.sort_unstable();
         let slots = indices.map(|slot| slot.map(|i| usize::from(self.pages[i] != selected[0])));
-        self.pages = selected;
+        // A literal copy must not depend on a stricter subset rewrite just for its preview.
+        let ordinal =
+            if source.components.is_none() && !layout.rewrites(self.pages.len(), source.total) {
+                number
+            } else {
+                self.pages = selected;
+                1
+            };
         let (pdf, _) = self.selected_pdf(
             source,
             source.snapshot(stop)?,
@@ -313,8 +321,8 @@ impl Export {
         )?;
         if !layout.imposed() && !layout.marks {
             let sizes = engine::read_page_sizes_cancellable(pdf.path(), &|| stop.stopped())?;
-            let page = sizes.pages.first().ok_or_else(invalid)?;
-            let image = preview_image(pdf.path(), page, stop);
+            let page = sizes.pages.get(ordinal as usize - 1).ok_or_else(invalid)?;
+            let image = preview_image(pdf.path(), ordinal, page, stop);
             let mut size = [
                 page.width_points * page.user_unit,
                 page.height_points * page.user_unit,
@@ -322,7 +330,7 @@ impl Export {
             if page.rotation.rem_euclid(180) == 90 {
                 size.swap(0, 1);
             }
-            return Ok((total, self.pages, size, image));
+            return Ok((total, vec![self.pages[ordinal as usize - 1]], size, image));
         }
         let mut plan = layout.payload();
         plan["sheet"] = json!([slots, total]);
@@ -478,7 +486,7 @@ impl Pdf {
         let sizes = engine::read_page_sizes_cancellable(pdf.path(), &|| stop.stopped())?;
         let (sheets, preview) = engine::layout_result(&report, &sizes, count, &payload)?;
         let preview =
-            preview.map(|sheet| (sheet, preview_image(pdf.path(), &sizes.pages[0], stop)));
+            preview.map(|sheet| (sheet, preview_image(pdf.path(), 1, &sizes.pages[0], stop)));
         snapshot::check(stop)?;
         progress(count, count);
         Ok((

@@ -201,8 +201,8 @@ impl Conversion {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::CompactSmall => "djvu.convertDialog.quarterResolution",
-            Self::CompactBalanced => "djvu.convertDialog.sourceDetailCompactDescription",
+            Self::CompactSmall => "djvu.convertDialog.adaptiveSmall",
+            Self::CompactBalanced => "djvu.convertDialog.adaptiveText",
             Self::CompactArchival => "djvu.convertDialog.original",
             Self::Original => "djvu.convertDialog.original",
             Self::Half => "djvu.convertDialog.halfResolution",

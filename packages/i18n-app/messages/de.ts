@@ -1570,6 +1570,9 @@ export default {
             compact: 'Kompakt',
             quarterResolution: 'Viertel-Auflösung',
             sourceDetailCompact: 'Kompakt mit Quelldetails',
+            adaptiveSmall: 'Passt die Bildqualität für eine kleinere PDF an jede Seite an.',
+            adaptiveText: 'Erhält durchsuchbaren Text nach Möglichkeit und passt Bilder an jede Seite an.',
+            jpegHint: 'Feste Pixelmaße mit JPEG-Komprimierung.',
             sourceDetailCompactDescription:
                 'Bewahrt Bilddetails in einem kleinen PDF. Der Quelltext wird nicht übernommen; führen Sie nach dem Export OCR aus, um das PDF durchsuchbar zu machen.',
             sourceDetailCompactSizeNote: 'Die endgültige Größe hängt vom Dokument ab.',

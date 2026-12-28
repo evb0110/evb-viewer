@@ -140,6 +140,18 @@ enum Setting {
     Marks(bool),
 }
 
+const LAYOUTS: [ViewMode; 3] = [
+    ViewMode::Single,
+    ViewMode::Facing,
+    ViewMode::FacingFirstSingle,
+];
+
+const ORIENTATIONS: [Orientation; 3] = [
+    Orientation::Auto,
+    Orientation::Portrait,
+    Orientation::Landscape,
+];
+
 struct PdfSelect {
     row: Row,
     field: Entity<Select<Setting>>,
@@ -148,27 +160,15 @@ struct PdfSelect {
 impl PdfSelect {
     fn new(row: Row, cx: &mut Context<Viewer>) -> Self {
         let s = &cx.global::<Settings>().active.strings;
+        let option = |setting, key| SelectOption::new(setting, s.text(key).to_owned());
         let options = match row {
-            Row::Layout => [
-                ViewMode::Single,
-                ViewMode::Facing,
-                ViewMode::FacingFirstSingle,
-            ]
-            .map(|v| SelectOption::new(Setting::Layout(v), s.text(layout_key(v)).to_owned()))
-            .to_vec(),
-            Row::Order => [false, true]
-                .map(|v| {
-                    SelectOption::new(
-                        Setting::Order(v),
-                        s.text(if v {
-                            "scanCleanup.layout.rightToLeft"
-                        } else {
-                            "scanCleanup.layout.leftToRight"
-                        })
-                        .to_owned(),
-                    )
-                })
+            Row::Layout => LAYOUTS
+                .map(|v| option(Setting::Layout(v), layout_key(v)))
                 .to_vec(),
+            Row::Order => vec![
+                option(Setting::Order(false), "scanCleanup.layout.leftToRight"),
+                option(Setting::Order(true), "scanCleanup.layout.rightToLeft"),
+            ],
             Row::Paper => Paper::ALL
                 .map(|v| {
                     SelectOption::new(
@@ -184,26 +184,13 @@ impl PdfSelect {
                     )
                 })
                 .to_vec(),
-            Row::Orientation => [
-                Orientation::Auto,
-                Orientation::Portrait,
-                Orientation::Landscape,
-            ]
-            .map(|v| SelectOption::new(Setting::Turn(v), s.text(orientation_key(v)).to_owned()))
-            .to_vec(),
-            Row::Marks => [false, true]
-                .map(|v| {
-                    SelectOption::new(
-                        Setting::Marks(v),
-                        s.text(if v {
-                            "print.printable"
-                        } else {
-                            "print.editable"
-                        })
-                        .to_owned(),
-                    )
-                })
+            Row::Orientation => ORIENTATIONS
+                .map(|v| option(Setting::Turn(v), orientation_key(v)))
                 .to_vec(),
+            Row::Marks => vec![
+                option(Setting::Marks(false), "print.editable"),
+                option(Setting::Marks(true), "print.printable"),
+            ],
             _ => unreachable!(),
         };
         let field = Select::new(options, None, cx);
@@ -331,6 +318,17 @@ fn layout_key(mode: ViewMode) -> &'static str {
     }
 }
 
+fn dpi_label(s: &Strings, (min, max): (u32, u32), sub: u32) -> String {
+    let dpi = |v| s.format_uint(u64::from(djvu_convert::resulting_dpi(v, sub)));
+    let (low, high) = (dpi(min), dpi(max));
+    let label = if low == high {
+        low
+    } else {
+        format!("{low}–{high}")
+    };
+    format!("{label} {}", s.text("common.unitDpi"))
+}
+
 fn orientation_key(orientation: Orientation) -> &'static str {
     match orientation {
         Orientation::Auto => "print.orientationAuto",
@@ -395,7 +393,7 @@ impl OutputDialog {
                 }
                 if !self.layout.imposed() && !self.djvu {
                     rows.push(Row::Marks);
-                    if self.scope != Row::All && !self.layout.marks {
+                    if !self.layout.marks {
                         if self.extras.0 {
                             rows.push(Row::Attachments);
                         }
@@ -547,14 +545,7 @@ impl OutputDialog {
         };
         let list = || div().flex().flex_col().gap(pad(tokens::SPACE_3XS));
         let mut layouts = list();
-        for (index, mode) in [
-            ViewMode::Single,
-            ViewMode::Facing,
-            ViewMode::FacingFirstSingle,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (index, mode) in LAYOUTS.into_iter().enumerate() {
             let entity = cx.entity();
             let selected = options.layout == mode;
             layouts = layouts.child(
@@ -568,14 +559,7 @@ impl OutputDialog {
             );
         }
         let mut orientations = list();
-        for (index, orientation) in [
-            Orientation::Auto,
-            Orientation::Portrait,
-            Orientation::Landscape,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (index, orientation) in ORIENTATIONS.into_iter().enumerate() {
             let entity = cx.entity();
             let selected = options.orientation == orientation;
             orientations = orientations.child(
@@ -628,10 +612,20 @@ impl OutputDialog {
         self.djvu_estimates.shown().map_or(&[], Vec::as_slice)
     }
 
-    fn djvu_source_dpi(&self) -> Option<u32> {
-        self.djvu_info_ok()
-            .map(|info| info.source_dpi)
-            .or(self.fallback_source_dpi)
+    fn djvu_dpi_range(&self, cx: &App) -> Option<(u32, u32)> {
+        let metrics = self
+            .djvu_info_ok()
+            .and_then(|info| info.page_sizes.as_deref())
+            .or(self.fallback_page_metrics.as_deref())?;
+        let mut range = (u32::MAX, 0);
+        for page in self.pages(cx)? {
+            let dpi = metrics.get(page as usize - 1)?.dpi;
+            if dpi == 0 {
+                return None;
+            }
+            range = (range.0.min(dpi), range.1.max(dpi));
+        }
+        (range.1 > 0).then_some(range)
     }
 
     fn djvu_source_estimate(&self, cx: &App) -> SourceEstimate {
@@ -1310,45 +1304,7 @@ impl Viewer {
         let mut toggle_advanced: Option<bool> = None;
         let mut start_estimates = false;
         {
-            let allowed_presets = self
-                .controls
-                .dialog
-                .as_ref()
-                .and_then(|d| match &d.panel {
-                    Panel::Output(out) => Some(
-                        [
-                            Conversion::CompactSmall,
-                            Conversion::CompactBalanced,
-                            Conversion::CompactArchival,
-                            Conversion::Original,
-                            Conversion::Half,
-                            Conversion::Quarter,
-                        ]
-                        .into_iter()
-                        .filter(|&preset| {
-                            out.djvu_preset_allowed(preset, cx)
-                                && (preset.is_compact() || !out.djvu_estimates.is_waiting())
-                        })
-                        .collect::<Vec<_>>(),
-                    ),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            let conversion_allowed = self
-                .controls
-                .dialog
-                .as_ref()
-                .and_then(|d| match &d.panel {
-                    Panel::Output(out) => Some(out.djvu_preset_allowed(out.conversion, cx)),
-                    _ => None,
-                })
-                .unwrap_or(true);
             let revision = self.pdf_revision(cx);
-            let chosen_pages = self.controls.dialog.as_ref().and_then(|d| match &d.panel {
-                Panel::Output(out) => out.pages(cx),
-                _ => None,
-            });
-
             let Some(Dialog {
                 panel: Panel::Output(d),
                 focus,
@@ -1392,28 +1348,21 @@ impl Viewer {
                         return;
                     };
                     if row == Row::Layout {
-                        options.layout = chooser::step(
-                            &[
-                                ViewMode::Single,
-                                ViewMode::Facing,
-                                ViewMode::FacingFirstSingle,
-                            ],
-                            options.layout,
-                            delta,
-                        );
+                        options.layout = chooser::step(&LAYOUTS, options.layout, delta);
                     } else {
-                        options.orientation = chooser::step(
-                            &[
-                                Orientation::Auto,
-                                Orientation::Portrait,
-                                Orientation::Landscape,
-                            ],
-                            options.orientation,
-                            delta,
-                        );
+                        options.orientation =
+                            chooser::step(&ORIENTATIONS, options.orientation, delta);
                     }
                 }
                 Row::Conversion => {
+                    let allowed_presets: Vec<_> = Conversion::COMPACT_ALL
+                        .into_iter()
+                        .chain(Conversion::DIRECT_ALL)
+                        .filter(|&preset| {
+                            d.djvu_preset_allowed(preset, cx)
+                                && (preset.is_compact() || !d.djvu_estimates.is_waiting())
+                        })
+                        .collect();
                     if !allowed_presets.is_empty() {
                         d.conversion = chooser::step(&allowed_presets, d.conversion, delta);
                         if !d.conversion.is_compact() && !d.advanced_open {
@@ -1458,7 +1407,7 @@ impl Viewer {
                         cx.notify();
                         return;
                     }
-                    let Some(pages) = chosen_pages else {
+                    let Some(pages) = d.pages(cx) else {
                         if d.scope == Row::Range {
                             d.range_touched = true;
                             window.focus(&d.field.focus_handle(cx), cx);
@@ -1466,11 +1415,7 @@ impl Viewer {
                         cx.notify();
                         return;
                     };
-                    let conversion = if is_djvu && !conversion_allowed {
-                        Conversion::CompactArchival
-                    } else {
-                        d.conversion
-                    };
+                    let conversion = d.conversion;
                     let (target, bookmarks) = (d.target, d.bookmarks && d.has_bookmarks);
                     let generation = d.generation;
                     if target == Target::File(Format::Pdf) {
@@ -1478,7 +1423,7 @@ impl Viewer {
                         let Some((shown, Ok((total, ..)))) = d.picture.current_entry() else {
                             return;
                         };
-                        if shown != &key || (!conversion_allowed && d.djvu) {
+                        if shown != &key || (is_djvu && !d.djvu_preset_allowed(conversion, cx)) {
                             self.refresh_pdf(false, cx);
                             return;
                         }
@@ -2023,7 +1968,7 @@ impl Viewer {
             let eff_pages = d.djvu_effective_page_count(cx);
             let total_pages = d.djvu_info_ok().map_or(d.total, |info| info.page_count);
             let recommended_direct = djvu_convert::recommended_direct_subsample(eff_pages, source);
-            let base_dpi = d.djvu_source_dpi();
+            let dpi_range = d.djvu_dpi_range(cx);
             let direct_cards: Vec<RadioCard<Conversion>> = Conversion::DIRECT_ALL
                 .into_iter()
                 .map(|preset| {
@@ -2036,9 +1981,6 @@ impl Viewer {
                     let allowed = djvu_convert::preset_allowed(source, preset);
                     let estimate_loading = d.djvu_estimates.waiting_shown() && estimate.is_none();
                     let disabled = !allowed || d.djvu_estimates.controls_dimmed();
-                    let out_dpi = estimate
-                        .map(|e| e.resulting_dpi)
-                        .or_else(|| base_dpi.map(|dpi| djvu_convert::resulting_dpi(dpi, sub)));
                     let base_desc = s.text(preset.description());
                     let desc = if !allowed {
                         base_desc.to_owned()
@@ -2057,12 +1999,8 @@ impl Viewer {
                     let mut card = RadioCard::new(preset, s.text(preset.label()).to_owned())
                         .description(desc)
                         .disabled(disabled);
-                    if let Some(dpi) = out_dpi {
-                        card = card.title_meta(format!(
-                            "{} {}",
-                            s.format_uint(u64::from(dpi)),
-                            s.text("common.unitDpi")
-                        ));
+                    if let Some(range) = dpi_range {
+                        card = card.title_meta(dpi_label(s, range, sub));
                     }
                     if allowed && sub == recommended_direct {
                         card = card.badge(
@@ -2120,7 +2058,7 @@ impl Viewer {
                             .line_height(gpui::relative(tokens::LINE_HEIGHT_XS))
                             .text_color(theme.muted)
                             .whitespace_normal()
-                            .child(s.text("djvu.convertDialog.advancedRasterHint").to_owned()),
+                            .child(s.text("djvu.convertDialog.jpegHint").to_owned()),
                     )
                     .child(direct_group),
             );
@@ -2680,6 +2618,66 @@ mod tests {
             v.finish_pdf(attempt, true, w, cx);
             assert!(v.output_dialog_mut().is_none());
             assert!(v.controls.parked.pdf.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn cached_estimates_follow_selected_page_dpi(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-dpi", cx);
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.open_output(Action::ExportPdf, w, cx);
+                let d = v.output_dialog_mut().unwrap();
+                d.total = 2;
+                d.djvu_info.set_ready(
+                    1,
+                    Ok(DjvuConvertInfo {
+                        source_dpi: 72,
+                        page_count: 2,
+                        has_bookmarks: false,
+                        page_sizes: Some(
+                            [72, 300]
+                                .map(|dpi| PageMetric {
+                                    width: 512,
+                                    height: 512,
+                                    dpi,
+                                })
+                                .to_vec(),
+                        ),
+                    }),
+                );
+                d.djvu_estimates.set_ready(
+                    1,
+                    vec![SizeEstimate {
+                        subsample: 2,
+                        estimated_bytes: 1000,
+                        bytes_per_page: 500.,
+                    }],
+                );
+                let s = &cx.global::<Settings>().active.strings;
+                for (scope, current, expected) in [
+                    (Row::Current, 1, "36"),
+                    (Row::Current, 2, "150"),
+                    (Row::All, 2, "36–150"),
+                ] {
+                    d.scope = scope;
+                    d.current = current;
+                    let sub = d.djvu_estimates_slice()[0].subsample;
+                    assert_eq!(
+                        dpi_label(s, d.djvu_dpi_range(cx).unwrap(), sub),
+                        format!("{expected} {}", s.text("common.unitDpi"))
+                    );
+                }
+                assert!(
+                    s.text(Conversion::CompactBalanced.description())
+                        .contains("searchable text")
+                );
+                assert!(
+                    s.text(Conversion::CompactSmall.description())
+                        .contains("each page")
+                );
+                assert!(s.text("djvu.convertDialog.jpegHint").contains("JPEG"));
+            })
         });
     }
 
@@ -3379,19 +3377,16 @@ mod tests {
                     Ok(vec![
                         SizeEstimate {
                             subsample: 1,
-                            resulting_dpi: djvu_convert::resulting_dpi(info.source_dpi, 1),
                             estimated_bytes: 50_000_000,
                             bytes_per_page: 50_000_000.0 / f64::from(info.page_count),
                         },
                         SizeEstimate {
                             subsample: 2,
-                            resulting_dpi: djvu_convert::resulting_dpi(info.source_dpi, 2),
                             estimated_bytes: 12_500_000,
                             bytes_per_page: 12_500_000.0 / f64::from(info.page_count),
                         },
                         SizeEstimate {
                             subsample: 4,
-                            resulting_dpi: djvu_convert::resulting_dpi(info.source_dpi, 4),
                             estimated_bytes: 3_125_000,
                             bytes_per_page: 3_125_000.0 / f64::from(info.page_count),
                         },
@@ -3713,19 +3708,16 @@ mod tests {
                 Ok(vec![
                     SizeEstimate {
                         subsample: 1,
-                        resulting_dpi: 300,
                         estimated_bytes: 20_000_000,
                         bytes_per_page: 2_000_000.0,
                     },
                     SizeEstimate {
                         subsample: 2,
-                        resulting_dpi: 150,
                         estimated_bytes: 5_000_000,
                         bytes_per_page: 500_000.0,
                     },
                     SizeEstimate {
                         subsample: 4,
-                        resulting_dpi: 75,
                         estimated_bytes: 1_500_000,
                         bytes_per_page: 150_000.0,
                     },

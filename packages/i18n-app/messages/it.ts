@@ -1564,6 +1564,9 @@ export default {
             compact: 'Compatto',
             quarterResolution: 'Un quarto della risoluzione',
             sourceDetailCompact: 'Compatto con dettagli sorgente',
+            adaptiveSmall: 'Adatta la qualità delle immagini a ogni pagina per ridurre il PDF.',
+            adaptiveText: 'Mantiene il testo ricercabile quando possibile e adatta le immagini a ogni pagina.',
+            jpegHint: 'Dimensioni fisse in pixel con compressione JPEG.',
             sourceDetailCompactDescription:
                 'Conserva i dettagli delle immagini in un PDF compatto. Il testo originale viene omesso; esegui OCR dopo l’esportazione per rendere il PDF ricercabile.',
             sourceDetailCompactSizeNote: 'La dimensione finale dipende dal documento.',

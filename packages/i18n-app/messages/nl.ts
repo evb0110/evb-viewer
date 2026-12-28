@@ -1563,6 +1563,9 @@ export default {
             compact: 'Compact',
             quarterResolution: 'Kwart resolutie',
             sourceDetailCompact: 'Compact met brondetails',
+            adaptiveSmall: 'Past de beeldkwaliteit per pagina aan voor een kleinere pdf.',
+            adaptiveText: 'Behoudt waar mogelijk doorzoekbare tekst en past afbeeldingen per pagina aan.',
+            jpegHint: 'Vaste pixelafmetingen met JPEG-compressie.',
             sourceDetailCompactDescription:
                 'Behoudt afbeeldingsdetails in een kleine PDF. De brontekst wordt weggelaten; voer na het exporteren OCR uit om de PDF doorzoekbaar te maken.',
             sourceDetailCompactSizeNote: 'De uiteindelijke grootte hangt af van het document.',

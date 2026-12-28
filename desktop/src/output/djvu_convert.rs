@@ -64,7 +64,6 @@ pub struct PolicyDecision {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SizeEstimate {
     pub subsample: u32,
-    pub resulting_dpi: u32,
     /// Estimated total bytes for the full document (`page_count`).
     pub estimated_bytes: u64,
     /// Per-page scaled sample bytes so a page-range subset can rescale without re-probing.
@@ -722,7 +721,6 @@ fn compute_estimates(
             };
         estimates.push(SizeEstimate {
             subsample: preset_subsample,
-            resulting_dpi: resulting_dpi(info.source_dpi, preset_subsample),
             estimated_bytes,
             bytes_per_page,
         });
@@ -801,11 +799,10 @@ mod tests {
 
         let est = SizeEstimate {
             subsample: 1,
-            resulting_dpi: resulting_dpi(150, 4),
             estimated_bytes: total,
             bytes_per_page: per_page,
         };
-        assert_eq!(est.resulting_dpi, 38); // Math.round(150 / 4) = 38
+        assert_eq!(resulting_dpi(150, 4), 38); // Math.round(150 / 4) = 38
         assert_eq!(est.bytes_for_pages(10, 10), 2_000_000);
         assert_eq!(est.bytes_for_pages(3, 10), 600_000);
     }
@@ -860,7 +857,6 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let sample = vec![SizeEstimate {
             subsample: 1,
-            resulting_dpi: 300,
             estimated_bytes: 1_234_567,
             bytes_per_page: 123_456.7,
         }];
@@ -973,13 +969,11 @@ mod tests {
         };
         let fresh_sample = vec![SizeEstimate {
             subsample: 1,
-            resulting_dpi: 300,
             estimated_bytes: 2_222_222,
             bytes_per_page: 222_222.2,
         }];
         let stale_sample = vec![SizeEstimate {
             subsample: 1,
-            resulting_dpi: 300,
             estimated_bytes: 1_111_111,
             bytes_per_page: 111_111.1,
         }];
@@ -1283,13 +1277,11 @@ mod tests {
         let store = Arc::new(Mutex::new(EstimateStore::default()));
         let est_v1 = vec![SizeEstimate {
             subsample: 1,
-            resulting_dpi: 300,
             estimated_bytes: 100_000,
             bytes_per_page: 50_000.0,
         }];
         let est_v2 = vec![SizeEstimate {
             subsample: 1,
-            resulting_dpi: 300,
             estimated_bytes: 900_000,
             bytes_per_page: 450_000.0,
         }];
@@ -1390,7 +1382,6 @@ mod tests {
         assert_eq!(estimates.len(), 3);
         for (est, &sub) in estimates.iter().zip(PRESET_SUBSAMPLES.iter()) {
             assert_eq!(est.subsample, sub);
-            assert_eq!(est.resulting_dpi, resulting_dpi(info.source_dpi, sub));
             assert!(
                 est.estimated_bytes > 0,
                 "subsample {sub} must produce a non-zero estimate"
