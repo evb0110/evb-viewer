@@ -1826,6 +1826,53 @@ mod tests {
     use super::*;
 
     #[gpui::test]
+    fn settings_retry_without_a_profile_never_waits_for_a_writer(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            Settings::set_preference(PreferenceEdit::Dark(true), cx);
+            let mut drained = Settings::drain(cx);
+            Settings::reload(cx);
+            assert_eq!(drained.try_recv().unwrap(), Some(false));
+            assert!(!cx.global::<Settings>().pending);
+        });
+    }
+
+    #[gpui::test]
+    fn settings_retry_can_replace_a_file_that_will_not_sync(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("settings.json"),
+            r#"{"usageCountEnabled":true}"#,
+        )
+        .unwrap();
+        testing::on("atomic-directory-sync", || {
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            Settings::set_preference(PreferenceEdit::UsageCount(false), cx);
+        });
+        cx.run_until_parked();
+        testing::clear();
+        assert!(cx.read(|cx| cx.global::<Settings>().refusal_unsaved()));
+        let mut fail = true;
+        testing::on("full-sync", move || {
+            if std::mem::take(&mut fail) {
+                Err(io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(())
+            }
+        });
+        let mut retry = cx.update(Settings::drain);
+        cx.run_until_parked();
+        testing::clear();
+        assert_eq!(retry.try_recv().unwrap(), Some(true));
+        assert!(!cx.read(|cx| cx.global::<Settings>().refusal_unsaved()));
+        assert!(!Settings::load(Some(dir.path())).active.usage_count);
+    }
+
+    #[gpui::test]
     fn settings_retry_a_theme_edit_does_not_refuse_another_instances_usage_choice(
         cx: &mut gpui::TestAppContext,
     ) {
