@@ -1247,6 +1247,8 @@ mod tests {
                     let v = view.read(cx);
                     v.pages().len() == pages
                         && v.editable()
+                        // Start stays, and Save with it off, until the first page is painted.
+                        && !v.keeping_start_while_opening(cx)
                         && !v.reopening()
                         && v.shared().is_some_and(|s| {
                             let doc = s.read(cx);

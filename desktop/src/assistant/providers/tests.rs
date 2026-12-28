@@ -95,7 +95,10 @@ fn a_legacy_secret_asks_for_reauthorization_and_a_native_one_launches() {
     );
     assert_eq!(
         env.get(std::ffi::OsStr::new("CODEX_HOME")).unwrap(),
-        "/home/example/.codex-work"
+        // Windows adds the drive to a path that starts at the root.
+        std::path::absolute("/home/example/.codex-work")
+            .unwrap()
+            .as_os_str()
     );
     assert!(!env.contains_key(std::ffi::OsStr::new("CLAUDECODE")));
     assert!(!env.contains_key(std::ffi::OsStr::new("EVB_MCP_TOKEN")));
