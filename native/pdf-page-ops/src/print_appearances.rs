@@ -1127,12 +1127,6 @@ pub(crate) fn materialize_print_appearances_for_layout(
                 .as_mut()
                 .filter(|_| matches!(inherited.ft.as_deref(), Some(b"Tx" | b"Ch")))
             {
-                if stored.is_some_and(|ap| ap.content.is_empty()) {
-                    if inherited.ft.as_deref() == Some(b"Tx") && inherited.v.is_none() {
-                        continue;
-                    }
-                    annotation.remove(b"AP");
-                }
                 // The viewer alone decides whether to reuse stored paint,
                 // project a new value, or leave the field unpainted.
                 let selected = select(&annotation)?;

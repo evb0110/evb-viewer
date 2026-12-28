@@ -1845,7 +1845,11 @@ mod tests {
         }
     }
 
-    fn sheet_with_empty_widget(mut field: Dictionary, value: Option<Stream>) -> Vec<u8> {
+    fn sheet_with_empty_widget(
+        mut field: Dictionary,
+        value: Option<Stream>,
+        refresh: Option<bool>,
+    ) -> Vec<u8> {
         let mut doc = page_document(&[(letter(), 0)]);
         let page = doc.get_pages()[&1];
         let empty = doc.add_object(Stream::new(
@@ -1854,6 +1858,7 @@ mod tests {
             },
             Vec::new(),
         ));
+        let value_is_choice = value.is_none();
         if let Some(stream) = value {
             field.set("V", doc.add_object(stream));
         }
@@ -1865,16 +1870,36 @@ mod tests {
         doc.get_dictionary_mut(page)
             .unwrap()
             .set("Annots", vec![Object::Reference(id)]);
-        doc.catalog_mut().unwrap().set(
-            "AcroForm",
-            dictionary! {
-                "NeedAppearances" => true, "Fields" => vec![Object::Reference(id)],
-                "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
-                "DR" => dictionary! { "Font" => dictionary! {
-                    "Helv" => dictionary! { "Subtype" => "Type1", "BaseFont" => "Helvetica" },
-                } },
-            },
-        );
+        let mut form = dictionary! {
+            "Fields" => vec![Object::Reference(id)],
+            "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
+            "DR" => dictionary! { "Font" => dictionary! {
+                "Helv" => dictionary! { "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+            } },
+        };
+        if let Some(refresh) = refresh {
+            form.set("NeedAppearances", refresh);
+        }
+        doc.catalog_mut().unwrap().set("AcroForm", form);
+        if value_is_choice {
+            let mut bytes = Vec::new();
+            doc.clone().save_to(&mut bytes).unwrap();
+            let screen = crate::pdf_source::viewer::read_viewer_slice(
+                bytes.as_slice(),
+                bytes.len() as u64,
+                1,
+                br#"{"intent":"display"}"#,
+            )
+            .unwrap();
+            let mut screen = Document::load_mem(&screen).unwrap();
+            screen.decompress();
+            let visible = screen
+                .objects
+                .values()
+                .filter_map(|v| v.as_stream().ok())
+                .any(|s| String::from_utf8_lossy(&s.content).contains("<42> Tj"));
+            assert_eq!(visible, refresh == Some(true));
+        }
         let report = build_print_layout(
             &mut doc,
             None,
@@ -1901,8 +1926,14 @@ mod tests {
                 "Opt" => vec![Object::string_literal("A"), Object::string_literal("B")],
             };
             field.set(key, value);
-            let paint = sheet_with_empty_widget(field, None);
-            assert!(String::from_utf8_lossy(&paint).contains("<42> Tj"), "{key}");
+            for refresh in [None, Some(false), Some(true)] {
+                let paint = sheet_with_empty_widget(field.clone(), None, refresh);
+                assert_eq!(
+                    String::from_utf8_lossy(&paint).contains("<42> Tj"),
+                    refresh == Some(true),
+                    "{key} {refresh:?}"
+                );
+            }
         }
     }
 
@@ -1911,6 +1942,7 @@ mod tests {
         let paint = sheet_with_empty_widget(
             dictionary! { "FT" => "Tx", "Ff" => 1 << 12 },
             Some(Stream::new(Dictionary::new(), b"First\nSecond".to_vec())),
+            Some(true),
         );
         let text = String::from_utf8_lossy(&paint);
         assert!(text.contains("<4669727374> Tj") && text.contains("<5365636F6E64> Tj"));
@@ -1982,10 +2014,7 @@ mod tests {
                 .values()
                 .filter_map(|v| v.as_stream().ok())
                 .any(|s| String::from_utf8_lossy(&s.content).contains("<63757272656E74> Tj"));
-            assert_eq!(
-                text,
-                value == Some("current") && (refresh || old.is_empty())
-            );
+            assert_eq!(text, value == Some("current") && refresh);
         }
     }
 
