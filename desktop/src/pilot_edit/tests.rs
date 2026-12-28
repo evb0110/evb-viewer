@@ -5027,7 +5027,7 @@ fn a_save_is_refused_while_an_earlier_step_waits_in_the_drive_of_its_file() {
 fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
     let find = |entries: serde_json::Value, pdf_ref: Option<&str>| {
         let removal = Removal {
-            bound_note: false,
+            bound_kind: None,
             identity: Identity {
                 name: "shared".into(),
                 page_index: 2,

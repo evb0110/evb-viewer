@@ -10,12 +10,42 @@ pub(crate) fn capture_note_recovery(
     source: &impl PdfObjectSource,
     (root, page): (ObjectId, u64),
     replies: &BTreeMap<ObjectId, u64>,
+    limit: usize,
 ) -> Result<String> {
     let replies: Vec<_> = replies
         .iter()
         .map(|(&id, &at)| (id, at as i64 - page as i64))
         .collect();
-    capture_annotation_recovery(source, root, &replies, false, MAX_RECOVERY_BYTES)
+    capture_annotation_recovery(source, root, &replies, false, limit)
+}
+
+pub(crate) fn capture_markup_thread(
+    source: &impl PdfObjectSource,
+    (root, page): (ObjectId, u64),
+    replies: &BTreeMap<ObjectId, u64>,
+    shared: &HashSet<ObjectId>,
+    remaining: &mut usize,
+) -> Result<String> {
+    if *remaining == 0 {
+        return Err("Inline recovery budget exhausted".into());
+    }
+    for id in std::iter::once(root).chain(replies.keys().copied()) {
+        if let Some(popup) = annotation_related_ref(source.dictionary(id)?, b"Popup") {
+            let target = canonical_indirect_id(source, popup).ok_or("Missing popup")?;
+            let dict = source.dictionary(target)?;
+            if shared.contains(&target)
+                || target != popup
+                || !annotation_subtype_name(source, dict).eq_ignore_ascii_case("Popup")
+                || (dict.has(b"Parent") && annotation_related_ref(dict, b"Parent") != Some(id))
+            {
+                return Err("Ambiguous popup ownership".into());
+            }
+        }
+    }
+    let data = capture_note_recovery(source, (root, page), replies, *remaining)?;
+    decode_recovery(&data, true)?;
+    *remaining -= data.len() / 2;
+    Ok(data)
 }
 
 pub(crate) fn capture_text_box_recovery(
@@ -78,11 +108,15 @@ fn capture_annotation_graph(
     // popup sits on its annotation's page.
     let mut annotation_refs = Vec::new();
     let mut annotation_seen = HashSet::new();
+    let mut parents = HashMap::new();
     for (id, page) in std::iter::once((root, 0)).chain(related_notes.iter().copied()) {
         let popup = live_fields
             .is_none()
             .then(|| annotation_related_ref(source.dictionary(id).ok()?, b"Popup"))
             .flatten();
+        if let Some(popup) = popup {
+            parents.insert(popup, id);
+        }
         for id in std::iter::once(id).chain(popup) {
             if annotation_seen.insert(id) {
                 annotation_refs.push((id, page));
@@ -121,8 +155,18 @@ fn capture_annotation_graph(
             }
             if annotation_seen.contains(&reference) {
                 dict.remove(b"P");
+                if live_fields.is_none() {
+                    if let Ok(Object::Reference(_)) = dict.get(b"Subtype") {
+                        let name = annotation_subtype_name(source, dict);
+                        dict.set("Subtype", Object::Name(name.into_bytes()));
+                    }
+                    if let Some(&owner) = parents.get(&reference) {
+                        dict.set("Parent", owner);
+                    }
+                }
                 if let Ok(Object::Dictionary(popup)) = dict.get_mut(b"Popup") {
                     popup.remove(b"P");
+                    popup.set("Parent", reference);
                 }
                 // Markup always receives fresh paint for its current quads and colour.
                 if reference == root && canonical_markup_subtype(dict).is_some() {

@@ -473,6 +473,7 @@ pub(crate) fn protect_inline_ancestors<'a>(
 }
 
 struct ParsedRelationshipIndex {
+    shared_popups: HashSet<ObjectId>,
     inline_ancestors: HashSet<ObjectId>,
     /// Ordinary `/R` replies keyed by canonical parent `ObjectId`, storing
     /// `(listed_reply_id, canonical_reply_id, page_index)` in page & array order.
@@ -495,7 +496,9 @@ fn prepare_annotation_parse_scan(
     let mut unreadable_pages = initial_unreadable_pages.clone();
     let mut readable_pages = Vec::new();
     let mut inline_pages = BTreeSet::new();
+    let mut popups = HashSet::new();
     let mut relationship_index = ParsedRelationshipIndex {
+        shared_popups: HashSet::new(),
         inline_ancestors: HashSet::new(),
         reply_children: HashMap::new(),
         group_primaries: HashSet::new(),
@@ -547,9 +550,19 @@ fn prepare_annotation_parse_scan(
             page_rotation,
         });
         for object in annots {
+            let mut record_popup = |dict: &Dictionary| {
+                if let Some(id) = annotation_related_ref(dict, b"Popup")
+                    .and_then(|id| canonical_indirect_id(document, id))
+                {
+                    if !popups.insert(id) {
+                        relationship_index.shared_popups.insert(id);
+                    }
+                }
+            };
             let Ok(listed_id) = object.as_reference() else {
                 let protected = &mut relationship_index.inline_ancestors;
                 if let Object::Dictionary(dict) = object {
+                    record_popup(dict);
                     if dict.has(b"IRT") {
                         inline_pages.insert(page_index);
                     }
@@ -565,6 +578,7 @@ fn prepare_annotation_parse_scan(
                 unreadable_pages.insert(page_index);
                 continue;
             };
+            record_popup(dict);
             if annotation_subtype_name(document, dict).eq_ignore_ascii_case("Popup") {
                 continue;
             }
@@ -683,25 +697,13 @@ where
     let mut existing_names = HashSet::new();
     // One document scan shares the existing raw graph cap (hex output is twice that size).
     let mut remaining_recovery_bytes = MAX_RECOVERY_BYTES;
-    let mut emit = |mut entry| {
-        if let PdfAnnotationParseEntry::TextBox(parent) = &mut entry {
-            if !parent.read_only {
-                parent.recovery_data = capture_text_box_recovery(
-                    document,
-                    (parent.object_number as u32, parent.generation_number as u16),
-                    &mut remaining_recovery_bytes,
-                )
-                .ok();
-            }
-        }
-        on_entry(entry)
-    };
     let mut visited_replies = HashSet::new();
     for page in &readable_pages {
         scan_page_annotations(
             document,
             page,
-            &mut emit,
+            &mut on_entry,
+            &mut remaining_recovery_bytes,
             &mut entry_count,
             &mut locked_reply_parents,
             &mut existing_names,
@@ -716,7 +718,7 @@ where
         &relationship_index,
         &visited_replies,
         &mut existing_names,
-        &mut emit,
+        &mut on_entry,
         &mut entry_count,
     )?;
     Ok(AnnotationParseScan {
@@ -1053,6 +1055,7 @@ fn scan_page_annotations<F>(
     document: &impl PdfObjectSource,
     page: &ReadablePage,
     on_entry: &mut F,
+    remaining: &mut usize,
     entry_count: &mut u64,
     locked_reply_parents: &mut Vec<String>,
     existing_names: &mut HashSet<String>,
@@ -1265,13 +1268,24 @@ where
         let entry = entry.and_then(|mut entry| {
             let replies = replies?;
             let target = match &mut entry {
-                PdfAnnotationParseEntry::TextBox(parent) => &mut parent.replies,
+                PdfAnnotationParseEntry::TextBox(parent) => {
+                    if !parent.read_only {
+                        parent.recovery_data =
+                            capture_text_box_recovery(document, object_id, remaining).ok();
+                    }
+                    &mut parent.replies
+                }
                 PdfAnnotationParseEntry::Highlight(parent) => {
                     if !reply_refs.is_empty() {
-                        parent.recovery_data = Some(
-                            capture_note_recovery(document, (object_id, page_index), &reply_refs)
-                                .map_err(|error| error.to_string())?,
-                        );
+                        parent.recovery_data = capture_markup_thread(
+                            document,
+                            (object_id, page_index),
+                            &reply_refs,
+                            &relationship_index.shared_popups,
+                            remaining,
+                        )
+                        .ok();
+                        has_locked_reply |= parent.recovery_data.is_none();
                     }
                     &mut parent.replies
                 }
@@ -1280,8 +1294,13 @@ where
                 PdfAnnotationParseEntry::Note(parent) if parent.read_only => &mut parent.replies,
                 PdfAnnotationParseEntry::Note(parent) => {
                     parent.recovery_data = Some(
-                        capture_note_recovery(document, (object_id, page_index), &reply_refs)
-                            .map_err(|error| error.to_string())?,
+                        capture_note_recovery(
+                            document,
+                            (object_id, page_index),
+                            &reply_refs,
+                            MAX_RECOVERY_BYTES,
+                        )
+                        .map_err(|error| error.to_string())?,
                     );
                     &mut parent.replies
                 }
@@ -4030,6 +4049,7 @@ mod tests {
             &mut document,
             &MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
+                    written_name: Default::default(),
                     recovery_data: None,
                     subtype: "Highlight".to_string(),
                     page_index: 0,

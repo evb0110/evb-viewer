@@ -437,10 +437,8 @@ pub(crate) fn merge_subtype_hints(
     incoming: &MarkupSubtypeHint,
 ) -> MarkupSubtypeHint {
     MarkupSubtypeHint {
-        recovery_data: existing
-            .recovery_data
-            .clone()
-            .or_else(|| incoming.recovery_data.clone()),
+        written_name: Default::default(),
+        recovery_data: None,
         subtype: existing.subtype.clone(),
         page_index: existing.page_index,
         marker_rect: existing.marker_rect,
@@ -513,7 +511,7 @@ pub(crate) fn dedupe_markup_subtype_hints(
     let mut geometry_grid: HashMap<MarkupHintGridKey, Vec<usize>> = HashMap::new();
     let mut comparisons = 0usize;
 
-    for hint in hints {
+    for hint in hints.iter().filter(|hint| hint.recovery_data.is_none()) {
         let identity_keys: Vec<_> = hint_identity_aliases(hint)
             .into_iter()
             .map(|alias| (hint.subtype.clone(), alias))

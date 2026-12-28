@@ -262,39 +262,26 @@ pub(crate) fn quad_points_object(values: &[f64]) -> Object {
 /// used to find an annotation after a native append. Keeping the editor id in
 /// `/NM` gives the next save a bounded page-local upsert key.
 pub(crate) fn markup_annotation_name(hint: &MarkupSubtypeHint) -> Option<String> {
-    let identity = (if hint.source.as_deref() == Some("pdf") {
-        // Imported PDF annotations carry the PDF object reference in `id` and
-        // the editor's canonical identity in `app_annotation_id`. Newly
-        // authored editor annotations use `id` as their intended PDF name.
-        hint.app_annotation_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                hint.id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-            })
+    // PDF imports carry their object reference in id. Editors put the intended name there.
+    let app = hint.app_annotation_id.as_deref();
+    let id = hint.id.as_deref();
+    let names = if hint.source.as_deref() == Some("pdf") {
+        [app, id]
     } else {
-        hint.id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                hint.app_annotation_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-            })
-    })
-    .or_else(|| {
-        hint.annotation_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && parse_pdf_object_ref(value).is_none())
-    })?;
-    Some(identity.to_string())
+        [id, app]
+    };
+    names
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|name| !name.is_empty())
+        .or_else(|| {
+            hint.annotation_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && parse_pdf_object_ref(name).is_none())
+        })
+        .map(str::to_owned)
 }
 
 fn candidate_markup_name(
@@ -473,11 +460,9 @@ fn create_markup_annotation(
     (page_id, page_view, page_rotation): (ObjectId, PdfRect, i64),
     pages: &PageLookup<'_>,
     created: &mut BTreeMap<ObjectId, Vec<ObjectId>>,
-    hint: &MarkupSubtypeHint,
+    (hint, name): (&MarkupSubtypeHint, &str),
     modified_at: &str,
 ) -> Result<ObjectId> {
-    let name = markup_annotation_name(hint)
-        .ok_or("New text-markup annotation is missing a stable identity")?;
     let subtype_name = markup_subtype_pdf_name(&hint.subtype)
         .ok_or("Invalid text-markup subtype for native creation")?;
     let (quad_points, rect) = markup_hint_pdf_quads(hint, page_view, page_rotation)?;
@@ -515,7 +500,7 @@ fn create_markup_annotation(
     dict.set("QuadPoints", quad_points_object(&quad_points));
     dict.set(
         "NM",
-        Object::String(encode_pdf_text_string(&name), StringFormat::Hexadecimal),
+        Object::String(encode_pdf_text_string(name), StringFormat::Hexadecimal),
     );
     if let Some(color) = target_color {
         write_markup_color(&mut dict, color);
@@ -1007,60 +992,59 @@ fn rewrite_page_markup_subtypes_with_listing(
     Ok(rewritten)
 }
 
-fn create_new_markup_annotations(
+fn create_new_markup_annotations<'a>(
     document: &mut impl PdfObjectStore,
     page: (ObjectId, PdfRect, i64),
     pages: &PageLookup<'_>,
-    page_hints: &mut [MarkupHintState],
+    hints: impl Iterator<Item = &'a MarkupSubtypeHint>,
+    mut used: Vec<String>,
     modified_at: &str,
     mut identity_bindings: Option<&mut Vec<AnnotationIdentityBinding>>,
 ) -> Result<bool> {
     let mut created = BTreeMap::new();
-    for state in page_hints.iter_mut() {
-        if !is_new_markup_hint(state) {
-            if state.hint.recovery_data.is_some() {
-                return Err("Cannot restore a comment thread over an existing markup".into());
-            }
-            continue;
+    for hint in hints {
+        let id = hint
+            .app_annotation_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if identity_bindings.is_some() && id.is_none() {
+            return Err(
+                "New text-markup annotation is missing canonical annotation identity".into(),
+            );
         }
-        let app_annotation_id = identity_bindings.as_ref().map(|_| {
-            state
-                .hint
-                .app_annotation_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .ok_or("New text-markup annotation is missing canonical annotation identity")
-        });
-        let app_annotation_id = match app_annotation_id {
-            Some(result) => Some(result?),
-            None => None,
-        };
+        let mut name = markup_annotation_name(hint).ok_or("Missing markup identity")?;
+        if hint.recovery_data.is_some() {
+            if !is_new_markup_hint_data(hint) {
+                return Err("Restored markup requires a new object".into());
+            }
+            let base = name.clone();
+            let mut suffix = 0;
+            while used
+                .iter()
+                .any(|n: &String| annotation_names_match(n, &name, &["evb-markup:"]))
+            {
+                suffix += 1;
+                name = format!("{base}-{suffix}");
+            }
+            hint.written_name.replace(Some(name.clone()));
+        }
         let object_id = create_markup_annotation(
             document,
             page,
             pages,
             &mut created,
-            &state.hint,
+            (hint, &name),
             modified_at,
         )?;
-        state.consumed = true;
-        if let Some(bindings) = identity_bindings.as_mut() {
-            bindings.push(AnnotationIdentityBinding {
-                annotation_id: app_annotation_id
-                    .expect("binding mode validates canonical annotation identity")
-                    .to_string(),
-                pdf_ref: format!("{} {} R", object_id.0, object_id.1),
-            });
-        }
+        used.push(name);
+        append_annotation_identity_binding(&mut identity_bindings, id, None, object_id);
     }
-    if created.is_empty() {
-        return Ok(false);
-    }
+    let modified = !created.is_empty();
     for (page, refs) in created {
         append_annots_to_page(document, page, &refs)?;
     }
-    Ok(true)
+    Ok(modified)
 }
 
 pub(crate) fn apply_markup_mutations(
@@ -1089,7 +1073,14 @@ pub(crate) fn apply_markup_mutations_internal(
     let hints_by_page = markup_hints_by_page(markup)?;
     let located = document.located_pages().cloned();
     let page_resolver = PageLookup::new(document, located.as_ref())?;
-    let page_targets = resolve_markup_page_targets(document, &page_resolver, hints_by_page)?;
+    let mut page_targets = resolve_markup_page_targets(document, &page_resolver, hints_by_page)?;
+    // A restored thread is never a candidate for a name or geometry rewrite.
+    let mut restores = HashMap::<_, Vec<_>>::new();
+    for hint in markup.hints.iter().filter(|h| h.recovery_data.is_some()) {
+        let page = page_resolver.page_id(document, mutation_page_number(hint.page_index)?)?;
+        page_targets.entry(page).or_default();
+        restores.entry(page).or_default().push(hint);
+    }
     let listing = OnceCell::new();
     let mut modified = false;
 
@@ -1123,11 +1114,25 @@ pub(crate) fn apply_markup_mutations_internal(
             modified_at,
             &listing,
         )? || modified;
+        let restored = restores.remove(&page_id).unwrap_or_default();
+        let used = if restored.is_empty() {
+            Vec::new()
+        } else {
+            annots
+                .iter()
+                .filter_map(|o| read_annotation_name(document.resolved(o).ok()?.as_dict().ok()?))
+                .collect()
+        };
         modified = create_new_markup_annotations(
             document,
             (page_id, page_view, page_rotation),
             &page_resolver,
-            &mut page_hints,
+            page_hints
+                .iter()
+                .filter(|s| is_new_markup_hint(s))
+                .map(|s| &s.hint)
+                .chain(restored),
+            used,
             modified_at,
             identity_bindings.as_deref_mut(),
         )? || modified;

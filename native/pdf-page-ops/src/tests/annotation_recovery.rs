@@ -1704,7 +1704,7 @@ fn moving_a_label_from_an_old_snapshot_does_not_write_an_orphan_layer() {
     });
     set_annots(&mut source, page, &[root]);
     // The old record carried the group in the graph.
-    let old = capture_note_recovery(&source, (root, 0), &Default::default()).unwrap();
+    let old = capture_note_recovery(&source, (root, 0), &Default::default(), MAX_RECOVERY_BYTES).unwrap();
     let plan = serde_json::json!({"pageIndex":0,"stableKey":"box","annotationId":format_pdf_object_ref(root),
         "text":"Label","rect":[60,30,140,60],"rotation":0,"fontSize":12,"color":[0,0,0],"originalAppearance":{"recoveryData":old}});
     let changes = NativeMutationsFile {

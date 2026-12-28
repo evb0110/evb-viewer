@@ -1097,18 +1097,20 @@ pub struct SaveTicket {
     fake_publish: Option<fn() -> Saved>,
 }
 
-/// A sticky note keeps its bound object even when its history id belongs to another note in the PDF.
+/// Bound notes and markup keep their object even if another annotation inherits their name.
 #[derive(Clone)]
 struct Removal {
     identity: Identity,
     pdf_ref: Option<String>,
-    bound_note: bool,
+    bound_kind: Option<Kind>,
 }
 
 impl Removal {
     fn of(entity: Entity) -> Self {
         Self {
-            bound_note: entity.kind == Kind::Note && entity.identity.pdf_ref.is_some(),
+            bound_kind: (entity.identity.pdf_ref.is_some()
+                && matches!(entity.kind, Kind::Note | Kind::TextMarkup))
+            .then_some(entity.kind),
             identity: Identity {
                 name: entity.identity.id,
                 page_index: entity.page_index,
@@ -2586,18 +2588,22 @@ impl PilotEdit {
     }
 
     fn check_thread_delete(&self, entity: &Entity) -> Result<(), Error> {
-        if self.has_locked_reply(entity) {
+        let locked = self.has_locked_reply(entity);
+        if locked && (entity.kind != Kind::TextMarkup || entity.fields.contains_key("recoveryData"))
+        {
             return Err(Error::new(
                 "read-only",
                 "This comment has a locked reply in the file, so it cannot be deleted.",
             )
             .with_reason(crate::engine::UserReason::LockedReply));
         }
-        if entity.identity.pdf_ref.is_some() && self.inventory().is_some_and(|read| !read.complete)
+        if locked
+            || (entity.identity.pdf_ref.is_some()
+                && self.inventory().is_some_and(|read| !read.complete))
         {
             return Err(Error::new(
                 "incomplete-thread",
-                "Cannot delete this comment because some replies may be missing.",
+                "Cannot delete this comment because some replies may be missing or cannot be restored.",
             )
             .with_reason(crate::engine::UserReason::IncompleteThread));
         }
@@ -4902,8 +4908,8 @@ fn match_removals(
                 if entry.page_index != removal.identity.page_index || entry.object_number == 0 {
                     continue;
                 }
-                let named =
-                    !removal.bound_note && entry.name.as_ref() == Some(&removal.identity.name);
+                let named = removal.bound_kind.is_none()
+                    && entry.name.as_ref() == Some(&removal.identity.name);
                 if named {
                     found.shared = found.named.replace(target).is_some();
                 }
@@ -4911,8 +4917,16 @@ fn match_removals(
                     == Some((entry.object_number, entry.generation_number))
                 {
                     // An indirect /Subtype is Unknown in this index.
-                    if removal.bound_note
-                        && !["Text", "FreeText", "Unknown"]
+                    let allowed: &[&str] = match removal.bound_kind {
+                        Some(Kind::Note) => &["Text", "FreeText"],
+                        Some(Kind::TextMarkup) => {
+                            &["Highlight", "Underline", "StrikeOut", "Squiggly"]
+                        }
+                        _ => &[],
+                    };
+                    if !allowed.is_empty()
+                        && !entry.subtype.eq_ignore_ascii_case("Unknown")
+                        && !allowed
                             .iter()
                             .any(|kind| entry.subtype.eq_ignore_ascii_case(kind))
                     {

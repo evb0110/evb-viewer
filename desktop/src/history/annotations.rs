@@ -135,11 +135,16 @@ impl Entity {
         self.revision > self.persisted_revision
     }
 
+    fn owns_thread(&self) -> bool {
+        self.kind == Kind::Note
+            || (self.kind == Kind::TextMarkup && self.fields.contains_key("recoveryData"))
+    }
+
     pub(crate) fn same_note_object(&self, other: &Entity, file: RecoveryFile) -> bool {
         let local =
             |e: &Entity| e.fields.contains_key("generatedName") || e.id().starts_with("pdf:");
-        self.kind == Kind::Note
-            && other.kind == Kind::Note
+        self.kind == other.kind
+            && other.owns_thread()
             && self.page_index == other.page_index
             && self.identity.pdf_ref.is_some()
             && self.identity.pdf_ref == other.identity.pdf_ref
@@ -1393,7 +1398,7 @@ impl AnnotationStore {
         // /NM is page-local. After a saved deletion its name can pass to a
         // different note while Undo still owns the original history id.
         let needs_object = |e: &Entity| {
-            e.kind == Kind::Note && (recovering || (e.is_dirty() && e.identity.pdf_ref.is_none()))
+            e.owns_thread() && (recovering || (e.is_dirty() && e.identity.pdf_ref.is_none()))
         };
         let mut parsed = parsed.into_iter();
         while let Some(mut entity) = parsed.next() {
@@ -1401,14 +1406,14 @@ impl AnnotationStore {
             let mut id = entity.id().to_owned();
             let named = self.get(&id);
             if !scoped.is_empty()
-                && named.is_none_or(|e| e.kind == Kind::Note && !entity.same_note_object(e, file))
+                && named.is_none_or(|e| e.owns_thread() && !entity.same_note_object(e, file))
             {
                 let by_reference = entity.identity.pdf_ref.as_deref().and_then(|pdf_ref| {
                     let pdf_ref = pdf_ref.trim();
                     (!pdf_ref.is_empty())
                         .then(|| {
                             self.list().find(|current| {
-                                (!current.deleted || (recovering && current.kind == Kind::Note))
+                                (!current.deleted || (recovering && current.owns_thread()))
                                     && (!needs_object(current)
                                         || entity.same_note_object(current, file))
                                     && !indices.contains_key(current.id())
@@ -1506,7 +1511,7 @@ impl AnnotationStore {
             if recovering
                 && current.deleted
                 && current.is_dirty()
-                && parsed.map_or(current.kind == Kind::Note, |e| self.has_locked_reply(e))
+                && parsed.map_or(current.owns_thread(), |e| self.has_locked_reply(e))
             {
                 withdrawn.locked |= parsed.is_some();
                 withdrawn.unmatched |= parsed.is_none();
@@ -1621,7 +1626,7 @@ impl AnnotationStore {
                     && current.materialized;
                 if current.is_dirty() && !materialized_local_shape_tombstone {
                     let mut pending = current.clone();
-                    if recovering && current.kind == Kind::Note {
+                    if recovering && current.owns_thread() {
                         pending.identity.pdf_ref = None;
                         pending.persisted_revision = -1;
                     }
