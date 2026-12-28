@@ -708,6 +708,12 @@ describe('release policy', () => {
             MAC_ENGINE_DIGEST: '${{ needs.build_mac_parts.outputs.engine }}',
         });
         const assemble = packer.steps.findIndex((step) => step.run?.includes('mac-release-parts.mjs assemble'));
+        const retry = packer.steps.find((step) => step.run?.includes('re-run all jobs'));
+        for (const id of ['fetch_app', 'fetch_engine', 'verify_parts']) {
+            expect(packer.steps.some((step) => step.id === id)).toBe(true);
+            expect(retry?.if).toContain('steps.' + id + ".outcome == 'failure'");
+        }
+        expect(retry?.if).toContain('failure()');
         expect(assemble).toBeGreaterThan(0);
         expect(packer.steps.findIndex((step) => step.run?.includes('import-macos-codesign'))).toBeGreaterThan(assemble);
         expect(signed.steps.some((step) => step.run?.includes('mac-release-parts.mjs signed'))).toBe(true);
@@ -876,6 +882,23 @@ describe('release policy', () => {
             "${{ steps.published.outputs.public != 'true' && steps.resolve.outputs.channel == 'stable' && steps.resolve.outputs.desktop == 'native' }}",
         );
         expect(resolve?.run).not.toContain('mac-release-parts.mjs');
+        const publicationCheck = gate.steps.find((step) => step.id === 'published');
+        writeFileSync(output, '');
+        const resume = spawnSync(
+            'bash',
+            [
+                '-c',
+                `gh() { echo '{"isDraft":false,"isPrerelease":false}'; }
+${publicationCheck?.run}`,
+            ],
+            {
+                encoding: 'utf8',
+                env: { ...process.env, EVB_RELEASE_CHANNEL: 'stable', TAG: 'v0.2.1', GITHUB_OUTPUT: output },
+            },
+        );
+        expect(resume.status, resume.stderr).toBe(0);
+        expect(readFileSync(output, 'utf8').trim()).toBe('public=true');
+        expect(builders.if).toContain("needs.gate.outputs.public_release != 'true'");
         const mismatch = spawnSync('bash', ['-c', 'git() { return 1; }\n' + contract?.run], { encoding: 'utf8' });
         expect(mismatch.status).toBe(1);
         expect(mismatch.stdout).toContain('lacks the current Mac split-build contract');
