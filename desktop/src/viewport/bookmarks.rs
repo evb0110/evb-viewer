@@ -2503,7 +2503,10 @@ impl Viewer {
 
     fn clear_bookmark_edit_toast(&mut self, seq: u64, cx: &mut Context<Self>) {
         if let Some(outline) = self.outline()
-            && outline.bookmark_edit_toast.as_ref().is_some_and(|t| t.seq == seq)
+            && outline
+                .bookmark_edit_toast
+                .as_ref()
+                .is_some_and(|t| t.seq == seq)
         {
             outline.bookmark_edit_toast = None;
             cx.notify();
@@ -2546,7 +2549,13 @@ impl Viewer {
         viewer: &gpui::Entity<Viewer>,
         cx: &gpui::App,
     ) -> Option<crate::ui::ToastItem> {
-        let toast = self.tab.sidebar.as_ref()?.outline.bookmark_edit_toast.as_ref()?;
+        let toast = self
+            .tab
+            .sidebar
+            .as_ref()?
+            .outline
+            .bookmark_edit_toast
+            .as_ref()?;
         if !self.can_undo_bookmark_edit(toast, cx) {
             return None;
         }
@@ -9065,7 +9074,13 @@ mod tests {
             let toast = view.read(cx).bookmark_toast("tab", &view, cx).unwrap();
             let undo = toast.actions[0].on_click.clone();
             view.update(cx, |v, cx| {
-                let seq = v.outline().unwrap().bookmark_edit_toast.as_ref().unwrap().seq;
+                let seq = v
+                    .outline()
+                    .unwrap()
+                    .bookmark_edit_toast
+                    .as_ref()
+                    .unwrap()
+                    .seq;
                 v.clear_bookmark_edit_toast(seq, cx);
             });
             undo(window, cx);
