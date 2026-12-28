@@ -975,22 +975,6 @@ struct Privacy {
     agent_mcp: bool,
 }
 
-impl Privacy {
-    fn allowed(data: &Value) -> Self {
-        Self {
-            usage_count: crate::assistant::usage::State::from_settings(data).enabled,
-            error_reports: Consent::from_settings(data) != Consent::Denied,
-            agent_mcp: consent::given(data),
-        }
-    }
-
-    fn include(&mut self, other: Self) {
-        self.usage_count |= other.usage_count;
-        self.error_reports |= other.error_reports;
-        self.agent_mcp |= other.agent_mcp;
-    }
-}
-
 pub struct Settings {
     pub active: Preferences,
     pub error: Option<&'static str>,
@@ -1001,8 +985,6 @@ pub struct Settings {
     data: Value,
     /// The bytes we can replace, even if their directory flush failed.
     saved: Option<Vec<u8>>,
-    /// Permissions in any snapshot that could survive until the next successful sync.
-    allowed: Privacy,
     writable: bool,
     /// `active.usage_count` for a count about to go out on another thread.
     usage_consent: Arc<AtomicBool>,
@@ -1010,7 +992,7 @@ pub struct Settings {
     // coalesced into a single follow-up against the resulting bytes.
     pub saving: bool,
     pending: bool,
-    /// Kept while the file cannot be read, for the next `reload`.
+    /// Explicit local refusals until a successful flush contains them.
     refused: Privacy,
     pending_placement: Option<super::placement::Placement>,
     proposed: Option<Proposed>,
@@ -1041,8 +1023,15 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
 fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> Result<(), fsio::AtomicWriteError> {
     use fsio::AtomicWriteError::{AfterReplace, BeforeReplace};
     let current = read(path).map_err(BeforeReplace)?;
-    if current.as_deref() == Some(bytes) {
-        // The rename succeeded last time. Finishing it needs no more disk space.
+    if before == Some(bytes) && current.as_deref() == before {
+        // A reload may have observed another writer's identical bytes.
+        fsio::sync_file(
+            &fs::File::options()
+                .write(true)
+                .open(path)
+                .map_err(BeforeReplace)?,
+        )
+        .map_err(BeforeReplace)?;
         return fsio::sync_dir(path.parent().expect("profile directory")).map_err(AfterReplace);
     }
     if current.as_deref() != before {
@@ -1214,9 +1203,8 @@ impl Settings {
             return;
         }
         // An outside edit belongs to its writer. Reapply only outstanding refusals.
-        let refused = store.unsaved_refusals();
+        let refused = store.refused;
         if store.refusal_unsaved() {
-            reloaded.allowed.include(store.allowed);
             reloaded.pending = reloaded.writable;
         }
         let shown = &store.active;
@@ -1241,36 +1229,16 @@ impl Settings {
         cx.refresh_windows();
     }
 
-    fn unsaved_refusals(&self) -> Privacy {
-        if !self.writable {
-            return self.refused;
-        }
-        Privacy {
-            usage_count: self.pending && !self.active.usage_count,
-            error_reports: self.pending && self.active.error_reports == Consent::Denied,
-            agent_mcp: self.pending && !self.active.agent_mcp,
-        }
-    }
-
-    /// Whether the user refused something that the file would allow again at the next start.
     pub fn refusal_unsaved(&self) -> bool {
-        if !self.writable {
-            let refused = self.refused;
-            return refused.usage_count || refused.error_reports || refused.agent_mcp;
-        }
-        if self.path.is_none() || (!self.pending && !self.saving) {
-            return false;
-        }
-        (!self.active.usage_count && self.allowed.usage_count)
-            || (self.active.error_reports == Consent::Denied && self.allowed.error_reports)
-            || (!self.active.agent_mcp && self.allowed.agent_mcp)
+        let refused = self.refused;
+        self.path.is_some() && (refused.usage_count || refused.error_reports || refused.agent_mcp)
     }
 
     /// A refusal that could not be saved still holds, whatever the file says, and is written again.
     /// A file that cannot be read allows nothing, so there the refusal waits.
     fn keep_refused(&mut self, refused: Privacy) {
+        self.refused = refused;
         if !self.writable {
-            self.refused = refused;
             return;
         }
         let usage_count = refused.usage_count && self.active.usage_count;
@@ -1315,7 +1283,6 @@ impl Settings {
     ) -> Self {
         let active = Preferences::from_json(&data);
         Self {
-            allowed: Privacy::allowed(&data),
             usage_consent: Arc::new(AtomicBool::new(active.usage_count)),
             active,
             profile,
@@ -1410,13 +1377,13 @@ impl Settings {
             return;
         }
         store.active.agent_mcp = enabled;
+        store.refused.agent_mcp = !enabled;
         if store.writable && store.path.is_some() {
             Preferences::migrate(&mut store.data);
             consent::record(&mut store.data, enabled);
             store.pending = true;
         } else if !store.writable {
             // It holds for this session.
-            store.refused.agent_mcp = !enabled;
             let key = store.error.unwrap_or("errors.settings.save");
             let notice = store.active.strings.text(key).to_owned();
             crate::workspace::session::add_notice(notice, cx);
@@ -1593,11 +1560,13 @@ impl Settings {
             }
             PreferenceEdit::UsageCount(enabled) => {
                 store.active.usage_count = enabled;
+                store.refused.usage_count = !enabled;
                 store.usage_consent.store(enabled, Ordering::Relaxed);
                 store.data["usageCountEnabled"] = enabled.into();
             }
             PreferenceEdit::ErrorReports(consent) => {
                 store.active.error_reports = consent;
+                store.refused.error_reports = consent == Consent::Denied;
                 store.data["clientDiagnosticsPreference"] = consent.as_str().into();
                 // `flush` allows sending when the consent is on disk.
                 if consent != Consent::Granted {
@@ -1786,31 +1755,24 @@ impl Settings {
         let before = store.saved.clone();
         store.saving = true;
         let edited = std::mem::take(&mut store.pending);
-        let allowed = Privacy::allowed(&snapshot);
         let task = cx.background_executor().spawn(async move {
-            match write(&path, before.as_deref(), &bytes) {
-                Ok(()) => Ok(bytes),
-                Err(error) => {
-                    let installed = matches!(error, fsio::AtomicWriteError::AfterReplace(_));
-                    let observed = read(&path).ok().map(|now| {
-                        let data = now
-                            .and_then(|bytes| crate::bounded_json::from_slice(&bytes).ok())
-                            .unwrap_or_else(|| json!({}));
-                        Privacy::allowed(&data)
-                    });
-                    Err((error.into_io(), installed.then_some(bytes), observed))
-                }
-            }
+            let result = write(&path, before.as_deref(), &bytes);
+            (result, bytes)
         });
         cx.spawn(async move |cx| {
-            let result = task.await;
+            let (result, bytes) = task.await;
             cx.update(|cx| {
                 let store = cx.global_mut::<Self>();
                 store.saving = false;
                 match result {
-                    Ok(bytes) => {
+                    Ok(()) => {
                         store.saved = Some(bytes);
-                        store.allowed = allowed;
+                        // A later refusal may have arrived during a grant's flush.
+                        store.refused.usage_count &=
+                            crate::assistant::usage::State::from_settings(&snapshot).enabled;
+                        store.refused.error_reports &=
+                            Consent::from_settings(&snapshot) != Consent::Denied;
+                        store.refused.agent_mcp &= consent::given(&snapshot);
                         store.error = None;
                         store.error_detail = None;
                         // The user may have refused while this was written.
@@ -1829,14 +1791,11 @@ impl Settings {
                             }
                         }
                     }
-                    Err((error, installed, observed)) => {
-                        if let Some(bytes) = installed {
+                    Err(error) => {
+                        if matches!(error, fsio::AtomicWriteError::AfterReplace(_)) {
                             store.saved = Some(bytes);
-                            store.allowed.include(allowed);
                         }
-                        if let Some(observed) = observed {
-                            store.allowed.include(observed);
-                        }
+                        let error = error.into_io();
                         let detail = error.to_string();
                         crate::app_log::error(&format!("cannot save settings: {detail}"));
                         store.pending |= edited;
