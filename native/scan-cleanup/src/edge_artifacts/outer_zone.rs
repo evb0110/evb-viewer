@@ -370,9 +370,9 @@ pub(super) fn outer_zone(
     // clustering gap are not part of it. Broken leaf fans still need
     // the gap between their individual streaks.
     let end = end?;
-    // A continuous gray rail has a measured edge too. Do not paint the
-    // clustering gap over punctuation beside it.
-    let solid = coverage[..=end].contains(&1.0)
+    // Only a flush gray rail has a definite sheet edge. An inset rail
+    // still needs the gap to cover the shading beside its track.
+    let solid = coverage[0] >= 1.0
         || (0..=end).any(|depth| {
             sampled.iter().all(|&along| {
                 let (x, y) = frame.point(depth, along);
