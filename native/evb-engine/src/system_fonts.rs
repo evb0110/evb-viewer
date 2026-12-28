@@ -1015,6 +1015,37 @@ mod tests {
         std::fs::remove_file(pipe).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn three_stalled_font_roots_leave_room_for_a_local_font() {
+        let folder = env::temp_dir().join(format!("stalled-font-roots-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let pipes: Vec<_> = ["arial.ttf", "verdana.ttf", "calibri.ttf"]
+            .iter()
+            .map(|name| {
+                let path = folder.join(name);
+                assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+                path
+            })
+            .collect();
+        let roots: Vec<_> = pipes.iter()
+            .map(|path| Paths::from([(path.file_name().unwrap().to_str().unwrap().to_owned(), vec![path.clone()])]))
+            .chain([Paths::from([("georgia.ttf".into(), vec![fixture()])])])
+            .collect();
+        let mut resolver = Resolver { roots, ..Resolver::default() };
+        for name in ["Arial", "Verdana", "Calibri"] {
+            let _ = resolver.lookup(&query(name.as_bytes(), 'Б', None), Instant::now() + WAIT, &silent());
+        }
+        let before = resolver.used();
+        let result = resolver.lookup(&query(b"Georgia", 'Б', None), Instant::now() + Duration::from_secs(3), &silent());
+        let _release: Vec<_> = pipes.iter()
+            .map(|p| File::options().read(true).write(true).open(p).unwrap())
+            .collect();
+        std::fs::remove_dir_all(folder).unwrap();
+        assert_eq!(before, 0, "stalled opens must not charge the backing budget");
+        assert!(matches!(result.0, Poll::Ready(Some(_))));
+    }
+
     #[test]
     fn damaged_or_missing_installations_do_not_hide_a_second_copy() {
         let root = env::temp_dir().join(format!("font-copies-{}", std::process::id()));
