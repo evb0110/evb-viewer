@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { RELEASE_CHANNELS, isReleaseTagForChannel } from '@contracts/releaseChannels.mjs';
+import { MAC_ONLY_MARKER, RELEASE_CHANNELS, compareSemverTags, isReleaseTagForChannel } from '@contracts/releaseChannels.mjs';
 import { createApkChecksumLoader } from '../../utils/apkChecksums';
 import { githubAssetsMatchNightlyWitness, readActiveNightlyWitness, type INightlyReleaseWitness } from '@evb/releaseSelection/server';
 import { isIsoTimestamp, type TIsoTimestamp } from '@contracts/timestamps';
@@ -38,9 +38,15 @@ type TDatedReleaseAsset = IGithubReleaseAsset & { updated_at: TIsoTimestamp };
 const RELEASE_COHORT_COOKIE = 'evb_release_cohort';
 const RELEASE_COHORT_MAX_AGE_SECONDS = 90 * 24 * 60 * 60;
 const channelQuery = v.optional(v.picklist(RELEASE_CHANNELS), 'stable');
+const stableBuild = v.object({
+    os: v.picklist(['macos', 'windows', 'linux']),
+    arch: v.picklist(['x64', 'arm64']),
+});
 const loadStableCatalog = createReleaseCatalogLoader<TPublishedGithubRelease[]>();
 const RECENT_RELEASE_COUNT = 5;
 const CATALOG_PAGE_SIZE = 100;
+const loadOptionalPins = createReleaseCatalogLoader<TPublishedGithubRelease[]>({ staleForMs: 0 });
+const PIN_TIMEOUT_MS = 500;
 const GITHUB_RELEASE_FETCH_TIMEOUT_MS = 3_200;
 const MIRROR_PROBE_TIMEOUT_MS = 1_200;
 // Nightly witness reads traverse two sequential HTTPS hops (mirror 307 redirect
@@ -177,6 +183,10 @@ function isPublishedGithubRelease(release: IGithubRelease): release is TPublishe
     return isIsoTimestamp(release.published_at);
 }
 
+function isMacOnly(release: IGithubRelease) {
+    return release.assets?.some(({ name }) => name === MAC_ONLY_MARKER) ?? false;
+}
+
 async function toInstallers(release: IGithubRelease, mirrorBaseUrl: string, witness?: INightlyReleaseWitness) {
     const manifest = release.assets?.find((asset) => asset.name === 'SHA256SUMS');
     const manifestUrl = manifest && parseHttpsUrl(manifest.browser_download_url);
@@ -215,13 +225,14 @@ async function toInstallers(release: IGithubRelease, mirrorBaseUrl: string, witn
     return normalizeInstallers(installers);
 }
 
+const GITHUB_SHA256 = /^sha256:([a-f0-9]{64})$/u;
 const UPDATE_FEED = /^latest-(?:mac|(?:win|linux)-(?:x64|arm64))\.yml$/u;
 const UPDATE_PACKAGE = /-(?:arm64\.zip|(?:x64|arm64)-setup\.exe|(?:amd64|arm64)\.deb)$/u;
 
 /** Only digests that GitHub computed itself. A file without one is left out. */
 function toUpdateFiles(release: IGithubRelease): IUpdateFileDigest[] {
     return (release.assets ?? []).flatMap(({ name, size, digest }) => {
-        const sha256 = /^sha256:([a-f0-9]{64})$/u.exec(digest ?? '')?.[1];
+        const sha256 = GITHUB_SHA256.exec(digest ?? '')?.[1];
         return sha256 && (UPDATE_FEED.test(name) || UPDATE_PACKAGE.test(name)) ? [{ name, size, sha256 }] : [];
     });
 }
@@ -277,6 +288,10 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
     const stableTags = parseReleaseTagList(String(config.releaseStableTags || ''));
     const canaryTag = String(config.releaseCanaryTag || '').trim() || null;
     const withdrawnTags = new Set(parseReleaseTagList(String(config.releaseWithdrawnTags || '')));
+    const macCanary = String(config.releaseMacCanaryTag || '').trim();
+    const windows = String(config.releaseWindowsTag || '').trim();
+    const linux = String(config.releaseLinuxTag || '').trim();
+    const partial = (item: IGithubRelease) => isMacOnly(item) || item.tag_name === macCanary;
     const configuredTags = Array.from(new Set([...stableTags, ...(canaryTag ? [canaryTag] : [])])).filter((tag) =>
         isReleaseTagForChannel(tag, 'stable'),
     );
@@ -337,7 +352,10 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
         // GitHub includes every asset for every release. Automatic rollout uses
         // the first eligible tag in order, so usually a small prefix suffices.
         const hasStable = (releases: IGithubRelease[]) =>
-            releases.some((release) => isPublishedGithubRelease(release) && isEligibleChannelRelease(release, 'stable', withdrawnTags));
+            releases.some(
+                (release) =>
+                    !partial(release) && isPublishedGithubRelease(release) && isEligibleChannelRelease(release, 'stable', withdrawnTags),
+            );
         if (configuredTags.length === 0) {
             const recent = await page(1, RECENT_RELEASE_COUNT);
             if (recent.length < RECENT_RELEASE_COUNT || hasStable(recent)) {
@@ -397,15 +415,18 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
         });
     }
 
+    // A client cannot search an older tag after receiving a release without its feed.
+    const cohort = getReleaseCohortKey(event);
+    const catalog = catalogResult.catalog;
     const release = selectReleaseForRollout(
-        catalogResult.catalog,
+        catalog.filter((item) => !partial(item)),
         {
             canaryPercent: normalizeCanaryPercent(String(config.releaseCanaryPercent || '0')),
             canaryTag,
             stableTags,
             withdrawnTags,
         },
-        getReleaseCohortKey(event),
+        cohort,
     );
     if (!release) {
         // Tells a withdrawal from an outage, which is a 503 as well.
@@ -419,5 +440,114 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
     if (catalogResult.stale) {
         setHeader(event, 'x-evb-release-catalog', 'stale');
     }
-    return releaseResponse(release, releaseMirrorBaseUrl, githubOwner, githubRepo);
+    const query = getQuery(event);
+    const target = v.safeParse(stableBuild, query);
+    const newer = (tag: string) => isReleaseTagForChannel(tag, 'stable') && compareSemverTags(tag, release.tag_name) > 0;
+    // Resolve optional pins only after the common release is available. A slow
+    // tag must never consume the common catalog's retry budget or poison its cache.
+    const tags = { macos: macCanary, windows, linux };
+    const downloads = query.view === 'downloads' && query.os === undefined && query.arch === undefined;
+    const supported = target.success && (target.output.os !== 'macos' || target.output.arch === 'arm64');
+    const requested = supported ? [tags[target.output.os]] : downloads ? Object.values(tags) : [];
+    const missing = getMissingConfiguredReleaseTags(
+        catalog,
+        requested.filter((tag) => newer(tag) && !withdrawnTags.has(tag)),
+    );
+    const pins = [...catalog];
+    if (stableTags.length && missing.length) {
+        const result = await loadOptionalPins({
+            cacheKey: JSON.stringify([githubRepositoryApiUrl, missing]),
+            fetchCatalog: async () => {
+                const results = await Promise.all(
+                    missing.map(async (tag) => {
+                        try {
+                            const item = await fetchReleaseDataWithRetry({
+                                retries: 0,
+                                totalTimeoutMs: PIN_TIMEOUT_MS,
+                                fetchResult: (signal) =>
+                                    $fetch<IGithubRelease>(githubRepositoryApiUrl + '/releases/tags/' + encodeURIComponent(tag), {
+                                        headers,
+                                        retry: 0,
+                                        signal,
+                                    }),
+                            });
+                            if (item.tag_name !== tag || !isPublishedGithubRelease(item)) {
+                                throw new Error('Invalid optional release');
+                            }
+                            return item;
+                        } catch (error) {
+                            console.warn('Optional Stable release unavailable', { tag, status: getReleaseFetchStatusCode(error) });
+                            return null;
+                        }
+                    }),
+                );
+                return results.filter((item) => item !== null);
+            },
+        });
+        pins.push(...result.catalog);
+    }
+    const offer = (os: 'windows' | 'linux' | 'macos', downloads: boolean) => {
+        const mac = os === 'macos';
+        const tag = tags[os];
+        if (!stableTags.length || !newer(tag)) {
+            return release;
+        }
+        const pinned = pins.find((item) => item.tag_name === tag && isMacOnly(item) === mac);
+        if (!pinned || !isEligibleChannelRelease(pinned, 'stable', withdrawnTags)) {
+            return release;
+        }
+        // The disk image is required for admin installs, but is not a relayed update file.
+        const names = new Set(
+            (mac
+                ? (pinned.assets ?? []).filter(
+                      ({ size, digest }) => Number.isSafeInteger(size) && size > 0 && GITHUB_SHA256.test(digest ?? ''),
+                  )
+                : toUpdateFiles(pinned)
+            ).map(({ name }) => name),
+        );
+        const base = 'EVB-Viewer-' + tag.slice(1) + '-';
+        const required = mac
+            ? ['latest-mac.yml', base + 'arm64.zip', base + 'arm64.dmg']
+            : os === 'windows'
+              ? ['latest-win-x64.yml', 'latest-win-arm64.yml', base + 'x64-setup.exe', base + 'arm64-setup.exe']
+              : [base + 'amd64.deb', base + 'arm64.deb'];
+        if (!required.every((name) => names.has(name))) {
+            return release;
+        }
+        if (!mac || downloads) {
+            return pinned;
+        }
+        return (
+            selectReleaseForRollout(
+                [pinned, release],
+                {
+                    canaryPercent: normalizeCanaryPercent(String(config.releaseMacCanaryPercent || '0')),
+                    canaryTag: tag,
+                    stableTags: [release.tag_name],
+                    withdrawnTags,
+                },
+                cohort,
+            ) ?? release
+        );
+    };
+    if (supported) {
+        return releaseResponse(offer(target.output.os, false), releaseMirrorBaseUrl, githubOwner, githubRepo);
+    }
+    const response = await releaseResponse(release, releaseMirrorBaseUrl, githubOwner, githubRepo);
+    if (downloads) {
+        for (const os of ['macos', 'windows', 'linux'] as const) {
+            const selected = offer(os, true);
+            if (selected === release) {
+                continue;
+            }
+            const assets = (await toInstallers(selected, releaseMirrorBaseUrl)).filter((asset) => asset.platform === os);
+            if (assets.length) {
+                response.assets = normalizeInstallers([
+                    ...response.assets.filter((asset) => asset.platform !== os),
+                    ...assets.map((asset) => ({ ...asset, releaseTag: selected.tag_name })),
+                ]);
+            }
+        }
+    }
+    return response;
 });

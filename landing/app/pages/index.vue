@@ -876,7 +876,7 @@ function trackInstallerDownload(installer: IReleaseInstaller, source: 'github' |
     data: {
       platform: installer.platform,
       arch: installer.arch,
-      version: releaseData.value?.release.tag ?? 'unknown',
+      version: installer.releaseTag ?? releaseData.value?.release.tag ?? 'unknown',
       source,
     },
   });
@@ -982,10 +982,11 @@ function installerDetail(installer: IReleaseInstaller): string {
 }
 
 function installerMeta(installer: IReleaseInstaller): string {
-  return t('home.installers.packageSize', {
+  const label = t('home.installers.packageSize', {
     package: packageLabel(installer),
     size: formatFileSize(installer.size),
   });
+  return installer.releaseTag ? `${installer.releaseTag} · ${label}` : label;
 }
 
 function downloadAriaLabel(installer: IReleaseInstaller): string {

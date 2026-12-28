@@ -7,12 +7,15 @@ import { androidAssetNames, assertAndroidReleaseAssets } from './androidReleaseA
 import {
     assertDesktopAssetSize,
     builtDesktopApp,
+    macOnlyFiles,
+    macOnlyMarker,
     nativeMarker,
     nativeMarkerFile,
     optionalDesktopFiles,
     readDesktopFeed,
     requiredDesktopFiles,
 } from './desktopReleaseFiles.mjs';
+import { MAC_ONLY_MARKER } from './releaseTag.mjs';
 import { hashFile } from './release-hash.mjs';
 
 const artifactsDir = path.resolve(process.argv[2] ?? 'artifacts');
@@ -24,7 +27,19 @@ const ordered = process.env.EVB_RELEASE_DESKTOP;
 if (ordered && ordered !== app) {
     throw new Error(`This release was ordered with the ${ordered} desktop app, but its files are those of the ${app} app`);
 }
-const required = requiredDesktopFiles(version, app, signedMac);
+const common = process.env.EVB_STABLE_MAC_COMMON;
+if (common) {
+    const expected = macOnlyMarker(version, process.env.EVB_RELEASE_TARGET_SHA ?? '', common);
+    if (
+        !signedMac ||
+        ordered !== 'native' ||
+        process.env.EVB_RELEASE_CHANNEL !== 'stable' ||
+        readFileSync(path.join(artifactsDir, MAC_ONLY_MARKER), 'utf8') !== expected
+    ) {
+        throw new Error('Wrong Mac-only release binding');
+    }
+}
+const required = common ? macOnlyFiles(version) : requiredDesktopFiles(version, app, signedMac);
 for (const name of required) {
     if (!files.includes(name)) {
         throw new Error(`Missing final release asset: ${name}`);
@@ -35,7 +50,7 @@ const androidTag = `v${version}`;
 const allowed = new Set([
     ...required,
     ...optionalDesktopFiles(version, app),
-    ...Object.values(androidAssetNames(androidTag)),
+    ...(common ? [] : Object.values(androidAssetNames(androidTag))),
     'release-shared-build.tar',
     'SHA256SUMS',
 ]);

@@ -454,6 +454,10 @@ again, in one line.
   protected `origin/main`. A difference or Git error blocks the dispatch.
   The SHA must still be an ancestor of `origin/main` at release.
   Pull request runs and pushes to other branches never qualify.
+  Before a Stable cut, stop arming pull requests with `full-ci`. Let running
+  full suites finish or cancel their Mac jobs (the enclosing run if needed).
+  Cancel superseded `main` CI runs to free Mac runners. Keep the exact candidate
+  run and all release prerequisites. Cancelled checks never count as passes.
 - **Platform breakpoints (`.github/workflows/platform-breakpoint.yml`):** runs
   macOS clippy/tests, Windows clippy/tests, `Desktop Native Windows Exe`
   (`-O1` leaf over `-O2` deps on `windows-2025`, enforcing the Windows DLL
