@@ -1800,10 +1800,9 @@ pub(crate) fn inspect_scan_cleanup_pdf_bytes(data: &[u8], page_numbers: &[u32]) 
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
             has_annotations: !annotations.is_empty(),
-            has_associated_files: page_has_af(
-                document.get_dictionary(page_id)?,
-                |id| document.get_object(id).ok().cloned(),
-            ),
+            has_associated_files: page_has_af(document.get_dictionary(page_id)?, |id| {
+                document.get_object(id).ok().cloned()
+            }),
             annotation_rects: marked_annotation_rects(&document, annotations, false),
             hidden_answers: marked_annotation_rects(&document, annotations, true),
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
@@ -1883,21 +1882,18 @@ pub(crate) fn inspect_scan_cleanup_pdf_session<S: ByteSource>(
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
             has_annotations: !annotations.is_empty(),
-            has_associated_files: page_has_af(
-                document.get_dictionary(page_id)?,
-                |id| {
-                    let opened = af_index.get_or_init(|| {
-                        let reader = Reader::new(source.bytes_ref(), source.len_bytes())?;
-                        let index = reader.index()?;
-                        Ok::<_, Box<dyn std::error::Error>>((reader, index))
-                    });
-                    let (reader, index) = opened.as_ref().ok()?;
-                    af_loader
-                        .get_or_insert_with(|| TargetedLoader::new(reader, index))
-                        .ensure_resolved_object(Object::Reference(id))
-                        .ok()
-                },
-            ),
+            has_associated_files: page_has_af(document.get_dictionary(page_id)?, |id| {
+                let opened = af_index.get_or_init(|| {
+                    let reader = Reader::new(source.bytes_ref(), source.len_bytes())?;
+                    let index = reader.index()?;
+                    Ok::<_, Box<dyn std::error::Error>>((reader, index))
+                });
+                let (reader, index) = opened.as_ref().ok()?;
+                af_loader
+                    .get_or_insert_with(|| TargetedLoader::new(reader, index))
+                    .ensure_resolved_object(Object::Reference(id))
+                    .ok()
+            }),
             annotation_rects: marked_annotation_rects(document, annotations, false),
             hidden_answers: marked_annotation_rects(document, annotations, true),
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
@@ -5346,7 +5342,9 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                inspected["pages"][0]["hasAssociatedFiles"].as_bool().unwrap_or(false),
+                inspected["pages"][0]["hasAssociatedFiles"]
+                    .as_bool()
+                    .unwrap_or(false),
                 expected,
                 "AF object: {af_id:?}",
             );
