@@ -719,8 +719,18 @@ impl Updater {
         let open = read_receipt(dir)
             .ok()
             .flatten()
-            .and_then(|receipt| ReleaseTag::parse_tag(&receipt.tag))
-            .is_some_and(|staged| staged.channel() != running.channel() || staged > *running);
+            .is_some_and(|receipt| {
+                ReleaseTag::parse_tag(&receipt.tag).is_some_and(|staged| {
+                    // A native Nightly uses EVB Viewer's names, not Next's.
+                    let same_product = staged.channel() == running.channel()
+                        || (running.channel() == Channel::Stable
+                            && receipt.artifact.starts_with(&format!(
+                                "{ARTIFACT_PREFIX}{}-",
+                                staged.version()
+                            )));
+                    !same_product || staged > *running
+                })
+            });
         if !open {
             clear_stage(dir)?;
         }
@@ -2207,6 +2217,33 @@ releaseDate: '2026-12-19T13:32:32.386Z'
         // A path that had room for the setup of a release has room for this name.
         let shortest = "EVB-Viewer-0.2.1-x64-setup.exe";
         assert!(staged_setup(&[0; 32]).len() <= shortest.len());
+    }
+
+    #[test]
+    fn newer_stable_retires_a_native_nightly_image_but_not_nexts() {
+        let running = ReleaseTag::parse_version("0.2.1").unwrap();
+        for (product, version, keep) in [
+            ("EVB-Viewer", "0.2.1-nightly.20261228.1", false),
+            ("EVB-Viewer", "0.2.2-nightly.20261228.1", true),
+            ("EVB-Viewer-Next", "0.1.638-nightly.20261228.1", true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path();
+            let artifact = format!("{product}-{version}-arm64.dmg");
+            fs::write(dir.join(&artifact), b"image").unwrap();
+            let receipt = Receipt {
+                schema: RECEIPT_SCHEMA,
+                tag: format!("v{version}"),
+                artifact: artifact.clone(),
+                size: 5,
+                sha256: hex(&[0; 32]),
+                sha512: None,
+            };
+            fs::write(dir.join(RECEIPT), serde_json::to_vec(&receipt).unwrap()).unwrap();
+            assert_eq!(Updater::discard_installed(dir, &running).unwrap(), keep);
+            assert_eq!(dir.join(artifact).exists(), keep);
+            assert_eq!(dir.join(RECEIPT).exists(), keep);
+        }
     }
 
     #[test]
