@@ -47,7 +47,7 @@ use crate::{
     store::{
         installed::left_out,
         kept_notices::{self, KeptOriginal},
-        reach,
+        lease, reach,
     },
     ui::{
         self, TooltipExt as _,
@@ -170,7 +170,7 @@ pub fn seeds(
             let path = tab.source_ref.clone().map(PathBuf::from);
             let key = directory.and_then(|directory| notices.get(directory).copied());
             let unsaved = key == Some(session::DRIVE_SILENT);
-            let restoring = path.as_deref().is_some_and(crate::store::lease::restoring);
+            let restoring = path.as_deref().is_some_and(lease::may_restore);
             let arrives = restoring || path.as_deref().is_some_and(reach::is_arriving);
             let is_silent = document.is_none()
                 && path

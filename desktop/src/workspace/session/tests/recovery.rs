@@ -511,6 +511,16 @@ fn a_missing_export_keeps_its_tab_page_and_recent_entry_until_recovery(cx: &mut 
     assert!(found.problems.is_empty());
     assert!(!recent::is_missing(path));
     assert!(crate::store::lease::lock_destination(path).is_err());
+    #[cfg(unix)]
+    let alias = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let path = &{
+        let link = alias.path().join("alias");
+        std::os::unix::fs::symlink(path.parent().unwrap(), &link).unwrap();
+        assert!(recent::is_missing(&alias.path().join("one.png")));
+        link.join(path.file_name().unwrap())
+    };
+    assert!(!recent::is_missing(path));
     let stored = Stored {
         directories: BTreeMap::new(),
         workspace: checkpoint::Workspace {

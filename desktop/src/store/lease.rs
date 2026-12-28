@@ -73,15 +73,14 @@ fn locks() -> &'static Locks {
 /// The key two spellings of one destination share: its folder resolved, case folded where the system
 /// usually ignores case. A drive that does not answer cannot resolve it any more.
 pub fn lookup_key(path: &Path) -> String {
-    let resolved = match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) if !reach::is_known_silent(path) => {
-            std::fs::canonicalize(parent)
-                .map(|parent| parent.join(name))
-                .unwrap_or_else(|_| path.to_path_buf())
-        }
-        _ => path.to_path_buf(),
-    };
-    folded(&resolved)
+    folded(resolved(path).as_deref().unwrap_or(path))
+}
+
+fn resolved(path: &Path) -> Option<PathBuf> {
+    if reach::is_known_silent(path) {
+        return None;
+    }
+    Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
 }
 
 fn folded(path: &Path) -> String {
@@ -104,11 +103,21 @@ type Restoring = BTreeSet<String>;
 static RESTORING: Mutex<Vec<Weak<Restoring>>> = Mutex::new(Vec::new());
 
 pub(crate) fn reserve_restores<'a>(files: impl Iterator<Item = &'a Path>) -> Arc<Restoring> {
+    let files = files.flat_map(|p| [p, Path::new(p.file_name().unwrap_or_default())]);
     let names = Arc::new(files.map(folded).collect());
     let mut pending = RESTORING.lock().unwrap_or_else(PoisonError::into_inner);
     pending.retain(|p| p.strong_count() != 0);
     pending.push(Arc::downgrade(&names));
     names
+}
+
+// The window can compare names immediately. Resolve a possible alias only on the file worker.
+pub(crate) fn may_restore(path: &Path) -> bool {
+    restoring(Path::new(path.file_name().unwrap_or_default()))
+}
+
+pub(crate) fn restoring_on_disk(path: &Path) -> bool {
+    may_restore(path) && resolved(path).is_none_or(|p| restoring(&super::fsio::plain(p)))
 }
 
 pub(crate) fn restoring(path: &Path) -> bool {

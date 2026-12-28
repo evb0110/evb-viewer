@@ -1010,7 +1010,7 @@ pub fn resolve_destination(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// Drops the `\\?\` prefix Windows `canonicalize` adds, keeping the spelling the old app records.
-fn plain(path: PathBuf) -> PathBuf {
+pub(super) fn plain(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
         let Some(text) = path.to_str() else {

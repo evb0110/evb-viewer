@@ -1053,7 +1053,9 @@ impl Viewer {
         if let Some(silent) = &mut self.tab.silent {
             silent.asking = asking;
             if !asking {
-                silent.arrives = file.is_some_and(crate::store::reach::is_arriving);
+                silent.arrives = file.is_some_and(|path| {
+                    crate::store::reach::is_arriving(path) || crate::store::lease::may_restore(path)
+                });
                 self.await_arrival(cx);
             }
             cx.notify();

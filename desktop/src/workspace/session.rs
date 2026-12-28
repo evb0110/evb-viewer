@@ -4111,7 +4111,10 @@ fn ask_drive_reading(
         if let Some((wanted, store)) = &wanted {
             files.extend(store.files_of(&wanted.directory));
         }
-        if !reach::ask_again(&files) || !reach::silent(files).is_empty() {
+        if !reach::ask_again(&files)
+            || crate::store::lease::restoring_on_disk(&files[0])
+            || !reach::silent(files).is_empty()
+        {
             return Asked::Silent;
         }
         let Some((wanted, store)) = wanted else {
