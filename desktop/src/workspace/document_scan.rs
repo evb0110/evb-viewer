@@ -4968,6 +4968,7 @@ mod tests {
                 .map(|p| p.image)
                 .collect::<Vec<_>>();
             let cleanup = job::Cleanup {
+                profile: None,
                 basis: &basis,
                 output_edits: None,
                 options: &options,
