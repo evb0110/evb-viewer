@@ -2794,7 +2794,7 @@ mod tests {
 
     #[gpui::test]
     fn moved_scan_tab_keeps_its_selection_and_preview_mode(cx: &mut gpui::TestAppContext) {
-        use crate::viewport::tab::tests::{test_options, uneditable_tab};
+        use crate::viewport::tab::tests::{PAGE, test_options, uneditable_tab};
 
         let (dir, view, cx) = uneditable_tab("scan-transfer-position", cx);
         let moved = cx.update(|window, cx| {
@@ -2808,7 +2808,15 @@ mod tests {
                 viewer.scan_set_preview_view_mode(PreviewViewMode::Cleaned, cx);
                 assert_eq!(viewer.page, 1);
             });
-            let seed = view.read(cx).snapshot(cx).expect("movable scan tab");
+            let mut seed = view.read(cx).snapshot(cx).expect("movable scan tab");
+            // A real reader answers on its own thread, which this test does not wait for.
+            let readers = cx
+                .global::<crate::workspace::session::Session>()
+                .readers
+                .clone();
+            seed.initial = Some(Ok(
+                readers.inert_pdf_pages(dir.join("sample.pdf"), vec![PAGE; 4])
+            ));
             cx.new(|cx| Viewer::tab(test_options(), seed, window, cx))
         });
         cx.run_until_parked();
