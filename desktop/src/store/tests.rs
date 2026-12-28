@@ -6985,13 +6985,19 @@ fn an_old_file_moved_to_a_name_after_the_chooser_closed_is_noticed() {
         ["stays.pdf", "moved.pdf", "target.pdf"].map(|name| dir.path().join(name));
     fs::write(&stays, b"%PDF-1").unwrap();
     fs::write(&moved, b"%PDF-1").unwrap();
-    std::thread::sleep(Duration::from_millis(50));
     let closed = std::time::SystemTime::now();
-    std::thread::sleep(Duration::from_millis(50));
-    fs::rename(&moved, &target).unwrap();
-    assert!(
-        witness::came_since(&target, closed),
-        "nobody was asked whether to replace it"
-    );
+    // The clock that times files goes in steps, so the first move can still carry the time before `closed`.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        fs::rename(&moved, &target).unwrap();
+        if witness::came_since(&target, closed) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "nobody was asked whether to replace it"
+        );
+        fs::rename(&target, &moved).unwrap();
+    }
     assert!(!witness::came_since(&stays, closed));
 }
