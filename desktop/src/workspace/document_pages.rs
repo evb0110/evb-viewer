@@ -1344,7 +1344,8 @@ mod draft_receipts {
     fn recovered_note(root: &Path, id: &str) -> Option<String> {
         reopen_generated(root, id)
             .1
-            .get("right")
+            .for_tab("right")
+            .next()
             .map(|note| note.text.clone())
     }
 
