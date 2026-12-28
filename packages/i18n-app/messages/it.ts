@@ -2807,8 +2807,14 @@ export default {
         restartingStatus: 'Riavvio per l’aggiornamento...',
         retryStatus: 'Riprova aggiornamento',
         restartHeldTitle: 'Riavvio rimandato',
-        restartHeldDescription:
-            'EVB Viewer è rimasto aperto perché non è stato possibile salvare parte del tuo lavoro. Salva i documenti, poi riavvia per aggiornare.',
+        restartHeldDescription: 'Erano in corso altre attività. Al termine, chiudi questo avviso e riavvia l’applicazione.',
+        draftPending:
+            'In EVB Assistant era rimasto un messaggio da inviare. Invialo o cancellalo, poi chiudi questo avviso e riavvia l’applicazione.',
+        draftOff:
+            'EVB Assistant è disattivato, ma era rimasto un messaggio da inviare. Attivalo per inviare o cancellare il messaggio, poi chiudi questo avviso e riavvia l’applicazione.',
+        combinePending: 'C’erano ancora file da unire. Uniscili o svuota l’elenco, poi chiudi questo avviso e riavvia l’applicazione.',
+        draftNotKept:
+            'Non è stato possibile salvare alcune modifiche. Salva il documento, poi chiudi questo avviso e riavvia l’applicazione.',
         appliedTitle: 'Aggiornato a {version}',
         appliedDescription: 'L’aggiornamento è stato installato.',
     },

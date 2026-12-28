@@ -2828,8 +2828,15 @@ export default {
         restartingStatus: 'Neustart für das Update...',
         retryStatus: 'Update wiederholen',
         restartHeldTitle: 'Neustart verschoben',
-        restartHeldDescription:
-            'EVB Viewer bleibt geöffnet, weil ein Teil Ihrer Arbeit nicht gespeichert werden konnte. Speichern Sie Ihre Dokumente und starten Sie dann zum Aktualisieren neu.',
+        restartHeldDescription: 'Es liefen noch andere Aufgaben. Wenn sie erledigt sind, schließen Sie diesen Hinweis und starten Sie neu.',
+        draftPending:
+            'In EVB Assistant blieb eine Nachricht ungesendet. Senden oder löschen Sie die Nachricht, schließen Sie diesen Hinweis und starten Sie neu.',
+        draftOff:
+            'EVB Assistant ist aus. Eine Nachricht blieb ungesendet. Schalten Sie ihn ein und senden oder löschen Sie die Nachricht. Schließen Sie den Hinweis und starten Sie neu.',
+        combinePending:
+            'Die Liste enthielt noch Dateien. Führen Sie diese zusammen oder leeren Sie die Liste. Schließen Sie dann den Hinweis und starten Sie neu.',
+        draftNotKept:
+            'Einige Änderungen konnten nicht gespeichert werden. Speichern Sie das Dokument, schließen Sie diesen Hinweis und starten Sie neu.',
         appliedTitle: 'Auf {version} aktualisiert',
         appliedDescription: 'Das Update wurde installiert.',
     },

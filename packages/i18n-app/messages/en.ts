@@ -2768,8 +2768,12 @@ export default {
         restartingStatus: 'Restarting to update...',
         retryStatus: 'Retry update',
         restartHeldTitle: 'Restart postponed',
-        restartHeldDescription:
-            'EVB Viewer stayed open because some open work could not be saved. Save your documents, then restart to update.',
+        restartHeldDescription: 'Other work was still running. When it is finished, close this notice and restart again.',
+        draftPending: 'EVB Assistant had an unsent message. Send or clear it, then close this notice and restart again.',
+        draftOff:
+            'EVB Assistant is off, but it still held an unsent message. Turn it on to send or clear the message, then close this notice and restart again.',
+        combinePending: 'The Combine list still had files in it. Combine them or clear the list, then close this notice and restart again.',
+        draftNotKept: 'Some changes could not be saved. Save the document, then close this notice and restart again.',
         appliedTitle: 'Updated to {version}',
         appliedDescription: 'The update was installed.',
     },

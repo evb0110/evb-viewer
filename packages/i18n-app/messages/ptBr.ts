@@ -2801,8 +2801,14 @@ export default {
         restartingStatus: 'Reiniciando para atualizar...',
         retryStatus: 'Tentar atualizar novamente',
         restartHeldTitle: 'Reinício adiado',
-        restartHeldDescription:
-            'O EVB Viewer continua aberto porque não foi possível salvar parte do seu trabalho. Salve os documentos e reinicie para atualizar.',
+        restartHeldDescription: 'Havia outras tarefas em andamento. Quando terminarem, feche este aviso e reinicie o aplicativo.',
+        draftPending:
+            'Ficou uma mensagem não enviada no EVB Assistant. Envie ou apague a mensagem, feche este aviso e reinicie o aplicativo.',
+        draftOff:
+            'O EVB Assistant está desativado, mas ficou uma mensagem não enviada. Ative-o para enviar ou apagar a mensagem, feche este aviso e reinicie o aplicativo.',
+        combinePending:
+            'Ainda havia arquivos na lista para combinar. Combine os arquivos ou limpe a lista, feche este aviso e reinicie o aplicativo.',
+        draftNotKept: 'Não foi possível salvar algumas alterações. Salve o documento, feche este aviso e reinicie o aplicativo.',
         appliedTitle: 'Atualizado para {version}',
         appliedDescription: 'A atualização foi instalada.',
     },

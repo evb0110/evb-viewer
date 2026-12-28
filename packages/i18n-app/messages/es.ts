@@ -2802,8 +2802,14 @@ export default {
         restartingStatus: 'Reiniciando para actualizar...',
         retryStatus: 'Reintentar actualización',
         restartHeldTitle: 'Reinicio pospuesto',
-        restartHeldDescription:
-            'EVB Viewer sigue abierto porque no se pudo guardar parte de tu trabajo. Guarda tus documentos y reinicia para actualizar.',
+        restartHeldDescription: 'Había otras tareas en curso. Cuando terminen, cierra este aviso y vuelve a reiniciar la aplicación.',
+        draftPending:
+            'Quedó un mensaje sin enviar en EVB Assistant. Envíalo o bórralo, cierra este aviso y vuelve a reiniciar la aplicación.',
+        draftOff:
+            'EVB Assistant está desactivado, pero quedó un mensaje sin enviar. Actívalo para enviar o borrar el mensaje, cierra este aviso y vuelve a reiniciar la aplicación.',
+        combinePending:
+            'Quedaban archivos en la lista para combinar. Combínalos o vacía la lista, cierra este aviso y vuelve a reiniciar la aplicación.',
+        draftNotKept: 'No se pudieron guardar algunos cambios. Guarda el documento, cierra este aviso y vuelve a reiniciar la aplicación.',
         appliedTitle: 'Actualizado a {version}',
         appliedDescription: 'La actualización se instaló.',
     },

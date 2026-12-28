@@ -2825,7 +2825,15 @@ export default {
         retryStatus: 'Réessayer la mise à jour',
         restartHeldTitle: 'Redémarrage reporté',
         restartHeldDescription:
-            'EVB Viewer est resté ouvert, car une partie de votre travail n’a pas pu être enregistrée. Enregistrez vos documents, puis redémarrez pour mettre à jour.',
+            'D’autres tâches étaient en cours. Une fois celles-ci terminées, fermez cet avis et relancez l’application.',
+        draftPending:
+            'Un message était en attente dans EVB Assistant. Envoyez-le ou effacez-le, puis fermez cet avis et relancez l’application.',
+        draftOff:
+            'EVB Assistant est désactivé, mais un message est resté en attente. Réactivez-le pour envoyer ou effacer le message, puis fermez cet avis et relancez l’application.',
+        combinePending:
+            'Il restait des fichiers à combiner. Combinez-les ou videz la liste, puis fermez cet avis et relancez l’application.',
+        draftNotKept:
+            'Certaines modifications n’ont pas pu être enregistrées. Enregistrez le document, puis fermez cet avis et relancez l’application.',
         appliedTitle: 'Mis à jour vers {version}',
         appliedDescription: 'La mise à jour a été installée.',
     },

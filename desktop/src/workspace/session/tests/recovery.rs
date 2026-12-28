@@ -1863,7 +1863,7 @@ fn a_review_edit_while_the_saved_pdf_reopens_holds_update_restart(cx: &mut TestA
     let ready = Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     cx.simulate_keystrokes(handle.window(), "down enter");

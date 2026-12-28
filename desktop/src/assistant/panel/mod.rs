@@ -155,6 +155,16 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         .insert(owner.clone(), panel);
 }
 
+pub(crate) fn has_unsent(tab: &str, viewer: &Viewer, cx: &App) -> bool {
+    cx.try_global::<Assistant>()
+        .and_then(|a| a.panels.get(&DocumentTab::of(tab.to_owned(), viewer, cx)))
+        .is_some_and(|p| {
+            p.pending_send.is_some()
+                || !p.images.is_empty()
+                || !composer::empty_message(p.field.read(cx))
+        })
+}
+
 pub fn is_open(tab: &str, viewer: &Viewer, cx: &App) -> bool {
     if !runtime::enabled(cx) {
         return false;
