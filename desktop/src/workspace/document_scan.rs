@@ -879,6 +879,15 @@ impl SharedDocument {
         }
     }
 
+    pub fn start_scan_review(&mut self, data: Option<&str>) {
+        self.scan_review = super::model::new_id("review");
+        self.scan.clear_page_choices();
+        self.scan.options = data
+            .and_then(|text| serde_json::from_str(text).ok())
+            .and_then(|pages| preferences::Saved::pages(&pages, Options::default()))
+            .unwrap_or_default();
+    }
+
     /// Reads document settings and the choices of this open review once
     /// (`scan-cleanup-settings.json`), then starts detection: a workspace opened for the first time
     /// does not measure under defaults it is about to replace. Edits made while loading are merged
@@ -920,7 +929,8 @@ impl SharedDocument {
         // The lease keeps the bytes until they are hashed.
         let lease = self.lease();
         let place = self.work_lane(on_disk.is_none() && lease.is_some());
-        let review = self.scan_review.clone();
+        let current_review = self.scan_review.clone();
+        let review = current_review.clone();
         let read = move || {
             let now = preferences::now_ms();
             let saved = profile
@@ -965,6 +975,9 @@ impl SharedDocument {
             }
             let read = files::run(place, cx.background_executor(), read).await;
             let _ = this.update(cx, |document, cx| {
+                if document.scan_review != current_review {
+                    return;
+                }
                 // A Save replaced the file meanwhile and takes its choices along: read them there.
                 let now = document
                     .scan
@@ -3497,10 +3510,14 @@ mod tests {
             let left_out = if case == "pages moved" { 3 } else { 2 };
             if case == "damaged" {
                 cx.run_until_parked();
-                assert_eq!(fs::read(preferences::path(&profile)).unwrap(), b"{ damaged");
+                assert!(
+                    !preferences::path(&profile).exists(),
+                    "Save read the bad file"
+                );
                 cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
                 cx.run_until_parked();
-                cx.read(|cx| assert_eq!(document.read(cx).scan.load_state, LoadState::Failed));
+                assert!(preferences::take_reset(&profile));
+                assert!(!preferences::take_reset(&profile));
                 continue;
             }
             if case == "closed at once" {

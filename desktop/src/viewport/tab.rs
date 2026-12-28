@@ -222,7 +222,7 @@ pub struct ViewState {
     search: Option<super::find::Repeat>,
     /// The scan cleanup workspace stands in for the pages (`surfaceMode: 'scan-cleanup'`).
     scan: bool,
-    scan_review: Option<serde_json::Value>,
+    scan_review: Option<String>,
 }
 
 impl super::HeldView {
@@ -1463,19 +1463,11 @@ impl Viewer {
     /// The view as the window's checkpoint records it.
     pub fn checkpoint_tab(&self, tab: &str, pane: &str, cx: &gpui::App) -> TabState {
         let mut state = self.shown_state(tab, pane, cx);
-        state.scan_review = match self.shared() {
-            Some(owner) => {
-                let o = &owner.read(cx).scan.options;
-                (!o.page_overrides.is_empty() || !o.page_override_defaults.is_default()).then(|| json!({
-                    "pageOverrideDefaults": o.page_override_defaults, "overrides": o.page_overrides
-                }))
-            }
-            None => self
-                .tab
-                .restoring
-                .as_ref()
-                .and_then(|t| t.scan_review.clone()),
-        };
+        if let Some(owner) = self.shared() {
+            state.scan_review = owner.read(cx).scan.checkpoint();
+        } else if let Some(tab) = &self.tab.restoring {
+            state.scan_review.clone_from(&tab.scan_review);
+        }
         state.holders = self.tab.holders;
         state.lost_directory = self
             .tab
@@ -1645,17 +1637,9 @@ impl Viewer {
             let pages: std::sync::Arc<[crate::layout::PageBox]> = document.pages.clone().into();
             let joins_at = self.tab.joins_at;
             shared.update(cx, |shared, cx| {
-                if shared.views() == 0
-                    && !replaced
-                    && let Some(data) = self
-                        .tab
-                        .pending_view
-                        .as_ref()
-                        .and_then(|v| v.scan_review.as_ref())
-                    && let Some(restored) =
-                        crate::scan::preferences::Saved::pages(data, Default::default())
-                {
-                    shared.scan.options = restored;
+                if shared.views() == 0 {
+                    let pending = self.tab.pending_view.as_ref().filter(|_| !replaced);
+                    shared.start_scan_review(pending.and_then(|v| v.scan_review.as_deref()));
                 }
                 shared.adopt_grant(&grant);
                 if joins_at.is_none_or(|generation| generation == shared.generation) {

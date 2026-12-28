@@ -1962,7 +1962,7 @@ impl SharedDocument {
 pub fn find(grant: &Grant, from_disk: bool, cx: &App) -> Option<Entity<SharedDocument>> {
     session::documents(cx).find(|document| {
         let document = document.read(cx);
-        document.views() > 0 && (!from_disk || !document.dirty()) && document.shows(grant)
+        (!from_disk || !document.dirty()) && document.shows(grant)
     })
 }
 

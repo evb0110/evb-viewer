@@ -1,6 +1,6 @@
 //! Document settings follow the SHA-256 of the file. Page edits live in a separate review
 //! inside the entry for coordinating pending writes. The checkpoint carries the actual pages.
-//! Leave Electron's page choices intact, and refuse to replace unreadable settings.
+//! Leave Electron's page choices intact. Move a damaged settings file aside before starting over.
 use super::{
     findings::{MANUAL_SPLIT_MAX, MANUAL_SPLIT_MIN},
     settings::{
@@ -220,12 +220,6 @@ fn decode(bytes: &[u8], record: Option<OrderRecord>) -> Option<Saved> {
     let preferences = decode_general(&serde_json::from_slice(bytes).ok()?, record)?;
     let mut other_blocks: Unknown = serde_json::from_slice(bytes).ok()?;
     other_blocks.remove("schemaVersion");
-    if other_blocks
-        .get(DOCUMENTS)
-        .is_some_and(|v| !v.get().starts_with('{'))
-    {
-        return None;
-    }
     let mut other_settings = other_blocks
         .remove("settings")
         .and_then(|settings| serde_json::from_str::<Unknown>(settings.get()).ok())
@@ -249,12 +243,28 @@ pub fn detections_path(profile: &Path) -> PathBuf {
     profile.join(DETECTIONS_FILE_NAME)
 }
 
+/// Any read, including a worker carrying choices through Save, can be the first
+/// to discover damage. Only the first visible Cleanup panel for that profile
+/// consumes the notice. Keep the UI lock separate from disk I/O.
+static PENDING_RESETS: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+pub fn take_reset(profile: &Path) -> bool {
+    PENDING_RESETS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .remove(profile)
+}
+
+/// Reads the file. A missing file starts with defaults; a corrupt or unsupported file is moved
+/// aside and defaults are used. Any other I/O error is returned so callers do not treat an
+/// unreadable file as empty and overwrite saved preferences.
 pub fn load(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
+    // Moving a damaged file aside is a write, even for a read-only caller.
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
     load_locked(profile, now_ms)
 }
 
-fn load_locked(profile: &Path, _now_ms: f64) -> std::io::Result<Saved> {
+fn load_locked(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
     let file = path(profile);
     let Some(bytes) = crate::store::replace::read_recovered(&file, || std::fs::read(&file))? else {
         return Ok(Saved::default());
@@ -264,7 +274,21 @@ fn load_locked(profile: &Path, _now_ms: f64) -> std::io::Result<Saved> {
         choice: ReadingOrder::Ltr,
         legacy_rtl: false,
     }));
-    decode(&bytes, record).ok_or_else(|| std::io::ErrorKind::InvalidData.into())
+    match decode(&bytes, record) {
+        Some(saved) => Ok(saved),
+        None => {
+            let _write = gate::write()?;
+            std::fs::rename(
+                &file,
+                PathBuf::from(format!("{}.{now_ms:.0}.corrupt", file.display())),
+            )?;
+            PENDING_RESETS
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(profile.to_owned());
+            Ok(Saved::default())
+        }
+    }
 }
 
 /// Puts edits on top of `loaded`: whatever differs between `edited` and `base`, the choices the edits
@@ -730,10 +754,7 @@ fn readable(entry: &RawValue) -> bool {
 }
 
 impl Saved {
-    /// Replaces the entry of the document with this SHA-256; one without choices of its own keeps
-    /// none. Beyond 50 the entry written longest ago makes room. An entry that cannot be read is
-    /// never removed. A page that a later read would refuse is not written, because it would
-    /// take the whole entry with it. `false` when there is no room, and nothing has changed.
+    /// Keep unreadable entries and legacy pages intact, including when making room.
     fn record_document(
         &mut self,
         sha256: &str,
@@ -747,38 +768,31 @@ impl Saved {
             .filter(|(_, page)| page_is_valid(page))
             .collect();
         let defaults = &options.page_override_defaults;
-        let mut entries: Unknown = match self.other_blocks.get(DOCUMENTS) {
-            None => Unknown::new(),
-            Some(block) => match serde_json::from_str(block.get()) {
-                Ok(entries) => entries,
-                Err(_) => return false,
-            },
-        };
-        if entries
-            .iter()
-            .any(|(key, raw)| key.eq_ignore_ascii_case(sha256) && !readable(raw))
-        {
+        let block = self.other_blocks.get(DOCUMENTS).map_or("{}", |b| b.get());
+        let Ok(mut entries) = serde_json::from_str::<Unknown>(block) else {
             return false;
-        }
-        let mut entry = entries
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(sha256))
-            .and_then(|(_, raw)| {
-                serde_json::from_str::<serde_json::Map<String, Value>>(raw.get()).ok()
-            })
-            .unwrap_or_default();
-        entries.retain(|key, _| !key.eq_ignore_ascii_case(sha256));
-        let mut fields = serde_json::Map::new();
-        if !pages.is_empty() {
-            fields.insert("overrides".into(), json!(pages));
-        }
-        if !defaults.is_default() && page_is_valid(defaults) {
-            fields.insert("pageOverrideDefaults".into(), json!(defaults));
+        };
+        let mut entry = serde_json::Map::new();
+        let key = entries
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(sha256))
+            .cloned();
+        if let Some(raw) = key.and_then(|key| entries.remove(&key)) {
+            if !readable(&raw) {
+                return false;
+            }
+            entry = serde_json::from_str(raw.get()).expect("validated document entry");
         }
         entry.remove("review");
-        if !fields.is_empty() {
-            fields.insert("id".into(), json!(review));
-            entry.insert("review".into(), Value::Object(fields));
+        if !pages.is_empty() || !defaults.is_default() {
+            let defaults = page_is_valid(defaults)
+                .then_some(defaults)
+                .cloned()
+                .unwrap_or_default();
+            entry.insert(
+                "review".into(),
+                json!({"id":review, "overrides":pages, "pageOverrideDefaults":defaults}),
+            );
         }
         entry.remove("marginsMm");
         entry.remove("layoutMode");
@@ -840,16 +854,7 @@ impl Saved {
             .is_some_and(|entries| !entries.is_empty())
     }
 
-    #[cfg(test)]
-    pub fn document_options(&self, sha256: &str) -> Option<Options> {
-        Self::decode_entry(
-            &self.document_entry(sha256)?,
-            self.preferences.clone(),
-            None,
-        )
-    }
-
-    /// Document settings follow the bytes. Page choices follow only the checkpointed review.
+    /// Only writes made by this open document may contribute page edits.
     pub fn review_options(&self, sha256: &str, review: &str) -> Option<Options> {
         Self::decode_entry(
             &self.document_entry(sha256)?,
@@ -907,7 +912,8 @@ impl Saved {
 
 fn save_checked(profile: &Path, saved: &Saved) -> Result<(), fsio::AtomicWriteError> {
     let mut saved = saved.clone();
-    if !saved.other_blocks.contains_key(DOCUMENTS) {
+    let documents = saved.other_blocks.get(DOCUMENTS);
+    if !documents.is_some_and(|block| block.get().starts_with('{')) {
         let empty = RawValue::from_string("{}".to_owned())
             .map_err(|error| fsio::AtomicWriteError::BeforeReplace(error.into()))?;
         saved.other_blocks.insert(DOCUMENTS.to_owned(), empty);
@@ -1240,6 +1246,15 @@ mod tests {
     use super::*;
     use crate::scan::settings::{LayoutMode, OutputMode, PageLayout, Rect, Split};
 
+    impl Saved {
+        pub fn document_options(&self, sha256: &str) -> Option<Options> {
+            Self::decode_entry(
+                &self.document_entry(sha256)?,
+                self.preferences.clone(),
+                None,
+            )
+        }
+    }
     fn scratch(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("evb-scan-prefs-{name}-{}", std::process::id()));
@@ -1432,18 +1447,20 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_document_blocks_are_never_replaced() {
+    fn a_document_block_the_old_app_refuses_becomes_an_empty_one() {
         let dir = scratch("no-object");
         for block in ["null", "[1]", "7"] {
             let text =
                 format!(r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{block}}}"#);
-            std::fs::write(path(&dir), &text).unwrap();
+            std::fs::write(path(&dir), text).unwrap();
             let patch = GeneralPatch {
                 crop: Some(false),
                 ..Default::default()
             };
-            assert!(update_patch(&dir, &patch, 1.0).is_err());
-            assert_eq!(std::fs::read_to_string(path(&dir)).unwrap(), text);
+            update_patch(&dir, &patch, 1.0).unwrap();
+            let raw: Value = serde_json::from_slice(&std::fs::read(path(&dir)).unwrap()).unwrap();
+            assert_eq!(raw["documentOverrides"], json!({}));
+            assert_eq!(raw["settings"]["crop"], false);
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1471,20 +1488,64 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_scan_settings_stay_in_place() {
+    fn a_bad_file_is_moved_aside_and_defaults_are_used() {
+        let dir = scratch("corrupt");
+        std::fs::write(path(&dir), b"{ not json").unwrap();
+        assert_eq!(load(&dir, 7.0).unwrap().preferences, Options::default());
+        assert!(!path(&dir).exists());
+        assert_eq!(
+            std::fs::read(dir.join(format!("{FILE_NAME}.7.corrupt"))).unwrap(),
+            b"{ not json"
+        );
+        assert_eq!(load(&dir, 8.0).unwrap().preferences, Options::default());
+        assert!(take_reset(&dir));
+        assert!(!take_reset(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_move_aside_keeps_the_damaged_settings_and_refuses_the_write() {
         let dir = tempfile::tempdir().unwrap();
-        let file = path(dir.path());
-        for data in ["{ damaged", r#"{"schemaVersion":999,"settings":{}}"#] {
-            std::fs::write(&file, data).unwrap();
-            let _ = load(dir.path(), 1.);
-            assert_eq!(std::fs::read_to_string(&file).unwrap(), data);
-            let patch = GeneralPatch {
-                thickness: Some(3),
-                ..Default::default()
-            };
-            assert!(update_patch(dir.path(), &patch, 2.).is_err());
-            assert_eq!(std::fs::read_to_string(&file).unwrap(), data);
-        }
+        let profile = dir.path();
+        let bytes = b"{ damaged";
+        std::fs::write(path(profile), bytes).unwrap();
+        // A file cannot replace a directory on any platform.
+        let backup = profile.join(format!("{FILE_NAME}.7.corrupt"));
+        std::fs::create_dir(&backup).unwrap();
+        let patch = GeneralPatch {
+            thickness: Some(3),
+            ..Default::default()
+        };
+        assert!(load(profile, 7.).is_err());
+        assert!(update_patch(profile, &patch, 7.).is_err());
+        assert_eq!(std::fs::read(path(profile)).unwrap(), bytes);
+        assert!(!take_reset(profile));
+
+        std::fs::remove_dir(&backup).unwrap();
+        update_patch(profile, &patch, 7.).unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), bytes);
+        assert_eq!(load(profile, 8.).unwrap().preferences.thickness, 3);
+        assert!(take_reset(profile));
+        assert!(!take_reset(profile));
+    }
+
+    #[test]
+    fn a_write_keeps_the_reset_for_the_first_panel_of_its_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let other = tempfile::tempdir().unwrap();
+        load(profile, 1.).unwrap();
+        assert!(!take_reset(profile));
+        std::fs::write(path(profile), b"{ damaged").unwrap();
+        let patch = GeneralPatch {
+            thickness: Some(3),
+            ..Default::default()
+        };
+        update_patch(profile, &patch, 2.).unwrap();
+        assert_eq!(load(profile, 3.).unwrap().preferences.thickness, 3);
+        assert!(!take_reset(other.path()));
+        assert!(take_reset(profile));
+        assert!(!take_reset(profile));
     }
 
     #[test]
@@ -2412,6 +2473,7 @@ mod tests {
                 damaged,
                 "detection writes must never touch scan-cleanup-settings.json"
             );
+            assert!(!take_reset(profile));
             let entries: Vec<_> = std::fs::read_dir(profile)
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -2453,6 +2515,7 @@ mod tests {
             assert!(detection(profile, BOOK).is_none());
             assert_eq!(std::fs::read(detections_path(profile)).unwrap(), damaged);
             assert_eq!(std::fs::read(path(profile)).unwrap(), choices_before);
+            assert!(!take_reset(profile));
             let entries: Vec<_> = std::fs::read_dir(profile)
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
