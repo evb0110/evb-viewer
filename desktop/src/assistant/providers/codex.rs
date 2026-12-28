@@ -395,19 +395,14 @@ fn pump(
                     ),
                     "item/completed" if params["item"]["type"] == "mcpToolCall" => {
                         let item = &params["item"];
-                        Event::ToolDone {
-                            call: item["id"].as_str().map(str::to_owned),
-                            failed: if !item["error"].is_null() || item["result"]["isError"] == true
-                            {
-                                Some(true)
-                            } else {
-                                match item["status"].as_str() {
-                                    Some("failed") => Some(true),
-                                    Some("completed") => Some(false),
-                                    _ => None,
-                                }
-                            },
-                        }
+                        let err = (!item["error"].is_null() || item["result"]["isError"] == true)
+                            .then_some(true);
+                        super::tool_done_event(
+                            item["id"].as_str(),
+                            err,
+                            item["status"].as_str(),
+                            &item["result"],
+                        )
                     }
                     "item/completed" if params["item"]["type"] == "agentMessage" => {
                         Event::Message {

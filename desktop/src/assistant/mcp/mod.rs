@@ -412,7 +412,12 @@ fn tool_result(mut data: Value) -> Value {
         return result;
     }
 
-    json!({"content": [{"type": "text", "text": data.to_string()}], "structuredContent": data})
+    let mut result =
+        json!({"content": [{"type": "text", "text": data.to_string()}], "structuredContent": data});
+    if result["structuredContent"]["ok"] == false {
+        result["isError"] = json!(true);
+    }
+    result
 }
 
 fn tool_error(message: &str, params: &Value) -> Value {

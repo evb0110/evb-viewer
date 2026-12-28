@@ -295,12 +295,14 @@ fn pump(
                 message["toolName"].as_str().unwrap_or("tool"),
                 &message["args"],
             ),
-            "tool_execution_end" => Event::ToolDone {
-                call: message["toolCallId"].as_str().map(str::to_owned),
-                failed: message["isError"]
+            "tool_execution_end" => super::tool_done_event(
+                message["toolCallId"].as_str(),
+                message["isError"]
                     .as_bool()
                     .or_else(|| message["result"]["isError"].as_bool()),
-            },
+                None,
+                &message["result"],
+            ),
             "message_end" if message["message"]["role"] == "assistant" => {
                 let said = &message["message"];
                 for (index, block) in said["content"].as_array().into_iter().flatten().enumerate() {
@@ -590,7 +592,7 @@ mod tests {
         assert!(
             out.contains(&Event::ToolDone {
                 call: None,
-                failed: None
+                outcome: super::ToolOutcome::Unconfirmed,
             }),
             "{out:?}"
         );
@@ -611,19 +613,23 @@ mod tests {
                     call: Some("a".into()),
                     name: "read".into(),
                     action: None,
+                    target: None,
+                    dry_run: false,
                 },
                 Event::Tool {
                     call: Some("b".into()),
                     name: "read".into(),
                     action: None,
+                    target: None,
+                    dry_run: false,
                 },
                 Event::ToolDone {
                     call: Some("b".into()),
-                    failed: Some(true)
+                    outcome: super::ToolOutcome::Failed,
                 },
                 Event::ToolDone {
                     call: Some("a".into()),
-                    failed: Some(false)
+                    outcome: super::ToolOutcome::Completed,
                 },
             ]
         );
@@ -655,11 +661,16 @@ mod tests {
 
     #[test]
     fn action_tools_verify_semantic_capability_and_resolve_aliases() {
+        use super::ToolOutcome;
         let out = events(&[
-            json!({"type":"tool_execution_start","toolName":"evb_run_action","toolCallId":"s","args":{"id":"file.save"}}),
+            json!({"type":"tool_execution_start","toolName":"evb_run_action","toolCallId":"s","args":{"id":"file.save","tabId":"t1"}}),
             json!({"type":"tool_execution_start","toolName":"mcp__evb__evb_run_action","toolCallId":"b","args":{"id":"toc.apply_plan"}}),
             json!({"type":"tool_execution_start","toolName":"evb_run_action","toolCallId":"x","args":{"id":"shell.exec"}}),
-            json!({"type":"tool_execution_start","toolName":"evb_read_document_pages","toolCallId":"r","args":{"id":"file.save"}}),
+            json!({"type":"tool_execution_start","toolName":"evb_read_action","toolCallId":"ra","args":{"id":"file.save"}}),
+            json!({"type":"tool_execution_start","toolName":"evb_run_action","toolCallId":"dry","args":{"id":"file.save","dryRun":true}}),
+            json!({"type":"tool_execution_end","toolCallId":"ocr_refused","isError":false,"result":{"structuredContent":{"ok":false,"error":"already running"}}}),
+            json!({"type":"tool_execution_end","toolCallId":"ocr_stopped","isError":true,"result":{"structuredContent":{"ok":false,"ocr":{"outcome":"cancelled"}}}}),
+            json!({"type":"tool_execution_end","toolCallId":"partial_save","isError":false,"result":{"content":[{"type":"text","text":"{\"pendingChangesAfterSave\":true,\"recoveredChangesNotWritten\":true}"}]}}),
         ]);
         assert_eq!(
             out,
@@ -668,21 +679,48 @@ mod tests {
                     call: Some("s".into()),
                     name: "evb_run_action".into(),
                     action: Some("file.save".into()),
+                    target: Some("|t1||".into()),
+                    dry_run: false,
                 },
                 Event::Tool {
                     call: Some("b".into()),
                     name: "evb_run_action".into(),
                     action: Some("bookmarks.apply_plan".into()),
+                    target: None,
+                    dry_run: false,
                 },
                 Event::Tool {
                     call: Some("x".into()),
                     name: "evb_run_action".into(),
                     action: None,
+                    target: None,
+                    dry_run: false,
                 },
                 Event::Tool {
-                    call: Some("r".into()),
-                    name: "evb_read_document_pages".into(),
+                    call: Some("ra".into()),
+                    name: "evb_read_action".into(),
                     action: None,
+                    target: None,
+                    dry_run: false,
+                },
+                Event::Tool {
+                    call: Some("dry".into()),
+                    name: "evb_run_action".into(),
+                    action: None,
+                    target: None,
+                    dry_run: true,
+                },
+                Event::ToolDone {
+                    call: Some("ocr_refused".into()),
+                    outcome: ToolOutcome::Failed,
+                },
+                Event::ToolDone {
+                    call: Some("ocr_stopped".into()),
+                    outcome: ToolOutcome::Interrupted,
+                },
+                Event::ToolDone {
+                    call: Some("partial_save".into()),
+                    outcome: ToolOutcome::Unconfirmed,
                 },
             ]
         );

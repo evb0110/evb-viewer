@@ -690,6 +690,14 @@ pub trait Session: Send {
     fn process_id(&self) -> Option<u32>;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolOutcome {
+    Completed,
+    Failed,
+    Interrupted,
+    Unconfirmed,
+}
+
 /// What a provider reports. Each event belongs to the conversation that
 /// owns the channel; the chat drops it once that conversation is gone.
 #[derive(Clone, Debug, PartialEq)]
@@ -715,11 +723,13 @@ pub enum Event {
         call: Option<String>,
         name: String,
         action: Option<String>,
+        target: Option<String>,
+        dry_run: bool,
     },
     /// A tool call returned: the turn goes on without it.
     ToolDone {
         call: Option<String>,
-        failed: Option<bool>,
+        outcome: ToolOutcome,
     },
     /// The provider waits to repeat a request; `None` once the request goes through.
     Retrying(Option<Retry>),
@@ -796,16 +806,103 @@ fn role_argument() -> String {
     role_prompt().replace('\n', " ")
 }
 
+fn action_target(args: &serde_json::Value) -> Option<String> {
+    let pick = |k: &str| {
+        args.get(k)
+            .or_else(|| args["input"].get(k))
+            .and_then(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .or_else(|| v.as_u64().map(|n| n.to_string()))
+            })
+            .filter(|s| !s.is_empty())
+    };
+    let parts = [
+        pick("windowId"),
+        pick("tabId"),
+        pick("stableKey"),
+        pick("path"),
+    ];
+    parts.iter().any(Option::is_some).then(|| {
+        parts
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .collect::<Vec<_>>()
+            .join("|")
+    })
+}
+
 pub(crate) fn tool_event(call: Option<&str>, raw: &str, args: &serde_json::Value) -> Event {
     let name = raw.rsplit("__").next().unwrap_or(raw).to_owned();
-    let action = matches!(name.as_str(), "evb_run_action" | "evb_read_action")
+    let dry_run = name == "evb_run_action" && args["dryRun"] == true;
+    let action = (name == "evb_run_action" && !dry_run)
         .then(|| args["id"].as_str().and_then(super::mcp::capability_info))
         .flatten()
         .map(|(id, _)| id.to_owned());
+    let target = action.as_ref().and_then(|_| action_target(args));
     Event::Tool {
         call: call.map(str::to_owned),
         name,
         action,
+        target,
+        dry_run,
+    }
+}
+
+fn result_payload(value: &serde_json::Value) -> Option<serde_json::Value> {
+    if value["structuredContent"].is_object() {
+        return Some(value["structuredContent"].clone());
+    }
+    let parse = |s: &str| {
+        serde_json::from_str::<serde_json::Value>(s)
+            .ok()
+            .filter(serde_json::Value::is_object)
+    };
+    if let Some(text) = value.as_str().or_else(|| value["content"].as_str()) {
+        return parse(text);
+    }
+    value["content"]
+        .as_array()?
+        .iter()
+        .filter_map(|b| b["text"].as_str())
+        .find_map(parse)
+}
+
+pub(crate) fn tool_done_event(
+    call: Option<&str>,
+    is_error: Option<bool>,
+    status: Option<&str>,
+    result: &serde_json::Value,
+) -> Event {
+    let payload = result_payload(result);
+    let p = payload.as_ref();
+    let outcome = if matches!(
+        status,
+        Some("cancelled" | "canceled" | "interrupted" | "aborted")
+    ) || p.is_some_and(|d| {
+        d["ocr"]["outcome"] == "cancelled" || d["cancelled"] == true || d["stopped"] == true
+    }) {
+        ToolOutcome::Interrupted
+    } else if is_error == Some(true)
+        || matches!(status, Some("failed" | "error"))
+        || p.is_some_and(|d| d["ok"] == false || d["blocked"] == true)
+    {
+        ToolOutcome::Failed
+    } else if p.is_some_and(|d| {
+        d["recoveredChangesNotWritten"] == true
+            || d["pendingChangesAfterSave"] == true
+            || d["partial"] == true
+            || d["unconfirmed"] == true
+    }) {
+        ToolOutcome::Unconfirmed
+    } else if is_error == Some(false) || status == Some("completed") {
+        ToolOutcome::Completed
+    } else {
+        ToolOutcome::Unconfirmed
+    };
+    Event::ToolDone {
+        call: call.map(str::to_owned),
+        outcome,
     }
 }
 

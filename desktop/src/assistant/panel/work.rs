@@ -114,7 +114,7 @@ pub(super) const TOOL_KINDS: &[(&str, WorkKind)] = &[
     ("evb_go_to_page", WorkKind::Navigate),
     ("evb_list_capabilities", WorkKind::Capabilities),
     ("evb_describe_capability", WorkKind::Capabilities),
-    ("evb_read_action", WorkKind::Preview),
+    ("evb_read_action", WorkKind::Read),
     ("evb_run_action", WorkKind::Action),
     ("webSearch", WorkKind::Web),
 ];
@@ -156,6 +156,9 @@ fn work_kind(item: &WorkItem) -> WorkKind {
     if item.kind == WorkItemKind::Reasoning {
         return WorkKind::Reasoning;
     }
+    if item.dry_run {
+        return WorkKind::Preview;
+    }
     // Claude reports MCP tools as `mcp__<server>__<tool>`.
     let name = item
         .tool_name
@@ -169,8 +172,11 @@ fn work_kind(item: &WorkItem) -> WorkKind {
 }
 
 fn write_label_key(item: &WorkItem) -> Option<&'static str> {
+    if item.dry_run || work_kind(item) != WorkKind::Action {
+        return None;
+    }
     let Some(id) = item.action.as_deref() else {
-        return (work_kind(item) == WorkKind::Action).then_some("assistant.work.actionDone");
+        return Some("assistant.work.actionDone");
     };
     let (_, risk) = crate::assistant::mcp::capability_info(id)?;
     matches!(risk, "write" | "destructive" | "longRunning").then_some(match id {
@@ -216,11 +222,14 @@ pub(super) fn summarize_work<T: std::borrow::Borrow<WorkItem>>(
     if let Some((_, w)) = all().enumerate().rfind(|&(idx, i)| {
         write_label_key(i).is_some()
             && (i.status == Unconfirmed
-                || (i.status == Failed
+                || (matches!(i.status, Failed | Interrupted)
                     && i.action.as_deref().is_none_or(|id| {
-                        !all()
-                            .skip(idx + 1)
-                            .any(|n| n.status == Completed && n.action.as_deref() == Some(id))
+                        !all().skip(idx + 1).any(|n| {
+                            !n.dry_run
+                                && n.status == Completed
+                                && n.action.as_deref() == Some(id)
+                                && n.target == i.target
+                        })
                     })))
     }) {
         return describe_work_item(w);
@@ -570,6 +579,8 @@ mod tests {
             call: None,
             tool_name: Some(tool.to_owned()),
             action: None,
+            target: None,
+            dry_run: false,
             detail: None,
             text: String::new(),
         }
@@ -591,6 +602,8 @@ mod tests {
             call: None,
             tool_name: None,
             action: None,
+            target: None,
+            dry_run: false,
             detail: None,
             text: text.to_owned(),
         }
@@ -757,6 +770,84 @@ mod tests {
                 }
             );
         }
+
+        // 5. Same action id on a DIFFERENT target does NOT settle an earlier failure.
+        let mut failed_a = action_item(1, "bookmarks.apply_plan", WorkItemStatus::Failed);
+        failed_a.target = Some("|tab-a||".into());
+        let mut ok_b = action_item(2, "bookmarks.apply_plan", WorkItemStatus::Completed);
+        ok_b.target = Some("|tab-b||".into());
+        assert_eq!(
+            summarize_work(&[failed_a.clone(), ok_b], Some(WorkItemStatus::Completed)).state,
+            WorkState::Failed
+        );
+        let mut ok_a = action_item(3, "bookmarks.apply_plan", WorkItemStatus::Completed);
+        ok_a.target = Some("|tab-a||".into());
+        assert_eq!(
+            summarize_work(&[failed_a, ok_a], Some(WorkItemStatus::Completed)).state,
+            WorkState::Completed
+        );
+
+        // 6. Refused OCR start (Failed) and stopped OCR run (Interrupted) are NEVER completed,
+        // even when the turn ends Done.
+        let refused_ocr = [action_item(1, "ocr.start", WorkItemStatus::Failed)];
+        assert_eq!(
+            summarize_work(&refused_ocr, Some(WorkItemStatus::Completed)),
+            WorkPresentation {
+                state: WorkState::Failed,
+                label_key: "assistant.work.actionDone",
+                status_key: Some("assistant.toolPhaseFailed"),
+            }
+        );
+        let stopped_ocr = [action_item(1, "ocr.start", WorkItemStatus::Interrupted)];
+        assert_eq!(
+            summarize_work(&stopped_ocr, Some(WorkItemStatus::Completed)),
+            WorkPresentation {
+                state: WorkState::Interrupted,
+                label_key: "assistant.work.actionDone",
+                status_key: Some("assistant.interrupted"),
+            }
+        );
+
+        // 7. Read action uses ordinary read wording (not "Prepared a preview") and never counts
+        // as a write even if a write capability id was passed.
+        let mut read_action = tool_item(1, "evb_read_action", WorkItemStatus::Completed);
+        assert_eq!(
+            describe_work_item(&read_action),
+            WorkPresentation {
+                state: WorkState::Completed,
+                label_key: "assistant.work.readDone",
+                status_key: None,
+            }
+        );
+        read_action.status = WorkItemStatus::Failed;
+        read_action.action = Some("file.save".into());
+        assert_eq!(
+            summarize_work(&[read_action], Some(WorkItemStatus::Completed)).state,
+            WorkState::Completed
+        );
+
+        // 8. Dry-run Save is a preview, never a failed write, and never settles a real failed Save.
+        let mut dry_save = tool_item(1, "evb_run_action", WorkItemStatus::Failed);
+        dry_save.dry_run = true;
+        assert_eq!(
+            describe_work_item(&dry_save).label_key,
+            "assistant.work.previewDone"
+        );
+        assert_eq!(
+            summarize_work(&[dry_save.clone()], Some(WorkItemStatus::Completed)).state,
+            WorkState::Completed
+        );
+        dry_save.status = WorkItemStatus::Completed;
+        dry_save.action = Some("file.save".into());
+        let failed_save = action_item(1, "file.save", WorkItemStatus::Failed);
+        assert_eq!(
+            summarize_work(&[failed_save, dry_save], Some(WorkItemStatus::Completed)),
+            WorkPresentation {
+                state: WorkState::Failed,
+                label_key: "toolbar.save",
+                status_key: Some("assistant.toolPhaseFailed"),
+            }
+        );
     }
 
     #[test]

@@ -354,10 +354,12 @@ fn pump(
                     .flatten()
                     .filter(|b| b["type"] == "tool_result")
                 {
-                    let event = Event::ToolDone {
-                        call: block["tool_use_id"].as_str().map(str::to_owned),
-                        failed: Some(block["is_error"] == true),
-                    };
+                    let event = super::tool_done_event(
+                        block["tool_use_id"].as_str(),
+                        Some(block["is_error"] == true),
+                        None,
+                        &block["content"],
+                    );
                     if events.send(event).is_err() {
                         return;
                     }
