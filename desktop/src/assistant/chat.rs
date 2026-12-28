@@ -1350,19 +1350,18 @@ impl Chats {
             }
             Ok(Event::Failed(detail)) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
-                // The provider may exit immediately after reporting failure. Retire it before
-                // dispatching a waiting message, keeping the session ID for resume.
-                self.scopes.revoke_session(&conversation.session_key);
-                conversation.end_process();
-                self.next_generation += 1;
-                conversation.generation = self.next_generation;
+                // A late exit must not end a queued turn if we can resume in a new process.
+                // Pi keeps its context only in the running process, even after a failed turn.
+                if conversation.resumable.is_some() {
+                    self.scopes.revoke_session(&conversation.session_key);
+                    conversation.end_process();
+                    self.next_generation += 1;
+                    conversation.generation = self.next_generation;
+                }
                 conversation.status = Status::Idle;
                 conversation
                     .messages
                     .push(Message::notice(Notice::ProviderError(detail)));
-                if conversation.resumable.is_none() {
-                    fresh(conversation);
-                }
             }
             Ok(Event::Exited(reason)) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Failed);
