@@ -201,7 +201,9 @@ impl Installer for Successor {
     }
 
     fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
-        self.place.native().filter(|native| native.stable_at_least(tag))
+        self.place
+            .native()
+            .filter(|native| native.stable_at_least(tag))
     }
 
     fn start(&self, app: &Path, tag: &ReleaseTag, attempt: &Attempt) -> Result<Release, Blocked> {

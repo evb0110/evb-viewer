@@ -20,9 +20,9 @@ pub struct Native {
 impl Native {
     /// Next can hand over only to a Stable release.
     pub fn stable_at_least(&self, tag: &ReleaseTag) -> bool {
-        self.version.as_ref().is_some_and(|version| {
-            version.channel() == Channel::Stable && version >= tag
-        })
+        self.version
+            .as_ref()
+            .is_some_and(|version| version.channel() == Channel::Stable && version >= tag)
     }
 }
 

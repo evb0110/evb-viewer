@@ -4009,35 +4009,40 @@ mod tests {
         let (source, _) = session::tests::three_tabs(dir.path(), cx);
         let stop = Stop::default();
         let candidate = test_candidate(dir.path().join("copy.pdf"), Choice::Preset(0), 1);
-        source.update(cx, |w, window, cx| {
-            let view = w.active_viewer().unwrap().clone();
-            let tab = w.agent_tabs().0.unwrap().clone();
-            view.update(cx, |v, cx| {
-                v.optimize_open(window, cx);
-                v.optimize_dialog().unwrap().1.state = State::Running(Run::new(stop.clone()));
-                v.dismiss(window, cx);
-                assert!(v.has_parked_optimization());
-                assert!(v.snapshot(cx).is_none());
-            });
-            w.transfer(&tab, Target::NewWindow, window, cx);
-            assert!(w.active_viewer() == Some(&view));
-            view.update(cx, |v, cx| {
-                assert!(!v.has_parked_optimization());
-                assert!(matches!(v.optimize_dialog().unwrap().1.state, State::Running(_)));
-                assert!(!stop.stopped());
-                v.dismiss(window, cx);
-                v.optimize_dialog().unwrap().1.state = State::Ready(candidate.clone(), 0);
-                assert!(v.has_parked_optimization());
-                assert!(v.snapshot(cx).is_none());
-            });
-            w.transfer(&tab, Target::NewWindow, window, cx);
-            assert!(w.active_viewer() == Some(&view));
-            view.update(cx, |v, _| {
-                assert!(!v.has_parked_optimization());
-                assert!(matches!(&v.optimize_dialog().unwrap().1.state,
+        source
+            .update(cx, |w, window, cx| {
+                let view = w.active_viewer().unwrap().clone();
+                let tab = w.agent_tabs().0.unwrap().clone();
+                view.update(cx, |v, cx| {
+                    v.optimize_open(window, cx);
+                    v.optimize_dialog().unwrap().1.state = State::Running(Run::new(stop.clone()));
+                    v.dismiss(window, cx);
+                    assert!(v.has_parked_optimization());
+                    assert!(v.snapshot(cx).is_none());
+                });
+                w.transfer(&tab, Target::NewWindow, window, cx);
+                assert!(w.active_viewer() == Some(&view));
+                view.update(cx, |v, cx| {
+                    assert!(!v.has_parked_optimization());
+                    assert!(matches!(
+                        v.optimize_dialog().unwrap().1.state,
+                        State::Running(_)
+                    ));
+                    assert!(!stop.stopped());
+                    v.dismiss(window, cx);
+                    v.optimize_dialog().unwrap().1.state = State::Ready(candidate.clone(), 0);
+                    assert!(v.has_parked_optimization());
+                    assert!(v.snapshot(cx).is_none());
+                });
+                w.transfer(&tab, Target::NewWindow, window, cx);
+                assert!(w.active_viewer() == Some(&view));
+                view.update(cx, |v, _| {
+                    assert!(!v.has_parked_optimization());
+                    assert!(matches!(&v.optimize_dialog().unwrap().1.state,
                     State::Ready(found, _) if Arc::ptr_eq(found, &candidate)));
-            });
-        }).unwrap();
+                });
+            })
+            .unwrap();
         cx.run_until_parked();
         assert_eq!(cx.read(session::workspaces).len(), 1);
     }

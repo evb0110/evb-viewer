@@ -210,7 +210,12 @@ pub(crate) fn open_document(
 ) -> io::Result<OpenedCache> {
     let mut hash = Sha256::new();
     grant.read_verified(|bytes| hash.update(bytes))?;
-    open_document_with_hash(root, &crate::store::witness::hex(&hash.finalize()), page_count, now)
+    open_document_with_hash(
+        root,
+        &crate::store::witness::hex(&hash.finalize()),
+        page_count,
+        now,
+    )
 }
 
 pub(crate) fn open_document_with_hash(

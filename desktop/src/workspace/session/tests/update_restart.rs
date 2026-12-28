@@ -2489,21 +2489,25 @@ fn moving_a_tab_refocuses_its_composing_bookmark_title(cx: &mut gpui::TestAppCon
     });
     settle(&writes, &profile.checkpoints, cx);
     let handle = cx.read(|cx| workspaces(cx)[0]);
-    handle.update(cx, |w, window, cx| {
-        window.activate_window();
-        let viewer = w.active_viewer().unwrap().clone();
-        let tab = w.agent_tabs().0.unwrap().clone();
-        let field = viewer.update(cx, |v, cx| v.start_bookmark_rename_for_test(window, cx));
-        field.update(cx, |f, cx| f.replace_and_mark_text_in_range(None, "第１章", Some(0..3), window, cx));
-        let other = cx.focus_handle();
-        window.focus(&other, cx);
-        assert!(field.read(cx).is_composing());
-        w.transfer(&tab, window::Target::NewWindow, window, cx);
-        assert_eq!(w.active_viewer(), Some(&viewer));
-        assert!(field.read(cx).is_composing());
-        assert_eq!(field.read(cx).text(), "第１章");
-        assert!(field.focus_handle(cx).is_focused(window));
-    }).unwrap();
+    handle
+        .update(cx, |w, window, cx| {
+            window.activate_window();
+            let viewer = w.active_viewer().unwrap().clone();
+            let tab = w.agent_tabs().0.unwrap().clone();
+            let field = viewer.update(cx, |v, cx| v.start_bookmark_rename_for_test(window, cx));
+            field.update(cx, |f, cx| {
+                f.replace_and_mark_text_in_range(None, "第１章", Some(0..3), window, cx)
+            });
+            let other = cx.focus_handle();
+            window.focus(&other, cx);
+            assert!(field.read(cx).is_composing());
+            w.transfer(&tab, window::Target::NewWindow, window, cx);
+            assert_eq!(w.active_viewer(), Some(&viewer));
+            assert!(field.read(cx).is_composing());
+            assert_eq!(field.read(cx).text(), "第１章");
+            assert!(field.focus_handle(cx).is_focused(window));
+        })
+        .unwrap();
     cx.run_until_parked();
     assert_eq!(cx.read(workspaces).len(), 1);
     std::fs::remove_dir_all(&profile.root).unwrap();

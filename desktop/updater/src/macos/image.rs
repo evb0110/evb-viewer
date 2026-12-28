@@ -152,7 +152,9 @@ impl Place for Image {
 
     /// The installed successor, not the app that the image would install.
     fn native(&self) -> Option<Native> {
-        self.other.then(|| super::successor::native_at(&self.target)).flatten()
+        self.other
+            .then(|| super::successor::native_at(&self.target))
+            .flatten()
     }
 
     /// Finder cannot replace an app that runs. This one quits by itself.

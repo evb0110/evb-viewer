@@ -716,21 +716,17 @@ impl Updater {
     /// of another app says nothing about that. Whether something is left.
     pub fn discard_installed(dir: &Path, running: &ReleaseTag) -> Result<bool, Refusal> {
         let _lock = StageLock::acquire(dir)?;
-        let open = read_receipt(dir)
-            .ok()
-            .flatten()
-            .is_some_and(|receipt| {
-                ReleaseTag::parse_tag(&receipt.tag).is_some_and(|staged| {
-                    // A native Nightly uses EVB Viewer's names, not Next's.
-                    let same_product = staged.channel() == running.channel()
-                        || (running.channel() == Channel::Stable
-                            && receipt.artifact.starts_with(&format!(
-                                "{ARTIFACT_PREFIX}{}-",
-                                staged.version()
-                            )));
-                    !same_product || staged > *running
-                })
-            });
+        let open = read_receipt(dir).ok().flatten().is_some_and(|receipt| {
+            ReleaseTag::parse_tag(&receipt.tag).is_some_and(|staged| {
+                // A native Nightly uses EVB Viewer's names, not Next's.
+                let same_product = staged.channel() == running.channel()
+                    || (running.channel() == Channel::Stable
+                        && receipt
+                            .artifact
+                            .starts_with(&format!("{ARTIFACT_PREFIX}{}-", staged.version())));
+                !same_product || staged > *running
+            })
+        });
         if !open {
             clear_stage(dir)?;
         }

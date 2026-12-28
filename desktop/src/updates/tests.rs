@@ -2715,9 +2715,15 @@ fn next_does_not_offer_or_replace_a_newer_native_nightly() {
     let mut moving = Moving::new(true);
     moving.ready();
     moving.computer.put(nightly, Start::Works);
-    assert!(matches!(moving.install(), Event::InstallBlocked(Problem::Changed, _)));
+    assert!(matches!(
+        moving.install(),
+        Event::InstallBlocked(Problem::Changed, _)
+    ));
     assert_eq!(moving.starts(), 0);
-    assert_eq!(moving.computer.native().unwrap().version, Some(release(nightly)));
+    assert_eq!(
+        moving.computer.native().unwrap().version,
+        Some(release(nightly))
+    );
 }
 
 #[test]
