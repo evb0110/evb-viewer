@@ -2805,7 +2805,7 @@ fn sibling_cards_keep_last_stored_text_on_partial_writes() {
             notes.0[1].1.text = text.into();
             if saving {
                 let _ = during.update(edits.clone(), notes.clone());
-                assert!(!during.write());
+                assert_eq!(during.write(), Some(false));
             } else {
                 edits
                     .clone()
