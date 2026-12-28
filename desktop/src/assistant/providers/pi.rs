@@ -592,7 +592,7 @@ mod tests {
         assert!(
             out.contains(&Event::ToolDone {
                 call: None,
-                outcome: super::ToolOutcome::Unconfirmed,
+                outcome: super::super::ToolOutcome::Unconfirmed,
             }),
             "{out:?}"
         );
@@ -625,11 +625,11 @@ mod tests {
                 },
                 Event::ToolDone {
                     call: Some("b".into()),
-                    outcome: super::ToolOutcome::Failed,
+                    outcome: super::super::ToolOutcome::Failed,
                 },
                 Event::ToolDone {
                     call: Some("a".into()),
-                    outcome: super::ToolOutcome::Completed,
+                    outcome: super::super::ToolOutcome::Completed,
                 },
             ]
         );
@@ -661,7 +661,7 @@ mod tests {
 
     #[test]
     fn action_tools_verify_semantic_capability_and_resolve_aliases() {
-        use super::ToolOutcome;
+        use super::super::ToolOutcome;
         let out = events(&[
             json!({"type":"tool_execution_start","toolName":"evb_run_action","toolCallId":"s","args":{"id":"file.save","tabId":"t1"}}),
             json!({"type":"tool_execution_start","toolName":"mcp__evb__evb_run_action","toolCallId":"b","args":{"id":"toc.apply_plan"}}),
