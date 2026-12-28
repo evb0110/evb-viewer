@@ -603,6 +603,10 @@ impl Entry {
         for path in [&self.temp, &self.target, &self.backup] {
             fsio::assert_no_symlink(path)?;
         }
+        let unchanged = |path: &Path, expected: &Option<String>| {
+            expected.as_deref().and_then(witness::file_id).is_some()
+                && witness::path_fact(path).is_ok_and(|fact| &fact == expected)
+        };
         let recovering = folder.is_some();
         // If the staged file never left, a matching target belongs to another program.
         let mut never_left = false;
@@ -610,20 +614,14 @@ impl Entry {
         if let Some(stat) = witness::path_stat(&self.temp)? {
             // An exchange can put identical bytes from a different file under the staging name.
             let is_staged = if self.staged.is_some() {
-                self.is_export(&self.temp)? && (!recovering || (self.owns(&stat) && stat.ino != 0))
+                self.is_export(&self.temp)? && (!recovering || unchanged(&self.temp, &self.staged))
             } else {
-                self.owns(&stat) && (!recovering || (stat.ino != 0 && stat.size == 0))
+                self.owns(&stat) && (!recovering || (stat.told_ino() != 0 && stat.size == 0))
             };
             // A move that a crash cut short leaves both names on one file. Without the staged name nothing
             // tells that file from a copy of another program, so in doubt the target stays.
-            never_left = is_staged
-                && !(stat.nlink > 1
-                    && fsio::is_proved_same_file(&self.temp, &self.target).unwrap_or(false));
-            if is_staged
-                || (stat.nlink > 1
-                    && stat.ino != 0
-                    && fsio::is_proved_same_file(&self.temp, &self.backup)?)
-            {
+            never_left = is_staged && !fsio::linked(&self.temp, &self.target).unwrap_or(false);
+            if is_staged || fsio::linked(&self.temp, &self.backup)? {
                 fsio::remove_on_drive(&self.temp)?;
             } else if self.staged.is_none() {
                 // Nothing was replaced yet. The file is not proven to be the export's, so it stays.
@@ -659,9 +657,7 @@ impl Entry {
             self.exported.is_some() && (self.before.is_none() || self.backup.try_exists()?);
         let target = &self.target;
         let mut restore = |path: &Path, exported| -> io::Result<()> {
-            if witness::path_stat(path)?.is_some_and(|s| s.ino != 0 && s.nlink > 1)
-                && fsio::is_proved_same_file(path, target).unwrap_or(false)
-            {
+            if fsio::linked(path, target).unwrap_or(false) {
                 return fsio::remove_on_drive(path);
             }
             match fsio::move_exclusive(path, target) {
@@ -689,10 +685,6 @@ impl Entry {
         if self.backup.try_exists()? {
             // Entry::write synced the staged bytes. After a restart require both original
             // file identities too, and confirm the installed name before dropping its backup.
-            let unchanged = |path: &Path, expected: &Option<String>| {
-                expected.as_deref().and_then(witness::file_id).is_some()
-                    && witness::path_fact(path).is_ok_and(|fact| &fact == expected)
-            };
             if committed
                 && installed
                 && looks.hold(&self.backup, self.approved.as_deref())
@@ -1260,9 +1252,7 @@ fn settle_record(
             // FAT on macOS can give the first write a new file number before
             // the plan records the staged bytes. A different file could also
             // have taken the name. Name what remains, never claim or remove it.
-            if files.len() > 1
-                && let Ok(installed) = &result
-            {
+            if let Ok(installed) = &result {
                 batch[usize::from(*installed)].push(file.target.display().to_string());
             }
             if result.is_ok()
