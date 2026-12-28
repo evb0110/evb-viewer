@@ -101,6 +101,103 @@ fn page_capture_accepts_reads_and_legacy_runs() {
 }
 
 #[test]
+fn described_examples_supply_the_required_positions_labels_and_target() {
+    let fake = Fake::new(vec![tab("a", "a.pdf", "r1"), tab("b", "b.pdf", "r1")]);
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    let example = |id: &str| {
+        tool(
+            &cx,
+            "evb_describe_capability",
+            json!({"id":id,"tabId":"b","windowId":1}),
+        )["structuredContent"]["example"]
+            .clone()
+    };
+    for id in ["page_labels.apply_range", "page_labels.set_labels"] {
+        crate::page_labels::plan::parse(id, example(id)["input"].as_object().unwrap(), 4).unwrap();
+    }
+    let note = example("annotation.create_note_at_point");
+    for axis in ["pageX", "pageY"] {
+        assert!((0.0..=1.0).contains(&note["input"][axis].as_f64().unwrap()));
+    }
+    for mut preview in [
+        note,
+        example("page_labels.apply_range"),
+        example("page_labels.set_labels"),
+    ] {
+        assert_eq!(preview["windowId"], 1);
+        preview["dryRun"] = true.into();
+        let result = tool(&cx, "evb_run_action", preview);
+        assert_eq!(result["structuredContent"]["tabId"], "b", "{result}");
+        assert_eq!(result["structuredContent"]["dryRun"], true);
+    }
+    {
+        let view = fake.view.lock().unwrap();
+        assert_eq!(view.active_tab.as_deref(), Some("a"));
+        assert!(
+            view.tabs
+                .iter()
+                .all(|t| !t.dirty && t.content.as_deref() == Some("r1"))
+        );
+    }
+    let activation = tool(&cx, "evb_run_action", example("view.activate_tab"));
+    assert_eq!(activation["structuredContent"]["activeTabId"], "b");
+}
+
+#[test]
+fn action_corrections_preserve_legacy_targets_and_require_ambiguous_ones_to_be_fixed() {
+    let fake = Fake::new(vec![tab("a", "a.pdf", "r1"), tab("b", "b.pdf", "r2")]);
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    for alias in ["args", "params", "arguments"] {
+        let result = tool(
+            &cx,
+            "evb_run_action",
+            json!({
+                "id":"view.go_to_page", (alias):{"tabId":"b","windowId":1,"page":"bad"}
+            }),
+        );
+        let message = result["structuredContent"]["message"].as_str().unwrap();
+        let (_, example) = message.split_once("Example: ").unwrap();
+        let mut preview: Value = serde_json::from_str(example).unwrap();
+        assert_eq!(preview["windowId"], 1);
+        preview["dryRun"] = true.into();
+        let reply = tool(&cx, "evb_run_action", preview);
+        assert_eq!(reply["structuredContent"]["targetTabId"], "b", "{reply}");
+    }
+    for arguments in [
+        json!({"tabId":false}),
+        json!({"tabId":"  ","input":{"page":2}}),
+        json!({"windowId":-1}),
+        json!({"windowId":1.5}),
+        json!({"args":{"tabId":null}}),
+        json!({"params":{"windowId":"bad"}}),
+        json!({"tabId":"a","arguments":{"tabId":"b"}}),
+        json!({"windowId":1,"input":{"windowId":2}}),
+        json!({"input":{},"args":{"tabId":"b"}}),
+    ] {
+        let mut call = arguments;
+        call["id"] = "view.go_to_page".into();
+        let result = tool(&cx, "evb_run_action", call);
+        assert_eq!(result["isError"], true, "{result}");
+        let message = result["structuredContent"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("valid tabId") && !message.contains("Example:"),
+            "{message}"
+        );
+    }
+    assert!(fake.applied.lock().unwrap().is_empty());
+}
+
+#[test]
 fn compact_discovery_does_not_allow_invalid_actions() {
     let cx = Context {
         identity: &identity(),
@@ -116,13 +213,16 @@ fn compact_discovery_does_not_allow_invalid_actions() {
         let result = tool(
             &cx,
             "evb_read_action",
-            json!({"id":"document.search","input":input}),
+            json!({"id":"document.search","input":input,"tabId":"b","windowId":2}),
         );
         assert_eq!(result["isError"], true);
         let message = result["structuredContent"]["message"].as_str().unwrap();
         assert!(message.contains("did not match") && message.contains("\ndocument.search {"));
         let (_, example) = message.split_once("Example: ").unwrap();
-        validate_tool("evb_read_action", &serde_json::from_str(example).unwrap()).unwrap();
+        let corrected =
+            validate_tool("evb_read_action", &serde_json::from_str(example).unwrap()).unwrap();
+        assert_eq!(corrected["tabId"], "b");
+        assert_eq!(corrected["windowId"], 2);
     }
     let refused = tool(&cx, "evb_read_action", json!({"id":"file.save","input":{}}));
     assert_eq!(refused["isError"], true);
@@ -1017,6 +1117,34 @@ fn an_embedded_write_follows_its_own_successor_and_a_stale_one_changes_nothing()
         json!({"id": "bookmarks.update", "input": {"path": [0], "title": "X"}}),
     );
     assert_eq!(again["structuredContent"]["ok"], true, "{again}");
+}
+
+#[test]
+fn reads_keep_picture_identity_without_advertising_a_pdf_file() {
+    for (name, picture) in [("photo.png", true), ("photo", true), ("book.pdf", false)] {
+        let mut source = tab("a", name, "r1");
+        source.picture_source = picture;
+        let fake = Fake::new(vec![source]);
+        let cx = Context {
+            identity: &identity(),
+            caller: Caller::External,
+            workspace: &fake,
+            cancel: &Cancel::default(),
+        };
+        for (tool_name, args) in [
+            ("evb_inspect_document_text", json!({})),
+            ("evb_search_document", json!({"query":"page"})),
+        ] {
+            let reply = tool(&cx, tool_name, args);
+            let data = &reply["structuredContent"];
+            assert_eq!(data["originalPath"], format!("/books/{name}"));
+            assert_eq!(data["requestedPath"], data["originalPath"]);
+            assert_eq!(
+                data.get("resolvedPdfPath"),
+                (!picture).then_some(&data["originalPath"])
+            );
+        }
+    }
 }
 
 #[test]

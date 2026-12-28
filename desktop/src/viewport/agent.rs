@@ -24,6 +24,7 @@ pub struct AgentTab {
     pub file_name: Option<String>,
     pub path: Option<PathBuf>,
     pub djvu: bool,
+    pub picture_source: bool,
     pub opening: bool,
     pub failed: bool,
     pub undo: Option<String>,
@@ -223,11 +224,10 @@ impl Viewer {
     pub fn agent_tab(&self, cx: &App) -> AgentTab {
         let shared = self.shared().map(|s| s.read(cx));
         let document = self.document.as_ref();
-        let path = shared.map(|s| {
-            s.clean_picture()
-                .map_or_else(|| s.destination(), |path| path.to_owned())
-        });
+        let picture = shared.and_then(|s| s.clean_picture());
+        let path = shared.map(|s| picture.map_or_else(|| s.destination(), |path| path.to_owned()));
         AgentTab {
+            picture_source: picture.is_some(),
             file_name: Some(self.shown_title(cx)).filter(|t| !t.is_empty()),
             djvu: document.map_or_else(
                 || path.as_deref().is_some_and(crate::djvu::is_djvu),
@@ -429,6 +429,9 @@ impl Viewer {
             _ => None,
         };
         if dry_run {
+            if id == "bookmarks.set_style" {
+                self.agent_bookmarks(id, input, true, cx)?;
+            }
             let mut reply = rotation
                 .as_ref()
                 .map_or_else(|| json!({}), |(_, plan, _)| plan.reply());
@@ -579,7 +582,7 @@ impl Viewer {
                 ))
             }
             id if id.starts_with("bookmarks.") || id == "toc.read" => {
-                done(self.agent_bookmarks(id, input, cx)?)
+                done(self.agent_bookmarks(id, input, false, cx)?)
             }
             "page_labels.read" | "page_labels.preview" => done(self.agent_labels(id, input, cx)?),
             id if id.starts_with("page_labels.") => done(self.agent_label_write(id, input, cx)?),

@@ -933,6 +933,7 @@ export default {
             inspectActive: 'A verificar o texto do documento',
             inspectDone: 'Texto do documento verificado',
             readActive: 'A ler o documento',
+            readFailed: 'Não foi possível ler o documento',
             readDone: 'Documento lido',
             searchActive: 'A pesquisar no documento',
             searchDone: 'Pesquisa no documento concluída',

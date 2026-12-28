@@ -931,6 +931,7 @@ export default {
             inspectActive: 'Documenttekst controleren',
             inspectDone: 'Documenttekst gecontroleerd',
             readActive: 'Document lezen',
+            readFailed: 'Het document kon niet worden gelezen',
             readDone: 'Document gelezen',
             searchActive: 'Document doorzoeken',
             searchDone: 'Document doorzocht',

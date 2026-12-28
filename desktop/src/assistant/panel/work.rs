@@ -27,6 +27,7 @@ pub(super) const INTERRUPTED_WORK_ICON: &str = "ph:stop-circle";
 pub(super) enum WorkState {
     Running,
     Unconfirmed,
+    ReadFailed,
     Completed,
     Failed,
     Interrupted,
@@ -35,7 +36,7 @@ pub(super) enum WorkState {
 impl WorkState {
     pub(super) const fn status_key(self) -> Option<&'static str> {
         match self {
-            Self::Running | Self::Completed => None,
+            Self::Running | Self::Completed | Self::ReadFailed => None,
             Self::Unconfirmed => Some("assistant.toolPhaseUnconfirmed"),
             Self::Failed => Some("assistant.toolPhaseFailed"),
             Self::Interrupted => Some("assistant.interrupted"),
@@ -46,7 +47,7 @@ impl WorkState {
         match self {
             Self::Running => "ph:circle-notch",
             Self::Completed => "ph:check",
-            Self::Unconfirmed => "ph:info",
+            Self::Unconfirmed | Self::ReadFailed => "ph:info",
             Self::Failed => "ph:warning-circle",
             Self::Interrupted => INTERRUPTED_WORK_ICON,
         }
@@ -198,6 +199,7 @@ fn present(kind: WorkKind, state: WorkState, label: Option<&'static str>) -> Wor
         state,
         label_key: label.unwrap_or(match state {
             WorkState::Running => active,
+            WorkState::ReadFailed => "assistant.work.readFailed",
             WorkState::Unconfirmed => "assistant.work.toolDone",
             _ => done,
         }),
@@ -263,6 +265,10 @@ pub(super) fn summarize_work<T: std::borrow::Borrow<WorkItem>>(
             .find(|c| all().any(|i| (!ok || i.status != Failed) && work_kind(i) == *c))
     };
     let kind = pick(true).or_else(|| pick(false)).unwrap_or(WorkKind::Tool);
+    // A later group may recover. Describe only this attempt, without a success check.
+    if kind == WorkKind::Read && all().all(|i| i.status == Failed) {
+        return present(kind, WorkState::ReadFailed, None);
+    }
     let state = match turn_outcome {
         Some(outcome) => work_state(outcome),
         None if all().any(|i| i.status == Interrupted) => WorkState::Interrupted,
@@ -705,6 +711,10 @@ mod tests {
             tool_item(1, "evb_read_action", WorkItemStatus::Failed),
             tool_item(2, "evb_read_document_pages", WorkItemStatus::Completed),
         ];
+        let failed_only = summarize(&read_retry[..1], Some(WorkItemStatus::Completed));
+        assert_eq!(failed_only.label_key, "assistant.work.readFailed");
+        assert_eq!(failed_only.state.icon(), "ph:info");
+        assert_eq!(failed_only.status_key, None);
         let summary = summarize(&read_retry, Some(WorkItemStatus::Completed));
         assert_eq!(summary.state, WorkState::Completed);
         assert_eq!(summary.label_key, "assistant.work.readDone");
@@ -1063,6 +1073,7 @@ mod tests {
                 assert_ne!(strings.text(done), done, "{code} missing {done}");
             }
             for status_key in [
+                "assistant.work.readFailed",
                 "assistant.toolPhaseFailed",
                 "assistant.toolPhaseUnconfirmed",
                 "assistant.interrupted",

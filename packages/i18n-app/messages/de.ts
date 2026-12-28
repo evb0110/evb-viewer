@@ -938,6 +938,7 @@ export default {
             inspectActive: 'Dokumenttext wird geprüft',
             inspectDone: 'Dokumenttext geprüft',
             readActive: 'Dokument wird gelesen',
+            readFailed: 'Das Dokument konnte nicht gelesen werden',
             readDone: 'Dokument gelesen',
             searchActive: 'Dokument wird durchsucht',
             searchDone: 'Dokument durchsucht',

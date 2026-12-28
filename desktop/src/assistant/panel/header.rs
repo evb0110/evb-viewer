@@ -502,8 +502,14 @@ pub(super) fn render_provider_banner(
                     theme,
                 );
                 let (own, id) = (owner.clone(), inst.id.clone());
-                let (primary, detail) =
+                let (mut primary, mut detail) =
                     providers::clear_label_parts(inst, &candidates, &assistant.statuses, true);
+                let auth = assistant.statuses.get(&inst.id).map(|s| &s.auth);
+                if auth == Some(&providers::account::Auth::Endpoint) {
+                    let endpoint = text(cx, "assistant.authCustomEndpoint");
+                    primary = format!("{primary} · {endpoint}");
+                    detail = Some(inst.id.clone());
+                }
                 let full = match &detail {
                     Some(d) => format!("{primary} · {d}"),
                     None => primary.clone(),

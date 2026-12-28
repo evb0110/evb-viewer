@@ -1945,6 +1945,15 @@ fn a_chosen_provider_that_cannot_be_used_is_not_replaced(cx: &mut gpui::TestAppC
         Err("Sign in to this instance to send a message.".into())
     );
 
+    // Leaving Settings with Assistant off must not restart account checks.
+    // The previous sign-in requirement stays until a real refresh.
+    cx.update(|cx| Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(false), cx));
+    cx.update(runtime::recheck_on_return);
+    assert_eq!(
+        receiver(&owner, cx),
+        Err("Sign in to this instance to send a message.".into())
+    );
+
     // Removed while a tab shows it: neither the tab nor the next start takes another one.
     cx.update(|cx| {
         runtime::select_instance(&owner, "claude_work".into(), cx);
@@ -1987,6 +1996,24 @@ fn another_account_under_a_removed_id_is_not_the_chosen_one(cx: &mut gpui::TestA
         let owner = start(dir.path(), cx);
         assert_eq!(receiver(&owner, cx).unwrap(), "claude_work");
     }
+
+    // Removing the default leaves both tabs needing a choice. Picking in B
+    // must not redirect A's next message, even before it has a pending send.
+    let dir = tempfile::tempdir().unwrap();
+    let a = start(dir.path(), cx);
+    let b = DocumentTab {
+        tab: "other".into(),
+        document: Some(2),
+    };
+    add_work_account(cx);
+    cx.update(|cx| {
+        ensure(&b, cx);
+        runtime::select_instance(&a, "claude_work".into(), cx);
+        runtime::remove_instance("claude_work", cx).unwrap();
+        runtime::select_instance(&b, "codex".into(), cx);
+    });
+    assert_eq!(receiver(&b, cx).unwrap(), "codex");
+    assert_eq!(receiver(&a, cx), asked());
 
     // The tab used another one than the last chosen: it asks, and the last choice stays.
     let dir = tempfile::tempdir().unwrap();
@@ -3252,6 +3279,31 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         providers::clear_label(&c2, &pool, &statuses, false),
         "Codex · B · b@example.test"
     );
+
+    let (_dir, owner, _key, _host, visual) = setup_send_harness(cx, "tab-custom-endpoint");
+    visual.simulate_accessibility_activation();
+    visual.update(|w, cx| {
+        let a = cx.global_mut::<Assistant>();
+        a.selected = None;
+        a.panels.get_mut(&owner).unwrap().instance = None;
+        a.instances = Some(vec![c1.clone(), c2.clone()]);
+        a.statuses = statuses.clone();
+        a.statuses.get_mut("c1").unwrap().auth = Auth::Endpoint;
+        assert!(!providers::clear_label(&c1, &pool, &a.statuses, true).contains("a@example.test"));
+        w.draw(cx).clear(cx);
+        let nodes = crate::ui::a11y_nodes(w);
+        for label in [
+            "Codex · B · Custom API endpoint · c1",
+            "Codex · B · b@example.test",
+        ] {
+            assert!(
+                nodes
+                    .values()
+                    .any(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == label),
+                "{label}"
+            );
+        }
+    });
 
     // Hinted provider gets button 0 & focus; Enter selects & focuses composer; B9 failed provider in chooser & picker rail.
     let (dir, owner, key, host, visual) = setup_send_harness(cx, "tab-hint-states");

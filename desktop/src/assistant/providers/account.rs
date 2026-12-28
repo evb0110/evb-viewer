@@ -41,6 +41,9 @@ pub struct Status {
 impl Status {
     /// Known account email for disambiguating providers that share a maker and name.
     pub fn account_email(&self) -> Option<&str> {
+        if self.auth == Auth::Endpoint {
+            return None;
+        }
         self.email
             .as_deref()
             .filter(|s| !s.trim().is_empty())
