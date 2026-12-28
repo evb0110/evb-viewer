@@ -83,6 +83,31 @@ class JobAlertsTest {
         assertEquals(listOf(13), shown)
     }
 
+    @Test fun staleReplaysCannotReplacePendingResultsButColdReplayIsProbed() {
+        val state = JobAlertState()
+        val result = "job" to 12
+        assertTrue(state.receive(result, -1, 10))
+        assertTrue(state.receive(result, 10, 10))
+        state.pendingResult = null
+        assertFalse(state.receive(result, 10, 10))
+        assertTrue(state.receive("newer" to 13, -1, 10))
+        assertFalse(state.receive(result, 10, 10))
+        assertFalse(state.receive(result, 5, 10))
+        assertEquals("newer", state.pendingResult?.first)
+
+        val cold = JobAlertState()
+        val held = Held()
+        val shown = mutableListOf<Int>()
+        assertTrue(cold.receive(result, 10, 20))
+        cold.deliver({ held.worker.addLast(it) }, { held.main.addLast(it) },
+            { false }, { shown.add(it) }, {})
+        assertEquals(result, cold.pendingResult)
+        held.work()
+        held.apply()
+        assertNull(cold.pendingResult)
+        assertTrue(shown.isEmpty())
+    }
+
     @Test fun updateCheckCannotCancelNewJobOrOldVisibleVisit() {
         val held = Held()
         val state = JobAlertState()

@@ -7,13 +7,12 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.AsyncTask
-import android.os.Handler
-import android.os.Looper
+import android.os.Process
 import com.evbviewer.app.engine.jobDirectory
 import com.evbviewer.app.engine.jobRoot
 import com.evbviewer.app.ota.UPDATE_JOB
 import com.evbviewer.app.ota.UpdateDownloads
+import java.util.concurrent.ForkJoinPool
 
 internal const val ENGINE_ROUTE = "com.evbviewer.app.ENGINE"
 internal const val UPDATE_ROUTE = "com.evbviewer.app.UPDATES"
@@ -34,6 +33,10 @@ internal class JobAlertState {
         visible = it
         pendingResult = pendingResult?.copy()
     }
+
+    fun receive(result: Pair<String, Int>, replay: Long, process: Long) =
+        (replay < 0 || pendingResult == result || (replay != process && pendingResult == null))
+            .also { if (it) pendingResult = result }
 
     fun deliver(
         worker: (() -> Unit) -> Unit, post: (() -> Unit) -> Unit, exists: (String) -> Boolean,
@@ -57,24 +60,21 @@ class JobAlerts : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val title = intent.getIntExtra("title", 0)
         val id = intent.identifier
-        if (id != null) {
-            state.pendingResult = id to title
-            if (state.visible == null) goAsync().let { deliverResult(context.applicationContext, it::finish) }
-        } else if (state.visible == null) {
-            context.showAlert(title, requireNotNull(intent.action))
+        if (id == null) {
+            if (state.visible == null) context.showAlert(title, requireNotNull(intent.action))
+            return
         }
+        if (!state.receive(id to title, intent.getLongExtra("replay", -1), Process.getStartElapsedRealtime()) ||
+            state.visible != null) return
+        val receipt = goAsync()
+        val app = context.applicationContext
+        // Acknowledgement atomically moves the job out of this directory.
+        state.deliver({ ForkJoinPool.commonPool().execute { it() } }, { app.mainExecutor.execute { it() } },
+            { app.jobRoot.jobDirectory(it).isDirectory }, { app.showAlert(it, ENGINE_ROUTE) }, receipt::finish)
     }
 
     companion object {
         private val state = JobAlertState()
-        private val main = Handler(Looper.getMainLooper())
-
-        @Suppress("DEPRECATION")
-        private fun deliverResult(app: Context, done: () -> Unit = {}) =
-            // Acknowledgement atomically moves the job out of this directory.
-            state.deliver({ AsyncTask.THREAD_POOL_EXECUTOR.execute { it() } }, { main.post { it() } },
-                { app.jobRoot.jobDirectory(it).isDirectory }, { app.showAlert(it, ENGINE_ROUTE) }, done)
-
         internal fun acknowledged(id: String) { if (state.pendingResult?.first == id) state.pendingResult = null }
 
         internal fun started(context: Context) {
@@ -89,14 +89,14 @@ class JobAlerts : BroadcastReceiver() {
 
         internal fun stopped(context: Context) {
             state.visible = null
-            deliverResult(context.applicationContext)
+            state.pendingResult?.let { (id, title) -> context.postAlert(title, resultId = id, replay = Process.getStartElapsedRealtime()) }
         }
     }
 }
 
-internal fun Context.postAlert(title: Int, route: String = ENGINE_ROUTE, resultId: String? = null) {
+internal fun Context.postAlert(title: Int, route: String = ENGINE_ROUTE, resultId: String? = null, replay: Long = -1) {
     sendBroadcast(Intent(this, JobAlerts::class.java).addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
-        .setAction(route).setIdentifier(resultId).putExtra("title", title))
+        .setAction(route).setIdentifier(resultId).putExtra("title", title).putExtra("replay", replay))
 }
 
 private fun Context.showAlert(title: Int, route: String) {
