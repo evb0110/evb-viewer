@@ -15,8 +15,13 @@ pub(in crate::selection) mod structure;
 
 use link::Target;
 pub(crate) use link::{Destination, LinkTarget, address as link_address};
+pub use reading::{PublishedRun, resolve_text_selection};
 
-use super::{Inventory, Selection, Stop, copy::CopyRequest, geometry::Run};
+use super::{
+    Inventory, Selection, Stop,
+    copy::{CopyOutcome, CopyPage, CopyRequest},
+    geometry::Run,
+};
 use crate::pilot_edit::{Note, NoteEdits};
 use gpui::{
     A11ySubtreeBuilder, Bounds, ContentMask, PathBuilder, Pixels, Point, Role, Window, point, px,
@@ -71,8 +76,7 @@ fn one_line(text: &str) -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CopyPlan {
     Empty,
-    Immediate(String),
-    Partial { text: String, failed_pages: usize },
+    Immediate(CopyOutcome),
     Portioned(CopyRequest),
 }
 
@@ -87,6 +91,15 @@ pub(crate) enum PageData {
 }
 
 impl PageData {
+    pub fn decode_for_page(data: Value, geometry: Option<([f64; 4], u16)>) -> Option<Self> {
+        let mut reply = Self::decode(data)?;
+        if let (Self::Text(text), Some((view, turn))) = (&mut reply, geometry) {
+            text.index_search(view);
+            text.place_zones(view, turn);
+        }
+        Some(reply)
+    }
+
     pub fn decode(mut data: Value) -> Option<Self> {
         if data.get("op").and_then(Value::as_str) == Some("page-text") {
             return Inventory::from_data(data).ok().map(Self::Text);
@@ -602,6 +615,15 @@ impl Layer {
         };
         self.pending = Some((request_id, number, read));
         Some(query)
+    }
+
+    /// Even pages read solely for an offscreen selection can later become visible.
+    pub fn pending_text_box(&self, pages: &[crate::layout::PageBox]) -> Option<([f64; 4], u16)> {
+        let (_, number, Read::Text) = self.pending? else {
+            return None;
+        };
+        let view = pages.get(number.checked_sub(1)?)?.view_box;
+        Some((view, turn_of(&self.djvu_turns, number)))
     }
 
     /// Reads a DjVu page's text anew and answers, as its view session would.
@@ -1260,9 +1282,13 @@ impl Layer {
 
     /// The text of a page, while it is placed or the selection keeps it.
     pub fn resident(&self, number: usize) -> Option<&Inventory> {
+        self.resident_arc(number).map(Arc::as_ref)
+    }
+
+    pub fn resident_arc(&self, number: usize) -> Option<&Arc<Inventory>> {
         match self.pages.get(&number).map(|p| &p.state) {
-            Some(State::Ready(text)) => Some(text.as_ref()),
-            _ => self.retained.get(&number).map(Arc::as_ref),
+            Some(State::Ready(text)) => Some(text),
+            _ => self.retained.get(&number),
         }
     }
 
@@ -1409,12 +1435,40 @@ impl Layer {
         let Some((a, b)) = self.range.filter(|(a, b)| a != b) else {
             return CopyPlan::Empty;
         };
-        let (first, last) = (a.min(b), a.max(b));
-        let lookup = |number: usize| self.resident(number);
+        let (mut first, mut last) = (a.min(b), a.max(b));
+        // Exclude touched boundaries before choosing the read path. A whole
+        // selected page with no mapped characters still needs its warning.
+        if last.offset == 0 && self.resident(last.page).is_none_or(|p| p.end_offset() != 0) {
+            last = End {
+                page: last.page - 1,
+                offset: usize::MAX,
+            };
+        }
+        if first.offset > 0
+            && self
+                .resident(first.page)
+                .is_some_and(|p| first.offset == p.end_offset())
+        {
+            first = End {
+                page: first.page + 1,
+                offset: 0,
+            };
+        }
+        if first.page > last.page {
+            return CopyPlan::Empty;
+        }
+        let slice = |number| {
+            let inv = self.resident(number)?;
+            let selected = self.slice_page(inv, number, first, last)?;
+            Some((
+                selected.text,
+                inv.incomplete_for_copy(selected.text, first.page != last.page),
+            ))
+        };
 
         let needs_stream = self.streamed_all
             || (first.page..=last.page).any(|number| {
-                lookup(number).is_none()
+                self.resident(number).is_none()
                     && !self.unread.contains(&number)
                     && !matches!(
                         self.pages.get(&number).map(|p| &p.state),
@@ -1423,63 +1477,38 @@ impl Layer {
             });
 
         if needs_stream {
-            let first_text = lookup(first.page)
-                .and_then(|inv| self.slice_page(inv, first.page, first, last))
-                .map(|sel| sel.text.to_owned());
-            let last_text = (last.page != first.page)
-                .then(|| {
-                    lookup(last.page)
-                        .and_then(|inv| self.slice_page(inv, last.page, first, last))
-                        .map(|sel| sel.text.to_owned())
+            let cached = |page| {
+                slice(page).map(|(text, incomplete)| CopyPage {
+                    text: text.to_owned(),
+                    incomplete,
                 })
-                .flatten();
+            };
             return CopyPlan::Portioned(CopyRequest {
                 first_page: first.page,
                 first_offset: first.offset,
                 last_page: last.page,
                 last_offset: (last.offset != usize::MAX).then_some(last.offset),
-                first_text,
-                last_text,
+                first_text: cached(first.page),
+                last_text: if first.page != last.page {
+                    cached(last.page)
+                } else {
+                    None
+                },
             });
         }
 
-        let mut total_bytes = 0usize;
-        let mut non_empty_count = 0usize;
-        let mut failed_pages = 0usize;
+        let mut outcome = CopyOutcome::default();
         for number in first.page..=last.page {
-            if let Some(inv) = lookup(number) {
-                if let Some(sel) = self.slice_page(inv, number, first, last)
-                    && !sel.text.is_empty()
-                {
-                    total_bytes += sel.text.len();
-                    non_empty_count += 1;
+            let (text, incomplete) = slice(number).unwrap_or(("", true));
+            if !text.is_empty() {
+                if !outcome.text.is_empty() {
+                    outcome.text.push('\n');
                 }
-            } else {
-                failed_pages += 1;
+                outcome.text.push_str(text);
             }
+            outcome.record(number, text, incomplete);
         }
-        let mut out = String::with_capacity(total_bytes + non_empty_count.saturating_sub(1));
-        for number in first.page..=last.page {
-            if let Some(inv) = lookup(number)
-                && let Some(sel) = self.slice_page(inv, number, first, last)
-                && !sel.text.is_empty()
-            {
-                if !out.is_empty() {
-                    out.push('\n');
-                }
-                out.push_str(sel.text);
-            }
-        }
-        if failed_pages > 0 {
-            CopyPlan::Partial {
-                text: out,
-                failed_pages,
-            }
-        } else if out.is_empty() {
-            CopyPlan::Empty
-        } else {
-            CopyPlan::Immediate(out)
-        }
+        CopyPlan::Immediate(outcome)
     }
 
     /// The selected words as one search query: only within one page, and only
@@ -1653,6 +1682,33 @@ impl Layer {
         }
     }
 
+    pub fn select_accessible(&mut self, anchor: (usize, usize), focus: (usize, usize)) -> bool {
+        let endpoint = |(page, byte)| {
+            let offset = self.resident(page)?.utf16_at_byte(byte)?;
+            Some(End { page, offset })
+        };
+        let (Some(anchor_end), Some(focus_end)) = (endpoint(anchor), endpoint(focus)) else {
+            return false;
+        };
+        // A tagged scalar can fall inside an indivisible glyph or DjVu zone.
+        // Require the exact slice Copy and markup would use, without widening.
+        let (first, last) = (anchor_end.min(focus_end), anchor_end.max(focus_end));
+        let exact = |page| {
+            self.resident(page)
+                .and_then(|text| self.slice_page(text, page, first, last))
+                .is_some_and(|slice| {
+                    (page != first.page || slice.utf16.start == first.offset)
+                        && (page != last.page || slice.utf16.end == last.offset)
+                })
+        };
+        if !exact(first.page) || (first.page != last.page && !exact(last.page)) {
+            return false;
+        }
+        self.end();
+        self.set_focus(anchor_end, focus_end);
+        true
+    }
+
     /// As in M03, supply real descendants for the platform accessibility
     /// interfaces. Node IDs stay stable through zoom and view rotation.
     /// Each page's annotations follow its text.
@@ -1665,7 +1721,8 @@ impl Layer {
         strings: &crate::shell::catalog::Strings,
         labels: &crate::page_labels::PageLabels,
         builder: &mut A11ySubtreeBuilder,
-    ) -> Vec<PageAction> {
+    ) -> (Vec<PageAction>, Vec<PublishedRun>) {
+        let mut runs = Vec::new();
         let mut actions = Vec::new();
         let mut selection = self.reading_selection();
         let device = |px: Pixels| f64::from(f32::from(px) * scale);
@@ -1694,6 +1751,7 @@ impl Layer {
                             builder,
                             &mut selection,
                             &mut actions,
+                            &mut runs,
                             top,
                             |key| {
                                 let Target::Ready(target) = &page.links.get(key.index)?.target
@@ -1741,12 +1799,19 @@ impl Layer {
                             node.set_next_on_line(builder.synthetic_node_id(id_at(*next)));
                             previous = Some(id);
                         }
+                        let published = PublishedRun::from_untagged(
+                            number,
+                            id,
+                            start,
+                            node.character_lengths(),
+                        );
                         let mut mapped = selection;
                         if let Some(range) = &mut mapped {
                             range.run(number, id, start, node.character_lengths());
                         }
                         if builder.push_child(id, node) {
                             selection = mapped;
+                            runs.push(published);
                             if let Some(top) = &mut top_children {
                                 top.push(id);
                             }
@@ -1852,7 +1917,7 @@ impl Layer {
         #[cfg(test)]
         self.active_descendant
             .set(builder.parent_node().active_descendant());
-        actions
+        (actions, runs)
     }
 }
 

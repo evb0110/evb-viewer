@@ -7,8 +7,7 @@ use crate::{
     ui::tokens,
 };
 use gpui::{
-    AnyElement, App, Bounds, FontFeatures, IntoElement, ParentElement, Pixels, SharedString,
-    Styled, Window, div, px,
+    AnyElement, App, Bounds, FontFeatures, Pixels, SharedString, Window, div, prelude::*, px,
 };
 use std::{
     collections::VecDeque,
@@ -57,7 +56,6 @@ pub(super) struct Strip {
     edges: (Pixels, Pixels),
     title: Option<SharedString>,
     number: SharedString,
-    widest: SharedString,
 }
 
 impl Quiet {
@@ -162,13 +160,11 @@ impl Viewer {
         if let Some(edges) = self.quiet.edges {
             self.prepare_chapter(cx);
             let total = self.pages().len();
-            let digits = "0".repeat(total.to_string().len());
             frame.strip = Some(Strip {
                 opacity: self.quiet.level,
                 edges,
                 title: self.reading_title(),
                 number: format!("{} / {total}", self.page_text()).into(),
-                widest: format!("{digits} / {total}").into(),
             });
         }
     }
@@ -197,6 +193,11 @@ impl Strip {
                 .child(div().min_w_0().truncate().child(title))
                 .child(div().flex_none().px(px(6.0 * scale)).child("·"))
         });
+        #[cfg(test)]
+        let number =
+            super::controls::capture_text("scroll-number", &self.number, self.number.clone(), cx);
+        #[cfg(not(test))]
+        let number = self.number;
         let mut strip = div()
             .size_full()
             .relative()
@@ -214,7 +215,9 @@ impl Strip {
                     .justify_center()
                     .child(
                         div()
-                            .relative()
+                            .debug_selector(|| "quick-scroll-pill".into())
+                            .max_w_full()
+                            .min_w_0()
                             .px(px(14.0 * scale))
                             .py(px(6.0 * scale))
                             .rounded_full()
@@ -225,24 +228,10 @@ impl Strip {
                             .text_color(theme.text)
                             .font_features(tabular)
                             .whitespace_nowrap()
-                            // Room for the longest number: the pill never changes its width.
                             .flex()
                             .items_center()
                             .children(title)
-                            .child(
-                                div()
-                                    .relative()
-                                    .child(div().opacity(0.0).child(self.widest))
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .inset_0()
-                                            .flex()
-                                            .items_center()
-                                            .justify_end()
-                                            .child(self.number),
-                                    ),
-                            ),
+                            .child(div().min_w_0().truncate().child(number)),
                     ),
             )
             .into_any_element();

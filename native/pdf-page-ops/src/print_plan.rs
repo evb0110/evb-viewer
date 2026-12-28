@@ -11,6 +11,8 @@ pub(super) struct ExportPlan {
     pub(super) preview_page: Option<u32>,
     #[serde(default)]
     pub(super) render_preview: bool,
+    /// The PDF contains just the resolved group of an already selected book.
+    pub(super) sheet: Option<([Option<usize>; 2], u32)>,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +38,19 @@ pub(super) enum Target {
 
 impl ExportPlan {
     pub(super) fn validate(&self, total: usize) -> Result<()> {
+        if let Some((slots, sheets)) = self.sheet {
+            if !self.render_preview
+                || !matches!(self.choice, Choice::All)
+                || !self.preview_page.is_some_and(|n| n > 0 && n <= sheets)
+                || !matches!(
+                    (total, slots),
+                    (1, [Some(0), None] | [None, Some(0)])
+                        | (2, [Some(0), Some(1)] | [Some(1), Some(0)])
+                )
+            {
+                return Err("Invalid preview sheet slots".into());
+            }
+        }
         if self.render_preview && self.preview_page.is_none() {
             return Err("Rendered preview requires an output page".into());
         }
@@ -55,12 +70,12 @@ impl ExportPlan {
         }
         match self.target {
             Target::Natural if self.orientation != PrintOrientation::Auto => {
-                return Err("Natural size requires auto orientation".into())
+                return Err("Natural size requires auto orientation".into());
             }
             Target::Fixed { width, height }
                 if !(width > 0. && width <= height && height.is_finite()) =>
             {
-                return Err("Expected positive portrait paper dimensions".into())
+                return Err("Expected positive portrait paper dimensions".into());
             }
             _ => (),
         }
@@ -125,12 +140,9 @@ pub(super) struct Resolved {
     pub(super) slots: [Option<usize>; 2],
 }
 
-pub(super) struct Groups {
-    pub(super) len: usize,
-    count: usize,
-    mode: PrintViewMode,
-    rtl: bool,
-}
+#[path = "../../../packages/contracts/print_groups.rs"]
+mod grouping;
+pub(super) use grouping::Groups;
 
 impl Groups {
     pub(super) fn resolve(&self, number: u32, choice: &Choice) -> Result<Resolved> {
@@ -145,38 +157,6 @@ impl Groups {
             })
         });
         Ok(Resolved { pages, slots })
-    }
-
-    pub(super) fn new(count: usize, mode: PrintViewMode, rtl: bool) -> Self {
-        let len = match mode {
-            PrintViewMode::Single => count,
-            PrintViewMode::Facing => count.div_ceil(2),
-            PrintViewMode::FacingFirstSingle => usize::from(count > 0) + count / 2,
-        };
-        Self {
-            len,
-            count,
-            mode,
-            rtl,
-        }
-    }
-
-    pub(super) fn at(&self, index: usize) -> Option<[Option<usize>; 2]> {
-        if index >= self.len {
-            return None;
-        }
-        let mut slots = match self.mode {
-            PrintViewMode::Single => [Some(index), None],
-            PrintViewMode::FacingFirstSingle if index == 0 => [None, Some(0)],
-            mode => {
-                let first = index * 2 - usize::from(mode == PrintViewMode::FacingFirstSingle);
-                [Some(first), (first + 1 < self.count).then_some(first + 1)]
-            }
-        };
-        if self.rtl {
-            slots.swap(0, 1);
-        }
-        Some(slots)
     }
 }
 

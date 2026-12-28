@@ -378,6 +378,7 @@ where
                 Some(popup_ref) => popup_ref,
                 None => document.new_object_id(),
             };
+            set_thread_text(document, annot_id, Some(popup_ref), &note.text, modified_at)?;
             let note_fields = (*note, note_name.as_str(), pdf_rect, modified_at);
             rewrite_text_note(
                 document.dictionary_mut(annot_id)?,
@@ -410,8 +411,15 @@ where
         let popup_ref = document.new_object_id();
         if let Some(data) = note.recovery_data.as_deref() {
             let number = mutation_page_number(note.page_index)?;
-            let notes = (annot_ref, popup_ref);
-            let members = restore_note_recovery(document, data, notes, number, &page_resolver)?;
+            let notes = (annot_ref, Some(popup_ref));
+            let members = restore_thread(document, data, notes, number, &page_resolver)?;
+            set_thread_text(
+                document,
+                annot_ref,
+                Some(popup_ref),
+                &note.text,
+                modified_at,
+            )?;
             for (member, page) in members {
                 page_index(&mut annotation_indexes, document, page, annotation_visits)?
                     .append_missing_refs(&[member]);
@@ -553,7 +561,8 @@ pub(crate) fn upsert_text_boxes_with_counter(
         let appearance =
             build_text_box_appearance(document, editor, rect, page_rotation, &mut fonts, frame)?;
         if let Some(annotation_ref) = target {
-            take_in_contents(document, annotation_ref)?;
+            // A label's popup can contain a separate comment.
+            set_root_text(document, annotation_ref, &editor.text, modified_at)?;
             let dict = document.dictionary_mut(annotation_ref)?;
             set_text_box_fields(
                 dict,
@@ -797,7 +806,6 @@ pub(crate) fn set_text_box_fields(
         page_rotation,
         rect,
     );
-    drop_stale_rich_text(dict, &editor.text);
     dict.set("Contents", text_object(&editor.text));
     if is_new && editor.source.is_none() {
         dict.set("Border", vec![0.into(), 0.into(), 0.into()]);
@@ -1462,84 +1470,85 @@ pub(crate) fn update_annotation_text_by_ref_with_listing(
         }
     }
 
-    if target.target_is_popup {
-        set_annotation_object_contents(document, target.annotation_id, text, modified_at)?;
-    }
-    take_in_contents(document, target_id)?;
-    {
-        let target_dict = document.dictionary_mut(target_id)?;
-        set_annotation_dict_contents(target_dict, text, modified_at);
-        if let Ok(Object::Dictionary(popup_dict)) = target_dict.get_mut(b"Popup") {
-            set_annotation_dict_contents(popup_dict, text, modified_at);
-        }
-    }
-    if let Some(popup_id) = target.popup_ref {
-        if popup_id != target_id {
-            set_annotation_object_contents(document, popup_id, text, modified_at)?;
-        }
-    }
+    set_thread_text(
+        document,
+        target.annotation_id,
+        target.popup_ref,
+        text,
+        modified_at,
+    )?;
     if converted_legacy_marker {
         attach_pdf_2_0_note_appearance_to_object(document, target.annotation_id)?;
     }
     Ok(true)
 }
 
-/// Sets the text of the annotation stored as `object_id`, when that object is
-/// a dictionary.
-pub(crate) fn set_annotation_object_contents(
+/// A popup often omits Contents. Its formatting describes the parent, so
+/// decide once from the parent's resolved text, before replacing either copy.
+pub(crate) fn set_thread_text(
     document: &mut impl PdfObjectStore,
-    object_id: ObjectId,
+    root: ObjectId,
+    popup: Option<ObjectId>,
     text: &str,
     modified_at: &str,
 ) -> Result<()> {
-    if matches!(
-        document.stored_object(object_id),
-        Some(Object::Dictionary(_))
-    ) {
-        take_in_contents(document, object_id)?;
-        set_annotation_dict_contents(document.dictionary_mut(object_id)?, text, modified_at);
+    let changed = set_root_text(document, root, text, modified_at)?;
+    let dict = document.dictionary_mut(root)?;
+    let update = |popup: &mut Dictionary| {
+        if changed {
+            popup.remove(b"RC");
+        }
+        popup.set("Contents", note_contents(text));
+        set_annotation_modified_at(popup, modified_at);
+    };
+    if let Ok(Object::Dictionary(inline)) = dict.get_mut(b"Popup") {
+        update(inline);
+        if let Some(id) = popup {
+            let copy = inline.clone();
+            if document.stored_object(id).is_none() {
+                document.put_object(id, Object::Dictionary(copy));
+                return Ok(());
+            }
+        }
+    }
+    if let Some(id) = popup {
+        if matches!(document.stored_object(id), Some(Object::Dictionary(_))) {
+            update(document.dictionary_mut(id)?);
+        }
     }
     Ok(())
 }
 
-pub(crate) fn set_annotation_dict_contents(dict: &mut Dictionary, text: &str, modified_at: &str) {
-    drop_stale_rich_text(dict, text);
-    dict.set("Contents", note_contents(text));
-    set_annotation_modified_at(dict, modified_at);
-}
-
-/// Replaces the reference to a `/Contents` stored as an object of its own by the text there, so that a
-/// new text can be compared with it; also in a popup the annotation holds inline. The object itself
-/// stays as it is. A reference to a text that cannot be read stays, one to nothing becomes null.
-fn take_in_contents(document: &mut impl PdfObjectStore, object_id: ObjectId) -> Result<()> {
-    let taken_in = |dict: &Dictionary| {
-        dict.get(b"Contents").and_then(Object::as_reference).ok()?;
-        let text = resolve_optional(document, dict, b"Contents").ok()?;
-        Some(text.cloned().unwrap_or(Object::Null))
+fn set_root_text(
+    document: &mut impl PdfObjectStore,
+    root: ObjectId,
+    text: &str,
+    modified_at: &str,
+) -> Result<bool> {
+    let dict = document.dictionary(root)?;
+    let indirect = dict.get(b"Contents").and_then(Object::as_reference).is_ok();
+    let old = if indirect {
+        resolve_optional(document, dict, b"Contents")
+            .ok()
+            .map(|v| v.cloned().unwrap_or(Object::Null))
+    } else {
+        None
     };
-    let dict = document.dictionary(object_id)?;
-    let own = taken_in(dict);
-    let popup = match dict.get(b"Popup") {
-        Ok(Object::Dictionary(popup)) => taken_in(popup),
-        _ => None,
-    };
-    if own.is_none() && popup.is_none() {
-        return Ok(());
+    let dict = document.dictionary_mut(root)?;
+    if let Some(old) = old {
+        dict.set("Contents", old);
     }
-    let dict = document.dictionary_mut(object_id)?;
-    if let Some(contents) = own {
-        dict.set("Contents", contents);
-    }
-    if let (Some(contents), Ok(Object::Dictionary(inline))) = (popup, dict.get_mut(b"Popup")) {
-        inline.set("Contents", contents);
-    }
-    Ok(())
+    Ok(set_annotation_dict_contents(dict, text, modified_at))
 }
 
 /// Drops the formatted copy (`/RC`) of an annotation's text when `text` replaces another one: a program
 /// that prefers it would go on showing the old text. The same text, as a move sends it, keeps the
 /// formatting. A text that cannot be read counts as another one.
-fn drop_stale_rich_text(dict: &mut Dictionary, text: &str) {
+pub(crate) fn set_annotation_dict_contents(
+    dict: &mut Dictionary,
+    text: &str,
+    modified_at: &str,
+) -> bool {
     let old = match dict.get(b"Contents") {
         Err(_) | Ok(Object::Null) => Some(String::new()),
         Ok(contents) => pdf_string_to_text(contents),
@@ -1549,9 +1558,13 @@ fn drop_stale_rich_text(dict: &mut Dictionary, text: &str) {
             .replace("\r\n", "\n")
             .replace('\r', "\n")
     };
-    if old.is_none_or(|old| lines(&old) != lines(text)) {
+    let changed = old.is_none_or(|old| lines(&old) != lines(text));
+    if changed {
         dict.remove(b"RC");
     }
+    dict.set("Contents", note_contents(text));
+    set_annotation_modified_at(dict, modified_at);
+    changed
 }
 
 pub(crate) fn parse_hex_digit(value: u8) -> Option<u8> {
