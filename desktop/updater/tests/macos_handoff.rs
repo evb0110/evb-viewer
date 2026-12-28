@@ -1454,3 +1454,59 @@ fn a_first_copy_needs_a_home_folder_that_can_take_it() {
     assert_eq!(problem(), Some(Problem::NeedsAdministrator));
     close(&applications, 0o700);
 }
+
+#[test]
+fn unreadable_ack_keeps_both_bundles_until_recovery_can_read_it() {
+    let case = Case::new();
+    let mut child = case.start("");
+    let ack = case.stage.join(evb_updater::macos::ACK_FILE);
+    fs::create_dir(&ack).unwrap();
+    decide(&mut child, "commit");
+    assert_eq!(child.wait().unwrap().code(), Some(12));
+    assert_eq!(case.phase(), Phase::Launched);
+    assert_eq!(
+        fixture::recover(&case.stage).unwrap(),
+        Recovery::Pending {
+            phase: Phase::Launched
+        }
+    );
+    case.version(&case.target, NEW);
+    case.version(&case.stage.join("swap.app"), OLD);
+    fs::remove_dir(ack).unwrap();
+    assert!(matches!(
+        acknowledge_launch(&case.stage, &case.target, NEW).unwrap(),
+        Recovery::Resolved(Outcome::Installed { .. })
+    ));
+}
+
+#[test]
+fn a_failed_commit_reopens_only_the_verified_original_after_unlocking() {
+    for intact in [true, false] {
+        let case = Case::new();
+        let mut child = case.start("fail-committed");
+        if !intact {
+            fs::write(case.target.join("Contents/changed"), "changed").unwrap();
+        }
+        decide(&mut child, "commit");
+        assert_eq!(child.wait().unwrap().code(), Some(10));
+        assert_eq!(case.phase(), Phase::NotApplied);
+        let launches = fs::read_to_string(case.stage.join("launches")).unwrap_or_default();
+        assert_eq!(launches, if intact { "free\n" } else { "" });
+        if intact {
+            case.version(&case.target, OLD);
+        }
+    }
+}
+
+#[test]
+fn a_persistent_journal_failure_does_not_reopen_the_target() {
+    let case = Case::new();
+    let mut child = case.start("");
+    fs::create_dir(case.stage.join("journal.json.tmp")).unwrap();
+    decide(&mut child, "commit");
+    assert_eq!(child.wait().unwrap().code(), Some(12));
+    assert_eq!(case.phase(), Phase::Verified);
+    assert!(!case.stage.join("launches").exists());
+    case.version(&case.target, OLD);
+    case.version(&case.stage.join("swap.app"), NEW);
+}
