@@ -415,15 +415,30 @@ pub fn correction(page: &Page, paragraphs: &[Paragraph]) -> Option<Value> {
     }))
 }
 
-fn align_paragraphs_sequentially<'a>(
+fn align_page_words<'a>(
+    map: Option<&layout::WordMap>,
     tokens: &[(&str, usize, usize)],
     paragraphs: &'a [Paragraph],
 ) -> Option<Vec<(&'a Paragraph, usize, usize)>> {
+    // Layout can reverse two identical cells. Verify the stored word ordinals
+    // used by Apply before matching their text against the original lines.
+    let mut order: Vec<_> = paragraphs.iter().enumerate().collect();
+    if let Some(map) = map {
+        if map.len() != paragraphs.len() {
+            return None;
+        }
+        order.sort_by_key(|&(i, _)| map[i].first().copied().flatten());
+    }
     let mut cursor = 0;
     let mut spans = Vec::with_capacity(paragraphs.len());
-    for paragraph in paragraphs {
+    for (index, paragraph) in order {
         let ws = words(&paragraph.source);
-        if cursor + ws.len() > tokens.len()
+        if map.is_some_and(|map| {
+            !map[index]
+                .iter()
+                .copied()
+                .eq((cursor..cursor + ws.len()).map(Some))
+        }) || cursor + ws.len() > tokens.len()
             || ws
                 .iter()
                 .enumerate()
@@ -598,7 +613,7 @@ pub fn lines(page: &Page, paragraphs: &[Paragraph]) -> String {
     if let Some(s) = start {
         tokens.push((&page.text[s..], s, page.text.len()));
     }
-    let Some(aligned) = align_paragraphs_sequentially(&tokens, paragraphs)
+    let Some(aligned) = align_page_words(page.word_map.as_ref(), &tokens, paragraphs)
         .or_else(|| align_edited_paragraphs(&tokens, paragraphs))
     else {
         return paragraphs
@@ -640,7 +655,10 @@ fn page_text_slice(text: &str, from: usize, to: usize) -> &str {
 pub fn reviewed_page(page: &Page, paragraphs: &[Paragraph]) -> super::docx::DocxPage {
     let mut directions = super::docx::Directions::new();
     let mut cursor = 0;
-    let mut review = |texts: &[String], key: (usize, usize)| -> Vec<String> {
+    let mut review = |texts: &[String],
+                      key: (usize, usize),
+                      kind: &mut Option<Kind>|
+     -> Vec<String> {
         texts
             .iter()
             .enumerate()
@@ -649,6 +667,11 @@ pub fn reviewed_page(page: &Page, paragraphs: &[Paragraph]) -> super::docx::Docx
                 cursor += 1;
                 match paragraph {
                     Some(p) if p.source == *source => {
+                        // Preserve the running style without treating a reader's
+                        // correction as a disposable folio or repeated title.
+                        if p.text != p.source && matches!(kind, Some(Kind::Header | Kind::Footer)) {
+                            *kind = Some(Kind::Aside);
+                        }
                         if p.direction != Choice::Auto {
                             directions
                                 .entry(key)
@@ -667,12 +690,12 @@ pub fn reviewed_page(page: &Page, paragraphs: &[Paragraph]) -> super::docx::Docx
         match &mut region.table {
             Some(table) => {
                 for (c, cell) in table.cells.iter_mut().enumerate() {
-                    cell.paragraphs = review(&cell.paragraphs, (r, c));
+                    cell.paragraphs = review(&cell.paragraphs, (r, c), &mut region.kind);
                 }
             }
             None => {
                 for (c, column) in region.columns.iter_mut().enumerate() {
-                    *column = review(column, (r, c));
+                    *column = review(column, (r, c), &mut region.kind);
                 }
             }
         }
