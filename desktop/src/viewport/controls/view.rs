@@ -2552,6 +2552,7 @@ impl Viewer {
         }
 
         if let Some(notice) = self.controls.undo_notice
+            && (notice.pages.is_none() || !self.keeping_start_while_opening(cx))
             && self.current_undo_notice(notice, cx)
         {
             let clear = move |viewer: &mut Viewer, cx: &mut Context<Viewer>| {

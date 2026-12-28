@@ -2028,7 +2028,25 @@ mod tests {
                 .find(|t| t.title.as_ref() == "Rotated 1 page")
                 .and_then(|t| t.actions.into_iter().next())
         };
-        cx.update(|window, cx| (action(cx).unwrap().on_click)(window, cx));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.controls.start_page_shown = true;
+                viewer.status = crate::viewport::Status::Presenting;
+                assert!(
+                    !Action::Reader(Command::Undo)
+                        .state(viewer.focus_state(window, cx))
+                        .enabled
+                );
+                assert!(
+                    !viewer
+                        .collect_toasts("retry", &view, cx)
+                        .iter()
+                        .any(|t| t.title.as_ref() == "Rotated 1 page")
+                );
+                viewer.commit_open(cx);
+            });
+            (action(cx).unwrap().on_click)(window, cx);
+        });
         cx.run_until_parked();
         cx.read(|cx| {
             assert!(view.read(cx).editor.feedback_detail().is_some());
@@ -2091,7 +2109,10 @@ mod tests {
                     doc.generation == viewer.shown_generation() && doc.pages_blocked().is_none()
                 })
         };
-        wait(cx, "Open PDF", &settled);
+        // The document is editable before the first frame replaces Start and enables Undo.
+        wait(cx, "Open PDF", &|v, cx| {
+            matches!(v.status, crate::viewport::Status::Open) && settled(v, cx)
+        });
         let original = cx.read(|cx| view.read(cx).pages().to_vec());
         assert_eq!(original.len(), 4);
         let mut previous = None;
