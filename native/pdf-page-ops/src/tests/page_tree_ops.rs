@@ -1555,7 +1555,10 @@ fn browser_form_actions_share_the_published_field_graph_after_page_edits() {
                 } else if let Ok(action) = annotation.get(b"A") {
                     let action = output.resolved(action).unwrap().as_dict().unwrap();
                     let target = &action.get(b"Fields").unwrap().as_array().unwrap()[0];
-                    if target != &field {
+                    if count == 1 && action.get(b"S").unwrap().as_name().unwrap() == b"ResetForm" {
+                        let name = output.resolved(&field).unwrap().as_dict().unwrap().get(b"T").unwrap();
+                        assert_eq!(pdf_string_to_text(target).unwrap(), pdf_string_to_text(name).unwrap());
+                    } else if target != &field {
                         failures.push(format!(
                             "{operation} {} targets {target:?}, active field {field:?}",
                             String::from_utf8_lossy(action.get(b"S").unwrap().as_name().unwrap())
@@ -4965,7 +4968,9 @@ fn subset_answers_drop_removed_action_targets_without_broadening_reset() {
         let button = |i: usize| out.resolved(&fields[i]).unwrap().as_dict().unwrap();
         assert!(!button(1).has(b"A"));
         let action = out.resolved(button(2).get(b"A").unwrap()).unwrap().as_dict().unwrap();
-        assert_eq!(out.resolved(action.get(b"Fields").unwrap()).unwrap().as_array().unwrap(), &fields[..1]);
+        let targets = out.resolved(action.get(b"Fields").unwrap()).unwrap().as_array().unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(pdf_string_to_text(&targets[0]).as_deref(), Some("retained"));
     }
 }
 

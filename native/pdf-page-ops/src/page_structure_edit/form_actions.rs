@@ -19,12 +19,24 @@ struct Scope<'a> {
 }
 
 impl Scope<'_> {
+    fn field_name(subset: bool, renames: &HashMap<String, String>, name: &str) -> Option<Object> {
+        Some(if subset {
+            lopdf::text_string(name)
+        } else {
+            lopdf::text_string(&calculation::renamed_field(name, renames)?)
+        })
+    }
+
     /// Show/Hide takes a field name, an annotation reference or an array of both.
     /// A name must resolve in this input before a suffix can be applied.
     fn visibility(&mut self, target: &Document, action: &mut Dictionary) -> Option<()> {
         let original = action.get(b"T").ok()?;
+        let list = deref_local(target, original)?;
+        if let Object::Array(items) = list {
+            self.remaining = self.remaining.checked_sub(items.len())?;
+        }
         let mut map = |item: &Object| {
-            if let Ok(id) = item.as_reference() {
+            if let Some(id) = target.dereference(item).ok()?.0 {
                 if self.annotations.contains(&id) {
                     return Some(Object::Reference(id));
                 }
@@ -47,7 +59,7 @@ impl Scope<'_> {
                 self.remaining = self.remaining.checked_sub(children.len())?;
                 let mut found = None;
                 for child in children {
-                    let id = child.as_reference().ok()?;
+                    let id = self.source.dereference(child).ok()?.0?;
                     let field = self.source.get_dictionary(id).ok()?;
                     let Some(text) = field
                         .get(b"T")
@@ -58,7 +70,10 @@ impl Scope<'_> {
                     };
                     if lopdf::decode_text_string(text).ok()? == part {
                         let copy = self.copies.get(&(self.input, id))?;
-                        if (depth == 0 && !self.roots.contains(copy)) || found.is_some() {
+                        if self.omitted.is_some_and(|ids| ids.contains(copy))
+                            || (depth == 0 && !self.roots.contains(copy))
+                            || found.is_some()
+                        {
                             return None;
                         }
                         found = Some(field);
@@ -66,12 +81,9 @@ impl Scope<'_> {
                 }
                 parent = found?;
             }
-            Some(lopdf::text_string(&calculation::renamed_field(
-                &name,
-                self.renames,
-            )?))
+            Self::field_name(self.omitted.is_some(), self.renames, &name)
         };
-        let mapped = match deref_local(target, original)? {
+        let mapped = match list {
             Object::Array(list) if !list.is_empty() => {
                 Object::Array(list.iter().map(map).collect::<Option<_>>()?)
             }
@@ -98,7 +110,8 @@ impl Scope<'_> {
         let mut references = HashSet::new();
         if let Ok(list) = action.get(b"Fields") {
             let items = deref_local(target, list)?.as_array().ok()?;
-            if items.is_empty() {
+            self.remaining = self.remaining.checked_sub(items.len())?;
+            if items.is_empty() && !exclude {
                 return None;
             }
             for item in items {
@@ -107,7 +120,7 @@ impl Scope<'_> {
                         names.insert(lopdf::decode_text_string(text).ok()?);
                     }
                     Object::Dictionary(_) => {
-                        references.insert(item.as_reference().ok()?);
+                        references.insert(target.dereference(item).ok()?.0?);
                     }
                     _ => return None,
                 }
@@ -127,18 +140,20 @@ impl Scope<'_> {
         let mut seen_names = HashSet::new();
         let mut selected = Vec::new();
         while let Some((field, prefix, parent_selected, renamed, depth)) = pending.pop() {
-            let id = field.as_reference().ok()?;
+            let id = self.source.dereference(field).ok()?.0?;
             if depth >= CATALOG_WALK_DEPTH_LIMIT || !seen.insert(id) {
                 return None;
             }
             let copy = *self.copies.get(&(self.input, id))?;
-            if depth == 0 && !self.roots.contains(&copy) {
+            let omitted = self.omitted.is_some_and(|ids| ids.contains(&copy));
+            if depth == 0 && !omitted && !self.roots.contains(&copy) {
                 return None;
             }
             let field = self.source.get_dictionary(id).ok()?;
             let part =
                 lopdf::decode_text_string(deref_local(self.source, field.get(b"T").ok()?)?).ok()?;
-            let renamed = renamed || (depth == 0 && self.renames.get(&part) != Some(&part));
+            let renamed = renamed
+                || (self.omitted.is_none() && depth == 0 && self.renames.get(&part) != Some(&part));
             let name = if depth == 0 {
                 part
             } else {
@@ -167,7 +182,7 @@ impl Scope<'_> {
                     pending.push((kid, name.clone(), listed, renamed, depth + 1));
                 }
             }
-            if terminal && (all || listed != exclude) {
+            if terminal && !omitted && (all || listed != exclude) {
                 // Changing the submitted key would change the server's input.
                 if submit && renamed {
                     return None;
@@ -175,7 +190,7 @@ impl Scope<'_> {
                 // PDF.js expands a name to all the widgets of a shared field.
                 // A reference to their parent alone resets none of them.
                 selected.push(if separate_widgets && !submit {
-                    lopdf::text_string(&calculation::renamed_field(&name, self.renames)?)
+                    Self::field_name(self.omitted.is_some(), self.renames, &name)?
                 } else {
                     Object::Reference(copy)
                 });
@@ -191,36 +206,6 @@ impl Scope<'_> {
         Some(())
     }
 
-    // Never turn an empty inclusion list into Reset All.
-    fn subset_loss(
-        target: &Document,
-        action: &mut Dictionary,
-        omitted: &HashSet<ObjectId>,
-    ) -> Option<FormAction> {
-        let subtype = action.get(b"S").ok()?;
-        let kind = deref_local(target, subtype)?.as_name().ok()?;
-        let (key, loss) = match kind {
-            b"ResetForm" => (b"Fields".as_slice(), FormAction::Reset),
-            b"SubmitForm" => (b"Fields".as_slice(), FormAction::Submit),
-            b"Hide" => (b"T".as_slice(), FormAction::Visibility),
-            _ => return None,
-        };
-        let value = action.get(key).ok()?;
-        let removed = |v: &Object| v.as_reference().is_ok_and(|id| omitted.contains(&id));
-        if removed(value) {
-            return Some(loss);
-        }
-        let list = deref_local(target, value)?.as_array().ok()?;
-        if list.iter().any(removed) {
-            let kept: Vec<_> = list.iter().filter(|item| !removed(item)).cloned().collect();
-            if kept.is_empty() {
-                return Some(loss);
-            }
-            action.set(key, kept);
-        }
-        None
-    }
-
     /// The shared destination walker has already bounded and expanded /Next.
     /// Dropping one action also drops its successors, never its siblings.
     fn keep(
@@ -232,41 +217,38 @@ impl Scope<'_> {
         let Ok(action) = node.as_dict_mut() else {
             return true;
         };
-        let disabled = match self.omitted {
-            Some(ids) => Self::subset_loss(target, action, ids),
-            None => match action
-                .get(b"S")
-                .ok()
-                .and_then(|s| deref_local(target, s)?.as_name().ok())
-            {
-                Some(b"SubmitForm") => self
-                    .select(target, action, true)
-                    .is_none()
-                    .then_some(FormAction::Submit),
-                Some(b"ResetForm") => self
-                    .select(target, action, false)
-                    .is_none()
-                    .then_some(FormAction::Reset),
-                Some(b"Hide") => self
-                    .visibility(target, action)
-                    .is_none()
-                    .then_some(FormAction::Visibility),
-                Some(b"ImportData") => Some(FormAction::Import),
-                Some(b"JavaScript") if script_kind.is_some() => {
-                    let followed = action
-                        .get(b"JS")
-                        .ok()
-                        .and_then(|js| lopdf::decode_text_string(deref_local(target, js)?).ok())
-                        .and_then(|script| calculation::follow_renames(&script, self.renames));
-                    if let Some(script) = followed {
-                        action.set("JS", lopdf::text_string(&script));
-                        None
-                    } else {
-                        script_kind
-                    }
+        let disabled = match action
+            .get(b"S")
+            .ok()
+            .and_then(|s| deref_local(target, s)?.as_name().ok())
+        {
+            Some(b"SubmitForm") => self
+                .select(target, action, true)
+                .is_none()
+                .then_some(FormAction::Submit),
+            Some(b"ResetForm") => self
+                .select(target, action, false)
+                .is_none()
+                .then_some(FormAction::Reset),
+            Some(b"Hide") => self
+                .visibility(target, action)
+                .is_none()
+                .then_some(FormAction::Visibility),
+            Some(b"ImportData") if self.omitted.is_none() => Some(FormAction::Import),
+            Some(b"JavaScript") if self.omitted.is_none() && script_kind.is_some() => {
+                let followed = action
+                    .get(b"JS")
+                    .ok()
+                    .and_then(|js| lopdf::decode_text_string(deref_local(target, js)?).ok())
+                    .and_then(|script| calculation::follow_renames(&script, self.renames));
+                if let Some(script) = followed {
+                    action.set("JS", lopdf::text_string(&script));
+                    None
+                } else {
+                    script_kind
                 }
-                _ => None,
-            },
+            }
+            _ => None,
         };
         if let Some(action) = disabled {
             self.disabled.push(DisabledAction {

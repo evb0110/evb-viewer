@@ -5582,6 +5582,10 @@ fn open_extracted(
     let path = root.join("chapter.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     let written = crate::output::pdf_copy::Written {
+        losses: vec![crate::pilot_edit::combine::FileLoss {
+            file: "chapter.pdf".into(),
+            lost: crate::pilot_edit::combine::Lost::Reset,
+        }],
         content: crate::store::witness::content_of_path(&path, 9).unwrap(),
         path: path.clone(),
     };
@@ -5628,9 +5632,14 @@ fn an_extracted_pdf_opens_in_front_and_its_notice_stays(cx: &mut gpui::TestAppCo
     let (tabs, is_source, notices) = open_extracted("extract-opens", b"%PDF-1.4\n", cx);
     assert_eq!(tabs, 2);
     assert!(!is_source, "the extracted PDF comes to the front");
+    assert!(
+        notices
+            .iter()
+            .any(|(words, _)| words.contains("Some form reset actions were disabled."))
+    );
     let (_, actions) = notices
         .iter()
-        .find(|(words, _)| words.contains("chapter.pdf"))
+        .find(|(words, actions)| words.contains("chapter.pdf") && !actions.is_empty())
         .expect("the notice went away with its tab");
     assert!(actions.contains(&"export-reveal-in-folder".to_owned()));
 }
@@ -5689,6 +5698,7 @@ fn an_extracted_pdf_never_opens_as_an_older_version_of_its_name(cx: &mut gpui::T
         std::fs::write(&staged, format!("%PDF-1.4\n% saved: {saved}\n")).unwrap();
         let length = std::fs::metadata(&staged).unwrap().len();
         let written = crate::output::pdf_copy::Written {
+            losses: Vec::new(),
             content: crate::store::witness::content_of_path(&staged, length).unwrap(),
             path: path.clone(),
         };
@@ -5756,6 +5766,7 @@ fn an_extracted_pdf_opens_beside_one_that_looks_the_same_on_a_share_without_ids(
     let fact = crate::store::witness::path_fact;
     assert_eq!(fact(&same).unwrap(), fact(&path).unwrap());
     let written = crate::output::pdf_copy::Written {
+        losses: Vec::new(),
         content: crate::store::witness::content_of_path(&path, 9).unwrap(),
         path: path.clone(),
     };
@@ -5810,6 +5821,7 @@ fn the_assistant_hears_of_an_extraction_whose_tab_was_closed(cx: &mut gpui::Test
             "the worker is held"
         );
         let written = is_written.then(|| Written {
+            losses: Vec::new(),
             path: root.join("pages.pdf"),
             content: String::new(),
         });

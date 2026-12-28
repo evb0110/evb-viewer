@@ -1608,6 +1608,7 @@ mod extraction_limit {
     #[gpui::test]
     fn an_extraction_over_its_limit_ends_as_its_worker_says(cx: &mut gpui::TestAppContext) {
         let written = Written {
+            losses: Vec::new(),
             path: "pages.pdf".into(),
             content: "content-v2:9:".into(),
         };

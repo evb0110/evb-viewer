@@ -1519,6 +1519,7 @@ mod tests {
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.editor.feedback_key("pageOps.operationInProgress");
             let saved = Written {
+                losses: Vec::new(),
                 path: std::env::temp_dir().join("extracted-p2.pdf"),
                 content: String::new(),
             };

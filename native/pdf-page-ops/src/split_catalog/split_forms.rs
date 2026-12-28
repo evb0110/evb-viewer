@@ -8,7 +8,7 @@ pub(crate) fn split_form(
     target: &mut Document,
     annotations: &SplitAnnotationMap,
 ) -> Result<Option<Dictionary>> {
-    let mut fields = HashMap::new();
+    let mut fields = FieldWalk::default();
     split_form_with_copy(source, target, annotations, &mut fields, &mut Ok)
 }
 
@@ -16,7 +16,7 @@ pub(crate) fn split_form_with_copy(
     source: &Document,
     target: &mut Document,
     annotations: &SplitAnnotationMap,
-    fields: &mut HashMap<ObjectId, ObjectId>,
+    walk: &mut FieldWalk,
     copy: &mut impl FnMut(Object) -> Result<Object>,
 ) -> Result<Option<Dictionary>> {
     let Ok(form) = source.catalog()?.get(b"AcroForm") else {
@@ -33,7 +33,6 @@ pub(crate) fn split_form_with_copy(
     form.remove(b"Fields");
     form.remove(b"CO");
     let mut form = copy(Object::Dictionary(form))?.as_dict()?.clone();
-    let mut walk = FieldWalk::default();
     let mut roots = Vec::new();
     let listed = source_form
         .get(b"Fields")
@@ -60,8 +59,7 @@ pub(crate) fn split_form_with_copy(
             field,
             (None, None),
             annotations,
-            fields,
-            &mut walk,
+            walk,
             copy,
             0,
         )? {
@@ -84,7 +82,7 @@ pub(crate) fn split_form_with_copy(
                     field
                         .as_reference()
                         .ok()
-                        .and_then(|id| fields.get(&id))
+                        .and_then(|id| walk.kept.get(&id))
                         .copied()
                         .map(Object::Reference)
                 })
@@ -140,7 +138,9 @@ fn nested_fields(source: &Document, listed: &[&Object]) -> HashSet<ObjectId> {
 }
 
 #[derive(Default)]
-struct FieldWalk {
+pub(crate) struct FieldWalk {
+    pub(crate) original: Vec<ObjectId>,
+    pub(crate) kept: HashMap<ObjectId, ObjectId>,
     state: CatalogWalkState,
     /// The fields from the root down to the one being read.
     open: HashSet<ObjectId>,
@@ -158,7 +158,6 @@ fn split_form_field(
     // The parent field and the field type it passes down.
     (parent, field_type): (Option<ObjectId>, Option<&[u8]>),
     annotations: &SplitAnnotationMap,
-    fields: &mut HashMap<ObjectId, ObjectId>,
     walk: &mut FieldWalk,
     copy: &mut impl FnMut(Object) -> Result<Object>,
     depth: usize,
@@ -175,6 +174,7 @@ fn split_form_field(
         return Ok(Vec::new());
     }
     let (source_id, field) = source.dereference(object)?;
+    walk.original.extend(source_id);
     let field = field.as_dict()?;
     let field_type = field
         .get(b"FT")
@@ -213,7 +213,7 @@ fn split_form_field(
                 target.get_dictionary_mut(*id)?.set("Parent", parent);
             }
             if let Some(source_id) = source_id {
-                fields.insert(source_id, copies[0].1);
+                walk.kept.insert(source_id, copies[0].1);
             }
             return Ok(copies.iter().map(|(_, id)| *id).collect());
         }
@@ -226,7 +226,7 @@ fn split_form_field(
                 widget.remove(b"Parent");
             }
             if let Some(source_id) = source_id {
-                fields.insert(source_id, id);
+                walk.kept.insert(source_id, id);
             }
             return Ok(vec![id]);
         }
@@ -278,7 +278,6 @@ fn split_form_field(
                     child,
                     (Some(id), field_type),
                     annotations,
-                    fields,
                     walk,
                     copy,
                     depth + 1,
@@ -308,7 +307,7 @@ fn split_form_field(
         field.remove(b"Parent");
     }
     if let Some(source_id) = source_id {
-        fields.insert(source_id, id);
+        walk.kept.insert(source_id, id);
     }
     target.set_object(id, field);
     Ok(vec![id])
