@@ -144,6 +144,7 @@ pub fn popover(
         id: id.into(),
         label: label.into(),
         trigger: trigger.into_any_element(),
+        focus_tip: None,
         content: content.into_any_element(),
         side: PopoverSide::Bottom,
         align: PopoverAlign::Start,
@@ -163,6 +164,7 @@ pub struct PopoverElement {
     id: ElementId,
     label: SharedString,
     trigger: AnyElement,
+    focus_tip: Option<(FocusHandle, SharedString)>,
     content: AnyElement,
     side: PopoverSide,
     align: PopoverAlign,
@@ -173,6 +175,11 @@ pub struct PopoverElement {
 }
 
 impl PopoverElement {
+    pub fn focus_tooltip(mut self, focus: &FocusHandle, text: impl Into<SharedString>) -> Self {
+        self.focus_tip = Some((focus.clone(), text.into()));
+        self
+    }
+
     pub fn side(mut self, side: PopoverSide) -> Self {
         self.side = side;
         self
@@ -268,7 +275,7 @@ fn anchor_position_and_corner(
 }
 
 impl RenderOnce for PopoverElement {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (dark, scale) = cx
             .try_global::<Settings>()
             .map_or((false, 1.0), |settings| {
@@ -299,6 +306,20 @@ impl RenderOnce for PopoverElement {
                 .absolute()
                 .inset_0(),
             );
+
+        if let Some((focus, text)) = self.focus_tip
+            && !is_open
+            && focus.is_focused(window)
+            && window.last_input_was_keyboard()
+        {
+            wrapper = wrapper.children(super::tooltip::focus_tooltip_overlay(
+                text,
+                "".into(),
+                "".into(),
+                trigger_bounds,
+                cx,
+            ));
+        }
 
         if is_open {
             let (anchor_pos, anchor_corner) =

@@ -127,6 +127,7 @@ pub(crate) fn tooltip_body(
 ) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     div()
+        .debug_selector(|| "app-tooltip-body".into())
         .flex()
         .flex_col()
         .gap_0p5()
