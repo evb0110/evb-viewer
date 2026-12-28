@@ -900,6 +900,8 @@ pub struct Viewer {
     status: Status,
     continuous: bool,
     view_mode: layout::ViewMode,
+    /// Explicit reading order for this view. Otherwise follow the file.
+    right_to_left: Option<bool>,
     equalize_widths: bool,
     zoom: Zoom,
     rotation: u16,
@@ -1247,6 +1249,7 @@ impl Viewer {
             status: Status::Empty,
             continuous: true,
             view_mode: layout::ViewMode::Single,
+            right_to_left: None,
             equalize_widths: false,
             zoom: Zoom::FitWidth,
             rotation: 0,
@@ -2581,6 +2584,7 @@ impl Viewer {
             self.rotation,
             self.equalize_widths,
             self.view_mode,
+            self.right_to_left(),
             self.continuous,
             self.page,
             scale,
@@ -3294,6 +3298,21 @@ impl Viewer {
         self.relayout_around(centre, false, |viewer| viewer.view_mode = view_mode);
     }
 
+    fn right_to_left(&self) -> bool {
+        self.right_to_left.unwrap_or_else(|| {
+            self.document
+                .as_ref()
+                .and_then(|doc| doc.reader.catalog.as_ref())
+                .is_some_and(|catalog| catalog.right_to_left)
+        })
+    }
+
+    fn set_right_to_left(&mut self, rtl: bool) {
+        self.relayout_around(self.centre(), false, |viewer| {
+            viewer.right_to_left = Some(rtl)
+        });
+    }
+
     /// The next or previous row's first page.
     fn turn(&mut self, forward: bool) {
         self.wheel.fence();
@@ -3789,7 +3808,7 @@ impl Viewer {
                     || sidebar.focuses.list.is_focused(window)
             });
             if self.document.is_some()
-                && !self.editor.composing()
+                && self.editor.label_draft().is_none()
                 && !self.controls.entering_page()
                 && self.controls.zoom_popover_field().is_none()
                 && !self.controls.menu_open(cx)
@@ -3820,27 +3839,14 @@ impl Viewer {
             return;
         }
         // C3: Shift+F10 or the Menu key opens the canvas context menu at focus.
-        if !self.editor.composing() && context_menu::is_context_menu_key(event) {
+        if self.editor.label_draft().is_none() && context_menu::is_context_menu_key(event) {
             self.canvas_context_menu_from_keyboard(window, cx);
             cx.stop_propagation();
             return;
         }
-        if event.keystroke.key == "escape"
-            && self.editor.composing_sticky_note()
-            && let Some(note) = self.editor.draft_focus(cx)
-        {
-            // Text beside the open note was selected: Escape leaves it and returns to the note.
-            if let Some(document) = &mut self.document {
-                document.text.clear();
-            }
-            window.focus(&note, cx);
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
         // Local text and composition never enter the document shortcuts or log.
         let modifiers = event.keystroke.modifiers;
-        if self.editor.composing()
+        if self.editor.label_draft().is_some()
             || self.document.is_none()
             || modifiers.alt
             || modifiers.control
@@ -4603,6 +4609,7 @@ impl Viewer {
                     self.rotation,
                     self.equalize_widths,
                     self.view_mode,
+                    self.right_to_left(),
                     target_page,
                     target_scale,
                     viewport,
@@ -6854,9 +6861,11 @@ impl Render for Viewer {
                 }
             }))
             .on_action(cx.listener(|viewer, _: &field::CommitNote, window, cx| {
+                viewer.target_focused_note(window, cx);
                 viewer.commit_note(window, cx)
             }))
             .on_action(cx.listener(|viewer, _: &field::CancelNote, window, cx| {
+                viewer.target_focused_note(window, cx);
                 viewer.escape_note(window, cx)
             }))
             .size_full()

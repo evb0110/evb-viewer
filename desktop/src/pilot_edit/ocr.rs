@@ -129,7 +129,7 @@ impl PilotEdit {
             {
                 return Err(file_changed());
             }
-            self.document.describe_opened(document)?;
+            self.document.describe_opened(document, None)?;
         }
         crate::store::drill::delay_at("ocr-adoption");
         if stopped() {
