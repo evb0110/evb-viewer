@@ -219,7 +219,7 @@ struct Slot {
     originals: std::sync::OnceLock<original_labels::Originals>,
     /// The metadata of `opened` at that moment, and its content witness once a worker has read it. None
     /// after a crash when the file is not proven to be the version the edits are on.
-    opening: Option<store::witness::Seen>,
+    fact: Option<String>,
     content: std::sync::OnceLock<String>,
     /// What each store revision takes on the disk, as the last change of the kept ones left them. Apart
     /// from `directory`, which a worker can hold for long: the UI thread reads this.
@@ -235,6 +235,8 @@ struct Slot {
     /// The destination's bytes were compared and are another version's, or could not be read after a crash.
     /// That it has the baseline's size, time and id then proves nothing until a comparison agrees.
     disproved: AtomicBool,
+    /// Whether a private copy was tried since the directory was made; one try is enough.
+    copied: AtomicBool,
     /// What `DocumentDirectory::uncertain` last answered, for the UI thread while a worker holds `directory`.
     uncertain: AtomicBool,
     /// The file is a result in the old app's own folder that the store could not take over. The reader
@@ -404,7 +406,7 @@ impl Slot {
                 requires_save_as: unplaced,
                 pages_missing: false,
                 working: None,
-                version: self.fact().map(str::to_owned),
+                version: self.fact.clone(),
                 token: "0:0".to_owned(),
             };
         };
@@ -437,61 +439,13 @@ impl Slot {
         .flatten()
     }
 
-    fn fact(&self) -> Option<&str> {
-        self.opening.as_ref().map(store::witness::Seen::fact)
-    }
-
-    fn approval(&self) -> Option<&str> {
-        self.opening.as_ref().map(store::witness::Seen::approval)
-    }
-
-    /// A changed file number or time needs the original bytes. Where the
-    /// drive gives no change time, a sample can still disprove identity.
-    fn check_opening(
-        &self,
-        directory: &DocumentDirectory,
-        path: &Path,
-        now: &str,
-    ) -> Result<(), Error> {
-        let Some(opening) = &self.opening else {
-            return Ok(());
-        };
-        if opening.still_holds(now) {
-            return Ok(());
-        }
-        if let Some(known) = self.opened_content(directory) {
-            if content(&mut File::open(path)?)? != known {
-                return Err(changed());
-            }
-        } else {
-            // A sample covers every byte only up to 64 blocks. Never use a
-            // partial match to excuse a changed time or file number.
-            if store::witness::approved_fact(now) != Some(opening.fact())
-                || (opening.changed_time(now)
-                    && (self.sample.get().is_none()
-                        || std::fs::metadata(path)?.len() > SAMPLE_BYTES))
-            {
-                return Err(changed());
-            }
-            if let Some(known) = self.sample.get()
-                && sample(path)? != *known
-            {
-                return Err(changed());
-            }
-        }
-        Ok(())
-    }
-
     /// The bytes that were opened, through the handle that has been open since.
     fn opened_bytes(&self) -> Result<store::held::Bytes<'_>, Error> {
         use std::io::Seek;
         let mut file = self.opened.as_ref().ok_or_else(changed)?.bytes()?;
-        let now = store::witness::approval_of_file(&file)?;
-        if let Some(known) = self.content.get() {
-            if self.approval() != Some(now.as_str()) && content(&mut file)? != *known {
-                return Err(changed());
-            }
-        } else if store::witness::approved_fact(&now) != self.fact() {
+        if store::witness::metadata_fact(&file).ok() != self.fact
+            && content(&mut file).ok().as_ref() != Some(self.content.get().ok_or_else(changed)?)
+        {
             return Err(changed());
         }
         file.rewind()?;
@@ -503,7 +457,7 @@ impl Slot {
     fn unchanged(&self, path: &Path) -> Option<String> {
         let mut file = File::open(path).ok()?;
         let fact = store::witness::metadata_fact(&file).ok()?;
-        if self.fact() == Some(fact.as_str()) {
+        if self.fact.as_ref() == Some(&fact) {
             return Some(fact);
         }
         let length = file.metadata().ok()?.len();
@@ -514,14 +468,10 @@ impl Slot {
                 (opened.metadata().ok()?.len() == length).then(|| content(&mut opened).ok())??
             }
         };
-        if !opened.starts_with(&format!("content-v2:{length}:"))
-            || content(&mut file).ok()? != opened
-            || store::witness::path_fact(path).ok().flatten().as_ref() != Some(&fact)
-        {
-            return None;
-        }
-        let _ = self.content.set(opened);
-        Some(fact)
+        (opened.starts_with(&format!("content-v2:{length}:"))
+            && content(&mut file).ok()? == opened
+            && store::witness::holds_version(path, &fact))
+        .then_some(fact)
     }
 
     /// The destination and its fact, while it holds the version the edits were made on. Another program can
@@ -630,26 +580,7 @@ impl Slot {
         };
         let opened = match self.content.get() {
             Some(content) => content.clone(),
-            None => {
-                let mut file = File::open(path)?;
-                let now = store::witness::approval_of_file(&file)?;
-                if !store::witness::same(
-                    store::witness::approved_fact(&now),
-                    manifest.baseline.as_deref(),
-                ) {
-                    return Err(changed());
-                }
-                // A fresh OCR run may already have verified a newer revision.
-                if store::witness::same_version(self.fact(), manifest.baseline.as_deref()) {
-                    self.check_opening(directory, Path::new(path), &now)?;
-                }
-                let hash = content(&mut file)?;
-                if store::witness::approval_of_file(&file)? != now {
-                    return Err(changed());
-                }
-                let _ = self.content.set(hash.clone());
-                hash
-            }
+            None => content(&mut File::open(path)?)?,
         };
         directory
             .describe_opened(&opened, None, None)
@@ -659,7 +590,10 @@ impl Slot {
     /// Notes the content of a file read since it opened, before the first edits are stored: they come back
     /// after a crash also where the volume has numbered the file anew. `keep_copy` does more, later.
     fn describe_known(&self, directory: &mut DocumentDirectory) {
-        let is_opened = store::witness::same(directory.snapshot().baseline.as_deref(), self.fact());
+        let is_opened = store::witness::same(
+            directory.snapshot().baseline.as_deref(),
+            self.fact.as_deref(),
+        );
         if let Some(content) = self.content.get().filter(|_| is_opened)
             && let Err(error) = directory.describe_opened(content, None, None)
         {
@@ -687,21 +621,10 @@ impl Slot {
             });
         }
         if let Some((path, fact)) = destination {
-            let now = store::witness::approval(&path)?.ok_or_else(changed)?;
-            if !store::witness::same(store::witness::approved_fact(&now), Some(&fact)) {
-                return Err(changed());
-            }
-            if !self.changed_since_crash
-                && (self.content.get().is_some()
-                    || directory.snapshot().opened_content().is_some()
-                    || !store::witness::same_version(self.fact(), Some(&fact)))
-            {
-                self.check_opening(directory, &path, &now)?;
-            }
             self.describe_opened(directory)?;
             return Ok(Base {
                 path,
-                kept: Kept::Destination(now),
+                kept: Kept::Destination(fact),
             });
         }
         if directory.is_away() {
@@ -722,31 +645,31 @@ impl Slot {
 
     /// Gives the directory the private copy a disk that cannot share bytes did not give it at once, if
     /// that leaves `room`. The document stays usable meanwhile: only the ends hold the directory.
-    fn keep_copy(&self, room: fn(&Path, u64) -> bool) -> Result<CopyAttempt, Error> {
-        let (id, destination, baseline, copy, known) = {
+    fn keep_copy(&self, room: fn(&Path, u64) -> bool) -> Result<(), Error> {
+        let (id, destination, baseline, copy) = {
             let slot = self.hold();
-            let Some(directory) = slot.as_ref().filter(|d| d.snapshot().current.is_none()) else {
-                return Ok(CopyAttempt::Stopped);
+            let Some(directory) = slot.as_ref() else {
+                return Ok(());
             };
+            if directory.snapshot().current.is_some() {
+                return Ok(());
+            }
             let manifest = directory.snapshot();
             let (Some(destination), Some(baseline)) =
                 (manifest.destination.clone(), manifest.baseline.clone())
             else {
-                return Ok(CopyAttempt::Stopped);
+                return Ok(());
             };
             (
                 directory.id().to_owned(),
                 destination,
                 baseline,
                 directory.copy_path(),
-                self.opened_content(directory),
             )
         };
         let mine = |slot: &Option<DocumentDirectory>| {
             slot.as_ref().is_some_and(|directory| {
-                directory.id() == id
-                    && directory.snapshot().current.is_none()
-                    && directory.snapshot().baseline.as_ref() == Some(&baseline)
+                directory.id() == id && directory.snapshot().current.is_none()
             })
         };
         // A close removes the directory, and a Save leaves a copy of its own: both end this one.
@@ -755,25 +678,7 @@ impl Slot {
             Err(_) => true,
         };
         let kept = (|| {
-            if known.is_none() && self.opening.is_none() {
-                return Err(changed());
-            }
-            let attempt = copy_version(
-                Path::new(&destination),
-                &baseline,
-                &copy,
-                room,
-                wanted,
-                self.approval(),
-                known.as_deref(),
-            )?;
-            if attempt == CopyAttempt::Copied {
-                if known.is_none()
-                    && let Some(expected) = self.sample.get()
-                    && sample(&copy)? != *expected
-                {
-                    return Err(changed());
-                }
+            if copy_version(Path::new(&destination), &baseline, &copy, room, wanted)? {
                 let mut slot = self.hold();
                 if mine(&slot)
                     && let Some(directory) = slot.as_mut()
@@ -781,96 +686,65 @@ impl Slot {
                     directory.adopt_copy(&copy).map_err(store_error)?;
                 }
             }
-            Ok(attempt)
+            Ok(())
         })();
         let _ = store::fsio::remove(&copy);
         kept
     }
 }
 
-#[derive(Debug, Eq, PartialEq)]
-enum CopyAttempt {
-    NoRoom,
-    Stopped,
-    Copied,
-}
-
-/// Kept by one draft task. A failed manifest write needs only the verified
-/// description, never another pass over the PDF.
-#[derive(Default)]
-pub struct CopyProgress {
-    reads: u8,
-    pending: Option<(Option<String>, Option<String>)>,
-}
-
-/// Only a capacity refusal before the first byte is worth trying again.
+/// Copies the file at `source` to the new file `target` while it is the version `baseline` names;
+/// false when it is not, when it stops being `wanted`, or without `room` for it.
 fn copy_version(
     source: &Path,
     baseline: &str,
     target: &Path,
     room: fn(&Path, u64) -> bool,
     wanted: impl Fn() -> bool,
-    opening: Option<&str>,
-    known: Option<&str>,
-) -> Result<CopyAttempt, Error> {
+) -> Result<bool, Error> {
     use std::io::Read;
     /// How much waits for the disk at once: a close and other programs wait no longer than that.
     const SYNC_BYTES: usize = 16 << 20;
     let mut source = File::open(source)?;
-    let before = store::witness::approval_of_file(&source)?;
-    let fact = store::witness::approved_fact(&before);
-    let same = if known.is_some() {
-        store::witness::same_version(fact, Some(baseline))
-    } else {
-        store::witness::same(fact, Some(baseline)) && opening.is_none_or(|opened| opened == before)
+    let same = |file: &File| {
+        store::witness::metadata_fact(file)
+            .is_ok_and(|fact| store::witness::is_version(&fact, baseline))
     };
-    if !same {
-        return Err(changed());
-    }
     let folder = target.parent().unwrap_or(target);
+    if !same(&source) {
+        return Ok(false);
+    }
     let mut left = source.metadata()?.len();
     let Some(mut space) = store::CopySpace::reserve(folder, left, room) else {
-        return Ok(CopyAttempt::NoRoom);
+        return Ok(false);
     };
-    let mut hash = known.map(|_| store::witness::ContentHasher::default());
     let mut target = File::create_new(target)?;
     let mut buffer = vec![0; 1 << 20];
     let mut unsynced = 0;
     loop {
         if !wanted() {
-            return Ok(CopyAttempt::Stopped);
+            return Ok(false);
         }
         let read = source.read(&mut buffer)?;
         if read == 0 {
             break;
         }
         let Some(remaining) = left.checked_sub(read as u64) else {
-            return Ok(CopyAttempt::Stopped);
+            return Ok(false);
         };
         left = remaining;
         space.write(&mut target, &buffer[..read])?;
-        if let Some(hash) = &mut hash {
-            hash.update(&buffer[..read]);
-        }
         unsynced += read;
         if unsynced >= SYNC_BYTES {
             store::fsio::sync_file(&target)?;
             if !space.fits(folder, room) {
-                return Ok(CopyAttempt::Stopped);
+                return Ok(false);
             }
             unsynced = 0;
         }
     }
     store::fsio::sync_file(&target)?;
-    if left != 0
-        || store::witness::approval_of_file(&source)? != before
-        || hash
-            .zip(known)
-            .is_some_and(|(hash, expected)| hash.finish() != expected)
-    {
-        return Err(changed());
-    }
-    Ok(CopyAttempt::Copied)
+    Ok(left == 0 && same(&source))
 }
 
 /// A fingerprint of the pages `page` finds: edits fit another version of the file while it is the same.
@@ -1004,11 +878,9 @@ fn holds_content(path: &Path, opened: &str) -> Option<String> {
 pub enum OpenedContent {
     /// The content witness of the whole file.
     Whole(String),
-    /// A sample can rule out a different file but misses changes between blocks.
+    /// The `sample` of a large one. It only settles the settings of Scan Cleanup, never a Save or a recovery.
     Sample(String),
 }
-
-const SAMPLE_BYTES: u64 = 64 * 64 * 1024;
 
 /// A hash of the length and of 64 blocks of 64 KiB, spread evenly over the file from its first to its last.
 /// It does not see a change between the blocks: with size, time and file number as they were, too, that
@@ -1017,7 +889,7 @@ pub fn sample(path: &Path) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Seek, SeekFrom};
     const BLOCKS: u64 = 64;
-    const BLOCK_BYTES: u64 = SAMPLE_BYTES / BLOCKS;
+    const BLOCK_BYTES: u64 = 64 * 1024;
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
     let last = length.saturating_sub(BLOCK_BYTES);
@@ -1060,9 +932,7 @@ impl Base {
     /// Asked once the bytes are read: another program can replace the destination meanwhile.
     fn check(&self) -> Result<(), Error> {
         match &self.kept {
-            Kept::Destination(before)
-                if store::witness::approval(&self.path)?.as_ref() != Some(before) =>
-            {
+            Kept::Destination(baseline) if !store::witness::holds_version(&self.path, baseline) => {
                 Err(changed())
             }
             Kept::Working(_) | Kept::Destination(_) | Kept::Opened(_) => Ok(()),
@@ -1691,7 +1561,7 @@ fn ensure_draft_directory(
         // The bytes that were opened are gone, which an answer of the drive says.
         Some(Err(error)) if error.code == changed().code => return Err(error),
         Some(Err(_)) | None => {
-            let fact = document.fact().map(str::to_owned).ok_or_else(changed)?;
+            let fact = document.fact.clone().ok_or_else(changed)?;
             let destination = document.real.as_deref().unwrap_or(source);
             let init = Init::Opened(destination, fact);
             DocumentDirectory::create(
@@ -1722,12 +1592,12 @@ fn create_directory(
     let name = file_name(source);
     let moved = matches!(std::fs::metadata(source), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
     // A second view opened after the replacement names the new file, not the one the edits are on.
-    let revision_changed = !moved
+    let other = !moved
         && (engine::file_revision(source)? != revision
             || document.opened.as_ref().is_some_and(|file| {
                 engine::handle_revision(&file.file()).is_ok_and(|opened| opened != revision)
-            }));
-    let other = revision_changed && document.unchanged(source).is_none();
+            }))
+        && document.unchanged(source).is_none();
     let created = if moved || other {
         // The file was moved, deleted or replaced after it opened: its bytes are still the open
         // handle's, and the edits go on a copy of them. A replaced file stays the destination, so
@@ -1751,32 +1621,15 @@ fn create_directory(
             },
         )
     } else {
-        let mut directory =
-            DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source))
-                .map_err(store_error)?;
-        // The engine revision is only length and mtime. Do not let a first
-        // note give a replacement the opening file's recovery approval.
-        let can_clone = store::witness::approval(source)
-            .ok()
-            .flatten()
-            .is_some_and(|now| {
-                store::witness::approved_fact(&now) == document.fact()
-                    && document.check_opening(&directory, source, &now).is_ok()
-            });
-        if !revision_changed
-            && let Some(opened) = document.fact()
-            && engine::witness_revision(opened).as_deref() == Some(revision)
-            && (!can_clone
-                || !store::witness::same(directory.snapshot().baseline.as_deref(), Some(opened)))
-        {
-            directory
-                .rebaseline(opened.to_owned())
-                .map_err(store_error)?;
-        }
-        if !can_clone || directory.clone_destination().is_err() {
-            document.describe_known(&mut directory);
-        }
-        Ok(directory)
+        DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source)).map(
+            |mut directory| {
+                // At once where that is free; `keep_copy` handles the other disks.
+                if directory.clone_destination().is_err() {
+                    document.describe_known(&mut directory);
+                }
+                directory
+            },
+        )
     };
     created.map_err(store_error)
 }
@@ -1785,20 +1638,18 @@ fn create_directory(
 pub struct OpenedFile {
     file: store::held::Held,
     real: Option<PathBuf>,
-    opening: Option<store::witness::Seen>,
+    fact: Option<String>,
 }
 
 impl OpenedFile {
     pub fn open(path: &Path) -> Option<Self> {
         let file = File::open(path).ok()?;
-        let opening = store::witness::stat(&file)
-            .ok()
-            .map(|stat| store::witness::Seen::at(&file, &stat));
+        let fact = store::witness::metadata_fact(&file).ok();
         let real = store::fsio::resolve_destination(path).ok();
         Some(Self {
             file: store::held::Held::new(file),
             real,
-            opening,
+            fact,
         })
     }
 }
@@ -1812,13 +1663,12 @@ impl PilotEdit {
 
     /// The edits of the file at `source`, which `opened` holds.
     pub fn on(source: PathBuf, store: Option<Store>, opened: Option<OpenedFile>) -> Self {
-        let (opened, real, opening) = opened.map_or((None, None, None), |it| {
-            (Some(it.file), it.real, it.opening)
-        });
+        let (opened, real, fact) =
+            opened.map_or((None, None, None), |it| (Some(it.file), it.real, it.fact));
         Self {
             source,
             document: Arc::new(Slot {
-                opening,
+                fact,
                 content: Default::default(),
                 sample: Default::default(),
                 revision_bytes: Default::default(),
@@ -1826,6 +1676,7 @@ impl PilotEdit {
                 on_earlier_version: false,
                 replaced: Default::default(),
                 disproved: Default::default(),
+                copied: Default::default(),
                 uncertain: Default::default(),
                 unplaced: Default::default(),
                 opened,
@@ -1861,23 +1712,18 @@ impl PilotEdit {
     /// rewritten one. Reads the whole file: call it on a worker.
     pub fn remember_content(&self, limit: u64) {
         let slot = &self.document;
-        if slot.content.get().is_some() || slot.opening.is_none() {
+        if slot.content.get().is_some() || slot.fact.is_none() {
             return;
         }
         // Its own handle: a Save may need the cursor of the other one meanwhile.
         let Ok(mut file) = File::open(&self.source) else {
             return;
         };
-        let same =
-            |file: &File| store::witness::approval_of_file(file).ok().as_deref() == slot.approval();
+        let same = |file: &File| store::witness::metadata_fact(file).ok() == slot.fact;
         if same(&file)
             && file
                 .metadata()
                 .is_ok_and(|metadata| metadata.len() <= limit)
-            && slot
-                .sample
-                .get()
-                .is_none_or(|known| sample(&self.source).ok().as_ref() == Some(known))
             && let Ok(content) = content(&mut file)
             && same(&file)
         {
@@ -1889,14 +1735,7 @@ impl PilotEdit {
     /// on a worker.
     pub fn remember_sample(&self, limit: u64) {
         let slot = &self.document;
-        let same = || {
-            slot.opening.is_some()
-                && store::witness::approval(&self.source)
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    == slot.approval()
-        };
+        let same = || store::witness::path_fact(&self.source).ok().flatten() == slot.fact;
         if std::fs::metadata(&self.source).is_ok_and(|file| file.len() > limit)
             && same()
             && let Ok(sample) = sample(&self.source)
@@ -1910,7 +1749,7 @@ impl PilotEdit {
     pub fn opened_content(&self, version: &str) -> Option<OpenedContent> {
         // The metadata fact leads each kind of version.
         let slot = &self.document;
-        (slot.fact()? == version.split(' ').next()?)
+        (slot.fact.as_deref()? == version.split(' ').next()?)
             .then(|| {
                 let whole = slot.content.get().cloned().map(OpenedContent::Whole);
                 whole.or_else(|| slot.sample.get().cloned().map(OpenedContent::Sample))
@@ -1933,7 +1772,7 @@ impl PilotEdit {
     /// `opened_sha256` while a Save runs: with a handle of its own the Save never waits for it. `None` once
     /// the file has been replaced.
     pub fn sha256_beside_save(&self) -> impl FnOnce(&str) -> Option<String> + Send + 'static {
-        let (source, fact) = (self.source.clone(), self.document.fact().map(str::to_owned));
+        let (source, fact) = (self.source.clone(), self.document.fact.clone());
         move |revision| {
             let mut file = File::open(source).ok()?;
             let is_opened = |file: &File| {
@@ -1951,88 +1790,55 @@ impl PilotEdit {
     /// from one it changed, and after a crash the edits still have their pages. Where no copy can be, the
     /// directory describes the opened version instead. Copies or reads the whole file where the disk
     /// cannot share it: call it on a worker.
-    pub fn keep_copy(mut self, progress: &mut CopyProgress) -> bool {
+    pub fn keep_copy(mut self) {
+        // The copy can take long: the next edit need not copy the history for it.
         self.history = Arc::default();
         let source = self.source.clone();
-        self.keep_copy_with(progress, store::leaves_room, recovery::pages(&source))
+        self.keep_copy_with(store::leaves_room, recovery::pages(&source));
     }
 
-    /// Whether the same draft should try again when space may have returned.
-    fn keep_copy_with(
-        &self,
-        progress: &mut CopyProgress,
-        room: fn(&Path, u64) -> bool,
-        page: impl Fn(u32) -> Option<PageBox>,
-    ) -> bool {
+    fn keep_copy_with(&self, room: fn(&Path, u64) -> bool, page: impl Fn(u32) -> Option<PageBox>) {
         let slot = &self.document;
+        // The next start would take a file that nobody compared for the opened one.
         if slot.changed_since_crash {
-            return false;
+            return;
         }
-        let retry = match slot.keep_copy(room) {
-            Ok(CopyAttempt::NoRoom) => true,
-            Ok(_) => return false,
-            Err(error) => {
-                stderr_line!("evb-viewer-next: no private copy of the open file: {error}");
-                false
-            }
+        let copied = || {
+            slot.hold()
+                .as_ref()
+                .is_none_or(|directory| directory.snapshot().current.is_some())
         };
-        let (id, baseline, known) = {
-            let held = slot.hold();
-            let Some(directory) = held.as_ref().filter(|d| d.snapshot().current.is_none()) else {
-                return false;
-            };
-            if directory.snapshot().opened_pages().is_some() {
-                return retry;
-            }
-            (
-                directory.id().to_owned(),
-                directory.snapshot().baseline.clone(),
-                slot.opened_content(directory),
-            )
-        };
-        if progress.pending.is_none() {
-            if progress.reads >= 2 {
-                return retry;
-            }
-            progress.reads += 1;
-            if known.is_none() {
-                self.remember_content(u64::MAX);
-            }
+        if copied() || slot.copied.swap(true, Ordering::Relaxed) {
+            return;
         }
-        let Some(content) = known.as_ref().or_else(|| slot.content.get()) else {
-            return retry;
+        if let Err(error) = slot.keep_copy(room) {
+            stderr_line!("evb-viewer-next: no private copy of the open file: {error}");
+        }
+        if copied() {
+            return;
+        }
+        self.remember_content(u64::MAX);
+        let Some(content) = slot.content.get() else {
+            return;
         };
-        let (pages, marks) = progress.pending.take().unwrap_or_else(|| {
-            // The engine reads by name. A replacement must not describe the opened pages.
-            let mut reader = Some(page);
-            store::witness::read_once(&self.source, |file, length| {
-                let Some(pages) = reader
-                    .take()
-                    .and_then(|read| page_fingerprint(read, u32::MAX))
-                else {
-                    return Ok(None);
-                };
-                let marks = page_marks(&self.source);
-                let matches = store::witness::content_of_file(file, length)? == *content;
-                Ok(matches.then_some((Some(pages), marks)))
-            })
-            .ok()
+        // The pages are read from the path. Another file there, even of the same size and time, has other ones.
+        let is_opened = || {
+            slot.fact.is_some()
+                && store::witness::path_fact(&self.source).ok().flatten() == slot.fact
+        };
+        let described = is_opened()
+            .then(|| page_fingerprint(page, u32::MAX))
             .flatten()
-            .and_then(|(result, _)| result)
-            .unwrap_or_default()
-        });
+            .map(|pages| (pages, page_marks(&self.source)))
+            .filter(|_| is_opened());
+        let (pages, marks) = described.unzip();
         if let Some(directory) = slot.hold().as_mut()
-            && directory.id() == id
             && directory.snapshot().current.is_none()
-            && directory.snapshot().baseline == baseline
-            && (pages.is_some() || directory.snapshot().opened_content().is_none())
             && let Err(error) =
-                directory.describe_opened(content, pages.as_deref(), marks.as_deref())
+                directory.describe_opened(content, pages.as_deref(), marks.flatten().as_deref())
         {
-            progress.pending = Some((pages, marks));
             stderr_line!("evb-viewer-next: cannot describe the open file: {error}");
         }
-        retry
     }
 
     #[cfg(test)]
@@ -2201,7 +2007,7 @@ impl PilotEdit {
             |(now, lasting)| (Ok(now), lasting),
         );
         let opened = match &now {
-            Ok(Destination::Same(fact)) if slot.fact() == Some(fact.as_str()) => {
+            Ok(Destination::Same(fact)) if slot.fact.as_ref() == Some(fact) => {
                 let is_named =
                     store::witness::same(directory.snapshot().baseline.as_deref(), Some(fact));
                 // Under a note, the next start need not read the file.
@@ -2227,11 +2033,11 @@ impl PilotEdit {
             && directory.snapshot().destination.is_some()
             && directory.snapshot().current.is_none();
         // Without a look at the file nothing tells which one a view opens later.
-        let unseen = on_the_file && slot.opening.is_none();
+        let unseen = on_the_file && slot.fact.is_none();
         slot.changed_since_crash = on_the_file && !unseen;
         if !opened && !slot.changed_since_crash {
             // The store has the version the edits are on. What was opened now is not that one.
-            slot.opening = None;
+            slot.fact = None;
         }
         slot.on_earlier_version = directory.snapshot().current.is_some()
             && directory.snapshot().pending_publish.is_none()
@@ -3598,6 +3404,7 @@ impl PilotEdit {
             .is_some_and(|document| document.may_go(discarded))
             && let Some(document) = held.take()
         {
+            slot.copied.store(false, Ordering::Relaxed);
             if document.snapshot().is_settled() {
                 return Ok((document.remove().map_err(store_error)?, None));
             }

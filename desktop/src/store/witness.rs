@@ -524,7 +524,7 @@ impl Seen {
         }
     }
 
-    pub fn at(file: &File, stat: &Stat) -> Self {
+    fn at(file: &File, stat: &Stat) -> Self {
         let changed = super::drill::point("change-time")
             .and_then(|()| change_time(file, stat))
             .ok()
@@ -549,19 +549,6 @@ impl Seen {
 
     pub fn fact(&self) -> &str {
         approved_fact(&self.approval).unwrap_or(&self.approval)
-    }
-
-    pub fn approval(&self) -> &str {
-        &self.approval
-    }
-
-    /// A missing change time neither proves nor disproves a rewrite.
-    pub fn changed_time(&self, now: &str) -> bool {
-        tells_last_change(&self.approval) && tells_last_change(now) && self.approval != now
-    }
-
-    pub fn still_holds(&self, now: &str) -> bool {
-        self.is_lasting && self.approval == now
     }
 
     /// The approval, if a file that still has it later has not changed since this look. That takes a real file

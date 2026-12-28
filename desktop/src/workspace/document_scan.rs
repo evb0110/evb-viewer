@@ -3358,7 +3358,7 @@ mod tests {
                 .unwrap();
             // Not what this machine's disk has: a nearly full one makes no copy.
             crate::store::ROOM.set(Some(true));
-            edits.clone().keep_copy(&mut Default::default());
+            edits.clone().keep_copy();
             crate::store::ROOM.set(None);
 
             let (copy, _) = doc.scan_basis().unwrap();
