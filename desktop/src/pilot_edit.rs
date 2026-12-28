@@ -694,6 +694,7 @@ impl Slot {
 #[derive(Debug, Eq, PartialEq)]
 enum CopyAttempt {
     NoRoom,
+    Interrupted,
     Stopped,
     Copied,
 }
@@ -702,6 +703,7 @@ enum CopyAttempt {
 /// description, never another pass over the PDF.
 #[derive(Default)]
 pub struct CopyProgress {
+    description_only: bool,
     reads: u8,
     pending: Option<(Option<String>, Option<String>)>,
 }
@@ -750,7 +752,7 @@ fn copy_version(
         if unsynced >= SYNC_BYTES {
             store::fsio::sync_file(&target)?;
             if !space.fits(folder, room) {
-                return Ok(CopyAttempt::Stopped);
+                return Ok(CopyAttempt::Interrupted);
             }
             unsynced = 0;
         }
@@ -1821,14 +1823,18 @@ impl PilotEdit {
         if slot.changed_since_crash {
             return false;
         }
-        let retry = match slot.keep_copy(room) {
-            Ok(CopyAttempt::NoRoom) => true,
-            Ok(_) => return false,
-            Err(error) => {
-                stderr_line!("evb-viewer-next: no private copy of the open file: {error}");
-                false
+        if !progress.description_only {
+            match slot.keep_copy(room) {
+                Ok(CopyAttempt::NoRoom) => {}
+                Ok(CopyAttempt::Interrupted) => progress.description_only = true,
+                Ok(CopyAttempt::Stopped | CopyAttempt::Copied) => return false,
+                Err(error) => {
+                    stderr_line!("evb-viewer-next: no private copy of the open file: {error}");
+                    progress.description_only = true;
+                }
             }
-        };
+        }
+        let retry = !progress.description_only;
         let (id, baseline, known) = {
             let held = slot.hold();
             let Some(directory) = held.as_ref().filter(|d| d.snapshot().current.is_none()) else {
@@ -1884,6 +1890,7 @@ impl PilotEdit {
         {
             progress.pending = Some((pages, marks));
             stderr_line!("evb-viewer-next: cannot describe the open file: {error}");
+            return true;
         }
         retry
     }

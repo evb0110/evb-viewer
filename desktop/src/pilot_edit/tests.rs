@@ -1983,7 +1983,7 @@ fn a_private_copy_stops_if_another_writer_uses_the_reserve() {
         || true,
     )
     .unwrap();
-    assert_eq!(copied, CopyAttempt::Stopped);
+    assert_eq!(copied, CopyAttempt::Interrupted);
     assert!(target.metadata().unwrap().len() < length);
 }
 
@@ -2263,12 +2263,18 @@ fn disk_retry_mid_copy_capacity_loss_keeps_the_note_and_its_pages_after_a_crash(
     let (source, store, edits) = stored_note_with_size(root.path(), Copy::Absent, Some(18 << 20));
     let id = edits.directory_id().unwrap();
     let pages = |i| (i < 3).then(page);
-    let retry = edits.keep_copy_with(
-        &mut Default::default(),
-        |_, needed| needed == 18 << 20,
-        pages,
-    );
-    assert!(!retry, "do not transfer the same partial copy again");
+    store::drill::testing::on("manifest-temp-written", || {
+        Err(std::io::ErrorKind::StorageFull.into())
+    });
+    let mut progress = CopyProgress::default();
+    let retry = edits.keep_copy_with(&mut progress, |_, needed| needed == 18 << 20, pages);
+    store::drill::testing::clear();
+    assert!(retry, "retry the failed recovery record");
+    assert!(!edits.keep_copy_with(
+        &mut progress,
+        |_, _| panic!("second transfer"),
+        |_| panic!("second page read")
+    ));
     assert!(!copied(&edits));
     drop(edits);
 
