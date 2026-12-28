@@ -1129,6 +1129,8 @@ export default {
         auto: 'Auto',
         reset: 'Redefinir',
         paragraph: 'Parágrafo {number}',
+        previousCorrection:
+            'O texto ou o layout desta página mudou. Sua correção anterior está salva aqui e você pode copiá-la. Descarte-a para editar o novo texto.',
         copyParagraph: 'Copiar parágrafo atual',
         lines: 'Copiar com quebras de linha',
         paragraphs: 'Copiar como parágrafos',

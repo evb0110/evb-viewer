@@ -859,7 +859,36 @@ impl Drafts {
         self.clone()
     }
 
+    pub(crate) fn conflict(&self, page: &Page) -> Option<&Arc<Draft>> {
+        self.retained(page.number, Some(page))
+    }
+
+    pub(crate) fn retained(&self, number: u32, current: Option<&Page>) -> Option<&Arc<Draft>> {
+        let stored = self.pages.get(&number)?;
+        (stored.pending && !current.is_some_and(|page| stored.matches(page)))
+            .then_some(&stored.draft)
+    }
+
+    pub(crate) fn discard_previous(&mut self, number: u32, expected: &Arc<Draft>) -> bool {
+        if !self
+            .retained(number, None)
+            .is_some_and(|draft| Arc::ptr_eq(draft, expected))
+        {
+            return false;
+        }
+        self.pages.remove(&number);
+        self.generation += 1;
+        true
+    }
+
     pub fn put(&mut self, page: &Page, draft: Draft) {
+        if self.conflict(page).is_some() {
+            return;
+        }
+        self.replace(page, draft);
+    }
+
+    fn replace(&mut self, page: &Page, draft: Draft) {
         self.generation += 1;
         let pending = draft.changed();
         self.pages.insert(
@@ -874,13 +903,16 @@ impl Drafts {
 
     /// Updates an existing applicable draft in place (copy-on-write when a snapshot shares it),
     /// or seeds one from a shared `page` and its unmodified `base` draft without re-cloning the
-    /// page text, layout, or word map. Always advances `generation` and refreshes `pending`.
+    /// page text, layout, or word map. An accepted edit advances `generation` and refreshes `pending`.
     pub fn edit_shared(
         &mut self,
         page: &Arc<Page>,
         base: &Arc<Draft>,
         change: impl FnOnce(&mut Draft),
-    ) {
+    ) -> bool {
+        if self.conflict(page).is_some() {
+            return false;
+        }
         self.generation += 1;
         if let Some(entry) = self.pages.get_mut(&page.number)
             && entry.matches(page)
@@ -889,7 +921,7 @@ impl Drafts {
             let draft = Arc::make_mut(&mut stored.draft);
             change(draft);
             stored.pending = draft.changed();
-            return;
+            return true;
         }
         let mut draft = (**base).clone();
         change(&mut draft);
@@ -902,6 +934,7 @@ impl Drafts {
                 pending,
             }),
         );
+        true
     }
 
     pub fn pending(&self) -> Option<u64> {
@@ -1075,7 +1108,7 @@ impl Drafts {
             let paragraph = next.paragraphs.get_mut(id).ok_or_else(mismatch)?;
             paragraph.direction = direction;
         }
-        self.put(&updated, next);
+        self.replace(&updated, next);
         Ok(())
     }
 }
@@ -1657,6 +1690,74 @@ Per"
             crate::ocr::catalog::Read::Page(page) => page,
             _ => panic!("expected review page"),
         }
+    }
+
+    #[test]
+    fn recognition_cannot_overwrite_a_recoverable_correction() {
+        let original = ocr_page_numbered(1, &[ocr_line(0, "Hello world", 20., 200., 200.)]);
+        let new = Arc::new(ocr_page_numbered(
+            1,
+            &[ocr_line(0, "New text", 20., 200., 200.)],
+        ));
+        let mut drafts = Drafts::default();
+        let mut edited = Draft::new(&original);
+        edited.edit(0, "Fixed world".into(), Choice::Auto);
+        drafts.put(&original, edited);
+        let generation = drafts.pending();
+        for shared in [false, true] {
+            let mut pane = drafts.snapshot();
+            if shared {
+                pane.edit_shared(&new, &Arc::new(Draft::new(&new)), |draft| {
+                    draft.edit(0, "Other text".into(), Choice::Auto);
+                });
+            } else {
+                pane.put(&new, Draft::new(&new));
+            }
+            assert_eq!(pane.pending(), generation);
+            let mut restored = Drafts::default();
+            restored
+                .restore_page(&serde_json::to_value(&pane.records()[0]).unwrap())
+                .unwrap();
+            assert!(restored.correction(&new).is_none());
+            assert_eq!(
+                crate::output::docx::to_docx(&new, &restored).text,
+                "New text"
+            );
+            assert_eq!(restored.get(&original).paragraphs[0].text, "Fixed world");
+        }
+    }
+
+    #[test]
+    fn discard_requires_the_same_correction_on_that_page() {
+        let mut drafts = Drafts::default();
+        let original = page("First", None);
+        let mut other = original.clone();
+        other.number += 1;
+        for source in [&original, &other] {
+            let mut draft = Draft::new(source);
+            draft.edit(0, "Fixed".into(), Choice::Auto);
+            drafts.put(source, draft);
+        }
+        let mut new = page("Second", None);
+        let old = drafts.conflict(&new).unwrap().clone();
+        assert!(!drafts.discard_previous(other.number, &old));
+        new.incomplete = true;
+        assert!(drafts.snapshot().discard_previous(new.number, &old));
+        new.incomplete = false;
+        assert!(drafts.applied(&new, || unreachable!()).is_err());
+        let mut edit = drafts.get(&original);
+        edit.edit(0, "Updated".into(), Choice::Auto);
+        drafts.put(&original, edit);
+        assert!(!drafts.discard_previous(new.number, &old));
+        let current = drafts.conflict(&new).unwrap().clone();
+        assert_eq!(current.paragraphs[0].text, "Updated");
+        assert!(drafts.discard_previous(new.number, &current));
+        assert!(!drafts.discard_previous(new.number, &current));
+        assert_eq!(drafts.get(&other).paragraphs[0].text, "Fixed");
+        let mut edit = drafts.get(&new);
+        edit.edit(0, "New edit".into(), Choice::Auto);
+        drafts.put(&new, edit);
+        assert_eq!(drafts.get(&new).paragraphs[0].text, "New edit");
     }
 
     #[test]

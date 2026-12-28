@@ -1130,6 +1130,8 @@ export default {
         auto: 'Auto',
         reset: 'Herstellen',
         paragraph: 'Alinea {number}',
+        previousCorrection:
+            'De tekst of indeling van deze pagina is gewijzigd. Je eerdere correctie staat hier en je kunt deze kopiëren. Verwijder de correctie om de nieuwe tekst te bewerken.',
         copyParagraph: 'Huidige alinea kopiëren',
         lines: 'Kopiëren met regeleinden',
         paragraphs: 'Als alinea’s kopiëren',

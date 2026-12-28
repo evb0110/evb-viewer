@@ -1136,6 +1136,8 @@ export default {
         auto: 'Auto',
         reset: 'Zurücksetzen',
         paragraph: 'Absatz {number}',
+        previousCorrection:
+            'Der Text oder das Layout dieser Seite hat sich geändert. Ihre frühere Korrektur bleibt hier erhalten und kann kopiert werden. Verwerfen Sie sie, um den neuen Text zu bearbeiten.',
         copyParagraph: 'Aktuellen Absatz kopieren',
         lines: 'Mit Zeilenumbrüchen kopieren',
         paragraphs: 'Als Absätze kopieren',
