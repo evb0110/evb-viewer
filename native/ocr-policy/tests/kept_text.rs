@@ -96,10 +96,41 @@ fn keeps_an_amount_only_the_second_pass_reads_between_two_words() {
 
     assert_eq!(read("1,250", 90.), ["Total 1,250 paid"]);
     assert_eq!(read("1,250", 65.), ["Total 1,250 paid"]);
+    let competing = |a, b, other| fuse(line(Some(("13.45", a)), 95.), line(Some((other, b)), 20.));
+    assert_eq!(competing(8., 97., "73.45"), ["Total 73.45 paid"]);
+    assert_eq!(competing(97., 8., "73.45"), ["Total 13.45 paid"]);
+    assert_eq!(competing(91., 95., "73.45"), ["Total 13.45 paid"]);
+    assert_eq!(competing(8., 97., "73,45"), ["Total 13.45 paid"]);
     // Rules, specks and commas are still no text.
     assert_eq!(read("|", 90.), ["Total paid"]);
     assert_eq!(read("7", 90.), ["Total paid"]);
     assert_eq!(read("11", 55.), ["Total paid"]);
+}
+
+#[test]
+fn an_empty_latin_pass_does_not_erase_a_clear_reference() {
+    let reference = [100., 100., 250., 140.];
+    let hebrew = page(vec![vec![vec![
+        word("שלום", [300., 100., 400., 140.], 95.),
+        word("ABC", reference, 95.),
+    ]]]);
+    let pass = |script, language: &str, page| Reading {
+        script,
+        languages: vec![language.into()],
+        pages: vec![page],
+        lexicon: None,
+    };
+    let mut passes = [
+        pass(Script::Hebrew, "heb", hebrew),
+        pass(Script::Latin, "eng", page(vec![])),
+    ];
+    for _ in 0..2 {
+        let result = fusion::fuse(&passes);
+        let words: Vec<_> = result[0].words().map(|w| w.text.as_str()).collect();
+        assert_eq!(words, ["שלום", "ABC"]);
+        assert_eq!(result[0].words().nth(1).unwrap().bbox, reference);
+        passes.reverse();
+    }
 }
 
 #[test]
