@@ -1786,6 +1786,8 @@ fn missing_media_zero_media_and_missing_parent_support_read_crop_delete_reorder_
         // Note save + reopen parse
         let note_mutations = NativeMutationsFile {
             notes: vec![TextNote {
+                create_only: false,
+                written_name: Default::default(),
                 recovery_data: None,
                 page_index: 0,
                 stable_key: format!("ws02-{label}"),

@@ -822,6 +822,10 @@ impl Field {
         self
     }
 
+    pub(crate) fn set_accessible_label(&mut self, label: String) {
+        self.label = Some(label);
+    }
+
     /// The 12 px text of Stable's `size="xs"` inputs.
     pub fn compact(mut self) -> Self {
         self.font_size = tokens::FONT_SIZE_XS;

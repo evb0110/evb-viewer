@@ -24,6 +24,7 @@ use crate::{
         preferences::FileId,
         review::{Carried, OnDisk, Review},
     },
+    shell::settings::Settings,
     store::lease::ReadLease,
 };
 use futures::StreamExt as _;
@@ -702,14 +703,19 @@ impl SharedDocument {
         let was_recovering = edits.recovering_drafts();
         let result = read.and_then(|(entities, locked_reply_refs, inventory, metadata)| {
             let count = entities.len();
-            edits.import_with_pages(entities, &revision, &pages)?;
             edits.set_locked_reply_refs(locked_reply_refs);
-            edits.set_untitled(
-                cx.global::<crate::shell::settings::Settings>()
-                    .active
-                    .strings
-                    .text("bookmarks.untitled"),
-            );
+            let withdrawn = edits.import_with_pages(entities, &revision, &pages)?;
+            let strings = &cx.global::<Settings>().active.strings;
+            edits.set_untitled(strings.text("bookmarks.untitled"));
+            let unmatched = withdrawn
+                .unmatched
+                .then(|| strings.text("errors.annotation.unmatchedNote").to_owned());
+            let locked = withdrawn
+                .locked
+                .then(|| strings.text("errors.annotation.keptThread").to_owned());
+            for notice in [unmatched, locked].into_iter().flatten() {
+                session::add_lasting_notice(notice, cx);
+            }
             edits.import_metadata(metadata);
             let report = inventory.to_json();
             edits.set_inventory(inventory);

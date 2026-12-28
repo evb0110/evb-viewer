@@ -303,6 +303,14 @@ impl Assignment {
     }
 
     fn blocks(&self, rect: Rect, items: Vec<Captured>) -> Vec<LayerBlock> {
+        // Numbers do not vote. Mixed or unknown scripts keep physical order.
+        let mut letters = items
+            .iter()
+            .flat_map(|item| item.word.text.chars())
+            .filter(|&c| letter(c))
+            .peekable();
+        let rtl = letters.peek().is_some()
+            && letters.all(|c| Script::of(c).map(Script::direction) == Some(Direction::Rtl));
         let mut cells: Vec<Vec<Captured>> = (0..self.grid.cells.len()).map(|_| vec![]).collect();
         for item in items {
             cells[self.cell(&item.word, rect)].push(item)
@@ -326,7 +334,11 @@ impl Assignment {
                 }),
             })
         }
-        result.sort_by_key(|b| b.table_cell.as_ref().map(|c| (c.row, c.col)));
+        result.sort_by_key(|b| {
+            b.table_cell
+                .as_ref()
+                .map(|c| (c.row, if rtl { !c.col } else { c.col }))
+        });
         result
     }
 }
