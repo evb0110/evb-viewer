@@ -88,6 +88,14 @@ pub(crate) fn dir(root: &Path) -> PathBuf {
     root.join(DIR)
 }
 
+fn window_record(name: &str) -> String {
+    format!("{name}.{}.json", fsio::random_hex(8))
+}
+
+pub(crate) fn keep_window(root: &Path, owner: &str, bytes: &[u8]) -> io::Result<()> {
+    publish_copy(root, &window_record(owner), bytes)
+}
+
 fn document_place(root: &Path, id: &str) -> PathBuf {
     root.join(DOCUMENTS_DIR).join(id)
 }
@@ -227,6 +235,9 @@ fn windows_without_work(root: &Path) -> io::Result<Option<Vec<(String, Stored)>>
                 WORKSPACES_DIR if inspection::interrupted_write(&entry).is_some() => true,
                 WORKSPACES_DIR => {
                     let (stored, _) = inspection::window(&place)?;
+                    if stored.partial {
+                        return Ok(None);
+                    }
                     let mut shown = stored.workspace.tabs.iter().filter(|t| t.has_document());
                     // A tab without a file shows a document that only the store can hold. A directory
                     // that is missing can be one an interrupted import still brings.
@@ -705,7 +716,7 @@ pub(super) fn keep(
     }
     for window in &checked.unread_windows {
         let name = window.file_stem().unwrap_or_default().to_string_lossy();
-        let target = dir(root).join(format!("{name}.{}.json", fsio::random_hex(4)));
+        let target = dir(root).join(window_record(&name));
         // A record that cannot be moved stays in place. The claim reports it and removes nothing.
         if let Err(error) =
             fsio::ensure_dir(&dir(root)).and_then(|()| std::fs::rename(window, target))

@@ -2126,7 +2126,8 @@ fn a_store_set_aside_never_returns_over_new_work() {
             "partial" => {
                 let source = unchanged_document(&copy, "plain");
                 let file = showing(&copy, "two", Some(&source), Some("plain"));
-                let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+                let mut value: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
                 value["layout"]["checkpoint"]["tabs"][0]["zoom"] = json!("broken");
                 fs::write(file, value.to_string()).unwrap();
             }
