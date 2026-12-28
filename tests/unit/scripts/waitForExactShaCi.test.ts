@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     isDesktopFocusEnabledAtCommit,
     listSuccessfulMainPushRuns,
@@ -18,6 +20,11 @@ interface IScriptedMinute {
     /** null: the API answer carries no event field. */
     event?: 'push' | 'pull_request' | 'workflow_dispatch' | null;
     gatesOk?: string;
+    branch?: string;
+    repository?: string;
+    sha?: string;
+    changedFile?: string;
+    gitError?: boolean;
 }
 
 // Deterministic virtual-clock harness: each poll advances the clock by the
@@ -41,8 +48,29 @@ function createHarness(timeline: (elapsedMs: number) => IScriptedMinute) {
         if (command === 'git' && spec.includes('fetch --depth=2')) {
             return '';
         }
+        if (command === 'git' && spec.endsWith(':scripts/ci/lanes.ts')) {
+            if (frame.changedFile === 'scripts/ci/lanes.ts' && args[1]?.startsWith(TARGET_SHA)) {
+                return "export const CI_POLICY_MODE: TCiPolicyMode = 'full';";
+            }
+            return "export const CI_POLICY_MODE: TCiPolicyMode = 'desktop-focus';";
+        }
+        if (command === 'git' && args[0] === 'diff' && args[1] !== '--numstat') {
+            expect(args.slice(2, 5)).toEqual(['refs/remotes/origin/main', TARGET_SHA, '--']);
+            if (frame.gitError) {
+                throw new Error('cannot read origin/main');
+            }
+            const changed = frame.changedFile;
+            if (changed && args.slice(5).some((file) => changed === file || changed.startsWith(file.replace(/\/$/u, '') + '/'))) {
+                if (args[1] === '--quiet') {
+                    throw new Error('git diff exited 1');
+                }
+                expect(args[1]).toBe('--name-only');
+                return changed;
+            }
+            return '';
+        }
         if (spec.includes('/runs?head_sha=')) {
-            if (frame.status === 'absent') {
+            if (frame.status === 'absent' || (frame.branch && frame.branch !== 'main' && spec.includes('&branch=main'))) {
                 return JSON.stringify({ workflow_runs: [] });
             }
             return JSON.stringify({
@@ -50,8 +78,9 @@ function createHarness(timeline: (elapsedMs: number) => IScriptedMinute) {
                     {
                         conclusion: frame.status === 'completed' ? (frame.conclusion ?? 'success') : null,
                         event: frame.event === null ? undefined : (frame.event ?? 'push'),
-                        head_branch: 'main',
-                        head_sha: TARGET_SHA,
+                        head_branch: frame.branch ?? 'main',
+                        head_repository: { full_name: frame.repository ?? 'evb0110/evb-viewer' },
+                        head_sha: frame.sha ?? TARGET_SHA,
                         html_url: RUN_URL,
                         id: 424242,
                         run_number: 7,
@@ -261,6 +290,83 @@ describe('waitForExactShaCiGates', () => {
             await expect(waitForExactShaCiGates(TARGET_SHA, harness)).rejects.toThrow(/No ci\.yml push run appeared/u);
         },
     );
+
+    describe('Stable exact-SHA and desktop-focus gates', () => {
+        const dispatch = {
+            branch: 'fix/tested',
+            event: 'workflow_dispatch',
+            status: 'completed',
+            gatesOk: 'success',
+        } as const satisfies IScriptedMinute;
+
+        beforeEach(() => {
+            vi.stubEnv('GITHUB_REPOSITORY', 'evb0110/evb-viewer');
+            vi.stubEnv('EVB_RELEASE_CHANNEL', 'stable');
+        });
+        afterEach(() => {
+            vi.unstubAllEnvs();
+        });
+
+        it('accepts one successful branch dispatch for both gates only for Stable', async () => {
+            const harness = createHarness(() => dispatch);
+            await expect(waitForExactShaCiGates(TARGET_SHA, { ...harness, stable: true })).resolves.toMatchObject({ id: 424242 });
+            expect(requireFullCiForDesktopFocus(TARGET_SHA, harness.runCommand).run?.id).toBe(424242);
+
+            vi.stubEnv('EVB_RELEASE_CHANNEL', 'nightly');
+            await expect(waitForExactShaCiGates(TARGET_SHA, harness)).rejects.toThrow(/No ci\.yml push run/u);
+            expect(() => requireFullCiForDesktopFocus(TARGET_SHA, harness.runCommand)).toThrow(/require a completed green/u);
+        });
+
+        // Follow the real imports, including re-exports, so a new dependency cannot silently escape the guard.
+        const policy = new Set([
+            'scripts/ci/classify-changed-areas.mjs',
+            'scripts/ci/lanes.ts',
+            'scripts/release/wait-for-exact-sha-ci.mjs',
+        ]);
+        for (const file of policy) {
+            for (const [, specifier] of readFileSync(file, 'utf8').matchAll(/\bfrom\s+['"](\.[^'"]+)['"]/gu)) {
+                if (specifier) {
+                    policy.add(join(dirname(file), specifier).replaceAll('\\', '/'));
+                }
+            }
+        }
+
+        it.each(['.github/workflows/ci.yml', '.github/actions/setup-ci-env/action.yml', ...policy])(
+            'refuses a dispatch with a different %s at both gates',
+            async (changedFile) => {
+                const harness = createHarness(() => ({ ...dispatch, changedFile }));
+                await expect(waitForExactShaCiGates(TARGET_SHA, { ...harness, stable: true })).rejects.toThrow(changedFile);
+                expect(() => requireFullCiForDesktopFocus(TARGET_SHA, harness.runCommand)).toThrow(changedFile);
+            },
+        );
+
+        it('fails both gates if git cannot compare the candidate to protected main', async () => {
+            const harness = createHarness(() => ({ ...dispatch, gitError: true }));
+            await expect(waitForExactShaCiGates(TARGET_SHA, { ...harness, stable: true })).rejects.toThrow('cannot read origin/main');
+            expect(() => requireFullCiForDesktopFocus(TARGET_SHA, harness.runCommand)).toThrow('cannot read origin/main');
+        });
+
+        it.each([
+            { event: 'pull_request', branch: 'main' },
+            { event: 'push' },
+            { repository: 'fork/evb-viewer' },
+            { repository: 'fork/evb-viewer', branch: 'main' },
+            { sha: PARENT_SHA },
+            { conclusion: 'failure' },
+            { conclusion: 'cancelled' },
+            { status: 'in_progress' },
+            { gatesOk: '' },
+            { gatesOk: 'failure' },
+        ] as const)('refuses %j at both gates', async (override) => {
+            const harness = createHarness(() => ({ ...dispatch, ...override }));
+            await expect(waitForExactShaCiGates(TARGET_SHA, { ...harness, stable: true, completionTimeoutMs: 0 })).rejects.toThrow(
+                /No ci\.yml|was cancelled|concluded 'failure'|did not reach a terminal state|successful gates_ok/u,
+            );
+            expect(() => requireFullCiForDesktopFocus(TARGET_SHA, harness.runCommand)).toThrow(
+                /require a completed green|successful gates_ok/u,
+            );
+        });
+    });
 
     it('never lets a pull request run vouch for the parent of a release commit', async () => {
         const harness = createParentVerificationHarness({ parentEvent: 'pull_request' });

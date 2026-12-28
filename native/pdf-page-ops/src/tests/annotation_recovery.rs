@@ -864,6 +864,112 @@ fn dangling_and_non_dictionary_annotations_leave_valid_entries_readable() {
     );
 }
 
+fn register_label_group(source: &mut Document) -> ObjectId {
+    let group = source.add_object(dictionary! {
+        "Type" => "OCG", "Name" => Object::string_literal("Labels")
+    });
+    source.catalog_mut().unwrap().set(
+        "OCProperties",
+        dictionary! {
+            "OCGs" => vec![Object::Reference(group)], "D" => dictionary! {"BaseState" => "ON"}
+        },
+    );
+    group
+}
+
+fn check_moved_label_layer(membership: bool, keep_paint: bool) {
+    let (mut source, page) = create_test_document();
+    source.version = "1.7".into();
+    let group = register_label_group(&mut source);
+    let layer = if membership {
+        source.add_object(dictionary! {
+            "Type" => "OCMD", "OCGs" => vec![Object::Reference(group)], "P" => "AllOn"
+        })
+    } else {
+        group
+    };
+    let form = source.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 80.into(), 30.into()],
+            "Resources" => dictionary! {"Font" => dictionary! {
+                "F1" => dictionary! {"Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"}
+            }}
+        },
+        b"BT /F1 12 Tf 2 10 Td (Label) Tj ET".to_vec(),
+    ));
+    let root = source.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "FreeText", "P" => page, "OC" => layer,
+        "NM" => Object::string_literal("label"), "Contents" => Object::string_literal("Label"),
+        "Rect" => vec![10.into(), 20.into(), 90.into(), 50.into()],
+        "DA" => Object::string_literal("/F1 12 Tf 0 g"), "AP" => dictionary! {"N" => form}
+    });
+    let sibling = source.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Line", "P" => page, "OC" => layer,
+        "Rect" => vec![10.into(), 60.into(), 90.into(), 70.into()],
+        "L" => vec![10.into(), 60.into(), 90.into(), 70.into()]
+    });
+    set_annots(&mut source, page, &[root, sibling]);
+    let parsed = collect_parsed_annotations(&source, "").unwrap();
+    let PdfAnnotationParseEntry::TextBox(label) = &parsed[0] else {
+        panic!("{parsed:?}")
+    };
+    let mut plan = serde_json::json!({
+        "pageIndex":0, "stableKey":"label", "annotationId":format_pdf_object_ref(root),
+        "text":"Label", "rect":[60,30,140,60], "rotation":0, "fontSize":12, "color":[0,0,0]
+    });
+    if keep_paint {
+        plan["originalAppearance"] =
+            serde_json::json!({"recoveryData":label.recovery_data.as_ref().unwrap()});
+    }
+    let mutations = NativeMutationsFile {
+        text_boxes: vec![serde_json::from_value(plan).unwrap()],
+        ..Default::default()
+    };
+    for append in [false, true] {
+        let saved = recovery_save(source.clone(), &mutations, append);
+        let moved = saved.get_dictionary(root).unwrap();
+        let rect = parse_rect(moved.get(b"Rect").unwrap()).unwrap();
+        assert_eq!([rect.x1, rect.y1, rect.x2, rect.y2], [60., 30., 140., 60.]);
+        assert_eq!(moved.get(b"P").unwrap().as_reference().unwrap(), page);
+        let props = saved.catalog().unwrap().get(b"OCProperties").unwrap().as_dict().unwrap();
+        let registered = props.get(b"OCGs").unwrap().as_array().unwrap()[0].as_reference().unwrap();
+        let oc = moved.get(b"OC").unwrap().as_reference().unwrap();
+        let sibling = saved.get_dictionary(sibling).unwrap();
+        let other = sibling.get(b"OC").unwrap().as_reference().unwrap();
+        assert_eq!(other, layer);
+        assert_eq!(
+            oc, other,
+            "both annotations must obey the same layer switch"
+        );
+        let bound = if membership {
+            let membership = saved.get_dictionary(oc).unwrap();
+            membership.get(b"OCGs").unwrap().as_array().unwrap()[0].as_reference().unwrap()
+        } else {
+            oc
+        };
+        assert_eq!(bound, registered);
+    }
+}
+
+#[test]
+fn moved_label_in_place_keeps_the_layer_without_a_paint_snapshot() {
+    // The 0.2.0 editor discarded recoveryData on every move.
+    for membership in [false, true] {
+        check_moved_label_layer(membership, false);
+    }
+}
+
+#[test]
+fn moved_label_keeps_the_registered_group() {
+    check_moved_label_layer(false, true);
+}
+
+#[test]
+fn moved_label_keeps_the_shared_membership_dictionary() {
+    check_moved_label_layer(true, true);
+}
+
 #[test]
 fn moving_a_foreign_label_translates_its_paint_in_preview_and_both_writers() {
     let ink = b"BT /Bold 12 Tf 2 10 Td (Label) Tj ET";
@@ -1077,20 +1183,22 @@ fn original_text_box_appearance_survives_edit_save_undo_save_with_state_oc_and_m
             let mut saved = recovery_save(source.clone(), &NativeMutationsFile {text_boxes:vec![serde_json::from_value(edit).unwrap()], ..Default::default()}, append);
             let popup = saved.add_object(dictionary! {"Type" => "Annot", "Subtype" => "Popup", "Parent" => root, "P" => page});
             let dict = saved.get_dictionary_mut(root).unwrap();
+            dict.set("StructParent", 17);
             dict.set("Popup", popup); dict.set("T", Object::string_literal("Current author")); dict.set("Subj", Object::string_literal("Current subject"));
             original_plan["originalAppearance"] = if retained_source { serde_json::json!({"sourceAnnotationId":format!("{}R{}",root.0,root.1)}) } else { serde_json::json!({"recoveryData":original.recovery_data}) };
             let mut mutations = NativeMutationsFile {text_boxes:vec![serde_json::from_value(original_plan).unwrap()], ..Default::default()};
-            if retained_source { hydrate_text_box_original_appearances(&mut mutations.text_boxes, &source).unwrap(); }
+            if retained_source { hydrate_label_test_source(&mut mutations.text_boxes, &source); }
             let saved = recovery_save(saved, &mutations, append);
             let restored = saved.get_dictionary(root).unwrap();
             assert_eq!(restored.get(b"Contents").unwrap(), source.resolved(source.get_dictionary(root).unwrap().get(b"Contents").unwrap()).unwrap());
             assert_eq!(restored.get(b"Popup").unwrap().as_reference().unwrap(), popup);
+            assert_eq!(restored.get(b"StructParent").unwrap().as_i64().unwrap(), 17);
             assert_eq!(pdf_string_to_text(restored.get(b"T").unwrap()).unwrap(), "Current author");
             assert_eq!(pdf_string_to_text(restored.get(b"Subj").unwrap()).unwrap(), "Current subject");
             assert_eq!(restored.get(b"F").unwrap().as_i64().unwrap(), 12);
             assert_eq!(saved.resolved(restored.get(b"OC").unwrap()).unwrap().as_dict().unwrap().get(b"P").unwrap().as_name().unwrap(), b"AnyOff");
             assert!(!restored.has(b"Rotate"));
-            validate_text_box_recovery(&saved, mutations.text_boxes[0].original_appearance.as_ref().unwrap(), root).unwrap();
+            validate_text_box_recovery(&saved, &source, root, root).unwrap();
             let appearance = saved.resolved(restored.get(b"AP").unwrap()).unwrap().as_dict().unwrap();
             let states = saved.resolved(appearance.get(b"N").unwrap()).unwrap().as_dict().unwrap();
             let stream = saved.resolved(states.get(b"Chosen").unwrap()).unwrap().as_stream().unwrap();
@@ -1159,9 +1267,9 @@ fn budget_omitted_text_box_recovery_still_restores_the_original_font_in_both_wri
             plan["text"] = serde_json::json!(original.text);
             plan["originalAppearance"] = original.recovery_data.as_ref().map_or_else(|| serde_json::json!({"sourceAnnotationId":format_pdf_object_ref(root)}), |data| serde_json::json!({"recoveryData":data}));
             let mut mutations = NativeMutationsFile {text_boxes:vec![serde_json::from_value(plan).unwrap()], ..Default::default()};
-            hydrate_text_box_original_appearances(&mut mutations.text_boxes, &source).unwrap();
+            hydrate_label_test_source(&mut mutations.text_boxes, &source);
             let restored = recovery_save(saved, &mutations, append);
-            validate_text_box_recovery(&restored, mutations.text_boxes[0].original_appearance.as_ref().unwrap(), root).unwrap();
+            validate_text_box_recovery(&restored, &source, root, root).unwrap();
             let annotation = restored.get_dictionary(root).unwrap();
             let appearance = restored.resolved(annotation.get(b"AP").unwrap()).unwrap().as_dict().unwrap();
             let form = restored.resolved(appearance.get(b"N").unwrap()).unwrap().as_stream().unwrap();
@@ -1180,11 +1288,10 @@ fn budget_omitted_text_box_recovery_still_restores_the_original_font_in_both_wri
 /// and streams equal the source graph apart from identity and metadata.
 fn validate_text_box_recovery(
     source: &impl PdfObjectSource,
-    original: &TextBoxOriginalAppearance,
+    expected: &Document,
+    expected_root: ObjectId,
     root: ObjectId,
 ) -> Result<()> {
-    let expected = original_text_box_graph(original)?;
-    let expected_root = expected.trailer.get(b"Root")?.as_reference()?;
     let without_metadata = |dict: &Dictionary| {
         let mut dict = dict.clone();
         dict.remove(b"Contents");
@@ -1194,7 +1301,7 @@ fn validate_text_box_recovery(
         Object::Dictionary(dict)
     };
     let a = recovery_semantic_object(
-        expected.as_ref(),
+        expected,
         &without_metadata(expected.get_dictionary(expected_root)?),
         &mut HashSet::new(),
         0,
@@ -1351,5 +1458,270 @@ fn saved_deleted_edited_text_box_retains_frame_in_both_writers() {
         assert_eq!(restored_source.border_color, source.border_color);
         assert_eq!(restored_source.background, source.background);
         assert_eq!(restored_source.raw_rd, source.raw_rd);
+    }
+}
+
+fn hydrate_label_test_source(boxes: &mut [TextBoxMutation], source: &Document) {
+    let bytes = saved_bytes(&mut source.clone());
+    hydrate_text_box_original_appearances_from_source(
+        boxes,
+        SourcePdf::open(bytes.as_slice(), bytes.len() as u64).unwrap(),
+    )
+    .unwrap();
+}
+
+fn label_with_page_action(key: &str) -> (Document, ObjectId, ObjectId) {
+    let (mut source, page, destination) = two_page_document();
+    let action = source.add_object(dictionary! {
+        "S" => "GoTo", "D" => vec![Object::Reference(destination), Object::Name(b"Fit".to_vec())]
+    });
+    let value = match key {
+        "AA" => source.add_object(dictionary! {"U" => action}),
+        "AF" => {
+            let bytes = source.add_object(Stream::new(
+                dictionary! {"Type" => "EmbeddedFile"},
+                vec![1; MAX_RECOVERY_BYTES + 1],
+            ));
+            let spec = source.add_object(dictionary!{"Type" => "Filespec", "F" => text_object("file"), "EF" => dictionary!{"F" => bytes}});
+            source.add_object(vec![Object::Reference(spec)])
+        }
+        _ => action,
+    };
+    let root = source.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "FreeText", "P" => page,
+        "NM" => text_object("box"), "Contents" => text_object("Label"),
+        "Rect" => vec![10.into(),20.into(),90.into(),50.into()],
+        "DA" => Object::string_literal("/Helv 12 Tf 0 g")
+    });
+    source.get_dictionary_mut(root).unwrap().set(key, value);
+    set_annots(&mut source, page, &[root]);
+    (source, root, value)
+}
+
+#[test]
+fn moving_a_label_without_a_normal_appearance_supplies_one() {
+    let (source, root, _) = label_with_page_action("A");
+    assert!(!source.get_dictionary(root).unwrap().has(b"AP"));
+    let plan = serde_json::json!({
+        "pageIndex":0, "stableKey":"box", "annotationId":format_pdf_object_ref(root),
+        "text":"Label", "rect":[60,30,140,60], "rotation":0, "fontSize":12, "color":[0,0,0]
+    });
+    let changes = NativeMutationsFile {
+        text_boxes: vec![serde_json::from_value(plan).unwrap()],
+        ..Default::default()
+    };
+    for append in [false, true] {
+        let saved = recovery_save(source.clone(), &changes, append);
+        let moved = saved.get_dictionary(root).unwrap();
+        assert_eq!(parse_rect(moved.get(b"Rect").unwrap()).unwrap().x1, 60.);
+        assert!(has_valid_normal_appearance(&saved, moved));
+    }
+}
+
+#[test]
+fn moved_label_keeps_document_actions_and_associated_files() {
+    for key in ["A", "AA", "AF"] {
+        let (mut source, root, value) = label_with_page_action(key);
+        let bytes = saved_bytes(&mut source);
+        let parsed = collect_parsed_annotations(&source, "").unwrap();
+        let PdfAnnotationParseEntry::TextBox(label) = &parsed[0] else {
+            panic!("{parsed:?}")
+        };
+        assert!(!label.read_only);
+        for keep_paint in [false, true] {
+            let mut plan = serde_json::json!({
+                "pageIndex":0, "stableKey":"box", "annotationId":format_pdf_object_ref(root),
+                "text":"Label","rect":[60,30,140,60],"rotation":0,"fontSize":12,"color":[0,0,0]
+            });
+            if keep_paint {
+                plan["originalAppearance"] = label.recovery_data.as_ref().map_or_else(
+                    || serde_json::json!({"sourceAnnotationId":format_pdf_object_ref(root)}),
+                    |data| serde_json::json!({"recoveryData":data}),
+                );
+            }
+            let mut changes = NativeMutationsFile {
+                text_boxes: vec![serde_json::from_value(plan).unwrap()],
+                ..Default::default()
+            };
+            if keep_paint && label.recovery_data.is_none() {
+                hydrate_text_box_original_appearances_from_source(
+                    &mut changes.text_boxes,
+                    SourcePdf::open(bytes.as_slice(), bytes.len() as u64).unwrap(),
+                )
+                .unwrap();
+            }
+            for append in [false, true] {
+                let saved = recovery_save(source.clone(), &changes, append);
+                let moved = saved.get_dictionary(root).unwrap();
+                assert_eq!(
+                    moved.get(key.as_bytes()).unwrap().as_reference().unwrap(),
+                    value
+                );
+                assert_eq!(parse_rect(moved.get(b"Rect").unwrap()).unwrap().x1, 60.);
+            }
+        }
+    }
+}
+
+#[test]
+fn uncopyable_label_paint_allows_only_a_live_translation() {
+    let (mut source, root, action) = label_with_page_action("Private");
+    let page = source.get_pages()[&1];
+    let ink = b"q 0.25 g 0 0 70 10 re f Q";
+    let big = source.add_object(Stream::new(
+        dictionary! {},
+        vec![42; MAX_RECOVERY_BYTES + 1],
+    ));
+    let form = source.add_object(Stream::new(dictionary!{
+        "Type" => "XObject","Subtype" => "Form","BBox" => vec![0.into(),0.into(),80.into(),30.into()],
+        "Resources" => dictionary! {"Extra" => big}
+    }, ink.to_vec()));
+    source
+        .get_dictionary_mut(root)
+        .unwrap()
+        .set("AP", dictionary! {"N" => form});
+    let note = source.add_object(dictionary! {
+        "Type" => "Annot","Subtype" => "Text","Contents" => text_object("before"),
+        "Rect" => vec![5.into(),60.into(),25.into(),80.into()], "P" => page
+    });
+    set_annots(&mut source, page, &[root, note]);
+    let bytes = saved_bytes(&mut source);
+    let plan = serde_json::json!({
+        "pageIndex":0, "stableKey":"box", "annotationId":format_pdf_object_ref(root),
+        "text":"Label","rect":[60,30,140,60],"rotation":0,"fontSize":12,"color":[0,0,0],
+        "originalAppearance":{"sourceAnnotationId":format_pdf_object_ref(root)}
+    });
+    let mut changes = NativeMutationsFile {
+        text_boxes: vec![serde_json::from_value(plan).unwrap()],
+        ..Default::default()
+    };
+    let hydrate = |boxes: &mut Vec<TextBoxMutation>| {
+        hydrate_text_box_original_appearances_from_source(
+            boxes,
+            SourcePdf::open(bytes.as_slice(), bytes.len() as u64).unwrap(),
+        )
+    };
+    changes.text_boxes.push(
+        serde_json::from_value(serde_json::json!({
+            "pageIndex":1,"stableKey":"other","text":"New reader text",
+            "rect":[10,20,180,60],"rotation":0,"fontSize":12,"color":[0,0,0]
+        }))
+        .unwrap(),
+    );
+    changes.updates.push(NoteTextUpdate {
+        object_number: note.0, generation_number: note.1, text: "Updated note".into(),
+    });
+    let original = changes.text_boxes[0].original_appearance.take();
+    for x in [60., 10.0005] {
+        changes.text_boxes[0].rect = [x, 20., x + 80., 50.];
+        for append in [false, true] {
+            let saved = recovery_save(source.clone(), &changes, append);
+            let parsed = collect_parsed_annotations(&saved, "").unwrap();
+            for text in ["Label", "New reader text"] {
+                assert!(parsed.iter().any(|entry| matches!(entry, PdfAnnotationParseEntry::TextBox(label) if label.text == text)));
+            }
+            let moved = saved.get_dictionary(root).unwrap();
+            let ap = moved.get(b"AP").unwrap().as_dict().unwrap();
+            assert_eq!(ap.get(b"N").unwrap().as_reference().unwrap(), form);
+            assert_eq!(saved.get_object(form).unwrap().as_stream().unwrap().content.as_slice(), ink);
+            assert_eq!(moved.get(b"Private").unwrap().as_reference().unwrap(), action);
+            assert!((parse_rect(moved.get(b"Rect").unwrap()).unwrap().x1 - x).abs() < 0.001);
+            let contents = saved.get_dictionary(note).unwrap().get(b"Contents").unwrap();
+            assert_eq!(pdf_string_to_text(contents).as_deref(), Some("Updated note"));
+        }
+    }
+    changes.text_boxes[0].original_appearance = original;
+    let modified = "D:20260908120000Z";
+    source
+        .get_dictionary_mut(root)
+        .unwrap()
+        .set("Contents", text_object("Edited"));
+    assert!(hydrate(&mut changes.text_boxes).is_err());
+    assert!(apply_native_mutations(&mut source, &changes, modified).is_err());
+    assert_eq!(changes.text_boxes[1].text, "New reader text");
+    let contents = source.get_dictionary(root).unwrap().get(b"Contents").unwrap();
+    assert_eq!(pdf_string_to_text(contents).as_deref(), Some("Edited"));
+    changes.text_boxes[0].annotation_id = None;
+    assert!(hydrate(&mut changes.text_boxes).is_err());
+}
+
+#[test]
+fn saved_deletion_undo_restores_label_layer_but_not_a_stale_structure_index() {
+    let (mut source, page) = create_test_document();
+    let group = register_label_group(&mut source);
+    let layer = source.add_object(dictionary! {
+        "Type" => "OCMD", "OCGs" => vec![Object::Reference(group)], "P" => "AllOff"
+    });
+    let root = source.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "FreeText", "P" => page, "OC" => layer, "StructParent" => 17,
+        "NM" => text_object("box"), "Contents" => text_object("Label"),
+        "Rect" => vec![10.into(),20.into(),90.into(),50.into()], "DA" => Object::string_literal("/Helv 12 Tf 0 g")
+    });
+    set_annots(&mut source, page, &[root]);
+    let parsed = collect_parsed_annotations(&source, "").unwrap();
+    let PdfAnnotationParseEntry::TextBox(label) = &parsed[0] else {
+        panic!("{parsed:?}")
+    };
+    let delete = NativeMutationsFile {
+        deletes: vec![AnnotationDelete {
+            page_index: 0,
+            object_number: Some(root.0),
+            generation_number: Some(root.1),
+            stable_key: None,
+            created_at: None,
+        }],
+        ..Default::default()
+    };
+    let plan = serde_json::json!({"pageIndex":0,"stableKey":"box","text":"Label","rect":[10,20,90,50],
+        "rotation":0,"fontSize":12,"color":[0,0,0],"originalAppearance":{"recoveryData":label.recovery_data}});
+    let undo = NativeMutationsFile {
+        text_boxes: vec![serde_json::from_value(plan).unwrap()],
+        ..Default::default()
+    };
+    for append in [false, true] {
+        let deleted = recovery_save(source.clone(), &delete, append);
+        assert!(get_page_annots(&deleted, page).unwrap().is_empty());
+        let saved = recovery_save(deleted, &undo, append);
+        let id = get_page_annots(&saved, page).unwrap()[0]
+            .as_reference()
+            .unwrap();
+        let restored = saved.get_dictionary(id).unwrap();
+        assert!(!restored.has(b"StructParent"));
+        let layer = saved.resolved(restored.get(b"OC").unwrap()).unwrap().as_dict().unwrap();
+        assert_eq!(layer.get(b"P").unwrap().as_name().unwrap(), b"AllOff");
+        validate_text_box_recovery(&saved, &source, root, id).unwrap();
+    }
+}
+
+#[test]
+fn moving_a_label_from_an_old_snapshot_does_not_write_an_orphan_layer() {
+    let (mut source, page) = create_test_document();
+    let group = register_label_group(&mut source);
+    let root = source.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "FreeText", "P" => page, "OC" => group,
+        "NM" => text_object("box"), "Contents" => text_object("Label"),
+        "Rect" => vec![10.into(),20.into(),90.into(),50.into()], "DA" => Object::string_literal("/Helv 12 Tf 0 g")
+    });
+    set_annots(&mut source, page, &[root]);
+    // The old record carried the group in the graph.
+    let old = capture_note_recovery(&source, (root, 0), &Default::default()).unwrap();
+    let plan = serde_json::json!({"pageIndex":0,"stableKey":"box","annotationId":format_pdf_object_ref(root),
+        "text":"Label","rect":[60,30,140,60],"rotation":0,"fontSize":12,"color":[0,0,0],"originalAppearance":{"recoveryData":old}});
+    let changes = NativeMutationsFile {
+        text_boxes: vec![serde_json::from_value(plan).unwrap()],
+        ..Default::default()
+    };
+    for append in [false, true] {
+        let saved = recovery_save(source.clone(), &changes, append);
+        let groups = saved
+            .objects
+            .iter()
+            .filter_map(|(id, obj)| {
+                (obj.as_dict().ok()?.get(b"Type").ok()?.as_name().ok()? == b"OCG").then_some(*id)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(groups, [group]);
+        let moved = saved.get_dictionary(root).unwrap();
+        assert_eq!(moved.get(b"OC").unwrap().as_reference().unwrap(), group);
     }
 }

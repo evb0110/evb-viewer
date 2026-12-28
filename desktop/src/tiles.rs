@@ -1829,9 +1829,7 @@ impl<I> Tiles<I> {
     }
 
     pub fn refused(&self, key: &TileKey) -> bool {
-        self.refusals
-            .get(&key.page)
-            .is_some_and(|keys| keys.iter().any(|(old, _)| old.same_raster(key)))
+        self.refusal(key).is_some()
     }
 
     pub fn has_refusal_for_page(&self, page: u32) -> bool {
@@ -1840,11 +1838,12 @@ impl<I> Tiles<I> {
             .is_some_and(|keys| !keys.is_empty())
     }
 
-    /// Why the reader will not draw this page.
-    pub fn refusal(&self, page: u32) -> Option<&Error> {
+    /// Why the reader will not draw this raster of the page.
+    pub fn refusal(&self, key: &TileKey) -> Option<&Error> {
         self.refusals
-            .get(&page)
-            .and_then(|keys| keys.first())
+            .get(&key.page)?
+            .iter()
+            .find(|(old, _)| old.same_raster(key))
             .map(|(_, error)| error)
     }
 
@@ -1921,9 +1920,7 @@ impl<I> Tiles<I> {
         let mut keep = Vec::new();
         for (key, entry) in &mut self.entries {
             if entry.thumbnail || keep_pages.contains(&key.page) {
-                if !self.refusals.contains_key(&key.page) {
-                    keep.push(key.clone());
-                }
+                keep.push(key.clone());
                 continue;
             }
             entry.wanted = false;
@@ -1943,6 +1940,7 @@ impl<I> Tiles<I> {
         for key in abandon_decoding {
             self.abandon_decoding(&key);
         }
+        keep.retain(|key| !self.refused(key));
         keep
     }
 
@@ -4838,6 +4836,33 @@ mod tests {
         tiles.close(&mut ledger);
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn a_turn_keeps_the_supported_scale_and_thumbnail_of_a_refused_page() {
+        let mut tiles = Tiles::<u32>::default();
+        let mut ledger = ledger();
+        let large = key(1, 2, 5., 0);
+        let small = key(1, 2, 1., 0);
+        let thumb = key(1, 2, 0.2, 0);
+        tiles.plan_with_rail(
+            vec![small.clone(), large.clone()],
+            vec![thumb.clone()],
+            vec![],
+            vec![],
+            &mut ledger,
+        );
+        assert_eq!(tiles.next_visible_request(1, &ledger), Some(small.clone()));
+        assert_eq!(
+            tiles.next_priority_rail_request(2, std::slice::from_ref(&thumb), &ledger),
+            Some(thumb.clone())
+        );
+        tiles.refuse(large, Error::new("too-large", "scan"));
+        let keep = tiles.invalidate_for_turn(2..=3, &mut ledger);
+        assert_eq!(keep.len(), 2);
+        assert!(keep.contains(&small) && keep.contains(&thumb));
+        tiles.close(&mut ledger);
         assert!(ledger.is_empty());
     }
 
