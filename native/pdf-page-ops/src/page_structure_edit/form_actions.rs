@@ -237,7 +237,14 @@ impl Scope<'_> {
                     .get_deref(b"JS", target)
                     .ok()
                     .and_then(|js| lopdf::decode_text_string(js).ok());
-                if self.omitted.is_some() {
+                if self.omitted.is_some() && script_kind == Some(FormAction::Calculation) {
+                    let safe = script.and_then(|s| {
+                        calculation::follow_fields(&s, |name| {
+                            (!self.named_omitted(name)?).then(|| name.to_owned())
+                        })
+                    });
+                    safe.is_none().then_some(FormAction::Calculation)
+                } else if self.omitted.is_some() {
                     script
                         .filter(|s| {
                             calculation::reads(s, |name| self.named_omitted(name) == Some(true))

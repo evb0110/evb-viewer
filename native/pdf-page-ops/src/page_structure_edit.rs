@@ -958,7 +958,8 @@ fn page_subset<S: ByteSource>(
                 }
                 let nodes = fields.original;
                 let original = answer_objects(source, nodes.iter().copied())?;
-                for (id, radio) in fields.affected {
+                // Check ancestors before clearing any child overrides.
+                for (id, radio) in fields.affected.into_iter().rev() {
                     reconcile_answers(&mut clone_context.target, id, radio)?;
                 }
                 let fields = fields.kept;
@@ -2278,33 +2279,43 @@ fn reconcile_answers(doc: &mut Document, id: ObjectId, radio: bool) -> Result<()
         let (Ok(value), Ok(kids)) = (field.get(key), field.get(b"Kids")) else {
             continue;
         };
-        let kids = kids.as_array()?;
-        let mut pending = kids.clone();
+        let mut pending = kids.as_array()?.clone();
+        let mut widgets = Vec::new();
         let mut used = false;
-        while let Some(child) = pending.pop() {
-            let child = doc.resolved(&child)?.as_dict()?;
-            if radio {
-                let state = doc.resolved(value)?.as_name()?;
-                let normal = action_dictionary(doc, child, b"AP")
-                    .and_then(|ap| action_dictionary(doc, ap, b"N"))
-                    .ok_or("Cannot omit form answers with unknown radio options")?;
-                used |= normal.has(state);
-            } else if !child.has(key) {
-                if let Ok(next) = child.get(b"Kids") {
-                    pending.extend_from_slice(next.as_array()?);
-                } else {
-                    used = true;
-                }
+        while let Some(item) = pending.pop() {
+            let child = doc.resolved(&item)?.as_dict()?;
+            if child.has(key) {
+                continue;
             }
-            if used {
+            if let Ok(next) = child.get(b"Kids") {
+                pending.extend_from_slice(next.as_array()?);
+                continue;
+            }
+            if !radio {
+                used = true;
                 break;
             }
+            if child
+                .get_deref(b"Subtype", doc)
+                .and_then(Object::as_name)
+                .ok()
+                != Some(b"Widget")
+            {
+                continue;
+            }
+            let normal = action_dictionary(doc, child, b"AP")
+                .and_then(|ap| action_dictionary(doc, ap, b"N"))
+                .ok_or("Cannot omit form answers with unknown radio options")?;
+            if normal.has(doc.resolved(value)?.as_name()?) {
+                used = true;
+                break;
+            }
+            widgets.push(item.as_reference()?);
         }
         if !used {
-            if radio && key == b"V" {
-                for kid in kids.clone() {
-                    doc.get_dictionary_mut(kid.as_reference()?)?
-                        .set("AS", "Off");
+            if key == b"V" {
+                for widget in widgets {
+                    doc.get_dictionary_mut(widget)?.set("AS", "Off");
                 }
             }
             doc.get_dictionary_mut(id)?.remove(key);

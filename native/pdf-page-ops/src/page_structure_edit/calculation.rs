@@ -19,6 +19,13 @@ pub(super) fn reads(script: &str, mut omitted: impl FnMut(&str) -> bool) -> bool
 /// only self-contained expressions, literal field reads and standard helpers.
 /// Returning None leaves the saved field value in place without the action.
 pub(super) fn follow_renames(script: &str, renames: &HashMap<String, String>) -> Option<String> {
+    follow_fields(script, |name| renamed_field(name, renames))
+}
+
+pub(super) fn follow_fields(
+    script: &str,
+    mut resolve: impl FnMut(&str) -> Option<String>,
+) -> Option<String> {
     use Token::{Mark, Text, Word};
     let tokens = tokens(script)?;
     let mut rest = tokens.as_slice();
@@ -35,10 +42,10 @@ pub(super) fn follow_renames(script: &str, renames: &HashMap<String, String>) ->
                 if i != 0 {
                     followed.push(',');
                 }
-                followed.push_str(&renamed_field(field.trim(), renames)?);
+                followed.push_str(&resolve(field.trim())?);
             }
         } else {
-            followed.push_str(&renamed_field(name, renames)?);
+            followed.push_str(&resolve(name)?);
         }
         start = literal.end;
         Some(())
