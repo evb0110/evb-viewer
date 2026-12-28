@@ -713,6 +713,7 @@ impl Viewer {
                                 if several {
                                     entries.push(
                                         ui::MenuItem::new(Choice::CloseAllNotes, close_all.clone())
+                                            .disabled(viewer.editor.busy())
                                             .into(),
                                     );
                                 }
