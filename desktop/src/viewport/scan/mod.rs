@@ -42,6 +42,8 @@ mod rail;
 
 #[cfg(test)]
 mod deactivation_tests;
+#[cfg(test)]
+mod shared_copy_tests;
 
 use controls::NARROW_SETTINGS_HEIGHT;
 use overlays::nudge_alignment;
