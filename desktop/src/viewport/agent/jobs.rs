@@ -1501,6 +1501,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 assert!((ok_wait.poll)(cx).is_none());
                 let written = crate::output::pdf_copy::Written {
+                    losses: Vec::new(),
                     signature_warning: false,
                     path: saved,
                     content: String::new(),

@@ -1394,6 +1394,7 @@ fn move_insert_and_crop_reopen_as_predicted() {
         PageOp::Crop {
             pages: vec![0, 5],
             margins,
+            mirror_from: None,
         },
     )
     .unwrap();
@@ -1808,7 +1809,7 @@ fn labels_bookmarks_and_the_opening_page_save_and_follow_a_page_operation() {
 
 /// Two independently editable FreeText labels share a painted form. The resource
 /// graph fits the inline recovery allowance once, but not a second time.
-fn painted_labels(path: &Path) {
+fn painted_labels(path: &Path, extra: &str) {
     let appearance = "0.8 0.9 1 rg 0 0 200 55 re f 0 0.15 0.6 rg 0 0 8 55 re f BT /F 18 Tf 0 g 15 18 Td (Original label) Tj ET";
     let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
@@ -1820,7 +1821,7 @@ fn painted_labels(path: &Path) {
         ));
     }
     for i in 0..2 {
-        objects.push(format!("<< /Type /Annot /Subtype /FreeText /P {} 0 R /NM (label-{i}) /Contents (Original label) /Rect [30 60 230 115] /DA (/F 18 Tf 0 g) /AP << /N 7 0 R >> >>", 3 + i));
+        objects.push(format!("<< /Type /Annot /Subtype /FreeText /P {} 0 R /NM (label-{i}) {extra} /Contents (Original label) /Rect [30 60 230 115] /DA (/F 18 Tf 0 g) /AP << /N 7 0 R >> >>", 3 + i));
     }
     objects.push(format!("<< /Type /XObject /Subtype /Form /BBox [0 0 200 55] /Resources << /Font << /F 8 0 R >> /Extra 9 0 R >> /Length {} >>\nstream\n{appearance}\nendstream", appearance.len()));
     objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Times-Italic >>".into());
@@ -1830,6 +1831,137 @@ fn painted_labels(path: &Path) {
         "x".repeat(size)
     ));
     write_pdf(path, objects);
+}
+
+#[test]
+#[ignore = "requires evb-engine, pdftoppm and EVB_PAGES_CHECK_DIR"]
+fn label_write_recovers_inline_paint_after_undo_of_a_saved_edit() {
+    let mut doc = check_pdf("inline-after-undo", |path| {
+        // U+4E2D drawn as paths, independent of the portable editor fonts.
+        let ink = "0.1 0.2 0.8 RG 3 w 10 10 30 20 re S 25 2 m 25 38 l S";
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /FreeText /P 3 0 R /NM (foreign) /Contents <FEFF4E2D> /Rect [20 100 180 140] /DA (/Helv 16 Tf 0 g) /AP << /N 5 0 R >> >>".into(),
+            format!("<< /Type /XObject /Subtype /Form /BBox [0 0 160 40] /Resources << >> /Length {} >>\nstream\n{ink}\nendstream", ink.len()),
+        ]);
+    });
+    let render = |path: &Path| {
+        let result = Command::new("pdftoppm")
+            .args([
+                "-singlefile",
+                "-r",
+                "72",
+                "-x",
+                "20",
+                "-y",
+                "60",
+                "-W",
+                "160",
+                "-H",
+                "40",
+            ])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(result.status.success() && result.stdout.starts_with(b"P6"));
+        result.stdout
+    };
+    let original = render(&doc.source);
+    let pages = boxes(&doc);
+    let label = doc.edits.get("foreign").unwrap();
+    assert!(label.fields.contains_key("recoveryData"));
+    let mut draft = super::NoteDraft::editing(label).unwrap();
+    draft.text = "Latin".into();
+    doc.edits
+        .accept_note(doc.edits.prepare_note(draft, pages[0])().unwrap())
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    assert_ne!(render(&doc.source), original);
+    assert!(doc.edits.undo());
+    doc.revision = engine::file_revision(&doc.source).unwrap();
+    store_drafts(&doc);
+    let store = doc.edits.document.store.clone().unwrap();
+    let id = doc.edits.directory_id().unwrap();
+    let source = doc.source.clone();
+    drop(doc);
+
+    let directory = crate::store::directory::DocumentDirectory::open(&store, &id).unwrap();
+    let (mut edits, _) =
+        PilotEdit::recover(source.clone(), &store, directory, "tab", |_| Some(pages[0])).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let saved = PilotEdit::read_annotations(&source).unwrap();
+    assert_eq!(saved[0].fields["text"], "Latin");
+    edits.import_with_pages(saved, &revision, &pages).unwrap();
+    edits.regenerate_previews(|_| Some(pages[0]));
+    assert!(edits.preview(edits.get("foreign").unwrap()).is_some());
+    let mut note = super::NoteDraft::sticky(0, pages[0], [240., 155.], "#ffc400").unwrap();
+    note.text = "Independent note".into();
+    edits.accept_sticky(note).unwrap();
+    edits.save(None, &revision, &pages).unwrap();
+    let reopened = PilotEdit::read_annotations(&source).unwrap();
+    assert!(
+        reopened
+            .iter()
+            .any(|e| e.identity.id == "foreign" && e.fields["text"] == "中")
+    );
+    assert!(reopened.iter().any(|e| {
+        e.fields
+            .get("contents")
+            .is_some_and(|v| v == "Independent note")
+    }));
+    assert_eq!(render(&source), original);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn label_write_previews_a_move_when_the_original_graph_reaches_a_page() {
+    let mut doc = check_pdf("private-label", |path| {
+        painted_labels(path, "/Private 3 0 R")
+    });
+    let pages = boxes(&doc);
+    let id = "label-0";
+    assert!(doc.edits.move_by(id, 0.25, 0.).unwrap());
+    doc.edits
+        .regenerate_previews(|i| pages.get(i as usize).copied());
+    assert!(doc.edits.preview(doc.edits.get(id).unwrap()).is_some());
+    let moved = doc.edits.get(id).unwrap().fields["rect"].clone();
+    let mut draft = super::NoteDraft::editing(doc.edits.get(id).unwrap()).unwrap();
+    draft.text = "Changed label".into();
+    doc.edits
+        .accept_note(doc.edits.prepare_note(draft, pages[0])().unwrap())
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    assert!(
+        PilotEdit::read_annotations(&doc.source)
+            .unwrap()
+            .iter()
+            .any(|e| e.identity.id == id && e.fields["text"] == "Changed label")
+    );
+    assert!(doc.edits.undo());
+    doc.edits
+        .regenerate_previews(|i| pages.get(i as usize).copied());
+    assert!(doc.edits.preview(doc.edits.get(id).unwrap()).is_some());
+    let mut note = super::NoteDraft::sticky(0, pages[0], [45., 155.], "#ffc400").unwrap();
+    note.text = "Independent note".into();
+    doc.edits.accept_sticky(note).unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let reopened = PilotEdit::read_annotations(&doc.source).unwrap();
+    let label = reopened.iter().find(|e| e.identity.id == id).unwrap();
+    assert_eq!(label.fields["text"], "Original label");
+    assert!(crate::history::semantic::same_field_within(
+        label.kind,
+        "rect",
+        label.fields.get("rect"),
+        Some(&moved),
+        Some(crate::history::semantic::PageRounding::for_page(pages[0])),
+    ));
+    assert!(reopened.iter().any(|e| {
+        e.fields
+            .get("contents")
+            .is_some_and(|v| v == "Independent note")
+    }));
 }
 
 #[test]
@@ -1876,7 +2008,7 @@ fn label_write_turns_a_moved_foreign_label_and_undo_saves_its_old_angle() {
 #[ignore = "requires evb-engine, pdftoppm and EVB_PAGES_CHECK_DIR"]
 fn label_write_restores_both_painted_forms_after_edit_save_undo_save() {
     use base64::Engine as _;
-    let mut doc = check_pdf("painted-labels", painted_labels);
+    let mut doc = check_pdf("painted-labels", |path| painted_labels(path, ""));
     let pages = boxes(&doc);
     let render = |path: &Path, page: usize| {
         let result = Command::new("pdftoppm")
@@ -2433,7 +2565,7 @@ fn rereading_saved_annotations_on_rotated_and_large_crop_origin_pages_stays_clea
         .unwrap();
     assert!(!doc.edits.dirty());
     Arc::make_mut(&mut doc.edits.history)
-        .read(parsed.clone(), true, Some(rev.clone()), &pages, false)
+        .read(parsed.clone(), true, Some(rev.clone()), &pages, None)
         .unwrap();
     assert!(!doc.edits.dirty());
     assert!(doc.edits.history.annotations().pending_changes().is_empty());
@@ -3477,7 +3609,7 @@ fn qpdf_check_strict(pdf: &Path) {
     );
 }
 
-fn qpdf_page0_annot_count(pdf: &Path) -> usize {
+fn qpdf_pages_and_objects(pdf: &Path) -> serde_json::Value {
     let out = Command::new("qpdf")
         .args(["--json=1", "--json-key=pages", "--json-key=objects"])
         .arg(pdf)
@@ -3488,7 +3620,11 @@ fn qpdf_page0_annot_count(pdf: &Path) -> usize {
         "qpdf --json failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn qpdf_page0_annot_count(pdf: &Path) -> usize {
+    let parsed = qpdf_pages_and_objects(pdf);
     let page_key = parsed["pages"][0]["object"].as_str().unwrap();
     let page_dict = &parsed["objects"][page_key];
     match page_dict.get("/Annots") {
@@ -4522,6 +4658,13 @@ fn page_changes_undo_and_redo_across_a_save() {
                 angle: 90,
             },
         ),
+        (
+            "blank",
+            PageOp::Blank {
+                after: 1,
+                whiteboard: false,
+            },
+        ),
         ("delete", PageOp::Delete { pages: vec![1] }),
         (
             "move",
@@ -4896,6 +5039,63 @@ fn store_drafts(check: &Check) {
             &Arc::downgrade(&permit),
         )
         .unwrap();
+}
+
+fn recover_same_name_notes(case: &str, left: &str) {
+    use crate::store::directory::DocumentDirectory;
+    let mut check = check_pdf(case, |path| {
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [5 0 R] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [6 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Text /P 3 0 R /Rect [20 20 40 40] /NM (N) /C [1 1 0] /Contents (first) >>".into(),
+            format!("<< /Type /Annot /Subtype /Text /P 4 0 R /Rect [{left} 40 80 60] /NM (N) /C [1 1 0] /Contents (second) >>"),
+            "60".into(),
+        ]);
+    });
+    assert_eq!(check.edits.live().count(), 2);
+    let pages = boxes(&check);
+    check.edits.remove("N").unwrap();
+    check.edits.save(None, &check.revision, &pages).unwrap();
+    check.revision = engine::file_revision(&check.source).unwrap();
+    assert!(check.edits.undo());
+    store_drafts(&check);
+    let store = check.edits.document.store.clone().unwrap();
+    let id = check.edits.directory_id().unwrap();
+    let source = check.source.clone();
+    drop(check);
+
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (mut restored, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |page| {
+        pages.get(page as usize).copied()
+    })
+    .unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let read = PilotEdit::read_annotations(&source).unwrap();
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].identity.id, "N");
+    restored.import_with_pages(read, &revision, &pages).unwrap();
+    restored.save(None, &revision, &pages).unwrap();
+    let notes = PilotEdit::read_annotations(&source).unwrap();
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].page_index, 0);
+    assert_eq!(notes[0].fields["contents"], "first");
+    assert_eq!(notes[1].page_index, 1);
+    assert_eq!(notes[1].fields["contents"], "second");
+    assert_eq!(notes[1].identity.pdf_ref.as_deref(), Some("6 0 R"));
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn recovered_same_name_notes_keep_both_pages_after_save() {
+    recover_same_name_notes("same-name", "60");
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn recovered_same_name_notes_keep_a_survivor_with_an_indirect_coordinate() {
+    recover_same_name_notes("same-name-indirect", "7 0 R");
 }
 
 /// The Save published an edit that the bytes an Undo brings back lack. The live state equals the
@@ -6232,4 +6432,839 @@ fn an_extraction_that_left_another_file_behind_is_uncertain() {
         );
         assert!(error.message.contains(named), "{}", error.message);
     }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn mirrored_crop_writes_visual_gutters_and_undo_restores_the_sheets() {
+    let mut check = check("crop-mixed-turns", 4);
+    for i in 1..4 {
+        run(
+            &mut check,
+            PageOp::Rotate {
+                pages: vec![i],
+                angle: (i * 90) as u16,
+            },
+        )
+        .unwrap();
+        reread(&mut check);
+    }
+    let before = boxes(&check);
+    run(
+        &mut check,
+        PageOp::Crop {
+            pages: vec![0, 1, 2, 3],
+            margins: Margins {
+                top: 15.,
+                right: 10.,
+                bottom: 25.,
+                left: 60.,
+            },
+            mirror_from: Some(0),
+        },
+    )
+    .unwrap();
+    reread(&mut check);
+    let cropped = boxes(&check);
+    // Left, bottom, right, top in PDF space. The displayed gutter alternates sides.
+    assert_eq!(cropped[0].view_box, [60., 25., 290., 185.]);
+    assert_eq!(cropped[1].view_box, [15., 10., 275., 140.]);
+    assert_eq!(cropped[2].view_box, [10., 15., 240., 175.]);
+    assert_eq!(cropped[3].view_box, [25., 60., 285., 190.]);
+    undo(&mut check);
+    assert_eq!(boxes(&check), before);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn page_changes_keep_the_note_highlight_bookmark_and_link_on_the_same_sheet() {
+    for (name, op, target) in [
+        (
+            "blank",
+            PageOp::Blank {
+                after: 1,
+                whiteboard: false,
+            },
+            3,
+        ),
+        ("delete", PageOp::Delete { pages: vec![1] }, 1),
+        (
+            "move",
+            PageOp::Move {
+                pages: vec![2],
+                insert_at: 1,
+            },
+            1,
+        ),
+        (
+            "rotate",
+            PageOp::Rotate {
+                pages: vec![2],
+                angle: 90,
+            },
+            2,
+        ),
+        (
+            "crop",
+            PageOp::Crop {
+                pages: vec![0, 1, 2],
+                margins: Margins {
+                    top: 5.,
+                    bottom: 10.,
+                    left: 20.,
+                    right: 5.,
+                },
+                mirror_from: Some(0),
+            },
+            2,
+        ),
+    ] {
+        let mut check = check_pdf(&format!("identity-{name}"), linked_book);
+        reread(&mut check);
+        let mut note =
+            super::NoteDraft::sticky(2, boxes(&check)[2], [100., 130.], "#ffd400").unwrap();
+        note.text = "Third sheet".into();
+        check.edits.accept_sticky(note).unwrap();
+        highlight(&mut check, 2);
+        run(&mut check, op).unwrap();
+        let path = current(&check);
+        assert_eq!(numbers(&path)[target], "3", "{name}");
+        let read = catalog(&path);
+        assert_eq!(read["bookmarks"][0]["pageIndex"], target, "{name}");
+        assert_eq!(read["openingPageIndex"], target, "{name}");
+        assert_eq!(highlighted(&path), [target as u32], "{name}");
+        let marks = PilotEdit::read_annotations(&path).unwrap();
+        let notes: Vec<_> = marks
+            .iter()
+            .filter(|mark| {
+                mark.fields
+                    .get("contents")
+                    .is_some_and(|text| text == "Third sheet")
+            })
+            .map(|mark| mark.page_index)
+            .collect();
+        assert_eq!(notes, [target as u32], "{name}");
+        let parsed = qpdf_pages_and_objects(&path);
+        let objects = &parsed["objects"];
+        let resolve = |value: &serde_json::Value| {
+            value
+                .as_str()
+                .map_or_else(|| value.clone(), |key| objects[key].clone())
+        };
+        let first = resolve(&parsed["pages"][0]["object"]);
+        let link = resolve(&resolve(&first["/Annots"])[0]);
+        assert_eq!(link["/Subtype"], "/Link", "{name}");
+        assert_eq!(
+            resolve(&link["/Dest"])[0],
+            parsed["pages"][target]["object"],
+            "{name}"
+        );
+        assert!(check.edits.undo());
+        assert_eq!(fs::read(current(&check)).unwrap(), check.original, "{name}");
+        let pending: Vec<_> = check.edits.overlays().map(|mark| mark.page_index).collect();
+        assert_eq!(pending, [2, 2], "{name}");
+        assert!(check.edits.live().any(|mark| {
+            mark.fields
+                .get("contents")
+                .is_some_and(|text| text == "Third sheet")
+        }));
+        assert_eq!(
+            check.edits.metadata().bookmarks.as_ref().unwrap()[0]["pageIndex"],
+            2
+        );
+    }
+}
+
+/// Use the same full annotation read as the workspace, including reply locks.
+fn read_thread(edits: &mut PilotEdit, source: &Path, page: PageBox) {
+    let (entities, locks, inventory, metadata) = super::kinds::read_inventory(
+        source,
+        1,
+        1,
+        &crate::jobs::Stop::default(),
+        super::MAX_ANNOTATION_RECORDS,
+    )
+    .unwrap();
+    edits.set_locked_reply_refs(locks);
+    edits
+        .import_with_pages(entities, &engine::file_revision(source).unwrap(), &[page])
+        .unwrap();
+    edits.import_metadata(metadata);
+    edits.set_inventory(inventory);
+}
+
+fn thread_pdf(source: &Path, replies: &str, extra: Option<&str>) {
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [5 0 R {replies}] >>"
+        ),
+        "<< /Length 0 >>\nstream\nendstream".into(),
+        "<< /Type /Annot /Subtype /Text /Rect [40 40 60 60] /NM (A) /Contents (parent) >>".into(),
+    ];
+    if let Some(extra) = extra {
+        objects.push(extra.into());
+    }
+    write_pdf(source, objects);
+}
+
+fn add_sticky(edits: &mut PilotEdit, page: PageBox, x: f64, text: &str) {
+    let mut note = super::NoteDraft::sticky(0, page, [x, 400.], "#ffd400").unwrap();
+    note.text = text.into();
+    edits.accept_sticky(note).unwrap();
+}
+
+fn restart_with_thread(edits: PilotEdit, source: &Path, store: &Store, page: PageBox) -> PilotEdit {
+    let permit = Arc::new(());
+    let revision = engine::file_revision(source).unwrap();
+    let id = edits
+        .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+        .unwrap()
+        .unwrap();
+    let directory = crate::store::directory::DocumentDirectory::open(store, &id).unwrap();
+    let (mut recovered, _) =
+        PilotEdit::recover(source.to_owned(), store, directory, "tab", |_| Some(page)).unwrap();
+    read_thread(&mut recovered, source, page);
+    recovered
+}
+
+const THREAD_PAGE: PageBox = PageBox {
+    view_box: [0., 0., 612., 792.],
+    rotation: 0,
+    user_unit: 1.,
+};
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn inline_reply_allows_saving_an_unrelated_undo_or_recovered_deletion() {
+    let inline =
+        "<< /Type /Annot /Subtype /Text /Rect [80 80 100 100] /IRT 5 0 R /Contents (reply) >>";
+    for (recover, save_as) in [(false, false), (false, true), (true, false), (true, true)] {
+        let name = format!("inline-{recover}-{save_as}");
+        let source =
+            PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap()).join(format!("{name}.pdf"));
+        let store =
+            Store::open(&PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join(name))
+                .unwrap();
+        if recover {
+            thread_pdf(
+                &source,
+                &format!("{inline} 6 0 R"),
+                Some(
+                    "<< /Type /Annot /Subtype /Text /Rect [140 140 160 160] /NM (B) /Contents (B) >>",
+                ),
+            );
+        } else {
+            thread_pdf(&source, inline, None);
+        }
+        let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+        read_thread(&mut edits, &source, THREAD_PAGE);
+        if recover {
+            assert!(
+                edits
+                    .change_selection([("B", super::AnnotationEdit::Delete)])
+                    .unwrap()
+            );
+        } else {
+            add_sticky(&mut edits, THREAD_PAGE, 140., "B");
+            edits
+                .save(
+                    None,
+                    &engine::file_revision(&source).unwrap(),
+                    &[THREAD_PAGE],
+                )
+                .unwrap();
+            read_thread(&mut edits, &source, THREAD_PAGE);
+            assert!(edits.undo());
+        }
+        add_sticky(&mut edits, THREAD_PAGE, 240., "C");
+        if recover {
+            edits = restart_with_thread(edits, &source, &store, THREAD_PAGE);
+        }
+        let copy = source.with_extension("copy.pdf");
+        let dest = save_as.then_some(copy.as_path());
+        let original = fs::read(&source).unwrap();
+        edits
+            .save(
+                dest,
+                &engine::file_revision(&source).unwrap(),
+                &[THREAD_PAGE],
+            )
+            .unwrap();
+        assert!(!edits.dirty());
+        if save_as {
+            assert_eq!(fs::read(&source).unwrap(), original);
+        }
+        let output = dest.unwrap_or(&source);
+        let (saved, locks, inventory) =
+            super::kinds::read_with_inventory(output, 1, &crate::jobs::Stop::default()).unwrap();
+        assert!(inventory.complete);
+        assert_eq!(saved.len(), 2);
+        assert!(saved.iter().any(|e| e.fields["contents"] == "C"));
+        let parent = saved
+            .iter()
+            .find(|e| e.fields["contents"] == "parent")
+            .unwrap();
+        assert!(locks.contains("5 0 R"));
+        assert_eq!(parent.identity.id, "A");
+        assert!(edits.check_delete("A").is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn locked_reply_recovery_keeps_the_thread_and_saves_the_new_note() {
+    for save_as in [false, true] {
+        let name = format!("locked-{save_as}");
+        let source =
+            PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap()).join(format!("{name}.pdf"));
+        let store =
+            Store::open(&PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join(name))
+                .unwrap();
+        thread_pdf(
+            &source,
+            "6 0 R",
+            Some(
+                "<< /Type /Annot /Subtype /Text /Rect [80 80 100 100] /IRT 5 0 R /F 128 /NM (R) /Contents (locked reply) >>",
+            ),
+        );
+        let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+        // 0.2.0 imported these notes without the reply lock.
+        let revision = engine::file_revision(&source).unwrap();
+        edits
+            .import_with_pages(
+                PilotEdit::read_annotations(&source).unwrap(),
+                &revision,
+                &[THREAD_PAGE],
+            )
+            .unwrap();
+        assert!(
+            edits
+                .change_selection([("A", super::AnnotationEdit::Delete)])
+                .unwrap()
+        );
+        add_sticky(&mut edits, THREAD_PAGE, 240., "C");
+        let mut recovered = restart_with_thread(edits, &source, &store, THREAD_PAGE);
+        assert!(recovered.get("A").is_some());
+        assert!(recovered.check_delete("A").is_err());
+        assert!(recovered.removed().next().is_none());
+        // A second crash must not put the forbidden deletion back into the draft.
+        recovered = restart_with_thread(recovered, &source, &store, THREAD_PAGE);
+        let original = fs::read(&source).unwrap();
+        let copy = source.with_extension("copy.pdf");
+        let dest = save_as.then_some(copy.as_path());
+        recovered.save(dest, &revision, &[THREAD_PAGE]).unwrap();
+        assert!(!recovered.dirty());
+        if save_as {
+            assert_eq!(fs::read(&source).unwrap(), original);
+        }
+        let output = dest.unwrap_or(&source);
+        let (saved, locks, _) =
+            super::kinds::read_with_inventory(output, 1, &crate::jobs::Stop::default()).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(saved.iter().any(|e| e.fields["contents"] == "C"));
+        let parent = saved
+            .iter()
+            .find(|e| e.fields["contents"] == "parent")
+            .unwrap();
+        assert_eq!(parent.fields["replies"][0]["contents"], "locked reply");
+        assert!(locks.contains("5 0 R"));
+    }
+}
+
+fn reopen_note_drafts(check: &mut Check, pages: &[PageBox]) {
+    let store = check.edits.document.store.clone().unwrap();
+    let id = check.edits.directory_id().unwrap();
+    let directory = crate::store::directory::DocumentDirectory::open(&store, &id).unwrap();
+    let (recovered, notes) =
+        PilotEdit::recover(check.source.clone(), &store, directory, "tab", |i| {
+            pages.get(i as usize).copied()
+        })
+        .unwrap();
+    assert!(notes.is_empty());
+    check.edits = recovered;
+    check.revision = engine::file_revision(&check.source).unwrap();
+}
+
+fn same_page_notes(case: &str, name: &str) -> Check {
+    check_pdf(case, |path| {
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R 5 0 R 6 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Text /Rect [30 20 50 40] /NM (N) /C [1 1 0] /Contents (first) >>".into(),
+            format!("<< /Type /Annot /Subtype /Text /Rect [90 80 110 100] /NM ({name}) /C [1 1 0] /Contents (second) >>"),
+            "<< /Type /Annot /Subtype /Text /Rect [120 80 140 100] /NM (reply) /IRT 5 0 R /RT /R /Contents (answer) >>".into(),
+        ]);
+    })
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn recovered_same_name_notes_on_one_page_keep_the_reply_and_bindings() {
+    for (name, case) in [("N", "same-page"), ("evb-note:N", "legacy-page")] {
+        let mut check = same_page_notes(case, name);
+        let pages = boxes(&check);
+        let before = PilotEdit::read_annotations(&check.source).unwrap();
+        assert_eq!(before.len(), 2);
+        check.edits.remove("N").unwrap();
+        check.edits.save(None, &check.revision, &pages).unwrap();
+        check.revision = engine::file_revision(&check.source).unwrap();
+        assert!(check.edits.undo());
+        store_drafts(&check);
+        reopen_note_drafts(&mut check, &pages);
+        reread(&mut check);
+        assert_eq!(check.edits.live().count(), 2);
+        check.edits.save(None, &check.revision, &pages).unwrap();
+        let first_ref = check
+            .edits
+            .get("N")
+            .unwrap()
+            .identity
+            .pdf_ref
+            .clone()
+            .unwrap();
+        assert_ne!(first_ref, "5 0 R");
+        reread(&mut check);
+        assert_eq!(
+            check.edits.get("N").unwrap().identity.pdf_ref.as_ref(),
+            Some(&first_ref)
+        );
+        let saved = PilotEdit::read_annotations(&check.source).unwrap();
+        assert_eq!(saved.len(), 2);
+        let first = saved
+            .iter()
+            .find(|e| e.identity.pdf_ref.as_ref() == Some(&first_ref))
+            .unwrap();
+        let second = saved
+            .iter()
+            .find(|e| e.identity.pdf_ref.as_deref() == Some("5 0 R"))
+            .unwrap();
+        assert_eq!(first.fields["contents"], "first");
+        assert_eq!(second.fields["contents"], "second");
+        assert_eq!(second.fields["replies"][0]["contents"], "answer");
+        for (old, new) in before.iter().zip([first, second]) {
+            assert_eq!(old.fields["position"], new.fields["position"]);
+        }
+        let mut edit = super::NoteDraft::editing(check.edits.get("N").unwrap()).unwrap();
+        edit.text = "first again".into();
+        check.edits.accept_sticky(edit).unwrap();
+        assert_eq!(first.identity.id, "N-1");
+        check.revision = engine::file_revision(&check.source).unwrap();
+        store_drafts(&check);
+        reopen_note_drafts(&mut check, &pages);
+        assert!(
+            check
+                .edits
+                .document
+                .hold()
+                .as_ref()
+                .unwrap()
+                .snapshot()
+                .current
+                .is_some()
+        );
+        reread(&mut check);
+        save(&mut check);
+        let saved = PilotEdit::read_annotations(&check.source).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(
+            saved
+                .iter()
+                .any(|e| e.identity.pdf_ref.as_ref() == Some(&first_ref)
+                    && e.fields["contents"] == "first again")
+        );
+        assert!(
+            saved
+                .iter()
+                .any(|e| e.identity.pdf_ref.as_deref() == Some("5 0 R")
+                    && e.fields["contents"] == "second"
+                    && e.fields["replies"][0]["contents"] == "answer")
+        );
+
+        let selected = check.edits.get("N").unwrap();
+        assert_eq!(selected.fields["contents"], "first again");
+        assert_eq!(selected.identity.pdf_ref.as_ref(), Some(&first_ref));
+        check.edits.remove("N").unwrap();
+        check.revision = engine::file_revision(&check.source).unwrap();
+        store_drafts(&check);
+        reopen_note_drafts(&mut check, &pages);
+        assert!(
+            check
+                .edits
+                .document
+                .hold()
+                .as_ref()
+                .unwrap()
+                .snapshot()
+                .current
+                .is_some()
+        );
+        reread(&mut check);
+        assert_eq!(
+            check.edits.removed().collect::<Vec<_>>(),
+            [(0, super::compact_reference(&first_ref).unwrap())]
+        );
+        save(&mut check);
+        let saved = PilotEdit::read_annotations(&check.source).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].identity.pdf_ref.as_deref(), Some("5 0 R"));
+        assert_eq!(saved[0].fields["contents"], "second");
+        assert_eq!(saved[0].fields["replies"][0]["contents"], "answer");
+    }
+}
+
+fn remove_restored_note_without_restart(save_as: bool) {
+    let mut check = same_page_notes(&format!("direct-sticky-{save_as}"), "N");
+    let pages = boxes(&check);
+    check.edits.remove("N").unwrap();
+    check.edits.save(None, &check.revision, &pages).unwrap();
+    check.revision = engine::file_revision(&check.source).unwrap();
+    assert!(check.edits.undo());
+    save(&mut check);
+    let saved = PilotEdit::read_annotations(&check.source).unwrap();
+    assert_eq!(saved.len(), 2);
+    let first = saved.iter().find(|e| e.identity.id == "N-1").unwrap();
+    let selected = check.edits.get("N").unwrap();
+    assert_eq!(selected.fields["contents"], "first");
+    assert_eq!(selected.identity.pdf_ref, first.identity.pdf_ref);
+    assert!(first.identity.pdf_ref.is_some());
+    assert_ne!(first.identity.pdf_ref.as_deref(), Some("5 0 R"));
+    check.edits.remove("N").unwrap();
+    check.revision = engine::file_revision(&check.source).unwrap();
+    let copy = check.source.with_extension("copy.pdf");
+    check
+        .edits
+        .save(save_as.then_some(copy.as_path()), &check.revision, &pages)
+        .unwrap();
+    let output = if save_as {
+        assert_eq!(PilotEdit::read_annotations(&check.source).unwrap().len(), 2);
+        &copy
+    } else {
+        &check.source
+    };
+    let saved = PilotEdit::read_annotations(output).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].identity.pdf_ref.as_deref(), Some("5 0 R"));
+    assert_eq!(saved[0].fields["contents"], "second");
+    assert_eq!(saved[0].fields["replies"][0]["contents"], "answer");
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn recovered_same_name_notes_delete_the_restored_object_without_restart() {
+    remove_restored_note_without_restart(false);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn recovered_same_name_notes_delete_the_restored_object_in_save_as() {
+    remove_restored_note_without_restart(true);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn recovered_same_name_notes_withhold_only_the_unproven_deletion() {
+    for proven in [false, true] {
+        let mut check = check_pdf(&format!("note-delete-{proven}"), |path| {
+            numbered_with_notes(path, 2, None, &[1]);
+        });
+        if proven {
+            run(
+                &mut check,
+                PageOp::Move {
+                    pages: vec![1],
+                    insert_at: 0,
+                },
+            )
+            .unwrap();
+            assert_eq!(check.edits.get("marker-1").unwrap().page_index, 0);
+        } else {
+            // What the draft knew before this object was reused on another page.
+            let mut old = PilotEdit::read_annotations(&check.source).unwrap();
+            old[0].page_index = 0;
+            check.edits.import(old, &check.revision).unwrap();
+        }
+        let pages = boxes(&check);
+        check.edits.remove("marker-1").unwrap();
+        add_sticky(&mut check.edits, pages[0], 160., "other edit");
+        store_drafts(&check);
+        reopen_note_drafts(&mut check, &pages);
+        let read = PilotEdit::read_annotations(&current(&check)).unwrap();
+        let notice = check
+            .edits
+            .import_with_pages(read, &check.revision, &pages)
+            .unwrap();
+        assert_eq!(notice.unmatched, !proven);
+        assert_eq!(check.edits.removed().count(), usize::from(proven));
+        save(&mut check);
+        let saved = PilotEdit::read_annotations(&check.source).unwrap();
+        assert_eq!(saved.len(), if proven { 1 } else { 2 });
+        assert!(saved.iter().any(|e| e.fields["contents"] == "other edit"));
+        assert_eq!(
+            saved
+                .iter()
+                .any(|e| e.page_index == 1 && e.fields["contents"] == "Preserve 1"),
+            !proven
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn recovered_same_name_notes_keep_one_new_note_edited_during_save() {
+    let mut check = check("one-note-during-save", 1);
+    let pages = boxes(&check);
+    add_sticky(&mut check.edits, pages[0], 120., "first");
+    let ticket = check
+        .edits
+        .begin_save(None, &check.revision, pages.clone(), false)
+        .unwrap();
+    let mut edit = super::NoteDraft::editing(check.edits.live().next().unwrap()).unwrap();
+    edit.text = "later".into();
+    check.edits.accept_sticky(edit).unwrap();
+    carry_notes(&ticket.during(), &check.edits, &Default::default());
+    check.edits.finish_save(ticket.run()).unwrap();
+    let written = PilotEdit::read_annotations(&check.source).unwrap();
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0].fields["contents"], "first");
+    reopen_note_drafts(&mut check, &pages);
+    reread(&mut check);
+    assert_eq!(check.edits.live().count(), 1);
+    save(&mut check);
+    let saved = PilotEdit::read_annotations(&check.source).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].identity.pdf_ref, written[0].identity.pdf_ref);
+    assert_eq!(saved[0].fields["contents"], "later");
+}
+
+fn write_note_pair(path: &Path, exchanged: bool, named: bool) {
+    let name = if named { "/NM (A)" } else { "" };
+    let a = format!(
+        "<< /Type /Annot /Subtype /Text /Rect [40 40 60 60] {name} /C [1 1 0] /Contents (alpha) >>"
+    );
+    let a = a.as_str();
+    let b = "<< /Type /Annot /Subtype /Text /Rect [80 80 100 100] /NM (B) /C [1 1 0] /Contents (beta) >>";
+    let (order, fifth, sixth) = if exchanged {
+        ("6 0 R 5 0 R", b, a)
+    } else {
+        ("5 0 R 6 0 R", a, b)
+    };
+    let paint = "0 0 0 rg 10 10 20 20 re f";
+    write_pdf(
+        path,
+        vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Contents 4 0 R /Annots [{order}] >>"
+            ),
+            format!("<< /Length {} >>\nstream\n{paint}\nendstream", paint.len()),
+            fifth.into(),
+            sixth.into(),
+        ],
+    );
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn recovered_same_name_notes_never_follow_exchanged_objects_after_an_external_rewrite() {
+    use super::recovery;
+    use crate::store::directory::DocumentDirectory;
+    for delete in [false, true] {
+        let mut doc = check_pdf(&format!("swapped-notes-{delete}"), |path| {
+            write_note_pair(path, false, true)
+        });
+        let pages = boxes(&doc);
+        let original = doc.edits.get("A").unwrap();
+        assert_eq!(original.identity.pdf_ref.as_deref(), Some("5 0 R"));
+        if delete {
+            doc.edits.remove("A").unwrap();
+            add_sticky(&mut doc.edits, pages[0], 155., "independent");
+        } else {
+            let mut edit = super::NoteDraft::editing(original).unwrap();
+            edit.text = "new alpha".into();
+            doc.edits.accept_sticky(edit).unwrap();
+        }
+        crate::store::fsio::NO_CLONE.set(true);
+        store_drafts(&doc);
+        doc.edits
+            .keep_copy_with(|_, _| false, recovery::pages(&doc.source));
+        crate::store::fsio::NO_CLONE.set(false);
+        let store = doc.edits.document.store.clone().unwrap();
+        let id = doc.edits.directory_id().unwrap();
+        let source = doc.source.clone();
+        drop(doc);
+        let replacement = source.with_extension("replacement.pdf");
+        write_note_pair(&replacement, true, true);
+        fs::rename(replacement, &source).unwrap();
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        assert!(directory.snapshot().current.is_none());
+        assert!(directory.snapshot().opened_marks().is_some());
+        let (mut recovered, _) = PilotEdit::recover(
+            source.clone(),
+            &store,
+            directory,
+            "tab",
+            recovery::pages(&source),
+        )
+        .unwrap();
+        assert!(recovered.changed_since_crash());
+        let revision = engine::file_revision(&source).unwrap();
+        let read = PilotEdit::read_annotations(&source).unwrap();
+        let notice = recovered
+            .import_with_pages(read, &revision, &pages)
+            .unwrap();
+        let output = match recovered.save(None, &revision, &pages) {
+            Ok(_) => source.clone(),
+            Err(error) => {
+                assert_eq!(error.code, "conflict", "{error}");
+                let copy = source.with_extension("copy.pdf");
+                recovered.save(Some(&copy), &revision, &pages).unwrap();
+                copy
+            }
+        };
+        let saved = PilotEdit::read_annotations(&output).unwrap();
+        assert!(
+            saved
+                .iter()
+                .any(|e| e.identity.pdf_ref.as_deref() == Some("5 0 R")
+                    && e.fields["contents"] == "beta")
+        );
+        assert!(
+            saved
+                .iter()
+                .any(|e| e.identity.pdf_ref.as_deref() == Some("6 0 R")
+                    && e.fields["contents"] == "alpha")
+        );
+        let wanted = if delete { "independent" } else { "new alpha" };
+        assert_eq!(
+            saved
+                .iter()
+                .filter(|e| e.fields["contents"] == wanted)
+                .count(),
+            1
+        );
+        assert_eq!(saved.len(), 3);
+        assert_eq!(notice.unmatched, delete);
+    }
+}
+
+fn recover_with_metadata_only(exchanged: bool, delete: bool) {
+    use crate::store::{
+        directory::{DocumentDirectory, Init, Name},
+        publication::Destination,
+        witness,
+    };
+    let mut doc = check_pdf(&format!("metadata-note-{exchanged}-{delete}"), |path| {
+        write_note_pair(path, false, exchanged)
+    });
+    let pages = boxes(&doc);
+    let id = doc
+        .edits
+        .live()
+        .find(|e| e.identity.pdf_ref.as_deref() == Some("5 0 R"))
+        .unwrap()
+        .identity
+        .id
+        .clone();
+    if delete {
+        doc.edits.remove(&id).unwrap();
+        add_sticky(&mut doc.edits, pages[0], 155., "independent");
+    } else {
+        let mut edit = super::NoteDraft::editing(doc.edits.get(&id).unwrap()).unwrap();
+        edit.text = "new alpha".into();
+        doc.edits.accept_sticky(edit).unwrap();
+    }
+    // The same manifest as a first draft for which the drive did not answer.
+    let fact = witness::path_fact(&doc.source).unwrap().unwrap();
+    let store = doc.edits.document.store.clone().unwrap();
+    let directory = DocumentDirectory::create(
+        &store,
+        Name::File("book.pdf"),
+        None,
+        Init::Opened(&doc.source, fact.clone()),
+    )
+    .unwrap();
+    *doc.edits.document.hold() = Some(directory);
+    store_drafts(&doc);
+    let key = doc.edits.directory_id().unwrap();
+    let source = doc.source.clone();
+    drop(doc);
+    if exchanged {
+        let modified = fs::metadata(&source).unwrap().modified().unwrap();
+        write_note_pair(&source, true, true);
+        fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    }
+    assert_eq!(witness::path_fact(&source).unwrap().as_ref(), Some(&fact));
+    let directory = DocumentDirectory::open(&store, &key).unwrap();
+    assert!(directory.snapshot().current.is_none());
+    assert!(directory.snapshot().opened_content().is_none());
+    assert!(witness::content_fact(directory.snapshot().baseline.as_deref().unwrap()).is_none());
+    let (judged, _, metadata_only) = directory.judge_destination_to_show().unwrap();
+    assert_eq!(judged, Destination::Same(fact));
+    assert!(metadata_only);
+    let (mut recovered, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |i| {
+        pages.get(i as usize).copied()
+    })
+    .unwrap();
+    assert!(!recovered.changed_since_crash());
+    let revision = engine::file_revision(&source).unwrap();
+    let notice = recovered
+        .import_with_pages(
+            PilotEdit::read_annotations(&source).unwrap(),
+            &revision,
+            &pages,
+        )
+        .unwrap();
+    assert_eq!(notice.unmatched, exchanged && delete);
+    recovered.save(None, &revision, &pages).unwrap();
+    let saved = PilotEdit::read_annotations(&source).unwrap();
+    let at = |reference: &str, text: &str| {
+        saved.iter().any(|e| {
+            e.identity.pdf_ref.as_deref() == Some(reference) && e.fields["contents"] == text
+        })
+    };
+    assert_eq!(saved.len(), if exchanged { 3 } else { 2 });
+    if exchanged {
+        assert!(at("5 0 R", "beta") && at("6 0 R", "alpha"));
+    } else {
+        assert!(at("6 0 R", "beta"));
+        if !delete {
+            assert!(at("5 0 R", "new alpha"));
+        }
+    }
+    let expected = if delete { "independent" } else { "new alpha" };
+    assert_eq!(
+        saved
+            .iter()
+            .filter(|e| e.fields["contents"] == expected)
+            .count(),
+        1
+    );
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn recovered_same_name_notes_metadata_only_exchange_keeps_the_other_text() {
+    recover_with_metadata_only(true, false);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn recovered_same_name_notes_metadata_only_exchange_withholds_the_delete() {
+    recover_with_metadata_only(true, true);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn recovered_same_name_notes_metadata_only_unnamed_note_keeps_its_object() {
+    recover_with_metadata_only(false, false);
+    recover_with_metadata_only(false, true);
 }
