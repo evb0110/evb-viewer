@@ -1905,35 +1905,20 @@ impl Viewer {
                 &doc_output,
                 |viewer, _, SelectChanged(choice): &SelectChanged<DocOutputChoice>, cx| {
                     let choice = *choice;
-                    let opts = viewer.scan_options(cx);
-                    match choice {
-                        DocOutputChoice::Original => {
-                            if let Some(ui) = viewer.scan.controls_ui.as_mut() {
-                                ui.synced_doc_output = Some(DocOutputChoice::Original);
-                            }
-                            if !opts.preserve_original_quality {
-                                viewer.scan_edit(|o| o.preserve_original_quality = true, cx);
-                            }
-                        }
-                        other => {
-                            let Some(mode) = other.output_mode() else {
-                                return;
-                            };
-                            if let Some(ui) = viewer.scan.controls_ui.as_mut() {
-                                ui.synced_doc_output = Some(choice);
-                                ui.synced_doc_output_mode = mode;
-                            }
-                            if opts.preserve_original_quality || opts.output_mode != mode {
-                                viewer.scan_edit(
-                                    |o| {
-                                        o.preserve_original_quality = false;
-                                        o.output_mode = mode;
-                                    },
-                                    cx,
-                                );
-                            }
+                    let mode = choice.output_mode();
+                    if let Some(ui) = viewer.scan.controls_ui.as_mut() {
+                        ui.synced_doc_output = Some(choice);
+                        if let Some(mode) = mode {
+                            ui.synced_doc_output_mode = mode;
                         }
                     }
+                    viewer.scan_edit(
+                        |o| match mode {
+                            Some(mode) => o.set_document_output(mode),
+                            None => o.preserve_original_quality = true,
+                        },
+                        cx,
+                    );
                 },
             ));
             subs.push(cx.subscribe(
