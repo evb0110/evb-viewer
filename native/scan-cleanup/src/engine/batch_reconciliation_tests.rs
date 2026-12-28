@@ -604,3 +604,26 @@ fn only_certified_spread_cuts_anchor_the_cohort_corridor() {
         }
     }
 }
+
+#[test]
+fn a_divider_proposal_cannot_supply_its_own_book_evidence() {
+    let mut pages = [abstaining(0.5); 6];
+    // A newspaper of ambiguous full-height rules has no independent gutters.
+    assert!(reconcile_classification_batch(&pages, MANIFEST_RECONCILIATION_POLICY).is_empty());
+    pages[..4].fill(spread_at(0.5));
+    for basis in [
+        LayoutDecisionBasis::CohortReconciled,
+        LayoutDecisionBasis::ExplicitOverride,
+        LayoutDecisionBasis::LocalEvidence,
+    ] {
+        pages[3].tier1_basis = basis;
+        let actions = reconcile_classification_batch(&pages, MANIFEST_RECONCILIATION_POLICY);
+        let PageReconciliation::Rerun { prior, .. } = change_of(&actions, 4) else {
+            panic!("expected a cohort rerun")
+        };
+        assert_eq!(
+            prior.cutter_corridor.is_some(),
+            basis == LayoutDecisionBasis::LocalEvidence
+        );
+    }
+}
