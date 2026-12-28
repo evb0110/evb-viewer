@@ -4041,9 +4041,9 @@ impl Viewer {
                         .filter(|path| shown.iter().any(|row| &row.path == path))
                 })
                 .or_else(|| shown.first().map(|row| row.path.clone()));
-            let edited_row = rename.as_ref().and_then(|r| {
-                shown.binary_search_by(|row| row.path.cmp(&r.path)).ok()
-            });
+            let edited_row = rename
+                .as_ref()
+                .and_then(|r| shown.binary_search_by(|row| row.path.cmp(&r.path)).ok());
             let list = uniform_list("bookmarks-rows", count, {
                 let shown = shown.clone();
                 let focus = focus.clone();
@@ -4559,12 +4559,17 @@ impl Viewer {
                                     .pl(px((15. + indent) * scale))
                                     .pr(px(15. * scale))
                                     .child(entry)
-                                    .when_some(rename.as_ref().filter(|_| offscreen && index == first), |row, r| {
-                                        // A virtualized editor has no hitbox: every press is outside.
-                                        row.child(div().absolute().size(px(0.)).on_mouse_down_out(
-                                            leave(entity.clone(), r.field.clone()),
-                                        ))
-                                    })
+                                    .when_some(
+                                        rename.as_ref().filter(|_| offscreen && index == first),
+                                        |row, r| {
+                                            // A virtualized editor has no hitbox: every press is outside.
+                                            row.child(
+                                                div().absolute().size(px(0.)).on_mouse_down_out(
+                                                    leave(entity.clone(), r.field.clone()),
+                                                ),
+                                            )
+                                        },
+                                    )
                                     .into_any_element(),
                             )
                         })
@@ -6694,7 +6699,10 @@ mod tests {
                 let (_, edits) = v.edit_snapshot().unwrap();
                 assert_eq!(edits.can_undo(), changed);
                 let title = &edits.metadata().bookmarks.as_ref().unwrap()[0]["title"];
-                assert_eq!(title.as_str(), Some(if changed { "New title" } else { "A" }));
+                assert_eq!(
+                    title.as_str(),
+                    Some(if changed { "New title" } else { "A" })
+                );
             });
             cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
         }
