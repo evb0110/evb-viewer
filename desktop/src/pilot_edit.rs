@@ -4175,7 +4175,13 @@ impl SaveTicket {
             if let Err(error) = removed {
                 log::warn!("Cannot remove what an earlier Save left: {error}");
             }
-            let admission = admit_save(directory, save_as.as_deref(), &save_as_expected);
+            // With working bytes, for_save keeps the slot. Admission in publish
+            // then precedes all source access, without a second drive probe.
+            let admission = if directory.snapshot().current.is_some() {
+                Ok(())
+            } else {
+                admit_save(directory, save_as.as_deref(), &save_as_expected)
+            };
             (directory.id().to_owned(), files, admission)
         });
         let (mut slot, proof) = match &ready {
