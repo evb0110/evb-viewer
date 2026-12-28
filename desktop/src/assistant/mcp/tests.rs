@@ -1568,6 +1568,13 @@ fn reject_child(child: Value) {
     let result = update(child);
     assert_eq!(*fake.bookmarks.lock().unwrap(), items, "{result}");
     assert_eq!(result["isError"], true, "{result}");
+    assert!(
+        result["structuredContent"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Child 1"),
+        "{result}"
+    );
     assert_eq!(*fake.view.lock().unwrap(), before);
     assert!(fake.applied.lock().unwrap().is_empty());
     let good = update(json!({"title":"Heading","items":[{"title":"G","page":4}]}));
