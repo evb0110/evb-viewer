@@ -748,3 +748,94 @@ fn remove_files<const N: usize>(paths: [&PathBuf; N]) {
         let _ = fs::remove_file(path);
     }
 }
+
+#[test]
+fn relative_tiff_density_preserves_shape() {
+    use tiff::encoder::{colortype, Rational, TiffEncoder};
+    use tiff::tags::{ResolutionUnit, Tag};
+    for orientation in [1u16, 6] {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let mut enc = TiffEncoder::new(&mut bytes).unwrap();
+        let mut im = enc.new_image::<colortype::Gray8>(6, 2).unwrap();
+        im.encoder()
+            .write_tag(Tag::Orientation, orientation)
+            .unwrap();
+        im.resolution_unit(ResolutionUnit::None);
+        im.x_resolution(Rational { n: 200, d: 1 });
+        im.y_resolution(Rational { n: 100, d: 1 });
+        im.write_data(&[128; 12]).unwrap();
+        let mut data = bytes.into_inner();
+        for absent in [false, true] {
+            if absent {
+                let pos = data
+                    .windows(8)
+                    .position(|w| w == [40, 1, 3, 0, 1, 0, 0, 0])
+                    .unwrap();
+                data[pos] = 41;
+            }
+            let pdf = write_pdf(
+                Vec::new(),
+                [image_bytes("ratio.tif", &data)],
+                &PdfBuildOptions::default(),
+                |_| {},
+            )
+            .unwrap();
+            let size = if orientation == 1 {
+                "3.0000 2.0000"
+            } else {
+                "2.0000 3.0000"
+            };
+            assert!(String::from_utf8_lossy(&pdf).contains(&format!("/MediaBox [0 0 {size}]")));
+        }
+    }
+}
+
+#[test]
+fn jp2_capture_precedes_display_and_keeps_colour() {
+    for icc in [false, true] {
+        let mut data = valid_rgb_jp2();
+        let mut boxes = Vec::new();
+        if icc {
+            let profile = include_bytes!("../../../hayro-jpeg2000/assets/ProPhoto-v2-micro.icc");
+            boxes.extend_from_slice(&(11 + profile.len() as u32).to_be_bytes());
+            boxes.extend_from_slice(b"colr\x02\0\0");
+            boxes.extend_from_slice(profile);
+        } else {
+            boxes.extend_from_slice(&data[62..77]);
+        }
+        let count = if icc { 2u32 } else { 1 };
+        boxes.extend_from_slice(&(8 + 18 * count).to_be_bytes());
+        boxes.extend_from_slice(b"res ");
+        for kind in [b"resd", b"resc"].into_iter().take(count as usize) {
+            boxes.extend_from_slice(&18u32.to_be_bytes());
+            boxes.extend_from_slice(kind);
+            boxes.extend_from_slice(&[
+                0,
+                20,
+                0,
+                1,
+                0,
+                10,
+                0,
+                1,
+                3,
+                if kind == b"resc" { 3 } else { 2 },
+            ]);
+        }
+        data[32..36].copy_from_slice(&(30 + boxes.len() as u32).to_be_bytes());
+        data.splice(62..77, boxes);
+        let pdf = write_pdf(
+            Vec::new(),
+            [image_bytes("scan.jp2", &data)],
+            &PdfBuildOptions::default(),
+            |_| {},
+        )
+        .unwrap();
+        assert!(pdf.windows(data.len()).any(|w| w == data));
+        let text = String::from_utf8_lossy(&pdf);
+        let width = if icc { "0.2835" } else { "2.8346" };
+        assert!(text.contains(&format!("/MediaBox [0 0 {width} 0.1417]")));
+        assert_eq!(text.contains("/ICCBased"), icc);
+        assert!(!text.contains("/ColorSpace /DeviceRGB"));
+    }
+}

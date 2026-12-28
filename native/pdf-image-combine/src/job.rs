@@ -52,11 +52,7 @@ fn decoded_image_weight(
     #[cfg(not(target_family = "wasm"))]
     {
         if name_has_extension(name, &["tif", "tiff"]) {
-            let (weight, profile_bytes) =
-                tiff_io::probe_tiff_decoded_bytes(data, tiff_io::DEFAULT_MAX_TIFF_FRAMES);
-            // A small TIFF may reference the same ICC data in many frames.
-            // Stream such a book rather than retain copies beyond the batch budget.
-            return (profile_bytes == 0 || weight <= budget_bytes).then_some(weight);
+            return tiff_io::probe_single_tiff_weight(data, budget_bytes);
         }
         let ext = Path::new(name)
             .extension()
@@ -186,21 +182,6 @@ pub fn write_images(
                             "webp", &data, max_pixels, None,
                         )?;
                         Ok(vec![(page, rotation)])
-                    } else if name_has_extension(name, &["tif", "tiff"]) {
-                        let mut pages = Vec::new();
-                        tiff_io::visit_tiff_pdf_pages_from_reader(
-                            std::io::Cursor::new(data),
-                            name,
-                            max_pixels,
-                            None,
-                            tiff_io::DEFAULT_MAX_TIFF_FRAMES,
-                            None,
-                            |page| {
-                                pages.push((page, 0));
-                                Ok(())
-                            },
-                        )?;
-                        Ok(pages)
                     } else {
                         let mut pages = Vec::new();
                         image::visit_image_pages_from_loaded_file_bytes(

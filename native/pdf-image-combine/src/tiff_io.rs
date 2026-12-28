@@ -329,33 +329,26 @@ fn flate_worst_case_overhead(raw_bytes: u64) -> u64 {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn probe_tiff_decoded_bytes(bytes: &[u8], max_tiff_frames: usize) -> (u64, u64) {
-    if verify_tiff_ifd_chain(&mut Cursor::new(bytes), "in-memory TIFF", max_tiff_frames).is_err() {
-        return (bytes.len() as u64, 0);
+pub(crate) fn probe_single_tiff_weight(bytes: &[u8], budget: u64) -> Option<u64> {
+    // Workers retain their entire result. Only admit a single frame here.
+    if verify_tiff_ifd_chain(
+        &mut Cursor::new(bytes),
+        "in-memory TIFF",
+        DEFAULT_MAX_TIFF_FRAMES,
+    )
+    .ok()?
+        != 1
+    {
+        return None;
     }
-    let Ok(mut decoder) = Decoder::new(BufReader::new(Cursor::new(bytes))) else {
-        return (bytes.len() as u64, 0);
-    };
-    let mut max_frame = bytes.len() as u64;
-    let mut profile_total = 0u64;
-    let mut frames = 0usize;
-    while frames < max_tiff_frames {
-        let Ok((width, height)) = decoder.dimensions() else {
-            break;
-        };
-        let orientation = read_tiff_orientation(&mut decoder);
-        let Ok(color_type) = resolve_tiff_pdf_color_type(&mut decoder) else {
-            break;
-        };
-        let decoded = estimate_tiff_frame_decode_bytes(width, height, color_type, orientation);
-        max_frame = max_frame.max(decoded);
-        profile_total = profile_total.saturating_add(tiff_profile_len(&mut decoder));
-        frames += 1;
-        if !decoder.more_images() || decoder.next_image().is_err() {
-            break;
-        }
-    }
-    (max_frame.saturating_add(profile_total), profile_total)
+    let mut decoder = Decoder::new(BufReader::new(Cursor::new(bytes))).ok()?;
+    let (width, height) = decoder.dimensions().ok()?;
+    let orientation = read_tiff_orientation(&mut decoder);
+    let color_type = resolve_tiff_pdf_color_type(&mut decoder).ok()?;
+    let decoded = estimate_tiff_frame_decode_bytes(width, height, color_type, orientation);
+    let profile = tiff_profile_len(&mut decoder);
+    let weight = decoded.max(bytes.len() as u64).saturating_add(profile);
+    (profile == 0 || weight <= budget).then_some(weight)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -687,10 +680,9 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
 
         let (width, height) = decoder.dimensions()?;
         let orientation = read_tiff_orientation(&mut decoder);
-        let (dpi_x, dpi_y) = read_tiff_dpi_axes(&mut decoder, orientation).unwrap_or_else(|| {
-            let dpi = f64::from(default_dpi.unwrap_or(DEFAULT_DPI));
-            (dpi, dpi)
-        });
+        let dpi = f64::from(default_dpi.unwrap_or(DEFAULT_DPI));
+        let (dpi_x, dpi_y) =
+            read_tiff_dpi_axes(&mut decoder, orientation, dpi).unwrap_or((dpi, dpi));
         let color_type = resolve_tiff_pdf_color_type(&mut decoder)?;
         assert_pixel_limit(width, height, frame_pixel_limit(color_type, max_pixels))
             .map_err(|err| crate::too_large_error(format!("{source_label}: {err}")))?;
@@ -1700,32 +1692,39 @@ fn orient_tiff_pixels(
 fn read_tiff_dpi_axes<R: Read + Seek>(
     decoder: &mut Decoder<R>,
     orientation: u16,
+    nominal: f64,
 ) -> Option<(f64, f64)> {
-    let scale = match decoder
-        .find_tag_unsigned::<u16>(Tag::ResolutionUnit)
-        .ok()
-        .flatten()
-        .unwrap_or(2)
-    {
-        2 => 1.0,
-        3 => CM_PER_INCH,
-        _ => return None,
-    };
+    let unit = decoder.find_tag_unsigned::<u16>(Tag::ResolutionUnit).ok()?;
     let mut resolution = |tag| {
         decoder
             .find_tag(tag)
             .ok()
             .flatten()
             .and_then(tiff_resolution_value_to_f64)
-            .map(|value| value * scale)
-            .filter(|dpi| (0.5..=f64::from(u32::MAX)).contains(dpi))
+            .filter(|v| v.is_finite() && *v > 0.0)
     };
-    match (resolution(Tag::XResolution), resolution(Tag::YResolution)) {
-        (Some(x), Some(y)) if swaps_tiff_axes(orientation) => Some((y, x)),
-        (Some(x), Some(y)) => Some((x, y)),
-        (Some(dpi), None) | (None, Some(dpi)) => Some((dpi, dpi)),
-        (None, None) => None,
-    }
+    let x = resolution(Tag::XResolution);
+    let y = resolution(Tag::YResolution);
+    let (x, y) = match (unit, x, y) {
+        (Some(1) | None, Some(x), Some(y)) if x != y => (nominal * x / y, nominal),
+        (Some(2 | 3) | None, x, y) => {
+            let scale = if unit == Some(3) { CM_PER_INCH } else { 1.0 };
+            let absolute = |v: f64| {
+                (0.5..=f64::from(u32::MAX))
+                    .contains(&(v * scale))
+                    .then_some(v * scale)
+            };
+            let x = x.and_then(absolute);
+            let y = y.and_then(absolute);
+            (x.or(y)?, y.or(x)?)
+        }
+        _ => return None,
+    };
+    Some(if swaps_tiff_axes(orientation) {
+        (y, x)
+    } else {
+        (x, y)
+    })
 }
 
 /// Reads a 1-bit frame as PBM rows, in which a set bit is a black pixel.

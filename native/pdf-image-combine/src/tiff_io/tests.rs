@@ -546,7 +546,7 @@ fn an_axis_resolution_below_one_dpi_takes_the_other_axis() {
         image.y_resolution(y);
         image.write_data(&[0]).unwrap();
         let mut decoder = Decoder::new(std::io::Cursor::new(bytes.into_inner())).unwrap();
-        read_tiff_dpi_axes(&mut decoder, 1)
+        read_tiff_dpi_axes(&mut decoder, 1, f64::from(crate::DEFAULT_DPI))
     };
     let below_one = || Rational { n: 2, d: 5 };
 
