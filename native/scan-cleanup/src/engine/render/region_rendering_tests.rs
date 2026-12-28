@@ -2281,3 +2281,134 @@ fn facing_page_proof_handles_diagonal_unrelated_moved_divider_and_tilted_page() 
         "table rule crossing cut on tilted page must stay preserved (kept {tilted_rule})"
     );
 }
+
+#[test]
+fn skipping_unused_or_identity_content_transforms_preserves_render_output() {
+    fn render<const REFERENCE: bool>(
+        source: &GrayImage,
+        mask: &BinaryImage,
+        options: &CleanupOptions,
+        kind: blankness_policy::LeafKind,
+    ) -> RegionSemanticOutput {
+        let split = crate::split::single_page(source.width(), source.height());
+        run_with_content_transforms::<REFERENCE>(Input {
+            source,
+            routing_source: source,
+            routing_paper_reference: &std::sync::OnceLock::new(),
+            normalized: source,
+            analysis_normalized: source,
+            analysis_scale_x: 1.0,
+            analysis_scale_y: 1.0,
+            canonical_routing_sample: source,
+            canonical_leaf_source: source,
+            canonical_routing_dpi: options.dpi,
+            calibration: PageCalibration::estimate(source, options.dpi, CalibrationConfig::default()),
+            color_source: None,
+            acquisition_edge_mask: Some(mask),
+            source_ownership_mask: None,
+            analysis_picture_mask: Some(mask),
+            faint_stroke_masks: [Some(mask), Some(mask)],
+            faint_core: None,
+            source_picture_mask: Some(mask),
+            halftone_zone_mask: None,
+            spatial_tone_mask: None,
+            chroma_picture_mask: None,
+            tone_picture_mask: Some(mask),
+            preserve_confirmed_photo_tones: false,
+            use_soft_alpha_foreground: false,
+            tone_preservation_alpha: None,
+            text_mask: None,
+            text_vicinity_mask: None,
+            trusted_foreground_mask: None,
+            options,
+            resolved_output_mode: options.output_mode.into(),
+            source_page_index: 0,
+            split: &split,
+            spread_plan: None,
+            spread_plan_at_dpi: &|_| None,
+            region: Rect::new(0.0, 0.0, source.width() as f64, source.height() as f64),
+            half: PageHalf::Full,
+            kind,
+            create_mixed_layers: false,
+            create_mixed_composite: false,
+            render_policy: PageRenderPolicy::COMPLETE,
+            timings: &mut PageStageTimings::default(),
+        })
+        .unwrap()
+    }
+
+    for stride in [181, 184] {
+        // The odd width exercises packed mask padding; the second gray image
+        // has its own row padding, which the previous identity render stripped.
+        let mut source = GrayImage::with_stride(181, 151, stride, 238);
+        let mut mask = BinaryImage::new(181, 151);
+        for y in (24..126).step_by(12) {
+            for x in (28..153).filter(|x| x % 9 < 6) {
+                source.set(x, y, 35);
+                source.set(x, y + 1, 45);
+            }
+        }
+        for y in 5..15 {
+            for x in 5..15 {
+                mask.set(x, y, true);
+            }
+        }
+        let mut options = CleanupOptions {
+            layout: crate::LayoutMode::Single,
+            output_mode: OutputMode::Grayscale,
+            manual_skew_degrees: Some(0.0),
+            ..CleanupOptions::default()
+        };
+        for case in 0..4 {
+            let kind = if case == 3 {
+                blankness_policy::LeafKind::Blank
+            } else {
+                blankness_policy::LeafKind::Ordinary
+            };
+            if case == 1 {
+                options.automatic_content_boxes.full = Some(crate::NormalizedRect {
+                    x: 0.3,
+                    y: 0.3,
+                    width: 0.4,
+                    height: 0.4,
+                });
+                options.manual_skew_degrees = Some(1.75);
+            } else if case == 2 {
+                options.dewarp = Some(DewarpOptions {
+                    top_curve: vec![
+                        Point::new(10.0, 15.0),
+                        Point::new(90.0, 21.0),
+                        Point::new(170.0, 15.0),
+                    ],
+                    bottom_curve: vec![
+                        Point::new(10.0, 125.0),
+                        Point::new(90.0, 131.0),
+                        Point::new(170.0, 125.0),
+                    ],
+                    depth: 0.15,
+                });
+                options.rotation = OrthogonalRotation::Clockwise90;
+            } else if case == 3 {
+                options.automatic_content_boxes.full = None;
+            }
+            let reference = render::<true>(&source, &mask, &options, kind);
+            let candidate = render::<false>(&source, &mask, &options, kind);
+            assert_eq!(
+                reference.image, candidate.image,
+                "case {case}, stride {stride}"
+            );
+            assert_eq!(reference.color_image, candidate.color_image);
+            assert_eq!(reference.picture_mask, candidate.picture_mask);
+            assert_eq!(
+                reference.tone_preservation_alpha,
+                candidate.tone_preservation_alpha
+            );
+            assert!(reference.mixed_layers.is_none() && candidate.mixed_layers.is_none());
+            assert_eq!(reference.effectively_blank, candidate.effectively_blank);
+            assert_eq!(
+                serde_json::to_vec(&reference.metadata).unwrap(),
+                serde_json::to_vec(&candidate.metadata).unwrap(),
+            );
+        }
+    }
+}

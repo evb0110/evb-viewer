@@ -1723,6 +1723,7 @@ fn process_region_output(
 }
 
 pub(crate) struct TransformPreparationInput<'a, 'b> {
+    pub measure_content: bool,
     pub analysis_working: Cow<'b, GrayImage>,
     pub color_source: Option<&'a RgbImage>,
     pub analysis_acquisition_working: Option<BinaryImage>,
@@ -1755,10 +1756,11 @@ pub(crate) struct TransformPreparationOutput<'b> {
     pub effective_dewarp: Option<DewarpOptions>,
 }
 
-fn prepare_region_transforms<'b>(
+fn prepare_region_transforms<'b, const FORCE_CONTENT_TRANSFORMS: bool>(
     input: TransformPreparationInput<'_, 'b>,
 ) -> Result<TransformPreparationOutput<'b>, super::AnalysisError> {
     let TransformPreparationInput {
+        measure_content,
         analysis_working,
         color_source,
         analysis_acquisition_working,
@@ -1882,7 +1884,15 @@ fn prepare_region_transforms<'b>(
     } else {
         None
     };
-    let deskewed_analysis = if deskew.accepted {
+    // These analysis-space rasters serve only fresh content measurement. Keep
+    // transform/model validation and deskew metadata even when a recorded box
+    // or blank verdict makes the rasterization unnecessary.
+    let transform_content = FORCE_CONTENT_TRANSFORMS || measure_content;
+    let deskew_content = transform_content && deskew.accepted;
+    let non_identity = FORCE_CONTENT_TRANSFORMS || analysis_deskew_inverse != Affine::IDENTITY;
+    let deskewed_analysis = if deskew_content
+        && (non_identity || analysis_working.stride() != analysis_working.width())
+    {
         Cow::Owned(render_affine_gray(
             &analysis_working,
             analysis_working.width(),
@@ -1894,7 +1904,7 @@ fn prepare_region_transforms<'b>(
     };
     let deskew_mask = |mask: Option<BinaryImage>| {
         mask.map(|mask| {
-            if deskew.accepted {
+            if deskew_content && non_identity {
                 render_binary_mask(&mask, mask.width(), mask.height(), |point| {
                     Some(analysis_deskew_inverse.apply(point))
                 })
@@ -1933,31 +1943,35 @@ fn prepare_region_transforms<'b>(
             .and_then(|model| DewarpModel::from_options(model).ok())
     };
     let effective_dewarp = dewarp_model.as_ref().and(candidate_dewarp);
-    let dewarped_analysis = dewarp_model.as_ref().map(|model| {
-        let width = deskewed_analysis.width();
-        let height = deskewed_analysis.height();
-        let width_f64 = width.max(1) as f64;
-        let height_f64 = height.max(1) as f64;
-        let table = model.precompute_table(
-            width,
-            height,
-            |x| Some(x as f64 / width_f64),
-            |y| Some(y as f64 / height_f64),
-        );
-        crate::dewarp::rasterize_inverse_area_grid_with(
-            &deskewed_analysis,
-            width,
-            height,
-            |x, y| {
-                table
-                    .map_corner(x, y)
-                    .map(|mapped| Point::new(mapped.x * local_scale_x, mapped.y * local_scale_y))
-            },
-        )
-    });
+    let dewarped_analysis = dewarp_model
+        .as_ref()
+        .filter(|_| transform_content)
+        .map(|model| {
+            let width = deskewed_analysis.width();
+            let height = deskewed_analysis.height();
+            let width_f64 = width.max(1) as f64;
+            let height_f64 = height.max(1) as f64;
+            let table = model.precompute_table(
+                width,
+                height,
+                |x| Some(x as f64 / width_f64),
+                |y| Some(y as f64 / height_f64),
+            );
+            crate::dewarp::rasterize_inverse_area_grid_with(
+                &deskewed_analysis,
+                width,
+                height,
+                |x, y| {
+                    table
+                        .map_corner(x, y)
+                        .map(|mapped| Point::new(mapped.x * local_scale_x, mapped.y * local_scale_y))
+                },
+            )
+        });
     let dewarp_mask = |mask: Option<BinaryImage>| {
         dewarp_model
             .as_ref()
+            .filter(|_| transform_content)
             .and_then(|model| {
                 mask.as_ref().map(|mask| {
                     let (width, height) = (mask.width(), mask.height());
@@ -2002,6 +2016,7 @@ struct ContentDetectionInput<'a> {
     normalized: &'a GrayImage,
     options: &'a CleanupOptions,
     source_effectively_blank: bool,
+    resolved_content: Option<Rect>,
     calibration: PageCalibration,
     local_scale_x: f64,
     local_scale_y: f64,
@@ -2031,6 +2046,7 @@ fn detect_region_content(
         normalized,
         options,
         source_effectively_blank,
+        resolved_content,
         calibration,
         local_scale_x,
         local_scale_y,
@@ -2059,9 +2075,7 @@ fn detect_region_content(
             source_content_box: None,
             diagnostics: None,
         }
-    } else if let Some(manual) =
-        options.resolved_content_for(half, normalized.width(), normalized.height())
-    {
+    } else if let Some(manual) = resolved_content {
         let left = manual.x.clamp(0.0, working_width.saturating_sub(1) as f64);
         let top = manual.y.clamp(0.0, working_height.saturating_sub(1) as f64);
         let right = manual.right().clamp(left + 1.0, working_width as f64);
@@ -5541,6 +5555,12 @@ pub(crate) struct RegionSemanticOutput {
 }
 
 pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::AnalysisError> {
+    run_with_content_transforms::<false>(input)
+}
+
+fn run_with_content_transforms<const FORCE_CONTENT_TRANSFORMS: bool>(
+    input: Input<'_, '_>,
+) -> Result<RegionSemanticOutput, super::AnalysisError> {
     let Input {
         source,
         routing_source,
@@ -5616,6 +5636,13 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         local_scale_x,
         local_scale_y,
     } = region_preparation;
+    use blankness_policy::LeafKind;
+    let source_effectively_blank = matches!(kind, LeafKind::Blank);
+    let resolved_content = if source_effectively_blank {
+        None
+    } else {
+        options.resolved_content_for(half, normalized.width(), normalized.height())
+    };
     let TransformPreparationOutput {
         deskew,
         local_deskew_forward,
@@ -5628,7 +5655,8 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         faint_stroke_masks,
         dewarp_model,
         effective_dewarp,
-    } = prepare_region_transforms(TransformPreparationInput {
+    } = prepare_region_transforms::<FORCE_CONTENT_TRANSFORMS>(TransformPreparationInput {
+        measure_content: !source_effectively_blank && resolved_content.is_none(),
         analysis_working,
         color_source,
         analysis_acquisition_working,
@@ -5647,8 +5675,6 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         timings,
     })?;
     render_policy.check_canceled()?;
-    use blankness_policy::LeafKind;
-    let source_effectively_blank = matches!(kind, LeafKind::Blank);
     let mut detected = detect_region_content(ContentDetectionInput {
         content_analysis: &content_analysis,
         content_acquisition_mask: content_acquisition_mask.as_ref(),
@@ -5661,6 +5687,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         normalized,
         options,
         source_effectively_blank,
+        resolved_content,
         calibration,
         local_scale_x,
         local_scale_y,
