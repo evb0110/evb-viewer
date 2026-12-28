@@ -689,11 +689,7 @@ pub(super) fn inspect(root: &Path) -> Checked {
         checked.named.extend(stored.directories.values().cloned());
         // The old app removes a discarded document before it rewrites the window record, or only
         // its manifest while a reader holds the directory. Neither holds unsaved work for it.
-        for id in stored
-            .directories
-            .values()
-            .filter(|id| !ids.contains(*id))
-        {
+        for id in stored.directories.values().filter(|id| !ids.contains(*id)) {
             if !checked.unclaimed.contains(id) {
                 stderr_line!("evb-viewer-next: a window names document {id}, which is gone");
                 continue;
@@ -709,6 +705,7 @@ pub(super) fn inspect(root: &Path) -> Checked {
     if !checked.unread_windows.is_empty()
         || checked.unread_folders.contains(&root.join(WORKSPACES_DIR))
     {
+        // A record that cannot be read may name any of these. Nothing says that one was open.
         checked.settle_unclaimed();
     }
     checked

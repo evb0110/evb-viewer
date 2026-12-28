@@ -284,7 +284,11 @@ impl Stored {
     fn has_view(&self) -> bool {
         self.partial
             || !self.workspace.tabs.is_empty()
-            || self.workspace.not_reopened.as_ref().is_some_and(|lost| !lost.is_empty())
+            || self
+                .workspace
+                .not_reopened
+                .as_ref()
+                .is_some_and(|lost| !lost.is_empty())
     }
 
     /// Store inspection must distinguish a valid empty record from a broken one.
@@ -952,7 +956,12 @@ fn plan(
     for (owner, read) in found {
         match read {
             Ok(Some(stored)) => {
-                let tabs: BTreeSet<_> = stored.workspace.tabs.iter().map(|tab| tab.tab_id.clone()).collect();
+                let tabs: BTreeSet<_> = stored
+                    .workspace
+                    .tabs
+                    .iter()
+                    .map(|tab| tab.tab_id.clone())
+                    .collect();
                 let directories: BTreeSet<_> = if stored.has_view() {
                     BTreeSet::new()
                 } else {
@@ -1140,15 +1149,25 @@ fn plan(
         .into_iter()
         .filter_map(|(owner, (held, directories))| {
             if directories.iter().any(|id| {
-                !windows.iter().any(|stored| stored.directories.values().any(|found| found == id)) && unsaved(id)
+                !windows
+                    .iter()
+                    .any(|stored| stored.directories.values().any(|found| found == id))
+                    && unsaved(id)
             }) {
                 claim.taken.retain(|taken| taken != &owner);
                 claim.unreadable.push(owner);
                 return None;
             }
             let has_one = |stored: &Stored| {
-                stored.workspace.tabs.iter().any(|tab| held.contains(&tab.tab_id))
-                    || stored.directories.values().any(|id| directories.contains(id))
+                stored
+                    .workspace
+                    .tabs
+                    .iter()
+                    .any(|tab| held.contains(&tab.tab_id))
+                    || stored
+                        .directories
+                        .values()
+                        .any(|id| directories.contains(id))
             };
             let places = windows.iter().enumerate();
             let heirs = places.filter(|(_, stored)| has_one(stored));

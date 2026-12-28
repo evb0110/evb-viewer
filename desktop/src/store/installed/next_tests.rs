@@ -2814,10 +2814,19 @@ fn directory_only_checkpoint_survives_until_native_handoff() {
     checkpoints.write("heir", &heir).unwrap();
     // A crash after writing the replacement, before retiring the old owner.
     let after_crash = checkpoints.plan_claim().unwrap();
-    assert_eq!(after_crash.windows.iter().flat_map(|w| w.directories.values())
-        .filter(|id| *id == "spare").count(), 1);
+    assert_eq!(
+        after_crash
+            .windows
+            .iter()
+            .flat_map(|w| w.directories.values())
+            .filter(|id| *id == "spare")
+            .count(),
+        1
+    );
     assert_eq!(after_crash.heirs["directory-only"].len(), 1);
-    checkpoints.hand_over("directory-only", &["heir".into()]).unwrap();
+    checkpoints
+        .hand_over("directory-only", &["heir".into()])
+        .unwrap();
     assert!(!path.exists());
 }
 
