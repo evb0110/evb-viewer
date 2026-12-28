@@ -1,5 +1,21 @@
 //! The parts of the Windows clipboard that need no Windows (EVB Viewer).
 
+pub(crate) fn paste_formats(
+    count: i32,
+    mut next: impl FnMut(u32) -> u32,
+    text: u32,
+) -> impl Iterator<Item = u32> {
+    // GetClipboardData can make the owner render a large image synchronously.
+    let text_only = evb_pointer::clipboard::wanted() == evb_pointer::clipboard::Wanted::Text;
+    let mut format = 0;
+    (0..count)
+        .map(move |_| {
+            format = next(format);
+            format
+        })
+        .filter(move |&format| !text_only || format == text)
+}
+
 /// Calls `attempt` until it succeeds, at most `tries` times, with a `pause` between two calls.
 pub(crate) fn retried<T, E>(
     tries: u32,
@@ -62,6 +78,27 @@ pub(crate) fn convert_dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_text_paste_never_requests_picture_bytes() {
+        use evb_pointer::clipboard::Wanted;
+        const TEXT: u32 = 13;
+        const DIB: u32 = 8;
+        const FILES: u32 = 15;
+        for formats in [[TEXT, DIB, FILES], [DIB, FILES, TEXT]] {
+            let read = || {
+                let mut available = formats.into_iter();
+                paste_formats(3_i32, |_| available.next().unwrap(), TEXT).collect::<Vec<_>>()
+            };
+            assert_eq!(Wanted::Text.read(read), [TEXT]);
+            assert!(Wanted::Picture.read(read).contains(&DIB));
+            assert_eq!(read(), formats);
+        }
+        assert_eq!(
+            Wanted::Text.read(|| paste_formats(1, |_| DIB, TEXT).next()),
+            None
+        );
+    }
 
     /// A 1 x 1 picture with 32 bits and colour masks behind a header of `header_size` bytes.
     fn dib(header_size: u32, masks_after_header: bool) -> Vec<u8> {
