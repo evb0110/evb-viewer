@@ -9963,15 +9963,42 @@ impl<'a> ScanSource<'a> {
     pub fn allows_native_samples(&self) -> bool {
         !catalog_has_non_device_output_intent(&self.session.source().document)
     }
-    pub fn slice(&mut self, page: u32, max: usize) -> Result<Vec<u8>> {
-        use evb_pdf_reader::pdf_source::{
-            viewer::{appearances::ReaderSliceOptions, slice::read_selected_page_slice},
-            ViewerSourceSession,
-        };
-        let session = match &mut self.slices {
+    fn viewer(
+        &mut self,
+    ) -> Result<&mut evb_pdf_reader::pdf_source::ViewerSourceSession<ScanInput<'a>>> {
+        Ok(match &mut self.slices {
             Some(session) => session,
-            slot => slot.insert(ViewerSourceSession::persistent(self.data, self.len)?),
+            slot => slot.insert(evb_pdf_reader::pdf_source::ViewerSourceSession::persistent(
+                self.data, self.len,
+            )?),
+        })
+    }
+    /// Read positioned text without annotations or rasterizing a second time.
+    pub fn text_items(&mut self, page_number: u32) -> Result<serde_json::Value> {
+        use evb_pdf_reader::{pdf_source::viewer::data::ReaderQuery, viewer_text::TextOptions};
+        let session = self.viewer()?;
+        let options = TextOptions {
+            include_annotation_text: false,
+            apply_actual_text: true,
+            omit_unmapped_text: true,
+            count_unmapped_glyphs: true,
+            ..Default::default()
         };
+        let raw = session.execute_reader_query(
+            ReaderQuery::Text {
+                page_number,
+                options,
+            },
+            None,
+        );
+        session.finish_request();
+        Ok(serde_json::from_slice::<serde_json::Value>(&raw?)?["content"].take())
+    }
+    pub fn slice(&mut self, page: u32, max: usize) -> Result<Vec<u8>> {
+        use evb_pdf_reader::pdf_source::viewer::{
+            appearances::ReaderSliceOptions, slice::read_selected_page_slice,
+        };
+        let session = self.viewer()?;
         let slice = read_selected_page_slice(
             &session.source,
             session.len,

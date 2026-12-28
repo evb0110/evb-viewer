@@ -91,6 +91,16 @@ impl Start {
             .read(|cx| cx.global::<Session>().readers.holders(&self.files[index]))
     }
 
+    fn wait_for_hold(&mut self, index: usize) {
+        // The worker acquires its reader before the foreground task starts the expiry timer.
+        self.until("the row holds its file", |start| {
+            start
+                .view
+                .read(|cx| crate::application::ahead::held_for_test(&start.files[index], cx))
+        });
+        assert_eq!(self.holders(index), 2);
+    }
+
     /// Files are opened on a thread of their own.
     fn until(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -122,7 +132,7 @@ impl Start {
     fn rest_on_first(&mut self, mut readers: Vec<Opened>) -> Vec<Opened> {
         self.point_at(0);
         self.pass(80);
-        self.until("the rest opens the file", |start| start.holders(0) == 2);
+        self.wait_for_hold(0);
         drop(readers.remove(0));
         assert_eq!(self.holders(0), 1);
         readers
@@ -143,7 +153,7 @@ fn resting_on_a_recent_row_opens_its_file_unseen_until_the_mouse_moves_on(cx: &m
     start.point_at(1);
     assert_eq!(start.holders(0), 0);
     start.pass(80);
-    start.until("the second file", |start| start.holders(1) == 2);
+    start.wait_for_hold(1);
     start.leave();
     assert_eq!(start.holders(1), 1);
     assert_eq!(start.recent(), before);
@@ -186,7 +196,7 @@ fn the_button_going_down_does_not_wait_for_a_rest(cx: &mut TestAppContext) {
     start
         .view
         .simulate_mouse_down(row, gpui::MouseButton::Left, Modifiers::default());
-    start.until("the press opens the file", |start| start.holders(1) == 2);
+    start.wait_for_hold(1);
     drop(readers);
 }
 
