@@ -33,6 +33,7 @@ struct ResizeGrab {
 pub(super) struct Position {
     pub(super) anchor: Option<Point<f32>>,
     pub(super) size: Option<Size<Pixels>>,
+    automatic: Option<Point<f32>>,
     hovered: bool,
     visible: bool,
     more: Option<gpui::FocusHandle>,
@@ -155,8 +156,29 @@ impl Frame {
         point(self.clamp(origin).x, origin.y.round())
     }
 
+    fn held(&mut self, anchor: Point<f32>, reserved: &[Bounds<Pixels>]) -> Point<Pixels> {
+        let at = self.resolve(anchor);
+        let mut limit = self.page.bottom();
+        for r in reserved {
+            if r.top() > at.y && r.left() < at.x + self.size.width && r.right() > at.x {
+                limit = limit.min(r.top());
+            }
+        }
+        self.size.height = self
+            .size
+            .height
+            .min((limit - at.y - px(8.)).max(px(NOTE_MIN_HEIGHT)));
+        at
+    }
+
     // Use page coordinates vertically so scrolling cannot repack the cards.
-    fn place(mut self, marker: Point<Pixels>, occupied: &[Bounds<Pixels>]) -> Point<Pixels> {
+    fn place(
+        mut self,
+        marker: Point<Pixels>,
+        occupied: &[Bounds<Pixels>],
+        reserved: &[Bounds<Pixels>],
+        neighbours: &[Bounds<Pixels>],
+    ) -> Point<Pixels> {
         self.pane.origin.y = self.page.top();
         self.pane.size.height = self.page.size.height.max(self.size.height + px(16.));
         let fallback = self.opening_origin(marker);
@@ -171,40 +193,50 @@ impl Frame {
         let blocked = Bounds::centered_at(marker, size(px(28.), px(28.)));
         let top = self.pane.top() + gap;
         let bottom = self.pane.bottom() - gap - self.size.height;
-        for x in sides.into_iter().chain([
-            fallback.x,
-            self.pane.left() + gap,
-            self.pane.right() - gap - self.size.width,
-        ]) {
-            if x < self.pane.left() + gap || x + self.size.width > self.pane.right() - gap {
-                continue;
-            }
-            let mut y = top;
-            let mut closest = None;
-            let mut distance = f32::INFINITY;
-            let mut consider = |lo: Pixels, hi: Pixels| {
-                if lo > hi {
-                    return;
+        // Prefer free margins, then the page. Relax automatic collisions before manual ones.
+        for (occupied, margins) in [(occupied, true), (occupied, false), (reserved, false)] {
+            for x in sides.into_iter().chain([
+                fallback.x,
+                self.pane.left() + gap,
+                self.pane.right() - gap - self.size.width,
+            ]) {
+                if x < self.pane.left() + gap || x + self.size.width > self.pane.right() - gap {
+                    continue;
                 }
-                let at = fallback.y.clamp(lo, hi);
-                let d = f32::from(at - fallback.y).abs();
-                if d < distance {
-                    distance = d;
-                    closest = Some(point(x, at))
+                if margins && !sides.contains(&x) {
+                    continue;
                 }
-            };
-            for rect in occupied
-                .iter()
-                .filter(|r| r.left() < x + self.size.width + gap && r.right() + gap > x)
-            {
-                consider(y, (rect.top() - self.size.height - gap).min(bottom));
-                y = y.max(rect.bottom() + gap);
-            }
-            consider(y, bottom);
-            if let Some(at) = closest
-                && !Bounds::new(at, self.size).intersects(&blocked)
-            {
-                return at;
+                let mut y = top;
+                let mut closest = None;
+                let mut distance = f32::INFINITY;
+                let mut consider = |lo: Pixels, hi: Pixels| {
+                    if lo > hi {
+                        return;
+                    }
+                    let at = fallback.y.clamp(lo, hi);
+                    let d = f32::from(at - fallback.y).abs();
+                    if d < distance {
+                        distance = d;
+                        closest = Some(point(x, at))
+                    }
+                };
+                for rect in occupied
+                    .iter()
+                    .filter(|r| r.left() < x + self.size.width + gap && r.right() + gap > x)
+                {
+                    consider(y, (rect.top() - self.size.height - gap).min(bottom));
+                    y = y.max(rect.bottom() + gap);
+                }
+                consider(y, bottom);
+                if let Some(at) = closest
+                    && !Bounds::new(at, self.size).intersects(&blocked)
+                    && (!margins
+                        || !neighbours
+                            .iter()
+                            .any(|r| Bounds::new(at, self.size).intersects(r)))
+                {
+                    return at;
+                }
             }
         }
         fallback
@@ -330,19 +362,33 @@ impl Viewer {
                     let active = viewer.editor.active;
                     let mut occupied = Vec::with_capacity(viewer.editor.cards.len());
                     let mut front = None;
-                    for manual in [true, false] {
+                    let mut reserved = Vec::new();
+                    for pass in 0..3 {
                         for index in 0..viewer.editor.cards.len() {
                             let d = &viewer.editor.cards[index];
-                            if !d.note.sticky_note() || d.window.anchor.is_some() != manual {
+                            let priority = if d.window.anchor.is_some() {
+                                0
+                            } else if d.window.automatic.is_some()
+                                && d.field.focus_handle(cx).is_focused(window)
+                            {
+                                1
+                            } else {
+                                2
+                            };
+                            if !d.note.sticky_note() || priority != pass {
                                 continue;
                             }
                             let top = Some(d.id()) == active;
-                            let card = viewer.floating_note(index, &mut occupied, window, cx);
+                            let card =
+                                viewer.floating_note(index, &mut occupied, &reserved, window, cx);
                             if top {
                                 front = card
                             } else {
                                 layer = layer.children(card)
                             }
+                        }
+                        if pass == 1 {
+                            reserved.clone_from(&occupied);
                         }
                     }
                     layer = layer.children(front);
@@ -593,6 +639,7 @@ impl Viewer {
         &mut self,
         index: usize,
         occupied: &mut Vec<Bounds<Pixels>>,
+        reserved: &[Bounds<Pixels>],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -673,10 +720,24 @@ impl Viewer {
             let [a, _, c, _] = doc.note_marker_corners(&draft.note)?;
             a + (c - a) * 0.5
         };
-        let origin = draft.window.anchor.map_or_else(
-            || frame.place(marker_center, occupied),
-            |a| frame.resolve(a),
-        );
+        let focused = draft.field.focus_handle(cx).is_focused(window);
+        let mut frame = frame;
+        let origin = if let Some(a) = draft.window.anchor {
+            frame.resolve(a)
+        } else if focused && let Some(a) = draft.window.automatic {
+            frame.held(a, occupied)
+        } else {
+            let neighbours: Vec<_> = doc
+                .text
+                .placed_pages()
+                .filter(|n| *n != draft.note.page())
+                .filter_map(|n| doc.text.placement(n).map(|p| p.bounds))
+                .filter(|r| r.intersects(&pane))
+                .collect();
+            let at = frame.place(marker_center, occupied, reserved, &neighbours);
+            draft.window.automatic = Some(frame.anchor(at));
+            at
+        };
         let card_bounds = Bounds::new(origin, frame.size);
         occupied.insert(
             occupied.partition_point(|r| r.top() < origin.y),
@@ -686,7 +747,6 @@ impl Viewer {
             return None;
         }
         draft.window.visible = true;
-        let focused = draft.field.focus_handle(cx).is_focused(window);
         let paired = focused
             || draft.window.hovered
             || self.editor.note_tooltip.hovered.as_deref() == Some(draft.note.id());
@@ -1224,6 +1284,38 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn focus_stays_in_its_gap_while_typing() {
+        let mut frame = Frame {
+            pane: Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(500.))),
+            page: Bounds::new(point(px(320.), px(0.)), size(px(640.), px(500.))),
+            size: size(px(280.), px(140.)),
+        };
+        let first = Bounds::new(
+            frame.place(point(px(860.), px(160.)), &[], &[], &[]),
+            frame.size,
+        );
+        let marker = point(px(860.), px(400.));
+        let initial = frame.place(marker, &[first], &[], &[]);
+        frame.size.height = px(360.);
+        let grown = frame.held(frame.anchor(initial), &[first]);
+        assert_eq!(frame.size.height, px(140.));
+        assert_eq!(grown, initial);
+    }
+    #[test]
+    fn outside_margin_beats_facing_page() {
+        let frame = Frame {
+            pane: Bounds::new(point(px(0.), px(0.)), size(px(1570.), px(600.))),
+            page: Bounds::new(point(px(320.), px(0.)), size(px(620.), px(600.))),
+            size: size(px(280.), px(140.)),
+        };
+        let neighbour = Bounds::new(point(px(948.), px(0.)), frame.page.size);
+        let marker = point(px(860.), px(160.));
+        let at = frame.place(marker, &[], &[], &[neighbour]);
+        assert!(!Bounds::new(at, frame.size).intersects(&neighbour));
+        assert!(at.x + frame.size.width <= frame.page.left());
+    }
+
+    #[test]
     fn crowded_notes_use_both_margins_and_follow_their_page() {
         let mut frame = Frame {
             page: Bounds::new(point(px(320.), px(90.)), size(px(640.), px(700.))),
@@ -1234,7 +1326,7 @@ mod tests {
             let marker = frame.page.center();
             let mut cards = Vec::new();
             for _ in 0..8 {
-                let at = frame.place(marker, &cards);
+                let at = frame.place(marker, &cards, &[], &[]);
                 let card = Bounds::new(at, frame.size);
                 assert!(!card.intersects(&frame.page), "{card:?}");
                 assert!(cards.iter().all(|other| !other.intersects(&card)));
