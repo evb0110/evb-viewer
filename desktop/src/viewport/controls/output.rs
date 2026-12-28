@@ -57,13 +57,10 @@ fn image_format_options() -> Vec<SelectOption<Format>> {
     ]
 }
 
-fn page_metrics_from_boxes(
-    pages: &[crate::layout::PageBox],
-    fallback_dpi: u32,
-) -> Option<Vec<PageMetric>> {
+fn page_metrics_from_boxes(pages: &[crate::layout::PageBox]) -> Option<Vec<PageMetric>> {
     let metrics: Vec<PageMetric> = pages
         .iter()
-        .filter_map(|page| {
+        .map(|page| {
             let w = page.view_box[2];
             let h = page.view_box[3];
             if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
@@ -72,15 +69,15 @@ fn page_metrics_from_boxes(
             let dpi = if page.user_unit.is_finite() && page.user_unit > 0.0 {
                 (72.0 / page.user_unit).round() as u32
             } else {
-                fallback_dpi
+                0
             };
             Some(PageMetric {
                 width: w.trunc() as u32,
                 height: h.trunc() as u32,
-                dpi: dpi.max(1),
+                dpi,
             })
         })
-        .collect();
+        .collect::<Option<_>>()?;
     (!metrics.is_empty()).then_some(metrics)
 }
 
@@ -783,10 +780,7 @@ impl Viewer {
                         djvu.outline
                             .as_ref()
                             .is_some_and(|outline| !outline.is_empty()),
-                        page_metrics_from_boxes(
-                            &doc.pages,
-                            djvu.source_dpi.unwrap_or(djvu_convert::DEFAULT_SOURCE_DPI),
-                        ),
+                        page_metrics_from_boxes(&doc.pages),
                     ),
                     _ => (None, false, None),
                 },
@@ -3309,7 +3303,13 @@ mod tests {
             rotation: 0,
             user_unit: 72.0 / 300.0,
         };
-        let metrics_1000 = page_metrics_from_boxes(&vec![page; 1000], 300).unwrap();
+        // Never shift another page's resolution into the missing position.
+        let invalid = crate::layout::PageBox {
+            view_box: [0.; 4],
+            ..page
+        };
+        assert!(page_metrics_from_boxes(&[invalid, page]).is_none());
+        let metrics_1000 = page_metrics_from_boxes(&vec![page; 1000]).unwrap();
         let src_1000 = djvu_convert::estimate_source(1000, 300, Some(&metrics_1000), None);
         assert_eq!(src_1000.source_pixels, 8_000_000_000);
         assert_eq!(src_1000.recommended_subsample, 1);
@@ -3317,7 +3317,7 @@ mod tests {
         assert!(djvu_convert::preset_allowed(src_1000, Conversion::Half));
         assert!(djvu_convert::preset_allowed(src_1000, Conversion::Quarter));
 
-        let metrics_1001 = page_metrics_from_boxes(&vec![page; 1001], 300).unwrap();
+        let metrics_1001 = page_metrics_from_boxes(&vec![page; 1001]).unwrap();
         let src_1001 = djvu_convert::estimate_source(1001, 300, Some(&metrics_1001), None);
         assert_eq!(src_1001.source_pixels, 8_008_000_000);
         assert_eq!(src_1001.recommended_subsample, 2);
