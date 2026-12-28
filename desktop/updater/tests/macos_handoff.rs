@@ -1158,7 +1158,11 @@ fn a_native_version_after_electron_starts_clean_and_can_update_again() {
             fixture::recover(&case.stage),
             acknowledge_launch(&case.stage, &elsewhere, later),
         ] {
-            assert_eq!(result.unwrap(), Recovery::Pending { phase }, "{receipt:?}");
+            if receipt == Some(r#"{"version":"0.1.3"}"#) {
+                assert!(matches!(result.unwrap(), Recovery::Obstructed(_)));
+            } else {
+                assert_eq!(result.unwrap(), Recovery::Pending { phase }, "{receipt:?}");
+            }
         }
         case.version(&case.target, later);
         case.version(&case.stage.join("swap.app"), OLD);
@@ -1464,12 +1468,10 @@ fn unreadable_ack_keeps_both_bundles_until_recovery_can_read_it() {
     decide(&mut child, "commit");
     assert_eq!(child.wait().unwrap().code(), Some(12));
     assert_eq!(case.phase(), Phase::Launched);
-    assert_eq!(
+    assert!(matches!(
         fixture::recover(&case.stage).unwrap(),
-        Recovery::Pending {
-            phase: Phase::Launched
-        }
-    );
+        Recovery::Obstructed(detail) if detail.contains(ack.to_str().unwrap()) && detail.contains("directory")
+    ));
     case.version(&case.target, NEW);
     case.version(&case.stage.join("swap.app"), OLD);
     fs::remove_dir(ack).unwrap();
@@ -1509,4 +1511,67 @@ fn a_persistent_journal_failure_does_not_reopen_the_target() {
     assert!(!case.stage.join("launches").exists());
     case.version(&case.target, OLD);
     case.version(&case.stage.join("swap.app"), NEW);
+}
+
+fn interrupted_launch() -> Case {
+    let case = Case::new();
+    let mut child = case.start("launched");
+    decide(&mut child, "commit");
+    assert_eq!(child.wait().unwrap().code(), Some(fixture::STOP_EXIT_CODE));
+    case
+}
+
+#[test]
+fn unreadable_receipt_allows_restoring_a_damaged_target() {
+    for damage in ["Contents/Info.plist", "Contents/MacOS/added"] {
+        let case = interrupted_launch();
+        let ack = case.stage.join("launch-ack.json");
+        fs::create_dir(&ack).unwrap();
+        fs::write(case.target.join(damage), b"damaged").unwrap();
+        // The obstruction also prevents final cleanup after the durable rollback.
+        assert!(fixture::recover(&case.stage).is_err());
+        assert_eq!(case.phase(), Phase::RolledBack);
+        case.version(&case.target, OLD);
+        fs::remove_dir(ack).unwrap();
+        assert!(matches!(
+            fixture::recover(&case.stage).unwrap(),
+            Recovery::Resolved(Outcome::RolledBack { .. })
+        ));
+    }
+}
+
+#[test]
+fn unreadable_receipt_and_codesign_timeout_keep_both_bundles() {
+    let case = interrupted_launch();
+    fs::create_dir(case.stage.join("launch-ack.json")).unwrap();
+    let result = fixture::recover_with_codesign_timeout(&case.stage, "--verify");
+    assert!(matches!(result, Recovery::Obstructed(detail) if detail.contains("launch-ack.json")));
+    case.version(&case.target, NEW);
+    case.version(&case.stage.join("swap.app"), OLD);
+}
+
+#[test]
+fn valid_receipt_and_code_hash_timeout_keep_the_good_update() {
+    let case = interrupted_launch();
+    assert!(report_launch(&case.stage, &case.target, NEW).unwrap());
+    let result = fixture::recover_with_codesign_timeout(&case.stage, "-d");
+    assert!(matches!(result, Recovery::Obstructed(detail) if detail.contains("hash")));
+    case.version(&case.target, NEW);
+    case.version(&case.stage.join("swap.app"), OLD);
+    assert!(matches!(
+        fixture::recover(&case.stage).unwrap(),
+        Recovery::Resolved(Outcome::Installed { .. })
+    ));
+}
+
+#[test]
+fn malformed_receipt_does_not_authorize_rollback() {
+    let case = interrupted_launch();
+    fs::write(case.stage.join("launch-ack.json"), b"{").unwrap();
+    assert!(matches!(
+        fixture::recover(&case.stage).unwrap(),
+        Recovery::Obstructed(detail) if detail.contains("launch-ack.json")
+    ));
+    case.version(&case.target, NEW);
+    case.version(&case.stage.join("swap.app"), OLD);
 }
