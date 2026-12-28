@@ -3085,8 +3085,6 @@ export default {
             writeFailed: 'Impossibile scrivere i file. Controlla la cartella e lo spazio libero, poi esporta di nuovo.',
             partialBatch: 'Esportati: {complete}. Mancanti o non verificati: {missing}.',
             originalKept: 'Il file {file} è stato conservato. La versione precedente è accanto come {kept}.',
-            originalKept:
-                '{file} è stato modificato durante l’esportazione, quindi è stato conservato. La versione precedente si trova accanto come {kept}.',
             completionUnconfirmed:
                 'I file sono stati scritti, ma non è stato possibile confermare il completamento della scrittura su questa unità.',
             restoredOnNextStart:

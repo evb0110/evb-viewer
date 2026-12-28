@@ -87,14 +87,17 @@ impl Disk {
             cx.global_mut::<Session>().orderly_end = false;
             let readers = cx.global::<Session>().readers.clone();
             let working = restore.recovered.values().flatten();
+            // An interrupted export can still hold the file of a tab.
             let mut held: Vec<_> = working
                 .map(|found| {
                     let working = found.edits.working().map(|lease| lease.path.clone());
-                    readers.inert_pdf(working.unwrap_or_else(|| found.source.clone()), PAGE)
+                    working.unwrap_or_else(|| found.source.clone())
                 })
+                .filter(|path| path.exists())
+                .map(|path| readers.inert_pdf(path, PAGE))
                 .collect();
             for tab in restore.claim.windows.iter().flat_map(|w| &w.workspace.tabs) {
-                if let Some(path) = &tab.source_ref {
+                if let Some(path) = tab.source_ref.as_ref().filter(|it| Path::new(it).exists()) {
                     held.push(readers.inert_pdf(path.into(), PAGE));
                 }
             }
@@ -765,7 +768,10 @@ fn draft_after_export_restores(cx: &mut TestAppContext, linked: bool, failed: bo
     let path = root.join("Book.pdf");
     let bytes = crate::whiteboard::build_blank_pdf(1);
     std::fs::write(&path, &bytes).unwrap();
-    let bookmarks = vec![json!({"title": "Unsaved title", "pageIndex": 0, "items": []})];
+    let bookmarks = vec![
+        json!({"title": "Unsaved title", "pageIndex": 0, "pageYRatio": 0.,
+        "namedDest": null, "bold": false, "italic": false, "color": null, "items": []}),
+    ];
     cx.update(|cx| {
         let seed = disk.seed("Book.pdf", None, cx);
         let shared = seed.tab.shared.clone().unwrap();

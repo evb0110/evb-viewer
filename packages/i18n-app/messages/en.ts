@@ -3035,7 +3035,6 @@ export default {
             writeFailed: 'The files could not be written. Check the folder and the free disk space, then export again.',
             partialBatch: 'Exported: {complete}. Missing or unverified: {missing}.',
             originalKept: '{file} was kept. Its earlier version is beside it as {kept}.',
-            originalKept: '{file} changed during the export, so it was kept. Its earlier version is next to it as {kept}.',
             completionUnconfirmed: 'The files were written, but their completion could not be confirmed on this drive.',
             restoredOnNextStart:
                 'EVB Viewer could not finish checking the files of an unfinished export. Make sure their folder can be reached, then restart EVB Viewer. Until then, keep any copies it left beside your files.',

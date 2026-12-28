@@ -68,7 +68,9 @@ it.skipIf(process.platform === 'win32')('promotes only the attested pair from th
     writeFileSync(join(root, 'public.json'), JSON.stringify({ tag_name: 'v0.2.2', draft: false, prerelease: false, assets: publicAssets }));
     function receiptArtifact(index: number, patch: Record<string, unknown> = {}) {
         const target = systems[index];
-        if (!target) throw new Error('Missing test system');
+        if (!target) {
+            throw new Error('Missing test system');
+        }
         const [system, suffix] = target;
         const proof = (version: string) => ({
             name: 'EVB-Viewer-' + version + '-' + suffix,

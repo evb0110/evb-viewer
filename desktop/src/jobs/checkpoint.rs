@@ -194,15 +194,21 @@ impl DirCheckpoints {
         let Some(owner) = lock_owner(dir)? else {
             return Ok(None);
         };
+        Self::checked_owner(dir, waiting, owner)
+    }
+
+    fn checked_owner(dir: &Path, waiting: bool, owner: File) -> io::Result<Option<File>> {
         // The previous job can unlink an owner between our open and lock.
         // A lock on that old file gives no claim to the new directory.
         let held = witness::stat(&owner)?;
         let current = witness::path_stat(&dir.join(OWNER_FILE))?;
-        let ours = current.is_some_and(|s| (s.dev, s.ino) == (held.dev, held.ino));
-        if ours && (waiting || !Slot::waiting(dir)) {
+        if current.is_some_and(|s| (s.dev, s.ino) == (held.dev, held.ino))
+            && (waiting || !Slot::waiting(dir))
+        {
             return Ok(Some(owner));
         }
-        // Closing alone can leave the slot locked a moment, and the next look skips a finished result.
+        // A sweep skips finished scans. Unlock even if a forked child still
+        // has the file open, or the next recovery will see a busy scan.
         release(owner);
         Ok(None)
     }

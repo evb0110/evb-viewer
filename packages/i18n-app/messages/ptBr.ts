@@ -3080,7 +3080,6 @@ export default {
             writeFailed: 'Não foi possível gravar os arquivos. Verifique a pasta e o espaço livre e exporte novamente.',
             partialBatch: 'Exportados: {complete}. Ausentes ou não verificados: {missing}.',
             originalKept: 'O arquivo {file} foi mantido. A versão anterior está ao lado como {kept}.',
-            originalKept: '{file} foi alterado durante a exportação, por isso foi mantido. A versão anterior está ao lado como {kept}.',
             completionUnconfirmed: 'Os arquivos foram gravados, mas não foi possível confirmar a conclusão da gravação nesta unidade.',
             restoredOnNextStart:
                 'O EVB Viewer não conseguiu terminar de verificar os arquivos de uma exportação incompleta. Verifique se a pasta deles está acessível e reinicie o EVB Viewer. Até lá, mantenha as cópias deixadas ao lado dos seus arquivos.',

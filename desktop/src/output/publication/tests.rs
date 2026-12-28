@@ -2426,7 +2426,7 @@ fn an_uncertain_export_with_an_invalid_marker_waits_for_recovery() {
     let result = finish(
         &files,
         journal.path(),
-        Err(io::Error::other("lost acknowledgement")),
+        Err(io::Error::other("lost acknowledgement").into()),
     );
     assert!(matches!(result, Err(Failure::Recovery(..))));
     assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
@@ -2815,6 +2815,10 @@ fn an_export_marker_that_did_not_sync_waits_before_retiring_any_original() {
                 assert_eq!(fs::read(&file.backup).unwrap(), b"old");
             }
 
+            // The process that exported ends, and with it its lock on the record.
+            let owner = folder.join(scratch::OWNER_FILE);
+            fs::remove_file(&owner).unwrap();
+            fs::write(&owner, b"").unwrap();
             // Even a later start must not settle a visible marker until its directory syncs.
             testing::on("export-commit-sync", || {
                 Err(io::Error::other(drill::Forced))
