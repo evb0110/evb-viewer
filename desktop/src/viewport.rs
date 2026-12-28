@@ -4081,7 +4081,13 @@ impl Viewer {
                 self.last_scroll = self.scroll;
             }
         }
-        if self.jump_landing != Some(self.page) || self.page > self.pages().len() {
+        if self.jump_landing.is_some_and(|page| {
+            page != self.page
+                || geometry
+                    .page_rects
+                    .get(page - 1)
+                    .is_none_or(|rect| geometry.visible_area(rect, self.scroll, 0.) == 0.)
+        }) {
             self.jump_landing = None;
         }
         if self.continuous {
@@ -7880,29 +7886,36 @@ mod tests {
 
     #[gpui::test]
     fn a_jump_to_the_last_page_survives_a_resize_that_fits_the_book(cx: &mut gpui::TestAppContext) {
-        tab::tests::with_reader(cx, |viewer, _, cx| {
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = vec![
-                PageBox {
-                    view_box: [0., 0., 600., 200.],
-                    rotation: 0,
-                    user_unit: 1.,
-                };
-                3
-            ];
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
-            viewer.zoom = Zoom::Manual(1.);
-            viewer.continuous = true;
-            viewer.view_mode = layout::ViewMode::Single;
-            let bounds = |height| Bounds::new(point(px(0.), px(0.)), size(px(800.), px(height)));
-            viewer.prepare(bounds(400.), 1., false, cx);
-            viewer.jump(3);
-            viewer.prepare(bounds(400.), 1., false, cx);
-            assert!(viewer.scroll.top > 0.);
-            viewer.prepare(bounds(900.), 1., false, cx);
-            assert_eq!(viewer.scroll.top, 0.);
-            assert_eq!(viewer.page, 3);
-        });
+        for (focus, expected) in [(560., 3), (340., 2)] {
+            tab::tests::with_reader(cx, |viewer, _, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![
+                    PageBox {
+                        view_box: [0., 0., 600., 200.],
+                        rotation: 0,
+                        user_unit: 1.,
+                    };
+                    3
+                ];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                viewer.zoom = Zoom::Manual(1.);
+                viewer.continuous = true;
+                viewer.view_mode = layout::ViewMode::Single;
+                let bounds =
+                    |height| Bounds::new(point(px(0.), px(0.)), size(px(800.), px(height)));
+                viewer.prepare(bounds(400.), 1., false, cx);
+                viewer.jump(3);
+                viewer.prepare(bounds(400.), 1., false, cx);
+                assert!(viewer.scroll.top > 0.);
+                viewer.prepare(bounds(900.), 1., false, cx);
+                assert_eq!(viewer.scroll.top, 0.);
+                assert_eq!(viewer.page, 3);
+                // The pointer is first over page 3 itself, then over its neighbour.
+                viewer.zoom_to(Zoom::Manual(8.), (400., focus));
+                viewer.prepare(bounds(900.), 1., false, cx);
+                assert_eq!(viewer.page, expected);
+            });
+        }
     }
 
     /// L03: growing a viewport near the end of a document clamps scroll, and
