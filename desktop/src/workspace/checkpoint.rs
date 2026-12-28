@@ -23,6 +23,9 @@
 //!   document that stops the viewer cannot do it again on every start. With
 //!   no such document in front, those that were opening behind it stay closed.
 use super::layout::Node;
+
+/// SHA-256 or immutable working revision and page choices.
+pub type ScanCheckpoint = (String, String);
 use crate::{
     bounded_json,
     layout::Anchor,
@@ -96,9 +99,17 @@ pub struct TabState {
     /// `reader` or `scan-cleanup`: the workspace the tab shows (M21, `workspaceCheckpoint.ts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_mode: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "bounded_json::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub scan_review: Option<ScanCheckpoint>,
     /// Native: this tab was still opening in a checkpoint marked `restoring`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opening: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picture: bool,
     /// Native: this tab only waited for its password in a checkpoint marked `restoring`. It stopped nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asks_password: bool,
@@ -496,6 +507,11 @@ impl Checkpoints {
                 let Some(id) = stored.directories.get(&tab.tab_id) else {
                     continue;
                 };
+                if waiting.adoptions.contains(id) {
+                    *tab = TabState::blank(tab.tab_id.clone(), tab.pane_id.clone());
+                    stored.directories.remove(&tab.tab_id);
+                    continue;
+                }
                 if uncopied.contains(id)
                     || waiting.copies.contains(id)
                     || self.store.stays_closed(id)
@@ -507,6 +523,20 @@ impl Checkpoints {
                 let Ok(manifest) = manifest::decode_bytes(&bytes) else {
                     continue;
                 };
+                // A draft write or the last Undo can win the race with the window checkpoint.
+                if manifest.destination.is_none()
+                    && !manifest.is_dirty()
+                    && let Some(original) = manifest.picture()
+                {
+                    tab.file_name = original
+                        .path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned());
+                    tab.picture = true;
+                    tab.source_ref = Some(original.path.to_string_lossy().into_owned());
+                    tab.requires_save_as_on_first_save = None;
+                    continue;
+                }
                 if (manifest.destination.is_none() && manifest.current.is_none())
                     || (tab.requires_save_as_on_first_save != Some(true)
                         && manifest.destination.is_some()
@@ -526,6 +556,7 @@ impl Checkpoints {
                 }
                 tab.requires_save_as_on_first_save =
                     (manifest.destination.is_none() || protected).then_some(true);
+                tab.picture = false;
                 tab.source_ref = manifest.destination;
             }
             // The tab shows its file. The record of discarded work waits for its Save alone.
@@ -678,6 +709,7 @@ impl Checkpoints {
         for id in fsio::list(&root.join(DOCUMENTS_DIR)).unwrap_or_default() {
             if !manifest::is_store_id(&id)
                 || self.store.leaves_alone(&id)
+                || waiting.adoptions.contains(&id)
                 || waiting.unsaved(root, &id)
             {
                 continue;
@@ -718,7 +750,8 @@ impl Checkpoints {
         let mut kept_originals = Vec::new();
         let dir = self.store.root().join(DOCUMENTS_DIR);
         for id in fsio::list(&dir).unwrap_or_default() {
-            if !manifest::is_store_id(&id) || named.contains(&id) {
+            if !manifest::is_store_id(&id) || named.contains(&id) || waiting.adoptions.contains(&id)
+            {
                 continue;
             }
             // A manifest that exists but cannot be read is offered too: its recovery fails, which the
@@ -1129,6 +1162,32 @@ mod tests {
                 restoring: false,
             },
         }
+    }
+
+    #[test]
+    fn viewed_picture_missing_after_undo_restores_the_source_not_an_empty_draft() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let picture = root.path().join("scan.png");
+        let output = root.path().join("engine.pdf");
+        fs::write(&picture, b"original").unwrap();
+        fs::write(&output, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let edits =
+            crate::pilot_edit::PilotEdit::viewed_picture(&store, &picture, &output).unwrap();
+        let id = edits.directory_id().unwrap();
+        let mut stale = window(1, &[("scan", Some(&id), None)]);
+        stale.workspace.tabs[0].source_ref = None;
+        stale.workspace.tabs[0].requires_save_as_on_first_save = Some(true);
+        let checkpoints = Checkpoints::new(store);
+        checkpoints.write("window", &stale).unwrap();
+        drop(edits);
+        fs::remove_file(&picture).unwrap();
+        let plan = checkpoints.plan_claim().unwrap();
+        let tab = &plan.windows[0].workspace.tabs[0];
+        assert_eq!(tab.source_ref.as_deref(), picture.to_str());
+        assert_eq!(tab.file_name.as_deref(), Some("scan.png"));
+        assert_ne!(tab.requires_save_as_on_first_save, Some(true));
+        assert!(crate::application::grant::Grant::acquire(picture).is_err());
     }
 
     #[test]

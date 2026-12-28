@@ -94,6 +94,7 @@ fn every_document_screen_names_its_controls(cx: &mut TestAppContext) {
         ),
         ("crop", Action::Reader(Command::Crop)),
         ("equal page sizes", Action::EqualizePageSizes),
+        ("PDF export", Action::ExportPdf),
         ("image export", Action::ExportImages),
         ("clear recent", Action::ClearRecent),
     ] {
@@ -233,5 +234,26 @@ fn scan_cleanup_names_its_controls_and_tab_reaches_its_commands(cx: &mut TestApp
     for label in labels {
         assert!(reached.contains(&label), "Tab reaches only {reached:?}");
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn screen_reader_document_accepts_selection(cx: &mut TestAppContext) {
+    let (dir, _view, cx) = editable_tab("reader-select", cx);
+    cx.simulate_accessibility_activation();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let nodes = ui::a11y_nodes(window);
+        assert!(
+            nodes.values().any(|node| {
+                node["aria"]["role"] == "Document"
+                    && node["aria"]["on_action"]
+                        .as_array()
+                        .is_some_and(|actions| actions.iter().any(|a| a == "SetTextSelection"))
+            }),
+            "the document must accept selection requests"
+        );
+    });
     let _ = std::fs::remove_dir_all(dir);
 }

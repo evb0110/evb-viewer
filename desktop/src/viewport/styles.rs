@@ -195,6 +195,7 @@ impl Viewer {
             .editor
             .sticky_draft()
             .or_else(|| self.editor.markup_comment_draft())
+            .filter(|n| self.editor.selected() == Some(n.id()))
         {
             let read_only = crate::pilot_edit::locked(note.annotation());
             return Some(Controls {

@@ -447,6 +447,7 @@ impl PilotEdit {
 
 /// A read-only operation freezes the same edit plan as Extract. Applying it creates a private
 /// PDF and never advances the save frontier or adopts a working revision.
+#[cfg_attr(test, derive(Clone))]
 pub struct OutputEdits {
     document: Arc<Slot>,
     history: Arc<super::DocumentHistory>,
@@ -746,7 +747,7 @@ impl PageTicket {
         crate::store::drill::delay_at("page-operation");
         let directory = ensure_directory(&mut slot, &document, &source, &revision)?;
         let expected = directory.state().current.map(|current| current.id);
-        let input = document.base(directory)?;
+        let input = document.base(directory, None)?;
         let (_edited, base) = with_edits(
             (&document, &history),
             &input.path,

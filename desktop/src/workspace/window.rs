@@ -744,19 +744,19 @@ pub fn open_restored(
         workspace.active_pane_id.as_deref(),
     )
     .unwrap_or_else(Model::new);
-    if !session::needs_activation_inspection(cx) {
-        for (seed, tab) in seeds.iter_mut().zip(&workspace.tabs) {
-            if seed.notice.is_none()
-                && seed.tab.silent.is_none()
-                && seed.tab.shared.is_none()
-                && tab.has_document()
-                && tab.requires_save_as_on_first_save != Some(true)
-                && model
-                    .pane_of(&tab.tab_id)
-                    .is_some_and(|pane| pane.active.as_deref() != Some(&tab.tab_id))
-            {
-                seed.tab.cold_checkpoint = Some(tab.clone());
-            }
+    let inspect = session::needs_activation_inspection(cx);
+    for (seed, tab) in seeds.iter_mut().zip(&workspace.tabs) {
+        if (!inspect || tab.picture)
+            && seed.notice.is_none()
+            && seed.tab.silent.is_none()
+            && seed.tab.shared.is_none()
+            && tab.has_document()
+            && tab.requires_save_as_on_first_save != Some(true)
+            && model
+                .pane_of(&tab.tab_id)
+                .is_some_and(|pane| pane.active.as_deref() != Some(&tab.tab_id))
+        {
+            seed.tab.cold_checkpoint = Some(tab.clone());
         }
     }
     let notices = workspace.not_reopened.clone().unwrap_or_default();
@@ -1167,8 +1167,7 @@ impl WorkspaceWindow {
             .collect();
         for (viewer, shown) in visibility_updates {
             viewer.update(cx, |v, cx| {
-                v.reconcile_search_visibility(shown, cx);
-                v.set_pane_visible(shown);
+                v.reconcile_visibility(shown, cx);
                 v.sync_rest_watch(cx);
                 v.commit_open_if_ready(cx);
             });
@@ -2650,7 +2649,7 @@ impl WorkspaceWindow {
 
     fn sync_toasts(&self, cx: &mut Context<Self>) {
         let labels = toast_labels(cx);
-        let mut items: Vec<ui::ToastItem> = Vec::new();
+        let mut items = session::finished::items(cx);
         let mut seen_ids: std::collections::HashSet<gpui::SharedString> =
             std::collections::HashSet::new();
         let mut seen_tabs = BTreeSet::new();
@@ -4476,7 +4475,7 @@ impl WorkspaceWindow {
         &self,
         cx: &App,
         documents: &mut std::collections::BTreeMap<u64, (bool, u64, u64, Option<u64>)>,
-        tabs: &mut std::collections::BTreeMap<String, Option<crate::pilot_edit::NoteDraft>>,
+        tabs: &mut std::collections::BTreeMap<String, Vec<crate::pilot_edit::NoteDraft>>,
     ) {
         for (id, viewer) in &self.tabs {
             let viewer = viewer.read(cx);
@@ -4491,7 +4490,7 @@ impl WorkspaceWindow {
                     (doc.dirty(), edit_gen, doc.generation, doc.review.pending()),
                 );
             }
-            tabs.insert(id.clone(), viewer.unsaved_note_draft(cx));
+            tabs.insert(id.clone(), viewer.unsaved_notes(cx));
         }
     }
 
@@ -4605,10 +4604,9 @@ impl WorkspaceWindow {
             let Some(viewer) = self.tabs.get(&tab).cloned() else {
                 continue;
             };
-            let note = viewer.read(cx).unsaved_note_draft(cx);
-            let note_confirmed = note
-                .as_ref()
-                .is_some_and(|note| answers.covers_note(&tab, note));
+            let notes = viewer.read(cx).unsaved_notes(cx);
+            let note_confirmed =
+                !notes.is_empty() && notes.iter().all(|n| answers.covers_note(&tab, n));
             if note_confirmed {
                 viewer.update(cx, |viewer, cx| viewer.discard_open_note(cx));
             }
@@ -4620,7 +4618,7 @@ impl WorkspaceWindow {
                 let doc_confirmed = doc.discard_confirmed(answers);
                 // The directory holds the edits and the notes together: a note nobody was asked
                 // about keeps it.
-                let kept_note = (note.is_some() && !note_confirmed) || doc.has_open_note();
+                let kept_note = (!notes.is_empty() && !note_confirmed) || doc.has_open_note();
                 !kept_note
                     && (doc_confirmed
                         || (note_confirmed && !doc.dirty() && doc.review.pending().is_none()))
@@ -4895,6 +4893,15 @@ impl WorkspaceWindow {
         let Some(viewer) = self.interactive_viewer(tab).cloned() else {
             return;
         };
+        if let Some(focus) = viewer.read(cx).composing_card(cx) {
+            if self.model.active_tab().is_none_or(|id| id != tab) {
+                self.activate(tab, window, cx);
+            }
+            window.focus(&focus, cx);
+            viewer.update(cx, |v, cx| v.target_focused_note(window, cx));
+            self.notice("errors.annotation.finishNote", "", cx);
+            return;
+        }
         // The document carries the picture to the other window.
         let applied = viewer.update(cx, |viewer, cx| viewer.finish_image(true, cx));
         let snapshot = viewer.read(cx).snapshot(cx).filter(|_| applied);
@@ -6770,6 +6777,7 @@ impl Render for WorkspaceWindow {
             commands::Print => Action::Reader(Command::Print),
             commands::PrintCurrentPage => Action::Reader(Command::PrintCurrentPage),
             commands::ExportDocx => Action::Reader(Command::ExportDocx),
+            commands::ExportPdf => Action::ExportPdf,
             commands::ExportImages => Action::ExportImages,
             commands::ExportTiff => Action::ExportTiff,
             commands::ConvertDjvu => Action::ConvertDjvu,
@@ -6788,6 +6796,7 @@ impl Render for WorkspaceWindow {
             commands::ActualSize => Action::Reader(Command::ActualSize),
             commands::FitWidth => Action::Reader(Command::FitWidth),
             commands::FitHeight => Action::Reader(Command::FitHeight),
+            commands::RightToLeftPages => Action::RightToLeftPages,
             commands::EqualizePageWidths => Action::EqualizePageWidths,
             commands::ZoomToArea => Action::ZoomToArea,
             commands::ContinuousScroll => Action::Reader(Command::ContinuousScroll),
