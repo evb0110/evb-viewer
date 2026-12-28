@@ -6410,21 +6410,26 @@ pub(super) mod tests {
             hash: {"lastUsedAtMs":1, "overrides":{"2":{"rotationDegrees":0,"layoutOverride":"auto",
                 "excluded":true, "manualSplit":{"xNormalized":0.494,"rotationDegrees":0}}}}
         }}).to_string()).unwrap();
+        let readers = cx.read(|cx| cx.global::<session::Session>().readers.clone());
         for (view, expected) in [(upgraded, false), (resume, true), (fresh, false)] {
+            // A fresh reader opens its own file. A split-pane clone deliberately lacks that handle.
+            let opened = Opened::open(path.clone(), None, readers.clone(), None).unwrap();
             let tab = cx.update(|window, cx| {
                 let seed = TabSeed {
-                    initial: Some(Ok(viewer.read(cx).opened_clone().unwrap())),
+                    initial: Some(Ok(opened)),
                     path: Some(path.clone()),
                     view: Some(view),
                     ..Default::default()
                 };
-                let tab = cx.new(|cx| Viewer::tab(test_options(), seed, window, cx));
+                cx.new(|cx| Viewer::tab(test_options(), seed, window, cx))
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
                 tab.read(cx)
                     .shared()
                     .unwrap()
                     .clone()
-                    .update(cx, |d, cx| d.open_scan(6, cx));
-                tab
+                    .update(cx, |d, cx| d.open_scan(6, cx))
             });
             cx.run_until_parked();
             cx.update(|_, cx| {

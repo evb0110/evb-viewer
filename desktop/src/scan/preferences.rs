@@ -956,12 +956,15 @@ fn save_checked(profile: &Path, saved: &Saved) -> Result<(), fsio::AtomicWriteEr
         },
         other: &saved.other_blocks,
     };
-    publish(profile, saved.pending_order, &file)?;
-    REVIEWS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(profile.to_owned(), saved.reviews);
-    Ok(())
+    let result = publish(profile, saved.pending_order, &file);
+    // A failed directory sync still leaves the replacement visible to the next writer.
+    if !matches!(result, Err(fsio::AtomicWriteError::BeforeReplace(_))) {
+        REVIEWS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(profile.to_owned(), saved.reviews);
+    }
+    result
 }
 
 /// Under WRITE, publish the legacy settings first so a failed import can retry.

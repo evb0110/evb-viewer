@@ -533,7 +533,7 @@ impl Slot {
         witness::holds_version(path, &fact).then_some(fact)
     }
 
-    fn scan_hash(&self, file: &mut File, revision: &str) -> Option<String> {
+    fn scan_hash(&self, file: &mut File, revision: &str, checkpoint: bool) -> Option<String> {
         let before = witness::approval_of_file(file).ok()?;
         if engine::handle_revision(file).ok()? != revision {
             return None;
@@ -546,12 +546,22 @@ impl Slot {
             proof.update(bytes);
         })
         .ok()?;
-        match self.check_opening(file, Some(&proof.finish()), None).ok()? {
+        let evidence = self.check_opening(file, Some(&proof.finish()), None).ok()?;
+        let after = witness::approval_of_file(file).ok()?;
+        if before != after {
+            return None;
+        }
+        match evidence {
             Evidence::Same => (),
-            Evidence::Unknown if witness::approved_fact(&before) == self.fact.as_deref() => (),
+            Evidence::Unknown if self.trusted(&after) => (),
+            Evidence::Unknown
+                if !checkpoint && witness::approved_fact(&after) == self.fact.as_deref() =>
+            {
+                ()
+            }
             _ => return None,
         }
-        (witness::approval_of_file(file).ok()? == before).then(|| witness::hex(&hash.finalize()))
+        Some(witness::hex(&hash.finalize()))
     }
 
     /// The destination and its fact, while it holds the version the edits were made on. Another program can
@@ -1957,11 +1967,6 @@ impl PilotEdit {
         }
     }
 
-    /// A checkpoint must have a lasting opening witness or compare the whole held content.
-    pub fn scan_opening_proven(&self, version: &str) -> bool {
-        self.document.trusted(version) || self.document.content.get().is_some()
-    }
-
     /// What was read of the file as it opened, if that was `version`.
     pub fn opened_content(&self, version: &str) -> Option<OpenedContent> {
         // The metadata fact leads each kind of version.
@@ -1975,15 +1980,27 @@ impl PilotEdit {
 
     /// Reads the SHA-256 of the file as it opened, if that was the version `revision`, also after a Save
     /// put another one in its place. Reads the whole file: call it on a worker.
-    pub fn opened_sha256(&self) -> impl Fn(&str) -> Option<String> + Send + use<> {
+    pub fn opened_sha256(
+        &self,
+        checkpoint: bool,
+    ) -> impl Fn(&str) -> Option<String> + Send + use<> {
         let slot = self.document.clone();
-        move |revision| slot.scan_hash(&mut *slot.opened.as_ref()?.bytes().ok()?, revision)
+        move |revision| {
+            slot.scan_hash(
+                &mut *slot.opened.as_ref()?.bytes().ok()?,
+                revision,
+                checkpoint,
+            )
+        }
     }
 
     /// A separate cursor so the Save need not wait for Scan Cleanup.
-    pub fn sha256_beside_save(&self) -> impl FnOnce(&str) -> Option<String> + Send + 'static {
+    pub fn sha256_beside_save(
+        &self,
+        checkpoint: bool,
+    ) -> impl FnOnce(&str) -> Option<String> + Send + 'static {
         let (path, slot) = (self.source.clone(), self.document.clone());
-        move |revision| slot.scan_hash(&mut File::open(path).ok()?, revision)
+        move |revision| slot.scan_hash(&mut File::open(path).ok()?, revision, checkpoint)
     }
 
     /// Keeps the opened bytes with the first stored edits: they tell a file another program only touched

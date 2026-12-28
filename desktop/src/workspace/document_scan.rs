@@ -866,16 +866,6 @@ impl SharedDocument {
         preferences::Saved::pages(&serde_json::from_str(text).ok()?, base)
     }
 
-    fn scan_opening_proven(&self, file: &OnDisk) -> bool {
-        file.sha256.is_some()
-            || self.edits.as_ref().is_some_and(|edits| {
-                file.file
-                    .version
-                    .as_deref()
-                    .is_some_and(|version| edits.scan_opening_proven(version))
-            })
-    }
-
     pub fn scan_checkpoint(&self) -> Option<ScanCheckpoint> {
         if let Some(pending) = &self.pending_scan {
             return Some(pending.clone());
@@ -957,10 +947,7 @@ impl SharedDocument {
         let current_review = self.scan_review.clone();
         let review = current_review.clone();
         let verifying = self.pending_scan.is_some();
-        let proven = on_disk
-            .as_ref()
-            .is_some_and(|disk| self.scan_opening_proven(disk));
-        let opened = self.edits.as_ref().map(PilotEdit::opened_sha256);
+        let opened = self.edits.as_ref().map(|edits| edits.opened_sha256(true));
         let read = move || {
             let now = preferences::now_ms();
             let saved = profile
@@ -1005,9 +992,7 @@ impl SharedDocument {
                     }
                     digest
                 };
-                if let Some(disk) = &on_disk
-                    && proven
-                {
+                if let Some(disk) = &on_disk {
                     let held = disk.sha256.clone().or_else(|| opened?(&disk.file.revision));
                     verified = held.filter(|hash| *hash == digest);
                 }
@@ -1076,7 +1061,11 @@ impl SharedDocument {
                                 (Some(_), None) => {}
                             }
                         }
-                        document.know_file_hash(&revision, found);
+                        if verifying && let Some(disk) = &mut document.scan.on_disk {
+                            disk.sha256 = verified;
+                        } else {
+                            document.know_file_hash(&revision, found);
+                        }
                     }
                     original
                         .or_else(|| own.map(|own| (own, Gone::new())))
@@ -1466,10 +1455,7 @@ impl SharedDocument {
             return;
         }
         let pending = self.pending_scan.is_some();
-        if pending && !self.scan_opening_proven(on_disk) {
-            return;
-        }
-        let read = edits.sha256_beside_save();
+        let read = edits.sha256_beside_save(pending);
         let (revision, known) = (on_disk.file.revision.clone(), on_disk.before_save.clone());
         files::run_detached(self.destination(), cx.background_executor(), move || {
             let has_choices = preferences::load(&profile, preferences::now_ms())
@@ -1503,8 +1489,7 @@ impl SharedDocument {
         let opened = self
             .edits
             .as_ref()
-            .filter(|_| checkpoint.is_none() || self.scan_opening_proven(&source))
-            .map(PilotEdit::opened_sha256);
+            .map(|edits| edits.opened_sha256(checkpoint.is_some()));
         let to = preferences::DocumentWrite {
             review: self.scan_review.clone(),
             path: self.destination(),
