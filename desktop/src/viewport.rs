@@ -3522,6 +3522,12 @@ impl Viewer {
         }
         let before = self.scroll;
         self.scroll = geometry.scrolled(self.scroll, dx, dy);
+        // Publish the thumb's landing before notifying the toolbar. The toolbar, the slow
+        // bubble and the fast strip read this same page until the next move.
+        if self.continuous && self.thumb_owns_page() && self.scroll != before {
+            let page = geometry.page_indicator(self.scroll, self.page);
+            self.set_current_page(page);
+        }
         self.rested = false;
         if self.scroll != before {
             // The reader moved on: a held picture would look frozen.
@@ -3955,7 +3961,7 @@ impl Viewer {
     }
 
     fn indicated_page(&self, geometry: &Geometry, scroll: Scroll) -> usize {
-        if self.jump_landing == Some(scroll) {
+        if self.thumb_owns_page() || self.jump_landing == Some(scroll) {
             self.page
         } else {
             geometry.page_indicator(scroll, self.page)

@@ -23,7 +23,7 @@ struct TextLayouts(BTreeMap<&'static str, (String, gpui::TextLayout)>);
 
 impl gpui::Global for TextLayouts {}
 
-pub(super) fn capture_text(
+pub(in crate::viewport) fn capture_text(
     id: &'static str,
     original: &str,
     value: SharedString,
@@ -116,6 +116,100 @@ fn check_selected(
         .collect();
     assert!(!controls.is_empty(), "{row} {case}");
     check_bar(row, bounds, &controls, case, failures);
+}
+
+#[test]
+fn dragging_both_ways_shapes_the_same_page_as_the_toolbar_in_each_frame() {
+    use gpui::{Modifiers, MouseButton};
+
+    let mut app = TestAppContext::build_with_text_system(
+        TestDispatcher::new(0),
+        None,
+        crate::field::test_text_system(),
+    );
+    app.executor().allow_parking();
+    let (dir, view, cx) = editable_tab("scroll-number", &mut app);
+    let handle = cx.update(|window, cx| {
+        cx.set_global(TextLayouts::default());
+        cx.set_reduce_motion(true);
+        window.window_handle()
+    });
+    cx.simulate_window_resize(handle, size(px(1600.), px(850.)));
+    view.update(cx, |viewer, cx| {
+        let doc = viewer.document.as_mut().unwrap();
+        doc.pages.resize(514, PAGE);
+        doc.pages_generation += 1;
+        doc.labels = PageLabels::from_report(
+            serde_json::json!([
+                {"pageIndex": 0, "prefix": "f. 227v"},
+                {"pageIndex": 1, "prefix": "folio ", "style": "D"},
+                {"pageIndex": 150, "prefix": "ورقة ", "style": "D"},
+                {"pageIndex": 350, "prefix": "folio ", "style": "D"},
+                {"pageIndex": 513, "prefix": "Back cover"}
+            ]),
+            514,
+        );
+        viewer.continuous = true;
+        viewer.zoom = Zoom::Manual(1.);
+        viewer.jump(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let area = cx.read(|cx| view.read(cx).page_hitbox.as_ref().unwrap().bounds);
+    let at = |fraction: f32| {
+        gpui::point(
+            area.right() - px(5.),
+            area.top() + px(2.) + (area.size.height - px(4.)) * fraction,
+        )
+    };
+    cx.simulate_mouse_down(at(0.), MouseButton::Left, Modifiers::none());
+    let mut printed = Vec::new();
+    for fraction in [0.12, 0.27, 0.53, 0.82, 1., 0.79, 0.48, 0.24, 0.] {
+        cx.executor().advance_clock(std::time::Duration::from_millis(16));
+        // Don't mistake the previous frame's strip for this frame's. The toolbar can
+        // be cached: in that case its most recently drawn label is still on screen.
+        cx.update(|_, cx| {
+            cx.global_mut::<TextLayouts>().0.remove("scroll-number");
+        });
+        cx.simulate_mouse_move(at(fraction), MouseButton::Left, Modifiers::none());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        let (expected, number, bounds) = cx.read(|cx| {
+            let layouts = &cx.global::<TextLayouts>().0;
+            let Some((number, shaped)) = layouts.get("scroll-number") else {
+                assert!(printed.is_empty() && fraction < 0.53, "no strip at {fraction}");
+                return (String::new(), String::new(), None);
+            };
+            let page = &layouts["page-label-text"].0;
+            assert_eq!(number, &format!("{page} / 514"));
+            assert_eq!(shaped.text(), number.as_str());
+            assert!(shaped.line_layouts()[0].unwrapped_layout.width > px(0.));
+            (page.clone(), number.clone(), Some(shaped.bounds()))
+        });
+        if let Some(bounds) = bounds {
+            let pill = cx.debug_bounds("quick-scroll-pill").unwrap();
+            let left = bounds.left() - pill.left();
+            let right = pill.right() - bounds.right();
+            assert!(
+                left > px(5.) && f32::from(left - right).abs() <= 1.,
+                "{number}: {left:?} / {right:?}"
+            );
+            if fraction == 1. {
+                assert_eq!(expected, "Back cover");
+            }
+            if fraction == 0. {
+                assert_eq!(expected, "f. 227v");
+            }
+            printed.push(number);
+        }
+    }
+    cx.simulate_mouse_up(at(0.), MouseButton::Left, Modifiers::none());
+    assert!(printed.iter().any(|s| s == "Back cover / 514"));
+    assert!(printed.iter().any(|s| s == "f. 227v / 514"));
+    assert!(printed.iter().any(|s| s.starts_with("ورقة ")));
+    assert!(printed.len() >= 7);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

@@ -62,6 +62,8 @@ pub(super) mod status_bar;
 mod stop_ocr;
 mod task_manager_page;
 mod view;
+#[cfg(test)]
+pub(super) use view::capture_text;
 pub(crate) use agent_save::AgentSaveAnswer;
 pub(super) use protected::Saving;
 pub(super) use stop_ocr::AfterOcr;
