@@ -53,8 +53,8 @@ fn reads_tiff_pages_for_pdf_with_resolution() {
     assert_eq!(pages.len(), 1);
     assert_eq!(pages[0].width, 2);
     assert_eq!(pages[0].height, 1);
-    assert_eq!(pages[0].dpi_x, 300);
-    assert_eq!(pages[0].dpi_y, 300);
+    assert_eq!(pages[0].dpi_x, 300.0);
+    assert_eq!(pages[0].dpi_y, 300.0);
     assert_eq!(pages[0].color_space, "DeviceRGB");
     match &pages[0].payload {
         ImagePayload::RawFlate {
@@ -78,7 +78,7 @@ fn applies_tiff_orientation_before_building_pdf_page() {
     let page = build_tiff_pdf_page(
         2,
         1,
-        (300, 300),
+        (300.0, 300.0),
         TiffColorType::RGB(8),
         6,
         false,
@@ -87,7 +87,7 @@ fn applies_tiff_orientation_before_building_pdf_page() {
     .unwrap();
 
     assert_eq!((page.width, page.height), (1, 2));
-    assert_eq!((page.dpi_x, page.dpi_y), (300, 300));
+    assert_eq!((page.dpi_x, page.dpi_y), (300.0, 300.0));
 }
 
 #[test]
@@ -546,22 +546,22 @@ fn an_axis_resolution_below_one_dpi_takes_the_other_axis() {
         image.y_resolution(y);
         image.write_data(&[0]).unwrap();
         let mut decoder = Decoder::new(std::io::Cursor::new(bytes.into_inner())).unwrap();
-        read_tiff_dpi_axes(&mut decoder)
+        read_tiff_dpi_axes(&mut decoder, 1)
     };
     let below_one = || Rational { n: 2, d: 5 };
 
     assert_eq!(
         dpi_axes(Rational { n: 300, d: 1 }, below_one()),
-        Some((300, 300))
+        Some((300.0, 300.0))
     );
     assert_eq!(
         dpi_axes(below_one(), Rational { n: 200, d: 1 }),
-        Some((200, 200))
+        Some((200.0, 200.0))
     );
     assert_eq!(dpi_axes(below_one(), below_one()), None);
     assert_eq!(
         dpi_axes(Rational { n: 204, d: 1 }, Rational { n: 98, d: 1 }),
-        Some((204, 98))
+        Some((204.0, 98.0))
     );
 }
 

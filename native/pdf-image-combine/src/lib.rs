@@ -3377,8 +3377,8 @@ fn next_page_count_with_limit(current: usize, max_pages: usize) -> Result<usize>
 
 fn bilevel_image_page(
     mut image: crate::netpbm::PbmP4Image,
-    dpi_x: u32,
-    dpi_y: u32,
+    dpi_x: impl Into<f64>,
+    dpi_y: impl Into<f64>,
 ) -> Result<ImagePage> {
     if !image.width.is_multiple_of(8) {
         let used_bits = image.width % 8;
@@ -3391,8 +3391,8 @@ fn bilevel_image_page(
     Ok(ImagePage {
         width: image.width,
         height: image.height,
-        dpi_x,
-        dpi_y,
+        dpi_x: dpi_x.into(),
+        dpi_y: dpi_y.into(),
         color_space: "DeviceGray",
         icc_profile: None,
         payload: ImagePayload::Bilevel(BilevelStream::encode(&image)?),
