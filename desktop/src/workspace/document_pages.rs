@@ -1379,6 +1379,7 @@ mod draft_receipts {
         fs::write(&input, &original).unwrap();
         let stamp = fs::metadata(&input).unwrap().modified().unwrap();
         let edits = PilotEdit::new(input.clone(), None);
+        edits.remember_content(u64::MAX);
         let basis = edits.ocr_basis().unwrap();
         fs::write(&input, &prefix).unwrap();
         let refused = basis.pin(|| true).is_err();
@@ -1737,6 +1738,7 @@ mod draft_receipts {
     fn ocr_without_copy_room_reads_in_place_and_refuses_a_changed_book() {
         let root = tempfile::tempdir().unwrap();
         let input = recognized(root.path());
+        crate::store::drill::testing::let_time_pass();
         let edits = PilotEdit::new(input.clone(), None);
         let basis = edits.ocr_basis().unwrap();
         crate::store::ROOM.set(Some(false));
@@ -1744,6 +1746,7 @@ mod draft_receipts {
         let read = basis.pin(|| true);
         crate::store::fsio::NO_CLONE.set(false);
         crate::store::ROOM.set(None);
+        crate::store::drill::testing::clear();
         assert_eq!(read.unwrap(), &input);
         std::fs::write(&input, crate::whiteboard::build_blank_pdf(1)).unwrap();
         assert!(!edits.ocr_holds(&basis));

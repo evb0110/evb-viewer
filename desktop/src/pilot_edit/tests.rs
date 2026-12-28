@@ -2215,6 +2215,53 @@ fn the_private_copy_tells_a_touched_file_from_a_changed_one() {
 }
 
 #[test]
+fn ocr_records_only_a_lasting_baseline_approval() {
+    use store::drill::testing;
+    for (weak, retimed) in [(false, false), (false, true), (true, true)] {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("book.pdf");
+        let candidate = root.path().join("recognized.pdf");
+        std::fs::write(&source, ORIGINAL).unwrap();
+        std::fs::write(&candidate, b"%PDF-1.7 recognized\n%%EOF\n").unwrap();
+        if weak {
+            testing::on("change-time", || Err(std::io::ErrorKind::Unsupported.into()));
+        } else {
+            testing::let_time_pass();
+        }
+        let edits = PilotEdit::new(
+            source.clone(),
+            Some(Store::open(&root.path().join("store")).unwrap()),
+        );
+        edits.remember_content(u64::MAX);
+        let revision = engine::file_revision(&source).unwrap();
+        let basis = edits.ocr_basis().unwrap();
+        basis.pin(|| true).unwrap();
+        if retimed {
+            File::options()
+                .write(true)
+                .open(&source)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
+                .unwrap();
+        }
+        let expected = witness::Seen::at_path(&source).unwrap().unwrap().lasting();
+        assert_eq!(expected.is_none(), weak);
+        let adopted = edits.adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false);
+        testing::clear();
+        adopted.unwrap();
+        let slot = edits.document.hold();
+        let manifest = slot.as_ref().unwrap().snapshot();
+        assert_eq!(
+            manifest
+                .extra
+                .get("evbBaselineApproval")
+                .and_then(serde_json::Value::as_str),
+            expected.as_deref()
+        );
+    }
+}
+
+#[test]
 fn save_reuses_only_a_lasting_read() {
     use store::{drill::testing, witness::first_look};
     let root = tempfile::tempdir().unwrap();
