@@ -273,6 +273,7 @@ impl Viewer {
                         draft.focus.get_or_insert_with(|| {
                             cx.on_focus(&draft.field.focus_handle(cx), window, |v, window, cx| {
                                 if v.target_focused_note(window, cx) {
+                                    v.sync_note(cx);
                                     cx.notify();
                                 }
                             })

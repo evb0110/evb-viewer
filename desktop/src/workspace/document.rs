@@ -1185,13 +1185,7 @@ impl SharedDocument {
         {
             return;
         }
-        let added = notes
-            .iter()
-            .any(|n| !self.notes.for_tab(tab).any(|old| old.id() == n.id()));
-        self.notes.retain(|t, _| t != tab);
-        for note in notes {
-            self.notes.insert(tab.to_owned(), note);
-        }
+        let added = self.notes.replace_tab(tab, notes);
         self.persist_drafts(cx);
         if added {
             cx.notify();

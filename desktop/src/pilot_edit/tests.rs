@@ -2274,6 +2274,11 @@ fn save_reuses_only_a_lasting_read() {
 
 #[test]
 fn the_window_can_take_the_directory_while_save_reads_its_opening_proof() {
+    save_while_reading_proof(false);
+    save_while_reading_proof(true);
+}
+
+fn save_while_reading_proof(target_appears: bool) {
     use std::sync::mpsc::sync_channel;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("book.pdf");
@@ -2295,7 +2300,14 @@ fn the_window_can_take_the_directory_while_save_reads_its_opening_proof() {
     .unwrap();
     store::fsio::NO_CLONE.set(false);
     let ticket = edits
-        .begin_save(Some(&target), &revision, Arc::from([]), false)
+        .begin_save_with_options(
+            Some(&target),
+            Expected::Missing,
+            &revision,
+            Arc::from([]),
+            false,
+            false,
+        )
         .unwrap();
     let (started, reading) = sync_channel(0);
     let (resume, paused) = sync_channel(0);
@@ -2313,10 +2325,18 @@ fn the_window_can_take_the_directory_while_save_reads_its_opening_proof() {
     });
     reading.recv().expect("Save did not read the original");
     let available = edits.document.directory.try_lock().is_ok();
+    if target_appears {
+        std::fs::write(&target, b"another writer").unwrap();
+    }
     resume.send(()).unwrap();
-    let done = worker.join().unwrap();
-    edits.finish_save(done).unwrap();
-    assert_eq!(std::fs::read(target).unwrap(), ORIGINAL);
+    let result = edits.finish_save(worker.join().unwrap());
+    if target_appears {
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(target).unwrap(), b"another writer");
+    } else {
+        result.unwrap();
+        assert_eq!(std::fs::read(target).unwrap(), ORIGINAL);
+    }
     assert!(available, "Save held the directory during the source read");
 }
 
@@ -5484,6 +5504,38 @@ fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
         drop(edits);
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[test]
+fn save_as_from_a_working_revision_probes_the_source_drive_once() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let source = root.path().join("far.pdf");
+    let target = root.path().join("near.pdf");
+    std::fs::write(&source, ORIGINAL).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let mut directory = DocumentDirectory::create(
+        &store,
+        Name::File("far.pdf"),
+        None,
+        Init::Destination(&source),
+    )
+    .unwrap();
+    directory
+        .mutate(None, Mutation::new(Change::Append(b"an edit\n")))
+        .unwrap();
+    let source = PathBuf::from(directory.snapshot().destination.clone().unwrap());
+    let (mut edits, _) =
+        PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+    let probes = store::reach::drills::count_looks(&source, || {
+        edits.save(Some(&target), &revision, &[]).unwrap();
+    });
+    assert_eq!(std::fs::read(&source).unwrap(), ORIGINAL);
+    assert_eq!(
+        std::fs::read(target).unwrap(),
+        [ORIGINAL, b"an edit\n"].concat()
+    );
+    assert_eq!(probes, 1);
 }
 
 /// The drive goes silent while the document is open. Nobody has asked it since.

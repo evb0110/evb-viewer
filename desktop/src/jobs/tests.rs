@@ -1211,7 +1211,11 @@ fn queued_long_job_admits_on_supervisor_recheck_without_raster_pressure() {
     // the 512 MiB raster-pressure threshold so no raster event occurs):
     // submitting a second long job queues it and arms the supervisor's recheck.
     let (tx2, rx2) = mpsc::channel();
-    let mut job2 = spec(2, json!({"holdUntilReleased": gate2_path}), false);
+    let mut job2 = spec(
+        2,
+        json!({"holdUntilReleased": gate2_path, "output": true}),
+        false,
+    );
     job2.job["kind"] = json!("images-to-pdf");
     let id2 = supervisor.submit(job2, tx2).unwrap();
     assert_eq!(supervisor.running(), 1);
@@ -1259,10 +1263,19 @@ fn queued_long_job_admits_on_supervisor_recheck_without_raster_pressure() {
         "cancelling the last queued job must stop the admission recheck"
     );
 
-    drop(gate1);
+    // The newly admitted job can deliver its output while the first still holds its slot.
     drop(gate2);
+    let Report::Completed {
+        output: Some(output),
+        ..
+    } = ending(&rx2).report
+    else {
+        panic!("expected the queued job's output");
+    };
+    assert_eq!(fs::read_to_string(&output.path).unwrap(), "pages 1");
+    assert_eq!(supervisor.running(), 1);
+    drop(gate1);
     assert!(matches!(ending(&rx1).report, Report::Completed { .. }));
-    assert!(matches!(ending(&rx2).report, Report::Completed { .. }));
     assert!(supervisor.forget(id1));
     assert!(supervisor.forget(id2));
     assert!(supervisor.forget(id3));

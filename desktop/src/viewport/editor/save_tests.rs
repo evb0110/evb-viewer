@@ -5234,6 +5234,43 @@ fn refused_note_commit_keeps_draft_and_settles_close_and_callers_stay_clean(
 }
 
 #[gpui::test]
+fn editing_one_card_preserves_sibling_order_and_linked_tab_text(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let (views, cx) = linked(cx, "editing-sibling-cards");
+    let (a, b, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.b.clone(), views.dir.clone())
+    });
+    cx.update(|window, cx| {
+        b.update(cx, |v, cx| v.edit_draft(sticky("other tab"), window, cx));
+        a.update(cx, |v, cx| {
+            for text in ["first", "second", "third"] {
+                v.edit_draft(sticky(text), window, cx);
+            }
+            let field = v.editor.active().unwrap().field.clone();
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(Some(0..5), "edited", window, cx)
+            });
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let shared = views.read(cx).shared.read(cx);
+        let texts = |tab: &str| {
+            shared
+                .notes_for(tab)
+                .into_iter()
+                .map(|n| n.text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts(&a.read(cx).tab.id), ["first", "second", "edited"]);
+        assert_eq!(texts(&b.read(cx).tab.id), ["other tab"]);
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn sibling_cards_survive_commit_save_and_exhausted_local_undo(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("sibling-cards", cx);
     cx.update(|window, cx| {
@@ -5339,6 +5376,12 @@ fn sibling_cards_shortcuts_target_focused_card(cx: &mut gpui::TestAppContext) {
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let drafts = v.shared().unwrap().read(cx).notes_for(&v.tab.id);
+            assert_eq!(drafts.last().unwrap().text, "A", "recovery focus");
+        });
         cx.simulate_keystrokes(key);
         cx.run_until_parked();
         cx.read(|cx| {
