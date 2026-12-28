@@ -2138,6 +2138,7 @@ impl Viewer {
         if !matches!(moved, Ok(None)) && self.scan_open() {
             self.scan_drop_gestures();
         }
+        let previous = self.document.as_ref().map(|doc| doc.reader.grant.clone());
         let readers = cx.global::<session::Session>().readers.clone();
         #[cfg(test)]
         let gate = readers.take_open_gate();
@@ -2154,7 +2155,15 @@ impl Viewer {
                 None => {
                     let open = {
                         let path = path.clone();
-                        move || Opened::open(path, None, readers, lease)
+                        move || {
+                            Opened::open_reader(
+                                super::Grant::acquire(path)?,
+                                None,
+                                readers,
+                                lease,
+                                previous.as_ref(),
+                            )
+                        }
                     };
                     files::run(path, cx.background_executor(), open).await
                 }

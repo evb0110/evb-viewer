@@ -1947,7 +1947,7 @@ impl PilotEdit {
     /// The open worker already compared this revision with a prepared reader.
     pub(crate) fn remember_grant(&self, grant: &crate::application::grant::Grant) {
         if let Some((content, _)) = grant.digests()
-            && self.document.fact.as_ref() == Some(&grant.fact())
+            && self.document.approval.as_ref().map(witness::Seen::approval) == Some(grant.version())
         {
             let _ = self.document.content.set(content.clone());
         }

@@ -128,6 +128,18 @@ impl Grant {
                 || self.digests().is_some() && self.digests() == next.digests())
     }
 
+    /// A linked view can resume its own reader after a rename away and back.
+    /// Both the old handle and the current name must still hold the original bytes.
+    pub(crate) fn returned(&self, next: &Grant) -> bool {
+        self.path == next.path
+            && self.source.told_ino() != 0
+            && self.fact() == next.fact()
+            && self.digests().is_some()
+            && next.prepare_reader().is_ok()
+            && self.digests() == next.digests()
+            && witness::approval_of_file(&self.handle).is_ok_and(|now| now == next.version)
+    }
+
     pub(crate) fn accept_reader(&self) -> Result<(), Error> {
         if witness::approval(&self.path)?.as_deref() != Some(self.version())
             || witness::approval_of_file(&self.handle)? != self.version

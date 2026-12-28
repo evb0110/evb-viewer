@@ -531,6 +531,16 @@ impl Opened {
         readers: Readers,
         lease: Option<Arc<crate::store::lease::ReadLease>>,
     ) -> Result<Self, Error> {
+        Self::open_reader(grant, edits, readers, lease, None)
+    }
+
+    fn open_reader(
+        grant: Grant,
+        edits: Option<PathBuf>,
+        readers: Readers,
+        lease: Option<Arc<crate::store::lease::ReadLease>>,
+        previous: Option<&Grant>,
+    ) -> Result<Self, Error> {
         if let Some(lease) = &lease
             && lease.path != grant.path
         {
@@ -554,7 +564,11 @@ impl Opened {
             }
         };
         readers.prepare(&grant)?;
-        let (reader, lease) = if let Some(reader) = readers.find(&grant, &revision) {
+        let current = readers.find(&grant, &revision).or_else(|| {
+            let old = previous.filter(|old| old.returned(&grant))?;
+            readers.find(old, &revision)
+        });
+        let (reader, lease) = if let Some(reader) = current {
             let lease = lease.or_else(|| reader.lease().filter(|held| held.path == grant.path));
             (reader, lease)
         } else {
@@ -620,12 +634,12 @@ impl Opened {
             )?;
             (reader, lease)
         };
-        grant.accept_reader()?;
         let source = reader.djvu.clone().map_or(Source::Pdf(slice), Source::Djvu);
         let pages = reader.pages();
         let file = matches!(source, Source::Pdf(_))
             .then(|| OpenedFile::open(&path))
             .flatten();
+        grant.accept_reader()?;
         Ok(Self {
             grant,
             lease,

@@ -69,7 +69,7 @@ pub(crate) struct Readers {
 }
 
 pub(super) struct Reader {
-    grant: Grant,
+    pub(super) grant: Grant,
     lease: Option<Arc<ReadLease>>,
     revision: String,
     pages: std::sync::RwLock<Vec<PageBox>>,
