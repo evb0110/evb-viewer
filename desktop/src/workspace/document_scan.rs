@@ -649,7 +649,10 @@ impl SharedDocument {
         if self.pending_scan.is_some() || !self.scan.wants_detection(self.generation) {
             return;
         }
-        if let Some(edits) = &self.edits {
+        // A queued run already has its lease on the base, and the check reads the same one.
+        if !self.scan.has_queued_run()
+            && let Some(edits) = &self.edits
+        {
             edits.leave_busy_scan_base();
         }
         let Some((basis, lease)) = self.scan_basis() else {
