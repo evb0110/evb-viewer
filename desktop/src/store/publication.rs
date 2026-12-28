@@ -200,17 +200,20 @@ pub fn judge(path: &Path, baseline: &str, original: Option<&Original>) -> io::Re
 }
 
 /// As `judge`, to show the document after a crash: reads the file once. A Save judges it again. With the
-/// `witness::Seen::lasting` of the file, where a read proved it to be `Same`.
+/// `witness::Seen::lasting` after a read. The last flag reports a metadata-only match.
 pub fn judge_to_show(
     path: &Path,
     baseline: &str,
     original: Option<&Original>,
-) -> io::Result<(Destination, Option<String>)> {
+) -> io::Result<(Destination, Option<String>, bool)> {
     let mut lasting = None;
+    let mut metadata_only = true;
     let found = judge_by(path, baseline, original, |known| {
+        metadata_only = false;
         known.compare_once(path, &mut lasting)
     })?;
-    Ok((found, lasting))
+    let metadata_only = metadata_only && matches!(&found, Destination::Same(_));
+    Ok((found, lasting, metadata_only))
 }
 
 fn judge_by(

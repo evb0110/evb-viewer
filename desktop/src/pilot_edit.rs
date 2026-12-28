@@ -9,7 +9,9 @@ use self::kinds::Target;
 use crate::{
     engine::{self, Error, Scratch},
     history::{
-        annotations::{Binding, Entity, Identity as EntityIdentity, Kind, MAX_KEPT_PICTURES},
+        annotations::{
+            Binding, Entity, Identity as EntityIdentity, Kind, MAX_KEPT_PICTURES, RecoveryFile,
+        },
         document::{DocumentHistory, PendingSave, Settled},
     },
     jobs::Stop,
@@ -224,9 +226,8 @@ struct Slot {
     /// What each store revision takes on the disk, as the last change of the kept ones left them. Apart
     /// from `directory`, which a worker can hold for long: the UI thread reads this.
     revision_bytes: Mutex<BTreeMap<u64, u64>>,
-    /// Recovered edits whose file changed while the app was away: the views show the file as it is now,
-    /// which is not the version a plain Save may replace.
-    changed_since_crash: bool,
+    /// What the store proved about the bytes the recovered edits are shown on.
+    recovery_file: RecoveryFile,
     /// Recovered edits whose file changed while the app was away and whose own version the store has: the
     /// views show that version, not the file.
     on_earlier_version: bool,
@@ -522,7 +523,7 @@ impl Slot {
         // file with another id, so the contents settle it now and the baseline follows.
         let renumbered = held && !store::witness::same(now.as_deref(), Some(&baseline));
         let differs = held && self.disproved.load(Ordering::Relaxed);
-        let found = if self.changed_since_crash {
+        let found = if self.recovery_file == RecoveryFile::Changed {
             if held {
                 Some(baseline)
             } else {
@@ -574,7 +575,7 @@ impl Slot {
         let Some(path) = manifest.destination.as_ref().filter(|_| {
             manifest.current.is_none()
                 && manifest.opened_content().is_none()
-                && !self.changed_since_crash
+                && self.recovery_file != RecoveryFile::Changed
         }) else {
             return Ok(());
         };
@@ -1672,7 +1673,7 @@ impl PilotEdit {
                 content: Default::default(),
                 sample: Default::default(),
                 revision_bytes: Default::default(),
-                changed_since_crash: false,
+                recovery_file: RecoveryFile::Proven,
                 on_earlier_version: false,
                 replaced: Default::default(),
                 disproved: Default::default(),
@@ -1800,7 +1801,7 @@ impl PilotEdit {
     fn keep_copy_with(&self, room: fn(&Path, u64) -> bool, page: impl Fn(u32) -> Option<PageBox>) {
         let slot = &self.document;
         // The next start would take a file that nobody compared for the opened one.
-        if slot.changed_since_crash {
+        if slot.recovery_file == RecoveryFile::Changed {
             return;
         }
         let copied = || {
@@ -1947,7 +1948,6 @@ impl PilotEdit {
         pages: &[PageBox],
     ) -> Result<crate::history::annotations::Withdrawals, Error> {
         let recovering = self.recovering_drafts();
-        let changed_file = recovering && self.document.changed_since_crash;
         self.remember_labels(&entities);
         let withdrawn = Arc::make_mut(&mut self.history)
             .read(
@@ -1955,8 +1955,7 @@ impl PilotEdit {
                 self.unpublished,
                 Some(revision.to_owned()),
                 pages,
-                recovering,
-                changed_file,
+                recovering.then_some(self.document.recovery_file),
             )
             .map_err(|error| Error::new("history", error))?;
         self.baseline = Baseline::Ready;
@@ -1967,7 +1966,7 @@ impl PilotEdit {
 
     fn recovered_sticky(&self, base: &Entity) -> Option<&Entity> {
         self.live().find(|e| {
-            e.same_note_object(base, self.document.changed_since_crash)
+            e.same_note_object(base, self.document.recovery_file)
                 || (e.kind == Kind::Note
                     && e.identity.id == base.identity.id
                     && e.is_dirty()
@@ -2027,9 +2026,9 @@ impl PilotEdit {
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         // Only what was known before the crash can tell that the file is still the one the edits were made
         // on. The bytes read now would always agree with themselves.
-        let (now, lasting) = directory.judge_destination_to_show().map_or_else(
-            |error| (Err(error), None),
-            |(now, lasting)| (Ok(now), lasting),
+        let (now, lasting, metadata_only) = directory.judge_destination_to_show().map_or_else(
+            |error| (Err(error), None, false),
+            |(now, lasting, metadata_only)| (Ok(now), lasting, metadata_only),
         );
         let opened = match &now {
             Ok(Destination::Same(fact)) if slot.fact.as_ref() == Some(fact) => {
@@ -2059,8 +2058,12 @@ impl PilotEdit {
             && directory.snapshot().current.is_none();
         // Without a look at the file nothing tells which one a view opens later.
         let unseen = on_the_file && slot.fact.is_none();
-        slot.changed_since_crash = on_the_file && !unseen;
-        if !opened && !slot.changed_since_crash {
+        if on_the_file && !unseen {
+            slot.recovery_file = RecoveryFile::Changed;
+        } else if opened && metadata_only && directory.snapshot().current.is_none() {
+            slot.recovery_file = RecoveryFile::Metadata;
+        }
+        if !opened && slot.recovery_file != RecoveryFile::Changed {
             // The store has the version the edits are on. What was opened now is not that one.
             slot.fact = None;
         }
@@ -2069,7 +2072,7 @@ impl PilotEdit {
             && matches!(now, Ok(Destination::Unproven | Destination::Other));
         // The edits stay on the version they were made on when the store has it; a failure here must not
         // lose them.
-        if matches!(now, Ok(Destination::Other)) && !slot.changed_since_crash {
+        if matches!(now, Ok(Destination::Other)) && slot.recovery_file != RecoveryFile::Changed {
             // The file was read just now. What it holds can matter again only under the numbers it had.
             let manifest = directory.snapshot();
             let held = manifest
@@ -2084,7 +2087,7 @@ impl PilotEdit {
         } else {
             let _ = slot.destination(&mut directory);
         }
-        if slot.changed_since_crash
+        if slot.recovery_file == RecoveryFile::Changed
             && let Some(opened) = directory.snapshot().opened_pages()
         {
             let count = opened
@@ -2113,7 +2116,7 @@ impl PilotEdit {
                 tab,
                 &page,
             )?;
-            if edits.document.changed_since_crash
+            if edits.changed_since_crash()
                 && !edits_fit(
                     directory.snapshot(),
                     matches!(now, Ok(Destination::Unproven)),
@@ -2152,7 +2155,7 @@ impl PilotEdit {
 
     /// Whether recovered edits show on a version of the file other than the one they were made on.
     pub fn changed_since_crash(&self) -> bool {
-        self.document.changed_since_crash
+        self.document.recovery_file == RecoveryFile::Changed
     }
 
     /// Whether recovered edits show on the store's copy of their version because the file changed while the

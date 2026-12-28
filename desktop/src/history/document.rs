@@ -6,7 +6,7 @@
 //! model (`shell::commands`) disables document Undo and Redo while a field is focused.
 
 use super::annotations::{
-    AnnotationCommand, AnnotationStore, Binding, Entity, Error, Frontier, PageState,
+    AnnotationCommand, AnnotationStore, Binding, Entity, Error, Frontier, PageState, RecoveryFile,
 };
 use super::ledger::{Direction, Ledger, Outcome, Registration, Source};
 use super::metadata::{Metadata, MetadataCommand, MetadataSide, MetadataStore};
@@ -554,16 +554,14 @@ impl DocumentHistory {
         preserve_saved_baseline: bool,
         revision: Option<String>,
         pages: &[PageBox],
-        recovering: bool,
-        changed_file: bool,
+        recovery: Option<RecoveryFile>,
     ) -> Result<crate::history::annotations::Withdrawals, Error> {
         let (forgotten, withdrawn) = self.annotations.replace_from_document(
             entities,
             preserve_saved_baseline,
             revision,
             pages,
-            recovering,
-            changed_file,
+            recovery,
         )?;
         let discarded = self.ledger.forget(Source::Annotation, &forgotten);
         self.release(discarded);

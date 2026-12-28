@@ -63,6 +63,13 @@ pub struct Entity {
     pub fields: Map<String, Value>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryFile {
+    Proven,
+    Metadata,
+    Changed,
+}
+
 impl Entity {
     /// Moves an inline `fields.image.dataBase64` payload into the shared
     /// `image_data` handle so cloning and command byte estimation never copy or
@@ -128,16 +135,19 @@ impl Entity {
         self.revision > self.persisted_revision
     }
 
-    pub(crate) fn same_note_object(&self, other: &Entity, changed_file: bool) -> bool {
+    pub(crate) fn same_note_object(&self, other: &Entity, file: RecoveryFile) -> bool {
+        let local =
+            |e: &Entity| e.fields.contains_key("generatedName") || e.id().starts_with("pdf:");
         self.kind == Kind::Note
             && other.kind == Kind::Note
             && self.page_index == other.page_index
             && self.identity.pdf_ref.is_some()
             && self.identity.pdf_ref == other.identity.pdf_ref
-            && (!changed_file
-                || (self.id() == other.id()
-                    && !self.id().starts_with("pdf:")
-                    && !self.fields.contains_key("generatedName")))
+            && match file {
+                RecoveryFile::Proven => true,
+                RecoveryFile::Metadata => local(self) || local(other) || self.id() == other.id(),
+                RecoveryFile::Changed => !local(self) && self.id() == other.id(),
+            }
     }
 
     fn id(&self) -> &str {
@@ -1346,9 +1356,10 @@ impl AnnotationStore {
         preserve_saved_baseline: bool,
         read_revision: Option<String>,
         pages: &[PageBox],
-        recovering: bool,
-        changed_file: bool,
+        recovery: Option<RecoveryFile>,
     ) -> Result<(BTreeSet<String>, Withdrawals), Error> {
+        let recovering = recovery.is_some();
+        let file = recovery.unwrap_or(RecoveryFile::Proven);
         let mut withdrawn = Withdrawals::default();
         let rounding_for = |page_index: u32| {
             pages
@@ -1379,9 +1390,7 @@ impl AnnotationStore {
             let mut id = entity.id().to_owned();
             let named = self.get(&id);
             if !scoped.is_empty()
-                && named.is_none_or(|e| {
-                    e.kind == Kind::Note && !entity.same_note_object(e, changed_file)
-                })
+                && named.is_none_or(|e| e.kind == Kind::Note && !entity.same_note_object(e, file))
             {
                 let by_reference = entity.identity.pdf_ref.as_deref().and_then(|pdf_ref| {
                     let pdf_ref = pdf_ref.trim();
@@ -1390,7 +1399,7 @@ impl AnnotationStore {
                             self.list().find(|current| {
                                 (!current.deleted || (recovering && current.kind == Kind::Note))
                                     && (!needs_object(current)
-                                        || entity.same_note_object(current, changed_file))
+                                        || entity.same_note_object(current, file))
                                     && !indices.contains_key(current.id())
                                     && current.identity.pdf_ref.as_deref() == Some(pdf_ref)
                             })

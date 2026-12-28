@@ -2408,14 +2408,7 @@ fn rereading_saved_annotations_on_rotated_and_large_crop_origin_pages_stays_clea
         .unwrap();
     assert!(!doc.edits.dirty());
     Arc::make_mut(&mut doc.edits.history)
-        .read(
-            parsed.clone(),
-            true,
-            Some(rev.clone()),
-            &pages,
-            false,
-            false,
-        )
+        .read(parsed.clone(), true, Some(rev.clone()), &pages, None)
         .unwrap();
     assert!(!doc.edits.dirty());
     assert!(doc.edits.history.annotations().pending_changes().is_empty());
@@ -6846,10 +6839,9 @@ fn recover_with_metadata_only(exchanged: bool, delete: bool) {
     assert!(directory.snapshot().current.is_none());
     assert!(directory.snapshot().opened_content().is_none());
     assert!(witness::content_fact(directory.snapshot().baseline.as_deref().unwrap()).is_none());
-    assert_eq!(
-        directory.judge_destination_to_show().unwrap().0,
-        Destination::Same(fact)
-    );
+    let (judged, _, metadata_only) = directory.judge_destination_to_show().unwrap();
+    assert_eq!(judged, Destination::Same(fact));
+    assert!(metadata_only);
     let (mut recovered, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |i| {
         pages.get(i as usize).copied()
     })
