@@ -466,10 +466,10 @@ impl Slot {
         } else {
             // A sample covers every byte only up to 64 blocks. Never use a
             // partial match to excuse a changed time or file number.
-            if now != opening.approval()
-                && (self.sample.get().is_none()
-                    || store::witness::approved_fact(now) != Some(opening.fact())
-                    || std::fs::metadata(path)?.len() > SAMPLE_BYTES)
+            if store::witness::approved_fact(now) != Some(opening.fact())
+                || (opening.changed_time(now)
+                    && (self.sample.get().is_none()
+                        || std::fs::metadata(path)?.len() > SAMPLE_BYTES))
             {
                 return Err(changed());
             }
@@ -633,7 +633,16 @@ impl Slot {
             None => {
                 let mut file = File::open(path)?;
                 let now = store::witness::approval_of_file(&file)?;
-                self.check_opening(directory, Path::new(path), &now)?;
+                if !store::witness::same(
+                    store::witness::approved_fact(&now),
+                    manifest.baseline.as_deref(),
+                ) {
+                    return Err(changed());
+                }
+                // A fresh OCR run may already have verified a newer revision.
+                if store::witness::same_version(self.fact(), manifest.baseline.as_deref()) {
+                    self.check_opening(directory, Path::new(path), &now)?;
+                }
                 let hash = content(&mut file)?;
                 if store::witness::approval_of_file(&file)? != now {
                     return Err(changed());
@@ -683,7 +692,9 @@ impl Slot {
                 return Err(changed());
             }
             if !self.changed_since_crash
-                && (self.content.get().is_some() || directory.snapshot().opened_content().is_some())
+                && (self.content.get().is_some()
+                    || directory.snapshot().opened_content().is_some()
+                    || !store::witness::same_version(self.fact(), Some(&fact)))
             {
                 self.check_opening(directory, &path, &now)?;
             }
@@ -1754,6 +1765,7 @@ fn create_directory(
             });
         if !revision_changed
             && let Some(opened) = document.fact()
+            && engine::witness_revision(opened).as_deref() == Some(revision)
             && (!can_clone
                 || !store::witness::same(directory.snapshot().baseline.as_deref(), Some(opened)))
         {

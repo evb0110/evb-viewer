@@ -555,6 +555,11 @@ impl Seen {
         &self.approval
     }
 
+    /// A missing change time neither proves nor disproves a rewrite.
+    pub fn changed_time(&self, now: &str) -> bool {
+        tells_last_change(&self.approval) && tells_last_change(now) && self.approval != now
+    }
+
     pub fn still_holds(&self, now: &str) -> bool {
         self.is_lasting && self.approval == now
     }

@@ -2270,6 +2270,18 @@ fn a_save_without_a_private_copy_keeps_a_change_no_metadata_shows() {
     }
 }
 
+fn replace_preserving_time(source: &Path, bytes: &[u8]) {
+    let next = source.with_extension("next");
+    std::fs::write(&next, bytes).unwrap();
+    File::options()
+        .write(true)
+        .open(&next)
+        .unwrap()
+        .set_modified(source.metadata().unwrap().modified().unwrap())
+        .unwrap();
+    std::fs::rename(next, source).unwrap();
+}
+
 #[test]
 fn same_time_renumbered_replacement_preserves_save_as_and_recovery() {
     use store::drill::testing;
@@ -2296,15 +2308,7 @@ fn same_time_renumbered_replacement_preserves_save_as_and_recovery() {
 
             let mut other = ORIGINAL.to_vec();
             other[10] ^= 1;
-            let next = root.path().join("other.pdf");
-            std::fs::write(&next, &other).unwrap();
-            File::options()
-                .write(true)
-                .open(&next)
-                .unwrap()
-                .set_modified(source.metadata().unwrap().modified().unwrap())
-                .unwrap();
-            std::fs::rename(&next, &source).unwrap();
+            replace_preserving_time(&source, &other);
             assert_eq!(engine::file_revision(&source).unwrap(), revision);
 
             store::fsio::NO_CLONE.set(true);
@@ -2364,15 +2368,7 @@ fn disk_retry_allows_save_after_an_identical_replacement_or_attribute_change() {
             edits.unpublished = true;
             testing::clear();
             if replace {
-                let next = root.path().join("next.pdf");
-                std::fs::copy(&source, &next).unwrap();
-                File::options()
-                    .write(true)
-                    .open(&next)
-                    .unwrap()
-                    .set_modified(source.metadata().unwrap().modified().unwrap())
-                    .unwrap();
-                std::fs::rename(next, &source).unwrap();
+                replace_preserving_time(&source, ORIGINAL);
             }
             store::fsio::NO_CLONE.set(true);
             let saved = edits.save(save_as.then_some(target.as_path()), &revision, &[]);
@@ -2395,17 +2391,9 @@ fn disk_retry_a_replacement_during_save_invalidates_the_input() {
     let (source, _, edits) = with_stored_note(root.path(), Copy::Absent);
     let mut slot = edits.document.directory.lock().unwrap();
     let base = edits.document.base(slot.as_mut().unwrap()).unwrap();
-    let next = root.path().join("new.pdf");
     let mut bytes = std::fs::read(&source).unwrap();
     bytes[10] ^= 1;
-    std::fs::write(&next, bytes).unwrap();
-    File::options()
-        .write(true)
-        .open(&next)
-        .unwrap()
-        .set_modified(source.metadata().unwrap().modified().unwrap())
-        .unwrap();
-    std::fs::rename(next, source).unwrap();
+    replace_preserving_time(&source, &bytes);
     assert!(base.check().is_err());
 }
 
