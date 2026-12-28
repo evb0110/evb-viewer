@@ -1029,9 +1029,9 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
         }
         Ok(bytes)
     })?;
-    if bytes.is_none() {
-        // A disconnected profile is not a first start.
-        fs::read_dir(path.parent().expect("profile directory"))?;
+    // A disconnected profile is not a first start. Listing it may be forbidden.
+    if bytes.is_none() && !fs::metadata(path.parent().expect("profile directory"))?.is_dir() {
+        return Err(io::Error::other("invalid profile directory"));
     }
     Ok(bytes)
 }
@@ -1213,7 +1213,6 @@ impl Settings {
             return;
         }
         let mut reloaded = Self::load(store.profile.as_deref());
-        let durable_reports = reloaded.active.error_reports;
         if store.pending && reloaded.error.is_none() && reloaded.saved == store.saved {
             Self::flush(cx);
             return;
@@ -1235,6 +1234,7 @@ impl Settings {
             reloaded.active = Preferences::from_json(data);
             reloaded.pending = true;
         }
+        let replaying = reloaded.pending;
         // An outside edit belongs to its writer. Reapply only outstanding refusals.
         let refused = store.refused;
         if store.refusal_unsaved() {
@@ -1253,10 +1253,10 @@ impl Settings {
         reloaded.keep_refused(refused);
         let usage = reloaded.active.usage_count;
         reloaded.usage_consent.store(usage, Ordering::Relaxed);
-        crash_report::obey(match reloaded.active.error_reports {
-            Consent::Granted => durable_reports,
-            other => other,
-        });
+        // Even matching bytes can be awaiting directory sync. Only flush confirms a grant.
+        if !replaying || reloaded.active.error_reports != Consent::Granted {
+            crash_report::obey(reloaded.active.error_reports);
+        }
         cx.set_global(reloaded);
         Self::flush(cx);
         if language_changed {
@@ -1958,6 +1958,57 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(crash_report::OBEYED.get(), Consent::Granted);
+    }
+
+    #[gpui::test]
+    fn settings_retry_does_not_trust_a_grant_after_directory_sync_failed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::store::drill::testing;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let away = dir.path().join("away");
+        fs::write(&file, r#"{"clientDiagnosticsPreference":"denied"}"#).unwrap();
+        crash_report::OBEYED.set(Consent::Denied);
+        testing::on("atomic-directory-sync", || {
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            Settings::set_preference(PreferenceEdit::ErrorReports(Consent::Granted), cx);
+        });
+        cx.run_until_parked();
+        testing::clear();
+        assert!(cx.read(|cx| cx.global::<Settings>().error.is_some()));
+        assert_eq!(
+            Settings::load(Some(dir.path())).active.error_reports,
+            Consent::Granted
+        );
+        assert_eq!(crash_report::OBEYED.get(), Consent::Denied);
+        fs::rename(&file, &away).unwrap();
+        fs::create_dir(&file).unwrap();
+        cx.update(Settings::reload);
+        fs::remove_dir(&file).unwrap();
+        fs::rename(&away, &file).unwrap();
+        cx.update(|cx| {
+            Settings::reload(cx);
+            assert_eq!(crash_report::OBEYED.get(), Consent::Denied);
+        });
+        cx.run_until_parked();
+        assert_eq!(crash_report::OBEYED.get(), Consent::Granted);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_retry_accepts_a_profile_without_listing_permission() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        fs::set_permissions(profile, fs::Permissions::from_mode(0o300)).unwrap();
+        let loaded = Settings::load(Some(profile));
+        fs::set_permissions(profile, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(loaded.writable);
+        assert_eq!(loaded.error, None);
     }
 
     #[gpui::test]
