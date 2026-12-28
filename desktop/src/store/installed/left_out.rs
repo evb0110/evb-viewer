@@ -238,9 +238,17 @@ fn windows_without_work(root: &Path) -> io::Result<Option<Vec<(String, Stored)>>
                 }
                 WORKSPACES_DIR if inspection::interrupted_write(&entry).is_some() => true,
                 WORKSPACES_DIR => {
-                    let (Record::Window(stored), _) = inspection::window(&place)? else {
-                        // No view to carry; the replaced store, including this record, stays on disk.
-                        continue;
+                    let stored = match inspection::window(&place)?.0 {
+                        Record::Window(stored) => stored,
+                        // No view to carry. A missing directory can be one an interrupted
+                        // import still brings.
+                        Record::DirectoryOnly(ids) => {
+                            let documents = root.join(DOCUMENTS_DIR);
+                            if !ids.values().all(|id| documents.join(id).is_dir()) {
+                                return Ok(None);
+                            }
+                            continue;
+                        }
                     };
                     if stored.partial {
                         return Ok(None);
