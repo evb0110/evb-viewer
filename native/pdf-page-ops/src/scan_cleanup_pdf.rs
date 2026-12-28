@@ -3,6 +3,7 @@
 //! it has annotations. Desktop reads the same facts from its page-size
 //! sidecar, pdfimages and the annotation index.
 
+use evb_pdf_reader::pdf_source::viewer::slice::PageSlice;
 use lopdf::{content::Operation, Dictionary, Document, Object, ObjectId, Stream};
 use scan_primitives::source_raster::PageGrid;
 use serde::{Deserialize, Serialize};
@@ -10039,7 +10040,7 @@ impl<'a> ScanSource<'a> {
         session.finish_request();
         Ok(serde_json::from_slice::<serde_json::Value>(&raw?)?["content"].take())
     }
-    pub fn slice(&mut self, page: u32, max: usize) -> Result<Vec<u8>> {
+    pub fn slice(&mut self, page: u32, max: usize) -> Result<PageSlice> {
         use evb_pdf_reader::pdf_source::viewer::{
             appearances::ReaderSliceOptions, slice::read_selected_page_slice,
         };
@@ -10056,25 +10057,25 @@ impl<'a> ScanSource<'a> {
         session.finish_request();
         slice
     }
-    pub fn slice_view(&mut self, page: u32, media: bool, max: usize) -> Result<Vec<u8>> {
-        let mut bytes = self.slice(page, max)?;
+    pub fn slice_view(&mut self, page: u32, media: bool, max: usize) -> Result<PageSlice> {
+        let mut slice = self.slice(page, max)?;
         if media {
             let mut revision = Vec::new();
             crate::page_geometry::remove_crop_from_pages_to_source(
-                bytes.as_slice(),
-                bytes.len() as u64,
+                slice.bytes.as_slice(),
+                slice.bytes.len() as u64,
                 &[1],
                 |appended| {
                     revision.extend_from_slice(appended);
                     Ok(revision.clone())
                 },
             )?;
-            bytes.extend_from_slice(&revision);
-            if bytes.len() > max {
+            slice.bytes.extend_from_slice(&revision);
+            if slice.bytes.len() > max {
                 return Err("Uncropped page slice exceeds admission limit".into());
             }
         }
-        Ok(bytes)
+        Ok(slice)
     }
     pub fn raster(
         &mut self,

@@ -20,7 +20,7 @@ pub(crate) use evb_pdf_reader::pdf_source::{
     collect_document_pages_bounded, collect_object_references, collect_references, corrupt,
     index_has_object, load_page_geometry_source, object_value_count, open_append_base_index,
     path_first_key, path_index, path_key, sha256_source_hex, verify_written, written_real,
-    ByteSource, IndexedXrefBudget, ObjectHeaders, RangeCacheSource, Reader, RealSpellings,
+    ByteSource, IndexedXrefBudget, RangeCacheSource, ReadPolicy, Reader, RealSpellings,
     ScanCleanupSourceSession, SourcePdf, TargetedLoader, XrefIndex, MAX_OBJECT_ELEMENTS,
 };
 #[cfg(test)]
@@ -777,6 +777,7 @@ impl<'a> MutationLoadPlan<'a> {
         if let Some(markup) = &mutations.markup {
             for hint in &markup.hints {
                 touched_pages.insert(hint.page_index);
+                has_note_recovery |= hint.recovery_data.is_some();
                 if let Some(id) = hint.annotation_id.as_deref().and_then(parse_pdf_object_ref) {
                     addressed_annotations.push(id);
                 }

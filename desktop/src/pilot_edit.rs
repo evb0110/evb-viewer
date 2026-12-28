@@ -237,8 +237,6 @@ struct Slot {
     /// The destination's bytes were compared and are another version's, or could not be read after a crash.
     /// That it has the baseline's size, time and id then proves nothing until a comparison agrees.
     disproved: AtomicBool,
-    /// Whether a private copy was tried since the directory was made; one try is enough.
-    copied: AtomicBool,
     /// What `DocumentDirectory::uncertain` last answered, for the UI thread while a worker holds `directory`.
     uncertain: AtomicBool,
     /// The file is a result in the old app's own folder that the store could not take over. The reader
@@ -646,66 +644,44 @@ impl Slot {
             kept: Kept::Opened(scratch),
         })
     }
+}
 
-    /// Gives the directory the private copy a disk that cannot share bytes did not give it at once, if
-    /// that leaves `room`. The document stays usable meanwhile: only the ends hold the directory.
-    fn keep_copy(&self, room: fn(&Path, u64) -> bool) -> Result<(), Error> {
-        let (id, destination, baseline, copy) = {
-            let slot = self.hold();
-            let Some(directory) = slot.as_ref() else {
-                return Ok(());
-            };
-            if directory.snapshot().current.is_some() {
-                return Ok(());
-            }
-            let manifest = directory.snapshot();
-            let (Some(destination), Some(baseline)) =
-                (manifest.destination.clone(), manifest.baseline.clone())
-            else {
-                return Ok(());
-            };
-            (
-                directory.id().to_owned(),
-                destination,
-                baseline,
-                directory.copy_path(),
-            )
-        };
-        let mine = |slot: &Option<DocumentDirectory>| {
-            slot.as_ref().is_some_and(|directory| {
-                directory.id() == id && directory.snapshot().current.is_none()
-            })
-        };
-        // A close removes the directory, and a Save leaves a copy of its own: both end this one.
-        let wanted = || match self.directory.try_lock() {
-            Ok(slot) => mine(&slot),
-            Err(_) => true,
-        };
-        let kept = (|| {
-            if copy_version(Path::new(&destination), &baseline, &copy, room, wanted)? {
-                let mut slot = self.hold();
-                if mine(&slot)
-                    && let Some(directory) = slot.as_mut()
-                {
-                    directory.adopt_copy(&copy).map_err(store_error)?;
-                }
-            }
-            Ok(())
-        })();
-        let _ = store::fsio::remove(&copy);
-        kept
+#[derive(Debug, Eq, PartialEq)]
+enum CopyAttempt {
+    NoRoom,
+    Interrupted,
+    Stopped,
+    Copied,
+}
+
+/// Kept by one draft task. A failed manifest write needs only the verified
+/// description, never another pass over the PDF.
+#[derive(Default)]
+pub struct CopyProgress {
+    pub permits: Option<[std::sync::Weak<()>; 2]>,
+    owner: Option<(String, String)>,
+    description_only: bool,
+    reads: u8,
+    pending: Option<(Option<String>, Option<String>)>,
+}
+
+impl CopyProgress {
+    fn live(&self) -> bool {
+        self.permits
+            .as_ref()
+            .is_none_or(|permits| permits.iter().all(|p| p.strong_count() != 0))
     }
 }
 
-/// Copies the file at `source` to the new file `target` while it is the version `baseline` names;
-/// false when it is not, when it stops being `wanted`, or without `room` for it.
+/// Only a capacity refusal before the first byte is worth trying again.
 fn copy_version(
     source: &Path,
     baseline: &str,
+    known: Option<&str>,
     target: &Path,
     room: fn(&Path, u64) -> bool,
     wanted: impl Fn() -> bool,
-) -> Result<bool, Error> {
+) -> std::io::Result<CopyAttempt> {
     use std::io::Read;
     /// How much waits for the disk at once: a close and other programs wait no longer than that.
     const SYNC_BYTES: usize = 16 << 20;
@@ -714,41 +690,53 @@ fn copy_version(
         store::witness::metadata_fact(file)
             .is_ok_and(|fact| store::witness::is_version(&fact, baseline))
     };
-    let folder = target.parent().unwrap_or(target);
     if !same(&source) {
-        return Ok(false);
+        return Ok(CopyAttempt::Interrupted);
     }
+    let folder = target.parent().unwrap_or(target);
     let mut left = source.metadata()?.len();
     let Some(mut space) = store::CopySpace::reserve(folder, left, room) else {
-        return Ok(false);
+        return Ok(CopyAttempt::NoRoom);
     };
     let mut target = File::create_new(target)?;
+    let mut digest = known.map(|_| store::witness::ContentHasher::default());
     let mut buffer = vec![0; 1 << 20];
     let mut unsynced = 0;
     loop {
         if !wanted() {
-            return Ok(false);
+            return Ok(CopyAttempt::Stopped);
         }
         let read = source.read(&mut buffer)?;
         if read == 0 {
             break;
         }
         let Some(remaining) = left.checked_sub(read as u64) else {
-            return Ok(false);
+            return Ok(CopyAttempt::Interrupted);
         };
         left = remaining;
         space.write(&mut target, &buffer[..read])?;
+        if let Some(hash) = &mut digest {
+            hash.update(&buffer[..read]);
+        }
         unsynced += read;
         if unsynced >= SYNC_BYTES {
             store::fsio::sync_file(&target)?;
             if !space.fits(folder, room) {
-                return Ok(false);
+                return Ok(CopyAttempt::Interrupted);
             }
             unsynced = 0;
         }
     }
     store::fsio::sync_file(&target)?;
-    Ok(left == 0 && same(&source))
+    if left != 0
+        || !same(&source)
+        || digest
+            .zip(known)
+            .is_some_and(|(hash, expected)| hash.finish() != expected)
+    {
+        return Ok(CopyAttempt::Interrupted);
+    }
+    Ok(CopyAttempt::Copied)
 }
 
 /// A fingerprint of the pages `page` finds: edits fit another version of the file while it is the same.
@@ -1099,18 +1087,20 @@ pub struct SaveTicket {
     fake_publish: Option<fn() -> Saved>,
 }
 
-/// A sticky note keeps its bound object even when its history id belongs to another note in the PDF.
+/// Bound notes and markup keep their object even if another annotation inherits their name.
 #[derive(Clone)]
 struct Removal {
     identity: Identity,
     pdf_ref: Option<String>,
-    bound_note: bool,
+    bound_kind: Option<Kind>,
 }
 
 impl Removal {
     fn of(entity: Entity) -> Self {
         Self {
-            bound_note: entity.kind == Kind::Note && entity.identity.pdf_ref.is_some(),
+            bound_kind: (entity.identity.pdf_ref.is_some()
+                && matches!(entity.kind, Kind::Note | Kind::TextMarkup))
+            .then_some(entity.kind),
             identity: Identity {
                 name: entity.identity.id,
                 page_index: entity.page_index,
@@ -1695,7 +1685,6 @@ impl PilotEdit {
                 on_earlier_version: false,
                 replaced: Default::default(),
                 disproved: Default::default(),
-                copied: Default::default(),
                 uncertain: Default::default(),
                 unplaced: Default::default(),
                 unsigned: Default::default(),
@@ -1810,55 +1799,170 @@ impl PilotEdit {
     /// from one it changed, and after a crash the edits still have their pages. Where no copy can be, the
     /// directory describes the opened version instead. Copies or reads the whole file where the disk
     /// cannot share it: call it on a worker.
-    pub fn keep_copy(mut self) {
-        // The copy can take long: the next edit need not copy the history for it.
+    pub fn keep_copy(mut self, progress: &mut CopyProgress) -> bool {
         self.history = Arc::default();
         let source = self.source.clone();
-        self.keep_copy_with(store::leaves_room, recovery::pages(&source));
+        self.keep_copy_with(progress, store::leaves_room, recovery::pages(&source))
     }
 
-    fn keep_copy_with(&self, room: fn(&Path, u64) -> bool, page: impl Fn(u32) -> Option<PageBox>) {
+    /// Whether the same draft should try again when space may have returned.
+    fn keep_copy_with(
+        &self,
+        progress: &mut CopyProgress,
+        room: fn(&Path, u64) -> bool,
+        page: impl Fn(u32) -> Option<PageBox>,
+    ) -> bool {
+        use std::io::ErrorKind::{QuotaExceeded, StorageFull};
         let slot = &self.document;
         // The next start would take a file that nobody compared for the opened one.
         if slot.recovery_file == RecoveryFile::Changed {
-            return;
+            return false;
         }
-        let copied = || {
-            slot.hold()
-                .as_ref()
-                .is_none_or(|directory| directory.snapshot().current.is_some())
+        let mut held = slot.hold();
+        let Some(dir) = held.as_mut().filter(|d| d.snapshot().current.is_none()) else {
+            return false;
         };
-        if copied() || slot.copied.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        if let Err(error) = slot.keep_copy(room) {
-            stderr_line!("evb-viewer-next: no private copy of the open file: {error}");
-        }
-        if copied() {
-            return;
-        }
-        self.remember_content(u64::MAX);
-        let Some(content) = slot.content.get() else {
-            return;
+        let manifest = dir.snapshot();
+        let (Some(path), Some(baseline)) =
+            (manifest.destination.clone(), manifest.baseline.clone())
+        else {
+            return false;
         };
-        // The pages are read from the path. Another file there, even of the same size and time, has other ones.
-        let is_opened = || {
-            slot.fact.is_some()
-                && store::witness::path_fact(&self.source).ok().flatten() == slot.fact
+        let id = dir.id().to_owned();
+        let known = store::witness::content_fact(&baseline)
+            .map(str::to_owned)
+            .or_else(|| slot.opened_content(dir));
+        let described = manifest.opened_pages().is_some();
+        let copy = dir.copy_path();
+        let owner = progress
+            .owner
+            .get_or_insert_with(|| (id.clone(), baseline.clone()));
+        if owner.0 != id || owner.1 != baseline || !progress.live() {
+            return false;
+        }
+        if !dir.take_first_copy() && known.is_none() {
+            return false;
+        }
+        drop(held);
+        let mine = |dir: &DocumentDirectory| {
+            dir.id() == id
+                && dir.snapshot().current.is_none()
+                && dir.snapshot().baseline.as_ref() == Some(&baseline)
         };
-        let described = is_opened()
-            .then(|| page_fingerprint(page, u32::MAX))
+        if !progress.description_only && progress.pending.is_none() {
+            let wanted = || {
+                progress.live()
+                    && slot
+                        .directory
+                        .try_lock()
+                        .map_or(true, |held| held.as_ref().is_some_and(mine))
+            };
+            if !wanted() {
+                return false;
+            }
+            let result = copy_version(
+                Path::new(&path),
+                &baseline,
+                known.as_deref(),
+                &copy,
+                room,
+                wanted,
+            );
+            let attempt = match result {
+                Ok(attempt) => attempt,
+                Err(e)
+                    if matches!(e.kind(), StorageFull | QuotaExceeded)
+                        && copy.metadata().map_or_else(
+                            |e| e.kind() == std::io::ErrorKind::NotFound,
+                            |m| m.len() == 0,
+                        ) =>
+                {
+                    CopyAttempt::NoRoom
+                }
+                Err(error) => {
+                    stderr_line!("evb-viewer-next: no private copy of the open file: {error}");
+                    CopyAttempt::Interrupted
+                }
+            };
+            if attempt == CopyAttempt::Copied
+                && let Some(dir) = slot.hold().as_mut()
+                && mine(dir)
+                && progress.live()
+                && let Err(error) = dir.adopt_copy(&copy)
+            {
+                stderr_line!("evb-viewer-next: cannot keep private copy: {error}");
+                progress.description_only = true;
+            }
+            if store::fsio::remove(&copy).is_err() && attempt == CopyAttempt::NoRoom {
+                progress.description_only = true;
+            }
+            if !progress.description_only {
+                match attempt {
+                    CopyAttempt::NoRoom => (),
+                    CopyAttempt::Interrupted => progress.description_only = true,
+                    _ => return false,
+                }
+            }
+        }
+        let retry = !progress.description_only;
+        if !progress.live() {
+            return false;
+        }
+        if progress.pending.is_none() && described {
+            return retry;
+        }
+        if progress.pending.is_none() {
+            if progress.reads >= 2 {
+                return retry;
+            }
+            progress.reads += 1;
+            if known.is_none() {
+                self.remember_content(u64::MAX);
+            }
+        }
+        let Some(content) = known.as_ref().or_else(|| slot.content.get()) else {
+            return false;
+        };
+        if !progress.live() {
+            return false;
+        }
+        let recommit = progress.pending.is_some();
+        let (pages, marks) = progress.pending.take().unwrap_or_else(|| {
+            // The engine reads by name. A replacement must not describe the opened pages.
+            let mut reader = Some(page);
+            store::witness::read_once(&self.source, |file, length| {
+                let Some(pages) = reader.take().and_then(|read| {
+                    page_fingerprint(|i| progress.live().then(|| read(i)).flatten(), u32::MAX)
+                }) else {
+                    return Ok(None);
+                };
+                if !progress.live() {
+                    return Ok(None);
+                }
+                let marks = page_marks(&self.source);
+                if !progress.live() {
+                    return Ok(None);
+                }
+                let matches = store::witness::content_of_file(file, length)? == *content;
+                Ok(matches.then_some((Some(pages), marks)))
+            })
+            .ok()
             .flatten()
-            .map(|pages| (pages, page_marks(&self.source)))
-            .filter(|_| is_opened());
-        let (pages, marks) = described.unzip();
+            .and_then(|(result, _)| result)
+            .unwrap_or_default()
+        });
         if let Some(directory) = slot.hold().as_mut()
-            && directory.snapshot().current.is_none()
+            && mine(directory)
+            && progress.live()
+            && (recommit || pages.is_some() || directory.snapshot().opened_content().is_none())
             && let Err(error) =
-                directory.describe_opened(content, pages.as_deref(), marks.flatten().as_deref())
+                directory.describe_opened(content, pages.as_deref(), marks.as_deref())
         {
+            progress.pending = Some((pages, marks));
             stderr_line!("evb-viewer-next: cannot describe the open file: {error}");
+            return true;
         }
+        retry
     }
 
     #[cfg(test)]
@@ -2589,18 +2693,22 @@ impl PilotEdit {
     }
 
     fn check_thread_delete(&self, entity: &Entity) -> Result<(), Error> {
-        if self.has_locked_reply(entity) {
+        let locked = self.has_locked_reply(entity);
+        if locked && (entity.kind != Kind::TextMarkup || entity.fields.contains_key("recoveryData"))
+        {
             return Err(Error::new(
                 "read-only",
                 "This comment has a locked reply in the file, so it cannot be deleted.",
             )
             .with_reason(crate::engine::UserReason::LockedReply));
         }
-        if entity.identity.pdf_ref.is_some() && self.inventory().is_some_and(|read| !read.complete)
+        if locked
+            || (entity.identity.pdf_ref.is_some()
+                && self.inventory().is_some_and(|read| !read.complete))
         {
             return Err(Error::new(
                 "incomplete-thread",
-                "Cannot delete this comment because some replies may be missing.",
+                "Cannot delete this comment because some replies may be missing or cannot be restored.",
             )
             .with_reason(crate::engine::UserReason::IncompleteThread));
         }
@@ -3470,7 +3578,6 @@ impl PilotEdit {
             .is_some_and(|document| document.may_go(discarded))
             && let Some(document) = held.take()
         {
-            slot.copied.store(false, Ordering::Relaxed);
             if document.snapshot().is_settled() {
                 return Ok((document.remove().map_err(store_error)?, None));
             }
@@ -4929,8 +5036,8 @@ fn match_removals(
                 if entry.page_index != removal.identity.page_index || entry.object_number == 0 {
                     continue;
                 }
-                let named =
-                    !removal.bound_note && entry.name.as_ref() == Some(&removal.identity.name);
+                let named = removal.bound_kind.is_none()
+                    && entry.name.as_ref() == Some(&removal.identity.name);
                 if named {
                     found.shared = found.named.replace(target).is_some();
                 }
@@ -4938,8 +5045,16 @@ fn match_removals(
                     == Some((entry.object_number, entry.generation_number))
                 {
                     // An indirect /Subtype is Unknown in this index.
-                    if removal.bound_note
-                        && !["Text", "FreeText", "Unknown"]
+                    let allowed: &[&str] = match removal.bound_kind {
+                        Some(Kind::Note) => &["Text", "FreeText"],
+                        Some(Kind::TextMarkup) => {
+                            &["Highlight", "Underline", "StrikeOut", "Squiggly"]
+                        }
+                        _ => &[],
+                    };
+                    if !allowed.is_empty()
+                        && !entry.subtype.eq_ignore_ascii_case("Unknown")
+                        && !allowed
                             .iter()
                             .any(|kind| entry.subtype.eq_ignore_ascii_case(kind))
                     {

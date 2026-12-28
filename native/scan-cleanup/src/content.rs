@@ -6320,7 +6320,7 @@ mod tests {
         let check = |image: &GrayImage| {
             let page = crate::engine::render::analyze_page(image, &options).unwrap();
             let leaf = &page.outputs[0];
-            assert!(leaf.intact_straight_frame);
+            assert!(leaf.paper_turn.is_some());
             assert!(leaf.trim_margin_specks);
             leaf.crop_rect
         };
@@ -6380,7 +6380,7 @@ mod tests {
             }
             let page = crate::engine::render::analyze_page(&image, &options).unwrap();
             let leaf = &page.outputs[0];
-            assert!(leaf.intact_straight_frame, "{case}");
+            assert!(leaf.paper_turn.is_some(), "{case}");
             if leaf.trim_margin_specks {
                 trimmed.push(case);
             }
