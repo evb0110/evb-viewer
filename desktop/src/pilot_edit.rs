@@ -5172,30 +5172,37 @@ mod save_as_optimize_tests {
             min - 1,
             min
         ));
-        assert!(should_optimize_save_as(false, HostTier::Medium, min, min));
-        assert!(should_optimize_save_as(false, HostTier::High, min * 2, min));
+        assert!(!should_optimize_save_as(false, HostTier::Medium, min, min));
+        assert!(!should_optimize_save_as(
+            false,
+            HostTier::High,
+            min * 2,
+            min
+        ));
     }
 
     #[test]
     fn save_as_conformance_preflight_skips_signed_encrypted_xfa_and_pdfa() {
-        assert!(conformance_allows_lossless_save_as(&json!({
+        let facts = json!({
+            "singleRevision": true,
             "isSigned": false,
             "isEncrypted": false,
             "hasXfa": false,
             "pdfaLevel": null
-        })));
-        assert!(!conformance_allows_lossless_save_as(
-            &json!({"isSigned": true})
-        ));
-        assert!(!conformance_allows_lossless_save_as(
-            &json!({"isEncrypted": true})
-        ));
-        assert!(!conformance_allows_lossless_save_as(
-            &json!({"hasXfa": true})
-        ));
-        assert!(!conformance_allows_lossless_save_as(
-            &json!({"pdfaLevel": "PDF/A-2b"})
-        ));
+        });
+        assert!(conformance_allows_lossless_save_as(&facts));
+        for (key, value) in [
+            ("singleRevision", json!(false)),
+            ("singleRevision", Value::Null),
+            ("isSigned", json!(true)),
+            ("isEncrypted", json!(true)),
+            ("hasXfa", json!(true)),
+            ("pdfaLevel", json!("PDF/A-2b")),
+        ] {
+            let mut blocked = facts.clone();
+            blocked[key] = value;
+            assert!(!conformance_allows_lossless_save_as(&blocked), "{key}");
+        }
     }
 
     #[test]
