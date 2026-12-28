@@ -1861,7 +1861,14 @@ mod moved_tests {
                     assert!(bilevel.count_black() > 0);
                     assert_eq!(fast_out.metadata.output_mode, OutputMode::Bw);
                 }
-                "blank-white" | "uniform-110" | "edge-40-black-cols" => {
+                "edge-40-black-cols" => {
+                    // An unmeasured band could be a rule at a crop boundary.
+                    // The OCR fast path and the full path must keep its ink.
+                    let gray = fast_out.image.to_gray();
+                    assert_eq!(gray.data().iter().filter(|&&v| v < 128).count(), 40 * 1600);
+                    assert_eq!(fast_out.metadata.output_mode, OutputMode::Grayscale);
+                }
+                "blank-white" | "uniform-110" => {
                     let bilevel = fast_out
                         .image
                         .bilevel()
