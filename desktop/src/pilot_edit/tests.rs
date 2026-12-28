@@ -2407,7 +2407,11 @@ fn same_time_renumbered_replacement_preserves_save_as_and_recovery() {
                     0,
                     "{case}: no full read before first Save"
                 );
-                let (judged, _) = directory.judge_destination_to_show().unwrap();
+                let (judged, _, metadata_only) = directory.judge_destination_to_show().unwrap();
+                assert!(
+                    !metadata_only,
+                    "{case}: replacement matched on metadata alone"
+                );
                 assert!(
                     !matches!(judged, Destination::Same(_)),
                     "{case}: replacement must not recover as Same: {judged:?}"
