@@ -3748,6 +3748,15 @@ mod tests {
     fn restoring_an_old_book_outside_the_sample_cannot_exclude_a_page(
         cx: &mut gpui::TestAppContext,
     ) {
+        review_rewritten_book(true, cx);
+    }
+
+    #[gpui::test]
+    fn a_fresh_review_cannot_label_a_rewritten_book(cx: &mut gpui::TestAppContext) {
+        review_rewritten_book(false, cx);
+    }
+
+    fn review_rewritten_book(restoring: bool, cx: &mut gpui::TestAppContext) {
         use crate::store::drill::testing;
         use std::io::{Seek, SeekFrom, Write};
         let dir = tempfile::tempdir().unwrap();
@@ -3779,7 +3788,11 @@ mod tests {
         assert_eq!(crate::pilot_edit::sample(&pdf).unwrap(), sample);
         cx.update(|cx| {
             doc.update(cx, |d, cx| {
-                d.start_scan_review(Some(checkpoint), "");
+                if !restoring {
+                    // Simulate a share that cannot distinguish the two versions.
+                    d.scan.on_disk.as_mut().unwrap().file = FileId::of(&pdf).unwrap();
+                }
+                d.start_scan_review(restoring.then_some(checkpoint), "");
                 d.open_scan(3, cx);
             })
         });
@@ -3789,6 +3802,17 @@ mod tests {
             assert_eq!(d.scan.load_state, LoadState::Loaded);
             assert!(!d.scan.options.page(3).excluded);
         });
+        if !restoring {
+            cx.update(|cx| {
+                doc.update(cx, |d, cx| {
+                    assert!(d.edit_scan(3, |o| o.edit_page(3, |p| p.excluded = true), cx));
+                    assert!(d.scan_checkpoint().is_none());
+                    d.flush_scan_preferences_sync(cx);
+                })
+            });
+            cx.run_until_parked();
+            cx.read(|cx| assert!(doc.read(cx).scan_checkpoint().is_none()));
+        }
     }
 
     #[gpui::test]
