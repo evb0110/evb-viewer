@@ -34,7 +34,7 @@ use crate::{
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
         signed,
     },
-    workspace::checkpoint::{Stored, WORKSPACES_DIR},
+    workspace::checkpoint::{Record, Stored, WORKSPACES_DIR},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -238,7 +238,10 @@ fn windows_without_work(root: &Path) -> io::Result<Option<Vec<(String, Stored)>>
                 }
                 WORKSPACES_DIR if inspection::interrupted_write(&entry).is_some() => true,
                 WORKSPACES_DIR => {
-                    let (stored, _) = inspection::window(&place)?;
+                    let (Record::Window(stored), _) = inspection::window(&place)? else {
+                        // No view to carry; the replaced store, including this record, stays on disk.
+                        continue;
+                    };
                     if stored.partial {
                         return Ok(None);
                     }
