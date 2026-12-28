@@ -85,11 +85,52 @@ pub struct Spec {
     pub resumable: bool,
 }
 
-/// A finished job's output file. It lives in scratch of its own until this
-/// is dropped, so the caller publishes it before that.
+/// The finished file keeps its original workspace locked until the caller is done.
 pub struct Output {
     pub path: PathBuf,
-    _holder: OwnedScratch,
+    holder: Option<Workspace>,
+}
+
+enum Workspace {
+    Scratch(OwnedScratch),
+    Checkpoint(Arc<dyn CheckpointStore>, Slot),
+    #[cfg(all(test, unix))]
+    Barrier(mpsc::SyncSender<()>),
+}
+
+// The last report can disappear in a window callback or under the supervisor
+// mutex. Never walk its directory there, even if earlier pruning failed.
+static CLEANUP: std::sync::LazyLock<mpsc::Sender<Workspace>> = std::sync::LazyLock::new(|| {
+    let (send, receive) = mpsc::channel();
+    let _ = crate::worker::builder("evb-result-cleanup").spawn(move || {
+        for workspace in receive {
+            match workspace {
+                Workspace::Scratch(scratch) => drop(scratch),
+                Workspace::Checkpoint(store, slot) => store.settle(slot, false),
+                #[cfg(all(test, unix))]
+                Workspace::Barrier(done) => {
+                    let _ = done.send(());
+                }
+            }
+        }
+    });
+    send
+});
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        if let Some(workspace) = self.holder.take()
+            && let Err(mpsc::SendError(workspace)) = CLEANUP.send(workspace)
+        {
+            // With no cleanup thread, leave locked files to the next startup.
+            match workspace {
+                Workspace::Scratch(scratch) => scratch.retain(),
+                Workspace::Checkpoint(_, slot) => slot.hold_until_exit(),
+                #[cfg(all(test, unix))]
+                Workspace::Barrier(_) => unreachable!(),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -99,7 +140,7 @@ impl Output {
         let path = holder.path().join("output");
         Self {
             path,
-            _holder: holder,
+            holder: Some(Workspace::Scratch(holder)),
         }
     }
 }
@@ -415,7 +456,7 @@ struct Shared {
     #[cfg(test)]
     capacity_override: Option<Arc<std::sync::atomic::AtomicUsize>>,
     engine_identity: String,
-    checkpoints: Box<dyn CheckpointStore>,
+    checkpoints: Arc<dyn CheckpointStore>,
     state: Mutex<State>,
     settled: Condvar,
     #[cfg(test)]
@@ -501,7 +542,7 @@ impl Supervisor {
                 recheck_interval: QUEUED_ADMISSION_RECHECK_INTERVAL,
                 #[cfg(test)]
                 capacity_override: None,
-                checkpoints,
+                checkpoints: checkpoints.into(),
                 state: Mutex::new(State::default()),
                 settled: Condvar::new(),
                 #[cfg(test)]
@@ -524,7 +565,7 @@ impl Supervisor {
         capacity: Arc<std::sync::atomic::AtomicUsize>,
         recheck_interval: Duration,
     ) -> Self {
-        let checkpoints = Box::new(DirCheckpoints::new(&config.root));
+        let checkpoints = Arc::new(DirCheckpoints::new(&config.root));
         Self {
             shared: Arc::new(Shared {
                 engine_identity: checkpoint::engine_identity(&config.engine),
@@ -557,7 +598,7 @@ impl Supervisor {
         fs::write(&path, bytes)?;
         Ok(Output {
             path,
-            _holder: holder,
+            holder: Some(Workspace::Scratch(holder)),
         })
     }
 
@@ -1264,21 +1305,29 @@ impl Shared {
         match result {
             Ok(result) => {
                 let proven = process.finish(RUN_EXIT_TIMEOUT).is_ok();
-                let output = match result.output {
-                    Some(name) if proven => match keep_output(root, &dir.join(name)) {
-                        Ok(output) => Some(output),
-                        Err(error) => {
-                            self.release(slot, scratch, true, proven);
-                            return failed(error.into(), true);
-                        }
-                    },
-                    _ => None,
-                };
                 if !proven {
                     self.release(slot, scratch, true, false);
                     return failed(Error::new("exit", "the engine did not exit"), true);
                 }
-                self.release(slot, scratch, false, true);
+                // The engine has exited. A second allocation or rename could fail
+                // on a full disk after the work has already succeeded.
+                let output = if let Some(name) = result.output {
+                    let path = dir.join(name);
+                    let holder = if let Some(slot) = slot {
+                        slot.prune(&path);
+                        Workspace::Checkpoint(self.checkpoints.clone(), slot)
+                    } else {
+                        scratch::keep_result(&dir, &path);
+                        Workspace::Scratch(scratch.expect("owned scratch"))
+                    };
+                    Some(Output {
+                        path,
+                        holder: Some(holder),
+                    })
+                } else {
+                    self.release(slot, scratch, false, true);
+                    None
+                };
                 Ending::Completed {
                     output,
                     report: result.report,
@@ -1321,19 +1370,6 @@ impl Shared {
         self.settle(slot, keep_checkpoint);
         drop(scratch);
     }
-}
-
-/// Moves a finished output out of the attempt's workspace into scratch of
-/// its own, so the workspace can go now and the output when it is used.
-fn keep_output(root: &Path, source: &Path) -> io::Result<Output> {
-    let holder = OwnedScratch::create(root)?;
-    let name = source.file_name().unwrap_or("output".as_ref());
-    let path = holder.path().join(name);
-    fs::rename(source, &path)?;
-    Ok(Output {
-        path,
-        _holder: holder,
-    })
 }
 
 #[cfg(test)]

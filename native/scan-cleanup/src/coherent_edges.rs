@@ -1,7 +1,7 @@
 //! Dark-side edge structure that keeps a blank-looking leaf from being erased:
 //! standalone glyphs, short aligned text, and not a column of crease fragments.
 
-use crate::edge_artifacts::{horizontal_edge_rails_with_map, side_edge_rails_with_map};
+use crate::edge_artifacts::{horizontal_rails_for_blankness, side_edge_rails_with_map};
 use crate::engine::edge_band::measured_rail_mask;
 use crate::mode_select::{BLANK_EDGE_BAND_FRACTION, BLANK_EDGE_DIFFERENCE};
 use scan_primitives::{BinaryImage, Component, ComponentMap, GrayImage};
@@ -12,7 +12,7 @@ fn without_rails(ink: &BinaryImage) -> ComponentMap {
     let (w, h) = (ink.width(), ink.height());
     let map = ComponentMap::from_binary(ink);
     let sides = side_edge_rails_with_map(w, h, &map, None).0;
-    let ends = horizontal_edge_rails_with_map(w, h, &map).0;
+    let ends = horizontal_rails_for_blankness(w, h, &map);
     let body = measured_rail_mask(&map, &sides, &ends);
     match body {
         Some(mask) => ComponentMap::from_binary(&ink.subtract(&mask)),

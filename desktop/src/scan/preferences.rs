@@ -27,6 +27,7 @@ use std::{
 
 pub const FILE_NAME: &str = "scan-cleanup-settings.json";
 pub const DETECTIONS_FILE_NAME: &str = "scan-detections.json";
+pub const ORDER_FILE: &str = "scan-reading-order.json";
 const SCHEMA: u64 = 2;
 /// Schema 1 predates the `ink` alignment: a stored `top-center` was that era's default.
 const PRE_INK_SCHEMA: u64 = 1;
@@ -53,6 +54,7 @@ type Unknown = BTreeMap<String, Box<RawValue>>;
 #[derive(Clone, Debug, Default)]
 pub struct Saved {
     pub preferences: Options,
+    pending_order: Option<ReadingOrder>,
     other_settings: Unknown,
     other_blocks: Unknown,
 }
@@ -76,7 +78,7 @@ struct Settings<'a> {
 }
 
 /// Settings that `preferences` reads and `preferences_value` does not always write.
-const REPLACED_SETTINGS: [&str; 3] = ["autoDewarpDepth", "marginMm", "despeckle"];
+const REPLACED_SETTINGS: [&str; 4] = ["autoDewarpDepth", "marginMm", "despeckle", "readingOrder"];
 
 fn choice<T: serde::de::DeserializeOwned>(value: &Value, fallback: T) -> T {
     serde_json::from_value(value.clone()).unwrap_or(fallback)
@@ -123,11 +125,7 @@ fn preferences(stored: &Value, pre_ink: bool) -> Options {
         preserve_original_quality: flag("preserveOriginalQuality", d.preserve_original_quality),
         binarization: choice::<Binarization>(&stored["binarization"], d.binarization),
         normalize_illumination: flag("normalizeIllumination", d.normalize_illumination),
-        reading_order: if stored["readingOrder"] == "rtl" {
-            ReadingOrder::Rtl
-        } else {
-            ReadingOrder::Ltr
-        },
+        reading_order: choice(&stored["readingOrder"], d.reading_order),
         thickness: stored["thickness"]
             .as_f64()
             .filter(|v| v.is_finite())
@@ -152,7 +150,6 @@ pub(crate) fn preferences_value(options: &Options) -> Value {
         "preserveOriginalQuality": options.preserve_original_quality,
         "binarization": options.binarization,
         "normalizeIllumination": options.normalize_illumination,
-        "readingOrder": options.reading_order,
         "thickness": options.thickness,
         "crop": options.crop,
         "matchPageSize": options.match_page_size,
@@ -162,6 +159,9 @@ pub(crate) fn preferences_value(options: &Options) -> Value {
         "autoDewarp": options.auto_dewarp,
         "skipBlankPages": options.skip_blank_pages,
     });
+    if options.reading_order != ReadingOrder::Auto {
+        value["readingOrder"] = json!(options.reading_order);
+    }
     if let Some(depth) = options.auto_dewarp_depth {
         value["autoDewarpDepth"] = json!(depth);
     }
@@ -182,19 +182,46 @@ pub(crate) fn migrate_pre_ink_settings(settings: &mut serde_json::Map<String, Va
     }
 }
 
+/// Older writers always emit LTR, even for a reader who never chose it.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+pub(crate) struct OrderRecord {
+    choice: ReadingOrder,
+    legacy_rtl: bool,
+}
+
+fn order_bytes(profile: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let file = profile.join(ORDER_FILE);
+    crate::store::replace::read_recovered(&file, || std::fs::read(&file))
+}
+
+pub(crate) fn read_order(profile: &Path) -> std::io::Result<Option<OrderRecord>> {
+    order_bytes(profile)?
+        .map(|bytes| Ok(serde_json::from_slice(&bytes)?))
+        .transpose()
+}
+
 /// Decodes only the document-wide scan cleanup preferences from a schema 1 or 2 file.
-pub(crate) fn decode_general(value: &Value) -> Option<Options> {
+pub(crate) fn decode_general(value: &Value, record: Option<OrderRecord>) -> Option<Options> {
     let schema = value.get("schemaVersion")?.as_u64()?;
     if schema != SCHEMA && schema != PRE_INK_SCHEMA {
         return None;
     }
     // Anything but an object holds no choice, and each choice has its default.
-    Some(preferences(&value["settings"], schema == PRE_INK_SCHEMA))
+    let mut options = preferences(&value["settings"], schema == PRE_INK_SCHEMA);
+    use ReadingOrder::{Auto, Ltr, Rtl};
+    let rtl = options.reading_order == Rtl;
+    options.reading_order = match record {
+        Some(r) if r.legacy_rtl == rtl => r.choice,
+        _ if rtl => Rtl,
+        Some(_) => Ltr,
+        None => Auto,
+    };
+    Some(options)
 }
 
 /// Decodes a schema 1 or 2 preferences file, keeping what it does not know as it is.
-fn decode(bytes: &[u8]) -> Option<Saved> {
-    let preferences = decode_general(&serde_json::from_slice(bytes).ok()?)?;
+fn decode(bytes: &[u8], record: Option<OrderRecord>) -> Option<Saved> {
+    let preferences = decode_general(&serde_json::from_slice(bytes).ok()?, record)?;
     let mut other_blocks: Unknown = serde_json::from_slice(bytes).ok()?;
     other_blocks.remove("schemaVersion");
     let mut other_settings = other_blocks
@@ -206,6 +233,7 @@ fn decode(bytes: &[u8]) -> Option<Saved> {
         .retain(|key, _| known.get(key).is_none() && !REPLACED_SETTINGS.contains(&key.as_str()));
     Some(Saved {
         preferences,
+        pending_order: None,
         other_settings,
         other_blocks,
     })
@@ -245,7 +273,12 @@ fn load_locked(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
     let Some(bytes) = crate::store::replace::read_recovered(&file, || std::fs::read(&file))? else {
         return Ok(Saved::default());
     };
-    match decode(&bytes) {
+    // A damaged record leaves only the old reader's direction available.
+    let record = read_order(profile).unwrap_or(Some(OrderRecord {
+        choice: ReadingOrder::Ltr,
+        legacy_rtl: false,
+    }));
+    match decode(&bytes, record) {
         Some(saved) => Ok(saved),
         None => {
             let _write = gate::write()?;
@@ -291,24 +324,13 @@ pub fn merge_edits_with_uncertain(
             }
         };
     }
-    merge_field!(preserve_original_quality);
+    GeneralPatch::reconcile(base, uncertain, edited, &mut merged);
     merge_field!(layout_mode);
     merge_field!(output_mode);
-    merge_field!(binarization);
-    merge_field!(normalize_illumination);
-    merge_field!(thickness);
-    merge_field!(crop);
-    merge_field!(match_page_size);
-    merge_field!(page_alignment);
     merge_field!(margins_mm.left_mm);
     merge_field!(margins_mm.top_mm);
     merge_field!(margins_mm.right_mm);
     merge_field!(margins_mm.bottom_mm);
-    merge_field!(despeckle_level);
-    merge_field!(auto_dewarp);
-    merge_field!(auto_dewarp_depth);
-    merge_field!(reading_order);
-    merge_field!(skip_blank_pages);
     let default_uncertain: Vec<PageOverride> = uncertain
         .iter()
         .map(|pending| pending.page_override_defaults.clone())
@@ -448,93 +470,51 @@ fn merge_page_override_with_uncertain(
     target
 }
 
-/// Only the document-wide preference fields changed by an edit, merged over what is stored on disk
-/// so untouched preferences from another open document are never overwritten.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct GeneralPatch {
-    pub preserve_original_quality: Option<bool>,
-    pub binarization: Option<Binarization>,
-    pub normalize_illumination: Option<bool>,
-    pub reading_order: Option<ReadingOrder>,
-    pub thickness: Option<i8>,
-    pub crop: Option<bool>,
-    pub match_page_size: Option<bool>,
-    pub page_alignment: Option<Alignment>,
-    pub despeckle_level: Option<Despeckle>,
-    pub auto_dewarp: Option<bool>,
-    pub auto_dewarp_depth: Option<Option<f64>>,
-    pub skip_blank_pages: Option<bool>,
+// One list for diffing, coalescing edits from a window, and applying them under
+// WRITE. An absent field must never replace a newer choice from another window.
+macro_rules! general_patch {
+    ($($field:ident: $ty:ty),+ $(,)?) => {
+        #[derive(Clone, Debug, Default, PartialEq)]
+        pub struct GeneralPatch { $(pub $field: Option<$ty>,)+ }
+
+        impl GeneralPatch {
+            pub fn diff(before: &Options, after: &Options) -> Self {
+                Self { $($field: (before.$field != after.$field).then_some(after.$field),)+ }
+            }
+
+            fn reconcile(base: &Options, uncertain: &[Options], edited: &Options, merged: &mut Options) {
+                $(if edited.$field != base.$field || uncertain.iter().any(|p| p.$field != base.$field) {
+                    merged.$field = edited.$field;
+                })+
+            }
+
+            pub fn is_empty(&self) -> bool { *self == Self::default() }
+
+            pub fn merge_from(&mut self, newer: &Self) {
+                $(self.$field = newer.$field.or(self.$field);)+
+            }
+
+            fn apply(&self, saved: &mut Saved) {
+                $(if let Some(value) = self.$field { saved.preferences.$field = value; })+
+                saved.pending_order = self.reading_order;
+            }
+        }
+    };
 }
 
-impl GeneralPatch {
-    pub fn diff(before: &Options, after: &Options) -> Self {
-        Self {
-            preserve_original_quality: (before.preserve_original_quality
-                != after.preserve_original_quality)
-                .then_some(after.preserve_original_quality),
-            binarization: (before.binarization != after.binarization).then_some(after.binarization),
-            normalize_illumination: (before.normalize_illumination != after.normalize_illumination)
-                .then_some(after.normalize_illumination),
-            reading_order: (before.reading_order != after.reading_order)
-                .then_some(after.reading_order),
-            thickness: (before.thickness != after.thickness).then_some(after.thickness),
-            crop: (before.crop != after.crop).then_some(after.crop),
-            match_page_size: (before.match_page_size != after.match_page_size)
-                .then_some(after.match_page_size),
-            page_alignment: (before.page_alignment != after.page_alignment)
-                .then_some(after.page_alignment),
-            despeckle_level: (before.despeckle_level != after.despeckle_level)
-                .then_some(after.despeckle_level),
-            auto_dewarp: (before.auto_dewarp != after.auto_dewarp).then_some(after.auto_dewarp),
-            auto_dewarp_depth: (before.auto_dewarp_depth != after.auto_dewarp_depth)
-                .then_some(after.auto_dewarp_depth),
-            skip_blank_pages: (before.skip_blank_pages != after.skip_blank_pages)
-                .then_some(after.skip_blank_pages),
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-
-    pub fn merge_from(&mut self, newer: &Self) {
-        if let Some(v) = newer.preserve_original_quality {
-            self.preserve_original_quality = Some(v);
-        }
-        if let Some(v) = newer.binarization {
-            self.binarization = Some(v);
-        }
-        if let Some(v) = newer.normalize_illumination {
-            self.normalize_illumination = Some(v);
-        }
-        if let Some(v) = newer.reading_order {
-            self.reading_order = Some(v);
-        }
-        if let Some(v) = newer.thickness {
-            self.thickness = Some(v);
-        }
-        if let Some(v) = newer.crop {
-            self.crop = Some(v);
-        }
-        if let Some(v) = newer.match_page_size {
-            self.match_page_size = Some(v);
-        }
-        if let Some(v) = newer.page_alignment {
-            self.page_alignment = Some(v);
-        }
-        if let Some(v) = newer.despeckle_level {
-            self.despeckle_level = Some(v);
-        }
-        if let Some(v) = newer.auto_dewarp {
-            self.auto_dewarp = Some(v);
-        }
-        if let Some(v) = newer.auto_dewarp_depth {
-            self.auto_dewarp_depth = Some(v);
-        }
-        if let Some(v) = newer.skip_blank_pages {
-            self.skip_blank_pages = Some(v);
-        }
-    }
+general_patch! {
+    preserve_original_quality: bool,
+    binarization: Binarization,
+    normalize_illumination: bool,
+    reading_order: ReadingOrder,
+    thickness: i8,
+    crop: bool,
+    match_page_size: bool,
+    page_alignment: Alignment,
+    despeckle_level: Despeckle,
+    auto_dewarp: bool,
+    auto_dewarp_depth: Option<f64>,
+    skip_blank_pages: bool,
 }
 
 fn within(value: f64, low: f64, high: f64) -> bool {
@@ -956,64 +936,6 @@ impl Saved {
         }
         Some(options)
     }
-
-    /// Records `options`' document-wide preferences for every document. Per-document choices
-    /// (page overrides, layout mode, output mode, margins) go to `record_document`.
-    #[cfg(test)]
-    pub fn record(&mut self, options: &Options) {
-        self.apply_patch(&GeneralPatch::diff(&self.preferences, options));
-    }
-
-    /// Applies only the changed general preference fields in `patch` over the stored preferences.
-    pub fn apply_patch(&mut self, patch: &GeneralPatch) {
-        if let Some(v) = patch.preserve_original_quality {
-            self.preferences.preserve_original_quality = v;
-        }
-        if let Some(v) = patch.binarization {
-            self.preferences.binarization = v;
-        }
-        if let Some(v) = patch.normalize_illumination {
-            self.preferences.normalize_illumination = v;
-        }
-        if let Some(v) = patch.reading_order {
-            self.preferences.reading_order = v;
-        }
-        if let Some(v) = patch.thickness {
-            self.preferences.thickness = v;
-        }
-        if let Some(v) = patch.crop {
-            self.preferences.crop = v;
-        }
-        if let Some(v) = patch.match_page_size {
-            self.preferences.match_page_size = v;
-        }
-        if let Some(v) = patch.page_alignment {
-            self.preferences.page_alignment = v;
-        }
-        if let Some(v) = patch.despeckle_level {
-            self.preferences.despeckle_level = v;
-        }
-        if let Some(v) = patch.auto_dewarp {
-            self.preferences.auto_dewarp = v;
-        }
-        if let Some(v) = patch.auto_dewarp_depth {
-            self.preferences.auto_dewarp_depth = v;
-        }
-        if let Some(v) = patch.skip_blank_pages {
-            self.preferences.skip_blank_pages = v;
-        }
-    }
-
-    fn file(&self) -> File<'_> {
-        File {
-            schema_version: SCHEMA,
-            settings: Settings {
-                known: preferences_value(&self.preferences),
-                other: &self.other_settings,
-            },
-            other: &self.other_blocks,
-        }
-    }
 }
 
 fn save_checked(profile: &Path, saved: &Saved) -> Result<(), fsio::AtomicWriteError> {
@@ -1025,13 +947,89 @@ fn save_checked(profile: &Path, saved: &Saved) -> Result<(), fsio::AtomicWriteEr
             .map_err(|error| fsio::AtomicWriteError::BeforeReplace(error.into()))?;
         saved.other_blocks.insert(DOCUMENTS.to_owned(), empty);
     }
-    let mut bytes = serde_json::to_vec_pretty(&saved.file())
-        .map_err(|error| fsio::AtomicWriteError::BeforeReplace(error.into()))?;
-    bytes.push(b'\n');
-    fsio::write_atomic_checked(&path(profile), &bytes)
+    let file = File {
+        schema_version: SCHEMA,
+        settings: Settings {
+            known: preferences_value(&saved.preferences),
+            other: &saved.other_settings,
+        },
+        other: &saved.other_blocks,
+    };
+    publish(profile, saved.pending_order, &file)
 }
 
-/// Writes the file in one replacement.
+/// Under WRITE, publish the legacy settings first so a failed import can retry.
+pub(crate) fn publish(
+    profile: &Path,
+    order: Option<ReadingOrder>,
+    settings: &impl Serialize,
+) -> Result<(), fsio::AtomicWriteError> {
+    let mut bytes = serde_json::to_vec_pretty(settings)
+        .map_err(|error| fsio::AtomicWriteError::BeforeReplace(error.into()))?;
+    bytes.push(b'\n');
+    fsio::write_atomic_checked(&path(profile), &bytes)?;
+    if let Some(choice) = order {
+        write_order(profile, choice)?;
+    }
+    Ok(())
+}
+
+fn write_order(profile: &Path, choice: ReadingOrder) -> Result<(), fsio::AtomicWriteError> {
+    let record = json!(OrderRecord {
+        choice,
+        legacy_rtl: choice == ReadingOrder::Rtl
+    });
+    fsio::write_atomic_checked(&profile.join(ORDER_FILE), record.to_string().as_bytes())
+}
+
+/// Only an explicit edit may replace a damaged record. Keep its bytes first.
+fn prepare_order(profile: &Path, previous: ReadingOrder) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Write};
+    let Some(bytes) = order_bytes(profile)? else {
+        // A cut after projecting LTR must not turn an established legacy RTL into Auto.
+        if previous == ReadingOrder::Rtl {
+            write_order(profile, previous).map_err(fsio::AtomicWriteError::into_io)?;
+        }
+        return Ok(());
+    };
+    if serde_json::from_slice::<OrderRecord>(&bytes).is_ok() {
+        return Ok(());
+    }
+    let _write = gate::write()?;
+    for index in 0..8 {
+        let copy = profile.join(format!("{ORDER_FILE}.corrupt.{index}"));
+        match std::fs::File::create_new(&copy) {
+            Ok(mut file) => {
+                let written = file.write_all(&bytes).and_then(|()| fsio::sync_file(&file));
+                drop(file);
+                if let Err(error) = written {
+                    let _ = std::fs::remove_file(copy);
+                    return Err(error);
+                }
+                return fsio::sync_dir(profile);
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                if std::fs::symlink_metadata(&copy)?.is_file()
+                    && std::fs::read(&copy).is_ok_and(|kept| kept == bytes)
+                {
+                    return fsio::sync_dir(profile);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+
+fn save_patch(profile: &Path, mut saved: Saved, patch: &GeneralPatch) -> std::io::Result<()> {
+    if patch.reading_order.is_some() {
+        prepare_order(profile, saved.preferences.reading_order)?;
+    }
+    patch.apply(&mut saved);
+    save(profile, &saved)
+}
+
+/// Saves the settings and any new direction choice.
 pub fn save(profile: &Path, saved: &Saved) -> std::io::Result<()> {
     save_checked(profile, saved).map_err(fsio::AtomicWriteError::into_io)
 }
@@ -1040,13 +1038,13 @@ pub fn save(profile: &Path, saved: &Saved) -> std::io::Result<()> {
 #[cfg(test)]
 pub fn update(profile: &Path, options: &Options, now_ms: f64) -> std::io::Result<()> {
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
-    let mut saved = load_locked(profile, now_ms)?;
-    saved.record(options);
-    save(profile, &saved)
+    let saved = load_locked(profile, now_ms)?;
+    let patch = GeneralPatch::diff(&saved.preferences, options);
+    save_patch(profile, saved, &patch)
 }
 
 /// One write at a time for choices, and one for the separate detection cache file.
-static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static DETECTION_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Serialize, Deserialize)]
@@ -1125,9 +1123,7 @@ pub fn update_patch(profile: &Path, patch: &GeneralPatch, now_ms: f64) -> std::i
         return Ok(());
     }
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
-    let mut saved = load_locked(profile, now_ms)?;
-    saved.apply_patch(patch);
-    save(profile, &saved)
+    save_patch(profile, load_locked(profile, now_ms)?, patch)
 }
 
 /// The worker reads the prior entry under the same lock as the write. A pending
@@ -1264,6 +1260,15 @@ pub fn now_ms() -> f64 {
 }
 
 #[cfg(test)]
+pub(crate) fn choose_order(dir: &Path, order: ReadingOrder) {
+    let patch = GeneralPatch {
+        reading_order: Some(order),
+        ..Default::default()
+    };
+    update_patch(dir, &patch, 1.).unwrap();
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::scan::settings::{LayoutMode, OutputMode, PageLayout, Rect, Split};
@@ -1274,6 +1279,150 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn interrupted_order_changes_cover_both_writes() {
+        use ReadingOrder::{Auto, Ltr, Rtl};
+        for &before in ReadingOrder::ALL {
+            for &after in ReadingOrder::ALL {
+                let dir = tempfile::tempdir().unwrap();
+                let root = dir.path();
+                choose_order(root, before);
+                let file = root.join(ORDER_FILE);
+                let old = std::fs::read(&file).unwrap();
+                choose_order(root, after);
+                let read = || load(root, 2.).unwrap().preferences.reading_order;
+                assert_eq!(read(), after);
+                std::fs::write(file, old).unwrap();
+                let cut = match (before, after) {
+                    (_, Rtl) => Rtl,
+                    (Rtl, Auto | Ltr) => Ltr,
+                    _ => before,
+                };
+                assert_eq!(read(), cut, "{before:?} to {after:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn first_change_from_legacy_rtl_survives_a_cut_before_the_final_record() {
+        use crate::store::drill::testing as hooks;
+        use ReadingOrder::{Ltr, Rtl};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let settings = path(root);
+        std::fs::write(
+            &settings,
+            r#"{"schemaVersion":2,"settings":{"readingOrder":"rtl"}}"#,
+        )
+        .unwrap();
+        let mut edit = load(root, 1.).unwrap().preferences;
+        assert_eq!(edit.reading_order, Rtl);
+        edit.reading_order = Ltr;
+        hooks::on("manifest-temp-written", move || {
+            if std::fs::read_to_string(&settings)?.contains("ltr") {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            Ok(())
+        });
+        let result = update(root, &edit, 2.);
+        hooks::clear();
+        assert!(result.is_err());
+        assert_eq!(load(root, 3.).unwrap().preferences.reading_order, Ltr);
+    }
+
+    #[test]
+    fn damaged_order_does_not_block_other_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = root.join(ORDER_FILE);
+        for (index, damaged) in ["{", "{}", r#"{"choice":"unsupported"}"#]
+            .iter()
+            .enumerate()
+        {
+            choose_order(root, ReadingOrder::Rtl);
+            std::fs::write(&file, damaged).unwrap();
+            let mut edit = load(root, 1.).unwrap().preferences;
+            assert_eq!(edit.reading_order, ReadingOrder::Rtl);
+            edit.crop = !edit.crop;
+            update(root, &edit, 2.).unwrap();
+            assert_eq!(load(root, 3.).unwrap().preferences, edit);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), *damaged);
+            edit.reading_order = ReadingOrder::Auto;
+            update(root, &edit, 4.).unwrap();
+            assert_eq!(load(root, 5.).unwrap().preferences, edit);
+            let copy = root.join(format!("{ORDER_FILE}.corrupt.{index}"));
+            assert_eq!(std::fs::read_to_string(copy).unwrap(), *damaged);
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.join(format!("{ORDER_FILE}.corrupt.0"))).unwrap(),
+            "{"
+        );
+    }
+
+    #[test]
+    fn repeated_full_disk_retries_keep_one_damaged_order_copy() {
+        use crate::store::drill::testing as hooks;
+        use ReadingOrder::{Auto, Rtl};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        choose_order(root, Rtl);
+        let file = root.join(ORDER_FILE);
+        std::fs::write(&file, b"{").unwrap();
+        let mut edit = load(root, 1.).unwrap().preferences;
+        edit.reading_order = Auto;
+        hooks::on("manifest-temp-written", || {
+            Err(std::io::ErrorKind::StorageFull.into())
+        });
+        for _ in 0..9 {
+            let error = update(root, &edit, 2.).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+            assert_eq!(std::fs::read(&file).unwrap(), b"{");
+        }
+        hooks::clear();
+        update(root, &edit, 3.).unwrap();
+        assert_eq!(load(root, 4.).unwrap().preferences.reading_order, Auto);
+        let copies: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(&format!("{ORDER_FILE}.corrupt."))
+            })
+            .collect();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(std::fs::read(&copies[0]).unwrap(), b"{");
+    }
+
+    #[test]
+    fn legacy_writer_and_a_second_window_preserve_direction() {
+        use ReadingOrder::{Auto, Ltr, Rtl};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |order| {
+            let file =
+                json!({"schemaVersion":2,"settings":{"readingOrder":order},"documentOverrides":{}});
+            std::fs::write(path(root), file.to_string()).unwrap();
+            load(root, 2.).unwrap().preferences.reading_order
+        };
+        assert_eq!(write(Ltr), Auto);
+        assert_eq!(write(Rtl), Rtl);
+        for &order in ReadingOrder::ALL {
+            choose_order(root, order);
+            assert_eq!(write(Rtl), Rtl);
+            assert_eq!(write(Ltr), if order == Auto { Auto } else { Ltr });
+        }
+        let old = load(root, 3.).unwrap().preferences;
+        let mut edit = old.clone();
+        edit.crop = !edit.crop;
+        choose_order(root, Rtl);
+        update_patch(root, &GeneralPatch::diff(&old, &edit), 4.).unwrap();
+        let loaded = load(root, 5.).unwrap().preferences;
+        assert_eq!(loaded.reading_order, Rtl);
+        assert_eq!(loaded.crop, edit.crop);
     }
 
     #[test]
@@ -1621,6 +1770,7 @@ mod tests {
                 "documentOverrides": {BOOK: entry},
             }))
             .unwrap(),
+            None,
         )
         .unwrap()
     }
@@ -1967,9 +2117,11 @@ mod tests {
                 .unwrap()
                 .len()
         };
-        let mut saved =
-            decode(br#"{"schemaVersion": 2, "settings": {}, "documentOverrides": {"odd": 1}}"#)
-                .unwrap();
+        let mut saved = decode(
+            br#"{"schemaVersion": 2, "settings": {}, "documentOverrides": {"odd": 1}}"#,
+            None,
+        )
+        .unwrap();
         for i in 0..60u32 {
             saved.record_document(&format!("{i:064x}"), &options, f64::from(i));
         }
