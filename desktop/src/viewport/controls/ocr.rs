@@ -239,15 +239,24 @@ impl Viewer {
 
     /// A12: opens the dialog on the document's settings and run.
     pub(crate) fn open_ocr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_ocr_panel(true, window, cx);
+    }
+
+    /// Opens the dialog from a run's notice so its finished outcome stays visible.
+    pub(crate) fn open_ocr_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_ocr_panel(false, window, cx);
+    }
+
+    fn open_ocr_panel(&mut self, reset_clean: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(document) = self.ocr_document() else {
             return;
         };
         let (settings, cached_states, suggestion) = document.update(cx, |doc, cx| {
             // The notice told a clean result already: the choices for the next run come first.
-            if let Status::Finished(
-                outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. }),
-            ) = &doc.ocr.status
-                && outcome.empty_pages().is_empty()
+            if reset_clean
+                && let Status::Finished(
+                    outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. }),
+                ) = &doc.ocr.status
                 && !session::outcome(outcome, &cx.global::<Settings>().active.strings).1
             {
                 doc.ocr.status = Status::Idle;
@@ -2724,6 +2733,72 @@ mod tests {
         finish(vec!["Page 3 failed".into()], cx);
         open(&view, cx);
         assert!(!start(cx));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn reopening_ocr_after_empty_pages_starts_with_the_choices(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-reopen-empty", cx);
+        cx.executor().allow_parking();
+        let finish_empty = |errors: Vec<String>, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let document = view.read(cx).ocr_document().unwrap();
+                document.update(cx, |document, _| {
+                    document.ocr.status = Status::Finished(Outcome::Applied {
+                        outline: Outline {
+                            errors,
+                            diagnostics: vec![crate::ocr::run::Diagnostic {
+                                code: "OCR_NO_TEXT_RECOGNIZED".into(),
+                                info: true,
+                                page: Some(2),
+                            }],
+                            ..Default::default()
+                        },
+                    });
+                    document.ocr.unseen = true;
+                });
+            });
+        };
+        let start = |cx: &mut VisualTestContext| {
+            cx.read(|cx| view.read(cx).ocr_targets(cx).contains(&Act::Start))
+        };
+
+        // Reopening OCR directly starts on the options with Start even after empty pages.
+        finish_empty(Vec::new(), cx);
+        open(&view, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(start(cx));
+        assert!(cx.debug_bounds("ocr-results-panel").is_none());
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.dismiss(window, cx)));
+
+        // Opening Details from the completion notice still shows the outcome with empty pages.
+        finish_empty(Vec::new(), cx);
+        let weak = view.downgrade();
+        let notice = cx.update(|_, cx| {
+            view.read(cx)
+                .ocr_toast(
+                    move |window, cx| {
+                        let _ = weak.update(cx, |viewer, cx| viewer.open_ocr_details(window, cx));
+                    },
+                    cx,
+                )
+                .unwrap()
+        });
+        assert_eq!(notice.actions[0].label.as_ref(), "Details");
+        cx.update(|window, cx| (notice.actions[0].on_click)(window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!start(cx));
+        assert!(cx.debug_bounds("ocr-results-panel").is_some());
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.dismiss(window, cx)));
+
+        // A run that also reported a failure still shows its outcome once, then clears.
+        finish_empty(vec!["Page 3 failed".into()], cx);
+        open(&view, cx);
+        assert!(!start(cx));
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.dismiss(window, cx)));
+        open(&view, cx);
+        assert!(start(cx));
         let _ = std::fs::remove_dir_all(dir);
     }
 
