@@ -16740,6 +16740,170 @@ fn move_shown_tab(handle: WorkspaceHandle, cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
 }
 
+fn late_password(split: bool, cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("late-password", &["reading.pdf"], cx);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let (left, reading) = handle
+        .update(&mut view, |w, _, _| {
+            (
+                w.agent_tabs().0.unwrap().clone(),
+                w.active_viewer().unwrap().clone(),
+            )
+        })
+        .unwrap();
+    if split {
+        view.dispatch_action(crate::shell::commands::SplitRight);
+    } else {
+        view.dispatch_action(crate::shell::commands::NewTab);
+    }
+    view.run_until_parked();
+    let (right, locked) = handle
+        .update(&mut view, |w, window, cx| {
+            let right = w.agent_tabs().0.unwrap().clone();
+            assert_ne!(left, right);
+            let locked = w.active_viewer().unwrap().clone();
+            w.activate_tab(&left, window, cx);
+            assert_eq!(
+                w.agent_tabs().1.iter().find(|t| t.0 == &right).unwrap().2,
+                split
+            );
+            (right, locked)
+        })
+        .unwrap();
+    let ask = |view: &mut gpui::VisualTestContext| {
+        view.update(|window, cx| {
+            locked.update(cx, |v, cx| {
+                v.show_password_for_test(root.join("locked.pdf"), false, window, cx);
+            })
+        });
+        view.run_until_parked();
+    };
+    ask(&mut view);
+    view.update(|window, cx| {
+        assert!(locked.read(cx).waiting_for_password());
+        assert!(reading.read(cx).focus_handle(cx).is_focused(window));
+    });
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&right, window, cx)
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| assert!(locked.read(cx).focus_handle(cx).is_focused(window)));
+    handle
+        .update(&mut view, |w, window, cx| w.activate_tab(&left, window, cx))
+        .unwrap();
+    ask(&mut view);
+    view.update(|window, cx| assert!(reading.read(cx).focus_handle(cx).is_focused(window)));
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&right, window, cx)
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    view.update(|window, cx| {
+        assert!(!locked.read(cx).has_password_dialog());
+        assert!(locked.read(cx).focus_handle(cx).is_focused(window));
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn late_keyboard_password_in_the_other_pane(cx: &mut gpui::TestAppContext) {
+    late_password(true, cx);
+}
+
+#[gpui::test]
+fn late_keyboard_password_in_a_hidden_tab(cx: &mut gpui::TestAppContext) {
+    late_password(false, cx);
+}
+
+#[gpui::test]
+fn late_keyboard_password_waits_for_window_activation(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let options = test_session(cx);
+        for _ in 0..2 {
+            window::open(options.clone(), vec![Seed::blank()], None, cx);
+        }
+    });
+    cx.run_until_parked();
+    let handles = cx.read(workspaces);
+    let mut first = gpui::VisualTestContext::from_window(handles[0].window(), cx);
+    let mut second = gpui::VisualTestContext::from_window(handles[1].window(), cx);
+    second.deactivate_window();
+    first.update(|window, _| window.activate_window());
+    first.run_until_parked();
+    let ask = |handle: WorkspaceHandle, view: &mut gpui::VisualTestContext| {
+        let locked = handle
+            .update(view, |w, window, cx| {
+                let locked = w.active_viewer().unwrap().clone();
+                locked.update(cx, |v, cx| {
+                    v.show_password_for_test("locked.pdf".into(), false, window, cx);
+                });
+                locked
+            })
+            .unwrap();
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        locked
+    };
+    let a = ask(handles[0], &mut first);
+    first.simulate_input("a");
+    let b = ask(handles[1], &mut second);
+    second.update(|window, cx| {
+        assert!(!window.is_window_active());
+        assert!(!b.read(cx).focus_handle(cx).is_focused(window));
+    });
+    first.update(|window, cx| {
+        assert!(window.is_window_active());
+        assert!(a.read(cx).focus_handle(cx).is_focused(window));
+    });
+    first.simulate_input("b");
+    first.run_until_parked();
+    first.update(|_, cx| assert_eq!(a.read(cx).password_rows(cx)[0], "field:2"));
+    first.deactivate_window();
+    second.update(|window, _| window.activate_window());
+    second.run_until_parked();
+    second.update(|window, cx| window.draw(cx).clear(cx));
+    second.simulate_input("xyz");
+    second.run_until_parked();
+    second.update(|_, cx| assert_eq!(b.read(cx).password_rows(cx)[0], "field:3"));
+}
+
+#[gpui::test]
+fn late_keyboard_unlock_in_background_returns_to_the_reader(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("background-unlock", &[], cx);
+    let path = root.join("locked.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let viewer = handle
+        .update(&mut view, |w, window, cx| {
+            let viewer = w.active_viewer().unwrap().clone();
+            viewer.update(cx, |v, cx| {
+                v.show_password_for_test(path.clone(), false, window, cx)
+            });
+            viewer
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| assert!(viewer.read(cx).focus_handle(cx).is_focused(window)));
+    view.deactivate_window();
+    view.run_until_parked();
+    answer_password(&viewer, &path, &mut view);
+    view.update(|window, cx| {
+        assert!(!window.is_window_active());
+        assert!(!viewer.read(cx).has_password_dialog());
+        assert!(viewer.read(cx).focus_handle(cx).is_focused(window));
+        window.activate_window();
+    });
+    view.update(|window, cx| assert!(viewer.read(cx).focus_handle(cx).is_focused(window)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Two tabs with a password question each for the `locked.pdf` of `root`.
 fn two_password_questions(
     root: &std::path::Path,

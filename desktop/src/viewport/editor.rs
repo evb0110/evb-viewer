@@ -2143,8 +2143,11 @@ impl Viewer {
 
     /// The reader types: the open note's field has the text, and the document hears of it.
     #[cfg(test)]
-    pub(crate) fn type_note_for_test(&mut self, note: NoteDraft, cx: &mut Context<Self>) {
-        self.editor.restore_note(note, cx);
+    pub(crate) fn type_note_for_test(&mut self, text: &str, cx: &mut Context<Self>) {
+        // Restoring a fresh draft would add a sibling and leave focus on the old field.
+        let card = self.editor.active().expect("an open note");
+        card.field
+            .update(cx, |field, cx| field.restore_draft_text(text, cx));
         self.sync_note(cx);
     }
 

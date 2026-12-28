@@ -695,6 +695,35 @@ pub fn choice(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
+/// A sync client can move the change time on every probe, even after the
+/// chooser asked again. Require two matching reads under stable file
+/// numbers in that case. This never supplies a reusable stamp.
+pub(super) fn holds_choice(path: &Path, content: &str) -> io::Result<bool> {
+    let Some(seen) = Seen::at_path(path)? else {
+        return Ok(false);
+    };
+    if approval(path)?.as_ref() == Some(&seen.approval) {
+        return holds(path, content);
+    }
+    let at = Instant::now();
+    for second in [false, true] {
+        if second {
+            seen.wait_since(at);
+        }
+        let mut file = File::open(path)?;
+        let before = stat(&file)?;
+        if before.fact() != seen.fact() || content_of_file(&mut file, before.size)? != content {
+            return Ok(false);
+        }
+        super::drill::point("content-read")?;
+        if metadata_fact(&file)? != seen.fact() || path_fact(path)?.as_deref() != Some(seen.fact())
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Whether another program made or wrote the file at `path` after `closed`, when the chooser gave this name to the reader,
 /// and before now. The question of the system whether to replace the file cannot have been about it then.
 /// A drive whose clock is wrong says no more than one that does not tell when a file was made.

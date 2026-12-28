@@ -32,11 +32,23 @@ on:
         type: choice
         default: electron
         options: [electron, native]
+      stable_mac_common:
+        description: Common fallback tag for a native Mac-only Stable dry run. Leave empty for all systems.
+        type: string
+        default: ''
       dry_run:
         description: Package and publish to an isolated draft and mirror namespace, then clean up.
         required: false
         default: false
         type: boolean
+      promote_run:
+        description: Successful paired run ID after operator approval of installed tests. Live native Stable only. Empty rebuilds.
+        type: string
+        required: false
+      paired_stable:
+        description: Also rehearse outgoing 0.1.999 on the same candidate (native Stable dry run only).
+        type: boolean
+        default: false
       native_drill:
         description: Rehearse EVB Viewer Next on a private feed without publishing packages (Nightly dry runs only). Linux failures retain reader diagnostics for one day.
         required: false
@@ -109,12 +121,15 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           INPUT_VERSION: ${{ inputs.version }}
+          PROMOTE_RUN: ${{ inputs.promote_run }}
+          PAIRED_STABLE: ${{ inputs.paired_stable }}
           DRY_RUN: ${{ inputs.dry_run }}
           NATIVE_DRILL: ${{ inputs.native_drill }}
           NATIVE_NIGHTLY: ${{ inputs.native_nightly }}
           PLATFORMS: ${{ inputs.platforms }}
           PUBLISH_NEXT: ${{ inputs.publish_next }}
           STABLE_DESKTOP: ${{ inputs.desktop }}
+          MAC_COMMON: ${{ inputs.stable_mac_common }}
           ANDROID_DRILL: ${{ inputs.android }}
           # D29. Existing Nightly installers stay on Electron.
           NIGHTLY_DESKTOP: electron
@@ -156,6 +171,30 @@ jobs:
               exit 1
             fi
             desktop=native
+          fi
+          if [[ "${PAIRED_STABLE:-false}" == true ]]; then
+            if [[ "$desktop" != native || "$EVB_RELEASE_CHANNEL" != stable || "$DRY_RUN" != true ||
+                  -z "$INPUT_CANDIDATE_SHA" || "$INPUT_CANDIDATE_SHA" != "$GITHUB_SHA" ]] ||
+               ! printf '0.1.999\n%s\n' "$INPUT_VERSION" | sort -V -C -u; then
+              echo '::error::Paired rehearsals require a native Stable dry run, the exact main tip and an incoming version above 0.1.999.'
+              exit 1
+            fi
+          fi
+          if [[ -n "${PROMOTE_RUN:-}" ]]; then
+            if [[ ! "$PROMOTE_RUN" =~ ^[1-9][0-9]*$ || "$desktop" != native || "$EVB_RELEASE_CHANNEL" != stable ||
+                  "$DRY_RUN" != false || -z "$INPUT_CANDIDATE_SHA" || -z "$INPUT_VERSION" ]]; then
+              echo '::error::Promotion requires a paired run ID, live native Stable candidate SHA and version.'
+              exit 1
+            fi
+          fi
+          # Live activation is locked until real old clients have passed the private drill.
+          if [[ -n "${MAC_COMMON:-}" ]]; then
+            if [[ "${PAIRED_STABLE:-false}" == true || -n "${PROMOTE_RUN:-}" ||
+                  "$desktop" != native || "$EVB_RELEASE_CHANNEL" != stable || "$DRY_RUN" != true ||
+                  ! "$MAC_COMMON" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo '::error::Mac-only Stable is available for a standalone native dry run with a common fallback tag only.'
+              exit 1
+            fi
           fi
           complete=false
           if [[ "$desktop" == electron || ( "$desktop" == native && "$EVB_RELEASE_CHANNEL" == stable && "$DRY_RUN" != true ) ]]; then
@@ -311,15 +350,24 @@ jobs:
             fi
           fi
           echo "public=$public" >> "$GITHUB_OUTPUT"
+      - name: Require compatible Mac builders for a new Stable package
+        if: ${{ steps.published.outputs.public != 'true' && steps.resolve.outputs.channel == 'stable' && steps.resolve.outputs.desktop == 'native' }}
+        env:
+          TARGET_SHA: ${{ steps.resolve.outputs.target_sha }}
+        run: |
+          if ! git diff --quiet "$TARGET_SHA" "$GITHUB_SHA" -- desktop/scripts/mac-release-parts.mjs desktop/scripts/build-payload.mjs; then
+            echo '::error::The candidate lacks the current Mac split-build contract. Select a tested commit with matching builder and part binding scripts.'
+            exit 1
+          fi
       - name: Validate signing credentials
         # A public release is only resumed here: its packages are not rebuilt or re-signed.
         if: ${{ steps.published.outputs.public != 'true' }}
         env:
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          CSC_LINK: ${{ secrets.CSC_LINK != '' && 'present' || '' }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD != '' && 'present' || '' }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY != '' && 'present' || '' }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID != '' && 'present' || '' }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' && 'present' || '' }}
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
           MAC_EXPECT_DEVELOPER_TEAM_ID: ${{ vars.EVB_MACOS_DEVELOPER_TEAM_ID }}
@@ -1261,7 +1309,7 @@ jobs:
       ${{ !cancelled() && needs.gate.result == 'success' &&
           needs.gate.outputs.public_release != 'true' &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected &&
-          !inputs.android &&
+          !inputs.android && inputs.promote_run == '' && inputs.stable_mac_common == '' &&
           ((needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native') ||
            (needs.gate.outputs.channel == 'nightly' && github.sha == needs.gate.outputs.target_sha &&
             ((needs.gate.outputs.desktop == 'rehearsal' && inputs.native_drill && inputs.dry_run &&
@@ -1273,30 +1321,37 @@ jobs:
     timeout-minutes: 240
     permissions:
       contents: read
-    outputs:
+    outputs: &package_native_outputs
       mac_arm64: ${{ steps.binding.outputs.mac_arm64 }}
       win_x64: ${{ steps.binding.outputs.win_x64 }}
       win_arm64: ${{ steps.binding.outputs.win_arm64 }}
       linux_x64: ${{ steps.binding.outputs.linux_x64 }}
       linux_arm64: ${{ steps.binding.outputs.linux_arm64 }}
-    strategy:
+    strategy: &package_native_strategy
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON(inputs.native_nightly && inputs.platforms == 'mac' &&
+          ${{ fromJSON((inputs.native_nightly && inputs.platforms == 'mac') &&
             '[{"os":"macos-15","platform":"mac","arch":"arm64"}]' ||
+            needs.gate.outputs.channel == 'stable' &&
+            '[{"os":"windows-2022","platform":"win","arch":"x64"},
+              {"os":"windows-11-arm","platform":"win","arch":"arm64"},
+              {"os":"ubuntu-22.04","platform":"linux","arch":"x64"},
+              {"os":"ubuntu-22.04-arm","platform":"linux","arch":"arm64"}]' ||
             '[{"os":"macos-15","platform":"mac","arch":"arm64"},
               {"os":"windows-2022","platform":"win","arch":"x64"},
               {"os":"windows-11-arm","platform":"win","arch":"arm64"},
               {"os":"ubuntu-22.04","platform":"linux","arch":"x64"},
               {"os":"ubuntu-22.04-arm","platform":"linux","arch":"arm64"}]') }}
-    env:
+    env: &native_env
+      JOB_PREFIX: ''
       EVB_RELEASE_DRY_RUN: ${{ needs.gate.outputs.drill }}
       EVB_NATIVE_NIGHTLY: ${{ inputs.native_nightly }}
       EVB_NATIVE_DRILL: ${{ inputs.native_drill }}
       EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
       EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+      EVB_BUILD_GIT_SHA: ${{ needs.gate.outputs.target_sha }}
       EVB_RELEASE_TARGET_ARCH: ${{ matrix.arch }}
       EVB_RELEASE_TARGET_PLATFORM: ${{ matrix.platform }}
       EVB_NATIVE_TARGET_ARCH: ${{ matrix.arch }}
@@ -1306,8 +1361,9 @@ jobs:
     defaults:
       run:
         shell: bash
-    steps:
-      - name: Checkout the validated workflow revision
+    steps: &package_native_steps
+      - &native_checkout
+        name: Checkout the validated workflow revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -1321,7 +1377,8 @@ jobs:
           } catch {
             Write-Host "::warning::Add-MpPreference skipped: $_"
           }
-      - name: Setup native packaging environment
+      - &native_setup
+        name: Setup native packaging environment
         uses: ./.github/actions/setup-release-env
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -1329,7 +1386,8 @@ jobs:
           apt-packages: libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
           skip-install-scripts: 'true'
           electron-cache: 'false'
-      - name: Install pinned engine and desktop toolchains
+      - &native_toolchains
+        name: Install pinned engine and desktop toolchains
         id: toolchains
         run: |
           (cd native && rustup toolchain install --profile minimal)
@@ -1349,7 +1407,8 @@ jobs:
             | node -e 'const c=require("node:crypto"),fs=require("node:fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(0)).digest("hex").slice(0,16))')"
           echo "triple=$triple" >> "$GITHUB_OUTPUT"
           echo "fingerprint=$fp" >> "$GITHUB_OUTPUT"
-      - name: Restore dependencies without caching native release binaries
+      - &native_cache
+        name: Restore dependencies without caching native release binaries
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         env:
           EVB_RELEASE_CACHE_FINGERPRINT: profile=release;triple=${{ steps.toolchains.outputs.triple }};toolchains=${{ steps.toolchains.outputs.fingerprint }};wrapper=${{ hashFiles('scripts/lib/cargo-rustc-*') }}
@@ -1380,7 +1439,8 @@ jobs:
           elif [ "$RUNNER_OS" = Linux ] && [ "$EVB_RELEASE_DESKTOP" = rehearsal ]; then
             scripts/ci/apt-install.sh xvfb xauth xdotool dbus-x11 libvulkan1 mesa-vulkan-drivers libpng-dev
           fi
-      - name: Import the Developer ID certificate and prepare notarization
+      - &mac_import
+        name: Import the Developer ID certificate and prepare notarization
         if: runner.os == 'macOS'
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -1391,7 +1451,8 @@ jobs:
         run: |
           bash scripts/release/configure-macos-signing.sh
           bash scripts/release/import-macos-codesign-certificate.sh
-      - name: Send stapler traffic over TCP
+      - &mac_stapler
+        name: Send stapler traffic over TCP
         if: runner.os == 'macOS'
         run: |
           echo "block return out quick proto udp from any to any port 443" | sudo pfctl -f -
@@ -1424,12 +1485,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 1
 
-      - name: Upload the signed native leg and its binding
+      - &native_upload
+        name: Upload the signed native leg and its binding
         id: upload_native
         if: ${{ needs.gate.outputs.desktop == 'native' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: ${{ inputs.native_nightly && 'native' || needs.gate.outputs.channel == 'nightly' && 'next' || 'stable' }}-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.run_attempt }}
+          name: ${{ inputs.native_nightly && 'native' || needs.gate.outputs.channel == 'nightly' && 'next' || 'stable' }}-${{ matrix.platform }}-${{ matrix.arch }}-${{ env.JOB_PREFIX }}${{ github.run_attempt }}
           path: native-nightly-assets/
           if-no-files-found: error
           compression-level: 0
@@ -1441,6 +1503,158 @@ jobs:
         run: |
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           echo "${EVB_RELEASE_TARGET_PLATFORM}_${EVB_RELEASE_TARGET_ARCH}=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
+
+  build_mac_parts:
+    name: Build Stable Mac ${{ matrix.part }}
+    needs: [gate]
+    if: >-
+      ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.public_release != 'true' &&
+          github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected &&
+          !inputs.android && inputs.promote_run == '' && needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native' }}
+    runs-on: macos-15
+    permissions: { contents: read }
+    timeout-minutes: 60
+    strategy: &build_mac_parts_strategy
+      fail-fast: false
+      matrix:
+        os: [macos-15]
+        platform: [mac]
+        arch: [arm64]
+        part: [app, engine]
+    env: *native_env
+    outputs: &build_mac_parts_outputs
+      app: ${{ steps.bind.outputs.app }}
+      engine: ${{ steps.bind.outputs.engine }}
+    steps: &build_mac_parts_steps
+      - *native_checkout
+      - *native_setup
+      - *native_toolchains
+      - *native_cache
+      - name: Compile only this workspace with the selected Stable identity
+        env:
+          SENTRY_DESKTOP_DSN: ${{ matrix.part == 'app' && secrets.SENTRY_DESKTOP_DSN || '' }}
+          PART: ${{ matrix.part }}
+        run: |
+          if [[ "$PART" == app && -z "$SENTRY_DESKTOP_DSN" ]]; then
+            echo '::error::Native releases require the desktop crash report key.'
+            exit 1
+          fi
+          node desktop/scripts/build-payload.mjs --identity stable --version "$EVB_RELEASE_VERSION" --part "$PART" --bin "$RUNNER_TEMP/part"
+      - name: Generate and check notices from the candidate checkout
+        if: matrix.part == 'app'
+        run: |
+          (cd desktop && cargo fetch --locked)
+          node desktop/scripts/notices.mjs "$RUNNER_TEMP/part/THIRD-PARTY-NOTICES.txt"
+          node desktop/scripts/notices.mjs --check "$RUNNER_TEMP/part/THIRD-PARTY-NOTICES.txt"
+      - name: Bind the exact binaries to this build
+        id: bind
+        run: node desktop/scripts/mac-release-parts.mjs "${{ matrix.part }}" "$RUNNER_TEMP/part"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: mac-${{ matrix.part }}-${{ env.JOB_PREFIX }}${{ github.run_attempt }}
+          path: ${{ runner.temp }}/part/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  # Only protected workflow-revision packaging scripts run beside signing keys.
+  # Candidate files are data only. Verify both digests before importing keys.
+  # No candidate execution, compilation, install scripts or shared cache restores.
+  package_mac_stable:
+    name: Package Stable Mac
+    needs: [gate, build_mac_parts]
+    runs-on: macos-15
+    environment: release
+    permissions: { contents: read }
+    timeout-minutes: 60
+    strategy: &stable_mac
+      matrix: { os: [macos-15], platform: [mac], arch: [arm64] }
+    env: *native_env
+    outputs: &package_mac_stable_outputs
+      mac_arm64: ${{ steps.upload_native.outputs.artifact-id }}
+    steps: &package_mac_stable_steps
+      - &mac_workflow_checkout
+        name: Use packaging code from protected main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require matching packaging inputs for an older candidate
+        run: |
+          git diff --exit-code --quiet "$EVB_RELEASE_TARGET_SHA" HEAD -- desktop/Cargo.lock native/Cargo.lock pnpm-lock.yaml resources public/fonts/annotation electron-builder.yml
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          cache: false
+          run_install: false
+      - name: Install locked packaging dependencies without lifecycle scripts
+        run: node scripts/ci-install-dependencies.mjs --frozen-lockfile --ignore-scripts
+      - id: fetch_app
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: mac-app-${{ env.JOB_PREFIX }}${{ github.run_attempt }}
+          path: ${{ runner.temp }}/parts/app
+          digest-mismatch: error
+      - id: fetch_engine
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: mac-engine-${{ env.JOB_PREFIX }}${{ github.run_attempt }}
+          path: ${{ runner.temp }}/parts/engine
+          digest-mismatch: error
+      - id: verify_parts
+        name: Verify both builder digests against the approved commit and version
+        env:
+          MAC_APP_DIGEST: ${{ needs[format('{0}build_mac_parts', env.JOB_PREFIX)].outputs.app }}
+          MAC_ENGINE_DIGEST: ${{ needs[format('{0}build_mac_parts', env.JOB_PREFIX)].outputs.engine }}
+        run: node desktop/scripts/mac-release-parts.mjs assemble "$RUNNER_TEMP/parts"
+      - name: Explain how to recover missing or mismatched Mac inputs
+        if: ${{ failure() && (steps.fetch_app.outcome == 'failure' || steps.fetch_engine.outcome == 'failure' || steps.verify_parts.outcome == 'failure') }}
+        run: |
+          echo '::error::Both Mac parts must come from this attempt. To retry, re-run all jobs. Re-running only failed jobs cannot reuse earlier builds.'
+          exit 1
+      - *mac_import
+      - *mac_stapler
+      - name: Package and notarize the verified binaries
+        env:
+          EVB_MAC_VERIFIED_PARTS: 'true'
+          TSX_TSCONFIG_PATH: tsconfig.scripts.json
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: node --import tsx scripts/release/rehearsal/nativeDrill.ts
+      - *native_upload
+
+  check_mac_stable:
+    name: Check signed Stable Mac applications without signing keys
+    needs: [gate, package_mac_stable]
+    runs-on: macos-15
+    permissions: { contents: read }
+    timeout-minutes: 20
+    strategy: *stable_mac
+    env: *native_env
+    outputs: &checked_mac_outputs
+      mac_arm64: &checked_mac_id ${{ needs[format('{0}package_mac_stable', env.JOB_PREFIX)].outputs.mac_arm64 }}
+    steps: &check_mac_stable_steps
+      - *mac_workflow_checkout
+      - *native_setup
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          artifact-ids: *checked_mac_id
+          path: ${{ runner.temp }}/signed
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify the viewer and updater in both delivered packages
+        run: |
+          base="$RUNNER_TEMP/signed/EVB-Viewer-$EVB_RELEASE_VERSION-arm64"
+          ditto -x -k "$base.zip" "$RUNNER_TEMP/zip"
+          mkdir "$RUNNER_TEMP/dmg"
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$RUNNER_TEMP/dmg" "$base.dmg"
+          trap 'hdiutil detach "$RUNNER_TEMP/dmg"' EXIT
+          for source in zip dmg; do
+            node desktop/scripts/mac-release-parts.mjs signed "$RUNNER_TEMP/$source/EVB Viewer.app/Contents/MacOS"
+          done
 
   reserve_next_tag:
     name: Reserve EVB Viewer ${{ inputs.native_nightly && 'Nightly' || 'Next' }} tag
@@ -1605,21 +1819,28 @@ jobs:
   # run ends here: installation drills take this artifact.
   native_release:
     name: Verify the native desktop release
-    needs: [gate, package_native]
+    needs: [gate, package_native, package_mac_stable, check_mac_stable]
     if: >-
       ${{ !cancelled() && needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native' &&
-          needs.package_native.result == 'success' }}
+          ((inputs.stable_mac_common == '' && needs.package_native.result == 'success') ||
+           (inputs.stable_mac_common != '' && inputs.dry_run && needs.gate.outputs.drill == 'true' && needs.package_native.result == 'skipped')) &&
+          needs.package_mac_stable.result == 'success' && needs.check_mac_stable.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       actions: read
       contents: read
     outputs:
+      leg_ids: ${{ steps.select.outputs.ids }}
+      archive_digest: ${{ steps.upload.outputs.artifact-digest }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     env:
+      JOB_PREFIX: ''
+      EVB_STABLE_MAC_COMMON: ${{ inputs.stable_mac_common }}
+      EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
       EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
-    steps:
+    steps: &native_release_steps
       - name: Checkout the packaged revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1629,14 +1850,17 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
-      - name: Require five distinct native artifacts
+      - name: Require distinct artifacts for every selected system
         id: select
         env:
-          MATRIX: ${{ toJSON(needs.package_native.outputs) }}
+          MATRIX: ${{ toJSON(needs[format('{0}package_native', env.JOB_PREFIX)].outputs) }}
+          MAC_ID: ${{ needs[format('{0}check_mac_stable', env.JOB_PREFIX)].outputs.mac_arm64 }}
         run: |
           node -e '
-            const matrix = JSON.parse(process.env.MATRIX);
-            const ids = ["mac_arm64", "win_x64", "win_arm64", "linux_x64", "linux_arm64"].map(key => matrix[key]);
+            const matrix = process.env.EVB_STABLE_MAC_COMMON ? {} : JSON.parse(process.env.MATRIX);
+            matrix.mac_arm64 = process.env.MAC_ID;
+            const keys = process.env.EVB_STABLE_MAC_COMMON ? ["mac_arm64"] : ["mac_arm64", "win_x64", "win_arm64", "linux_x64", "linux_arm64"];
+            const ids = keys.map(key => matrix[key]);
             if (!ids.every(id => typeof id === "string" && /^[1-9][0-9]*$/.test(id)) || new Set(ids).size !== ids.length) {
               throw new Error("Missing or duplicated native artifact ID");
             }
@@ -1646,10 +1870,10 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           artifact-ids: ${{ steps.select.outputs.ids }}
-          path: ${{ runner.temp }}/native-release/legs
+          path: ${{ runner.temp }}/native-release/legs${{ inputs.stable_mac_common != '' && '/stable-mac-arm64-single' || '' }}
           merge-multiple: false
           digest-mismatch: error
-      - name: Verify all five bindings and the nine public files
+      - name: Verify every selected binding and its public files
         run: |
           node scripts/release/verify-native-stable.mjs "$RUNNER_TEMP/native-release"
           node scripts/release/assert-final-release-assets.mjs "$RUNNER_TEMP/native-release/assets" "$EVB_RELEASE_VERSION" true
@@ -1657,15 +1881,168 @@ jobs:
         id: upload
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: native-release-${{ needs.gate.outputs.version }}-${{ github.run_attempt }}
+          name: native-release-${{ env.EVB_RELEASE_VERSION }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-release/assets/
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
 
+  # Independent dependencies keep one drill running if its sibling fails.
+  low_package_native:
+    name: Outgoing 0.1.999 (${{ matrix.os }}, ${{ matrix.arch }})
+    needs: [gate]
+    if: &paired_drill ${{ success() && inputs.paired_stable && needs.gate.outputs.drill == 'true' && needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native' && github.ref == 'refs/heads/main' && github.ref_protected }}
+    runs-on: ${{ matrix.os }}
+    environment: release
+    permissions: { contents: read }
+    outputs: *package_native_outputs
+    strategy: *package_native_strategy
+    env: &low_env
+      JOB_PREFIX: low_
+      EVB_RELEASE_DRY_RUN: ${{ needs.gate.outputs.drill }}
+      EVB_NATIVE_NIGHTLY: ${{ inputs.native_nightly }}
+      EVB_NATIVE_DRILL: ${{ inputs.native_drill }}
+      EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
+      EVB_RELEASE_VERSION: '0.1.999'
+      EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+      EVB_BUILD_GIT_SHA: ${{ needs.gate.outputs.target_sha }}
+      EVB_RELEASE_TARGET_ARCH: ${{ matrix.arch }}
+      EVB_RELEASE_TARGET_PLATFORM: ${{ matrix.platform }}
+      EVB_NATIVE_TARGET_ARCH: ${{ matrix.arch }}
+      EVB_NATIVE_TARGET_PLATFORM: ${{ matrix.platform }}
+      EVB_MACOS_DEVELOPER_TEAM_ID: ${{ vars.EVB_MACOS_DEVELOPER_TEAM_ID }}
+      EVB_WRAPPER_FLAGS_MIRROR_DIR: .tmp/cargo-wrapper-flags
+    defaults: { run: { shell: bash } }
+    steps: *package_native_steps
+
+  low_build_mac_parts:
+    name: Build outgoing Mac ${{ matrix.part }}
+    needs: [gate]
+    if: *paired_drill
+    runs-on: macos-15
+    permissions: { contents: read }
+    timeout-minutes: 60
+    strategy: *build_mac_parts_strategy
+    env: *low_env
+    outputs: *build_mac_parts_outputs
+    steps: *build_mac_parts_steps
+
+  low_package_mac_stable:
+    name: Package outgoing Mac
+    needs: [gate, low_build_mac_parts]
+    runs-on: macos-15
+    environment: release
+    permissions: { contents: read }
+    timeout-minutes: 60
+    strategy: *stable_mac
+    env: *low_env
+    outputs: *package_mac_stable_outputs
+    steps: *package_mac_stable_steps
+
+  low_check_mac_stable:
+    name: Check signed outgoing Mac applications
+    needs: [gate, low_package_mac_stable]
+    runs-on: macos-15
+    permissions: { contents: read }
+    timeout-minutes: 20
+    strategy: *stable_mac
+    env: *low_env
+    outputs: *checked_mac_outputs
+    steps: *check_mac_stable_steps
+
+  low_native_release:
+    name: Verify outgoing desktop release
+    needs: [gate, low_package_native, low_package_mac_stable, low_check_mac_stable]
+    runs-on: ubuntu-latest
+    permissions: { actions: read, contents: read }
+    env:
+      JOB_PREFIX: low_
+      EVB_STABLE_MAC_COMMON: ${{ inputs.stable_mac_common }}
+      EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
+      EVB_RELEASE_VERSION: '0.1.999'
+      EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+    outputs:
+      leg_ids: ${{ steps.select.outputs.ids }}
+      archive_digest: ${{ steps.upload.outputs.artifact-digest }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps: *native_release_steps
+
+  attest_pair:
+    name: Attest verified Stable package sets
+    needs: [gate, native_release, low_native_release]
+    if: ${{ success() && inputs.paired_stable }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - &promotion_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Bind verified upload IDs and archive digests to this run and attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+          EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+          EVB_MACOS_DEVELOPER_TEAM_ID: ${{ vars.EVB_MACOS_DEVELOPER_TEAM_ID }}
+          OUTGOING_LEGS: ${{ needs.low_native_release.outputs.leg_ids }}
+          INCOMING_LEGS: ${{ needs.native_release.outputs.leg_ids }}
+          OUTGOING_DIGEST: ${{ needs.low_native_release.outputs.archive_digest }}
+          INCOMING_DIGEST: ${{ needs.native_release.outputs.archive_digest }}
+          OUTGOING_ID: ${{ needs.low_native_release.outputs.artifact_id }}
+          INCOMING_ID: ${{ needs.native_release.outputs.artifact_id }}
+        run: bash scripts/release/paired-stable.sh seal
+      - name: Attest paired desktop archive digests
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/paired-stable.json
+
+  promote_native:
+    name: Verify and reuse the rehearsed native desktop
+    needs: [gate]
+    if: >-
+      ${{ success() && inputs.promote_run != '' && needs.gate.outputs.public_release != 'true' &&
+          needs.gate.outputs.complete == 'true' && needs.gate.outputs.drill == 'false' &&
+          github.ref == 'refs/heads/main' && github.ref_protected }}
+    runs-on: ubuntu-latest
+    permissions: { actions: read, contents: read, attestations: read }
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      EVB_RELEASE_DESKTOP: native
+      EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+      EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+    steps:
+      - *promotion_checkout
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Require successful protected rehearsal, matching attestation and exact archive bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVB_MACOS_DEVELOPER_TEAM_ID: ${{ vars.EVB_MACOS_DEVELOPER_TEAM_ID }}
+          PAIRED_RUN: ${{ inputs.promote_run }}
+        run: bash scripts/release/paired-stable.sh promote
+      - name: Recheck candidate marker, package sizes and feed hashes
+        run: node scripts/release/assert-final-release-assets.mjs "$RUNNER_TEMP/promoted" "$EVB_RELEASE_VERSION" true
+      - name: Pass verified files to the existing release checks
+        id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: promoted-native-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/promoted/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   desktop_packages:
     name: Select the complete desktop matrix
-    needs: [gate, package, native_release]
+    needs: [gate, package, native_release, promote_native]
     if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.public_release != 'true' && needs.gate.outputs.complete == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1679,8 +2056,8 @@ jobs:
           DESKTOP: ${{ needs.gate.outputs.desktop }}
           ELECTRON_RESULT: ${{ needs.package.result }}
           MATRIX: ${{ toJSON(needs.package.outputs) }}
-          NATIVE_RESULT: ${{ needs.native_release.result }}
-          NATIVE_ID: ${{ needs.native_release.outputs.artifact_id }}
+          NATIVE_RESULT: ${{ inputs.promote_run && needs.promote_native.result || needs.native_release.result }}
+          NATIVE_ID: ${{ inputs.promote_run && needs.promote_native.outputs.artifact_id || needs.native_release.outputs.artifact_id }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1815,6 +2192,11 @@ jobs:
     timeout-minutes: 60
     environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     env:
+      NUXT_RELEASE_STABLE_TAGS: ${{ vars.NUXT_RELEASE_STABLE_TAGS }}
+      NUXT_RELEASE_CANARY_TAG: ${{ vars.NUXT_RELEASE_CANARY_TAG }}
+      NUXT_RELEASE_MAC_CANARY_TAG: ${{ vars.NUXT_RELEASE_MAC_CANARY_TAG }}
+      NUXT_RELEASE_WINDOWS_TAG: ${{ vars.NUXT_RELEASE_WINDOWS_TAG }}
+      NUXT_RELEASE_LINUX_TAG: ${{ vars.NUXT_RELEASE_LINUX_TAG }}
       EVB_ANDROID_TRUSTED_OTA_KEYS: ${{ needs.package_android.outputs.trusted_keys || vars.EVB_ANDROID_TRUSTED_OTA_KEYS }}
       EVB_ANDROID_SIGNING_CERT_SHA256: ${{ needs.package_android.outputs.certificate || vars.EVB_ANDROID_SIGNING_CERT_SHA256 }}
       EVB_ANDROID_WEB_BLOBS: .tmp/android-release-blobs

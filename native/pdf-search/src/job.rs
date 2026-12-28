@@ -239,6 +239,7 @@ fn extract(
     let options = match purpose {
         TextPurpose::AppendedBoxes => TextOptions::default(),
         TextPurpose::VisibleSearch => TextOptions {
+            text_box: TextBox::Visible,
             omit_unmapped_text: true,
             include_marked_content: true,
             disable_normalization: true,

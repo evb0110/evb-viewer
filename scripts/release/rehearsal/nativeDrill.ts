@@ -48,7 +48,7 @@ function validateCheckout(identity: INativeBuild['identity']) {
     const sha = requireSigningRunner(process.env, runner[platform].os, identity, process.env.EVB_RELEASE_VERSION);
     const actual = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
     if (
-        actual !== sha ||
+        actual !== (platform === 'darwin' && identity === 'stable' ? process.env.GITHUB_SHA : sha) ||
         process.env.EVB_RELEASE_TARGET_PLATFORM !== runner[platform].platform ||
         process.env.EVB_RELEASE_TARGET_ARCH !== arch
     ) {
@@ -110,9 +110,13 @@ async function run(script: string, args: string[], env: NodeJS.ProcessEnv, secre
 }
 
 async function buildLeg(build: INativeBuild, out: string, stage: string, signing: NodeJS.ProcessEnv, feedEnv: NodeJS.ProcessEnv) {
-    const args = ['--identity', build.identity, '--version', build.version, '--bin', out + '-bin'];
-    console.log('Building native payload', build.version);
-    await run('build-payload.mjs', args, { ...process.env, ...feedEnv });
+    const macStable = platform === 'darwin' && build.identity === 'stable';
+    const bin = macStable ? join(v.parse(v.string(), process.env.RUNNER_TEMP), 'verified-mac') : out + '-bin';
+    const args = ['--identity', build.identity, '--version', build.version, '--bin', bin];
+    if (!macStable) {
+        console.log('Building native payload', build.version);
+        await run('build-payload.mjs', args, { ...process.env, ...feedEnv });
+    }
     console.log('Packaging native payload', build.version);
     const diagnosticsFile = out + '-diagnostics.txt';
     const signingValues = Object.values(signing);

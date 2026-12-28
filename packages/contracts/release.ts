@@ -13,6 +13,7 @@ export interface IReleaseInstaller {
     name: string;
     downloadUrl: string;
     mirrorDownloadUrl?: string;
+    releaseTag?: string;
     sha256?: string;
     size: number;
     // Release manifests are consumed as an external ISO timestamp wire format.

@@ -90,6 +90,37 @@ function edit(files: TFiles, name: string, change: (text: string) => string) {
     return new Map(files).set(name, after);
 }
 
+it.each(['windows', 'linux'])('refuses a partial %s Stable release with or without a Mac order', async (os) => {
+    const files = release('native', stable);
+    for (const name of files.keys()) {
+        if (name !== marker && !(os === 'windows' ? name.endsWith('.exe') || name.startsWith('latest-win') : name.endsWith('.deb'))) {
+            files.delete(name);
+        }
+    }
+    expect((await check(files)).status).not.toBe(0);
+    expect(
+        (await check(files, stable, { EVB_RELEASE_DESKTOP: 'native', EVB_STABLE_MAC_COMMON: 'v0.1.9', EVB_RELEASE_TARGET_SHA: commit }))
+            .status,
+    ).not.toBe(0);
+});
+
+it('verifies only an explicitly ordered Mac set and keeps the complete gate intact', async () => {
+    const files = release('native', stable);
+    for (const name of files.keys()) {
+        if (!name.endsWith('.dmg') && !name.endsWith('.zip') && name !== marker && name !== 'latest-mac.yml') {
+            files.delete(name);
+        }
+    }
+    const env = { EVB_RELEASE_DESKTOP: 'native', EVB_STABLE_MAC_COMMON: 'v0.1.9', EVB_RELEASE_TARGET_SHA: commit };
+    files.set('evb-viewer-mac-only.json', JSON.stringify({ schema: 1, version: stable, commit, common: 'v0.1.9' }) + '\n');
+    expect(await check(files, stable, env)).toMatchObject({ status: 0 });
+    expect((await check(files)).status).not.toBe(0);
+    expect((await check(files, stable, { ...env, EVB_STABLE_MAC_COMMON: 'v0.2.1' })).status).not.toBe(0);
+    expect((await check(files, stable, { ...env, EVB_RELEASE_TARGET_SHA: 'b'.repeat(40) })).status).not.toBe(0);
+    files.set('EVB-Viewer-0.2.0-arm64.zip', 'damaged');
+    expect((await check(files, stable, env)).status).not.toBe(0);
+});
+
 describe('final release files', () => {
     it.each([
         ['electron', stable],
