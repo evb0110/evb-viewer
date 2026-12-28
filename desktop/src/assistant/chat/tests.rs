@@ -916,6 +916,36 @@ fn a_failed_providers_exit_cannot_end_the_waiting_message() {
 }
 
 #[test]
+fn pi_keeps_its_conversation_after_a_settled_network_error() {
+    let mut rig = rig("");
+    let key = rig.key("pi", "tab-a");
+    let pi = instance("pi", Driver::Pi);
+    let send = |rig: &mut Rig, text: &str| {
+        rig.chats
+            .send(&key, &pi, 1, rig.guard("tab-a"), say(text, None))
+            .unwrap();
+        rig.settle(&key);
+    };
+    send(&mut rig, "first");
+    let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
+    send(&mut rig, "[network-failure]");
+    assert_eq!(rig.last(&key), "Network unavailable.");
+    assert_eq!(rig.chats.get(&key).unwrap().process_id(), Some(pid));
+    send(&mut rig, "next");
+    assert!(rig.last(&key).ends_with("you said: next"));
+    let chat = rig.chats.get(&key).unwrap();
+    assert_eq!(chat.process_id(), Some(pid));
+    let notices: Vec<_> = chat
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Notice)
+        .map(|m| m.text.as_str())
+        .collect();
+    assert_eq!(notices, ["Network unavailable."]);
+    rig.chats.shutdown();
+}
+
+#[test]
 fn codex_network_error_settles_once_and_the_next_turn_answers() {
     let mut rig = rig("");
     let key = rig.key("codex", "tab-a");
