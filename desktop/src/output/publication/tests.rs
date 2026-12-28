@@ -2316,6 +2316,16 @@ fn the_displaced_export_waits_for_its_durable_kept_name() {
 
 #[test]
 fn kept_export_receipts_outlive_the_plan_until_the_reader_is_told() {
+    const STORE: &str = "EVB_TEST_RECEIPT_STORE";
+    const CUT: &str = "EVB_TEST_RECEIPT_CUT";
+    if let Some(store) = std::env::var_os(STORE) {
+        if std::env::var_os(CUT).is_some() {
+            testing::on("export-plan-removed", || std::process::exit(73));
+        }
+        let first = recover([Path::new(&store)]);
+        assert!(first.problems.is_empty() && first.kept.len() == 1);
+        std::process::exit(74); // Startup has its notices, but no window has shown them.
+    }
     for (cut, removed) in [(false, false), (true, false), (false, true)] {
         let (batch, files, folder) = abandoned();
         let target = &files[0].target;
@@ -2323,17 +2333,16 @@ fn kept_export_receipts_outlive_the_plan_until_the_reader_is_told() {
         fs::write(&other, b"other program").unwrap();
         fs::rename(other, target).unwrap();
         let copy = batch.path("one (original).png");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "output::publication::tests::kept_export_receipts_outlive_the_plan_until_the_reader_is_told"]).env(STORE, &batch.store);
         if cut {
-            testing::on("export-plan-removed", || {
-                Err(io::Error::other(drill::Forced))
-            });
+            child.env(CUT, "1");
         }
+        assert_eq!(
+            child.status().unwrap().code(),
+            Some(if cut { 73 } else { 74 })
+        );
         let start = || recover([batch.store.as_path()]);
-        let first = start();
-        testing::clear();
-        assert_eq!(first.problems.len(), usize::from(cut));
-        assert_eq!(first.kept[0].copy, copy);
-        drop(first); // Exit before the window displays its notices.
         assert!(!folder.join(PLAN).exists());
         assert!(folder.join(scratch::OWNER_FILE).is_file());
         assert_eq!(fs::read(&copy).unwrap(), b"old one.png");

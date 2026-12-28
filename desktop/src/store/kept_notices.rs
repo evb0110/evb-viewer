@@ -1389,13 +1389,14 @@ pub(super) fn merge(
 /// The copies of `original` on the list. For one whose file did not get its name the notice names the place where it
 /// still is. A copy that is not there now, or cannot be asked for, stays and is not told.
 pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
-    try_find(profile, original).unwrap_or_default()
+    try_find(profile, Some(original)).unwrap_or_default()
 }
 
-pub(crate) fn try_find(profile: &Path, original: &Path) -> io::Result<Vec<KeptOriginal>> {
+/// With no plan left, read all visible copies in this export's own list.
+pub(crate) fn try_find(profile: &Path, original: Option<&Path>) -> io::Result<Vec<KeptOriginal>> {
     let found_at = next_generation();
     let notices = read_map(&path(profile))?;
-    let wanted = Wanted::new(original);
+    let wanted = original.map(Wanted::new);
     let mut told: BTreeMap<PathBuf, ((bool, u64), KeptOriginal)> = BTreeMap::new();
     let mut is_dated = true;
     for copy in copies(&notices) {
@@ -1406,13 +1407,17 @@ pub(crate) fn try_find(profile: &Path, original: &Path) -> io::Result<Vec<KeptOr
         {
             continue;
         }
-        let mut cause = match (wanted.claim(&copy.pdf, &copy.kept), copy.held) {
+        let claim = wanted
+            .as_ref()
+            .map_or(Claim::Sure, |w| w.claim(&copy.pdf, &copy.kept));
+        let mut cause = match (claim, copy.held) {
             (Claim::No, _) => continue,
             (Claim::Unclear, _) => KeptCause::Unclear,
             (Claim::Sure, Held::Left) => KeptCause::Earlier,
             (Claim::Sure, Held::Plain | Held::Own) => copy.cause,
         };
-        let hidden = copy.from.as_ref().filter(|(from, _)| from != &copy.kept);
+        let source = original.and(copy.from.as_ref());
+        let hidden = source.filter(|(from, _)| from != &copy.kept);
         let (kept, proven, unreadable) =
             match hidden.map(|(from, fact)| (from, fact, FileState::of(Path::new(from)))) {
                 Some((from, fact, FileState::Fact(now))) if witness::is_version(&now, fact) => {
@@ -1426,17 +1431,23 @@ pub(crate) fn try_find(profile: &Path, original: &Path) -> io::Result<Vec<KeptOr
                         copy.matches_fact(Some(&now)),
                         false,
                     ),
+                    FileState::Present | FileState::Unknown if original.is_none() => {
+                        return Err(io::ErrorKind::WouldBlock.into());
+                    }
                     FileState::Present => (PathBuf::from(&copy.kept), false, true),
                     FileState::Absent | FileState::Unknown => continue,
                 },
             };
         if unreadable || (!proven && copy.receipt.is_some()) {
+            if original.is_none() {
+                continue;
+            }
             cause = KeptCause::Unverified;
         }
         is_dated &= copy.receipt.is_none() || !is_older(copy.seen, SEEN);
         let rank = (proven, copy.seen);
         let notice = KeptOriginal {
-            original: original.to_owned(),
+            original: original.map_or_else(|| PathBuf::from(copy.pdf), Path::to_owned),
             kept: kept.clone(),
             cause,
             receipt: copy.receipt,

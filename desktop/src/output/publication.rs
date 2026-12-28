@@ -769,8 +769,7 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
     Ok(files.iter().map(|entry| entry.target.clone()).collect())
 }
 
-/// What start-up did with the records of interrupted writes. The record of a kept original is gone,
-/// so the reader must be told of it now, whatever went wrong with another record.
+/// Kept names survive retirement of the rollback plan until the reader is told.
 #[derive(Debug, Default)]
 pub(crate) struct Recovered {
     pub kept: Vec<Kept>,
@@ -854,8 +853,11 @@ impl Recovered {
     /// The reader saw the notices, so a problem comes back only with another reason.
     pub fn told(&self) {
         for (folder, notice) in self.kept.iter().filter_map(|k| k.receipt.as_ref()) {
-            if folder.join(PLAN).is_file() {
+            let pending = |p: &Problem| p.record.as_ref() == Some(folder);
+            if self.problems.iter().any(pending) {
                 let _ = kept_notices::forget(folder, notice);
+            } else {
+                let _ = remove_record(folder);
             }
         }
         for problem in self.problems.iter().filter(|problem| !problem.is_told) {
@@ -950,6 +952,12 @@ fn recover_root(
     Ok(())
 }
 
+fn remove_record(folder: &Path) -> io::Result<()> {
+    fsio::remove_on_drive(&kept_notices::path(folder))?;
+    fs::remove_file(folder.join(scratch::OWNER_FILE))?;
+    fs::remove_dir(folder)
+}
+
 fn recover_one(
     store: &Path,
     folder: &Path,
@@ -958,7 +966,8 @@ fn recover_one(
 ) -> Result<(), Problem> {
     let owner = folder.join(scratch::OWNER_FILE);
     let plan = folder.join(PLAN);
-    for path in [&owner, &plan, &folder.join(COMMIT)] {
+    let receipts = kept_notices::path(folder);
+    for path in [&owner, &plan, &folder.join(COMMIT), &receipts] {
         fsio::assert_no_symlink(path)?;
     }
     if !owner.is_file() {
@@ -971,9 +980,16 @@ fn recover_one(
         fsio::sync_dir(folder)?;
         fsio::remove_on_drive(&folder.join(COMMIT))?;
         fsio::remove_on_drive(&folder.join(TOLD))?;
+        let copies = kept_notices::try_find(folder, None)?;
         scratch::release(lock);
-        fs::remove_file(owner)?;
-        fs::remove_dir(folder)?;
+        if copies.is_empty() {
+            remove_record(folder)?;
+        }
+        for copy in copies {
+            recovered
+                .kept
+                .push(Kept::from_notice(copy, Some(folder), false));
+        }
         return Ok(());
     }
     let input = File::open(plan)?;
@@ -1009,9 +1025,9 @@ fn recover_one(
         return Err(io::Error::from(io::ErrorKind::TimedOut).into());
     };
     settled?;
-    fsio::remove_on_drive(&kept_notices::path(folder))?;
-    fs::remove_file(owner)?;
-    fs::remove_dir(folder)?;
+    if !receipts.try_exists()? {
+        remove_record(folder)?;
+    }
     Ok(())
 }
 
@@ -1080,7 +1096,6 @@ fn settle_record(
     };
     // An exclusive move can finish after the receiver has gone. Only a kept
     // file matching its pre-export identity can also establish the volume.
-    fsio::assert_no_symlink(&kept_notices::path(folder))?;
     let receipts = kept_notices::path(folder).try_exists()?;
     let mut previous = Recovered::default();
     let mut found = None;
@@ -1091,7 +1106,7 @@ fn settle_record(
         if !receipts {
             continue;
         }
-        for notice in kept_notices::try_find(folder, &file.target)? {
+        for notice in kept_notices::try_find(folder, Some(&file.target))? {
             let copy = &notice.kept;
             if notice.cause != KeptCause::FailedSave
                 || copy == &file.temp
