@@ -134,8 +134,16 @@ impl Expected {
             return Ok(true);
         }
         let found = witness::path_fact(destination)?;
-        let (Some(version), Some(original)) = (self.version(), original) else {
+        let Some(version) = self.version() else {
             return Ok(self.matches(found.as_deref()));
+        };
+        let Some(original) = original else {
+            return if let Some(content) = witness::content_fact(version) {
+                Ok(witness::same_length(found.as_deref(), Some(version))
+                    && witness::holds_choice(destination, content)?)
+            } else {
+                Ok(self.matches(found.as_deref()))
+            };
         };
         if !witness::same_length(found.as_deref(), Some(version)) {
             return Ok(false);
@@ -1063,7 +1071,7 @@ pub fn publish(
         .then(|| lease::lock_destination(destination))
         .transpose()?;
     let approved = Original::of_version(expected.version());
-    let original = original.or(approved.as_ref());
+    let known = original.or(approved.as_ref());
     // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
     let displaced = displaced_path(destination);
     if matches!(expected, Expected::Missing)
@@ -1087,7 +1095,7 @@ pub fn publish(
     let existing = witness::path_fact(destination)?;
     // Defer a possible content match to the last check, so a touched file is judged only once.
     let can_compare =
-        original.is_some() && witness::same_length(existing.as_deref(), expected.version());
+        known.is_some() && witness::same_length(existing.as_deref(), expected.version());
     if !can_compare && !expected.matches(existing.as_deref()) {
         return Ok(Outcome::Conflict {
             kept_original: None,
@@ -1165,7 +1173,7 @@ pub fn publish(
                 destination,
                 expected.version(),
                 Some(&mut installed),
-                original,
+                known,
                 kept.as_ref(),
                 Some(&temp),
                 None,
