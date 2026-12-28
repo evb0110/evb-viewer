@@ -397,7 +397,7 @@ fn render_page_with_fast_path(
         }
     });
     if let Some(canonical) = canonical_analysis.as_ref() {
-        if !aspect_ratio_matches(
+        if !analysis_aspect_matches(
             input_gray.width(),
             input_gray.height(),
             canonical.gray.width(),

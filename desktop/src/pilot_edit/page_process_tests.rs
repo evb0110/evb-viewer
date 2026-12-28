@@ -7238,10 +7238,9 @@ fn write_note_pair(path: &Path, exchanged: bool, named: bool) {
 fn recovered_same_name_notes_never_follow_exchanged_objects_after_an_external_rewrite() {
     use super::recovery;
     use crate::store::directory::DocumentDirectory;
-    for delete in [false, true] {
-        let mut doc = check_pdf(&format!("swapped-notes-{delete}"), |path| {
-            write_note_pair(path, false, true)
-        });
+    for (delete, rewrite_again) in [(false, false), (true, false), (false, true)] {
+        let case = format!("swapped-notes-{delete}-{rewrite_again}");
+        let mut doc = check_pdf(&case, |path| write_note_pair(path, false, true));
         let pages = boxes(&doc);
         let original = doc.edits.get("A").unwrap();
         assert_eq!(original.identity.pdf_ref.as_deref(), Some("5 0 R"));
@@ -7285,6 +7284,24 @@ fn recovered_same_name_notes_never_follow_exchanged_objects_after_an_external_re
         let notice = recovered
             .import_with_pages(read, &revision, &pages)
             .unwrap();
+        if rewrite_again {
+            // Restore the pre-crash bytes under the recovered file's size, time and id.
+            // They match the manifest but no longer match the notes we just imported.
+            let modified = fs::metadata(&source).unwrap().modified().unwrap();
+            write_note_pair(&source, false, true);
+            fs::File::options()
+                .write(true)
+                .open(&source)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            assert_eq!(engine::file_revision(&source).unwrap(), revision);
+            let copy = source.with_extension("copy.pdf");
+            let error = recovered.save(Some(&copy), &revision, &pages).unwrap_err();
+            assert_eq!(error.code, "revision");
+            assert!(recovered.dirty() && !copy.exists());
+            continue;
+        }
         let output = match recovered.save(None, &revision, &pages) {
             Ok(_) => source.clone(),
             Err(error) => {
