@@ -116,6 +116,11 @@ try {
     }
     const app = path.join(payload, executable + plan.extension);
     const checkBinaries = () => {
+        // The app builder and a clean runner checking both signed installers
+        // own these executions. Never launch the candidate beside signing keys.
+        if (mac && plan.identity === 'stable' && plan.signed && process.env.EVB_MAC_VERIFIED_PARTS === 'true') {
+            return;
+        }
         if (windows) {
             checkWindowsPayload(activePlan, payload);
         }

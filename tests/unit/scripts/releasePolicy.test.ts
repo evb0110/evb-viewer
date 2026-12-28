@@ -573,6 +573,9 @@ describe('release policy', () => {
                 gate: IJob;
                 package: IJob;
                 package_native: IJob;
+                build_mac_parts: IJob;
+                package_mac_stable: IJob;
+                check_mac_stable: IJob;
                 reserve_next_tag: IJob;
                 draft_next: IJob;
                 check_mac_nightly: IJob & { name: string };
@@ -671,7 +674,20 @@ describe('release policy', () => {
         expect(include).toContain("inputs.native_nightly && inputs.platforms == 'mac'");
         const choices = [...include.matchAll(/'(\[.*?\])'/gsu)].map((match) => JSON.parse(match[1] ?? ''));
         expect(choices[0]).toEqual([{ os: 'macos-15', platform: 'mac', arch: 'arm64' }]);
-        expect({ include: choices[1] }).toEqual(shipping.strategy?.matrix);
+        expect({ include: choices[2] }).toEqual(shipping.strategy?.matrix);
+        expect(choices[1]).toEqual(choices[2].slice(1));
+        const { build_mac_parts: builders, package_mac_stable: packer, check_mac_stable: signed } = workflow.jobs;
+        expect(builders.needs).toEqual(['gate']);
+        expect(builders.if).toContain("github.ref == 'refs/heads/main' && github.ref_protected");
+        expect(builders.strategy?.matrix).toMatchObject({ part: ['app', 'engine'] });
+        expect(packer.needs).toEqual(['gate', 'build_mac_parts']);
+        expect(signed.needs).toEqual(['gate', 'package_mac_stable']);
+        expect(JSON.stringify([builders, signed])).not.toMatch(/CSC_LINK|APPLE_API_KEY|import-macos-codesign/u);
+        expect(packer.steps[0]?.with?.ref).toBe('${{ github.sha }}');
+        const assemble = packer.steps.findIndex((step) => step.run?.includes('mac-release-parts.mjs assemble'));
+        expect(assemble).toBeGreaterThan(0);
+        expect(packer.steps.findIndex((step) => step.run?.includes('import-macos-codesign'))).toBeGreaterThan(assemble);
+        expect(signed.steps.some((step) => step.run?.includes('mac-release-parts.mjs signed'))).toBe(true);
         const { desktop_packages: selected, prepare_shared: shared } = workflow.jobs;
         expect(native.steps[0]?.with).toEqual({ ref: '${{ needs.gate.outputs.target_sha }}', 'persist-credentials': false });
         const toolchainsStep = native.steps.find((step) => step.id === 'toolchains');
@@ -860,7 +876,7 @@ describe('release policy', () => {
         ]) {
             expect(outputs(patch), JSON.stringify(patch)).toBe('refused');
         }
-        expect(nativeRelease.needs).toEqual(['gate', 'package_native']);
+        expect(nativeRelease.needs).toEqual(['gate', 'package_native', 'package_mac_stable', 'check_mac_stable']);
         expect(nativeRelease.permissions).toEqual({ actions: 'read', contents: 'read' });
         expect(nativeRelease.if).toContain("needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native'");
         expect(JSON.stringify(nativeRelease)).not.toMatch(/MIRROR_|secrets\.|gh release|git\/refs/u);

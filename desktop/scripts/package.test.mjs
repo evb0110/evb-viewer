@@ -19,6 +19,7 @@ import { polkitPolicy } from './deb/polkit-policy.mjs';
 import { preinst } from './deb/preinst.mjs';
 import { linuxFloor, linuxMimeTypes, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
 import { checkShippedNames, nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
+import { assembleMacParts, macPartDigest } from './mac-release-parts.mjs';
 import { findRejectedWindowsDlls } from './windows-dll-policy.mjs';
 
 const shipping = parse(readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8'));
@@ -54,6 +55,46 @@ const scratch = (t) => {
 };
 
 // The packages stop on an unknown file, and only the breakpoint and the release build them.
+test('Mac signing accepts exactly the two selected parts from this attempt and commit', (t) => {
+    const root = scratch(t);
+    const build = {
+        ...env,
+        EVB_RELEASE_CHANNEL: 'stable',
+        EVB_NATIVE_DRILL: 'false',
+        EVB_RELEASE_DESKTOP: 'native',
+        EVB_RELEASE_VERSION: '1.2.3',
+        GITHUB_RUN_ID: '10',
+        GITHUB_RUN_ATTEMPT: '2',
+    };
+    const plan = packagePlan({ identity: 'stable', version: build.EVB_RELEASE_VERSION, platform: 'darwin', arch: 'arm64', env: build });
+    for (const [part, files] of [
+        ['app', ['evb-viewer-next', 'evb-update-helper', 'evb-shipit']],
+        ['engine', ['evb-engine', 'pdf-print-dialog']],
+    ]) {
+        const dir = path.join(root, part);
+        mkdirSync(dir);
+        for (const file of files) {
+            writeFileSync(path.join(dir, file), file);
+        }
+        build['MAC_' + part.toUpperCase() + '_DIGEST'] = macPartDigest(dir, part, plan, build);
+    }
+    const assemble = (overrides = {}) => assembleMacParts(root, path.join(scratch(t), 'bin'), plan, { ...build, ...overrides });
+    assemble();
+    for (const overrides of [
+        { EVB_RELEASE_TARGET_SHA: '4'.repeat(40) },
+        { GITHUB_RUN_ATTEMPT: '1' },
+        { MAC_ENGINE_DIGEST: '' },
+        { MAC_APP_DIGEST: build.MAC_ENGINE_DIGEST },
+    ]) {
+        assert.throws(() => assemble(overrides), /Mismatched/u);
+    }
+    const engine = path.join(root, 'engine', 'evb-engine');
+    writeFileSync(engine, 'changed');
+    assert.throws(() => assemble(), /Mismatched/u);
+    rmSync(engine);
+    assert.throws(() => assemble(), /Unexpected/u);
+});
+
 test('the package notices know every file the desktop sources embed', () => {
     reviewEmbeddedAssets();
 });
