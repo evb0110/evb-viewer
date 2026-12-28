@@ -7477,6 +7477,8 @@ fn reply_free_markup_creation_edit_and_undo_stay_on_one_object() {
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn reply_free_namesakes_survive_undo_and_external_renumbering() {
     let write = |path: &Path, refs: &str| {
+        // Recovery identifies the page by its paint, independently of the replaced annotation.
+        let paint = "0 0 0 rg 10 10 20 20 re f";
         let mark = |text: &str| {
             format!(
                 "<< /Type /Annot /Subtype /Highlight /NM (M) /Rect [30 120 180 140] /Contents ({text}) >>"
@@ -7488,10 +7490,11 @@ fn reply_free_namesakes_survive_undo_and_external_renumbering() {
                 "<< /Type /Catalog /Pages 2 0 R >>".into(),
                 "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
                 format!(
-                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [{refs}] >>"
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Contents 6 0 R /Annots [{refs}] >>"
                 ),
                 mark("Original"),
                 mark("Survivor"),
+                format!("<< /Length {} >>\nstream\n{paint}\nendstream", paint.len()),
             ],
         );
     };
