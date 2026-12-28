@@ -2,7 +2,9 @@ use crate::domain::source_geometry::{
     encode_ribbon, quantize_left, quantize_right, quantize_row, CertifiedLeafBoundaries,
     CutterCertification, Knot, SourceCleanupGeometry, SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
 };
-use crate::engine::render::{analyze_page, clean_page, CleanupRaster, PageHalf};
+use crate::engine::render::{
+    analyze_page, clean_page, render_tests::authored, CleanupRaster, PageHalf,
+};
 use crate::split::LayoutClassification;
 use crate::{CleanupOptions, LayoutMode, NormalizedSplit, OrthogonalRotation, OutputMode};
 use scan_primitives::GrayImage;
@@ -1902,9 +1904,6 @@ fn divider_sustained_rule_and_stem() {
     assert!(owns(&o, 600, 200));
     assert!((0..720).all(|y| !owns(&o, 604, y)));
 }
-
-#[path = "../../../tests/support/authored.rs"]
-mod authored;
 
 /// Compare authored pixels with both final rasters in source coordinates.
 /// The fixture supplies print independently of scanner ink, even at a join.
