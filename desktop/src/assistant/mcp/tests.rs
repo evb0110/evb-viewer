@@ -1990,3 +1990,30 @@ fn stop_save_guard_rejects_another_view_of_the_same_document() {
     right.tab_id = "right".into();
     assert!(left.guard().check_document(Some(&right)).is_err());
 }
+#[test]
+fn receipt_markup_cannot_borrow_a_concurrent_writes_revision() {
+    let fake = Fake::new(vec![tab("a", "book.pdf", "r1")]);
+    let corpus: Value = serde_json::from_str(include_str!("../../selection/engine.json")).unwrap();
+    *fake.page_data.lock().unwrap() = Some(corpus["plain"].clone());
+    fake.page_texts.lock().unwrap().insert(2, "office".into());
+    let scopes = Scopes::default();
+    let binding = bound(&scopes, fake.view.lock().unwrap().tabs[0].guard());
+    let cx = Context {
+        identity: &identity(),
+        caller: internal(&scopes, "chat-a"),
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    *fake.after_page_read.lock().unwrap() = Some(Box::new(move |view| {
+        view.tabs[0].content = Some("other-write".into());
+        assert!(scopes.adopt(&binding, &view.tabs[0].guard()));
+    }));
+    let result = tool(
+        &cx,
+        "evb_run_action",
+        json!({"id":"annotation.mark_text","input":{"page":2,"text":"ffi","markup":"underline"}}),
+    );
+    assert!(fake.after_page_read.lock().unwrap().is_none(), "{result}");
+    assert!(fake.applied.lock().unwrap().is_empty(), "{result}");
+    assert_eq!(result["isError"], true);
+}

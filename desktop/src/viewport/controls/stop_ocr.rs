@@ -181,6 +181,116 @@ mod tests {
     use gpui::{Entity, Modifiers, MouseButton, VisualTestContext};
     use std::{cell::Cell, rc::Rc};
 
+    fn admitted(
+        view: &Entity<Viewer>,
+        cx: &mut VisualTestContext,
+    ) -> (
+        crate::assistant::scope::Scopes,
+        crate::assistant::scope::Turn,
+    ) {
+        use crate::assistant::{
+            scope::{Binding, Scopes, Turn},
+            workspace::Guard,
+        };
+        let scopes = Scopes::default();
+        let guard = cx.read(|cx| {
+            let viewer = view.read(cx);
+            let tab = viewer.agent_tab(cx);
+            Guard {
+                tab_id: viewer.tab.id.clone(),
+                instance: tab.instance,
+                content: tab.content,
+            }
+        });
+        let binding = Binding {
+            session: "reader".into(),
+            turn: scopes.next_turn(),
+            window: 1,
+            guard,
+            leave_unsaved: false,
+        };
+        scopes.bind(binding.clone());
+        let turn = Turn::of(&scopes, &binding);
+        (scopes, turn)
+    }
+
+    #[gpui::test]
+    fn receipt_stopped_save_as_does_not_take_the_readers_next_choice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::{
+            catalog::Command,
+            commands::{Action, Origin},
+        };
+        let (dir, view, cx) = editable_tab("stopped-save-as", cx);
+        let (scopes, turn) = admitted(&view, cx);
+        scopes.clear();
+        view.update_in(cx, |viewer, window, cx| {
+            let _ = viewer.agent_action_for_turn(
+                "file.save_as",
+                &Default::default(),
+                false,
+                &turn,
+                window,
+                cx,
+            );
+        });
+        assert!(
+            !cx.did_prompt_for_new_path(),
+            "stopped Save As reached the picker"
+        );
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.run_action(Action::Reader(Command::SaveAs), Origin::Menu, window, cx);
+        });
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn receipt_changed_before_page_approval_keeps_ocr_running(cx: &mut gpui::TestAppContext) {
+        obsolete_approval(false, cx);
+    }
+
+    #[gpui::test]
+    fn receipt_stopped_before_page_approval_keeps_ocr_running(cx: &mut gpui::TestAppContext) {
+        obsolete_approval(true, cx);
+    }
+
+    fn obsolete_approval(stop: bool, cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab(
+            if stop {
+                "stopped-approval"
+            } else {
+                "changed-approval"
+            },
+            cx,
+        );
+        read_text(&view, cx);
+        let (scopes, turn) = admitted(&view, cx);
+        let (mut receipt, mut wait, commit) =
+            PageReceipt::new(serde_json::json!({}), std::time::Duration::from_secs(1));
+        receipt.turn = turn;
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.rail.selection.toggle(1);
+            viewer.delete_pages(viewer.selected_page_targets(), Some(receipt), cx);
+            viewer.show_stop_ocr(window, cx);
+        });
+        assert!(asking(&view, cx));
+        if stop {
+            scopes.clear();
+        } else {
+            highlight(&view, cx);
+        }
+        click("dialog-button-1", cx);
+        assert!(!asking(&view, cx));
+        assert!(untouched(&view, cx));
+        assert!(commit.get().is_none());
+        assert!(cx.update(|_, cx| (wait.poll)(cx)).unwrap().is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn read_text(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
         cx.update(|_, cx| {
             let shared = view.read(cx).shared().unwrap().clone();
