@@ -172,7 +172,7 @@ fn write_label_key(item: &WorkItem) -> Option<&'static str> {
     let Some(id) = item.action.as_deref() else {
         return (work_kind(item) == WorkKind::Action).then_some("assistant.work.actionDone");
     };
-    let risk = crate::assistant::mcp::capability_info(id)?.1;
+    let (_, risk) = crate::assistant::mcp::capability_info(id)?;
     matches!(risk, "write" | "destructive" | "longRunning").then_some(match id {
         "file.save" => "toolbar.save",
         "file.save_as" => "toolbar.saveAs",
@@ -188,14 +188,13 @@ fn write_label_key(item: &WorkItem) -> Option<&'static str> {
 
 fn present(kind: WorkKind, state: WorkState, label: Option<&'static str>) -> WorkPresentation {
     let (active, done) = kind.label_keys();
-    let label_key = label.unwrap_or(match state {
-        WorkState::Running => active,
-        WorkState::Unconfirmed => "assistant.work.toolDone",
-        _ => done,
-    });
     WorkPresentation {
         state,
-        label_key,
+        label_key: label.unwrap_or(match state {
+            WorkState::Running => active,
+            WorkState::Unconfirmed => "assistant.work.toolDone",
+            _ => done,
+        }),
         status_key: state.status_key(),
     }
 }
@@ -209,14 +208,21 @@ pub(super) fn summarize_work<T: std::borrow::Borrow<WorkItem>>(
     items: &[T],
     turn_outcome: Option<WorkItemStatus>,
 ) -> WorkPresentation {
-    use WorkItemStatus::{Failed, Interrupted, Streaming, Unconfirmed};
+    use WorkItemStatus::{Completed, Failed, Interrupted, Streaming, Unconfirmed};
     let all = || items.iter().map(std::borrow::Borrow::borrow);
     if let Some(running) = all().rfind(|i| i.status == Streaming) {
         return describe_work_item(running);
     }
-    if let Some(w) =
-        all().rfind(|i| write_label_key(i).is_some() && matches!(i.status, Failed | Unconfirmed))
-    {
+    if let Some((_, w)) = all().enumerate().rfind(|&(idx, i)| {
+        write_label_key(i).is_some()
+            && (i.status == Unconfirmed
+                || (i.status == Failed
+                    && i.action.as_deref().is_none_or(|id| {
+                        !all()
+                            .skip(idx + 1)
+                            .any(|n| n.status == Completed && n.action.as_deref() == Some(id))
+                    })))
+    }) {
         return describe_work_item(w);
     }
     let pick = |ok: bool| {
@@ -668,30 +674,86 @@ mod tests {
             WorkState::Failed
         );
 
-        // Failed or unconfirmed Save, then a successful bookmark change -> Save is still named.
-        for (save_status, expected_state, expected_status_key) in [
-            (
-                WorkItemStatus::Failed,
-                WorkState::Failed,
-                Some("assistant.toolPhaseFailed"),
-            ),
-            (
-                WorkItemStatus::Unconfirmed,
-                WorkState::Unconfirmed,
-                Some("assistant.toolPhaseUnconfirmed"),
-            ),
+        // 1. Failed write settled by a later Completed step with the SAME action id -> neutral
+        // heading; failed step stays visible in its own row.
+        let retried_write = [
+            action_item(1, "bookmarks.apply_plan", WorkItemStatus::Failed),
+            action_item(2, "bookmarks.apply_plan", WorkItemStatus::Completed),
+        ];
+        assert_eq!(
+            summarize_work(&retried_write, Some(WorkItemStatus::Completed)),
+            WorkPresentation {
+                state: WorkState::Completed,
+                label_key: "assistant.work.actionDone",
+                status_key: None,
+            }
+        );
+        assert_eq!(
+            describe_work_item(&retried_write[0]),
+            WorkPresentation {
+                state: WorkState::Failed,
+                label_key: "sidebar.bookmarks",
+                status_key: Some("assistant.toolPhaseFailed"),
+            }
+        );
+        // Earlier Completed does NOT settle a later Failed write.
+        let failed_after_ok = [
+            action_item(1, "bookmarks.apply_plan", WorkItemStatus::Completed),
+            action_item(2, "bookmarks.apply_plan", WorkItemStatus::Failed),
+        ];
+        assert_eq!(
+            summarize_work(&failed_after_ok, Some(WorkItemStatus::Completed)).state,
+            WorkState::Failed
+        );
+
+        // 2. Unconfirmed write is NEVER settled by a later step (even the SAME action id).
+        for later in [
+            action_item(2, "file.save", WorkItemStatus::Completed),
+            action_item(2, "bookmarks.apply_plan", WorkItemStatus::Completed),
         ] {
             let steps = [
-                action_item(1, "file.save", save_status),
-                action_item(2, "bookmarks.apply_plan", WorkItemStatus::Completed),
+                action_item(1, "file.save", WorkItemStatus::Unconfirmed),
+                later,
             ];
-            let summary = summarize_work(&steps, Some(WorkItemStatus::Completed));
             assert_eq!(
-                summary,
+                summarize_work(&steps, Some(WorkItemStatus::Completed)),
                 WorkPresentation {
-                    state: expected_state,
+                    state: WorkState::Unconfirmed,
                     label_key: "toolbar.save",
-                    status_key: expected_status_key,
+                    status_key: Some("assistant.toolPhaseUnconfirmed"),
+                }
+            );
+        }
+
+        // 3. Another action NEVER settles a Failed write.
+        let other_action = [
+            action_item(1, "file.save", WorkItemStatus::Failed),
+            action_item(2, "bookmarks.apply_plan", WorkItemStatus::Completed),
+        ];
+        assert_eq!(
+            summarize_work(&other_action, Some(WorkItemStatus::Completed)),
+            WorkPresentation {
+                state: WorkState::Failed,
+                label_key: "toolbar.save",
+                status_key: Some("assistant.toolPhaseFailed"),
+            }
+        );
+
+        // 4. A write step WITHOUT an action id is settled by nothing (even another action without id).
+        for later in [
+            tool_item(2, "evb_run_action", WorkItemStatus::Completed),
+            action_item(2, "bookmarks.apply_plan", WorkItemStatus::Completed),
+        ] {
+            let steps = [
+                tool_item(1, "evb_run_action", WorkItemStatus::Failed),
+                later,
+            ];
+            assert_eq!(
+                summarize_work(&steps, Some(WorkItemStatus::Completed)),
+                WorkPresentation {
+                    state: WorkState::Failed,
+                    label_key: "assistant.work.actionDone",
+                    status_key: Some("assistant.toolPhaseFailed"),
                 }
             );
         }
