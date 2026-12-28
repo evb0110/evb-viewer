@@ -188,7 +188,10 @@ pub(super) fn keep_result(root: &Path, output: &Path) {
             continue;
         };
         for entry in entries.flatten() {
-            if entry.path() != child && entry.file_name() != super::checkpoint::waiting::WAITING {
+            if entry.path() != child
+                && entry.file_name() != super::checkpoint::waiting::WAITING
+                && entry.file_name() != super::checkpoint::RETIRED
+            {
                 #[cfg(all(test, unix))]
                 let stop = entry.file_name() == "leaf-1-0.pdf"
                     && std::env::var_os("EVB_TEST_EXIT_ON_LEAF").is_some();

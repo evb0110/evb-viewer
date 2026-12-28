@@ -1458,3 +1458,62 @@ fn waiting_result_never_replaces_an_incomplete_document() {
     assert!(Output::recover(profile, &store).pop().unwrap().1.is_err());
     assert!(path.is_file());
 }
+
+#[test]
+fn damaged_adoption_does_not_consume_the_sound_result() {
+    let f = Fixture::new("changed-adoption");
+    let store = crate::store::Store::open(&f.root.join("store")).unwrap();
+    let out = finished_run(&f, &f.root);
+    out.validated(json!({})).unwrap();
+    let (_, receipt) = Output::recover(&f.root, &store).pop().unwrap();
+    let id = receipt.unwrap()["id"].as_str().unwrap().to_owned();
+    let made = crate::pilot_edit::PilotEdit::generated_as(
+        &store,
+        f.root.join("made.pdf"),
+        &out.path,
+        Some(id),
+    )
+    .unwrap();
+    let revision = made.working().unwrap().path.clone();
+    let path = out.path.clone();
+    drop((made, out));
+    cleanup_done();
+    fs::write(revision, b"pages 2").unwrap();
+    for _ in 0..2 {
+        assert!(Output::recover(&f.root, &store).pop().unwrap().1.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"pages 1");
+    }
+}
+
+#[test]
+fn discard_after_retirement_needs_no_marker_write() {
+    use crate::store::{Store, drill::testing};
+    let f = Fixture::new("settled-discard");
+    let store = Store::open(&f.root.join("store")).unwrap();
+    let source = crate::pilot_edit::PilotEdit::new(f.root.join("source.pdf"), Some(store.clone()));
+    let out = finished_run(&f, &f.root);
+    let (_, receipt) = Output::recover(&f.root, &store).pop().unwrap();
+    let id = receipt.unwrap()["id"].as_str().unwrap().to_owned();
+    let made = source
+        .adopt_scan(f.root.join("made.pdf"), &out, id.clone())
+        .unwrap();
+    let revision = made.working().unwrap().path.clone();
+    testing::on("manifest-temp-written", || {
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    let discarded = made.retire(true);
+    testing::clear();
+    discarded.unwrap();
+    assert!(!revision.exists());
+    assert!(!store.root().join(format!(".{id}")).exists());
+    assert!(Output::recover(&f.root, &store).is_empty());
+}
+
+#[test]
+fn unavailable_results_are_distinct_from_an_empty_list() {
+    let f = Fixture::new("unavailable-results");
+    let store = crate::store::Store::open(&f.root.join("store")).unwrap();
+    assert!(Output::recover(&f.root, &store).is_empty());
+    fs::write(f.root.join("finished-v1"), b"blocked").unwrap();
+    assert!(Output::recover(&f.root, &store).pop().unwrap().1.is_err());
+}

@@ -327,10 +327,7 @@ impl SharedDocument {
                     if let Err(error) = cleaned.output.validated(json!(cleaned.summary)) {
                         crate::app_log::error(&format!("scan result receipt: {error}"));
                     }
-                    edits.adopt_scan(name.clone(), &cleaned.output.path, id).map(|made| {
-                        if let Err(error) = cleaned.output.retire() {
-                            crate::app_log::error(&format!("scan result retirement: {error}"));
-                        }
+                    edits.adopt_scan(name.clone(), &cleaned.output, id).map(|made| {
                         (made, cleaned.summary, name)
                     }).map_err(|error| {
                         crate::app_log::error(&format!("cannot store scan cleanup output: {error}"));

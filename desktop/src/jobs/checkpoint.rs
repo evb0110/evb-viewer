@@ -25,6 +25,7 @@ use std::{
 /// The bytes read from each end of an input for its fingerprint, as at BASE.
 const SAMPLE_BYTES: u64 = 64 * 1024;
 /// The record that makes a slot resumable.
+pub(super) const RETIRED: &str = ".evb-retired";
 const RECORD_FILE: &str = ".evb-checkpoint.json";
 /// The directory name of the slots, as at BASE.
 pub const CHECKPOINTS_DIR: &str = "engine-checkpoints";
@@ -217,6 +218,7 @@ impl DirCheckpoints {
     fn touched(dir: &Path) -> Option<SystemTime> {
         fs::metadata(dir.join(RECORD_FILE))
             .and_then(|metadata| metadata.modified())
+            .or_else(|_| fs::metadata(dir)?.modified())
             .ok()
     }
 
@@ -262,8 +264,10 @@ impl DirCheckpoints {
             let record = dir.join(RECORD_FILE);
             match fs::symlink_metadata(&record) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    removed += usize::from(Self::discard(&dir, owner).is_ok());
-                    continue;
+                    if dir.join(RETIRED).is_file() {
+                        removed += usize::from(Self::discard(&dir, owner).is_ok());
+                        continue;
+                    }
                 }
                 Ok(meta) if meta.is_file() && File::open(record).is_ok() => {}
                 _ => {
@@ -271,7 +275,10 @@ impl DirCheckpoints {
                     continue;
                 }
             }
-            let age = Self::touched(&dir).map_or(max_age, |touched| Self::age(&dir, touched, now));
+            let Some(touched) = Self::touched(&dir) else {
+                continue;
+            };
+            let age = Self::age(&dir, touched, now);
             // Read again: the age of one from the future was written anew.
             let found = Seen::now_at(&dir, if is_first { age } else { Duration::ZERO }, monotonic);
             let slot = match slots.remove(&dir) {
@@ -355,9 +362,11 @@ static HELD: Mutex<Vec<File>> = Mutex::new(Vec::new());
 impl Slot {
     pub(super) fn prune(&self, output: &Path) {
         // No surviving receipt may advertise payload we are about to delete.
-        if fs::remove_file(self.dir.join(RECORD_FILE))
-            .and_then(|()| crate::store::fsio::sync_dir(&self.dir))
-            .is_ok()
+        let record = self.dir.join(RECORD_FILE);
+        if record.is_file()
+            && fs::rename(record, self.dir.join(RETIRED))
+                .and_then(|()| crate::store::fsio::sync_dir(&self.dir))
+                .is_ok()
         {
             super::scratch::keep_result(&self.dir, output);
         }
@@ -493,6 +502,27 @@ mod tests {
         assert!(dir.join("job/output").exists());
         assert!(!dir.join(RECORD_FILE).exists());
         assert_eq!(store.sweep(MAX_AGE), 1);
+        assert!(!dir.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ordinary_slot_without_a_record_uses_the_directory_age() {
+        let root = root("unrecorded-age");
+        let store = DirCheckpoints::new(&root);
+        let dir = store.root.join("a".repeat(64));
+        fs::create_dir_all(&dir).unwrap();
+        let owner = DirCheckpoints::lock(&dir, false).unwrap().unwrap();
+        fs::write(dir.join("payload"), b"work").unwrap();
+        release(owner);
+        let now = fs::metadata(&dir).unwrap().modified().unwrap();
+        let tick = Instant::now();
+        assert_eq!(store.sweep_at_with(MAX_AGE, now, tick), 0);
+        assert!(dir.join("payload").is_file());
+        assert_eq!(
+            store.sweep_at_with(MAX_AGE, now + MAX_AGE, tick + MAX_AGE),
+            1
+        );
         assert!(!dir.exists());
         fs::remove_dir_all(root).unwrap();
     }

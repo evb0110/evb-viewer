@@ -1663,7 +1663,6 @@ impl DocumentDirectory {
                 "an interrupted save is not settled yet",
             )));
         }
-        acknowledge_result(&self.root, &self.id)?;
         record(&self.root, &self.id);
         fsio::remove(&self.dir)?;
         signed::clear(&self.root, &self.id);
@@ -1693,7 +1692,6 @@ impl DocumentDirectory {
             {
                 return Ok(());
             }
-            acknowledge_result(store.root(), id)?;
             next::clean_up(store.root(), id);
         }
         fsio::remove(&dir)?;
@@ -3088,13 +3086,4 @@ fn copy_then_append(from: &Path, length: u64, bytes: &[u8], target: &mut File) -
         target.write_all(&buffer[..read])?;
     }
     target.write_all(bytes)
-}
-
-// An old waiting receipt may still be on an unavailable volume. Keep its
-// adoption proof outside the document before removing the last manifest.
-fn acknowledge_result(root: &Path, id: &str) -> io::Result<()> {
-    if id.starts_with("finished-") {
-        fsio::write_private(&root.join(format!(".{id}")), b"")?;
-    }
-    Ok(())
 }

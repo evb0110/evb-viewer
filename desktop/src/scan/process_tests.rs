@@ -1488,7 +1488,7 @@ fn finished_scan_restarts_once() {
         if case == "parent" {
             testing::on("generated-parent", full);
         }
-        let made = source.adopt_scan(name, &out.path, "finished-test".into());
+        let made = source.adopt_scan(name, &out, "finished-test".into());
         match case.as_str() {
             "full" | "parent" => assert!(made.is_err()),
             "discarded" => {
@@ -1554,6 +1554,13 @@ fn finished_scan_restarts_once() {
             );
         }
         let mut results = Output::recover(&profile, &store);
+        if case == "fallback" {
+            assert!(results.pop().unwrap().1.is_err());
+            assert_eq!(store.document_ids().unwrap().len(), 1);
+        }
+        if case == "parent" {
+            assert!(results.pop().unwrap().1.is_err());
+        }
         let expected = usize::from(case == "full");
         if results.len() != expected {
             errors.push(format!(
@@ -1583,6 +1590,8 @@ fn finished_scan_restarts_once() {
                 fs::read(made.working().unwrap().path.clone()).unwrap(),
                 fs::read(root.join("expected")).unwrap()
             );
+            jobs::checkpoint::waiting::consume(&dir, &store, receipt["id"].as_str().unwrap())
+                .unwrap();
             assert!(Output::recover(&profile, &store).is_empty());
             assert_eq!(store.document_ids().unwrap().len(), 1);
         }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     jobs::{Output, Workspace},
-    store::{Store, fsio, manifest, meanwhile},
+    store::{Store, fsio, manifest},
 };
 use std::sync::Arc;
 
@@ -65,10 +65,10 @@ impl Slot {
             return;
         }
         let finish = || {
-            fs::rename(prepared, self.dir.join(WAITING))?;
-            fsio::sync_dir(&self.dir)?;
             fsio::sync_file(&fs::File::options().write(true).open(path)?)?;
-            fsio::sync_dir(path.parent().unwrap())
+            fsio::sync_dir(path.parent().unwrap())?;
+            fs::rename(prepared, self.dir.join(WAITING))?;
+            fsio::sync_dir(&self.dir)
         };
         match finish() {
             Ok(()) => self.prune(path),
@@ -95,65 +95,93 @@ fn read(dir: &Path) -> io::Result<Value> {
 
 impl Output {
     pub fn validated(&self, summary: Value) -> io::Result<()> {
-        let slot = match &self.holder {
-            Some(Workspace::Checkpoint(_, slot)) if Slot::waiting(&slot.dir) => slot,
-            _ => return Ok(()),
+        let Some(dir) = self.result_dir() else {
+            return Ok(());
         };
-        let mut receipt = read(&slot.dir)?;
+        let mut receipt = read(dir)?;
         receipt["summary"] = summary;
         receipt["content"] =
             witness::content_of_path(&self.path, self.path.metadata()?.len())?.into();
-        fsio::write_private(&slot.dir.join(WAITING), &serde_json::to_vec(&receipt)?)
+        fsio::write_private(&dir.join(WAITING), &serde_json::to_vec(&receipt)?)
     }
 
-    pub fn retire(&self) -> io::Result<()> {
-        if let Some(Workspace::Checkpoint(_, slot)) = &self.holder {
-            retire(&slot.dir)?;
+    pub fn result_dir(&self) -> Option<&Path> {
+        match &self.holder {
+            Some(Workspace::Checkpoint(_, slot)) if Slot::waiting(&slot.dir) => Some(&slot.dir),
+            _ => None,
         }
-        Ok(())
     }
 
     pub fn recover(profile: &Path, store: &Store) -> Vec<Entry> {
         let slots = DirCheckpoints::new(&profile.join(RESULTS));
         slots.sweep(super::MAX_AGE);
-        let Ok(entries) = fs::read_dir(&slots.root) else {
-            return vec![];
+        let entries = match fs::read_dir(&slots.root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return vec![],
+            Err(e) => return vec![(slots.root, Err(e))],
         };
-        entries
-            .flatten()
-            .filter_map(|entry| {
-                let dir = entry.path();
-                if !entry.file_type().is_ok_and(|t| t.is_dir()) || !Slot::waiting(&dir) {
-                    return None;
+        let mut results = vec![];
+        for entry in entries {
+            let entry = match entry.and_then(|e| Ok((e.file_type()?, e.path()))) {
+                Ok((kind, dir)) if kind.is_dir() && Slot::waiting(&dir) => dir,
+                Ok(_) => continue,
+                Err(e) => {
+                    results.push((slots.root.clone(), Err(e)));
+                    continue;
                 }
-                let receipt = read(&dir).and_then(|r| {
-                    let id = r["id"].as_str().unwrap();
-                    let docs = store.root().join(manifest::DOCUMENTS_DIR);
-                    let doc = docs.join(id);
-                    if !store.root().join(format!(".{id}")).try_exists()? {
-                        if !doc.try_exists()? {
-                            return Ok(Some(r));
-                        }
-                        let m = meanwhile::read_manifest(&doc)?;
-                        if match m.current.as_ref() {
-                            Some(rev) => doc.join(&rev.file).metadata()?.len() != rev.length,
-                            None => m.destination.is_none() && !m.is_discarded(),
-                        } {
-                            return Err(fsio::invalid("incomplete result"));
-                        }
-                        fsio::sync_dir(&docs)?;
+            };
+            let result = read(&entry).and_then(|r| {
+                let id = r["id"].as_str().unwrap();
+                let marker = store.root().join(format!(".{id}"));
+                if marker.try_exists()? {
+                    let _owner = claim(&entry, &r)?;
+                    if fs::read(&marker)? != b"consumed" {
+                        return Err(fsio::invalid("invalid result acknowledgement"));
                     }
-                    if let Some(_owner) = DirCheckpoints::lock(&dir, true)?
-                        && read(&dir)?["id"] == id
-                    {
-                        retire(&dir)?;
-                    }
-                    Ok(None)
-                });
-                receipt.transpose().map(|result| (dir, result))
-            })
-            .collect()
+                    retire(&entry)?;
+                    fsio::remove_on_drive(&marker)?;
+                    return Ok(None);
+                }
+                if store.leaves_alone(id)
+                    || store
+                        .root()
+                        .join(manifest::DOCUMENTS_DIR)
+                        .join(id)
+                        .try_exists()?
+                {
+                    return Err(fsio::invalid("existing adoption needs verification"));
+                }
+                Ok(Some(r))
+            });
+            if let Some(r) = result.transpose() {
+                results.push((entry, r));
+            }
+        }
+        results
     }
+}
+
+fn claim(dir: &Path, expected: &Value) -> io::Result<File> {
+    let changed = || fsio::invalid("finished result changed or busy");
+    if !dir.symlink_metadata()?.is_dir() {
+        return Err(changed());
+    }
+    let owner = DirCheckpoints::lock(dir, true)?.ok_or_else(changed)?;
+    if read(dir)? != *expected {
+        return Err(changed());
+    }
+    Ok(owner)
+}
+
+// Called with the result claim, only after the document and its parent are durable.
+// Do not expose the document for close until one of these writes succeeds.
+pub fn consume(dir: &Path, store: &Store, id: &str) -> io::Result<()> {
+    retire(dir).or_else(|_| {
+        if !Slot::waiting(dir) {
+            return fsio::sync_dir(dir);
+        }
+        fsio::write_private(&store.root().join(format!(".{id}")), b"consumed")
+    })
 }
 
 fn retire(dir: &Path) -> io::Result<()> {

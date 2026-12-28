@@ -13,7 +13,19 @@ impl PilotEdit {
         Self::generated_in(self.document.store()?, name, bytes)
     }
 
-    pub fn adopt_scan(&self, name: PathBuf, bytes: &Path, id: String) -> Result<PilotEdit, Error> {
-        Self::generated_as(self.document.store()?, name, bytes, Some(id))
+    pub fn adopt_scan(
+        &self,
+        name: PathBuf,
+        output: &crate::jobs::Output,
+        id: String,
+    ) -> Result<PilotEdit, Error> {
+        let store = self.document.store()?;
+        let Some(dir) = output.result_dir() else {
+            return Self::generated_as(store, name, &output.path, None);
+        };
+        let made = Self::generated_as(store, name, &output.path, Some(id.clone()))?;
+        crate::jobs::checkpoint::waiting::consume(dir, store, &id)
+            .map_err(|e| Error::new("store", e.to_string()))?;
+        Ok(made)
     }
 }
