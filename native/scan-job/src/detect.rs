@@ -92,8 +92,7 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
         for key in [
             "textToneDiagnostics",
             "printLandmarks",
-            "paperSkewDegrees",
-            "paperTurnBlocked",
+            "paperTurn",
             "trimMarginSpecks",
         ] {
             if !out[key].is_null() {
@@ -271,12 +270,22 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
             let len = if let Some(existing_len) = preserved_record_len(host, index)? {
                 existing_len
             } else {
-                let record = project(
+                let mut record = project(
                     m,
                     &chunk[i],
                     index + 1,
                     options.settings["autoDewarp"] != true,
                 );
+                let media = record["alternateView"] == true;
+                let turn = &record["pagePlanEvidence"]["outputs"]["full"]["paperTurn"];
+                if let Some(a) = turn.as_f64().filter(|a| *a != 0.) {
+                    let page = chunk[i].page(index, &options.settings, &record, false)?;
+                    let check = chunk[i].plain_perimeter(host, &mut source, &page, media, a);
+                    if !check.unwrap_or(false) {
+                        record["pagePlanEvidence"]["outputs"]["full"]["paperTurn"] = json!("held");
+                    }
+                    host.progress((base + chunk.len()) as u32, count)?;
+                }
                 let data = serde_json::to_vec(&record)?;
                 host.checkpoint(&format!("record-{index}"), &data)?;
                 data.len() as u64
@@ -370,6 +379,7 @@ mod tests {
             annotated: true,
             annotations: vec![[400., 300., 430., 320.]],
             complete: true,
+            turn_pixels: Some(0),
             binary: false,
             facing: false,
             background: None,

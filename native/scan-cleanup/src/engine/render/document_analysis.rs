@@ -384,9 +384,7 @@ pub(crate) fn analyze_page(
                     LeafKind::Blank
                 )
             });
-        // Seal the renderer’s angle, including an explicit hold.
-        let mut paper_turn_blocked = false;
-        let paper_skew_degrees = clear_frame.then(|| {
+        let paper_turn = clear_frame.then(|| {
             let pictures = union_optional_masks(
                 prepared.content_picture_mask.as_ref(),
                 prepared.tonal_protection_mask.as_ref(),
@@ -398,8 +396,8 @@ pub(crate) fn analyze_page(
                 prepared.calibration.effective_dpi,
                 excluded.as_deref(),
             );
-            if !skew.accepted || skew.angle_degrees == 0. {
-                return 0.;
+            if !skew.accepted {
+                return PaperTurn::Unknown;
             }
             let turn = deskew_transform(w, h, skew);
             let displacement = |x, y| {
@@ -409,61 +407,32 @@ pub(crate) fn analyze_page(
             if [local_crop.x, local_crop.right()].into_iter().all(|x| {
                 displacement(x, local_crop.y).max(displacement(x, local_crop.bottom())) < 0.5
             }) {
-                return 0.;
+                return PaperTurn::Angle(0.);
             }
-            // The projected half-pixel plus one interpolation sample. Each
-            // row inside this inset is a single interval, so scan inwards.
-            let pad = 1. + (turn.matrix[0][0].abs() + turn.matrix[0][1].abs()) / 2.;
-            let safe = region.expand(-pad, -pad, -pad, -pad);
-            let r = (options.dpi / 25.4).ceil() as usize;
-            for y in 0..h {
-                let v = y * working.height() / h;
-                let center = |x: usize| Point::new(x as f64 + 0.5, y as f64 + 0.5);
-                let swept = |&x: &usize| !safe.contains(turn.apply(center(x)));
-                for x in (0..w)
-                    .take_while(swept)
-                    .chain((0..w).rev().take_while(swept))
-                {
-                    let u = x * working.width() / w;
-                    let hit = |m: &BinaryImage| m.get(u, v);
-                    let ink = analysis_ink.as_ref().is_some_and(hit);
-                    if trim_margin_specks && ink && !local_crop.contains(center(x)) {
-                        continue;
-                    }
-                    // A rail is continuous along its axis. Check raw contrast
-                    // there even inside an owned, downsampled analysis cell.
-                    let contrast = |a, b| {
-                        let local = working.get(a * working.width() / w, b * working.height() / h);
-                        let raw = source.get(a, b).saturating_sub(source.get(x, y));
-                        raw.max(local.saturating_sub(working.get(u, v)))
-                    };
-                    let vertical =
-                        contrast(x, y.saturating_sub(r)).max(contrast(x, (y + r).min(h - 1)));
-                    let horizontal =
-                        contrast(x.saturating_sub(r), y).max(contrast((x + r).min(w - 1), y));
-                    let owned = acquisition_edge_mask.as_ref().is_some_and(hit);
-                    let depth = if owned {
-                        vertical
-                            .max(contrast(x, h / 2))
-                            .min(horizontal.max(contrast(w / 2, y)))
-                    } else {
-                        vertical.max(horizontal)
-                    };
-                    let faint = faint_stroke_masks[0].as_ref().is_some_and(hit);
-                    if depth >= 14 || (ink && !owned) || faint {
-                        paper_turn_blocked = true;
-                        return 0.;
-                    }
-                }
+            // A positive claim can veto a turn even on equal-luminance paper.
+            let safe = region.expand(-2., -2., -2., -2.);
+            let crosses = |mask: &BinaryImage| {
+                mask.black_bounds().is_some_and(|(l, t, r, b)| {
+                    let (sx, sy) = (prepared.scale_x, prepared.scale_y);
+                    let p = |x: usize, y: usize| Point::new(x as f64 / sx, y as f64 / sy);
+                    [p(l, t), p(r + 1, t), p(l, b + 1), p(r + 1, b + 1)]
+                        .into_iter()
+                        .any(|q| !safe.contains(turn.apply(q)))
+                })
+            };
+            if pictures.as_deref().is_some_and(crosses)
+                || prepared.picture_mask.as_deref().is_some_and(crosses)
+                || manual_picture_crop_authority.as_ref().is_some_and(crosses)
+                || faint_stroke_masks[0].as_ref().is_some_and(crosses)
+            {
+                return PaperTurn::Held;
             }
-            skew.angle_degrees
+            PaperTurn::Angle(skew.angle_degrees)
         });
         Ok(AnalysisOutputMetadata {
-            paper_skew_degrees,
-            paper_turn_blocked,
+            paper_turn,
             trim_margin_specks: trim_margin_specks
-                && paper_skew_degrees == Some(0.)
-                && !paper_turn_blocked,
+                && matches!(paper_turn, Some(PaperTurn::Angle(0.) | PaperTurn::Unknown)),
             blank_verdict,
             half,
             source_region: region,
