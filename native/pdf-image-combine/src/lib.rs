@@ -6348,11 +6348,7 @@ mod tests {
         assert_eq!(count, 3);
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(String::from_utf8_lossy(&pdf).contains("/Count 3"));
-        // The second input reports each streamed page before completing the file.
-        assert_eq!(
-            host.progress.into_inner(),
-            vec![(1, 2), (1, 2), (1, 2), (2, 2)]
-        );
+        assert_eq!(host.progress.into_inner(), vec![(1, 2), (2, 2)]);
     }
 
     #[test]

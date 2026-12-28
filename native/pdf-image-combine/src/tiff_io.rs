@@ -329,26 +329,32 @@ fn flate_worst_case_overhead(raw_bytes: u64) -> u64 {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn probe_single_tiff_weight(bytes: &[u8], budget: u64) -> Option<u64> {
-    // Workers retain their entire result. Only admit a single frame here.
-    if verify_tiff_ifd_chain(
-        &mut Cursor::new(bytes),
-        "in-memory TIFF",
-        DEFAULT_MAX_TIFF_FRAMES,
-    )
-    .ok()?
-        != 1
-    {
-        return None;
-    }
+pub(crate) fn probe_tiff_weight(bytes: &[u8], budget: u64) -> Option<u64> {
     let mut decoder = Decoder::new(BufReader::new(Cursor::new(bytes))).ok()?;
-    let (width, height) = decoder.dimensions().ok()?;
-    let orientation = read_tiff_orientation(&mut decoder);
-    let color_type = resolve_tiff_pdf_color_type(&mut decoder).ok()?;
-    let decoded = estimate_tiff_frame_decode_bytes(width, height, color_type, orientation);
-    let profile = tiff_profile_len(&mut decoder);
-    let weight = decoded.max(bytes.len() as u64).saturating_add(profile);
-    (profile == 0 || weight <= budget).then_some(weight)
+    let mut weight = bytes.len() as u64;
+    // Workers keep the entire book until its turn in the ordered writer.
+    for _ in 0..DEFAULT_MAX_TIFF_FRAMES {
+        let (w, h) = decoder.dimensions().ok()?;
+        let orientation = read_tiff_orientation(&mut decoder);
+        let color = resolve_tiff_pdf_color_type(&mut decoder).ok()?;
+        weight = weight
+            .checked_add(estimate_tiff_frame_decode_bytes(w, h, color, orientation))?
+            .checked_add(estimate_tiff_pdf_encoded_stream_upper_bound(
+                w,
+                h,
+                color,
+                orientation,
+            ))?
+            .checked_add(tiff_profile_len(&mut decoder))?;
+        if weight > budget {
+            return None;
+        }
+        if !decoder.more_images() {
+            return Some(weight);
+        }
+        decoder.next_image().ok()?;
+    }
+    None
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1694,37 +1700,38 @@ fn read_tiff_dpi_axes<R: Read + Seek>(
     orientation: u16,
     nominal: f64,
 ) -> Option<(f64, f64)> {
+    // TIFF 6.0 defaults an omitted ResolutionUnit to inches.
     let unit = decoder.find_tag_unsigned::<u16>(Tag::ResolutionUnit).ok()?;
+    let scale = match unit {
+        Some(1 | 2) | None => 1.0,
+        Some(3) => CM_PER_INCH,
+        _ => return None,
+    };
     let mut resolution = |tag| {
         decoder
             .find_tag(tag)
             .ok()
             .flatten()
             .and_then(tiff_resolution_value_to_f64)
-            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v * scale)
+            .filter(|v| *v > 0.0 && (unit == Some(1) || (0.5..=f64::from(u32::MAX)).contains(v)))
     };
     let x = resolution(Tag::XResolution);
     let y = resolution(Tag::YResolution);
-    let (x, y) = match (unit, x, y) {
-        (Some(1) | None, Some(x), Some(y)) if x != y => (nominal * x / y, nominal),
-        (Some(2 | 3) | None, x, y) => {
-            let scale = if unit == Some(3) { CM_PER_INCH } else { 1.0 };
-            let absolute = |v: f64| {
-                (0.5..=f64::from(u32::MAX))
-                    .contains(&(v * scale))
-                    .then_some(v * scale)
-            };
-            let x = x.and_then(absolute);
-            let y = y.and_then(absolute);
-            (x.or(y)?, y.or(x)?)
+    let (x, y) = if unit == Some(1) {
+        let ratio = x? / y?;
+        if !(0.05..=20.0).contains(&ratio) {
+            return None;
         }
-        _ => return None,
-    };
-    Some(if swaps_tiff_axes(orientation) {
-        (y, x)
+        (nominal * ratio, nominal)
     } else {
-        (x, y)
-    })
+        (x.or(y)?, y.or(x)?)
+    };
+    if swaps_tiff_axes(orientation) {
+        Some((y, x))
+    } else {
+        Some((x, y))
+    }
 }
 
 /// Reads a 1-bit frame as PBM rows, in which a set bit is a black pixel.

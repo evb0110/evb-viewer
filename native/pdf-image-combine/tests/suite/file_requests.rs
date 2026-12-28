@@ -749,44 +749,48 @@ fn remove_files<const N: usize>(paths: [&PathBuf; N]) {
     }
 }
 
+fn picture_pdf(name: &str, data: &[u8]) -> Vec<u8> {
+    let options = PdfBuildOptions::default();
+    write_pdf(Vec::new(), [image_bytes(name, data)], &options, |_| {}).unwrap()
+}
+
 #[test]
 fn relative_tiff_density_preserves_shape() {
     use tiff::encoder::{colortype, Rational, TiffEncoder};
     use tiff::tags::{ResolutionUnit, Tag};
-    for orientation in [1u16, 6] {
+    for (orientation, absent, w, h, x, y, size) in [
+        (1u16, false, 6, 2, 200, 100, "3.0000 2.0000"),
+        (6, false, 6, 2, 200, 100, "2.0000 3.0000"),
+        (1, true, 204, 98, 204, 98, "72.0000 72.0000"),
+        (1, false, 6, 2, 21, 1, "6.0000 2.0000"),
+        (1, false, 6, 2, 1, 21, "6.0000 2.0000"),
+        (1, false, 6, 2, 20, 1, "0.3000 2.0000"),
+        (1, false, 6, 2, 1, 20, "120.0000 2.0000"),
+    ] {
         let mut bytes = std::io::Cursor::new(Vec::new());
         let mut enc = TiffEncoder::new(&mut bytes).unwrap();
-        let mut im = enc.new_image::<colortype::Gray8>(6, 2).unwrap();
+        let mut im = enc.new_image::<colortype::Gray8>(w, h).unwrap();
         im.encoder()
             .write_tag(Tag::Orientation, orientation)
             .unwrap();
         im.resolution_unit(ResolutionUnit::None);
-        im.x_resolution(Rational { n: 200, d: 1 });
-        im.y_resolution(Rational { n: 100, d: 1 });
-        im.write_data(&[128; 12]).unwrap();
+        im.x_resolution(Rational { n: x, d: 1 });
+        im.y_resolution(Rational { n: y, d: 1 });
+        im.write_data(&vec![128; (w * h) as usize]).unwrap();
         let mut data = bytes.into_inner();
-        for absent in [false, true] {
-            if absent {
-                let pos = data
-                    .windows(8)
-                    .position(|w| w == [40, 1, 3, 0, 1, 0, 0, 0])
-                    .unwrap();
-                data[pos] = 41;
-            }
-            let pdf = write_pdf(
-                Vec::new(),
-                [image_bytes("ratio.tif", &data)],
-                &PdfBuildOptions::default(),
-                |_| {},
-            )
-            .unwrap();
-            let size = if orientation == 1 {
-                "3.0000 2.0000"
-            } else {
-                "2.0000 3.0000"
-            };
-            assert!(String::from_utf8_lossy(&pdf).contains(&format!("/MediaBox [0 0 {size}]")));
+        if absent {
+            // Rename ResolutionUnit to an unknown tag without moving the strip.
+            let pos = data
+                .windows(8)
+                .position(|w| w == [40, 1, 3, 0, 1, 0, 0, 0])
+                .unwrap();
+            data[pos] = 41;
         }
+        let pdf = picture_pdf("ratio.tif", &data);
+        assert!(
+            String::from_utf8_lossy(&pdf).contains(&format!("/MediaBox [0 0 {size}]")),
+            "{x}:{y}"
+        );
     }
 }
 
@@ -824,13 +828,7 @@ fn jp2_capture_precedes_display_and_keeps_colour() {
         }
         data[32..36].copy_from_slice(&(30 + boxes.len() as u32).to_be_bytes());
         data.splice(62..77, boxes);
-        let pdf = write_pdf(
-            Vec::new(),
-            [image_bytes("scan.jp2", &data)],
-            &PdfBuildOptions::default(),
-            |_| {},
-        )
-        .unwrap();
+        let pdf = picture_pdf("scan.jp2", &data);
         assert!(pdf.windows(data.len()).any(|w| w == data));
         let text = String::from_utf8_lossy(&pdf);
         let width = if icc { "0.2835" } else { "2.8346" };

@@ -52,7 +52,7 @@ fn decoded_image_weight(
     #[cfg(not(target_family = "wasm"))]
     {
         if name_has_extension(name, &["tif", "tiff"]) {
-            return tiff_io::probe_single_tiff_weight(data, budget_bytes);
+            return tiff_io::probe_tiff_weight(data, budget_bytes);
         }
         let ext = Path::new(name)
             .extension()

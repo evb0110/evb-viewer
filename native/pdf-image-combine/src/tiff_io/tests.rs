@@ -1724,3 +1724,20 @@ fn rejects_hostile_cyclic_tiff_ifd_chain_immediately() {
         0
     );
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn tiff_worker_budget_includes_every_frame_and_retained_stream() {
+    let mut book = Vec::new();
+    {
+        let mut enc = TiffEncoder::new(Cursor::new(&mut book)).unwrap();
+        for _ in 0..3 {
+            enc.write_image::<colortype::Gray8>(128, 128, &[128; 128 * 128])
+                .unwrap();
+        }
+    }
+    let weight = probe_tiff_weight(&book, u64::MAX).unwrap();
+    assert!(weight >= book.len() as u64 + 6 * 128 * 128);
+    assert_eq!(probe_tiff_weight(&book, weight), Some(weight));
+    assert_eq!(probe_tiff_weight(&book, weight - 1), None);
+}
