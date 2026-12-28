@@ -214,6 +214,10 @@ pub(super) fn active_phase_key(items: &[&WorkItem]) -> Option<&'static str> {
         .rev()
         .find(|i| i.kind != WorkItemKind::Reasoning)
         .or_else(|| items.last())?;
+    // A finished write would claim to go on, such as "Saving" through a long answer.
+    if item.status != WorkItemStatus::Streaming && write_label_key(item).is_some() {
+        return Some(WorkKind::Reasoning.label_keys().0);
+    }
     if let Some(id) = item.action.as_deref() {
         if let Some(sub) = id
             .strip_prefix("bookmarks.")

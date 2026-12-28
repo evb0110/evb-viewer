@@ -2947,6 +2947,14 @@ mod tests {
             ),
             Some("assistant.work.phaseAddingBookmarks")
         );
+        // A finished save says so no longer while the model goes on.
+        for (status, phase) in [
+            (WorkItemStatus::Streaming, "assistant.work.phaseSaving"),
+            (WorkItemStatus::Completed, "assistant.work.reasoningActive"),
+        ] {
+            let save = make_item(6, "evb_run_action", Some("file.save"), status);
+            assert_eq!(work::active_phase_key(&[&save, &thinking]), Some(phase));
+        }
         // Turn end clears active phase.
         assert_eq!(
             state.sync_active_phase(None, None, t0 + Duration::from_millis(2500)),
