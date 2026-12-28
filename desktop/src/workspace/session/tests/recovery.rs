@@ -157,6 +157,144 @@ fn session_files(root: &Path) -> PathBuf {
     root.join("store").join(checkpoint::WORKSPACES_DIR)
 }
 
+fn close_one(cx: &mut TestAppContext) {
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    handle
+        .update(cx, |workspace, window, cx| {
+            workspace.finish_close(cx);
+            window.remove_window();
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn closed_windows_stay_closed_when_the_writer_stops(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("stopped-writer");
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        for name in ["One.pdf", "Two.pdf", "Three.pdf"] {
+            let seed = disk.seed(name, None, cx);
+            window::open(disk.options.clone(), vec![seed], None, cx);
+        }
+    });
+    disk.settle(cx);
+    assert_eq!(disk.ledger.checkpoints.read_all().unwrap().len(), 3);
+    close_one(cx);
+    let accepted = disk.jobs.try_recv().unwrap();
+    drop(disk.jobs);
+    drop(accepted);
+    cx.run_until_parked();
+    assert_eq!(disk.ledger.checkpoints.read_all().unwrap().len(), 2);
+    close_one(cx);
+    cx.run_until_parked();
+    assert_eq!(disk.ledger.checkpoints.read_all().unwrap().len(), 1);
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn restart_waits_for_a_failed_window_removal(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("restart-removal");
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        for name in ["One.pdf", "Two.pdf"] {
+            let seed = disk.seed(name, None, cx);
+            window::open(disk.options.clone(), vec![seed], None, cx);
+        }
+    });
+    disk.settle(cx);
+    drill::on("workspace-remove", || Err(io::Error::other("held")));
+    close_one(cx);
+    let drain = |cx: &mut TestAppContext| {
+        let result = cx.update(|cx| checkpoints_written(cx));
+        for job in disk.jobs.try_iter() {
+            disk.ledger.perform(job);
+        }
+        result.now_or_never().unwrap().unwrap()
+    };
+    assert!(!drain(cx), "restart would restore a closed window");
+    drill::clear();
+    assert!(drain(cx));
+    assert_eq!(disk.ledger.checkpoints.read_all().unwrap().len(), 1);
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+fn kill_at_marker(mut command: Command, marker: &Path, step: &str) {
+    let mut child = command.spawn().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    while !marker.exists() {
+        assert!(child.try_wait().unwrap().is_none(), "the child ended early");
+        assert!(std::time::Instant::now() < deadline, "{step} never came");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[gpui::test]
+fn checkpoint_drill_child(cx: &mut TestAppContext) {
+    let Some(root) = std::env::var_os(ROOT_ENV).map(PathBuf::from) else {
+        return;
+    };
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        let seed = disk.seed("Saved.pdf", Some(written("Last draft")), cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    let (window, saved) = disk.ledger.checkpoints.read_all().unwrap().pop().unwrap();
+    let mut replacement = saved.unwrap().unwrap();
+    replacement.workspace.captured_at = -1;
+    let ledger = disk.ledger;
+    std::thread::spawn(move || {
+        drill::on("manifest-temp-written", || {
+            drill::point("checkpoint-replace")
+        });
+        ledger.perform(Job::Write {
+            window,
+            stored: Box::new(replacement),
+            written: None,
+            tag: None,
+        });
+    })
+    .join()
+    .unwrap();
+    panic!("checkpoint replacement did not pause");
+}
+
+#[gpui::test]
+fn killing_the_writer_before_replace_restores_the_last_checkpoint(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("killed-checkpoint");
+    let marker = root.join("drill-marker");
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "workspace::session::tests::recovery::checkpoint_drill_child",
+            "--exact",
+            "--test-threads=1",
+        ])
+        .env(ROOT_ENV, &root)
+        .env(drill::PAUSE_ENV, "checkpoint-replace")
+        .env(drill::MARKER_ENV, &marker);
+    kill_at_marker(command, &marker, "checkpoint-replace");
+    let disk = Disk::open(&root, cx);
+    let mut files = disk.ledger.checkpoints.read_all().unwrap();
+    assert_eq!(files.len(), 1);
+    let saved = files.pop().unwrap().1.unwrap().unwrap();
+    assert_ne!(saved.workspace.captured_at, -1);
+    disk.restore(cx);
+    assert_eq!(
+        disk.shown(cx),
+        vec![vec![(
+            "Saved.pdf".to_owned(),
+            Some("Last draft".to_owned())
+        )]]
+    );
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The process that is killed at one step of the move. Its first window can
 /// neither delete its file nor, as the parent plays it, write it again.
 #[gpui::test]
@@ -215,15 +353,7 @@ fn a_killed_move_opens_the_tab_once_in_the_window_that_holds_it(cx: &mut TestApp
         if sibling {
             command.env(SIBLING_ENV, "1");
         }
-        let mut child = command.spawn().unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(120);
-        while !marker.exists() {
-            assert!(child.try_wait().unwrap().is_none(), "the child ended early");
-            assert!(std::time::Instant::now() < deadline, "{step} never came");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        child.kill().unwrap();
-        child.wait().unwrap();
+        kill_at_marker(command, &marker, step);
         if sibling && step == committed {
             // The first window's write without the tab failed as well.
             copy_files(&root.join("before"), &session_files(&root));
@@ -1733,7 +1863,7 @@ fn a_review_edit_while_the_saved_pdf_reopens_holds_update_restart(cx: &mut TestA
     let ready = Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready.clone();
-        begin_update_restart(move |written, _| ready.set(Some(written)), cx);
+        begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
     cx.simulate_keystrokes(handle.window(), "down enter");
@@ -3003,5 +3133,116 @@ fn a_held_quit_warns_about_a_picture_left_out_during_a_save(cx: &mut TestAppCont
     });
     let (title, _) = held_on_a_full_disk(Confirmations::default(), cx);
     assert_eq!(title, PROTECT, "after the Save");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn retry_drive_click_reopens_the_clicked_draft(cx: &mut TestAppContext) {
+    retry_drive_click(cx, false);
+}
+
+#[gpui::test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn retry_drive_click_reopens_both_views_of_a_draft(cx: &mut TestAppContext) {
+    retry_drive_click(cx, true);
+}
+
+fn retry_drive_click(cx: &mut TestAppContext, linked: bool) {
+    use crate::store::reach::{self, drills};
+    let root = crate::store::testing::scratch("drive-click");
+    let disk = Disk::open(&root, cx);
+    let file = root.join("Far.pdf");
+    std::fs::copy("tests/fixtures/print/marked-two-page.pdf", &file).unwrap();
+    cx.update(|cx| {
+        let far = disk.seed("Far.pdf", Some(written("On the drive")), cx);
+        let mut seeds = vec![far, disk.seed("Plain.pdf", None, cx)];
+        if linked {
+            let mut other = disk.seed("Far.pdf", None, cx);
+            other.tab.shared = seeds[0].tab.shared.clone();
+            seeds.push(other);
+        }
+        window::open(disk.options.clone(), seeds, None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+    let mut files = std::collections::BTreeSet::from([root.join("Plain.pdf")]);
+    for id in disk.store.document_ids().unwrap() {
+        files.extend(disk.store.files_of(&id));
+        let directory = DocumentDirectory::open(&disk.store, &id).unwrap();
+        let manifest = directory.path("manifest.json");
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        record.as_object_mut().unwrap().remove("current");
+        std::fs::write(&manifest, serde_json::to_vec(&record).unwrap()).unwrap();
+    }
+    let drives: Vec<_> = files.iter().map(|file| drills::Dead::new(file)).collect();
+    assert_eq!(reach::silent(files.clone()), files);
+    disk.restore(cx);
+    drop(drives);
+    disk.settle(cx);
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let _readers: Vec<_> = cx.update(|cx| {
+        let readers = cx.global::<Session>().readers.clone();
+        files
+            .iter()
+            .map(|file| readers.inert_pdf(file.clone(), PAGE))
+            .collect()
+    });
+    let click = |index: usize, cx: &mut TestAppContext| {
+        let viewer = handle
+            .update(cx, |workspace, window, cx| {
+                let id = workspace.agent_tabs().1[index].0.clone();
+                assert!(workspace.activate_tab(&id, window, cx));
+                workspace.agent_tabs().1[index].3.clone()
+            })
+            .unwrap();
+        disk.settle(cx);
+        let waiting = cx.read(|cx| viewer.read(cx).silent_file().unwrap().to_owned());
+        assert!(reach::is_known_silent(&waiting));
+        let mut view = VisualTestContext::from_window(handle.window(), cx);
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let retry = view
+            .debug_bounds("toast-action-retry-drive")
+            .expect("Retry on the drive notice");
+        view.simulate_click(retry.center(), gpui::Modifiers::none());
+        disk.settle(cx);
+        assert!(
+            !reach::is_known_silent(&waiting),
+            "Retry must reach the drive"
+        );
+        assert!(
+            cx.read(|cx| viewer.read(cx).silent().is_none()),
+            "the clicked tab still waits"
+        );
+        viewer
+    };
+    click(1, cx);
+    let first = click(0, cx);
+    assert_eq!(disk.shown(cx)[0][0].1.as_deref(), Some("On the drive"));
+    if linked {
+        cx.update(|cx| {
+            let other = handle.read(cx).unwrap().agent_tabs().1[2].3.clone();
+            let shared = first.read(cx).shared().unwrap().clone();
+            assert_eq!(other.read(cx).shared(), Some(&shared));
+            let id = handle.read(cx).unwrap().agent_tabs().1[0].0.clone();
+            shared.update(cx, |doc, cx| {
+                doc.set_note(&id, Some(written("After Retry")), cx)
+            });
+            assert_eq!(
+                other
+                    .read(cx)
+                    .shared()
+                    .unwrap()
+                    .read(cx)
+                    .note(&id)
+                    .unwrap()
+                    .text,
+                "After Retry"
+            );
+        });
+    }
+    end(cx);
+    files.iter().for_each(|file| drills::next_start(file));
     std::fs::remove_dir_all(root).unwrap();
 }

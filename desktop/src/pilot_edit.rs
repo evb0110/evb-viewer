@@ -9,7 +9,9 @@ use self::kinds::Target;
 use crate::{
     engine::{self, Error, Scratch},
     history::{
-        annotations::{Binding, Entity, Identity as EntityIdentity, Kind, MAX_KEPT_PICTURES},
+        annotations::{
+            Binding, Entity, Identity as EntityIdentity, Kind, MAX_KEPT_PICTURES, RecoveryFile,
+        },
         document::{DocumentHistory, PendingSave, Settled},
     },
     jobs::Stop,
@@ -62,6 +64,7 @@ pub use pages::{
     extract_name,
 };
 mod protected;
+pub(crate) use protected::signed_or_inconclusive;
 mod step;
 pub(crate) use protected::{MAX_PASSWORD_BYTES, wipe_string};
 pub use protected::{Secret, Unlock, opens_prepared};
@@ -224,9 +227,8 @@ struct Slot {
     /// What each store revision takes on the disk, as the last change of the kept ones left them. Apart
     /// from `directory`, which a worker can hold for long: the UI thread reads this.
     revision_bytes: Mutex<BTreeMap<u64, u64>>,
-    /// Recovered edits whose file changed while the app was away: the views show the file as it is now,
-    /// which is not the version a plain Save may replace.
-    changed_since_crash: bool,
+    /// What the store proved about the bytes the recovered edits are shown on.
+    recovery_file: RecoveryFile,
     /// Recovered edits whose file changed while the app was away and whose own version the store has: the
     /// views show that version, not the file.
     on_earlier_version: bool,
@@ -520,7 +522,7 @@ impl Slot {
         // file with another id, so the contents settle it now and the baseline follows.
         let renumbered = held && !store::witness::same(now.as_deref(), Some(&baseline));
         let differs = held && self.disproved.load(Ordering::Relaxed);
-        let found = if self.changed_since_crash {
+        let found = if self.recovery_file == RecoveryFile::Changed {
             if held {
                 Some(baseline)
             } else {
@@ -572,7 +574,7 @@ impl Slot {
         let Some(path) = manifest.destination.as_ref().filter(|_| {
             manifest.current.is_none()
                 && manifest.opened_content().is_none()
-                && !self.changed_since_crash
+                && self.recovery_file != RecoveryFile::Changed
         }) else {
             return Ok(());
         };
@@ -1065,6 +1067,7 @@ pub struct SaveTicket {
     document: Arc<Slot>,
     save_as: Option<PathBuf>,
     save_as_expected: Expected,
+    history: Arc<DocumentHistory>,
     pending: PendingSave,
     deletes: Vec<Removal>,
     /// The saved pictures among them, which Undo can bring back.
@@ -1082,11 +1085,25 @@ pub struct SaveTicket {
     fake_publish: Option<fn() -> Saved>,
 }
 
-/// A saved annotation a Save deletes, found again in the bytes by `/NM`, else by its bound object.
+/// A sticky note keeps its bound object even when its history id belongs to another note in the PDF.
 #[derive(Clone)]
 struct Removal {
     identity: Identity,
     pdf_ref: Option<String>,
+    bound_note: bool,
+}
+
+impl Removal {
+    fn of(entity: Entity) -> Self {
+        Self {
+            bound_note: entity.kind == Kind::Note && entity.identity.pdf_ref.is_some(),
+            identity: Identity {
+                name: entity.identity.id,
+                page_index: entity.page_index,
+            },
+            pdf_ref: entity.identity.pdf_ref,
+        }
+    }
 }
 
 /// What a publication itself knows of the file it wrote. Another program can write the file right
@@ -1660,7 +1677,7 @@ impl PilotEdit {
                 content: Default::default(),
                 sample: Default::default(),
                 revision_bytes: Default::default(),
-                changed_since_crash: false,
+                recovery_file: RecoveryFile::Proven,
                 on_earlier_version: false,
                 replaced: Default::default(),
                 disproved: Default::default(),
@@ -1792,6 +1809,10 @@ impl PilotEdit {
     ) -> bool {
         use std::io::ErrorKind::{QuotaExceeded, StorageFull};
         let slot = &self.document;
+        // The next start would take a file that nobody compared for the opened one.
+        if slot.recovery_file == RecoveryFile::Changed {
+            return false;
+        }
         let mut held = slot.hold();
         let Some(dir) = held.as_mut().filter(|d| d.snapshot().current.is_none()) else {
             return false;
@@ -1811,7 +1832,7 @@ impl PilotEdit {
         let owner = progress
             .owner
             .get_or_insert_with(|| (id.clone(), baseline.clone()));
-        if slot.changed_since_crash || owner.0 != id || owner.1 != baseline || !progress.live() {
+        if owner.0 != id || owner.1 != baseline || !progress.live() {
             return false;
         }
         if !dir.take_first_copy() && known.is_none() {
@@ -2016,7 +2037,7 @@ impl PilotEdit {
     /// fields and bind to the object the read reports for their identity.
     #[cfg(test)]
     pub fn import(&mut self, entities: Vec<Entity>, revision: &str) -> Result<(), Error> {
-        self.import_with_pages(entities, revision, &[])
+        self.import_with_pages(entities, revision, &[]).map(|_| ())
     }
 
     /// Records the PDF object references of parent annotations whose reply thread
@@ -2043,28 +2064,51 @@ impl PilotEdit {
         entities: Vec<Entity>,
         revision: &str,
         pages: &[PageBox],
-    ) -> Result<(), Error> {
+    ) -> Result<crate::history::annotations::Withdrawals, Error> {
         let recovering = self.recovering_drafts();
         self.remember_labels(&entities);
-        Arc::make_mut(&mut self.history)
+        let withdrawn = Arc::make_mut(&mut self.history)
             .read(
                 entities,
                 self.unpublished,
                 Some(revision.to_owned()),
                 pages,
-                recovering,
+                recovering.then_some(self.document.recovery_file),
             )
             .map_err(|error| Error::new("history", error))?;
         self.baseline = Baseline::Ready;
         self.content_kept();
         self.apply_late_edits();
-        Ok(())
+        Ok(withdrawn)
+    }
+
+    fn recovered_sticky(&self, base: &Entity) -> Option<&Entity> {
+        self.live().find(|e| {
+            e.same_note_object(base, self.document.recovery_file)
+                || (e.kind == Kind::Note
+                    && e.identity.id == base.identity.id
+                    && e.is_dirty()
+                    && e.identity.pdf_ref.is_none())
+        })
     }
 
     /// Border 2: reconciles one crash-recovered note draft against the live file read on `page`.
     pub(crate) fn reconcile_recovered_note(&self, draft: &mut NoteDraft, page: PageBox) {
         if !draft.is_recovered() {
             return;
+        }
+        if draft.base.kind == Kind::Note {
+            if let Some(own) = self.recovered_sticky(&draft.base) {
+                Arc::make_mut(&mut draft.base).identity = own.identity.clone();
+            } else if self.get(draft.id()).is_some() {
+                let base = Arc::make_mut(&mut draft.base);
+                base.identity.id = unique_name();
+                base.identity.pdf_ref = None;
+                base.persisted_revision = -1;
+                draft.existing = false;
+                draft.recovered = false;
+                return;
+            }
         }
         if let Some(current) = self.get(draft.id()) {
             draft.reconcile_with_file(current, page);
@@ -2100,9 +2144,9 @@ impl PilotEdit {
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         // Only what was known before the crash can tell that the file is still the one the edits were made
         // on. The bytes read now would always agree with themselves.
-        let (now, lasting) = directory.judge_destination_to_show().map_or_else(
-            |error| (Err(error), None),
-            |(now, lasting)| (Ok(now), lasting),
+        let (now, lasting, metadata_only) = directory.judge_destination_to_show().map_or_else(
+            |error| (Err(error), None, false),
+            |(now, lasting, metadata_only)| (Ok(now), lasting, metadata_only),
         );
         let opened = match &now {
             Ok(Destination::Same(fact)) if slot.fact.as_ref() == Some(fact) => {
@@ -2132,8 +2176,12 @@ impl PilotEdit {
             && directory.snapshot().current.is_none();
         // Without a look at the file nothing tells which one a view opens later.
         let unseen = on_the_file && slot.fact.is_none();
-        slot.changed_since_crash = on_the_file && !unseen;
-        if !opened && !slot.changed_since_crash {
+        if on_the_file && !unseen {
+            slot.recovery_file = RecoveryFile::Changed;
+        } else if opened && metadata_only && directory.snapshot().current.is_none() {
+            slot.recovery_file = RecoveryFile::Metadata;
+        }
+        if !opened && slot.recovery_file != RecoveryFile::Changed {
             // The store has the version the edits are on. What was opened now is not that one.
             slot.fact = None;
         }
@@ -2142,7 +2190,7 @@ impl PilotEdit {
             && matches!(now, Ok(Destination::Unproven | Destination::Other));
         // The edits stay on the version they were made on when the store has it; a failure here must not
         // lose them.
-        if matches!(now, Ok(Destination::Other)) && !slot.changed_since_crash {
+        if matches!(now, Ok(Destination::Other)) && slot.recovery_file != RecoveryFile::Changed {
             // The file was read just now. What it holds can matter again only under the numbers it had.
             let manifest = directory.snapshot();
             let held = manifest
@@ -2157,7 +2205,7 @@ impl PilotEdit {
         } else {
             let _ = slot.destination(&mut directory);
         }
-        if slot.changed_since_crash
+        if slot.recovery_file == RecoveryFile::Changed
             && let Some(opened) = directory.snapshot().opened_pages()
         {
             let count = opened
@@ -2186,7 +2234,7 @@ impl PilotEdit {
                 tab,
                 &page,
             )?;
-            if edits.document.changed_since_crash
+            if edits.changed_since_crash()
                 && !edits_fit(
                     directory.snapshot(),
                     matches!(now, Ok(Destination::Unproven)),
@@ -2225,7 +2273,7 @@ impl PilotEdit {
 
     /// Whether recovered edits show on a version of the file other than the one they were made on.
     pub fn changed_since_crash(&self) -> bool {
-        self.document.changed_since_crash
+        self.document.recovery_file == RecoveryFile::Changed
     }
 
     /// Whether recovered edits show on the store's copy of their version because the file changed while the
@@ -2264,7 +2312,7 @@ impl PilotEdit {
             };
             let id = note.identity.id.clone();
             let asked = crate::history::semantic::Snapshot::from_entity(&note);
-            match preview(&self.document, self.bytes, note, page, false) {
+            match preview(&self.document, &self.history, self.bytes, note, page, false) {
                 Ok(prepared) => {
                     self.shaped.insert(id.clone(), Shaped::Ready(asked));
                     self.appearances.insert(id, prepared.appearance);
@@ -2782,6 +2830,7 @@ impl PilotEdit {
     ) -> impl FnOnce() -> Result<PreparedNote, Error> + use<> {
         let document = self.document.clone();
         let byte_revision = self.bytes;
+        let history = self.history.clone();
         move || {
             if draft.text.trim().is_empty() {
                 return Err(Error::new("free-text", "Enter text for this FreeText note")
@@ -2802,13 +2851,31 @@ impl PilotEdit {
             note.fields.insert("text".into(), draft.text.into());
             let before = kinds::bounds(&note);
             note.fields.extend(draft.style.clone());
-            let mut prepared = preview(&document, byte_revision, note, page, changed)?;
+            let mut prepared = preview(&document, &history, byte_revision, note, page, changed)?;
             prepared.style = draft.style;
             if prepared.style.remove("rect").is_some() {
                 prepared.rect_before = before;
             }
             Ok(prepared)
         }
+    }
+
+    pub(crate) fn accept_agent_note(
+        &mut self,
+        note: PreparedNote,
+        original: &Entity,
+    ) -> Result<(), Error> {
+        // An Assistant update cannot recreate a deleted box as a recovered draft can.
+        if !Arc::ptr_eq(&self.document, &note.document)
+            || self.bytes != note.byte_revision
+            || self.get(&original.identity.id) != Some(original)
+        {
+            return Err(Error::new(
+                "changed",
+                "The text box changed. Read it again before editing.",
+            ));
+        }
+        self.accept_note(note)
     }
 
     /// Adds a checked note to the history the document holds now, or changes the label it edits.
@@ -3565,16 +3632,7 @@ impl PilotEdit {
                 })
             })
             .collect();
-        let deletes = deleted
-            .into_iter()
-            .map(|entity| Removal {
-                identity: Identity {
-                    name: entity.identity.id,
-                    page_index: entity.page_index,
-                },
-                pdf_ref: entity.identity.pdf_ref,
-            })
-            .collect();
+        let deletes = deleted.into_iter().map(Removal::of).collect();
         let metadata = self
             .history
             .metadata()
@@ -3585,6 +3643,7 @@ impl PilotEdit {
             document: self.document.clone(),
             save_as: save_as.map(Path::to_owned),
             save_as_expected,
+            history: self.history.clone(),
             pending,
             deletes,
             pictures,
@@ -3686,10 +3745,16 @@ pub(crate) fn same_label(a: &Entity, b: &Entity) -> bool {
 
 /// The same portable shaper that writes the PDF supplies the line count and
 /// the actual type size. Its one-page PDF also serves as a display edit slice.
-fn shape_label(slot: &Slot, note: &Entity, page: PageBox) -> Result<(Vec<u8>, Value), Error> {
+fn shape_label(
+    slot: &Slot,
+    history: &DocumentHistory,
+    note: &Entity,
+    page: PageBox,
+) -> Result<(Vec<u8>, Value), Error> {
     let scratch = Scratch::create()?;
     let mut editor = kinds::text_box(note, page)?;
     let original = slot.restore_labels(
+        history,
         std::iter::once((&mut editor, note)),
         |_| Some(page),
         &scratch,
@@ -3722,12 +3787,14 @@ fn shape_label(slot: &Slot, note: &Entity, page: PageBox) -> Result<(Vec<u8>, Va
 
 fn preview(
     document: &Arc<Slot>,
+    history: &DocumentHistory,
     byte_revision: u64,
     mut note: Entity,
     page: PageBox,
     fit_text: bool,
 ) -> Result<PreparedNote, Error> {
-    let (mut bytes, metrics) = shape_label(document, &note, page)?;
+    let shape = |note: &Entity| shape_label(document, history, note, page);
+    let (mut bytes, metrics) = shape(&note)?;
     let mut grew_from = None;
     // The field and the PDF may wrap at different glyphs. If the writer
     // shrank changed text, measure at its chosen width with the full page
@@ -3750,7 +3817,7 @@ fn preview(
             }
             .label_in(upright, page)
         );
-        let (_, full) = shape_label(document, &note, page)?;
+        let (_, full) = shape(&note)?;
         let lines = full["lineCount"]
             .as_u64()
             .ok_or_else(|| Error::new("protocol", "Missing FreeText line count"))?;
@@ -3762,7 +3829,7 @@ fn preview(
         } else {
             note.fields["rect"] = json!(before);
         }
-        bytes = shape_label(document, &note, page)?.0;
+        bytes = shape(&note)?.0;
     }
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
     let digest = Sha256::digest(encoded.as_bytes())
@@ -3798,6 +3865,7 @@ impl SaveTicket {
             document,
             save_as,
             save_as_expected,
+            history,
             pending,
             deletes,
             pictures,
@@ -3866,7 +3934,7 @@ impl SaveTicket {
                     }
                     let done = publish(
                         directory,
-                        &document,
+                        (&document, &history),
                         save_as.as_deref(),
                         save_as_expected,
                         &deletes,
@@ -4107,7 +4175,7 @@ fn keep_incomplete_original(
 #[allow(clippy::too_many_arguments)]
 fn publish(
     document: &mut DocumentDirectory,
-    slot: &Slot,
+    (slot, history): (&Slot, &DocumentHistory),
     save_as: Option<&Path>,
     save_as_expected: Expected,
     deletes: &[Removal],
@@ -4166,13 +4234,14 @@ fn publish(
         // The store would read the destination, which no longer holds the opened bytes.
         matches!(base.kept, Kept::Opened(_)).then(|| (None, input.clone(), Vec::new()))
     } else {
-        match write(&input, deletes, written, metadata, pages, Some(slot), None) {
+        let labels = Some((slot, history));
+        match write(&input, deletes, written, metadata, pages, labels, None) {
             Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),
             // Bytes that open but take no appended revision (a terminal startxref past where a strict
             // reader looks, `normalizePdfAppendBase`): the edits go on the repaired copy, as the open of a
             // file it cannot read does. A signed or unknown original is not rewritten in place.
             Err(error) if error.code == "corrupt-xref" => {
-                if save_as.is_none() && protected::signed_or_inconclusive(&input) {
+                if save_as.is_none() && protected::signed_or_inconclusive(&input, &|| false) {
                     if let Some(destination) = &state.destination
                         && let Err(error) = document.protect_signed_original(Path::new(destination))
                     {
@@ -4203,7 +4272,7 @@ fn publish(
                     written,
                     metadata,
                     pages,
-                    Some(slot),
+                    labels,
                     None,
                 );
                 rebuilt = Some(repaired);
@@ -4412,7 +4481,7 @@ fn write(
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
-    slot: Option<&Slot>,
+    slot: Option<(&Slot, &DocumentHistory)>,
     stop: Option<&Stop>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let stopped = || stop.is_some_and(Stop::stopped);
@@ -4571,7 +4640,7 @@ fn write_all(
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
-    slot: Option<&Slot>,
+    slot: Option<(&Slot, &DocumentHistory)>,
     stop: Option<&Stop>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let named = |error: Error, written: &[Entity]| match stop {
@@ -4644,7 +4713,7 @@ fn write_batch(
     written: &[Entity],
     mut payload: Value,
     pages: &[PageBox],
-    slot: Option<&Slot>,
+    slot: Option<(&Slot, &DocumentHistory)>,
     stop: Option<&Stop>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let scratch = Scratch::create()?;
@@ -4652,7 +4721,8 @@ fn write_batch(
         slot,
         payload.get_mut("textBoxes").and_then(Value::as_array_mut),
     ) {
-        (Some(slot), Some(boxes)) => slot.restore_labels(
+        (Some((slot, history)), Some(boxes)) => slot.restore_labels(
+            history,
             boxes
                 .iter_mut()
                 .zip(written.iter().filter(|e| e.kind == Kind::TextBox)),
@@ -4866,8 +4936,7 @@ pub(crate) fn store_error(error: StoreError) -> Error {
     }
 }
 
-// Find each deletion by durable /NM on the actual latest copy; an annotation without a usable /NM by the
-// object its identity is bound to, which must still be an annotation of its page there.
+// Resolve bound sticky notes by their object on this page. Other removals prefer a durable /NM.
 fn resolve_targets(
     source: &Path,
     removals: &[Removal],
@@ -4907,6 +4976,7 @@ fn match_removals(
     #[serde(rename_all = "camelCase")]
     struct Entry {
         name: Option<String>,
+        subtype: String,
         page_index: u32,
         object_number: u32,
         generation_number: u16,
@@ -4933,13 +5003,22 @@ fn match_removals(
                 if entry.page_index != removal.identity.page_index || entry.object_number == 0 {
                     continue;
                 }
-                let named = entry.name.as_ref() == Some(&removal.identity.name);
+                let named =
+                    !removal.bound_note && entry.name.as_ref() == Some(&removal.identity.name);
                 if named {
                     found.shared = found.named.replace(target).is_some();
                 }
                 if kinds::object(removal.pdf_ref.as_deref())
                     == Some((entry.object_number, entry.generation_number))
                 {
+                    // An indirect /Subtype is Unknown in this index.
+                    if removal.bound_note
+                        && !["Text", "FreeText", "Unknown"]
+                            .iter()
+                            .any(|kind| entry.subtype.eq_ignore_ascii_case(kind))
+                    {
+                        continue;
+                    }
                     found.object = Some(target);
                     found.named_object = named.then_some(target);
                 }

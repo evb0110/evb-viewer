@@ -38,22 +38,10 @@ pub(crate) enum StateSummary {
     Downloading { version: String, percent: u8 },
     Ready { version: String },
     Preserving { version: String },
-    Held { version: String, refusal: bool },
+    Held { version: String, key: &'static str },
     Rechecking { version: String },
     Exiting { version: String },
     Suppressed,
-}
-
-/// The reason of a `State::Held` that waits for `Settings::refusal_unsaved`.
-const REFUSAL_UNSAVED: &str = "a refusal in the settings is not saved";
-
-/// Tells why a restart is held.
-pub(crate) fn held_description(refusal: bool) -> &'static str {
-    if refusal {
-        "errors.settings.refusalNotKept"
-    } else {
-        "updates.restartHeldDescription"
-    }
 }
 
 impl From<&State> for StateSummary {
@@ -77,7 +65,7 @@ impl From<&State> for StateSummary {
             },
             State::Held { tag, reason } => Self::Held {
                 version: tag.version().to_owned(),
-                refusal: reason == REFUSAL_UNSAVED,
+                key: reason,
             },
             State::Rechecking(tag) => Self::Rechecking {
                 version: tag.version().to_owned(),
@@ -291,7 +279,7 @@ pub(crate) enum UpdateToastKind {
     /// Previous update successfully applied after relaunch; no action button.
     Applied { version: String },
     /// Restart postponed due to unsaved/busy work; dismissing cancels `State::Held`.
-    RestartHeld { version: String, refusal: bool },
+    RestartHeld { version: String, key: &'static str },
     /// Failure with details and copy. `retry` is what its button does: try
     /// again, or open the download page.
     Error {
@@ -1765,8 +1753,8 @@ fn project_panel_status(
             error: false,
             percent: None,
         }),
-        StateSummary::Held { refusal, .. } => Some(PanelStatus {
-            text: strings.text(held_description(*refusal)).to_owned(),
+        StateSummary::Held { key, .. } => Some(PanelStatus {
+            text: strings.text(key).to_owned(),
             detail: None,
             error: true,
             percent: None,
@@ -1980,9 +1968,9 @@ fn project_dialog(
                 close_item(),
             ],
         },
-        StateSummary::Held { refusal, .. } => DialogPresentation {
+        StateSummary::Held { key, .. } => DialogPresentation {
             title: strings.text("updates.restartHeldTitle").to_owned(),
-            description: strings.text(held_description(*refusal)).to_owned(),
+            description: strings.text(key).to_owned(),
             detail: None,
             error: true,
             progress: None,
@@ -2839,7 +2827,7 @@ fn begin_install(cx: &mut App) {
             return;
         }
         if !workspace_settled(cx) {
-            finish_preservation(ticket, false, cx);
+            finish_preservation(ticket, Err(session::restart_hold_key(cx)), cx);
             return;
         }
         session::begin_update_restart(
@@ -2849,28 +2837,31 @@ fn begin_install(cx: &mut App) {
     });
 }
 
-fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &mut App) {
-    let settled = written && workspace_settled(cx) && !session::is_changing(cx);
-    let refusal = cx.global::<Settings>().refusal_unsaved();
-    let result = settled.then_some(()).ok_or_else(|| {
-        let reason = if refusal {
-            REFUSAL_UNSAVED
-        } else {
-            "workspace is still in use"
-        };
-        reason.to_owned()
-    });
-    let (step, held_version) = {
+fn finish_preservation(
+    ticket: updates::PreservationTicket,
+    written: Result<(), &'static str>,
+    cx: &mut App,
+) {
+    let result = match written {
+        Ok(()) if workspace_settled(cx) && !session::is_changing(cx) => Ok(()),
+        _ if cx.global::<Settings>().refusal_unsaved() => Err("errors.settings.refusalNotKept"),
+        Err(key) => Err(key),
+        Ok(()) => Err(session::restart_hold_key(cx)),
+    };
+    let (step, held) = {
         let owner = cx.global_mut::<Owner>();
         let Some(updates) = owner.source.live_mut() else {
             return;
         };
         let step = updates.preservation_finished(ticket, result);
-        let held_version = match updates.state() {
-            State::Held { tag, .. } => Some(tag.version().to_owned()),
+        let held = match updates.state() {
+            State::Held { tag, reason } => Some(UpdateToastKind::RestartHeld {
+                version: tag.version().to_owned(),
+                key: reason,
+            }),
             _ => None,
         };
-        (step, held_version)
+        (step, held)
     };
     match step {
         InstallStep::Stale => return,
@@ -2878,11 +2869,9 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
         InstallStep::Held => {
             session::clear_update_restart(cx);
             session::close_updates_dialog(cx);
-            cx.global_mut::<Owner>()
-                .set_toast(UpdateToastKind::RestartHeld {
-                    version: held_version.unwrap_or_else(|| APP_VERSION.to_owned()),
-                    refusal,
-                });
+            if let Some(toast) = held {
+                cx.global_mut::<Owner>().set_toast(toast);
+            }
             session::present_restart_held(cx);
         }
         InstallStep::Recheck(job) => {
@@ -3856,7 +3845,7 @@ mod tests {
         assert_eq!(
             allowed(State::Held {
                 tag: version.clone(),
-                reason: "note".into()
+                reason: "note"
             }),
             [Command::Cancel]
         );
@@ -3913,6 +3902,10 @@ mod tests {
                 "errors.settings.save",
                 "updates.preparingStatus",
                 "updates.restartHeldDescription",
+                "updates.draftPending",
+                "updates.draftNotKept",
+                "updates.draftOff",
+                "updates.combinePending",
                 "errors.settings.refusalNotKept",
                 "updates.offerDescription",
                 "updates.readyDescription",
@@ -4351,7 +4344,7 @@ mod tests {
             },
             StateSummary::Held {
                 version: "0.1.638".into(),
-                refusal: false,
+                key: "updates.restartHeldDescription",
             },
         ] {
             let ready = project_status(&state, Origin::Manual, false, false, &strings).unwrap();
@@ -4885,14 +4878,14 @@ mod tests {
             test_support::install_mock(
                 StateSummary::Held {
                     version: "0.1.638".into(),
-                    refusal: false,
+                    key: "updates.restartHeldDescription",
                 },
                 cx,
             );
             test_support::emit_toast(
                 UpdateToastKind::RestartHeld {
                     version: "0.1.638".into(),
-                    refusal: false,
+                    key: "updates.restartHeldDescription",
                 },
                 cx,
             );
@@ -5558,7 +5551,7 @@ mod tests {
         let held = project_dialog(
             &StateSummary::Held {
                 version: "0.1.638".into(),
-                refusal: false,
+                key: "updates.restartHeldDescription",
             },
             false,
             false,
