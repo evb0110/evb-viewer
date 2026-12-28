@@ -745,7 +745,12 @@ describe('release policy', () => {
         expect(native.if).toContain("needs.gate.outputs.channel == 'nightly' && github.sha == needs.gate.outputs.target_sha");
         expect(native.if).toContain("needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native'");
         expect(native.if).toContain("needs.gate.outputs.desktop == 'rehearsal' && inputs.native_drill && inputs.dry_run");
-        expect(selected.needs).toEqual(['gate', 'package', 'native_release']);
+        expect(selected.needs).toEqual(['gate', 'package', 'native_release', 'promote_native']);
+        for (const producer of [native, builders]) {
+            expect(producer.if).toContain("inputs.promote_run == ''");
+        }
+        expect(selected.steps[0]?.env?.NATIVE_RESULT).toContain('inputs.promote_run && needs.promote_native.result');
+        expect(selected.steps[0]?.env?.NATIVE_ID).toContain('inputs.promote_run && needs.promote_native.outputs.artifact_id');
         expect(shipping.if).toContain("needs.gate.outputs.desktop == 'electron'");
         for (const job of [shared, selected, workflow.jobs.package_android, finalize]) {
             expect(job.if).toContain("needs.gate.outputs.complete == 'true'");
@@ -911,6 +916,19 @@ ${publicationCheck?.run}`,
                       .join(' ')
                 : 'refused';
         };
+        const promotion = { DRY_RUN: 'false', PROMOTE_RUN: '42', INPUT_CANDIDATE_SHA: '1'.repeat(40) };
+        expect(outputs(promotion)).toBe('desktop=native complete=true tag=v1.2.4 version=1.2.4 drill=false');
+        for (const patch of [
+            { DRY_RUN: 'true' },
+            { PROMOTE_RUN: '42/1' },
+            { STABLE_DESKTOP: 'electron' },
+            { INPUT_CANDIDATE_SHA: '' },
+            { PAIRED_STABLE: 'true' },
+            { EVB_RELEASE_CHANNEL: 'nightly' },
+            { GITHUB_REF_PROTECTED: 'false' },
+        ]) {
+            expect(outputs({ ...promotion, ...patch }), JSON.stringify(patch)).toBe('refused');
+        }
         const pair = { PAIRED_STABLE: 'true', INPUT_CANDIDATE_SHA: '1'.repeat(40) };
         for (const version of ['0.1.1000', '0.2.0']) {
             expect(outputs({ ...pair, INPUT_VERSION: version })).toContain('version=' + version);
@@ -1491,8 +1509,14 @@ ${publicationCheck?.run}`,
         const attestSteps = Object.entries(releaseWorkflow.jobs).flatMap(([jobName, { steps }]) =>
             steps.filter((step) => step.uses?.startsWith('actions/attest-build-provenance@')).map((step) => ({ jobName, step })),
         );
-        expect(attestSteps.map(({ jobName, step }) => `${jobName}: ${step.name}`)).toEqual(['finalize: Attest final release assets']);
-        expect(attestSteps[0]?.step.with).toEqual({ 'subject-path': 'artifacts/*' });
+        expect(attestSteps.map(({ jobName, step }) => `${jobName}: ${step.name}`)).toEqual([
+            'attest_pair: Attest paired desktop archive digests',
+            'finalize: Attest final release assets',
+        ]);
+        expect(releaseWorkflow.jobs.attest_pair?.needs).toEqual(['gate', 'native_release', 'low_native_release']);
+        expect(releaseWorkflow.jobs.promote_native?.permissions).toEqual({ actions: 'read', contents: 'read', attestations: 'read' });
+        expect(attestSteps[0]?.step.with).toEqual({ 'subject-path': '${{ runner.temp }}/paired-stable.json' });
+        expect(attestSteps[1]?.step.with).toEqual({ 'subject-path': 'artifacts/*' });
         expect(finalize?.permissions).toMatchObject({ attestations: 'write', 'id-token': 'write' });
 
         const gateResolveRun = releaseWorkflow.jobs.gate?.steps.find((step) => step.name === 'Resolve and validate tag')?.run ?? '';

@@ -37,6 +37,10 @@ on:
         required: false
         default: false
         type: boolean
+      promote_run:
+        description: Successful paired run ID after operator approval of installed tests. Live native Stable only. Empty rebuilds.
+        type: string
+        required: false
       paired_stable:
         description: Also rehearse outgoing 0.1.999 on the same candidate (native Stable dry run only).
         type: boolean
@@ -113,6 +117,7 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           INPUT_VERSION: ${{ inputs.version }}
+          PROMOTE_RUN: ${{ inputs.promote_run }}
           PAIRED_STABLE: ${{ inputs.paired_stable }}
           DRY_RUN: ${{ inputs.dry_run }}
           NATIVE_DRILL: ${{ inputs.native_drill }}
@@ -167,6 +172,13 @@ jobs:
                   -z "$INPUT_CANDIDATE_SHA" ]] ||
                ! printf '0.1.999\n%s\n' "$INPUT_VERSION" | sort -V -C -u; then
               echo '::error::Paired rehearsals require a native Stable dry run, exact candidate SHA and an incoming version above 0.1.999.'
+              exit 1
+            fi
+          fi
+          if [[ -n "${PROMOTE_RUN:-}" ]]; then
+            if [[ ! "$PROMOTE_RUN" =~ ^[1-9][0-9]*$ || "$desktop" != native || "$EVB_RELEASE_CHANNEL" != stable ||
+                  "$DRY_RUN" != false || -z "$INPUT_CANDIDATE_SHA" || -z "$INPUT_VERSION" ]]; then
+              echo '::error::Promotion requires a paired run ID, live native Stable candidate SHA and version.'
               exit 1
             fi
           fi
@@ -1283,7 +1295,7 @@ jobs:
       ${{ !cancelled() && needs.gate.result == 'success' &&
           needs.gate.outputs.public_release != 'true' &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected &&
-          !inputs.android &&
+          !inputs.android && inputs.promote_run == '' &&
           ((needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native') ||
            (needs.gate.outputs.channel == 'nightly' && github.sha == needs.gate.outputs.target_sha &&
             ((needs.gate.outputs.desktop == 'rehearsal' && inputs.native_drill && inputs.dry_run &&
@@ -1483,7 +1495,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.public_release != 'true' &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected &&
-          !inputs.android && needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native' }}
+          !inputs.android && inputs.promote_run == '' && needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native' }}
     runs-on: macos-15
     permissions: { contents: read }
     timeout-minutes: 60
@@ -1800,6 +1812,7 @@ jobs:
       actions: read
       contents: read
     outputs:
+      archive_digest: ${{ steps.upload.outputs.artifact-digest }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     env:
       JOB_PREFIX: ''
@@ -1921,11 +1934,83 @@ jobs:
       JOB_PREFIX: low_
       EVB_RELEASE_VERSION: '0.1.999'
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+    outputs:
+      archive_digest: ${{ steps.upload.outputs.artifact-digest }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps: *native_release_steps
+
+  attest_pair:
+    name: Attest verified Stable package sets
+    needs: [gate, native_release, low_native_release]
+    if: ${{ success() && inputs.paired_stable && github.sha == needs.gate.outputs.target_sha }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - &promotion_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Bind verified upload IDs and archive digests to this run and attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+          EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+          OUTGOING_DIGEST: ${{ needs.low_native_release.outputs.archive_digest }}
+          INCOMING_DIGEST: ${{ needs.native_release.outputs.archive_digest }}
+          OUTGOING_ID: ${{ needs.low_native_release.outputs.artifact_id }}
+          INCOMING_ID: ${{ needs.native_release.outputs.artifact_id }}
+        run: bash scripts/release/paired-stable.sh seal
+      - name: Attest paired desktop archive digests
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/paired-stable.json
+
+  promote_native:
+    name: Verify and reuse the rehearsed native desktop
+    needs: [gate]
+    if: >-
+      ${{ success() && inputs.promote_run != '' && needs.gate.outputs.public_release != 'true' &&
+          needs.gate.outputs.complete == 'true' && needs.gate.outputs.drill == 'false' &&
+          github.ref == 'refs/heads/main' && github.ref_protected }}
+    runs-on: ubuntu-latest
+    permissions: { actions: read, contents: read, attestations: read }
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      EVB_RELEASE_DESKTOP: native
+      EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+      EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
+    steps:
+      - *promotion_checkout
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Require successful protected rehearsal, matching attestation and exact archive bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAIRED_RUN: ${{ inputs.promote_run }}
+        run: bash scripts/release/paired-stable.sh promote
+      - name: Recheck candidate marker, package sizes and feed hashes
+        run: node scripts/release/assert-final-release-assets.mjs "$RUNNER_TEMP/promoted" "$EVB_RELEASE_VERSION" true
+      - name: Pass verified files to the existing release checks
+        id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: promoted-native-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/promoted/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
   desktop_packages:
     name: Select the complete desktop matrix
-    needs: [gate, package, native_release]
+    needs: [gate, package, native_release, promote_native]
     if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.public_release != 'true' && needs.gate.outputs.complete == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1939,8 +2024,8 @@ jobs:
           DESKTOP: ${{ needs.gate.outputs.desktop }}
           ELECTRON_RESULT: ${{ needs.package.result }}
           MATRIX: ${{ toJSON(needs.package.outputs) }}
-          NATIVE_RESULT: ${{ needs.native_release.result }}
-          NATIVE_ID: ${{ needs.native_release.outputs.artifact_id }}
+          NATIVE_RESULT: ${{ inputs.promote_run && needs.promote_native.result || needs.native_release.result }}
+          NATIVE_ID: ${{ inputs.promote_run && needs.promote_native.outputs.artifact_id || needs.native_release.outputs.artifact_id }}
         shell: bash
         run: |
           set -euo pipefail
