@@ -53,7 +53,7 @@ pub struct Kept {
 }
 
 impl Kept {
-    fn from_notice(notice: KeptOriginal, folder: Option<&Path>, exported: bool) -> Self {
+    pub(super) fn from_notice(notice: KeptOriginal, folder: Option<&Path>, exported: bool) -> Self {
         Self {
             target: notice.original.clone(),
             copy: notice.kept.clone(),
