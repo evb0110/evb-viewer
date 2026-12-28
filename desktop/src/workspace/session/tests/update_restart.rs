@@ -220,6 +220,10 @@ fn unsent_assistant_work_holds_restart(cx: &mut gpui::TestAppContext) {
         [image, hidden_text, cx.read(can_restart)],
         [false, false, true]
     );
+    view.update(|window, cx| {
+        field.update(cx, |field, cx| field.set_text(" ", window, cx));
+    });
+    assert!(cx.read(can_restart), "a blank message cannot be sent");
 }
 
 fn dialogs(cx: &mut gpui::TestAppContext) -> usize {
