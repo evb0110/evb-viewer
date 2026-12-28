@@ -209,6 +209,7 @@ struct ScopeSummary {
 /// Exact scope and document/selection identity displayed on the primary Clean up button.
 #[derive(Clone)]
 pub(super) struct DisplayedRunScope {
+    edits: u64,
     document_id: Option<EntityId>,
     generation: u64,
     total_pages: u32,
@@ -706,6 +707,7 @@ impl Viewer {
         };
 
         let displayed = DisplayedRunScope {
+            edits: self.shared().map_or(0, |s| s.read(cx).scan_edit_generation()),
             document_id: doc_key.document_id,
             generation: doc_key.generation,
             total_pages: doc_key.total_pages,
@@ -1171,6 +1173,7 @@ impl Viewer {
         let current_selected_revision = self.scan.selected.revision();
         if current_doc_id != displayed.document_id
             || current_generation != displayed.generation
+            || self.shared().map_or(0, |s| s.read(cx).scan_edit_generation()) != displayed.edits
             || current_total_pages != displayed.total_pages
             || current_selected_revision != displayed.selected_revision
         {

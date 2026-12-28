@@ -190,6 +190,19 @@ impl OcrBasis {
 /// A scan consumer leases one base of the document's byte generation.
 pub struct ScanBase(ScanBytes);
 
+pub struct ScanEdited {
+    pub path: PathBuf,
+    scratch: Option<engine::Scratch>,
+}
+
+impl Drop for ScanEdited {
+    fn drop(&mut self) {
+        if let Some(scratch) = self.scratch.take() {
+            jobs::files::release_scan_scratch(scratch);
+        }
+    }
+}
+
 enum ScanBytes {
     Working(Option<ReadLease>),
     Private(Pinned),
@@ -214,7 +227,49 @@ impl Drop for ScanBase {
     }
 }
 
-pub(super) type ScanCache = Arc<std::sync::Mutex<Option<Arc<ScanBase>>>>;
+#[derive(Default)]
+struct EditCopy {
+    copy: Option<Arc<ScanEdited>>,
+    retiring: Option<Arc<ScanEdited>>,
+}
+
+type EditSlot = Arc<std::sync::Mutex<EditCopy>>;
+
+#[derive(Default)]
+pub(super) struct ScanState {
+    base: std::sync::Mutex<Option<Arc<ScanBase>>>,
+    current: std::sync::Mutex<Option<(u64, EditSlot)>>,
+    writer: Arc<std::sync::Mutex<()>>,
+}
+
+pub(super) type ScanCache = Arc<ScanState>;
+
+#[derive(Clone)]
+pub(super) struct ScanEdit {
+    slot: EditSlot,
+    writer: Arc<std::sync::Mutex<()>>,
+}
+
+impl ScanEdit {
+    pub(super) fn pin(&self, base: &ScanBase, edits: &super::OutputEdits, stop: &jobs::Stop)
+        -> Result<Arc<ScanEdited>, Error>
+    {
+        let _writer = self.writer.lock().unwrap();
+        let mut copy = self.slot.lock().unwrap();
+        let stale = || Error::new("file-changed", "The edits changed before Scan Cleanup");
+        if stop.stopped() { return Err(stale()); }
+        if let Some(copy) = copy.copy.as_ref() { return Ok(copy.clone()); }
+        if let Some(mut old) = copy.retiring.take()
+            && let Some(old) = Arc::get_mut(&mut old) {
+            drop(old.scratch.take());
+        }
+        let (scratch, path) = edits.apply(base.path(), stop)?;
+        if stop.stopped() { return Err(stale()); }
+        let edited = Arc::new(ScanEdited {path, scratch});
+        copy.copy = Some(edited.clone());
+        Ok(edited)
+    }
+}
 
 /// Frozen request, acquired without asking the source drive on the window thread.
 pub struct ScanRead {
@@ -229,11 +284,22 @@ pub struct ScanRead {
 }
 
 impl ScanRead {
+    /// Admission holds this exact generation, even for a Run waiting for detection.
+    pub(super) fn edit(&self, generation: u64) -> ScanEdit {
+        let mut current = self.cache.current.lock().unwrap();
+        if current.as_ref().is_none_or(|(g, _)| *g != generation) {
+            let retiring = current.take().and_then(|(_, slot)| Arc::try_unwrap(slot).ok())
+                .and_then(|slot| slot.into_inner().ok()).and_then(|old| old.copy.or(old.retiring));
+            *current = Some((generation, Arc::new(std::sync::Mutex::new(EditCopy { copy: None, retiring }))));
+        }
+        ScanEdit { slot: current.as_ref().unwrap().1.clone(), writer: self.cache.writer.clone() }
+    }
+
     /// One copy at a time. Only workers take this lock; old requests keep their
     /// cache and bytes when the document retires its owner.
     pub fn pin(&self, wanted: impl Fn() -> bool) -> Result<Arc<ScanBase>, Error> {
         let changed = || Error::new("file-changed", "The document changed before Scan Cleanup");
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.base.lock().unwrap();
         if !wanted() {
             return Err(changed());
         }
@@ -335,7 +401,7 @@ impl PilotEdit {
         self.document.originals.get().is_some_and(|originals| {
             originals.scan.lock().unwrap().as_ref()
                 .filter(|(g, _)| *g == generation)
-                .is_some_and(|(_, cache)| cache.try_lock().is_ok_and(|base| base.is_some()))
+                .is_some_and(|(_, cache)| cache.base.try_lock().is_ok_and(|base| base.is_some()))
         })
     }
 

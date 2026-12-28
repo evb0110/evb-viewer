@@ -993,10 +993,17 @@ pub fn preview_cleaned(
     request: &PreviewRequest<'_>,
     stop: &Stop,
 ) -> Result<CleanedPreview, Option<engine::Error>> {
+    preview_cleaned_edited(supervisor, owner, request, &request.basis.input, &Value::Null, stop)
+}
+
+pub fn preview_cleaned_edited(
+    supervisor: &Supervisor, owner: OwnerId, request: &PreviewRequest<'_>,
+    input: &Path, edited_pages: &Value, stop: &Stop,
+) -> Result<CleanedPreview, Option<engine::Error>> {
     let records = request
         .records
         .filter(|records| records.fits(request.basis, request.options));
-    let mut inputs = vec![request.basis.input.clone()];
+    let mut inputs = vec![input.to_path_buf()];
     inputs.extend(records.map(|records| records.path().to_path_buf()));
     let protocol = |what: &str| {
         Some(engine::Error::new(
@@ -1007,13 +1014,13 @@ pub fn preview_cleaned(
     let (cleaned, report) = supervisor.run_short(
         Spec {
             owner,
-            job: preview_job_with_detail(
+            job: with_edited_pages(preview_job_with_detail(
                 request.options,
                 records,
                 request.page,
                 "cleaned",
                 request.detail,
-            ),
+            ), edited_pages),
             inputs,
             storage: crate::jobs::Storage::Scratch,
         },
@@ -1046,7 +1053,8 @@ pub fn preview_cleaned(
         let signature = matched_size_signature(request.options);
         match MatchedSizeReview::from_value(&report["matchedSizeReview"]) {
             Some(review) => {
-                if let Some(records) = records {
+                if !edited_pages.as_object().is_some_and(|pages| !pages.is_empty())
+                    && let Some(records) = records {
                     records.keep_matched_size(signature, &review);
                 }
                 Some(review)
@@ -1160,6 +1168,15 @@ pub fn convert_job(options: &Options, records: &Records, pages: Option<&[u32]>) 
     job
 }
 
+fn with_edited_pages(mut job: Value, pages: &Value) -> Value {
+    if pages.as_object().is_some_and(|pages| !pages.is_empty()) {
+        let review = &mut job["options"]["review"];
+        review["editedPages"] = pages.clone();
+        review.as_object_mut().unwrap().remove("matchedPageSize");
+    }
+    job
+}
+
 /// What a cleanup reads: the bytes, the choices, the detection records that fit them, and the pages
 /// (every page when none).
 pub struct Cleanup<'a> {
@@ -1178,6 +1195,22 @@ pub fn convert(
     owner: OwnerId,
     cleanup: Cleanup<'_>,
     stop: &Stop,
+    progress: &mut dyn FnMut(engine::Progress),
+) -> Result<Cleaned, Option<engine::Error>> {
+    convert_with(supervisor, owner, cleanup, None, &Value::Null, stop, progress)
+}
+
+pub fn convert_edited(
+    supervisor: &Supervisor, owner: OwnerId, cleanup: Cleanup<'_>,
+    input: &Path, edited_pages: &Value, stop: &Stop,
+    progress: &mut dyn FnMut(engine::Progress),
+) -> Result<Cleaned, Option<engine::Error>> {
+    convert_with(supervisor, owner, cleanup, Some(input), edited_pages, stop, progress)
+}
+
+fn convert_with(
+    supervisor: &Supervisor, owner: OwnerId, cleanup: Cleanup<'_>,
+    edited: Option<&Path>, edited_pages: &Value, stop: &Stop,
     progress: &mut dyn FnMut(engine::Progress),
 ) -> Result<Cleaned, Option<engine::Error>> {
     let Cleanup {
@@ -1209,14 +1242,15 @@ pub fn convert(
         .map_err(unless_stopped)?;
     #[cfg(test)]
     crate::store::drill::point("scan-input-checked").unwrap();
-    let (_edited, input) = match output_edits {
-        Some(edits) => edits.apply(&input, stop).map_err(unless_stopped)?,
-        None => (None, input),
+    let (_edited, input) = match (edited, output_edits) {
+        (Some(edited), _) => (None, edited.to_path_buf()),
+        (None, Some(edits)) => edits.apply(&input, stop).map_err(unless_stopped)?,
+        _ => (None, input),
     };
     let (output, report) = supervisor.run_with_progress(
         Spec {
             owner,
-            job: convert_job(options, records, pages),
+            job: with_edited_pages(convert_job(options, records, pages), edited_pages),
             inputs: vec![input, records.path().to_path_buf()],
             storage: profile.map_or(jobs::Storage::Resume, |(root, action)| {
                 jobs::Storage::Result(root, action)

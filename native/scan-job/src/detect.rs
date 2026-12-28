@@ -79,6 +79,9 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
             continue;
         };
         let region = &out["sourceRegion"];
+        if w > 0. && h > 0. {
+            plan["outputs"][half]["leaf"] = json!([num(&region["xPx"])/w, num(&region["yPx"])/h, num(&region["widthPx"])/w, num(&region["heightPx"])/h]);
+        }
         let annotated = annotations.iter().any(|&[l, t, r, b]| {
             let x = num(&region["xPx"]);
             let y = num(&region["yPx"]);
@@ -123,19 +126,7 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
                 // The crop the pages get (`CleanupOptions::content_over_annotations`).
                 let leaf = [num(&region["xPx"]) / w, num(&region["yPx"]) / h];
                 let size = [num(&region["widthPx"]) / w, num(&region["heightPx"]) / h];
-                let whole = annotations.iter().fold(printed, |whole, mark| {
-                    let on_leaf = |i: usize| (mark[i] - leaf[i % 2]).clamp(0., size[i % 2]);
-                    let [l, t, r, b] = [0, 1, 2, 3].map(on_leaf);
-                    if r <= l || b <= t {
-                        return whole;
-                    }
-                    [
-                        whole[0].min(l),
-                        whole[1].min(t),
-                        whole[2].max(r),
-                        whole[3].max(b),
-                    ]
-                });
+                let whole = evb_scan_cleanup::annotation_bounds(printed, [leaf[0], leaf[1], size[0], size[1]], annotations.iter().copied()).unwrap_or(printed);
                 plan["outputs"][half]["contentBox"] = area(whole);
                 if whole != printed {
                     plan["outputs"][half]["printedContentBox"] = area(printed);

@@ -42,6 +42,7 @@ pub use pages::Forgotten;
 pub use protected::{Original, find_prepared, prepared};
 #[path = "document_scan.rs"]
 mod scan;
+pub(crate) use scan::failure as scan_failure;
 
 /// Up to this size a PDF is read whole when it opens, to know a touched file from a rewritten one. Larger
 /// local files also get a whole read when their change time is too recent to trust.
@@ -1180,7 +1181,9 @@ impl SharedDocument {
         {
             edits.keep_saves_of(current);
         }
+        let changed_edits = self.edits.as_ref().map(PilotEdit::generation) != Some(edits.generation());
         self.edits = Some(edits);
+        if changed_edits { self.scan.retire_edit_sizes(); }
         if changed_bytes || switched_working || replaced_store {
             let map = movement.as_ref().and_then(|(moved, _)| moved.as_deref());
             self.advance_generation(map);

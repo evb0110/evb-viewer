@@ -48,7 +48,8 @@ impl<'a> Cache<'a> {
         let file = &source.file;
         if count == 0
             || count as usize > preferences::DOCUMENT_MAX_PAGES
-            || basis.file_revision.as_ref()? != &file.revision
+            || basis.file_revision.as_ref().is_some_and(|revision| revision != &file.revision)
+            || (basis.file_revision.is_none() && basis.copy_of.is_none())
         {
             return None;
         }
@@ -251,6 +252,20 @@ mod tests {
             restored.review(&options)["matchedPageSize"],
             json!({"widthPoints":400., "heightPoints":600., "croppedMarginScale":2.5})
         );
+        // A verified copy gets a fresh file identity but keeps the content key.
+        let private = profile.join("reopened-private.pdf");
+        fs::copy(&basis.input, &private).unwrap();
+        let pinned = basis.on_base(&private);
+        let reopened = job::detect(
+            &next, 1, pinned.clone(), &gray, &jobs::Stop::default(),
+            Some(source(&pinned, 1)), &mut |_, _| {},
+        ).unwrap();
+        assert_eq!(fs::read(reopened.path()).unwrap(), bytes);
+        assert!(reopened.fits(&pinned, &gray));
+        fs::write(&private, b"other").unwrap();
+        let changed = source(&pinned, 1);
+        assert!(Cache::open(&changed, &pinned, &next).unwrap()
+            .restore(&next, &pinned, &gray).is_none());
         let miss = |basis: &Basis, options: &Options, count| {
             let file = source(basis, count);
             let cache = Cache::open(&file, basis, &next).unwrap();

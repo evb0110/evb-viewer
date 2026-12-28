@@ -138,7 +138,7 @@ fn start_error(error: &std::io::Error) -> &'static str {
 }
 
 /// The interface key for why a cleanup failed (`formatScanCleanupErrorByCode`, as far as the engine says).
-fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
+pub(crate) fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
     if let Some(key) = crate::shell::catalog::disk_full_key(error) {
         return key;
     }
@@ -210,7 +210,7 @@ impl SharedDocument {
             return Err("scanCleanup.documentChangedBeforeRun");
         }
         let edits = self.edits.clone().ok_or("scanCleanup.noDocument")?;
-        let output_edits = edits.output_edits(page_boxes);
+        let output_edits = edits.output_edits(page_boxes).for_scan(&lease);
         let supervisor = jobs::app().map_err(|error| {
             crate::app_log::error(&format!(
                 "cannot start scan cleanup (job supervisor): {error}"
@@ -314,22 +314,29 @@ impl SharedDocument {
             let id = format!("finished-{}", crate::store::fsio::random_uuid());
             let action = json!({"id":id,"kind":"scan-convert","name":name,"revision":basis.file_revision,
                 "generation":generation,"copyOf":basis.copy_of,"partial":partial});
+            let mut writer_detail = None;
             let cleaned = (|| {
                 let base = lease.pin(|| !stop.stopped()).map_err(|error| {
                     (!stop.stopped()).then_some(error)
                 })?;
+                let edited = output_edits.scan_copy(&base, &stop).map_err(|error| {
+                    writer_detail = Some(error.message.clone());
+                    (!stop.stopped()).then_some(error)
+                })?;
                 let basis = basis.on_base(base.path());
-                job::convert(
+                job::convert_edited(
                     &supervisor,
                     owner,
                     job::Cleanup {
                         profile: profile.map(|root| (root, action)),
                         basis: &basis,
-                        output_edits: Some(&output_edits),
+                        output_edits: None,
                         options: &options,
                         records: &records,
                         pages: pages.as_deref(),
                     },
+                    &edited.path,
+                    &output_edits.edited_pages(),
                     &stop,
                     &mut |update| {
                         let _ = progress.unbounded_send(Ran::Progress(update));
@@ -358,7 +365,7 @@ impl SharedDocument {
                     ));
                     Err(RunEnd::Failed(
                         failure(&error, &options),
-                        failure_detail(&error),
+                        writer_detail.or_else(|| failure_detail(&error)),
                     ))
                 }
             };
@@ -593,6 +600,17 @@ impl SharedDocument {
         }
     }
 
+    pub fn scan_edit_generation(&self) -> u64 {
+        self.edits.as_ref().map_or(0, |edits| edits.generation())
+    }
+
+    pub fn scan_preview_input(&self, edits: u64) -> Option<(Basis, ScanRead, crate::pilot_edit::OutputEdits)> {
+        let edit = self.edits.as_ref().filter(|e| e.generation() == edits)?;
+        let (basis, lease) = self.scan_basis()?;
+        let snapshot = edit.output_edits(self.pages.clone()).for_scan(&lease);
+        Some((basis, lease, snapshot))
+    }
+
     /// The bytes a scan job reads now, with the lease that keeps them while it runs.
     pub fn scan_basis(&self) -> Option<(Basis, ScanRead)> {
         let read = self.edits.as_ref()?.scan_read(self.generation);
@@ -619,8 +637,8 @@ impl SharedDocument {
         let Ok(supervisor) = jobs::app() else {
             return;
         };
-        // Persistent detection used the live pathname as its proof. The
-        // private base has a separate lifetime; do not restore that cache here.
+        let profile = (!self.protected && basis.file_revision.is_some())
+            .then(|| session::profile(cx)).flatten();
         let options = self.scan.detection_options(self.generation).clone();
         let detecting = self.scan.begin(basis.clone(), pages);
         let (serial, stop) = (detecting.serial, detecting.stop.clone());
@@ -650,13 +668,16 @@ impl SharedDocument {
                 // The base is available to both previews before detection reads
                 // the rest of the book.
                 let _ = progress.unbounded_send(Event::BaseReady);
+                let source = profile.and_then(|profile| Some(job::DetectionSource {
+                    profile, count: pages, file: FileId::of(base.path())?, sha256: None,
+                }));
                 job::detect(
                     &supervisor,
                     owner,
                     basis.on_base(base.path()),
                     &options,
                     &stop,
-                    None,
+                    source,
                     &mut |d, t| {
                         let _ = progress.unbounded_send(Event::Progress(d, t));
                     },

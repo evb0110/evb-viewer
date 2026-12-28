@@ -4659,6 +4659,72 @@ fn scan_read_leases_one_proven_base_across_requests_and_replacement() {
 }
 
 #[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn scan_edited_copy_is_leased_once_per_accepted_generation() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source.pdf");
+    std::fs::write(&source, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(source, None);
+    edits.import(Vec::new(), &revision).unwrap();
+    edits.remember_content(u64::MAX);
+    let page = PageBox { view_box: [0., 0., 595., 842.], rotation: 0, user_unit: 1. };
+    let pages: Arc<[PageBox]> = [page].into();
+    let read = edits.scan_read(0);
+    let base = read.pin(|| true).unwrap();
+    let no_edits = edits.output_edits(pages.clone()).for_scan(&read);
+    let stop = jobs::Stop::default();
+    assert_eq!(no_edits.scan_copy(&base, &stop).unwrap().path, base.path());
+    let mut note = NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+    note.text = "accepted".into();
+    edits.accept_sticky(note).unwrap();
+    let queued_run = edits.output_edits(pages.clone()).for_scan(&read);
+    let other_window = edits.clone().scan_read(0);
+    let first_preview = edits.output_edits(pages.clone()).for_scan(&other_window);
+    let first = first_preview.scan_copy(&base, &stop).unwrap();
+    let second = queued_run.scan_copy(&base, &stop).unwrap();
+    assert_ne!(first.path, base.path());
+    assert!(Arc::ptr_eq(&first, &second));
+    let mut typed = NoteDraft::sticky(0, page, [80., 150.], "#ffd400").unwrap();
+    typed.text = "typing".into();
+    let during_typing = edits.output_edits(pages.clone()).for_scan(&read);
+    assert!(Arc::ptr_eq(&first, &during_typing.scan_copy(&base, &stop).unwrap()));
+    edits.accept_sticky(typed).unwrap();
+    let changed = edits.output_edits(pages).for_scan(&read);
+    let new = changed.scan_copy(&base, &stop).unwrap();
+    assert_ne!(new.path, first.path);
+    assert!(Arc::ptr_eq(&first, &queued_run.scan_copy(&base, &stop).unwrap()));
+    // Closing the document drops its copy owner, but admitted Run and preview readers keep theirs.
+    edits.release_scan_base();
+    drop((edits, read, other_window, no_edits, first_preview, during_typing, changed, new, second));
+    assert!(first.path.exists());
+    assert!(queued_run.scan_copy(&base, &stop).unwrap().path.exists());
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn scan_preview_and_run_get_the_same_writer_refusal() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("broken.pdf");
+    std::fs::write(&source, ORIGINAL).unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(source, None);
+    edits.import(Vec::new(), &revision).unwrap();
+    edits.remember_content(u64::MAX);
+    let p = page();
+    let mut note = NoteDraft::sticky(0, p, [30., 50.], "#ffd400").unwrap();
+    note.text = "requires a writer".into();
+    edits.accept_sticky(note).unwrap();
+    let read = edits.scan_read(0);
+    let base = read.pin(|| true).unwrap();
+    let frozen = || edits.output_edits([p].into()).for_scan(&read);
+    let stop = jobs::Stop::default();
+    let one = frozen().scan_copy(&base, &stop).err().expect("writer refuses damaged input");
+    let two = frozen().scan_copy(&base, &stop).err().expect("Run must also refuse");
+    assert_eq!((one.code, one.message), (two.code, two.message));
+}
+
+#[test]
 fn scan_read_never_falls_back_to_a_live_file_when_cancelled_or_full() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source.pdf");

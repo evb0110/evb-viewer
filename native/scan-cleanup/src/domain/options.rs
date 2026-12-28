@@ -4,6 +4,33 @@ use crate::text_tone::TextToneDiagnostics;
 use scan_primitives::Rect;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+/// Extend leaf-local edges over visible page marks, in the caller's units.
+/// The leaf is [x, y, width, height]. Marks and content are [left, top, right, bottom].
+pub fn annotation_bounds(
+    content: [f64; 4],
+    [x, y, w, h]: [f64; 4],
+    marks: impl Iterator<Item = [f64; 4]>,
+) -> Option<[f64; 4]> {
+    marks.fold(None, |area, [l, t, r, b]| {
+        let (l, t, r, b) = (
+            (l - x).max(0.),
+            (t - y).max(0.),
+            (r - x).min(w),
+            (b - y).min(h),
+        );
+        if r <= l || b <= t {
+            return area;
+        }
+        let area = area.unwrap_or(content);
+        Some([
+            area[0].min(l),
+            area[1].min(t),
+            area[2].max(r),
+            area[3].max(b),
+        ])
+    })
+}
+
 pub const DEFAULT_MAX_PIXELS: u64 = 160_000_000;
 pub const DEFAULT_MAX_DIMENSION: u32 = 40_000;
 pub const MIN_THICKNESS: i8 = -5;
@@ -1392,23 +1419,17 @@ impl CleanupOptions {
         if (self.resolved_manual_content_for(half, full_width, full_height)).is_some() {
             return content;
         }
-        self.annotation_rects.iter().fold(content, |content, rect| {
-            let left = (rect.x * full_width as f64 - region.x).max(0.0);
-            let top = (rect.y * full_height as f64 - region.y).max(0.0);
-            let right = ((rect.x + rect.width) * full_width as f64 - region.x).min(region.width);
-            let bottom =
-                ((rect.y + rect.height) * full_height as f64 - region.y).min(region.height);
-            if right <= left || bottom <= top {
-                return content;
-            }
-            let (x, y) = (content.x.min(left), content.y.min(top));
-            Rect::new(
-                x,
-                y,
-                content.right().max(right) - x,
-                content.bottom().max(bottom) - y,
-            )
-        })
+        let (w, h) = (full_width as f64, full_height as f64);
+        let Some([x, y, r, b]) = annotation_bounds(
+            [content.x, content.y, content.right(), content.bottom()],
+            [region.x, region.y, region.width, region.height],
+            self.annotation_rects
+                .iter()
+                .map(|m| [m.x * w, m.y * h, (m.x + m.width) * w, (m.y + m.height) * h]),
+        ) else {
+            return content;
+        };
+        Rect::new(x, y, r - x, b - y)
     }
 
     /// Whether the operator placed a manual content box, manual picture/fill

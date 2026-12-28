@@ -534,6 +534,17 @@ pub(crate) fn release_scan_lease(lease: crate::store::lease::ReadLease) {
     submit(&LANES, lane, Box::new(move || drop(lease)));
 }
 
+/// An edited scan copy can also be retired from the window thread.
+pub(crate) fn release_scan_scratch(scratch: crate::engine::Scratch) {
+    let lane = Lane::Folder(scratch.path().to_owned());
+    #[cfg(test)]
+    if let Some(lanes) = TEST_LANES.with(std::cell::Cell::get) {
+        submit(lanes, lane, Box::new(move || drop(scratch)));
+        return;
+    }
+    submit(&LANES, lane, Box::new(move || drop(scratch)));
+}
+
 /// Whether the drive of `file` says anything about it within `limit`.
 pub(crate) async fn answers(file: &Path, limit: Duration, executor: &BackgroundExecutor) -> bool {
     let path = file.to_owned();
