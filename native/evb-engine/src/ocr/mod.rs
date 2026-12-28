@@ -1154,13 +1154,19 @@ fn run_existing_text_selection(
 ) -> Result<(Vec<PolicyPageRequest>, PageOutcomes)> {
     let page_numbers: Vec<u32> = requested.iter().map(|p| p.page_number).collect();
     let mut scans = HashMap::new();
+    let mut replacements = HashMap::new();
     let mut visibility_map: HashMap<u32, Visibility> =
         match pdf.inspect_text_visibility(&page_numbers) {
             Ok(pages) => pages
                 .into_iter()
                 .map(|p: PageVisibility| {
                     if let Some(regions) = p.scans {
-                        scans.insert(p.page_number, regions);
+                        let target = if p.evb_ocr_layer {
+                            &mut replacements
+                        } else {
+                            &mut scans
+                        };
+                        target.insert(p.page_number, regions);
                     }
                     (
                         p.page_number,
@@ -1172,6 +1178,7 @@ fn run_existing_text_selection(
                             unsupported: p.unsupported,
                             image_coverage: p.image_coverage,
                             uncovered_scan: false,
+                            replacement_text: None,
                             bitonal_image_coverage: p.bitonal_image_coverage,
                         },
                     )
@@ -1226,17 +1233,21 @@ fn run_existing_text_selection(
         }
     }
 
-    let mut text_boxes = if fresh_hybrid.is_empty() {
-        HashMap::new()
-    } else {
-        pdf.probe_painted_text_boxes(None, &fresh_hybrid)
-            .unwrap_or_default()
-    };
+    let mut text_boxes = pdf
+        .probe_painted_text_boxes(None, &fresh_hybrid, &HashMap::new())
+        .unwrap_or_default()
+        .boxes;
 
     let mut boxes_after_strip = |pages: &[u32]| -> Result<()> {
         let increment =
             pdf.strip_evb_ocr_increment(pages, strip_hidden_mode(supersession_policy))?;
-        text_boxes.extend(pdf.probe_painted_text_boxes(Some(&increment), pages)?);
+        let painted = pdf.probe_painted_text_boxes(Some(&increment), pages, &replacements)?;
+        text_boxes.extend(painted.boxes);
+        for (n, text) in painted.beside_scan {
+            if let Some(v) = visibility_map.get_mut(&n) {
+                v.replacement_text = Some(text);
+            }
+        }
         Ok(())
     };
     if !repeat_hybrid.is_empty() && boxes_after_strip(&repeat_hybrid).is_err() {

@@ -11,6 +11,8 @@ pub struct Visibility {
     pub image_coverage: f64,
     #[serde(skip)]
     pub uncovered_scan: bool,
+    #[serde(skip)]
+    pub replacement_text: Option<String>,
     pub bitonal_image_coverage: f64,
 }
 
@@ -118,6 +120,11 @@ pub fn classify(text: &str, v: &Visibility, languages: &[String]) -> Classificat
             ForeignHiddenOcr
         };
     }
+    classify_print(text, v)
+}
+
+fn classify_print(text: &str, v: &Visibility) -> Classification {
+    use Classification::*;
     let n: usize = text
         .chars()
         .filter(|&c| !c.is_whitespace() && c != '\u{feff}')
@@ -264,8 +271,12 @@ pub fn select(mut input: SelectionInput) -> Selection {
                         if !b.is_empty() {
                             page.painted_text_boxes = b;
                             page.partly_readable = unreadable.is_some();
-                            if v.uncovered_scan {
-                                let class = classify(text, v, &page.languages);
+                            if let Some(print) = v
+                                .replacement_text
+                                .as_deref()
+                                .or(v.uncovered_scan.then_some(text))
+                            {
+                                let class = classify_print(print, v);
                                 page.picture_only = matches!(class, Classification::NativeText);
                             }
                         }

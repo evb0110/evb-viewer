@@ -1299,7 +1299,7 @@ fn inspect_page_text_visibility(
     let image_coverage = coverage_fraction(&images);
     let bitonal_image_coverage = coverage_fraction(&scan_rects(bitonal_image_tiles));
     let scans = visible
-        .filter(|_| painted_text && !scan.hidden && !evb_ocr_layer && image_coverage >= 0.25)
+        .filter(|_| painted_text && !scan.hidden && image_coverage >= 0.25)
         .and_then(|v| {
             let images: Vec<_> = images
                 .iter()

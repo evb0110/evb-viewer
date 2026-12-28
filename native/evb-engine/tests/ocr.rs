@@ -1787,3 +1787,53 @@ fn a_scanned_letter_beside_long_typed_notes_is_selected() {
         }
     }
 }
+
+#[test]
+fn replacing_our_layer_keeps_the_same_lines_beside_typed_commentary() {
+    use OcrSupersessionPolicy::{MissingOnly, ReplaceAll, ReplaceEvb};
+    let Some(eng) = read_model("eng") else { return };
+    // Rasterize the letter, including an isolated row of punctuation.
+    let letter = image_page_pdf(
+        &[],
+        "BT /F 18 Tf 60 742 Td 36 TL \
+        (Dear colleagues,) Tj T* (The shipment arrived safely today.) Tj T* \
+        (--- *** --- *** --- *** --- *** ---) Tj T* (Please check the ledger.) Tj T* \
+        (| @ | > < | + | = | # | ~ | % |) Tj T* (Enclosed are some details.) Tj T* \
+        (.... / .... / .... / ....) Tj T* (The last train leaves at noon.) Tj T* \
+        (Yours sincerely, Helen) Tj ET",
+        None,
+    );
+    let source = MemoryHost::new(vec![letter], 1);
+    let (w, h, rgb) = OcrPdfSession::open(&source)
+        .unwrap()
+        .prepare_page_raster(1, 144.)
+        .unwrap()
+        .into_rgb()
+        .unwrap();
+    let notes =
+        "(The committee met on the first Monday to examine the original letter.) Tj T* ".repeat(8);
+    let content = format!("q 612 0 0 396 0 0 cm /I Do Q BT /F 11 Tf 30 740 Td 16 TL {notes} ET");
+    let mut pdf = image_page_pdf(&[("I", w as u32, (h / 2) as u32)], &content, None);
+    let start = pdf.windows(32).position(|s| s == [200; 32]).unwrap();
+    for (pixel, sample) in pdf[start..start + w * (h / 2)]
+        .iter_mut()
+        .zip(rgb.chunks_exact(3))
+    {
+        *pixel = sample[0];
+    }
+    let recognize = |bytes, policy| {
+        let host = MemoryHost::new(vec![bytes, eng.clone()], 1);
+        let report = run(&host, &incomplete_text_options(policy, false)).unwrap();
+        assert_eq!(report.outcome, OcrOutcome::Written, "{policy:?} {report:?}");
+        let cp: OcrCheckpoint =
+            serde_json::from_slice(&host.scratch_bytes("page-1.json").unwrap()).unwrap();
+        (host.output().unwrap(), cp.text)
+    };
+    let (written, first) = recognize(pdf, MissingOnly);
+    assert!(
+        first.contains("ledger") && first.lines().all(|l| l.contains(char::is_alphanumeric)),
+        "{first}"
+    );
+    let repeated = [ReplaceEvb, ReplaceAll].map(|policy| recognize(written.clone(), policy).1);
+    assert_eq!(repeated, [first.clone(), first]);
+}

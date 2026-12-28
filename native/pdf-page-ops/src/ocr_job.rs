@@ -236,6 +236,12 @@ struct TextContentResponse {
     unmapped_glyphs: usize,
 }
 
+#[derive(Default)]
+pub struct PaintedText {
+    pub boxes: HashMap<u32, Vec<[f64; 4]>>,
+    pub beside_scan: HashMap<u32, String>,
+}
+
 /// The text a page already has, as OCR has to judge it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExistingText {
@@ -428,11 +434,9 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
         &mut self,
         increment: Option<&[u8]>,
         page_numbers: &[u32],
-    ) -> Result<HashMap<u32, Vec<[f64; 4]>>> {
-        if page_numbers.is_empty() {
-            return Ok(HashMap::new());
-        }
-        let mut out = HashMap::with_capacity(page_numbers.len());
+        scans: &HashMap<u32, ScanRegions>,
+    ) -> Result<PaintedText> {
+        let mut out = PaintedText::default();
         match increment {
             Some(inc) if !inc.is_empty() => {
                 let total_len = self
@@ -447,10 +451,16 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
                     },
                     total_len,
                 )?;
-                collect_painted_boxes(&mut reader, self.page_count, page_numbers, &mut out);
+                collect_painted_boxes(&mut reader, self.page_count, page_numbers, scans, &mut out);
             }
             _ => {
-                collect_painted_boxes(&mut self.viewer, self.page_count, page_numbers, &mut out);
+                collect_painted_boxes(
+                    &mut self.viewer,
+                    self.page_count,
+                    page_numbers,
+                    scans,
+                    &mut out,
+                );
             }
         }
         Ok(out)
@@ -809,7 +819,8 @@ fn collect_painted_boxes<S: ByteSource>(
     reader: &mut ViewerSourceSession<S>,
     page_count: u32,
     page_numbers: &[u32],
-    out: &mut HashMap<u32, Vec<[f64; 4]>>,
+    scans: &HashMap<u32, ScanRegions>,
+    out: &mut PaintedText,
 ) {
     let complete = TextOptions::default();
     // Glyphs without a known character may still be read through /ActualText,
@@ -840,7 +851,15 @@ fn collect_painted_boxes<S: ByteSource>(
             continue;
         };
         if let Some(boxes) = project_painted_boxes(&page, &content) {
-            out.insert(page_number, boxes);
+            if !content.has_unmapped_text
+                && scans
+                    .get(&page_number)
+                    .is_some_and(|s| s.uncovered(&content))
+            {
+                out.beside_scan
+                    .insert(page_number, concat_text_items(&content));
+            }
+            out.boxes.insert(page_number, boxes);
         }
     }
 }
