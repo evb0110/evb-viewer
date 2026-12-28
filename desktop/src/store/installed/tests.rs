@@ -1972,6 +1972,42 @@ fn told_folders(copy: &Copy) -> Vec<String> {
     left_out::untold(&copy.root).notices(&copy.root, &strings)
 }
 
+thread_local! {
+    static STORE_WAITS: std::cell::RefCell<Option<Vec<u64>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn record_store_wait(ms: u64) -> bool {
+    STORE_WAITS.with_borrow_mut(|waits| {
+        let Some(waits) = waits else { return false };
+        waits.push(ms);
+        true
+    })
+}
+
+fn start_with_denials(copy: &Copy, failures: usize, expected: &[u64]) -> BTreeSet<String> {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            hooks::clear();
+            STORE_WAITS.take();
+        }
+    }
+
+    let _reset = Reset;
+    STORE_WAITS.set(Some(Vec::new()));
+    let attempts = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = attempts.clone();
+    let mut refuse = denied(failures);
+    hooks::on("store-read", move || {
+        count.set(count.get() + 1);
+        refuse()
+    });
+    let refused = copy.start().unwrap().0;
+    assert_eq!(attempts.get(), expected.len() + 1);
+    assert_eq!(STORE_WAITS.take().unwrap(), expected);
+    refused
+}
+
 /// A store with work that the last start could not read, and its files.
 fn set_aside_store() -> (Copy, std::collections::BTreeMap<PathBuf, Vec<u8>>) {
     let copy = Copy::new();
@@ -1979,9 +2015,7 @@ fn set_aside_store() -> (Copy, std::collections::BTreeMap<PathBuf, Vec<u8>>) {
     copy.window("one", &["book"]);
     fs::create_dir(copy.root.join("signed-originals")).unwrap();
     let before = copy.files();
-    hooks::on("store-read", denied(usize::MAX));
-    assert!(copy.start().unwrap().0.is_empty());
-    hooks::clear();
+    assert!(start_with_denials(&copy, usize::MAX, &[100, 200, 300, 400, 500, 500]).is_empty());
     assert!(copy.files().is_empty());
     assert_eq!(stores_beside(&copy).len(), 1);
     (copy, before)
@@ -2005,9 +2039,15 @@ fn a_passing_read_error_sets_nothing_aside() {
         "store-record-read",
         "left-out-read",
     ] {
-        hooks::on(point, denied(3));
-        let refused = copy.start().unwrap().0;
-        hooks::clear();
+        let refused = if point == "store-read" {
+            start_with_denials(&copy, 3, &[100, 200, 300])
+        } else {
+            // Exercise the real scheduler for the other read failures.
+            hooks::on(point, denied(3));
+            let refused = copy.start().unwrap().0;
+            hooks::clear();
+            refused
+        };
         assert!(refused.is_empty(), "{point}: {refused:?}");
         assert_eq!(copy.files(), before, "{point}");
         assert!(stores_beside(&copy).is_empty(), "{point}");

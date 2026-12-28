@@ -4012,6 +4012,8 @@ mod tests {
         }
     }
 
+    // Windows refuses to move a folder with an open file in it, so it cannot act out a lost drive this way.
+    #[cfg(not(windows))]
     #[gpui::test]
     fn unavailable_review_blocks_run_and_retry_restores_the_exclusion(
         cx: &mut gpui::TestAppContext,
