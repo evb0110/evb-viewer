@@ -233,6 +233,7 @@ pub struct ViewState {
     search: Option<super::find::Repeat>,
     /// The scan cleanup workspace stands in for the pages (`surfaceMode: 'scan-cleanup'`).
     scan: bool,
+    scan_transfer: Option<super::scan::Transfer>,
     scan_review: Option<ScanCheckpoint>,
 }
 
@@ -326,6 +327,7 @@ impl ViewState {
             search: None,
             scan_review: tab.scan_review.clone(),
             scan: tab.surface_mode.as_deref() == Some("scan-cleanup"),
+            scan_transfer: None,
         }
     }
 
@@ -342,6 +344,7 @@ impl ViewState {
             sidebar: None,
             search: None,
             scan: false,
+            scan_transfer: None,
             scan_review: None,
         }
     }
@@ -1522,6 +1525,7 @@ impl Viewer {
                 .map(|s| (s.open, s.text.clone(), s.selected, s.panel, s.search_scope)),
             search: None,
             scan: self.scan_open(),
+            scan_transfer: None,
             scan_review: None,
         }
     }
@@ -1548,6 +1552,9 @@ impl Viewer {
         if self.document.is_some() {
             let mut seed = self.document_seed(true, cx)?;
             seed.tab_id = Some(self.tab.id.clone());
+            if let Some(view) = &mut seed.view {
+                view.scan_transfer = self.scan_transfer();
+            }
             seed.export_outcome = self.export.outcome.clone();
             seed.holders = self.tab.holders;
             return Some(seed);
@@ -1991,7 +1998,7 @@ impl Viewer {
             self.right_to_left = view.right_to_left;
             self.tab.anchor = view.anchor;
             if view.scan {
-                self.scan_restore(cx);
+                self.scan_restore(view.scan_transfer, cx);
             }
             if let Some((open, text, selected, panel, scope)) = view.sidebar {
                 match &mut self.tab.sidebar {

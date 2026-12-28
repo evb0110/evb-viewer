@@ -435,6 +435,18 @@ pub(super) enum SettingsTab {
     Page,
 }
 
+/// The scan workspace's position carried by a live tab transfer only.
+#[derive(Clone)]
+pub(super) struct Transfer {
+    page: u32,
+    selected: SelectedPages,
+    anchor: Option<u32>,
+    scope: EditScope,
+    settings_tab: SettingsTab,
+    preview_view_mode: PreviewViewMode,
+    auto_switch_to_cleaned: bool,
+}
+
 pub(super) struct Workspace {
     open: bool,
     focus: Option<FocusHandle>,
@@ -878,8 +890,20 @@ impl Viewer {
         })
     }
 
+    pub(super) fn scan_transfer(&self) -> Option<Transfer> {
+        self.scan.open.then(|| Transfer {
+            page: self.scan.page,
+            selected: self.scan.selected.clone(),
+            anchor: self.scan.anchor,
+            scope: self.scan.scope,
+            settings_tab: self.scan.settings_tab,
+            preview_view_mode: self.scan.preview_view_mode,
+            auto_switch_to_cleaned: self.scan.auto_switch_to_cleaned,
+        })
+    }
+
     /// Opens the workspace a checkpoint or a moved view names, without taking the keyboard.
-    pub(super) fn scan_restore(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn scan_restore(&mut self, transfer: Option<Transfer>, cx: &mut Context<Self>) {
         if self.scan.open {
             return;
         }
@@ -898,6 +922,15 @@ impl Viewer {
             anchor: Some(page),
             ..Default::default()
         };
+        if let Some(transfer) = transfer {
+            self.scan.page = transfer.page;
+            self.scan.selected = transfer.selected;
+            self.scan.anchor = transfer.anchor;
+            self.scan.scope = transfer.scope;
+            self.scan.settings_tab = transfer.settings_tab;
+            self.scan.preview_view_mode = transfer.preview_view_mode;
+            self.scan.auto_switch_to_cleaned = transfer.auto_switch_to_cleaned;
+        }
         self.scan_sync_loading_original(cx);
         self.scan_refresh_preview(cx);
         let pages = self.pages().len() as u32;
@@ -2756,6 +2789,41 @@ mod tests {
                 );
             }
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn moved_scan_tab_keeps_its_selection_and_preview_mode(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::tab::tests::{test_options, uneditable_tab};
+
+        let (dir, view, cx) = uneditable_tab("scan-transfer-position", cx);
+        let moved = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan.page = 3;
+                viewer.scan.selected.replace(BTreeSet::from([2, 3]));
+                viewer.scan.anchor = Some(2);
+                viewer.scan.scope = EditScope::Selected;
+                viewer.scan.settings_tab = SettingsTab::Page;
+                viewer.scan_set_preview_view_mode(PreviewViewMode::Cleaned, cx);
+                assert_eq!(viewer.page, 1);
+            });
+            let seed = view.read(cx).snapshot(cx).expect("movable scan tab");
+            cx.new(|cx| Viewer::tab(test_options(), seed, window, cx))
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = moved.read(cx);
+            assert!(viewer.scan.open);
+            assert_eq!(viewer.page, 1);
+            assert_eq!(viewer.scan.page, 3);
+            assert_eq!(viewer.scan.selected, BTreeSet::from([2, 3]));
+            assert_eq!(viewer.scan.anchor, Some(2));
+            assert_eq!(viewer.scan.scope, EditScope::Selected);
+            assert_eq!(viewer.scan.settings_tab, SettingsTab::Page);
+            assert_eq!(viewer.scan.preview_view_mode, PreviewViewMode::Cleaned);
+            assert!(!viewer.scan.auto_switch_to_cleaned);
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
