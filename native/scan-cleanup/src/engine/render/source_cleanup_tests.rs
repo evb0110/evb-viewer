@@ -2543,3 +2543,58 @@ fn thin_round_seals_survive_bw_without_restoring_scanner_outlines() {
         }
     }
 }
+
+#[test]
+fn isolated_punch_hole_shadows_stay_removed_on_clean_paper() {
+    // A narrow text column leaves both margins free of nearby ink that
+    // might otherwise anchor a shadow. The right ring has a darker side.
+    for dpi in [100usize, 150, 300] {
+        let px = |mm: f64| (mm * dpi as f64 / 25.4).round() as usize;
+        let (w, h) = (7 * dpi, 8 * dpi);
+        let mut page = GrayImage::new(w, h, 248);
+        for y in (dpi..h - dpi).step_by(dpi / 5) {
+            for x in (5 * dpi / 2..w - 5 * dpi / 2).step_by(dpi / 10) {
+                for j in y..y + dpi / 10 {
+                    page.row_mut(j)[x..x + dpi / 20].fill(0);
+                }
+            }
+        }
+        let mut probes = vec![];
+        for (i, diameter) in [5.5, 6.5, 8.0].into_iter().enumerate() {
+            let r = px(diameter / 2.);
+            for (j, stroke) in [0.25, 0.5, 0.75].into_iter().enumerate() {
+                let cy = (1 + 3 * i + j) * h / 10;
+                for side in [false, true] {
+                    let cx = if side { w - px(12.) } else { px(10.) };
+                    let mut probe = vec![];
+                    for y in cy - r..=cy + r {
+                        for x in cx - r..=cx + r {
+                            let d = x.abs_diff(cx).pow(2) + y.abs_diff(cy).pow(2);
+                            if ((r - px(stroke)).pow(2)..r * r).contains(&d) {
+                                page.set(x, y, if side && x < cx { 25 } else { 80 });
+                                probe.push((x, y));
+                            }
+                        }
+                    }
+                    probes.push((diameter, stroke, side, probe));
+                }
+            }
+        }
+        let mut opts = options(None, None);
+        opts.layout = crate::LayoutMode::Single;
+        opts.dpi = dpi as f64;
+        opts.crop_content = false;
+        opts.manual_skew_degrees = Some(0.);
+        let out = clean_page(&page, &opts, 0).unwrap();
+        for (diameter, stroke, side, probe) in probes {
+            let seen = probe
+                .iter()
+                .filter(|&&(x, y)| dark(&out.outputs[0], x, y))
+                .count();
+            assert_eq!(
+                seen, 0,
+                "{dpi} dpi, {diameter} mm, stroke {stroke} mm, shaded {side}"
+            );
+        }
+    }
+}

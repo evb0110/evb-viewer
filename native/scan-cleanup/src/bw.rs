@@ -6607,7 +6607,15 @@ fn protect_high_contrast_components(
     // have just as much ink and contrast. Separate lettering inside is fine.
     let ring = |c: &scan_primitives::Component| {
         let (w, h) = (c.right + 1 - c.left, c.bottom + 1 - c.top);
+        // Punch-hole shadows also trace rings. Only rescue outlines above
+        // punch size, using four text heights if the resolution is unknown.
+        let minimum_diameter = if calibration.effective_dpi > 1.0 {
+            10.0 * calibration.effective_dpi / 25.4
+        } else {
+            4.0 * calibration.x_height_px
+        };
         if !calibration.valid
+            || (w.min(h) as f64) < minimum_diameter
             || w.max(h) * 2 > w.min(h) * 3
             || w.min(h) as f64 <= calibration.x_height_px
             || (c.area as f64) < calibration.x_height_px.powi(2)
