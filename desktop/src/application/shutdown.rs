@@ -641,9 +641,24 @@ pub(crate) fn leave(
     write_traces: impl FnOnce() + Send + 'static,
     cx: &mut App,
 ) {
-    let preserved = match finish_quit {
-        Some(clean) => gpui::Task::ready(clean),
-        None => session::preserve(cx),
+    // The normal foreground completion applies the restart answers once.
+    // Preserve afterwards, within the same process-exit deadline.
+    let preserved = match super::update::begin_shutdown(cx) {
+        Some(settlement) => {
+            let deadline = cx
+                .background_executor()
+                .timer(until.saturating_duration_since(Instant::now()));
+            cx.spawn(async move |cx| {
+                if !settlement.wait(deadline).await {
+                    return false;
+                }
+                cx.update(session::preserve).await
+            })
+        }
+        None => match finish_quit {
+            Some(clean) => gpui::Task::ready(clean),
+            None => session::preserve(cx),
+        },
     };
     cx.spawn(async move |cx| {
         let written = preserved.await;

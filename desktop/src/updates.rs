@@ -664,7 +664,20 @@ struct Health {
     report: StartupReport,
 }
 
+/// Resolves on the foreground owner's settlement, never just the worker's return.
+pub struct Settlement(futures::channel::oneshot::Receiver<()>);
+
+impl Settlement {
+    /// A deadline or a lost owner leaves the handoff for next-start recovery.
+    pub async fn wait(self, deadline: impl Future<Output = ()> + Unpin) -> bool {
+        use futures::future::{Either, select};
+        matches!(select(self.0, deadline).await, Either::Left((Ok(()), _)))
+    }
+}
+
 pub struct Updates {
+    leaving: bool,
+    settlement: Option<futures::channel::oneshot::Sender<()>>,
     health: Option<Health>,
     engine: Option<Engine>,
     /// Only in EVB Viewer Next: the releases of EVB Viewer that end it.
@@ -831,6 +844,8 @@ impl Updates {
                 attempt: Arc::new(()),
                 staging: Weak::new(),
                 gate: Arc::default(),
+                leaving: false,
+                settlement: None,
             }))
         };
         let running = match admission {
@@ -952,6 +967,8 @@ impl Updates {
             attempt: Arc::new(()),
             staging: Weak::new(),
             gate: Arc::default(),
+            leaving: false,
+            settlement: None,
         }))
     }
 
@@ -1326,8 +1343,27 @@ impl Updates {
         false
     }
 
+    /// Called once when exit can no longer be refused. Cancel while that is
+    /// still possible, otherwise let the existing owner settle the handoff.
+    pub fn begin_shutdown(&mut self) -> Option<Settlement> {
+        if std::mem::replace(&mut self.leaving, true)
+            || self.cancel_install()
+            || !matches!(self.state, State::Rechecking(_))
+        {
+            return None;
+        }
+        let (done, wait) = futures::channel::oneshot::channel();
+        self.settlement = Some(done);
+        Some(Settlement(wait))
+    }
+
+    pub fn leaving(&self) -> bool {
+        self.leaving
+    }
+
     pub fn authorize(&self, decision: Decision) {
-        if matches!(self.state, State::Rechecking(_))
+        if !self.leaving
+            && matches!(self.state, State::Rechecking(_))
             && decision.attempt.live.ptr_eq(&Arc::downgrade(&self.attempt))
             && Arc::ptr_eq(&decision.attempt.gate, &self.gate)
         {
@@ -1339,7 +1375,7 @@ impl Updates {
         if !completion.attempt.ptr_eq(&Arc::downgrade(&self.attempt)) {
             Event::Stale
         } else {
-            match self.apply(completion.result) {
+            let event = match self.apply(completion.result) {
                 Ok(event) => event,
                 Err(refusal) => {
                     self.state = if refusal.disposition() == Disposition::Unsupported {
@@ -1350,7 +1386,11 @@ impl Updates {
                     };
                     Event::Refused(refusal)
                 }
+            };
+            if let Some(done) = self.settlement.take() {
+                let _ = done.send(());
             }
+            event
         }
     }
 
@@ -1451,6 +1491,9 @@ impl Updates {
 
     /// Stop new mutations and provider effects before taking any snapshots.
     pub fn begin_install(&mut self) -> Option<PreservationTicket> {
+        if self.leaving {
+            return None;
+        }
         let State::Ready(tag) = &self.state else {
             return None;
         };
@@ -1546,7 +1589,12 @@ impl Updates {
                         commit,
                     });
                     if answer.recv().is_err() {
-                        return Done::Cancelled;
+                        // A successor can already have opened and claimed its profile.
+                        return Done::Settled(if attempt.gate.state() == Passage::Passed {
+                            Event::Exit
+                        } else {
+                            Event::InstallFailed("the installer handoff was not approved".into())
+                        });
                     }
                     Done::Settled(release_install(release, marker, &tag))
                 };

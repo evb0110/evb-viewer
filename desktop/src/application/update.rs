@@ -1,5 +1,5 @@
 //! One update owner per interactive profile. Only the foreground thread
-//! changes offers, preferences, shutdown admission and the install marker.
+//! changes offers, preferences, shutdown admission and install approval.
 //!
 //! Ongoing update state (status bar pill, `Panel::Updates`, Settings Updates
 //! section) is strictly separated from one-time update events (toasts).
@@ -2792,6 +2792,19 @@ fn skip(tag: ReleaseTag, cx: &mut App) {
     .detach();
 }
 
+pub(super) fn begin_shutdown(cx: &mut App) -> Option<updates::Settlement> {
+    if !cx.has_global::<Owner>() {
+        return None;
+    }
+    let updates = cx.global_mut::<Owner>().source.live_mut()?;
+    let restarting = !updates.accepts_mutations();
+    let wait = updates.begin_shutdown();
+    if restarting && updates.accepts_mutations() {
+        session::clear_update_restart(cx);
+    }
+    wait
+}
+
 pub(crate) fn interrupt_install(cx: &mut App) {
     if !accepting(cx) {
         perform(Command::Cancel, cx);
@@ -3066,7 +3079,14 @@ fn run(job: Job, cx: &mut App) {
             }
             if event == Event::Exit {
                 session::finish_update_restart(cx);
-                super::shutdown::relaunch(cx);
+                if !cx
+                    .global::<Owner>()
+                    .source
+                    .live()
+                    .is_some_and(Updates::leaving)
+                {
+                    super::shutdown::relaunch(cx);
+                }
                 return;
             }
             if installing {

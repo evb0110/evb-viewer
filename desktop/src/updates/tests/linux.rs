@@ -834,7 +834,7 @@ echo '{{"state":"installed"}}'
 
 #[test]
 fn committed_shutdown_waits_for_linux_acceptance_or_refusal_until_its_deadline() {
-    use futures::{FutureExt, executor::block_on, future};
+    use futures::FutureExt;
     for (accept, expired) in [(true, false), (false, false), (true, true)] {
         let (probe, server) = (Probe::new(), feed());
         let root = probe.root.path();
@@ -879,7 +879,7 @@ echo '{{"state":"installed"}}'
         }
         let event = app.finish(completion);
         if !expired {
-            assert!(block_on(wait));
+            assert_eq!(wait.now_or_never(), Some(true));
         }
         if accept {
             assert_eq!(event, Event::Exit);
