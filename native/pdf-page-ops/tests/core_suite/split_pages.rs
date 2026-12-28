@@ -4931,3 +4931,26 @@ fn cleanup_keeps_attached_file_and_catalog_association() {
     let payload = ef.get_deref(b"F", &saved).unwrap().as_stream().unwrap();
     assert_eq!(payload.content, encoded);
 }
+
+#[test]
+fn cleanup_keeps_page_only_association_on_first_output() {
+    let mut source = review_catalog_source();
+    let data = source.add_object(Stream::new(
+        dictionary! {"Type"=>"EmbeddedFile"},
+        b"sheet".to_vec(),
+    ));
+    let file = source.add_object(dictionary! {"Type"=>"Filespec", "F"=>Object::string_literal("sheet.xml"), "EF"=>dictionary!{"F"=>data}});
+    source
+        .get_dictionary_mut((3, 0))
+        .unwrap()
+        .set("AF", vec![Object::Reference(file)]);
+    let saved = r9_compact(&mut source, &[(0, false, 0, 100), (0, false, -100, 100)]);
+    let page = saved.get_dictionary(saved.get_pages()[&1]).unwrap();
+    let files = page.get_deref(b"AF", &saved).unwrap().as_array().unwrap();
+    let spec = saved.dereference(&files[0]).unwrap().1.as_dict().unwrap();
+    assert_eq!(spec.get(b"F").unwrap().as_str().unwrap(), b"sheet.xml");
+    assert!(!saved
+        .get_dictionary(saved.get_pages()[&2])
+        .unwrap()
+        .has(b"AF"));
+}

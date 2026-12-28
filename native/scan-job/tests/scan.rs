@@ -5757,6 +5757,10 @@ fn cleanup_keeps_filled_fields_on_otherwise_blank_pages() -> Checked<()> {
     )?;
     assert_eq!(sizes.len(), 2);
     assert_eq!(summary.blank_pages_skipped, 2);
+    assert_eq!(
+        summary.annotations_outside_crop.unwrap()["pages"],
+        serde_json::json!([4])
+    );
     Ok(())
 }
 
@@ -5773,5 +5777,18 @@ fn cleanup_keeps_copy_warnings_for_signature_and_broken_attachment() -> Checked<
         summary.omitted_attachments,
         Some(vec!["missing.csv".to_owned()])
     );
+    Ok(())
+}
+
+#[test]
+fn cleanup_keeps_warning_for_unreadable_names_only() -> Checked<()> {
+    for (label, names, damaged) in [("no-names", "", false), ("bad-names", "/Names 42", true)] {
+        let (_, report) = cleaned_pdf_sizes(
+            label,
+            scan_with_catalog(&[""], "", names),
+            serde_json::json!({"preserveOriginalQuality":false}),
+        )?;
+        assert_eq!(report.omitted_attachments.is_some(), damaged);
+    }
     Ok(())
 }
