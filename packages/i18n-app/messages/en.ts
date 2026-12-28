@@ -1037,6 +1037,7 @@ export default {
             useMixedOutput: 'Use mixed output',
             delete: 'Delete selected zone',
             resizeHandle: 'Resize zone from the {direction}',
+            added: 'Zone added. Use the arrow keys to move it.',
             zoneLabel: 'Zone {number}: {kind}',
             corners: {
                 nw: 'top-left corner',

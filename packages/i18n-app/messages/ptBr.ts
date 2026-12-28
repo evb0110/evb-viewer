@@ -147,6 +147,7 @@ export default {
             useMixedOutput: 'Usar saída mista',
             delete: 'Excluir a zona selecionada',
             resizeHandle: 'Redimensionar a zona ({direction})',
+            added: 'Zona adicionada. Use as setas para movê-la.',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'canto superior esquerdo',

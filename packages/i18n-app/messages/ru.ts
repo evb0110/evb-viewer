@@ -1060,6 +1060,7 @@ export default {
             useMixedOutput: 'Включить смешанный режим',
             delete: 'Удалить выбранную зону',
             resizeHandle: 'Изменить размер зоны за {direction}',
+            added: 'Зона добавлена. Перемещайте её клавишами со стрелками.',
             zoneLabel: 'Зона {number}: {kind}',
             corners: {
                 nw: 'левый верхний угол',

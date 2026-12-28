@@ -148,6 +148,7 @@ export default {
             useMixedOutput: 'Gemischte Ausgabe verwenden',
             delete: 'Ausgewählten Bereich löschen',
             resizeHandle: 'Bereich skalieren ({direction})',
+            added: 'Bereich hinzugefügt. Mit den Pfeiltasten verschieben.',
             zoneLabel: 'Bereich {number}: {kind}',
             corners: {
                 nw: 'obere linke Ecke',

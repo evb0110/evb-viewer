@@ -147,6 +147,7 @@ export default {
             useMixedOutput: 'Gemengde uitvoer gebruiken',
             delete: 'Geselecteerde zone verwijderen',
             resizeHandle: 'Zone vanaf de {direction} groter of kleiner maken',
+            added: 'Zone toegevoegd. Verplaats deze met de pijltjestoetsen.',
             zoneLabel: 'Zone {number}: {kind}',
             corners: {
                 nw: 'linkerbovenhoek',
