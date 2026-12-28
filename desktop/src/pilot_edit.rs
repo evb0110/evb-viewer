@@ -3907,7 +3907,7 @@ fn conformance_allows_lossless_save_as(facts: &Value, input: &Path) -> bool {
         && File::open(input).is_ok_and(|file| {
             // The index can miss broken links and hybrid sections. Require one intact
             // footer, even if a marker inside a stream costs us a possible saving.
-            let markers = ["startxref", "%%EOF", "/Prev", "/XRefStm"];
+            let markers = ["startxref", "%%EOF", "/XRefStm"];
             aho_corasick::AhoCorasick::new(markers).is_ok_and(|scan| {
                 scan.stream_find_iter(file)
                     .map(|hit| hit.ok().map(|m| m.pattern().as_usize()))
@@ -5165,6 +5165,25 @@ mod save_as_optimize_tests {
                 "{key}"
             );
         }
+    }
+
+    #[test]
+    fn save_as_can_optimize_a_single_revision_with_linked_bookmarks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bookmarks.pdf");
+        super::combine_process_tests::pdf(
+            &path,
+            "bookmarks",
+            1,
+            "/Outlines 6 0 R",
+            &[
+                "<< /Type /Outlines /First 7 0 R /Last 8 0 R /Count 2 >>",
+                "<< /Title (First) /Parent 6 0 R /Next 8 0 R /Dest [4 0 R /Fit] >>",
+                "<< /Title (Second) /Parent 6 0 R /Prev 7 0 R /Dest [4 0 R /Fit] >>",
+            ],
+        );
+        let facts = json!({"singleRevision": true, "isSigned": false});
+        assert!(conformance_allows_lossless_save_as(&facts, &path));
     }
 
     #[test]
