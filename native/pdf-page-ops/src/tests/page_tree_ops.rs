@@ -4970,7 +4970,7 @@ fn subset_answers_drop_removed_action_targets_without_broadening_reset() {
 }
 
 #[test]
-fn subset_answers_refuse_xfa_field_loss_but_allow_a_blank_leaf() {
+fn subset_answers_refuse_xfa_subsets_even_with_an_imported_blank_leaf() {
     let input = include_bytes!("../../tests/fixtures/ws03/forms-xfa.pdf");
     for result in [delete_browser_pdf_pages(input, &[2]), extract_browser_pdf_pages(input, &[1])] {
         assert!(result.err().is_some_and(|e| e.to_string().contains("XFA")), "must refuse to carry omitted XFA answers");
@@ -4984,7 +4984,163 @@ fn subset_answers_refuse_xfa_field_loss_but_allow_a_blank_leaf() {
     let root = doc.get_dictionary_mut(tree).unwrap();
     root.get_mut(b"Kids").unwrap().as_array_mut().unwrap().push(blank.into());
     root.set("Count", 3);
-    let out = delete_browser_pdf_pages(&ws09_save(&mut doc), &[3]).unwrap();
-    let out = Document::load_mem(&out.data).unwrap();
-    assert_eq!(crate::conformance::catalog_xfa_form(&out), Some("hybrid"));
+    let bytes = ws09_save(&mut doc);
+    extract_browser_pdf_pages(&bytes, &[1, 2, 3]).unwrap();
+    for result in [delete_browser_pdf_pages(&bytes, &[3]), extract_browser_pdf_pages(&bytes, &[1, 2])] {
+        assert!(result.err().is_some_and(|e| e.to_string().contains("XFA")));
+    }
+}
+
+fn subset_family() -> (Document, ObjectId, ObjectId, ObjectId) {
+    let (mut doc, catalog, first, second) = ws09_two_page_doc();
+    let parent = doc.new_object_id();
+    let [live, gone] = [first, second].map(|page| {
+        let widget = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "P" => page, "Parent" => parent,
+            "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+        });
+        doc.get_dictionary_mut(page).unwrap().set("Annots", vec![Object::Reference(widget)]);
+        widget
+    });
+    doc.set_object(parent, dictionary! {
+        "T" => Object::string_literal("group"), "FT" => "Tx",
+        "Kids" => vec![Object::Reference(live), Object::Reference(gone)],
+    });
+    doc.get_dictionary_mut(catalog).unwrap().set("AcroForm", dictionary! {
+        "Fields" => vec![Object::Reference(parent)],
+    });
+    (doc, parent, live, gone)
+}
+
+fn subset_group(out: &Document) -> &Dictionary {
+    let form = out.resolved(out.catalog().unwrap().get(b"AcroForm").unwrap()).unwrap().as_dict().unwrap();
+    let fields = form.get(b"Fields").unwrap().as_array().unwrap();
+    out.resolved(&fields[0]).unwrap().as_dict().unwrap()
+}
+
+#[test]
+fn subset_answers_refuse_independently_reachable_payloads_unless_shared() {
+    for key in ["V", "DV", "RV", "AP"] {
+        let (mut doc, _, live, gone) = subset_family();
+        let payload = if key == "AP" {
+            doc.add_object(Stream::new(Dictionary::new(), b"(private) Tj".to_vec()))
+        } else {
+            doc.add_object(Object::string_literal("private"))
+        };
+        let value = if key == "AP" {
+            Object::Dictionary(dictionary! { "N" => payload })
+        } else {
+            Object::Reference(payload)
+        };
+        doc.catalog_mut().unwrap().set("Extra", payload);
+        for (id, name) in [(live, "live"), (gone, "gone")] {
+            doc.get_dictionary_mut(id).unwrap().set("T", Object::string_literal(name));
+        }
+        doc.get_dictionary_mut(gone).unwrap().set(key, value.clone());
+        let bytes = ws09_save(&mut doc);
+        for result in [delete_browser_pdf_pages(&bytes, &[2]), extract_browser_pdf_pages(&bytes, &[1])] {
+            assert!(result.err().is_some_and(|e| e.to_string().contains("Cannot omit form answers")), "{key}");
+        }
+        doc.get_dictionary_mut(live).unwrap().set(key, value);
+        extract_browser_pdf_pages(&ws09_save(&mut doc), &[1]).unwrap();
+    }
+}
+
+#[test]
+fn subset_answers_clear_only_an_omitted_radio_choice() {
+    let (mut doc, parent, live, gone) = subset_family();
+    let field = doc.get_dictionary_mut(parent).unwrap();
+    field.set("FT", "Btn");
+    field.set("Ff", 32768);
+    field.set("V", "B");
+    field.set("DV", "B");
+    for (id, option, state) in [(live, "A", "Off"), (gone, "B", "B")] {
+        let off = doc.add_object(Stream::new(Dictionary::new(), vec![]));
+        let on = doc.add_object(Stream::new(Dictionary::new(), b"0 0 m".to_vec()));
+        let widget = doc.get_dictionary_mut(id).unwrap();
+        widget.set("AS", state);
+        widget.set("AP", dictionary! { "N" => dictionary! { "Off" => off, option => on } });
+    }
+    let bytes = ws09_save(&mut doc);
+    for (page, expected) in [(2, "B"), (1, "Off")] {
+        let out = Document::load_mem(&extract_browser_pdf_pages(&bytes, &[page]).unwrap().data).unwrap();
+        let group = subset_group(&out);
+        for key in [b"V".as_slice(), b"DV"] {
+            assert_eq!(group.get(key).and_then(Object::as_name).unwrap_or(b"Off"), expected.as_bytes());
+        }
+        let kid = &group.get(b"Kids").unwrap().as_array().unwrap()[0];
+        assert_eq!(out.resolved(kid).unwrap().as_dict().unwrap().get(b"AS").unwrap().as_name().unwrap(), expected.as_bytes());
+    }
+}
+
+#[test]
+fn subset_answers_keep_only_inherited_values_used_on_the_remaining_page() {
+    let (mut doc, parent, live, gone) = subset_family();
+    doc.get_dictionary_mut(parent).unwrap().set("V", Object::string_literal("inherited"));
+    doc.get_dictionary_mut(live).unwrap().set("T", Object::string_literal("live"));
+    doc.get_dictionary_mut(live).unwrap().set("V", Object::string_literal("own"));
+    doc.get_dictionary_mut(gone).unwrap().set("T", Object::string_literal("gone"));
+    let bytes = ws09_save(&mut doc);
+    for (page, expected) in [(2, Some("inherited")), (1, None)] {
+        let out = Document::load_mem(&extract_browser_pdf_pages(&bytes, &[page]).unwrap().data).unwrap();
+        let group = subset_group(&out);
+        assert_eq!(group.get(b"V").ok().and_then(pdf_string_to_text).as_deref(), expected);
+        if page == 1 {
+            let kid = &group.get(b"Kids").unwrap().as_array().unwrap()[0];
+            assert_eq!(out.resolved(kid).unwrap().as_dict().unwrap().get(b"V").ok().and_then(pdf_string_to_text).as_deref(), Some("own"));
+        }
+    }
+}
+
+#[test]
+fn subset_answers_resolve_names_aliases_and_exclusions_to_remaining_fields() {
+    for kind in ["ResetForm", "SubmitForm"] {
+        for mode in ["reference", "name", "alias"] {
+            let (mut doc, parent, live, gone) = subset_family();
+            let page = doc.get_pages()[&1];
+            let other = doc.add_object(doc.get_dictionary(live).unwrap().clone());
+            for (id, name) in [(live, "live"), (gone, "gone"), (other, "other")] {
+                doc.get_dictionary_mut(id).unwrap().set("T", Object::string_literal(name));
+            }
+            doc.get_dictionary_mut(parent).unwrap().get_mut(b"Kids").unwrap().as_array_mut().unwrap().push(other.into());
+            let mut annots = vec![Object::Reference(live), Object::Reference(other)];
+            for (exclude, mixed) in [(true, false), (true, true), (false, false), (false, true)] {
+                let mut targets = vec![match mode {
+                    "name" => Object::string_literal("group.gone"),
+                    "alias" => Object::Reference(doc.add_object(Object::Reference(gone))),
+                    _ => Object::Reference(gone),
+                }];
+                if mixed {
+                    targets.push(Object::string_literal("group.live"));
+                }
+                let fields = doc.add_object(Object::Array(targets));
+                let flags = i64::from(exclude) + if kind == "SubmitForm" { 4 } else { 0 };
+                let link = doc.add_object(dictionary! {
+                    "Type" => "Annot", "Subtype" => "Link", "P" => page,
+                    "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+                    "A" => dictionary! { "S" => kind, "Fields" => fields, "Flags" => flags,
+                        "F" => Object::string_literal("https://example.org/form") },
+                });
+                annots.push(link.into());
+            }
+            doc.get_dictionary_mut(page).unwrap().set("Annots", annots);
+            let bytes = ws09_save(&mut doc);
+            let out = Document::load_mem(&extract_browser_pdf_pages(&bytes, &[1]).unwrap().data).unwrap();
+            let links = out.get_dictionary(out.get_pages()[&1]).unwrap().get(b"Annots").unwrap().as_array().unwrap();
+            assert_eq!(links.len(), 6);
+            let live = links[0].as_reference().unwrap();
+            let other = links[1].as_reference().unwrap();
+            for (link, expected) in links[2..].iter().zip([vec![live, other], vec![other], vec![], vec![live]]) {
+                let link = out.resolved(link).unwrap().as_dict().unwrap();
+                if expected.is_empty() {
+                    assert!(!link.has(b"A"), "{kind} {mode}");
+                    continue;
+                }
+                let action = out.resolved(link.get(b"A").unwrap()).unwrap().as_dict().unwrap();
+                assert_eq!(action.get(b"Flags").and_then(Object::as_i64).unwrap_or(0), if kind == "SubmitForm" { 4 } else { 0 });
+                let fields = out.resolved(action.get(b"Fields").unwrap()).unwrap().as_array().unwrap();
+                assert_eq!(fields, &expected.into_iter().map(Object::Reference).collect::<Vec<_>>(), "{kind} {mode}");
+            }
+        }
+    }
 }
