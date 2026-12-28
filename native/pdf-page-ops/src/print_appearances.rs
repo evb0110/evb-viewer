@@ -769,13 +769,7 @@ fn synthesize_widget_frame(
     (content, border_width)
 }
 
-/// Only the viewer slice has already resolved choice labels, indices, and
-/// inherited values. The print composer sees the original field graph.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WidgetMode {
-    Source,
-    Projected,
-}
+type ProjectWidget<'a> = dyn FnMut(&Dictionary) -> Result<Option<Dictionary>> + 'a;
 
 fn projected_choice_text(
     annotation: &Dictionary,
@@ -846,7 +840,6 @@ fn synthesize_widget_appearance(
     document: &mut Document,
     annotation: &Dictionary,
     field: &InheritedWidgetField,
-    widgets: WidgetMode,
     fonts: &mut PrintFonts,
 ) -> std::result::Result<ObjectId, PrintAnnotationOmissionReason> {
     let Some(rect) = read_annotation_rect(document, annotation) else {
@@ -918,9 +911,6 @@ fn synthesize_widget_appearance(
         Some(b"Tx" | b"Ch") => {
             let choice = field.ft.as_deref() == Some(b"Ch");
             let (text, flow) = if choice {
-                if widgets != WidgetMode::Projected {
-                    return Err(PrintAnnotationOmissionReason::UnsupportedWidget);
-                }
                 projected_choice_text(annotation, field)?
             } else {
                 text_field_body(field)?
@@ -1098,7 +1088,7 @@ pub(crate) fn materialize_print_appearances_for_layout(
     report: &mut PrintLayoutReport,
     omitted_in_pass1: &mut HashSet<(u32, u32)>,
     no_rotate_anchor_rects: &mut HashMap<(u32, u32), PdfRect>,
-    widgets: WidgetMode,
+    mut project: Option<&mut ProjectWidget<'_>>,
 ) -> Result<Vec<ObjectId>> {
     let (array_id, mut items) = {
         let page = document.get_dictionary(page_id)?;
@@ -1107,15 +1097,6 @@ pub(crate) fn materialize_print_appearances_for_layout(
             None => return Ok(Vec::new()),
         }
     };
-    let refresh = widgets == WidgetMode::Source
-        && matches!(
-            document
-                .catalog()
-                .and_then(|catalog| catalog.get_deref(b"AcroForm", document))
-                .and_then(Object::as_dict)
-                .and_then(|form| form.get_deref(b"NeedAppearances", document)),
-            Ok(Object::Boolean(true))
-        );
     let mut changed = Vec::new();
     let mut direct_changed = false;
     for (idx, item) in items.iter_mut().enumerate() {
@@ -1137,21 +1118,44 @@ pub(crate) fn materialize_print_appearances_for_layout(
         let needs_flag =
             !annotation.has(b"F") && read_managed_shape_stable_key(&annotation).is_some();
         let stored = annotation_normal_appearance(document, &annotation);
-        // Only full source documents have loaded stream bodies. The viewer
-        // already projected its fields and may hold unread stream skeletons.
-        let check_value = refresh
-            || (widgets == WidgetMode::Source && stored.is_some_and(|ap| ap.content.is_empty()));
-        let field = (subtype.as_deref() == Some(b"Widget") && (check_value || stored.is_none()))
-            .then(|| collect_inherited_widget_field(document, &annotation, widget_id, page_id));
-        let regenerate = check_value
-            && field.as_ref().is_some_and(|field| {
-                matches!(field.ft.as_deref(), Some(b"Tx" | b"Ch"))
-                    && field
-                        .v
-                        .as_ref()
-                        .is_some_and(|v| !matches!(v, Object::String(s, _) if s.is_empty()))
-            });
-        let has_usable_ap = stored.is_some() && !regenerate;
+        let mut has_usable_ap = stored.is_some();
+        let mut field = None;
+        if subtype.as_deref() == Some(b"Widget") && (project.is_some() || stored.is_none()) {
+            let mut inherited =
+                collect_inherited_widget_field(document, &annotation, widget_id, page_id);
+            if let Some(select) = project
+                .as_mut()
+                .filter(|_| matches!(inherited.ft.as_deref(), Some(b"Tx" | b"Ch")))
+            {
+                if stored.is_some_and(|ap| ap.content.is_empty()) {
+                    if inherited.v.is_none() {
+                        continue;
+                    }
+                    annotation.remove(b"AP");
+                }
+                // The viewer alone decides whether to reuse stored paint,
+                // project a new value, or leave the field unpainted.
+                let selected = select(&annotation)?;
+                let Some(paint) = selected.filter(|paint| paint.has(b"AP") || paint.has(b"FT"))
+                else {
+                    omitted_in_pass1.insert((page_number, annotation_index));
+                    report.record_omission(
+                        page_number,
+                        annotation_index,
+                        PrintAnnotationOmissionReason::UnsupportedWidget,
+                    );
+                    continue;
+                };
+                if paint.has(b"AP") && has_usable_ap {
+                    continue;
+                }
+                annotation = paint;
+                inherited =
+                    collect_inherited_widget_field(document, &annotation, widget_id, page_id);
+                has_usable_ap = false;
+            }
+            field = Some(inherited);
+        }
         if !needs_flag && has_usable_ap {
             continue;
         }
@@ -1162,9 +1166,6 @@ pub(crate) fn materialize_print_appearances_for_layout(
         if !has_usable_ap {
             let subtype_slice = subtype.as_deref();
             if let Some(field) = field {
-                if regenerate {
-                    annotation.remove(b"AP");
-                }
                 match resolve_widget_state_from_ap_dict(document, &annotation, &field) {
                     Ok(Some(state_name)) => {
                         annotation.set("AS", Object::Name(state_name));
@@ -1175,13 +1176,7 @@ pub(crate) fn materialize_print_appearances_for_layout(
                         report.record_omission(page_number, annotation_index, reason);
                     }
                     Ok(None) => {
-                        match synthesize_widget_appearance(
-                            document,
-                            &annotation,
-                            &field,
-                            widgets,
-                            fonts,
-                        ) {
+                        match synthesize_widget_appearance(document, &annotation, &field, fonts) {
                             Ok(appearance) => {
                                 wrap_synthesized_graphics_state(document, &annotation, appearance)?;
                                 annotation.remove(b"CA");
