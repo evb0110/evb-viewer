@@ -2443,6 +2443,7 @@ impl Viewer {
         };
         self.clear_quiet();
         self.wheel.fence();
+        let before = self.scroll;
         let mut anchor = Anchor::page_start(target.sheet);
         if let (Some(point), Some(page)) = (target.point, self.displayed_box(target.sheet)) {
             let clamped = [0, 1].map(|i| {
@@ -2478,6 +2479,8 @@ impl Viewer {
         );
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
+            "sheet": target.sheet, "fromPage": live.page, "fromSheet": live.sheet,
+            "distancePx": (self.scroll.left - before.left).hypot(self.scroll.top - before.top),
             "pageY": anchor.page_y_fraction}),
         );
         cx.notify();
