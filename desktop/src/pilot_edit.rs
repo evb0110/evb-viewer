@@ -1965,19 +1965,25 @@ impl PilotEdit {
         Ok(withdrawn)
     }
 
+    fn recovered_sticky(&self, base: &Entity) -> Option<&Entity> {
+        self.live().find(|e| {
+            e.same_note_object(base, self.document.changed_since_crash)
+                || (e.kind == Kind::Note
+                    && e.identity.id == base.identity.id
+                    && e.is_dirty()
+                    && e.identity.pdf_ref.is_none())
+        })
+    }
+
     /// Border 2: reconciles one crash-recovered note draft against the live file read on `page`.
     pub(crate) fn reconcile_recovered_note(&self, draft: &mut NoteDraft, page: PageBox) {
         if !draft.is_recovered() {
             return;
         }
         if draft.base.kind == Kind::Note {
-            let named = self.get(draft.id());
-            if let Some(own) = self
-                .live()
-                .find(|e| e.same_note_object(&draft.base, self.document.changed_since_crash))
-            {
+            if let Some(own) = self.recovered_sticky(&draft.base) {
                 Arc::make_mut(&mut draft.base).identity = own.identity.clone();
-            } else if named.is_some_and(|e| !e.is_dirty() || e.identity.pdf_ref.is_some()) {
+            } else if self.get(draft.id()).is_some() {
                 let base = Arc::make_mut(&mut draft.base);
                 base.identity.id = unique_name();
                 base.identity.pdf_ref = None;

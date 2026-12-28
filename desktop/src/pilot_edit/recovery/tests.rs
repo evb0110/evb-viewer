@@ -2774,3 +2774,60 @@ fn a_second_recovered_editor_copies_its_words_instead_of_changing_a_namesake() {
     assert!(copies[0].identity.pdf_ref.is_none());
     assert_eq!(copies[0].page_index, 0);
 }
+
+#[test]
+fn a_second_recovered_editor_updates_its_unsaved_or_displaced_note_once() {
+    for displaced in [false, true] {
+        let mut edits = PilotEdit::new("unused.pdf".into(), None);
+        let mut bytes = Vec::new();
+        if displaced {
+            bytes.push(read_of_the_same_bytes().remove(0));
+        }
+        edits.import(bytes.clone(), "2").unwrap();
+        let new_note = || NoteDraft::sticky(0, square_page(), [38., 150.], "#ffc400").unwrap();
+        let mut pending = if displaced {
+            NoteDraft::editing(&bytes[0]).unwrap()
+        } else {
+            new_note()
+        };
+        pending.text = "committed".into();
+        let id = pending.id().to_owned();
+        edits.accept_sticky(pending).unwrap();
+        let mut reopened = NoteDraft::editing(edits.get(&id).unwrap()).unwrap();
+        reopened.text = "typed".into();
+        let mut first = new_note();
+        first.text = "first".into();
+        let notes = NoteDrafts::from([("gone".into(), first), ("lost".into(), reopened)]);
+        let record = encode(&edits, &notes, "book", 2).unwrap().unwrap();
+        let mut read = decode(&record, &directory(), &manifest(), "tab", |_| {
+            Some(square_page())
+        })
+        .unwrap();
+        assert_eq!(read.notes.len(), 2);
+        let mut restored = PilotEdit::new("unused.pdf".into(), None);
+        restored.baseline = crate::pilot_edit::Baseline::Recovering;
+        Arc::make_mut(&mut restored.history).recover(read.entities, read.changed_fields);
+        restored.seat_notes(&mut read.notes, "tab", &[]);
+        assert_eq!(read.notes["tab"].text, "first");
+        assert_eq!(restored.late.len(), 1);
+        if displaced {
+            bytes[0].page_index = 1;
+            bytes[0].identity.pdf_ref = Some("40 0 R".into());
+        }
+        restored
+            .import_with_pages(bytes, "2", &[square_page(); 2])
+            .unwrap();
+        let pending = restored.get(&id).unwrap();
+        assert_eq!(pending.fields["contents"], "typed");
+        assert!(pending.identity.pdf_ref.is_none());
+        assert_eq!(restored.live().count(), 1 + usize::from(displaced));
+        if displaced {
+            assert!(
+                restored
+                    .live()
+                    .any(|e| e.identity.pdf_ref.as_deref() == Some("40 0 R")
+                        && e.fields["contents"] == "hello note")
+            );
+        }
+    }
+}
