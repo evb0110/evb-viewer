@@ -5735,6 +5735,33 @@ fn reopen_proof_belongs_only_to_the_owner_that_read_those_bytes(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn reopen_proof_first_open_does_not_join_the_old_clean_revision(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("open-clean-revision", &["book.pdf"], cx);
+    let old = front_document(handle, &mut view).1;
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.5\n% new revision\n").unwrap();
+    gpui::TestAppContext::update(&view, |cx| {
+        let session = cx.global::<Session>();
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let next = session.readers.inert_pdf_pages(path, vec![page; 2]);
+        window::open(
+            session.options.clone(),
+            vec![Seed::opened(Ok(next))],
+            None,
+            cx,
+        );
+    });
+    view.run_until_parked();
+    let other = view.read(|cx| workspaces(cx).into_iter().find(|w| *w != handle).unwrap());
+    assert_ne!(front_document(other, &mut view).1, old);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn reopen_proof_checks_an_owner_arriving_after_the_queue_started(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("reopen-late-owner");
     let path = root.join("book.pdf");

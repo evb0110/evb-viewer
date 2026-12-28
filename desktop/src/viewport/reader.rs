@@ -2230,6 +2230,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("revised.pdf");
         let readers = Readers::default();
+        use crate::store::drill::testing;
+        testing::no_file_ids();
+        testing::stop_clock();
         let put = |color| {
             std::fs::write(&path, colored(color)).unwrap();
             std::fs::File::options()
@@ -2238,13 +2241,20 @@ mod tests {
                 .unwrap()
                 .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
                 .unwrap();
+        };
+        put("1 0 0");
+        let red =
             crate::application::open_queued(Grant::acquire(path.clone()), readers.clone(), None)
                 .map_err(|e| e.error)
-                .unwrap()
-        };
-        let red = put("1 0 0");
+                .unwrap();
         let pixels = first_page(&red.reader);
-        let blue = put("0 0 1");
+        let next = Grant::acquire(path.clone()).unwrap();
+        next.prepare_reader().unwrap();
+        put("0 0 1");
+        let blue = crate::application::open_queued(Ok(next), readers, None)
+            .map_err(|e| e.error)
+            .unwrap();
+        testing::clear();
         assert!(first_page(&blue.reader) != pixels);
     }
 
