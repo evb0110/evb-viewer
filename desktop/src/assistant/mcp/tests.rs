@@ -149,6 +149,55 @@ fn described_examples_supply_the_required_positions_labels_and_target() {
 }
 
 #[test]
+fn action_corrections_preserve_legacy_targets_and_require_ambiguous_ones_to_be_fixed() {
+    let fake = Fake::new(vec![tab("a", "a.pdf", "r1"), tab("b", "b.pdf", "r2")]);
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    for alias in ["args", "params", "arguments"] {
+        let result = tool(
+            &cx,
+            "evb_run_action",
+            json!({
+                "id":"view.go_to_page", (alias):{"tabId":"b","windowId":1,"page":"bad"}
+            }),
+        );
+        let message = result["structuredContent"]["message"].as_str().unwrap();
+        let (_, example) = message.split_once("Example: ").unwrap();
+        let mut preview: Value = serde_json::from_str(example).unwrap();
+        assert_eq!(preview["windowId"], 1);
+        preview["dryRun"] = true.into();
+        let reply = tool(&cx, "evb_run_action", preview);
+        assert_eq!(reply["structuredContent"]["targetTabId"], "b", "{reply}");
+    }
+    for arguments in [
+        json!({"tabId":false}),
+        json!({"tabId":"  ","input":{"page":2}}),
+        json!({"windowId":-1}),
+        json!({"windowId":1.5}),
+        json!({"args":{"tabId":null}}),
+        json!({"params":{"windowId":"bad"}}),
+        json!({"tabId":"a","arguments":{"tabId":"b"}}),
+        json!({"windowId":1,"input":{"windowId":2}}),
+        json!({"input":{},"args":{"tabId":"b"}}),
+    ] {
+        let mut call = arguments;
+        call["id"] = "view.go_to_page".into();
+        let result = tool(&cx, "evb_run_action", call);
+        assert_eq!(result["isError"], true, "{result}");
+        let message = result["structuredContent"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("valid tabId") && !message.contains("Example:"),
+            "{message}"
+        );
+    }
+    assert!(fake.applied.lock().unwrap().is_empty());
+}
+
+#[test]
 fn compact_discovery_does_not_allow_invalid_actions() {
     let cx = Context {
         identity: &identity(),

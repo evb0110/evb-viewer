@@ -438,11 +438,11 @@ fn tool_error(message: &str, params: &Value) -> Value {
 }
 
 fn window_of(params: &Value) -> Option<u64> {
-    params
-        .get("windowId")
-        .and_then(Value::as_f64)
-        .filter(|n| n.is_finite() && *n >= 0.0)
-        .map(|n| n as u64)
+    let value = params.get("windowId")?;
+    value.as_u64().or_else(|| {
+        let n = value.as_f64()?;
+        ((0.0..u64::MAX as f64).contains(&n) && n.fract() == 0.0).then_some(n as u64)
+    })
 }
 
 fn tab_of(params: &Value) -> Option<String> {
@@ -1470,11 +1470,20 @@ fn action_hint(name: &str, arguments: &Value, error: String) -> String {
     if !matches!(name, "evb_run_action" | "evb_read_action") {
         return error;
     }
+    // An alias left after normalization is ambiguous or malformed. Its target is unknown.
+    if INPUT_ALIASES
+        .iter()
+        .any(|key| arguments.get(*key).is_some())
+    {
+        return format!("{error} Supply one input object and a valid tabId first.");
+    }
+    let tab = tab_of(arguments).or_else(|| tab_of(&arguments["input"]));
+    let window = window_of(arguments).or_else(|| window_of(&arguments["input"]));
     let id = alias(arguments["id"].as_str().unwrap_or_default().trim());
     let Some(cap) = template(id) else {
         return format!(
             "{error}\nUse evb_list_capabilities to choose an id. Example: {}",
-            action_example("workspace.snapshot", None, window_of(arguments))
+            action_example("workspace.snapshot", tab.as_deref(), window)
         );
     };
     if name == "evb_read_action" && cap["risk"] != "read" {
@@ -1488,13 +1497,7 @@ fn action_hint(name: &str, arguments: &Value, error: String) -> String {
     format!(
         "{error}\n{}{note}\nExample: {}",
         advertise::line(cap),
-        action_example(
-            id,
-            tab_of(arguments)
-                .or_else(|| tab_of(&arguments["input"]))
-                .as_deref(),
-            window_of(arguments).or_else(|| window_of(&arguments["input"])),
-        )
+        action_example(id, tab.as_deref(), window)
     )
 }
 
@@ -1508,18 +1511,63 @@ fn merge_alias(input: &mut Map<String, Value>, key: &str, other: &str) -> Result
     Ok(())
 }
 
+const INPUT_ALIASES: [&str; 3] = ["params", "args", "arguments"];
+
 fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
+    let mut arguments = arguments.clone();
+    if arguments.is_null() {
+        arguments = json!({});
+    }
+    if matches!(name, "evb_run_action" | "evb_read_action")
+        && let Some(fields) = arguments.as_object_mut()
+        && !fields.contains_key("input")
+    {
+        // Rename only an unambiguous object. Leave every other key for strict validation.
+        let mut aliases = INPUT_ALIASES
+            .into_iter()
+            .filter(|key| fields.contains_key(*key));
+        if let Some(key) = aliases.next()
+            && aliases.next().is_none()
+            && fields[key].is_object()
+        {
+            let input = fields.remove(key).unwrap();
+            fields.insert("input".into(), input);
+        }
+    }
+    // Reject an explicit target before a missing value can default to the active tab.
+    let input = &arguments["input"];
+    for key in ["tabId", "windowId"] {
+        if let (Some(outer), Some(inner)) = (arguments.get(key), input.get(key))
+            && outer != inner
+        {
+            return Err(format!(
+                "input.{key} conflicts with {key}. Supply a valid tabId and matching windowId first."
+            ));
+        }
+    }
+    for target in [&arguments, input] {
+        if (target.get("tabId").is_some() && tab_of(target).is_none())
+            || (target.get("windowId").is_some() && window_of(target).is_none())
+        {
+            return Err(
+                "Supply a valid tabId and, if specified, a nonnegative integer windowId first."
+                    .into(),
+            );
+        }
+    }
+    validate_normalized(name, &mut arguments)
+        .map_err(|error| action_hint(name, &arguments, error))?;
+    Ok(arguments)
+}
+
+fn validate_normalized(name: &str, arguments: &mut Value) -> Result<(), String> {
     let tool = contract()
         .tools
         .iter()
         .find(|t| t["name"] == name)
         .ok_or_else(|| format!("Unknown tool: {name}"))?;
-    let mut arguments = arguments.clone();
-    if arguments.is_null() {
-        arguments = json!({});
-    }
     if name == "evb_go_to_page" {
-        normalize_position(&mut arguments, "page")?;
+        normalize_position(arguments, "page")?;
     }
     let label = format!("{name} arguments");
     if matches!(name, "evb_run_action" | "evb_read_action") {
@@ -1528,19 +1576,6 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
                 "{label} did not match its advertised schema: / Expected object"
             ));
         };
-        // Rename only an unambiguous object. Leave every other key for strict validation.
-        if !fields.contains_key("input") {
-            let mut aliases = ["params", "args", "arguments"]
-                .into_iter()
-                .filter(|key| fields.contains_key(*key));
-            if let Some(key) = aliases.next()
-                && aliases.next().is_none()
-                && fields[key].is_object()
-            {
-                let input = fields.remove(key).unwrap();
-                fields.insert("input".into(), input);
-            }
-        }
         let requested = fields.get("id").and_then(Value::as_str).map(str::trim)
             .filter(|id| !id.is_empty())
             .ok_or_else(|| format!("{label} did not match its advertised schema: /id Expected a capability id string"))?;
@@ -1550,13 +1585,6 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
             ));
         };
         let id = capability["id"].as_str().unwrap();
-        if let (Some(outer), Some(inner)) = (
-            fields.get("tabId"),
-            fields.get("input").and_then(|i| i.get("tabId")),
-        ) && outer != inner
-        {
-            return Err("input.tabId conflicts with tabId.".into());
-        }
         if let Some(input) = fields.get_mut("input") {
             if matches!(
                 id,
@@ -1619,10 +1647,9 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
                 ));
             }
         }
-        return Ok(arguments);
+        return Ok(());
     }
-    schema::validate(&label, &arguments, &tool["inputSchema"])?;
-    Ok(arguments)
+    schema::validate(&label, arguments, &tool["inputSchema"])
 }
 
 fn tools_for(caller: &Caller) -> Vec<Value> {
@@ -1721,9 +1748,8 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
                     ),
                 ));
             }
-            let outcome = validate_tool(name, &arguments)
-                .map_err(|error| action_hint(name, &arguments, error))
-                .and_then(|args| call_tool(name, &args, cx));
+            let outcome =
+                validate_tool(name, &arguments).and_then(|args| call_tool(name, &args, cx));
             Ok(outcome.unwrap_or_else(|error| tool_error(&error, &arguments)))
         }
         "resources/list" => list_resources(cx),
