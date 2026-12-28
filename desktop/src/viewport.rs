@@ -673,7 +673,7 @@ struct Frame {
     /// Faint page labels for unloaded page shells (`PageReveal::Shell`, D44)
     /// so a page waiting on tiles is never mistaken for a blank book page.
     shell_labels: Vec<(Bounds<Pixels>, gpui::SharedString)>,
-    refused: Vec<(u32, Bounds<Pixels>)>,
+    refused: Vec<(TileKey, Bounds<Pixels>)>,
     /// Pages that are painted, but miss rows of a damaged picture.
     damaged: Vec<(u32, Bounds<Pixels>)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
@@ -3861,7 +3861,7 @@ impl Viewer {
                     .as_mut()
                     .is_some_and(|doc| doc.text.step_link(modifiers.shift, bounds));
                 if stepped_link {
-                    self.release_annotation_for_link(cx);
+                    self.release_annotation_focus(cx);
                     cx.stop_propagation();
                     cx.notify();
                 } else if self.step_note_marker(modifiers.shift, bounds, cx) {
@@ -5389,7 +5389,7 @@ impl Viewer {
             let Some(summary) = summary else {
                 all_complete = false;
                 cannot_draw = true;
-                frame.refused.push((probe.page, page_bounds));
+                frame.refused.push((probe.clone(), page_bounds));
                 continue;
             };
             if count_rows {
@@ -5771,6 +5771,22 @@ impl Viewer {
         let Some(document) = &self.document else {
             return;
         };
+        // Let tiles share a DjVu decode, then shed excess RGB at rest even without a trace.
+        if let Source::Djvu(view) = &document.source
+            && view.counters.retained_bytes > 40 << 20
+            && let Err(error) = document.session.release()
+        {
+            self.fault(&error.to_string(), cx);
+            return;
+        }
+        if self.log.is_some() {
+            let line = self.rest_record(document, window, cx);
+            self.record(line);
+        }
+        self.advance_script(cx);
+    }
+
+    fn rest_record(&self, document: &Document, window: &Window, cx: &gpui::App) -> Value {
         let sf = f64::from(self.scale_factor);
         let geometry = self.geometry.clone().expect("laid out");
         let placed = self.place(&geometry, self.scale_factor);
@@ -5884,27 +5900,12 @@ impl Viewer {
         line["railScroll"] = json!(self.rail.scroll_top());
         line["railDropping"] = json!(self.rail.dropping_slot());
         line["railBlankRows"] = json!(self.rail.blank_rows());
-        if let Some(Document {
-            source: Source::Djvu(view),
-            session,
-            ..
-        }) = &mut self.document
-        {
+        if let Source::Djvu(view) = &document.source {
             let counts = view.counters;
             line["djvu"] = json!({"epoch": counts.epoch, "componentReads": counts.component_reads,
                 "decodes": counts.decodes, "retainedBytes": counts.retained_bytes});
-            // The worker's conversion cache is separate from UI tile leases.
-            // Let tiles of a page share their decode, then shed excess RGB
-            // at rest against the section 5.5 decoder allowance.
-            if counts.retained_bytes > 40 << 20
-                && let Err(error) = session.release()
-            {
-                self.fault(&error.to_string(), cx);
-                return;
-            }
         }
-        self.record(line);
-        self.advance_script(cx);
+        line
     }
 
     /// Takes the next script step once the last one rested or drained.
@@ -6283,6 +6284,57 @@ fn rotate_render_image(image: &RenderImage, delta_degrees: u16) -> Option<Arc<Re
     Some(Arc::new(RenderImage::new([image::Frame::new(rotated)])))
 }
 
+impl Viewer {
+    fn can_select_page_text(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.document.is_some()
+            && !crate::assistant::panel::has_open_guide(
+                window.window_handle().window_id().as_u64(),
+                cx,
+            )
+            && !self.scan_open()
+            && !self.converting()
+            && self.dialog_kind().is_none()
+    }
+
+    fn select_page_text(
+        &mut self,
+        doc_id: u64,
+        runs: &[crate::selection::layer::PublishedRun],
+        data: Option<&accesskit::ActionData>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_select_page_text(window, cx)
+            && let Some(accesskit::ActionData::SetTextSelection(selection)) = data
+            && let Some(doc) = &mut self.document
+            && doc.id == doc_id
+        {
+            let accepted =
+                crate::selection::layer::resolve_text_selection(&doc.text, runs, selection)
+                    .is_some_and(|(anchor, focus)| doc.text.select_accessible(anchor, focus));
+            if !accepted {
+                // Foreign or obsolete positions do not replace a current selection.
+                if ![selection.anchor, selection.focus]
+                    .iter()
+                    .all(|pos| runs.iter().any(|run| run.contains(*pos)))
+                {
+                    return;
+                }
+                doc.text.clear();
+                self.editor.feedback_key("common.selectionUnavailable");
+            }
+            doc.text.leave_link();
+            self.release_annotation_focus(cx);
+            window.focus(&self.focus, cx);
+            if accepted {
+                // SetTextSelection submits a range atomically. A caret has no markup.
+                self.apply_armed_markup(cx);
+            }
+            cx.notify();
+        }
+    }
+}
+
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::ui::motion::note_window_renderer(window);
@@ -6370,6 +6422,10 @@ impl Render for Viewer {
             None::<(u64, f32, Layer, crate::pilot_edit::NoteEdits, PageLabels)>,
         ));
         let links = Rc::new(Cell::new(Vec::new()));
+        let text_runs = Rc::new(std::cell::OnceCell::<(
+            u64,
+            Vec<crate::selection::layer::PublishedRun>,
+        )>::new());
         let reading = self.document.is_some() && scan.is_none();
         // A conversion's dialog holds the focus while it covers the view.
         let conversion = self.conversion_dialog(cx);
@@ -6380,6 +6436,20 @@ impl Render for Viewer {
             .when(reading && conversion.is_none(), |area| {
                 area.track_focus(&self.focus)
             })
+            .when(self.can_select_page_text(window, cx), |area| {
+                let text_runs = text_runs.clone();
+                let entity = entity.clone();
+                area.on_a11y_action(
+                    accesskit::Action::SetTextSelection,
+                    move |data, window, cx| {
+                        if let Some((doc_id, runs)) = text_runs.get() {
+                            entity.update(cx, |viewer, cx| {
+                                viewer.select_page_text(*doc_id, runs, data, window, cx)
+                            });
+                        }
+                    },
+                )
+            })
             .capture_any_mouse_down(cx.listener(|viewer, _, window, cx| {
                 if viewer.review_open() {
                     viewer.clear_review_selection(false, window, cx);
@@ -6388,10 +6458,14 @@ impl Render for Viewer {
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
+                let text_runs = text_runs.clone();
                 let strings = cx.global::<Settings>().active.strings.clone();
                 move |builder| {
                     if let Some((id, scale, text, note, labels)) = accessible.take() {
-                        links.set(text.accessible(id, scale, note, &strings, &labels, builder));
+                        let (actions, runs) =
+                            text.accessible(id, scale, note, &strings, &labels, builder);
+                        links.set(actions);
+                        let _ = text_runs.set((id, runs));
                     }
                 }
             })
@@ -6682,7 +6756,7 @@ impl Render for Viewer {
                             let refused = frame
                                 .refused
                                 .iter()
-                                .any(|(page, _)| *page as usize == viewer.page);
+                                .any(|(key, _)| key.page as usize == viewer.page);
                             let dropped = viewer.painted(keys, refused, window, cx);
                             if let Some(picture) = picture {
                                 viewer.observe_painted_page(
@@ -8633,6 +8707,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn page_retry_follows_the_visible_raster(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("page-retry", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let current = cx.read(|cx| view.read(cx).planned[0].clone());
+        for (old, shown, retry) in [
+            ("too-large", "process-lost", true),
+            ("process-lost", "too-large", false),
+        ] {
+            view.update(cx, |viewer, cx| {
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                let mut other = current.clone();
+                other.scale = (f64::from_bits(current.scale) * 2.).to_bits();
+                tiles.refuse(other, Error::new(old, "earlier zoom"));
+                tiles.refuse(current.clone(), Error::new(shown, "current zoom"));
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let card = cx.debug_bounds("page-notice").unwrap();
+            cx.simulate_click(card.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(cx.debug_bounds("page-notice").is_none(), retry, "{shown}");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn refused_pdf_stops_requesting_sibling_tiles_and_the_next_page_still_renders(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -8666,7 +8767,7 @@ mod tests {
                 let frame = viewer.prepare(bounds, 1.0, false, cx);
                 assert_eq!(next(viewer, 102), None, "one refusal covers the raster");
                 assert_eq!(frame.refused.len(), 1);
-                assert_eq!(frame.refused[0].0, 1);
+                assert_eq!(frame.refused[0].0.page, 1);
                 assert!(viewer.document.as_ref().unwrap().tiles.at_rest());
             }
             viewer.jump(2);
@@ -8844,6 +8945,68 @@ mod tests {
             assert!(asks.pages == 1 && !asks.speculative && asks.thumbnails == 0);
             viewer.rested = false;
             assert_eq!(viewer.engine_asks(cx).idle, None);
+        });
+    }
+
+    #[gpui::test]
+    fn hidden_outline_rest_skips_the_whole_tree_without_a_trace(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, window, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
+            viewer.prepare(bounds, 1.0, false, cx);
+            deliver_tiles(viewer, &mut 1000);
+            viewer.retire_painted_tiles(&viewer.planned.clone(), cx);
+            let edits = viewer.document.as_mut().unwrap().edits.as_mut().unwrap();
+            edits.import_metadata(crate::history::metadata::Metadata {
+                bookmarks: Some(
+                    (0..20_000)
+                        .map(|i| json!({"title": format!("Title {i}"), "pageIndex": i % 4}))
+                        .collect(),
+                ),
+                ..Default::default()
+            });
+            assert!(viewer.log.is_none());
+            let mut rest = [Duration::ZERO; 7];
+            let mut walk = rest;
+            for (elapsed, baseline) in rest.iter_mut().zip(&mut walk) {
+                viewer.rested = false;
+                let start = Instant::now();
+                viewer.check_rest(false, window, cx);
+                *elapsed = start.elapsed();
+                assert!(viewer.rested);
+                // Calibrate against one pass over these titles on the same machine.
+                let tree = viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .metadata()
+                    .bookmarks
+                    .as_ref()
+                    .unwrap();
+                let start = Instant::now();
+                for entry in tree {
+                    std::hint::black_box(&entry["title"]);
+                }
+                *baseline = start.elapsed();
+            }
+            rest.sort();
+            walk.sort();
+            eprintln!("rest 20k {rest:?}, one pass {walk:?}");
+            assert!(rest[3] < walk[3]);
+
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("rest.jsonl");
+            viewer.log = Some(crate::workspace::session::Trace::open(&log).unwrap());
+            viewer.rested = false;
+            viewer.check_rest(false, window, cx);
+            let record: Value = serde_json::from_slice(&std::fs::read(log).unwrap()).unwrap();
+            assert_eq!(record["event"], "rest");
+            assert_eq!(
+                record["metadata"]["bookmarks"][19_999],
+                json!(["Title 19999", 3, []])
+            );
         });
     }
 

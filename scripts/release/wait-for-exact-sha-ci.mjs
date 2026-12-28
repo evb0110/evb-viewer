@@ -1,4 +1,4 @@
-// Waits for the exact-SHA ci.yml push run of a release target to reach a
+// Waits for the exact-SHA ci.yml run of a release target to reach a
 // successful terminal state with a green gates_ok aggregate. ci.yml is the
 // one required CI verdict; nothing else gates a release.
 //
@@ -22,12 +22,12 @@ import path from 'node:path';
 import { getCommitParentSha, isVersionOnlyPackageCommit } from './shared.mjs';
 import { parsePolicyModeFromSource, selectReleaseGateRequirements } from '../ci/lanes.ts';
 
-/** @typedef {{conclusion?: string | null, event?: string, head_branch?: string, head_sha?: string, html_url?: string, id: number, run_number?: number, status?: string}} IWorkflowRun */
+/** @typedef {{conclusion?: string | null, event?: string, head_branch?: string, head_repository?: {full_name?: string}, head_sha?: string, html_url?: string, id: number, run_number?: number, status?: string}} IWorkflowRun */
 /** @typedef {(command: string, args: string[], options?: import('node:child_process').ExecFileSyncOptions) => string} TCommandRunner */
 /** @typedef {{write: (chunk: string) => unknown}} IWritable */
-/** @typedef {{appearanceTimeoutMs?: number | undefined, completionTimeoutMs?: number | undefined, pollIntervalMs?: number | undefined, nowFn?: (() => number) | undefined, sleepFn?: (milliseconds: number) => Promise<unknown>, runCommand?: TCommandRunner | undefined, stderr?: IWritable | undefined, failOnLookupError?: boolean | undefined}} IWaitOptions */
+/** @typedef {{stable?: boolean, appearanceTimeoutMs?: number | undefined, completionTimeoutMs?: number | undefined, pollIntervalMs?: number | undefined, nowFn?: (() => number) | undefined, sleepFn?: (milliseconds: number) => Promise<unknown>, runCommand?: TCommandRunner | undefined, stderr?: IWritable | undefined, failOnLookupError?: boolean | undefined}} IWaitOptions */
 
-// A target that is not a version-only release commit must have its own push
+// A target that is not a version-only release commit must have its own CI
 // run; this window covers the API lag between a push and its run listing.
 export const EXACT_SHA_CI_APPEARANCE_TIMEOUT_MS = 60_000;
 // Must cover the slowest ci.yml job's declared timeout plus runner queueing
@@ -48,10 +48,8 @@ export function defaultCommandRunner(command, args, options = {}) {
     return output == null ? '' : String(output).trim();
 }
 
-// A release trusts gates_ok only from a push run on main. A pull request's
-// gates_ok covers the merge gate alone and can sit on the same SHA, and a fork
-// can name its branch main, so an unknown or omitted event is refused too. The
-// classifier refuses to reduce the lane set for any event but pull_request.
+// A pull request can have the same SHA and a reduced lane set. Nightly,
+// Next and version-only parents always need the push on main.
 /** @param {IWorkflowRun | null | undefined} runInfo @returns {runInfo is IWorkflowRun} */
 function isMainPushRun(runInfo) {
     return runInfo?.head_branch === 'main' && runInfo.event === 'push';
@@ -91,36 +89,74 @@ export function isDesktopFocusEnabledAtCommit(targetSha, runCommand = defaultCom
     return resolvePolicyModeAtCommit(targetSha, runCommand) === 'desktop-focus';
 }
 
-/**
- * Finds the latest `ci.yml` full cross-product run (`workflow_dispatch` or
- * `schedule`, both of which ignore `DESKTOP_FOCUS`) on `main` for `targetSha`.
- * @param {string} targetSha
- * @param {TCommandRunner} [runCommand]
- * @returns {IWorkflowRun | null}
- */
-export function findLatestFullCiRun(targetSha, runCommand = defaultCommandRunner) {
+const PROTECTED_MAIN = 'refs/remotes/origin/main';
+
+// The workflow runs the candidate's classifier, and finalize runs its verifier.
+// Compare both import trees to the policy in the protected checkout.
+const DISPATCH_POLICY = [
+    '.github',
+    'scripts/ci/classify-changed-areas.mjs',
+    'scripts/ci/lanes.ts',
+    'desktop-shell-inputs.ts',
+    'scripts/electron-e2e-lanes.mjs',
+    'scripts/lib/browser-integration-shards.mjs',
+    'scripts/lib/unit-app-shards.mjs',
+    'scripts/release/wait-for-exact-sha-ci.mjs',
+    'scripts/lib/cli-error.mjs',
+    'scripts/release/shared.mjs',
+    'scripts/release/command-runner.mjs',
+    'scripts/release/releaseTag.mjs',
+    'packages/contracts/releaseChannels.mjs',
+];
+
+/** @param {string} targetSha @param {TCommandRunner} runCommand */
+function requireDispatchPolicy(targetSha, runCommand) {
+    const args = [PROTECTED_MAIN, targetSha, '--', ...DISPATCH_POLICY];
+    try {
+        runCommand('git', ['diff', '--quiet', ...args]);
+    } catch (cause) {
+        const files = runCommand('git', ['diff', '--name-only', ...args]);
+        throw new Error(`Cannot verify dispatched CI against origin/main for ${targetSha}. ${files || getCliErrorMessage(cause)}`, {
+            cause,
+        });
+    }
+}
+
+/** @param {string} targetSha @param {TCommandRunner} runCommand @param {boolean} stable @param {boolean} full @returns {IWorkflowRun | null} */
+function findLatestCiRun(targetSha, runCommand, stable, full) {
+    const branch = stable ? '' : '&branch=main';
     const payload = runCommand('gh', [
         'api',
         '-H',
         'Accept: application/vnd.github+json',
-        `repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=${targetSha}&branch=main&per_page=20`,
+        `repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=${targetSha}${branch}&per_page=20`,
     ]);
     const workflowRuns = JSON.parse(payload)?.workflow_runs;
     if (!Array.isArray(workflowRuns)) {
-        throw new Error('Unexpected GitHub API response while looking up exact-SHA full CI runs');
+        throw new Error('Unexpected GitHub API response while looking up exact-SHA CI runs');
     }
     return (
         workflowRuns
-            .filter(
-                (runInfo) =>
-                    runInfo &&
-                    runInfo.head_branch === 'main' &&
-                    runInfo.head_sha === targetSha &&
-                    (runInfo.event === 'workflow_dispatch' || runInfo.event === 'schedule'),
-            )
+            .filter((runInfo) => {
+                if (runInfo?.head_sha !== targetSha) {
+                    return false;
+                }
+                // Only writers can dispatch, and the classifier always runs the complete set.
+                if (stable && runInfo.event === 'workflow_dispatch') {
+                    return Boolean(process.env.GITHUB_REPOSITORY) && runInfo.head_repository?.full_name === process.env.GITHUB_REPOSITORY;
+                }
+                return full
+                    ? runInfo.head_branch === 'main' && (runInfo.event === 'schedule' || runInfo.event === 'workflow_dispatch')
+                    : isMainPushRun(runInfo);
+            })
             .sort((left, right) => (left.run_number ?? 0) - (right.run_number ?? 0))
             .at(-1) ?? null
     );
+}
+
+/** @param {string} targetSha @param {TCommandRunner} [runCommand] @returns {IWorkflowRun | null} */
+export function findLatestFullCiRun(targetSha, runCommand = defaultCommandRunner) {
+    return findLatestCiRun(targetSha, runCommand, process.env.EVB_RELEASE_CHANNEL === 'stable', true);
 }
 
 /**
@@ -135,7 +171,11 @@ export function findLatestFullCiRun(targetSha, runCommand = defaultCommandRunner
  * @returns {{required: boolean, run: IWorkflowRun | null}}
  */
 export function requireFullCiForDesktopFocus(targetSha, runCommand = defaultCommandRunner) {
-    const mode = resolvePolicyModeAtCommit(targetSha, runCommand);
+    const stable = process.env.EVB_RELEASE_CHANNEL === 'stable';
+    const mode =
+        stable && isDesktopFocusEnabledAtCommit(PROTECTED_MAIN, runCommand)
+            ? 'desktop-focus'
+            : resolvePolicyModeAtCommit(targetSha, runCommand);
     const requirements = selectReleaseGateRequirements('stable', mode);
     if (!requirements.requireFullCi) {
         return { required: false, run: null };
@@ -150,6 +190,9 @@ export function requireFullCiForDesktopFocus(targetSha, runCommand = defaultComm
                 'Dispatch one with: gh workflow run ci.yml --ref main',
         );
     }
+    if (stable && fullRun.event === 'workflow_dispatch') {
+        requireDispatchPolicy(targetSha, runCommand);
+    }
     const gatesConclusion = readGatesOkConclusion(fullRun.id, runCommand);
     if (gatesConclusion !== 'success') {
         throw new Error(
@@ -160,24 +203,9 @@ export function requireFullCiForDesktopFocus(targetSha, runCommand = defaultComm
     return { required: true, run: fullRun };
 }
 
-/** @param {string} targetSha @param {TCommandRunner} [runCommand] @returns {IWorkflowRun | null} */
-export function findLatestMatchingRun(targetSha, runCommand = defaultCommandRunner) {
-    const payload = runCommand('gh', [
-        'api',
-        '-H',
-        'Accept: application/vnd.github+json',
-        `repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=${targetSha}&branch=main&per_page=20`,
-    ]);
-    const workflowRuns = JSON.parse(payload)?.workflow_runs;
-    if (!Array.isArray(workflowRuns)) {
-        throw new Error('Unexpected GitHub API response while looking up exact-SHA push runs');
-    }
-    return (
-        workflowRuns
-            .filter((runInfo) => isMainPushRun(runInfo) && runInfo.head_sha === targetSha)
-            .sort((left, right) => (left.run_number ?? 0) - (right.run_number ?? 0))
-            .at(-1) ?? null
-    );
+/** @param {string} targetSha @param {TCommandRunner} [runCommand] @param {boolean} [stable] @returns {IWorkflowRun | null} */
+export function findLatestMatchingRun(targetSha, runCommand = defaultCommandRunner, stable = false) {
+    return findLatestCiRun(targetSha, runCommand, stable, false);
 }
 
 /**
@@ -298,7 +326,7 @@ function verifyByParent(parentSha, runCommand) {
 }
 
 /**
- * Waits for the exact-SHA ci.yml push run to reach a successful terminal
+ * Waits for the exact-SHA ci.yml run to reach a successful terminal
  * state. Throws distinct errors for: no run appearing, a known run exceeding
  * the completion deadline, a cancelled run (main moved on or a newer push
  * superseded it), a failed run (with its actual conclusion, promptly), and a
@@ -309,12 +337,13 @@ function verifyByParent(parentSha, runCommand) {
  * Resolves with {id, url} of the ci.yml run once the target is vouched for.
  * A version-only release commit is judged by its parent's run at once,
  * without waiting for a run that [skip ci] guarantees will never appear. Any
- * other target needs its own exact-SHA push run.
+ * other target needs its own exact-SHA run.
  */
 /** @param {string} targetSha @param {IWaitOptions} [options] @returns {Promise<{id: number, url: string}>} */
 export async function waitForExactShaCiGates(
     targetSha,
     {
+        stable = false,
         appearanceTimeoutMs = EXACT_SHA_CI_APPEARANCE_TIMEOUT_MS,
         completionTimeoutMs = EXACT_SHA_CI_COMPLETION_TIMEOUT_MS,
         pollIntervalMs = EXACT_SHA_CI_POLL_INTERVAL_MS,
@@ -337,7 +366,7 @@ export async function waitForExactShaCiGates(
 
     while (true) {
         try {
-            const latestRun = findLatestMatchingRun(targetSha, runCommand);
+            const latestRun = findLatestMatchingRun(targetSha, runCommand, stable);
             if (latestRun) {
                 knownRun = latestRun;
             }
@@ -364,6 +393,9 @@ export async function waitForExactShaCiGates(
             }
             if (knownRun.conclusion !== 'success') {
                 throw new Error(`Exact-SHA CI ${describeRun(knownRun)} for ${targetSha} concluded '${knownRun.conclusion}'.`);
+            }
+            if (stable && knownRun.event === 'workflow_dispatch') {
+                requireDispatchPolicy(targetSha, runCommand);
             }
             // The run's verdict is final, so a failed gates_ok read is the same
             // transient API failure as a failed run lookup: keep polling inside
@@ -403,7 +435,7 @@ export async function waitForExactShaCiGates(
         const elapsedMs = nowFn() - startedAt;
         if (!knownRun && elapsedMs >= appearanceTimeoutMs) {
             throw new Error(
-                `No ci.yml push run appeared for release target ${targetSha} within ` +
+                `No ci.yml ${stable ? 'main push or dispatch' : 'push'} run appeared for release target ${targetSha} within ` +
                     `${Math.round(appearanceTimeoutMs / 1_000)}s, and it is not a version-only package.json commit ` +
                     'whose parent could vouch for it. Every push to main runs ci.yml; check the Actions ' +
                     'page for that commit, or release a version-only commit over a green parent.',
@@ -480,9 +512,10 @@ if (isDirectCliRun) {
         }
     };
     const targetSha = resolveCliTarget(requestedTarget);
+    const stable = process.env.EVB_RELEASE_CHANNEL === 'stable';
     if (noticeIfMissing) {
         try {
-            const matchingRun = findLatestMatchingRun(targetSha);
+            const matchingRun = findLatestMatchingRun(targetSha, defaultCommandRunner, stable);
             if (!matchingRun) {
                 process.stdout.write(
                     `::notice::No ci.yml push run on main exists for dry-run commit ${targetSha}; exact-SHA gate lookup succeeded.\n`,
@@ -494,7 +527,7 @@ if (isDirectCliRun) {
             process.exit(1);
         }
     }
-    waitForExactShaCiGates(targetSha, { failOnLookupError })
+    waitForExactShaCiGates(targetSha, { failOnLookupError, stable })
         .then(({ id }) => {
             process.stdout.write(`::notice::Release target ${targetSha} passed exact-SHA CI run ${id}.\n`);
         })

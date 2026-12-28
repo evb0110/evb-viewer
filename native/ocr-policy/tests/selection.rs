@@ -307,3 +307,21 @@ fn text_read_only_in_part_is_recognized_where_that_can_help() {
         }
     }
 }
+
+#[test]
+fn replacing_foreign_ocr_on_a_numbered_scan_keeps_the_folio_box() {
+    let folio = [0.45, 0.95, 0.5, 0.98];
+    for policy in [Policy::MissingOnly, Policy::ReplaceEvb, Policy::ReplaceAll] {
+        let selected = select(serde_json::from_value(json!({
+            "pages": [{"pageNumber": 1, "languages": ["eng"]}],
+            "supersessionPolicy": policy,
+            "visibility": {"1": {"paintedText": true, "hiddenText": true, "imageCoverage": 1.0}},
+            "texts": {"1": "Invoice INV-204B 7"}, "textBoxes": {"1": [folio]},
+        })).unwrap());
+        let replace = policy == Policy::ReplaceAll;
+        assert_eq!(selected.pages.len(), usize::from(replace));
+        if replace {
+            assert_eq!(selected.pages[0].painted_text_boxes, [folio]);
+        }
+    }
+}

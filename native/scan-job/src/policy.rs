@@ -296,6 +296,7 @@ fn typescript_policy() {
                     annotated: false,
                     annotations: Vec::new(),
                     complete: true,
+                    turn_pixels: Some(0),
                     facing: false,
                     binary: args[5]["hasBilevelLayer"] == true,
                     background: args[5]["backgroundDpi"].as_f64(),

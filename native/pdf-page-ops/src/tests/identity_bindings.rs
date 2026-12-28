@@ -3,6 +3,8 @@
     /// feeds, so the app can refresh its object references after every save.
     fn binding_note() -> FreeTextNote {
         FreeTextNote {
+            create_only: false,
+            written_name: Default::default(),
             recovery_data: None,
             page_index: 0,
             stable_key: "uid:0:note-one".to_string(),
@@ -65,6 +67,7 @@
         upsert_text_boxes_with_counter(
             &mut document,
             &[binding_editor()],
+            &Default::default(),
             "D:20260830130000Z",
             &mut 0,
             &mut Some(&mut bindings),
@@ -97,6 +100,7 @@
         upsert_text_boxes_with_counter(
             &mut incremental,
             &[binding_editor()],
+            &Default::default(),
             "D:20260830130000Z",
             &mut 0,
             &mut Some(&mut bindings),
@@ -121,6 +125,7 @@
         upsert_text_boxes_with_counter(
             &mut document,
             &[binding_editor()],
+            &Default::default(),
             "D:20260830130000Z",
             &mut 0,
             &mut None,

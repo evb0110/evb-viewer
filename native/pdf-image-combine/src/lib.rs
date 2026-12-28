@@ -3377,8 +3377,8 @@ fn next_page_count_with_limit(current: usize, max_pages: usize) -> Result<usize>
 
 fn bilevel_image_page(
     mut image: crate::netpbm::PbmP4Image,
-    dpi_x: u32,
-    dpi_y: u32,
+    dpi_x: impl Into<f64>,
+    dpi_y: impl Into<f64>,
 ) -> Result<ImagePage> {
     if !image.width.is_multiple_of(8) {
         let used_bits = image.width % 8;
@@ -3391,8 +3391,8 @@ fn bilevel_image_page(
     Ok(ImagePage {
         width: image.width,
         height: image.height,
-        dpi_x,
-        dpi_y,
+        dpi_x: dpi_x.into(),
+        dpi_y: dpi_y.into(),
         color_space: "DeviceGray",
         icc_profile: None,
         payload: ImagePayload::Bilevel(BilevelStream::encode(&image)?),
@@ -5843,6 +5843,23 @@ mod tests {
                 .write_tag(tiff::tags::Tag::Orientation, 6u16)
                 .unwrap();
             f3.write_data(&[64u8; 4 * 2 * 3]).unwrap();
+
+            // 150.5 by 37.25 dpi gives 2 by 4 inches, turned to 4 by 2.
+            let mut f4 = encoder.new_image::<colortype::Gray8>(301, 149).unwrap();
+            f4.resolution_unit(ResolutionUnit::Inch);
+            f4.x_resolution(Rational { n: 301, d: 2 });
+            f4.y_resolution(Rational { n: 149, d: 4 });
+            f4.encoder()
+                .write_tag(tiff::tags::Tag::Orientation, 6u16)
+                .unwrap();
+            f4.write_data(&[96u8; 301 * 149]).unwrap();
+
+            // 25 by 50 pixels per cm gives 63.5 by 127 dpi.
+            let mut f5 = encoder.new_image::<colortype::RGB8>(127, 127).unwrap();
+            f5.resolution_unit(ResolutionUnit::Centimeter);
+            f5.x_resolution(Rational { n: 25, d: 1 });
+            f5.y_resolution(Rational { n: 50, d: 1 });
+            f5.write_data(&[16, 32, 48].repeat(127 * 127)).unwrap();
         }
 
         let make_spec = || PageSpec::Image {
@@ -5905,8 +5922,12 @@ mod tests {
 
         let unscaled_streams = extract_image_streams(&unscaled);
         let scaled_streams = extract_image_streams(&scaled);
-        assert_eq!(unscaled_streams.len(), 3);
+        assert_eq!(unscaled_streams.len(), 5);
         assert_eq!(scaled_streams, unscaled_streams);
+
+        let original = String::from_utf8_lossy(&unscaled);
+        assert!(original.contains("/MediaBox [0 0 288.0000 144.0000]"));
+        assert!(original.contains("/MediaBox [0 0 144.0000 72.0000]"));
 
         let scaled_text = String::from_utf8_lossy(&scaled);
         let boxes: Vec<&str> = scaled_text
@@ -5923,6 +5944,8 @@ mod tests {
                 "/MediaBox [0 0 595.2760 1190.5520]",
                 "/MediaBox [0 0 595.2760 297.6380]",
                 "/MediaBox [0 0 595.2760 1190.5520]",
+                "/MediaBox [0 0 595.2760 297.6380]",
+                "/MediaBox [0 0 595.2760 297.6380]",
             ]
         );
 
