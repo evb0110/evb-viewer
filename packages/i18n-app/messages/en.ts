@@ -482,6 +482,8 @@ export default {
         auto: 'Auto',
         reset: 'Reset',
         paragraph: 'Paragraph {number}',
+        previousCorrection:
+            'This page was recognized again. Your earlier correction is kept here. Copy it or discard it to edit the new text.',
         copyParagraph: 'Copy current paragraph',
         lines: 'Copy text with line breaks',
         paragraphs: 'Copy as paragraphs',

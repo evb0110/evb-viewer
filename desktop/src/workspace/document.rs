@@ -1294,7 +1294,23 @@ impl SharedDocument {
         if crate::application::update::sealed(cx) {
             return false;
         }
-        self.review.edit_shared(page, base, change);
+        if !self.review.edit_shared(page, base, change) {
+            return false;
+        }
+        self.persist_drafts(cx);
+        cx.notify();
+        true
+    }
+
+    pub fn discard_previous_review(
+        &mut self,
+        page: &crate::ocr::review::Page,
+        expected: &std::sync::Arc<crate::ocr::review::Draft>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if crate::application::update::sealed(cx) || !self.review.discard_previous(page, expected) {
+            return false;
+        }
         self.persist_drafts(cx);
         cx.notify();
         true

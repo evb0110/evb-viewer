@@ -1125,6 +1125,8 @@ export default {
         auto: 'Auto',
         reset: 'Repor',
         paragraph: 'Parágrafo {number}',
+        previousCorrection:
+            'O texto desta página foi reconhecido novamente. A sua correção anterior está guardada aqui. Pode copiá-la ou descartá-la para editar o novo texto.',
         copyParagraph: 'Copiar parágrafo atual',
         lines: 'Copiar com quebras de linha',
         paragraphs: 'Copiar como parágrafos',

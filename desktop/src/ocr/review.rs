@@ -829,7 +829,32 @@ impl Drafts {
         self.clone()
     }
 
+    pub(crate) fn conflict(&self, page: &Page) -> Option<&Arc<Draft>> {
+        let stored = self.pages.get(&page.number)?;
+        (stored.pending && !stored.matches(page)).then_some(&stored.draft)
+    }
+
+    pub(crate) fn discard_previous(&mut self, page: &Page, expected: &Arc<Draft>) -> bool {
+        if page.incomplete
+            || !self
+                .conflict(page)
+                .is_some_and(|draft| Arc::ptr_eq(draft, expected))
+        {
+            return false;
+        }
+        self.pages.remove(&page.number);
+        self.generation += 1;
+        true
+    }
+
     pub fn put(&mut self, page: &Page, draft: Draft) {
+        if self.conflict(page).is_some() {
+            return;
+        }
+        self.replace(page, draft);
+    }
+
+    fn replace(&mut self, page: &Page, draft: Draft) {
         self.generation += 1;
         let pending = draft.changed();
         self.pages.insert(
@@ -844,13 +869,16 @@ impl Drafts {
 
     /// Updates an existing applicable draft in place (copy-on-write when a snapshot shares it),
     /// or seeds one from a shared `page` and its unmodified `base` draft without re-cloning the
-    /// page text, layout, or word map. Always advances `generation` and refreshes `pending`.
+    /// page text, layout, or word map. An accepted edit advances `generation` and refreshes `pending`.
     pub fn edit_shared(
         &mut self,
         page: &Arc<Page>,
         base: &Arc<Draft>,
         change: impl FnOnce(&mut Draft),
-    ) {
+    ) -> bool {
+        if self.conflict(page).is_some() {
+            return false;
+        }
         self.generation += 1;
         if let Some(entry) = self.pages.get_mut(&page.number)
             && entry.matches(page)
@@ -859,7 +887,7 @@ impl Drafts {
             let draft = Arc::make_mut(&mut stored.draft);
             change(draft);
             stored.pending = draft.changed();
-            return;
+            return true;
         }
         let mut draft = (**base).clone();
         change(&mut draft);
@@ -872,6 +900,7 @@ impl Drafts {
                 pending,
             }),
         );
+        true
     }
 
     pub fn pending(&self) -> Option<u64> {
@@ -1025,7 +1054,7 @@ impl Drafts {
                 .ok_or_else(mismatch)?;
             paragraph.direction = edited.direction;
         }
-        self.put(&updated, next);
+        self.replace(&updated, next);
         Ok(())
     }
 }
@@ -1535,6 +1564,39 @@ Per"
             );
             assert_eq!(restored.get(&original).paragraphs[0].text, "Fixed world");
         }
+    }
+
+    #[test]
+    fn discard_requires_the_same_correction_and_a_known_replacement_on_that_page() {
+        let mut drafts = Drafts::default();
+        let original = page("First", None);
+        let mut other = original.clone();
+        other.number += 1;
+        for source in [&original, &other] {
+            let mut draft = Draft::new(source);
+            draft.edit(0, "Fixed".into(), Choice::Auto);
+            drafts.put(source, draft);
+        }
+        let mut new = page("Second", None);
+        let old = drafts.conflict(&new).unwrap().clone();
+        assert!(!drafts.discard_previous(&original, &old));
+        new.incomplete = true;
+        assert!(!drafts.discard_previous(&new, &old));
+        new.incomplete = false;
+        assert!(drafts.applied(&new, || unreachable!()).is_err());
+        let mut edit = drafts.get(&original);
+        edit.edit(0, "Updated".into(), Choice::Auto);
+        drafts.put(&original, edit);
+        assert!(!drafts.discard_previous(&new, &old));
+        let current = drafts.conflict(&new).unwrap().clone();
+        assert_eq!(current.paragraphs[0].text, "Updated");
+        assert!(drafts.discard_previous(&new, &current));
+        assert!(!drafts.discard_previous(&new, &current));
+        assert_eq!(drafts.get(&other).paragraphs[0].text, "Fixed");
+        let mut edit = drafts.get(&new);
+        edit.edit(0, "New edit".into(), Choice::Auto);
+        drafts.put(&new, edit);
+        assert_eq!(drafts.get(&new).paragraphs[0].text, "New edit");
     }
 
     #[test]

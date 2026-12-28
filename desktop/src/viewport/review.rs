@@ -909,7 +909,9 @@ impl Viewer {
         let scale = cx.global::<Settings>().active.scale();
         let widths = paragraph_field_widths(&draft, effective);
         self.review.laid_out = (effective, scale);
-        let locked = self.review_correction_pending(cx) || self.review_view_stale(cx);
+        let locked = self.review_correction_pending(cx)
+            || self.review_view_stale(cx)
+            || self.review_conflict(page, cx).is_some();
         self.review._changes.clear();
         if let Some(shared) = self.shared().cloned() {
             self.review
@@ -1054,8 +1056,13 @@ impl Viewer {
                 .is_some_and(|shared| shared.read(cx).correcting)
     }
 
+    fn review_conflict(&self, page: &Page, cx: &App) -> Option<Arc<Draft>> {
+        self.shared()?.read(cx).review.conflict(page).cloned()
+    }
+
     fn review_read_only(&self, cx: &App) -> bool {
-        self.review_correction_pending(cx)
+        matches!(self.review.content.current(), Some(Content::Ready {page, ..}) if self.review_conflict(page, cx).is_some())
+            || self.review_correction_pending(cx)
             || self.review.content.is_waiting()
             || self.review_view_stale(cx)
     }
@@ -1082,6 +1089,7 @@ impl Viewer {
             for field in fields {
                 field.update(cx, |field, cx| field.set_read_only(read_only, cx));
             }
+            cx.notify();
         }
     }
 
@@ -1640,6 +1648,70 @@ impl Viewer {
         }
         cx.notify();
         true
+    }
+
+    fn previous_correction(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Content::Ready { page, .. } = self.review.content.current()? else {
+            return None;
+        };
+        if self.review_view_stale(cx) {
+            return None;
+        }
+        let expected = self.review_conflict(page, cx)?;
+        if page.incomplete {
+            return Some(
+                div()
+                    .child(text(cx, "textReview.unavailable"))
+                    .into_any_element(),
+            );
+        }
+        let page = page.clone();
+        let earlier = expected
+            .paragraphs
+            .iter()
+            .map(|p| p.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let earlier_text = gpui::SharedString::from(earlier);
+        let copied = earlier_text.clone();
+        let copy = ui::IconButton::new("previous-copy", "ph:copy", text(cx, "menu.copy")).on_click(
+            cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()));
+                viewer.push_review_toast("errors.runtime.copied", false);
+                cx.notify();
+            }),
+        );
+        let discard = ui::IconButton::new(
+            "previous-discard",
+            "ph:trash",
+            text(cx, "tabs.discardChanges"),
+        )
+        .disabled(self.review_locked(cx))
+        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+            let Some(Content::Ready { page: current, .. }) = viewer.review.content.current() else {
+                return;
+            };
+            if viewer.review_locked(cx) || !Arc::ptr_eq(current, &page) {
+                return;
+            }
+            if let Some(shared) = viewer.shared() {
+                shared.update(cx, |doc, cx| {
+                    doc.discard_previous_review(&page, &expected, cx)
+                });
+            }
+            cx.notify();
+        }));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .gap(px(tokens::SPACE_SM))
+                .child(text(cx, "textReview.previousCorrection"))
+                .child(div().flex().child(copy).child(discard))
+                .child(earlier_text)
+                .into_any_element(),
+        )
     }
 
     pub(super) fn review_element(
@@ -2277,9 +2349,10 @@ impl Viewer {
 
         let waiting_shown = self.review.content.waiting_shown();
         let content_width = (panel_width - 2.0 * REVIEW_BODY_PADDING_X).max(120.0);
+        let previous = self.previous_correction(cx);
         let body = match (self.review.content.shown(), &draft) {
             (Some(Content::Ready { fields, .. }), Some((_, draft)))
-                if !draft.paragraphs.is_empty() =>
+                if !draft.paragraphs.is_empty() || previous.is_some() =>
             {
                 let mut list = div()
                     .id("review-paragraphs")
@@ -2289,7 +2362,8 @@ impl Viewer {
                     .gap(px(tokens::SPACE_3XL))
                     .flex_1()
                     .min_h_0()
-                    .p(px(REVIEW_BODY_PADDING_X));
+                    .p(px(REVIEW_BODY_PADDING_X))
+                    .children(previous);
                 for (index, region) in draft.regions.iter().enumerate() {
                     let is_muted_region = matches!(
                         region.kind,
@@ -3590,6 +3664,50 @@ pub(super) mod tests {
                 "Shared edit"
             );
         });
+    }
+
+    #[gpui::test]
+    fn both_panes_explain_and_lock_a_replaced_layer_until_page_discard(cx: &mut TestAppContext) {
+        let (pair, cx) = tab::tests::linked(cx, "review-previous");
+        let (left, right, dir) = pair.read_with(cx, |pair, _| {
+            (pair.a.clone(), pair.b.clone(), pair.dir.clone())
+        });
+        let original = seeded_paragraphs_page(&["Earlier text"]);
+        let new = seeded_paragraphs_page(&["Recognized again"]);
+        let shared = left.read_with(cx, |viewer, _| viewer.shared().unwrap().clone());
+        shared.update(cx, |doc, cx| {
+            doc.edit_review_shared(
+                &Arc::new(original.clone()),
+                &Arc::new(Draft::new(&original)),
+                |draft| {
+                    draft.edit(0, "Kept text".into(), Choice::Auto);
+                },
+                cx,
+            );
+        });
+        for view in [&left, &right] {
+            view.update(cx, |viewer, cx| {
+                open_seeded_review(viewer, new.clone(), cx);
+                assert!(paragraph_fields(viewer)[0].read(cx).is_read_only());
+                assert!(viewer.previous_correction(cx).is_some());
+                viewer.review_read(Ok(Read::Unavailable), cx);
+                assert!(viewer.previous_correction(cx).is_none());
+                viewer.review_read(Ok(Read::Page(new.clone())), cx);
+            });
+        }
+        shared.update(cx, |doc, cx| {
+            let expected = doc.review.conflict(&new).unwrap().clone();
+            assert_eq!(expected.paragraphs[0].text, "Kept text");
+            assert!(doc.discard_previous_review(&new, &expected, cx));
+        });
+        cx.run_until_parked();
+        for view in [&left, &right] {
+            view.update(cx, |viewer, cx| {
+                assert!(!paragraph_fields(viewer)[0].read(cx).is_read_only());
+                assert!(viewer.previous_correction(cx).is_none());
+            });
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]

@@ -1123,6 +1123,8 @@ export default {
         auto: 'Auto',
         reset: 'Ripristina',
         paragraph: 'Paragrafo {number}',
+        previousCorrection:
+            'Il testo di questa pagina è stato riconosciuto di nuovo. La correzione precedente è conservata qui. Puoi copiarla o scartarla per modificare il nuovo testo.',
         copyParagraph: 'Copia paragrafo corrente',
         lines: 'Copia con interruzioni di riga',
         paragraphs: 'Copia come paragrafi',
