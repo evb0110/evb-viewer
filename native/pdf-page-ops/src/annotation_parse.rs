@@ -70,6 +70,8 @@ pub(crate) struct PdfAnnotationParseReply {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PdfAnnotationParseNote {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) generated_name: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recovery_data: Option<String>,
     pub(crate) page_index: u64,
@@ -1024,6 +1026,7 @@ fn parse_note_entry(
     let open = read_optional(document, dict, b"Open", Object::as_bool)?.unwrap_or(false);
     let (created_at, modified_at, zoneless_dates) = read_annotation_dates(document, dict);
     Ok(PdfAnnotationParseNote {
+        generated_name: read_annotation_name(dict).as_deref() != Some(name.as_str()),
         recovery_data: None,
         page_index,
         location,

@@ -2408,7 +2408,14 @@ fn rereading_saved_annotations_on_rotated_and_large_crop_origin_pages_stays_clea
         .unwrap();
     assert!(!doc.edits.dirty());
     Arc::make_mut(&mut doc.edits.history)
-        .read(parsed.clone(), true, Some(rev.clone()), &pages, false)
+        .read(
+            parsed.clone(),
+            true,
+            Some(rev.clone()),
+            &pages,
+            false,
+            false,
+        )
         .unwrap();
     assert!(!doc.edits.dirty());
     assert!(doc.edits.history.annotations().pending_changes().is_empty());

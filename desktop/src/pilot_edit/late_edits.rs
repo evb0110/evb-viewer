@@ -169,6 +169,10 @@ impl PilotEdit {
                 patch.retain(|key, _| !PLACE.contains(&key.as_str()));
             }
             target
+        } else if edit.base.kind == Kind::Note {
+            self.live()
+                .find(|held| held.same_note_object(&edit.base, self.document.changed_since_crash))
+                .map(|held| held.identity.id.clone())
         } else {
             self.get(&identity.id)
                 .or_else(|| {

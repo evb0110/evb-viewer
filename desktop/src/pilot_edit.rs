@@ -1947,6 +1947,7 @@ impl PilotEdit {
         pages: &[PageBox],
     ) -> Result<crate::history::annotations::Withdrawals, Error> {
         let recovering = self.recovering_drafts();
+        let changed_file = recovering && self.document.changed_since_crash;
         self.remember_labels(&entities);
         let withdrawn = Arc::make_mut(&mut self.history)
             .read(
@@ -1955,6 +1956,7 @@ impl PilotEdit {
                 Some(revision.to_owned()),
                 pages,
                 recovering,
+                changed_file,
             )
             .map_err(|error| Error::new("history", error))?;
         self.baseline = Baseline::Ready;
@@ -1970,7 +1972,10 @@ impl PilotEdit {
         }
         if draft.base.kind == Kind::Note {
             let named = self.get(draft.id());
-            if let Some(own) = self.live().find(|e| e.same_note_object(&draft.base)) {
+            if let Some(own) = self
+                .live()
+                .find(|e| e.same_note_object(&draft.base, self.document.changed_since_crash))
+            {
                 Arc::make_mut(&mut draft.base).identity = own.identity.clone();
             } else if named.is_some_and(|e| !e.is_dirty() || e.identity.pdf_ref.is_some()) {
                 let base = Arc::make_mut(&mut draft.base);

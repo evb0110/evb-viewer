@@ -555,6 +555,7 @@ impl DocumentHistory {
         revision: Option<String>,
         pages: &[PageBox],
         recovering: bool,
+        changed_file: bool,
     ) -> Result<crate::history::annotations::Withdrawals, Error> {
         let (forgotten, withdrawn) = self.annotations.replace_from_document(
             entities,
@@ -562,6 +563,7 @@ impl DocumentHistory {
             revision,
             pages,
             recovering,
+            changed_file,
         )?;
         let discarded = self.ledger.forget(Source::Annotation, &forgotten);
         self.release(discarded);
