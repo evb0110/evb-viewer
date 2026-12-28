@@ -1234,10 +1234,12 @@ impl Viewer {
                 (!survives && !kept && !leaves_save && edits.dirty() && !shared.leaves_waiting())
                     .then_some((shared.key, edits.generation()))
             }),
-            note: self
-                .unsaved_note_draft(cx)
+            notes: self
+                .unsaved_notes(cx)
+                .into_iter()
                 .filter(|_| !leaves_save)
-                .map(|note| (self.tab.id.clone(), note)),
+                .map(|n| (self.tab.id.clone(), n))
+                .collect(),
             jobs: self
                 .running_jobs(survives, cx)
                 .into_iter()
@@ -1273,17 +1275,12 @@ impl Viewer {
             .is_some_and(|shared| shared.read(cx).unresolved_copy);
         if !unresolved
             && self.is_managed_board(cx)
-            && changes.document.is_some()
+            && (changes.document.is_some() || !changes.notes.is_empty())
             && changes.review.is_none()
             && changes.scan.is_none()
-            && changes.note.is_none()
             && changes.jobs.is_empty()
         {
-            if self.editor.composing() {
-                self.cancel_note(window, cx);
-            }
-            self.controls.closing = Some((scope, changes));
-            self.save_guarded(protected::Saving::Save, window, cx);
+            self.save_and_close(scope, changes, protected::Saving::Save, window, cx);
             return if self.controls.closing.is_some() {
                 Decision::Prompted
             } else {
@@ -2604,6 +2601,9 @@ impl Viewer {
             .draft_focus(cx)
             .is_some_and(|focus| focus.is_focused(window))
         {
+            if self.editor.composing_sticky_note() {
+                return;
+            }
             let focus = self.focus_state(window, cx);
             if focus.saving || !focus.pdf || !(focus.editable || focus.can_annotate) {
                 return;
@@ -2806,7 +2806,8 @@ impl Viewer {
             cx.notify();
             return;
         }
-        if (self.editor.composing() && action.finishes_note())
+        if ((self.editor.label_draft().is_some() || self.has_unsaved_note(cx))
+            && action.finishes_note())
             || (self.editor.image.is_some() && action.applies_picture())
         {
             // The action keeps its original target. Recheck availability on

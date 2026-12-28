@@ -447,6 +447,18 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
     assert!((left[1] - left[0] - 0.1).abs() < 1e-3, "{left:?}");
 }
 
+/// Save As can discard unused objects only after Repair PDF and Save has folded the
+/// deletion into a single revision. An incremental save must keep the earlier bytes.
+fn optimized_picture_copy(doc: &mut Check, revision: &str, pages: Arc<[PageBox]>, copy: &Path) {
+    use crate::store::publication::Expected::Missing;
+    let ticket = doc
+        .edits
+        .begin_save_with_options(Some(copy), Missing, revision, pages, false, true)
+        .unwrap();
+    doc.edits.finish_save(ticket.run()).unwrap();
+    doc.source = copy.to_owned();
+}
+
 /// Undo of a picture's deletion that was saved brings the picture back, also when the deletion was
 /// saved into a rebuilt file and after a crash. While the Save runs, Undo waits. A picture that is neither
 /// in the file nor kept is named, and without it everything else is saved.
@@ -463,6 +475,7 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
     let mut failed = Vec::new();
     for case in [
         "saved",
+        "history",
         "rebuilt",
         "crash",
         "rebuilt and crash",
@@ -487,17 +500,10 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
         doc.edits = PilotEdit::new(doc.source.clone(), Some(store()));
         doc.edits.import(before.clone(), &revision).unwrap();
         doc.edits.remove(&id).unwrap();
-        // An optimizing Save As leaves out what nothing uses.
-        let copy = doc.source.with_file_name(format!("{name}-copy.pdf"));
-        let ticket = if rebuilt {
-            use crate::store::publication::Expected::Missing;
-            let pages = pages.clone();
-            doc.edits
-                .begin_save_with_options(Some(&copy), Missing, &revision, pages, false, true)
-        } else {
-            doc.edits.begin_save(None, &revision, pages.clone(), false)
-        }
-        .unwrap();
+        let ticket = doc
+            .edits
+            .begin_save(None, &revision, pages.clone(), rebuilt)
+            .unwrap();
         let waits = doc.edits.step(Direction::Undo, false);
         assert_eq!(waits.unwrap_err().code, "busy", "{case}");
         let mut done = ticket.run();
@@ -506,8 +512,13 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             done.kept_pictures.clear();
         }
         doc.edits.finish_save(done).unwrap();
-        if rebuilt {
-            doc.source = copy;
+        if rebuilt || case == "history" {
+            let copy = doc.source.with_file_name(format!("{name}-copy.pdf"));
+            let saved = fs::read(&doc.source).unwrap();
+            optimized_picture_copy(&mut doc, &revision, pages.clone(), &copy);
+            if !rebuilt {
+                assert_eq!(fs::read(&copy).unwrap(), saved);
+            }
         }
         let written = fs::read(&doc.source).unwrap();
         let image = written.windows(6).any(|bytes| bytes == b"/Image");
@@ -593,7 +604,6 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn undo_keeps_every_pixel_of_a_deleted_picture() {
-    use crate::store::publication::Expected::Missing;
     let png = image::RgbaImage::from_fn(4000, 3000, |x, y| {
         image::Rgba([x as u8, y as u8, (x / 16) as u8, (y / 8) as u8])
     });
@@ -627,12 +637,13 @@ fn undo_keeps_every_pixel_of_a_deleted_picture() {
         doc.edits = PilotEdit::new(doc.source.clone(), Some(store));
         doc.edits.import(saved, &revision).unwrap();
         doc.edits.remove(&id).unwrap();
-        let copy = doc.source.with_file_name(format!("{name}-copy.pdf"));
         let ticket = doc
             .edits
-            .begin_save_with_options(Some(&copy), Missing, &revision, pages.clone(), false, true)
+            .begin_save(None, &revision, pages.clone(), true)
             .unwrap();
         doc.edits.finish_save(ticket.run()).unwrap();
+        let copy = doc.source.with_file_name(format!("{name}-copy.pdf"));
+        optimized_picture_copy(&mut doc, &revision, pages.clone(), &copy);
         let written = fs::read(&copy).unwrap();
         assert!(!written.windows(6).any(|bytes| bytes == b"/Image"));
         assert!(doc.edits.undo());
@@ -2624,7 +2635,11 @@ fn recovered_label_with_file_rounded_font_size_makes_no_spurious_edit_or_undo() 
         .import_with_pages(saved_on_disk.clone(), &rev, &pages)
         .unwrap();
     recovered.reconcile_recovered_notes(&mut restored_notes, &pages);
-    let restored = restored_notes.remove("tab").unwrap();
+    let restored = restored_notes
+        .for_tab("tab")
+        .find(|n| n.id() == placed.identity.id)
+        .unwrap()
+        .clone();
     assert!(!restored.has_local_changes());
     recovered
         .accept_note(recovered.prepare_note(restored, pages[0])().unwrap())
@@ -2663,7 +2678,11 @@ fn recovered_label_with_file_rounded_font_size_makes_no_spurious_edit_or_undo() 
         .import_with_pages(saved_on_disk, &rev, &pages)
         .unwrap();
     recovered.reconcile_recovered_notes(&mut restored_notes, &pages);
-    let restored = restored_notes.remove("tab").unwrap();
+    let restored = restored_notes
+        .for_tab("tab")
+        .find(|n| n.id() == placed.identity.id)
+        .unwrap()
+        .clone();
     recovered
         .accept_note(recovered.prepare_note(restored, pages[0])().unwrap())
         .unwrap();
@@ -2813,7 +2832,11 @@ fn crash_recovery_preserves_changed_fields_inside_page_rounding_for_entity_and_d
         )
         .unwrap();
     recovered.reconcile_recovered_notes(&mut restored_notes, &pages);
-    let restored = restored_notes.remove("tab").unwrap();
+    let restored = restored_notes
+        .for_tab("tab")
+        .find(|n| n.id() == label_id)
+        .unwrap()
+        .clone();
     assert!(
         restored.has_local_changes(),
         "recovered open draft resize inside page rounding must stay pending"
@@ -3028,7 +3051,11 @@ fn case_b_narrow_crop_large_origin_recovered_resize_saves_and_real_move_refuses(
         .import_with_pages(saved_on_disk.clone(), &rev, &pages)
         .unwrap();
     recovered.reconcile_recovered_notes(&mut restored_notes, &pages);
-    let restored = restored_notes.remove("tab").unwrap();
+    let restored = restored_notes
+        .for_tab("tab")
+        .find(|n| n.id() == placed.identity.id)
+        .unwrap()
+        .clone();
     let moved_check = restored.clone();
     recovered
         .accept_note(recovered.prepare_note(restored, pages[0])().unwrap())
@@ -3474,7 +3501,7 @@ fn label_write_recovers_a_second_edit_before_the_first_save() {
     let store =
         Store::open(&PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join(name)).unwrap();
     let directory = DocumentDirectory::open(&store, &id).unwrap();
-    let (mut edits, mut notes) =
+    let (mut edits, notes) =
         PilotEdit::recover(doc.source.clone(), &store, directory, "left", |_| {
             Some(pages[0])
         })
@@ -3490,7 +3517,11 @@ fn label_write_recovers_a_second_edit_before_the_first_save() {
     assert_eq!(edits.get(&first.identity.id).unwrap().fields, first.fields);
     assert!(edits.preview(&first).is_some());
     assert_eq!(fs::read(&doc.source).unwrap(), doc.original);
-    let note = notes.remove("right").unwrap();
+    let note = notes
+        .for_tab("right")
+        .find(|n| n.id() == first.identity.id)
+        .unwrap()
+        .clone();
     assert_eq!(note.text, "Second");
     assert!(!edits.can_undo());
     edits
@@ -5510,7 +5541,7 @@ fn later_words_on_the_disk_outlive_a_cut_right_after_the_new_revision() {
             }
         }
     });
-    notes.get_mut("tab").unwrap().text = "Later words".into();
+    notes.0[0].1.text = "Later words".into();
     let (edits, counted) = (check.edits.clone(), writes.clone());
     testing::on("s2-revision-written", move || {
         counted.set(Some(0));
@@ -5539,7 +5570,7 @@ fn later_words_on_the_disk_outlive_a_cut_right_after_the_new_revision() {
         pages.get(page as usize).copied()
     })
     .unwrap();
-    assert_eq!(open["tab"].text, "Later words");
+    assert_eq!(open.for_tab("tab").next().unwrap().text, "Later words");
 }
 
 /// A note is open in an editor while a Save runs, begun in that view or in another one, and the reader types
@@ -5613,7 +5644,7 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                     let during = ticket.during();
                     carry_notes(&during, &check.edits, &notes);
                     if let Some(at) = typed {
-                        notes.get_mut("tab").unwrap().text = "A sentence, typed on".into();
+                        notes.0[0].1.text = "A sentence, typed on".into();
                         check.edits.highlight(1, pages[1], &[INK_QUAD]).unwrap();
                         let (edits, notes) = (check.edits.clone(), notes.clone());
                         testing::on(points[at], move || {
@@ -5631,12 +5662,12 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                         let done = ticket.run();
                         let _ = check.edits.finish_save(done);
                         // The reader types once more, and the drafts are written as always.
-                        notes.get_mut("tab").unwrap().text = "The end".into();
+                        notes.0[0].1.text = "The end".into();
                         store(&check.edits, &notes);
                     }
                     testing::clear();
 
-                    let wanted = notes["tab"].text.clone();
+                    let wanted = notes.0[0].1.text.clone();
                     let directory = {
                         let slot = check.edits.document.directory.lock();
                         let slot = slot.unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -5667,7 +5698,10 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                         .filter(|name| name.starts_with("drafts-"))
                         .collect();
                     runs += 1;
-                    let found = open.get("tab").map(|note| note.text.clone());
+                    let found = open
+                        .for_tab("tab")
+                        .find(|n| n.id() == notes.0[0].1.id())
+                        .map(|note| note.text.clone());
                     if found.as_deref() != Some(&wanted) || left.len() != 1 {
                         lost.push(format!("{case}: {found:?}, wanted {wanted:?}, {left:?}"));
                         continue;
@@ -5727,7 +5761,7 @@ fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
             let note = super::NoteDraft::sticky(1, pages[1], [80., 600.], "#ffd400").unwrap();
             let mut notes = super::NoteDrafts::from([("tab".to_owned(), note)]);
             let mut type_text = |text: &str| {
-                notes.get_mut("tab").unwrap().text = text.to_owned();
+                notes.0[0].1.text = text.to_owned();
                 notes.clone()
             };
             let permit = Arc::new(());
@@ -7475,8 +7509,11 @@ fn reply_free_namesakes_survive_undo_and_external_renumbering() {
                 .unwrap();
             crate::store::fsio::NO_CLONE.set(true);
             store_drafts(&doc);
-            doc.edits
-                .keep_copy_with(|_, _| false, super::recovery::pages(&doc.source));
+            doc.edits.keep_copy_with(
+                &mut Default::default(),
+                |_, _| false,
+                super::recovery::pages(&doc.source),
+            );
             crate::store::fsio::NO_CLONE.set(false);
             let replacement = doc.source.with_extension("replacement.pdf");
             write(&replacement, "5 0 R");
