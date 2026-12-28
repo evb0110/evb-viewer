@@ -263,7 +263,7 @@ it.each(['evb-viewer.vercel.app', 'evb-viewer.com'])('keeps browser entry links 
                 }),
             );
         }
-        await page.route('**/api/releases/latest', (route) =>
+        await page.route('**/api/releases/latest?view=downloads', (route) =>
             route.fulfill({
                 status: 503,
                 contentType: 'application/json',
@@ -348,11 +348,11 @@ it('keeps the Russian Mac installer and browse link in place while release data 
     const release = Promise.withResolvers<void>();
     try {
         const page = await context.newPage();
-        await page.route('**/api/releases/latest', async (route) => {
+        await page.route('**/api/releases/latest?view=downloads', async (route) => {
             await release.promise;
             await route.continue();
         });
-        const request = page.waitForRequest('**/api/releases/latest');
+        const request = page.waitForRequest('**/api/releases/latest?view=downloads');
         await page.goto(origin + '/ru', { waitUntil: 'domcontentloaded' });
         await request;
         await page.evaluate(() => document.fonts.ready.then(() => true));
@@ -407,14 +407,14 @@ it('keeps the Russian version and system requirement painted through a reload', 
             await hydration.promise;
             await route.continue();
         });
-        await page.route('**/api/releases/latest', async (route) => {
+        await page.route('**/api/releases/latest?view=downloads', async (route) => {
             await release.promise;
             const response = await route.fetch();
             const json = await response.json();
             json.release.tag = 'v0.1.535';
             await route.fulfill({ response, json });
         });
-        const request = page.waitForRequest('**/api/releases/latest');
+        const request = page.waitForRequest('**/api/releases/latest?view=downloads');
         await page.reload({ waitUntil: 'commit' });
         await page.locator('#features-title').waitFor();
         const initial = await labels();
@@ -734,11 +734,11 @@ it('does not advertise Android on prerendered pages for a cohort without an APK'
     const context = await browser.newContext();
     try {
         const page = await context.newPage();
-        await page.route('**/api/releases/latest', async (route) => {
+        await page.route('**/api/releases/latest?view=downloads', async (route) => {
             await route.fulfill({ json: { assets: [{ platform: 'linux' }] } });
         });
         for (const path of ['/features', '/docs']) {
-            const request = page.waitForResponse('**/api/releases/latest');
+            const request = page.waitForResponse('**/api/releases/latest?view=downloads');
             await page.goto(origin + path);
             await request;
             expect(await page.getByText('Signed APK, in-app updates').count()).toBe(0);
