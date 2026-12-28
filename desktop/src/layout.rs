@@ -1774,6 +1774,19 @@ impl Geometry {
         )
     }
 
+    /// Candidate rows for painting, not a statement that a particular leaf is visible.
+    /// The rounded raster origin, snapped extent and rounded-up viewport may
+    /// meet up to two device pixels outside the logical bounds.
+    pub fn raster_candidates(&self, scroll: Scroll, output_scale: f64) -> Option<(usize, usize)> {
+        let padding = 2.0 / positive_or_one(output_scale);
+        let top = scroll.top - padding;
+        let bottom = scroll.top + self.viewport_height + padding;
+        let first = self.rows.get(self.first_row_reaching(top))?;
+        let end = self.rows.partition_point(|row| row.rect.top <= bottom);
+        let last = self.rows.get(end.checked_sub(1)?)?;
+        (first.start_page <= last.end_page).then_some((first.start_page, last.end_page))
+    }
+
     /// The pages the viewport shows and the one with the largest visible
     /// area, measured on the page boxes below the navigation inset.
     pub fn visibility(&self, scroll: Scroll, top_inset: f64) -> Visibility {

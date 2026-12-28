@@ -4393,8 +4393,7 @@ impl Viewer {
     fn place_at(&self, geometry: &Geometry, scroll: Scroll, scale_factor: f32) -> Vec<Placed> {
         let sf = f64::from(scale_factor);
         let pages = self.pages();
-        let visibility = geometry.visibility(scroll, 0.0);
-        let Some((first, last)) = visibility.range else {
+        let Some((first, last)) = geometry.raster_candidates(scroll, sf) else {
             return Vec::new();
         };
         let (doc_id, pages_gen) = self.layout_identity();
@@ -4410,6 +4409,7 @@ impl Viewer {
         );
         let cache = self.layout_cache.borrow();
         let mut placed = Vec::new();
+        let (mut largest, mut most) = (0, None);
         for (index, rect) in geometry
             .page_rects
             .iter()
@@ -4433,16 +4433,20 @@ impl Viewer {
                 scale: row_scale * cache.page_scale(page) * sf,
                 rotation: (page_box.rotation + self.rotation) % 360,
             };
-            // The range can span two visible left leaves and an invisible right leaf.
             let visible = placed_page.viewport_rect(self.viewport, sf);
-            if tiles::visible_raster(grid.pixel_width, grid.pixel_height, visible).is_some() {
+            if let Some([l, t, r, b]) =
+                tiles::visible_raster(grid.pixel_width, grid.pixel_height, visible)
+            {
+                let area = (r - l) as u64 * (b - t) as u64;
+                if area > largest {
+                    (largest, most) = (area, Some(page));
+                }
                 placed.push(placed_page);
             }
         }
         drop(cache);
-        // The most visible page first: it gets its tiles first.
-        if let Some(most) = visibility.most_visible {
-            let most = self.page_of(most - 1);
+        // The most visible raster first: it gets its tiles first.
+        if let Some(most) = most {
             placed.sort_by_key(|page| page.page != most);
         }
         placed
@@ -4761,14 +4765,23 @@ impl Viewer {
                 _ => &[right, left],
             };
             for &probe_left in offsets {
-                if (probe_left - self.scroll.left).abs() > 1.0 {
-                    let probe_scroll = Scroll {
-                        left: probe_left,
-                        ..self.scroll
-                    };
-                    let mut horiz = self.place_at(geometry, probe_scroll, scale_factor);
-                    horiz.sort_by_key(|page| page.page);
-                    push_placed(&horiz, true);
+                // A pan to the other leaf can travel past one viewport. Keep
+                // the adjacent probe first, then one more tile's worth.
+                let farther = (probe_left
+                    + (probe_left - self.scroll.left).signum() * f64::from(self.options.tile) / sf)
+                    .clamp(min_left, max_left);
+                let fringe = (self.view_mode != layout::ViewMode::Single && farther != probe_left)
+                    .then_some(farther);
+                for probe_left in std::iter::once(probe_left).chain(fringe) {
+                    if (probe_left - self.scroll.left).abs() > 1.0 {
+                        let probe_scroll = Scroll {
+                            left: probe_left,
+                            ..self.scroll
+                        };
+                        let mut horiz = self.place_at(geometry, probe_scroll, scale_factor);
+                        horiz.sort_by_key(|page| page.page);
+                        push_placed(&horiz, true);
+                    }
                 }
             }
         }
