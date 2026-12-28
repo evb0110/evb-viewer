@@ -4088,8 +4088,7 @@ fn suppress_scanner_edge_bands(
     let mm = dpi / 25.4;
     let boundary_depth = (mm * 32.).round() as usize;
     let text = |x, y| text_vicinity_mask.is_some_and(|mask| mask.get(x, y));
-    // Only solid pieces flush with the same physical side and of the
-    // same width share coverage. Their ownership and cuts stay separate.
+    // Grouping flush pieces proves coverage, not that each piece is dirt.
     let mut coverage = vec![[0usize; 2]; w + 1];
     for c in components.components() {
         let width = c.right + 1 - c.left;
@@ -4099,80 +4098,96 @@ fn suppress_scanner_edge_bands(
             coverage[width][usize::from(c.left != 0)] += height;
         }
     }
-    // Bound repeated row searches even for deeply nested components.
-    let mut budget = w * h * 2;
-    for c in components.components() {
-        let width = c.right + 1 - c.left;
-        let height = c.bottom + 1 - c.top;
-        let x_gap = c.left.min(w - 1 - c.right);
-        let y_gap = c.top.min(h - 1 - c.bottom);
-        let candidate = |length, depth, gap, span| {
-            gap <= edge_distance
-                && length >= edge_distance
-                && depth >= minimum_thickness
-                && (length >= depth * 2 || (gap <= boundary_contact && length * 10 >= span * 9))
-        };
-        let side = candidate(height, width, x_gap, h);
-        let end =
-            candidate(width, height, y_gap, w) && (width * 4 >= w * 3 || y_gap <= boundary_contact);
-        if !(side || end) || width * height > budget {
-            continue;
-        }
-        budget -= width * height;
-        let pixels = components.pixels_for(c.label);
-        let (mut pictures, mut owned, mut dark, mut sum) = (0usize, 0usize, 0usize, 0usize);
-        for (x, y) in pixels.clone() {
-            let picture = picture_mask.get(x, y);
-            pictures += usize::from(picture);
-            owned += usize::from(picture || text(x, y));
-            dark += usize::from(gray.get(x, y) <= 96);
-            sum += usize::from(gray.get(x, y));
-        }
-        let (major, minor) = (width.max(height), width.min(height));
-        let rule = major >= (mm * 15.).round().max(24.) as usize
-            && minor <= (mm * 2.5).round().max(3.) as usize
-            && major >= minor * 8
-            && c.area as f64 <= major as f64 * mm.max(2.5)
-            && dark * 4 >= c.area;
-        let shadow = side
-            && !rule
-            && x_gap + width <= boundary_depth
-            && c.area >= (mm * mm * 12.).round().max(16.) as usize
-            && sum >= c.area * 72;
-        if pictures * 4 >= c.area || (owned * 4 >= c.area && !shadow) {
-            continue;
-        }
-        let grouped = x_gap == 0
-            && c.area == width * height
-            && coverage[width][usize::from(c.left != 0)] * 4 >= h * 3;
-        for (vertical, eligible, length, depth, gap, span) in [
-            (true, side, height, width, x_gap, h),
-            (false, end, width, height, y_gap, w),
-        ] {
-            if !eligible || (rule && gap > boundary_contact) {
+    // Reserve a quarter page per edge, then one page for broad candidates.
+    let mut edges = [w * h / 4; 4];
+    let mut broad = w * h;
+    for narrow in [true, false] {
+        for c in components.components() {
+            let width = c.right + 1 - c.left;
+            let height = c.bottom + 1 - c.top;
+            let x_gap = c.left.min(w - 1 - c.right);
+            let y_gap = c.top.min(h - 1 - c.bottom);
+            let candidate = |length, depth, gap, span| {
+                gap <= edge_distance
+                    && length >= edge_distance
+                    && depth >= minimum_thickness
+                    && (length >= depth * 2 || (gap <= boundary_contact && length * 10 >= span * 9))
+            };
+            let side = candidate(height, width, x_gap, h);
+            let end = candidate(width, height, y_gap, w)
+                && (width * 4 >= w * 3 || y_gap <= boundary_contact);
+            let left_right = side && x_gap + width <= boundary_depth;
+            let top_bottom = end && y_gap + height <= boundary_depth;
+            let budget = if left_right {
+                &mut edges[usize::from(c.left != x_gap)]
+            } else if top_bottom {
+                &mut edges[2 + usize::from(c.top != y_gap)]
+            } else {
+                &mut broad
+            };
+            if narrow != (left_right || top_bottom) || !(side || end) || width * height > *budget {
                 continue;
             }
-            let allow_dark = depth <= (mm * 12.).round() as usize
-                && length >= depth * 2
-                && (length * 4 >= span * 3
-                    || (vertical && grouped)
-                    || (length >= depth * 8 && c.area * 2 < length * depth));
-            crate::engine::scanner_strip::mark_tracks(
-                &mut removed,
-                gray,
-                c,
-                pixels.clone(),
-                vertical,
-                minimum_thickness..=boundary_depth.saturating_sub(gap),
-                allow_dark,
-            );
-        }
-        if owned > 0 {
-            for (x, y) in pixels {
-                if removed.get(x, y)
-                    && (picture_mask.get(x, y) || (text(x, y) && (!shadow || gray.get(x, y) <= 96)))
+            *budget -= width * height;
+            let pixels = components.pixels_for(c.label);
+            let (mut pictures, mut owned, mut dark, mut sum, mut rim) = (0, 0, 0, 0, 0);
+            for (x, y) in pixels.clone() {
+                rim += usize::from(x.min(w - 1 - x).min(y).min(h - 1 - y) < boundary_depth);
+                let picture = picture_mask.get(x, y);
+                pictures += usize::from(picture);
+                owned += usize::from(picture || text(x, y));
+                dark += usize::from(gray.get(x, y) <= 96);
+                sum += usize::from(gray.get(x, y));
+            }
+            let (major, minor) = (width.max(height), width.min(height));
+            let rule = major >= (mm * 15.).round().max(24.) as usize
+                && minor <= (mm * 2.5).round().max(3.) as usize
+                && major >= minor * 8
+                && c.area as f64 <= major as f64 * mm.max(2.5)
+                && dark * 4 >= c.area;
+            let shadow = left_right
+                && !rule
+                && c.area >= (mm * mm * 12.).round().max(16.) as usize
+                && sum >= c.area * 72;
+            if pictures * 4 >= c.area || (owned * 4 >= c.area && !shadow) {
+                continue;
+            }
+            let grouped = x_gap == 0
+                && c.area == width * height
+                && coverage[width][usize::from(c.left != 0)] * 4 >= h * 3;
+            for (vertical, eligible, length, depth, gap, span) in [
+                (true, side, height, width, x_gap, h),
+                (false, end, width, height, y_gap, w),
+            ] {
+                if !eligible
+                    || (rule && gap > boundary_contact)
+                    || (length < depth * 2 && rim * 4 < c.area * 3)
                 {
-                    removed.set(x, y, false);
+                    continue;
+                }
+                let allow_dark = depth <= (mm * 12.).round() as usize
+                    && length >= depth * 2
+                    && (length * 4 >= span * 3
+                        || (vertical && grouped)
+                        || (length >= depth * 8 && c.area * 2 < length * depth));
+                crate::engine::scanner_strip::mark_tracks(
+                    &mut removed,
+                    gray,
+                    c,
+                    pixels.clone(),
+                    vertical,
+                    minimum_thickness..=boundary_depth.saturating_sub(gap),
+                    allow_dark,
+                );
+            }
+            if owned > 0 {
+                for (x, y) in pixels {
+                    if removed.get(x, y)
+                        && (picture_mask.get(x, y)
+                            || (text(x, y) && (!shadow || gray.get(x, y) <= 96)))
+                    {
+                        removed.set(x, y, false);
+                    }
                 }
             }
         }

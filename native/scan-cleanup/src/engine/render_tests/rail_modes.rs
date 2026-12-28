@@ -404,3 +404,60 @@ fn dark_width_and_absolute_depth_are_independent_limits() {
         assert_authored_pixels(&ink, |x, y| clean.get(x, y) && !removed.get(x, y));
     }
 }
+
+fn full_width_heading(scale: usize, rotated: bool) {
+    let (w, h) = if rotated { (1754, 1240) } else { (1240, 1754) };
+    let (w, h) = (w * scale, h * scale);
+    let ink = BinaryImage::from_fn_parallel(w, h, |x, y| {
+        let (x, y) = if rotated { (y, w - 1 - x) } else { (x, y) };
+        x < 480 * scale || y < 90 * scale
+    });
+    let (clean, removed) = suppress_scanner_edge_bands(
+        &ink,
+        &GrayImage::new(w, h, 140),
+        &BinaryImage::new(w, h),
+        None,
+        150. * scale as f64,
+    );
+    assert_authored_pixels(&ink, |x, y| clean.get(x, y) && !removed.get(x, y));
+}
+
+#[test]
+fn printed_full_width_heading_survives() {
+    full_width_heading(1, false);
+    full_width_heading(4, false);
+}
+
+#[test]
+fn rotated_full_width_heading_survives_at_600_dpi() {
+    full_width_heading(4, true);
+    full_width_heading(1, true);
+}
+
+#[test]
+fn nested_frames_cannot_starve_the_opposite_rail() {
+    let (w, h) = (1240, 1754);
+    let frames = BinaryImage::from_fn_parallel(w, h, |x, y| {
+        [
+            (20, 0, 1200, 1500),
+            (25, 5, 1190, 1490),
+            (30, 10, 1180, 650),
+        ]
+        .into_iter()
+        .any(|(l, t, width, height)| {
+            (l..l + width).contains(&x)
+                && (t..t + height).contains(&y)
+                && (x == l || x + 1 == l + width || y == t || y + 1 == t + height)
+        })
+    });
+    let source = BinaryImage::from_fn_parallel(w, h, |x, y| frames.get(x, y) || y >= h - 20);
+    let (clean, removed) = suppress_scanner_edge_bands(
+        &source,
+        &GrayImage::new(w, h, 20),
+        &BinaryImage::new(w, h),
+        None,
+        150.,
+    );
+    assert_authored_pixels(&frames, |x, y| clean.get(x, y) && !removed.get(x, y));
+    assert_eq!(removed.count_black(), w * 20);
+}

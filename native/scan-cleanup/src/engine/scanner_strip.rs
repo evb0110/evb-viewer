@@ -14,25 +14,11 @@ pub(super) fn mark_tracks(
     thickness: std::ops::RangeInclusive<usize>,
     allow_dark: bool,
 ) {
-    let width = c.right + 1 - c.left;
-    let height = c.bottom + 1 - c.top;
-    let (length, depth) = if vertical {
-        (height, width)
-    } else {
-        (width, height)
-    };
-    let coordinates = |x: usize, y: usize| {
-        if vertical {
-            (y - c.top, x - c.left)
-        } else {
-            (x - c.left, y - c.top)
-        }
-    };
-    let (first, last) = if vertical {
-        (c.left, gray.width() - 1 - c.right)
-    } else {
-        (c.top, gray.height() - 1 - c.bottom)
-    };
+    let orient = |x, y| if vertical { (y, x) } else { (x, y) };
+    let (length, depth) = orient(c.right + 1 - c.left, c.bottom + 1 - c.top);
+    let coordinates = |x, y| orient(x - c.left, y - c.top);
+    let (_, first) = orient(c.left, c.top);
+    let (_, last) = orient(gray.width() - 1 - c.right, gray.height() - 1 - c.bottom);
     // Keep the outermost contiguous run. Never fill pinholes.
     let mut rows = vec![(0usize, 0usize); length];
     let mut broken = vec![false; length];
@@ -93,7 +79,7 @@ pub(super) fn mark_tracks(
             continue;
         }
         let mid = left + width / 2;
-        let (x, y) = if vertical { (mid, j) } else { (j, mid) };
+        let (x, y) = orient(j, mid);
         tones.push(gray.get(c.left + x, c.top + y));
         limits[j] = left..left + width;
         proven_rows.push(j);
