@@ -4055,6 +4055,7 @@ mod tests {
             &mut document,
             &MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
+                    create_only: false,
                     written_name: Default::default(),
                     recovery_data: None,
                     subtype: "Highlight".to_string(),

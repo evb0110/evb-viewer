@@ -575,6 +575,8 @@ pub(crate) struct PlacedImage {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct MarkupSubtypeHint {
     #[serde(default)]
+    pub(crate) create_only: bool,
+    #[serde(default)]
     pub(crate) recovery_data: Option<String>,
     #[serde(skip)]
     pub(crate) written_name: std::cell::RefCell<Option<String>>,

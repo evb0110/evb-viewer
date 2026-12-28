@@ -38,6 +38,7 @@ fn appends_markup_subtype_rewrite_as_incremental_revision() {
             shapes: None,
             markup: Some(MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
+                    create_only: false,
                     written_name: Default::default(),
                     recovery_data: None,
                     subtype: "Squiggly".to_string(),
@@ -116,6 +117,7 @@ fn patches_highlight_without_dropping_review_reply_or_unknown_keys() {
         &mut document,
         &MarkupMutation {
             hints: vec![MarkupSubtypeHint {
+                create_only: false,
                 written_name: Default::default(),
                 recovery_data: None,
                 subtype: "Highlight".to_string(),
@@ -165,6 +167,7 @@ fn resolves_a_legacy_markup_prefix_without_rewriting_it() {
     let page_view = resolve_page_view(&document, page_id).unwrap();
     let candidate = create_markup_candidate(&document, page_view, 0, markup_id, 0).unwrap();
     let hint = MarkupSubtypeHint {
+        create_only: false,
         written_name: Default::default(),
         recovery_data: None,
         subtype: "Underline".to_string(),
@@ -230,6 +233,7 @@ fn rewrites_existing_markup_geometry_for_all_text_markup_subtypes() {
             &mut document,
             &MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
+                    create_only: false,
                     written_name: Default::default(),
                     recovery_data: None,
                     subtype: subtype.to_string(),
@@ -685,6 +689,7 @@ fn creates_new_text_markup_annotations_with_quad_geometry() {
     ]
     .into_iter()
     .map(|(subtype, id, color)| MarkupSubtypeHint {
+        create_only: false,
         written_name: Default::default(),
         recovery_data: None,
         subtype: subtype.to_string(),
@@ -788,6 +793,7 @@ fn recreates_markup_after_deleted_pdf_ref_in_the_same_revision() {
 
     let mutation = MarkupMutation {
         hints: vec![MarkupSubtypeHint {
+            create_only: false,
             written_name: Default::default(),
             recovery_data: None,
             subtype: "Highlight".to_string(),
@@ -835,6 +841,7 @@ fn emits_exact_identity_binding_for_new_native_markup() {
     let mut incremental = IncrementalDocument::from_document(document, 0, None);
     let mutation = MarkupMutation {
         hints: vec![MarkupSubtypeHint {
+            create_only: false,
             written_name: Default::default(),
             recovery_data: None,
             subtype: "Highlight".to_string(),
@@ -898,6 +905,7 @@ fn rejects_new_native_markup_without_a_canonical_identity_binding() {
     let mut incremental = IncrementalDocument::from_document(document, 0, None);
     let mutation = MarkupMutation {
         hints: vec![MarkupSubtypeHint {
+            create_only: false,
             written_name: Default::default(),
             recovery_data: None,
             subtype: "Highlight".to_string(),
@@ -1010,6 +1018,7 @@ fn appends_and_upserts_all_new_text_markup_subtypes() {
             ]
             .into_iter()
             .map(|(subtype, id, color)| MarkupSubtypeHint {
+                create_only: false,
                 written_name: Default::default(),
                 recovery_data: None,
                 subtype: subtype.to_string(),
@@ -1124,6 +1133,7 @@ fn appends_highlight_color_rewrite_as_display_rgb() {
             shapes: None,
             markup: Some(MarkupMutation {
                 hints: vec![MarkupSubtypeHint {
+                    create_only: false,
                     written_name: Default::default(),
                     recovery_data: None,
                     subtype: "Highlight".to_string(),
@@ -1195,6 +1205,7 @@ fn appends_existing_markup_geometry_for_all_text_markup_subtypes() {
             &NativeMutationsFile {
                 markup: Some(MarkupMutation {
                     hints: vec![MarkupSubtypeHint {
+                        create_only: false,
                         written_name: Default::default(),
                         recovery_data: None,
                         subtype: subtype.to_string(),
@@ -1250,6 +1261,7 @@ fn opacity_only_markup_rewrite_updates_a_foreign_appearance() {
         &mut document,
         &MarkupMutation {
             hints: vec![MarkupSubtypeHint {
+                create_only: false,
                 written_name: Default::default(),
                 recovery_data: None,
                 subtype: "Highlight".to_string(),
@@ -1303,6 +1315,7 @@ fn recreates_managed_markup_after_an_incremental_delete_retired_its_object() {
     let managed_highlight = |app_annotation_id: &str| NativeMutationsFile {
         markup: Some(MarkupMutation {
             hints: vec![MarkupSubtypeHint {
+                create_only: false,
                 written_name: Default::default(),
                 recovery_data: None,
                 subtype: "Highlight".to_string(),
@@ -1415,6 +1428,7 @@ fn imported_markup_note_mutation(markup_id: ObjectId) -> NativeMutationsFile {
     NativeMutationsFile {
         markup: Some(MarkupMutation {
             hints: vec![MarkupSubtypeHint {
+                create_only: false,
                 written_name: Default::default(),
                 recovery_data: None,
                 subtype: "Highlight".to_string(),
@@ -1612,6 +1626,7 @@ fn rewrites_high_index_markup_by_page_hint_without_a_page_walk() {
     let mut incremental = IncrementalDocument::from_document(document, 0, None);
     let mutation = MarkupMutation {
         hints: vec![MarkupSubtypeHint {
+            create_only: false,
             written_name: Default::default(),
             recovery_data: None,
             subtype: "Underline".to_string(),
@@ -1669,6 +1684,7 @@ fn stale_markup_page_hint_uses_the_annotation_owner_without_a_page_walk() {
     let mut incremental = IncrementalDocument::from_document(document, 0, None);
     let mutation = MarkupMutation {
         hints: vec![MarkupSubtypeHint {
+            create_only: false,
             written_name: Default::default(),
             recovery_data: None,
             subtype: "Squiggly".to_string(),
@@ -1754,6 +1770,7 @@ fn recolours_a_highlight_whose_page_reference_names_another_page() {
         let mut incremental = IncrementalDocument::from_document(document, 0, None);
         let mutation = MarkupMutation {
             hints: vec![MarkupSubtypeHint {
+                create_only: false,
                 written_name: Default::default(),
                 recovery_data: None,
                 subtype: "Highlight".to_string(),
@@ -1995,6 +2012,7 @@ fn validates_required_shape_color() {
 
 fn test_markup_hint(index: usize) -> MarkupSubtypeHint {
     MarkupSubtypeHint {
+        create_only: false,
         written_name: Default::default(),
         recovery_data: None,
         subtype: "Highlight".to_string(),
@@ -2241,6 +2259,7 @@ fn spatial_markup_assignment_preserves_best_geometry_matches() {
         .copied()
         .enumerate()
         .map(|(index, marker_rect)| MarkupSubtypeHint {
+            create_only: false,
             written_name: Default::default(),
             recovery_data: None,
             subtype: if index == 0 { "Underline" } else { "StrikeOut" }.to_string(),

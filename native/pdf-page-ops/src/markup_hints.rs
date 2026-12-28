@@ -445,6 +445,7 @@ pub(crate) fn merge_subtype_hints(
     incoming: &MarkupSubtypeHint,
 ) -> MarkupSubtypeHint {
     MarkupSubtypeHint {
+        create_only: false,
         written_name: Default::default(),
         recovery_data: None,
         subtype: existing.subtype.clone(),
@@ -458,9 +459,8 @@ pub(crate) fn merge_subtype_hints(
             .app_annotation_id
             .clone()
             .or_else(|| incoming.app_annotation_id.clone()),
-        annotation_id: existing
-            .annotation_id
-            .clone()
+        annotation_id: normalize_hint_annotation_ref(incoming)
+            .or_else(|| existing.annotation_id.clone())
             .or_else(|| incoming.annotation_id.clone()),
         color: existing.color.clone().or_else(|| incoming.color.clone()),
         opacity: existing.opacity.or(incoming.opacity),
@@ -519,7 +519,7 @@ pub(crate) fn dedupe_markup_subtype_hints(
     let mut geometry_grid: HashMap<MarkupHintGridKey, Vec<usize>> = HashMap::new();
     let mut comparisons = 0usize;
 
-    for hint in hints.iter().filter(|hint| hint.recovery_data.is_none()) {
+    for hint in hints.iter().filter(|hint| !hint.requires_creation()) {
         let identity_keys: Vec<_> = hint_identity_aliases(hint)
             .into_iter()
             .map(|alias| (hint.subtype.clone(), alias))

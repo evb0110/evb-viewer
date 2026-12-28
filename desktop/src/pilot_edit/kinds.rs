@@ -550,10 +550,11 @@ fn markup(entity: &Entity) -> Result<Value, Error> {
         "color": field(entity, "color"), "opacity": field(entity, "opacity"),
         "author": entity.author, "createdAt": created, "modifiedAt": modified,
     });
-    if entity.identity.pdf_ref.is_none()
-        && let Some(data) = entity.fields.get("recoveryData")
-    {
-        hint["recoveryData"] = data.clone();
+    if entity.identity.pdf_ref.is_none() {
+        hint["createOnly"] = true.into();
+        if let Some(data) = entity.fields.get("recoveryData") {
+            hint["recoveryData"] = data.clone();
+        }
     }
     Ok(hint)
 }
