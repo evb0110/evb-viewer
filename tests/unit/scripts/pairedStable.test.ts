@@ -49,7 +49,13 @@ it.skipIf(process.platform === 'win32')('promotes only the attested pair from th
     }));
     for (const [index, prefix] of ['low_', ''].entries()) {
         for (const [i, leg] of ['mac-arm64', 'win-x64', 'win-arm64', 'linux-x64', 'linux-arm64'].entries()) {
-            packages.push({ name: 'stable-' + leg + '-' + prefix + '1', id: 20 + 10 * index + i, expired: false, digest, size_in_bytes: 1 });
+            packages.push({
+                name: 'stable-' + leg + '-' + prefix + '1',
+                id: 20 + 10 * index + i,
+                expired: false,
+                digest,
+                size_in_bytes: 1,
+            });
         }
     }
     const packageHash = createHash('sha256').update('signed package').digest('hex');
@@ -126,7 +132,13 @@ esac
     );
     function check(
         mode: string,
-        options: { source?: Partial<typeof run>; packages?: typeof packages; receipts?: typeof receipts; attempt?: number; env?: Record<string, string> } = {},
+        options: {
+            source?: Partial<typeof run>;
+            packages?: typeof packages;
+            receipts?: typeof receipts;
+            attempt?: number;
+            env?: Record<string, string>;
+        } = {},
     ) {
         writeFileSync(join(root, 'run.json'), JSON.stringify({ ...run, ...options.source }));
         const artifacts = [...(options.packages ?? packages), ...(mode === 'promote' ? (options.receipts ?? receipts) : [])];
@@ -207,8 +219,10 @@ esac
     expect(check('promote', { receipts: [] }).status).not.toBe(0);
     expect(check('promote', { receipts: receipts.slice(0, 4) }).status).not.toBe(0);
     expect(check('promote', { receipts: [...receipts, ...receipts.slice(0, 1)] }).status).not.toBe(0);
-    expect(check('promote', { receipts: receipts.map((entry, i) => i === 2 ? { ...entry, expired: true } : entry) }).status).not.toBe(0);
-    expect(check('promote', { receipts: receipts.map((entry, i) => i === 2 ? { ...entry, size_in_bytes: 1 } : entry) }).status).not.toBe(0);
+    expect(check('promote', { receipts: receipts.map((entry, i) => (i === 2 ? { ...entry, expired: true } : entry)) }).status).not.toBe(0);
+    expect(check('promote', { receipts: receipts.map((entry, i) => (i === 2 ? { ...entry, size_in_bytes: 1 } : entry)) }).status).not.toBe(
+        0,
+    );
     for (const patch of [
         { result: 'failed' },
         { commit: 'b'.repeat(40) },
@@ -217,7 +231,7 @@ esac
         { incoming: { name: 'EVB-Viewer-0.2.3-arm64-setup.exe', sha256: 'b'.repeat(64) } },
     ]) {
         const bad = receiptArtifact(2, patch);
-        expect(check('promote', { receipts: receipts.map((entry, i) => i === 2 ? bad : entry) }).status).not.toBe(0);
+        expect(check('promote', { receipts: receipts.map((entry, i) => (i === 2 ? bad : entry)) }).status).not.toBe(0);
     }
     receipts[2] = receiptArtifact(2);
     const result = check('promote');
