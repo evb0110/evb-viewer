@@ -2453,7 +2453,7 @@ impl<I> Tiles<I> {
     /// `(document, revision, appearance, page, rotation)` regardless of raster bucket width, so
     /// Scan Cleanup can show Original immediately on open without borrowing thumbnails or stale
     /// appearances.
-    pub fn whole_page_stand_in<'a>(&'a self, probe: &'a TileKey) -> Option<(&'a TileKey, &'a I)> {
+    pub fn whole_page_stand_in(&self, probe: &TileKey) -> Option<(&TileKey, &I)> {
         self.entries
             .iter()
             .filter_map(|(key, entry)| {
