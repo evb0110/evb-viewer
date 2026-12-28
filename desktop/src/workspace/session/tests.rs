@@ -1601,7 +1601,7 @@ fn closing_during_a_checkpoint_keeps_the_other_window_editable(cx: &mut gpui::Te
             ledger: ledger.clone(),
         });
         let (mut seed, _) = noted_tab(&root.join("closing.pdf"), "", false, cx);
-        seed.tab.note = None;
+        seed.tab.notes.clear();
         window::open(options.clone(), vec![seed], None, cx);
         options
     });
