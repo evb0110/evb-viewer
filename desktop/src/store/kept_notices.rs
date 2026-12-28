@@ -1456,11 +1456,22 @@ pub(crate) fn acknowledge(folder: &Path, batch: bool, shown: &[KeptOriginal]) ->
 /// A pre-move receipt names a possible second link. Its presence proves no ownership.
 pub(crate) fn pending_link(folder: &Path, source: &Path) -> io::Result<Option<PathBuf>> {
     for copy in copies(&read_map(&path(folder))?) {
-        if let Some((from, _)) = copy.from
+        if let Some((from, fact)) = copy.from
             && Path::new(&from) == source
         {
             let kept = PathBuf::from(copy.kept);
             if kept != source && kept.parent() == source.parent() && kept.try_exists()? {
+                // Another writer won this name before the move. The next expect replaces
+                // the proposal for this exact source and version in the same list write.
+                if let Some(id) = witness::file_id(&fact)
+                    && witness::path_fact(source)?.as_ref() == Some(&fact)
+                    && witness::path_fact(&kept)?
+                        .as_deref()
+                        .and_then(witness::file_id)
+                        .is_some_and(|other| other != id)
+                {
+                    continue;
+                }
                 return Ok(Some(kept));
             }
         }

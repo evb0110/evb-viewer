@@ -911,6 +911,27 @@ fn restoring_over_a_link_does_not_unlink_a_later_writer() {
 }
 
 #[test]
+fn another_writer_can_take_the_proposed_name_before_recovery_moves() {
+    let (batch, files, folder) = abandoned();
+    let first = batch.path("one (original).png");
+    let next = batch.path("one (original 2).png");
+    testing::on("kept-listed", || Err(io::Error::other(drill::Forced)));
+    assert_eq!(recover([batch.store.as_path()]).problems.len(), 1);
+    testing::clear();
+    assert!(!first.exists());
+    fs::write(&first, b"other writer").unwrap();
+    let start = recover([batch.store.as_path()]);
+    assert!(start.problems.is_empty(), "{:?}", start.problems);
+    assert_eq!(fs::read(&first).unwrap(), b"other writer");
+    assert_eq!(fs::read(&next).unwrap(), b"old one.png");
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
+    let replay = settled(&batch.store);
+    assert_eq!(replay.len(), 1);
+    assert_eq!(replay[0].copy, next);
+    assert!(!folder.exists());
+}
+
+#[test]
 fn a_share_without_link_proof_never_gains_another_numbered_original() {
     for weak_before in [false, true] {
         let (batch, files, folder) = abandoned();
