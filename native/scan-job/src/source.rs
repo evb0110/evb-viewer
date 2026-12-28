@@ -372,9 +372,12 @@ impl Sheet {
         let cancel = host.cancel_flag().unwrap_or_default();
         let stop = move || cancel.load(std::sync::atomic::Ordering::Relaxed);
         let cap = MAX_PDF_BYTES.min((budget / 2) as usize);
-        let bytes = source.slice_view(page.index as u32 + 1, media, cap)?;
+        let slice = source.slice_view(page.index as u32 + 1, media, cap)?;
+        if !slice.complete {
+            return Ok(false);
+        }
         let limits = ImageBudget::new(0, stop.clone()).with_cache_bytes(0);
-        let mut pdf = SinglePageSlice::open_with_image_budget(bytes, limits)?;
+        let mut pdf = SinglePageSlice::open_with_image_budget(slice.bytes, limits)?;
         pdf.hold_oversized_picture(true);
         let mut paper = None;
         let middle = h - 2 * b;

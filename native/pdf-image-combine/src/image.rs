@@ -31,10 +31,7 @@ use crate::{
     jpx::{parse_jpx_metadata, validate_jpx_codestream},
     netpbm::{is_rgb_data_grayscale, parse_netpbm, read_netpbm_file, NetpbmData, OwnedNetpbm},
     pdf::{ImagePage, ImagePayload},
-    tiff_io::{
-        visit_tiff_pdf_pages_from_bytes_budgeted, visit_tiff_pdf_pages_from_file_budgeted,
-        TiffBudget,
-    },
+    tiff_io::{visit_tiff_pdf_pages_from_reader, TiffBudget},
     too_large_error, ImageProcessing, PdfBuildOptions, PdfPageSize, Result, DEFAULT_DPI,
 };
 #[cfg(not(target_family = "wasm"))]
@@ -639,7 +636,7 @@ pub(crate) fn visit_image_pages_from_file(
 ) -> Result<usize> {
     let extension = image_extension(path);
     if is_tiff_extension(&extension) {
-        return visit_tiff_pdf_pages_from_file_budgeted(
+        return visit_tiff_pdf_pages_from_reader(
             file,
             &path.display().to_string(),
             max_pixels,
@@ -678,8 +675,9 @@ pub(crate) fn visit_image_pages_from_loaded_file_bytes(
 ) -> Result<usize> {
     let extension = image_extension(path);
     if is_tiff_extension(&extension) {
-        return visit_tiff_pdf_pages_from_bytes_budgeted(
-            &bytes,
+        return visit_tiff_pdf_pages_from_reader(
+            Cursor::new(bytes),
+            &path.to_string_lossy(),
             max_pixels,
             default_dpi,
             max_tiff_frames,
@@ -839,8 +837,9 @@ pub(crate) fn visit_image_pages_from_bytes(
         .unwrap_or("")
         .to_ascii_lowercase();
     if is_tiff_extension(&extension) {
-        return visit_tiff_pdf_pages_from_bytes_budgeted(
-            bytes,
+        return visit_tiff_pdf_pages_from_reader(
+            Cursor::new(bytes),
+            file_name,
             max_pixels,
             default_dpi,
             max_tiff_frames,

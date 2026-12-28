@@ -1738,7 +1738,11 @@ fn validate_new_markup_target(
         .checked_add(1)
         .ok_or("Invalid text-markup hint page index")?;
     let page_id = page_resolver.page_id(document, page_number)?;
-    let expected_name = markup_annotation_name(hint)
+    let expected_name = hint
+        .written_name
+        .borrow()
+        .clone()
+        .or_else(|| markup_annotation_name(hint))
         .ok_or("New text-markup annotation is missing a stable identity")?;
     let matching_refs =
         page_annots.matching_markup_refs(document, page_id, &hint.subtype, &expected_name)?;
