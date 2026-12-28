@@ -5230,6 +5230,48 @@ fn refused_note_commit_keeps_draft_and_settles_close_and_callers_stay_clean(
 }
 
 #[gpui::test]
+fn typing_with_twice_as_many_cards_keeps_id_work_below_triple(cx: &mut gpui::TestAppContext) {
+    use crate::pilot_edit::DRAFT_ID_READS;
+    use gpui::EntityInputHandler as _;
+
+    let (views, cx) = linked(cx, "typing-many-cards");
+    let (a, b, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.b.clone(), views.dir.clone())
+    });
+    let other = sticky("another tab");
+    cx.update(|window, cx| {
+        b.update(cx, |v, cx| v.edit_draft(other.clone(), window, cx));
+        a.update(cx, |v, cx| {
+            let [small, large] = [100, 200].map(|count| {
+                for i in v.editor.cards.len()..count {
+                    v.editor.restore_note(sticky(&i.to_string()), cx);
+                }
+                v.sync_note(cx);
+                let field = v.editor.active().unwrap().field.clone();
+                field.update(cx, |f, cx| {
+                    f.replace_text_in_range(Some(0..0), "!", window, cx)
+                });
+                DRAFT_ID_READS.set(0);
+                v.sync_note(cx);
+                let reads = DRAFT_ID_READS.get();
+                let shared = v.shared().unwrap().read(cx);
+                let drafts = shared.notes_for(&v.tab.id);
+                assert_eq!(drafts.len(), count);
+                for (i, draft) in drafts.iter().enumerate() {
+                    let prefix = if i % 100 == 99 { "!" } else { "" };
+                    assert_eq!(draft.text, format!("{prefix}{i}"));
+                }
+                assert_eq!(shared.notes_for(&b.read(cx).tab.id), [other.clone()]);
+                reads
+            });
+            assert!(large < 3 * small, "{small} then {large} ID reads");
+        });
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn sibling_cards_survive_commit_save_and_exhausted_local_undo(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("sibling-cards", cx);
     cx.update(|window, cx| {

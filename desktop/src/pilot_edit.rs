@@ -1674,6 +1674,8 @@ impl NoteDraft {
 
     /// The annotation the draft adds or edits.
     pub fn id(&self) -> &str {
+        #[cfg(test)]
+        DRAFT_ID_READS.set(DRAFT_ID_READS.get() + 1);
         &self.base.identity.id
     }
 }
@@ -1681,6 +1683,11 @@ impl NoteDraft {
 /// Shown and never changed: its file or its look does not allow it.
 pub(crate) fn locked(entity: &Entity) -> bool {
     entity.fields.get("readOnly") == Some(&Value::Bool(true))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DRAFT_ID_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Compositions belong to the stable tab, including through a transfer.
@@ -1710,6 +1717,21 @@ impl NoteDrafts {
     pub fn insert(&mut self, tab: String, note: NoteDraft) {
         self.retain(|_, n| n.id() != note.id());
         self.0.push((tab, note));
+    }
+    /// Replace a view's cards in restore order. As with insert, the last copy of an ID wins.
+    pub(crate) fn replace_tab(&mut self, tab: &str, mut notes: Vec<NoteDraft>) -> bool {
+        let mut ids = HashSet::with_capacity(notes.len());
+        notes.reverse();
+        notes.retain(|n| ids.insert(n.id().to_owned()));
+        let mut existing = 0;
+        self.retain(|owner, old| {
+            let replaced = ids.contains(old.id());
+            existing += usize::from(owner == tab && replaced);
+            owner != tab && !replaced
+        });
+        self.0
+            .extend(notes.into_iter().rev().map(|n| (tab.to_owned(), n)));
+        existing < ids.len()
     }
     fn seat(&mut self, tab: String, note: NoteDraft) -> Option<NoteDraft> {
         if !note.sticky_note() && self.for_tab(&tab).any(|n| !n.sticky_note()) {
