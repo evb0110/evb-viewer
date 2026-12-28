@@ -322,8 +322,13 @@ pub(super) fn outer_zone(
             }
             let tail = levels.len() / 10;
             let high = levels.len() - 1 - tail;
-            let spread = *levels.select_nth_unstable(high).1 - *levels.select_nth_unstable(tail).1;
-            if spread as f64 > 2. * super::GROW_CONTRAST
+            // A broken sheet edge mixed with light paper also produces
+            // midtones after resampling. A dark plate stays dark across
+            // its width even at the brighter end of the row averages.
+            let bright = *levels.select_nth_unstable(high).1;
+            let spread = bright - *levels.select_nth_unstable(tail).1;
+            if bright < 128
+                && spread as f64 > 2. * super::GROW_CONTRAST
                 && crate::tonal_evidence::measure_bilevel_tonal_evidence(&band)
                     .requires_tonal_preservation()
             {
