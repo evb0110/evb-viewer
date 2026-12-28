@@ -94,7 +94,7 @@ pub struct Output {
 enum Workspace {
     Scratch(OwnedScratch),
     Checkpoint(Arc<dyn CheckpointStore>, Slot),
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     Barrier(mpsc::SyncSender<()>),
 }
 
@@ -107,7 +107,7 @@ static CLEANUP: std::sync::LazyLock<mpsc::Sender<Workspace>> = std::sync::LazyLo
             match workspace {
                 Workspace::Scratch(scratch) => drop(scratch),
                 Workspace::Checkpoint(store, slot) => store.settle(slot, false),
-                #[cfg(all(test, unix))]
+                #[cfg(test)]
                 Workspace::Barrier(done) => {
                     let _ = done.send(());
                 }
@@ -118,7 +118,7 @@ static CLEANUP: std::sync::LazyLock<mpsc::Sender<Workspace>> = std::sync::LazyLo
 });
 
 /// Wait for the cleanup worker to finish all previously released outputs.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn cleanup_done() {
     let (tx, rx) = mpsc::sync_channel(0);
     CLEANUP.send(Workspace::Barrier(tx)).unwrap();
@@ -134,7 +134,7 @@ impl Drop for Output {
             match workspace {
                 Workspace::Scratch(scratch) => scratch.retain(),
                 Workspace::Checkpoint(_, slot) => slot.hold_until_exit(),
-                #[cfg(all(test, unix))]
+                #[cfg(test)]
                 Workspace::Barrier(_) => unreachable!(),
             }
         }
