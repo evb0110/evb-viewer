@@ -1140,10 +1140,7 @@ impl Viewer {
     /// annotation edits are applied separately only when rendering a page.
     pub(super) fn text_source(&self, cx: &gpui::App) -> Option<output::Source> {
         let shared = self.shared()?.read(cx);
-        if shared.saving
-            || shared.paging
-            || shared.correcting
-            || shared.ocr.applying()
+        if shared.changing_bytes()
             || self.reopening()
             || self.shown_generation() != shared.generation
         {
