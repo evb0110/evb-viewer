@@ -677,6 +677,7 @@ impl SharedDocument {
             self.opening_witness = Some(witness.shared());
             files::run_detached(self.destination(), cx.background_executor(), move || {
                 edits.remember_opening(CONTENT_AT_OPEN_BYTES);
+                edits.check_opening_signature();
                 let _ = done.send(());
             });
         }

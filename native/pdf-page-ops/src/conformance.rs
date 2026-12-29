@@ -3,7 +3,7 @@ use serde::Serialize;
 
 const PDF_REFERENCE_LIMIT: usize = 128;
 const MAX_ACROFORM_FIELD_DEPTH: usize = 10;
-const MAX_ACROFORM_FIELD_NODES: usize = 4096;
+pub(crate) const MAX_ACROFORM_FIELD_NODES: usize = 4096;
 pub(crate) const PDF_CONFORMANCE_MARKER_SCAN_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 /// Explicit encoded and decoded byte cap for catalog `/Metadata` XMP parsing.
 pub(crate) const MAX_CONFORMANCE_METADATA_BYTES: usize = 2 * 1024 * 1024;
@@ -601,11 +601,12 @@ fn resolved_object<'a>(document: &'a Document, object: &'a Object) -> Result<&'a
 pub(crate) fn signature_only<S: ByteSource>(bytes: &S, len: u64) -> Result<bool> {
     let (reader, index) = open_append_base_index(bytes, len)?;
     let mut loader = TargetedLoader::new(&reader, &index);
-    signature_only_in(&mut loader)
+    signature_only_in(&mut loader, MAX_ACROFORM_FIELD_NODES)
 }
 
 pub(crate) fn signature_only_in<S: ByteSource>(
     loader: &mut TargetedLoader<'_, '_, S>,
+    max_fields: usize,
 ) -> Result<bool> {
     let root = loader.document.trailer.get(b"Root")?.clone();
     let catalog = loader.ensure_resolved_object(root)?;
@@ -617,7 +618,7 @@ pub(crate) fn signature_only_in<S: ByteSource>(
             pending.extend(form.as_dict()?.get(b"Fields").cloned());
         }
     }
-    let mut remaining = MAX_ACROFORM_FIELD_NODES;
+    let mut remaining = max_fields;
     while let Some(array) = pending.pop() {
         let fields = loader.ensure_resolved_object(array)?;
         let fields = fields.as_array()?;

@@ -2878,5 +2878,13 @@ fn open_catalog_projection_isolates_and_optionally_skips_form_signature_walk() {
     assert_eq!(is_signed, None);
     assert!(!skipped.document.objects.contains_key(&field_id));
 
+    let (file, len) = open_source_file(&path).unwrap();
+    let (opening, is_signed) = SourcePdf::open_catalog_projection(file, len, false, true).unwrap();
+    assert_eq!(
+        is_signed, None,
+        "opening catalog defers form-field walks to the background"
+    );
+    assert!(!opening.document.objects.contains_key(&field_id));
+
     let _ = remove_file(path);
 }

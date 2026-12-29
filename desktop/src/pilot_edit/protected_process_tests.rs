@@ -486,9 +486,10 @@ fn ordinary_save_after_page_edit_starts_no_extra_engine_process() {
     signature_field(&source, true);
     let original = fs::read(&source).unwrap();
     let catalog = engine::read_pdf_catalog(&source).unwrap();
-    assert_eq!(catalog.is_signed, Some(true));
+    assert_eq!(catalog.is_signed, None);
     let mut edits = PilotEdit::new(source.clone(), Some(store));
     edits.note_opened_signature(catalog.is_signed);
+    edits.check_opening_signature();
     let (revision, pages) = marked(&source, &mut edits, true);
     assert_eq!(
         edits.save(None, &revision, &pages).unwrap_err().code,
@@ -547,9 +548,10 @@ fn undo_and_redo_across_file_revisions_clear_cached_unsigned_proof() {
     signature_field(&source, true);
     let original = fs::read(&source).unwrap();
     let catalog = engine::read_pdf_catalog(&source).unwrap();
-    assert_eq!(catalog.is_signed, Some(true));
+    assert_eq!(catalog.is_signed, None);
     let mut edits = PilotEdit::new(source.clone(), Some(store));
     edits.note_opened_signature(catalog.is_signed);
+    edits.check_opening_signature();
     let (revision, pages) = marked(&source, &mut edits, true);
     edits.save(Some(&copy), &revision, &pages).unwrap();
     assert!(!edits.dirty());

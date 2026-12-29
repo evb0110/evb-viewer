@@ -1692,14 +1692,14 @@ fn catalog_reads_report_signature_state_for_signed_unsigned_and_inconclusive_pdf
         doc.save_to(&mut bytes).unwrap();
         bytes
     };
-    for (bytes, expected) in [
-        (unsigned, Some(false)),
-        (signed, Some(true)),
-        (inconclusive, None),
+    for (bytes, opening_expected, full_expected) in [
+        (unsigned, Some(false), Some(false)),
+        (signed, None, Some(true)),
+        (inconclusive, None, None),
     ] {
-        for operation in [
-            FileOperation::ReadOpeningCatalog,
-            FileOperation::ReadCatalog,
+        for (operation, expected) in [
+            (FileOperation::ReadOpeningCatalog, opening_expected),
+            (FileOperation::ReadCatalog, full_expected),
         ] {
             let report = FileRequestRunner::new(MemoryHost::new(vec![bytes.clone()]))
                 .execute(FileRequest {

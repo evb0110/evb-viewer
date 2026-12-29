@@ -503,7 +503,12 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
             let parts = target.into_parts();
             let is_signed = if check_signature {
                 let mut signature_target = TargetedLoader::new(&reader, &index);
-                crate::conformance::signature_only_in(&mut signature_target).ok()
+                let max_fields = if include_bookmarks {
+                    crate::conformance::MAX_ACROFORM_FIELD_NODES
+                } else {
+                    0
+                };
+                crate::conformance::signature_only_in(&mut signature_target, max_fields).ok()
             } else {
                 None
             };

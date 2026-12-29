@@ -2009,6 +2009,27 @@ impl PilotEdit {
             .store(u64::from(signed == Some(false)), Ordering::Relaxed);
     }
 
+    /// Completes an opening signature check deferred to the background for PDFs with form fields.
+    pub(crate) fn check_opening_signature(&self) {
+        if self.document.unsigned.load(Ordering::Relaxed) != 0 {
+            return;
+        }
+        if protected::form_signature(&self.source) != Some(false) {
+            return;
+        }
+        let slot = self.document.hold();
+        let at_opening = slot
+            .as_ref()
+            .is_none_or(|document| history_revision(document) == 1)
+            && !self.document.replaced.load(Ordering::Relaxed);
+        if at_opening {
+            let _ =
+                self.document
+                    .unsigned
+                    .compare_exchange(0, 1, Ordering::Relaxed, Ordering::Relaxed);
+        }
+    }
+
     /// On the opening worker, read the held bytes. A recent local change time
     /// cannot prove the opening later, so even a large book needs a whole witness.
     pub fn remember_opening(&self, limit: u64) {
