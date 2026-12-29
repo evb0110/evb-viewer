@@ -373,7 +373,7 @@ mod tests {
     fn untouched(view: &Entity<Viewer>, cx: &mut VisualTestContext) -> bool {
         cx.read(|cx| {
             let viewer = view.read(cx);
-            viewer.ocr_reading(cx) && !viewer.shared().unwrap().read(cx).paging
+            viewer.ocr_reading(cx) && !viewer.shared().unwrap().read(cx).paging()
         })
     }
 
@@ -752,7 +752,7 @@ mod tests {
         answer(cx);
         cx.read(|cx| {
             let shared = shared.read(cx);
-            assert!(shared.ocr.applying() && !shared.ocr.stopping && !shared.paging);
+            assert!(shared.ocr.applying() && !shared.ocr.stopping && !shared.paging());
         });
 
         // OCR ends and adds its result.

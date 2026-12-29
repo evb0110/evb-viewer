@@ -31,7 +31,6 @@ pub enum FileOperation {
     RemoveCropFile,
     EqualizePageSizes,
     RepairPageTreeFile,
-    ExtractMrcLayerFile,
     RenderScanCleanupRasterFile,
     ReadPageDisplayList,
     DecodePageImageFile,
@@ -48,9 +47,7 @@ pub enum FileOperation {
     ReadPageSizes,
     AppendAdmission,
     InspectScanCleanupPdfFile,
-    ClassifyPageImages,
     InspectPdfOptimize,
-    Sha256SourceFile,
     DeletePages,
     DeletePagesAndPruneBookmarks,
     ExtractPages,
@@ -444,7 +441,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             RemoveCropFile => return self.remove_crop_file(pages, tail, source_count),
             EqualizePageSizes => return self.equalize_page_sizes_file(pages, tail, source_count),
             RepairPageTreeFile => return self.repair_page_tree_file(pages, tail, source_count),
-            ExtractMrcLayerFile => return self.extract_mrc_layer_file(pages, tail, source_count),
             RenderScanCleanupRasterFile => {
                 return self.render_scan_cleanup_raster_file(pages, tail, source_count)
             }
@@ -712,9 +708,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             | ReadViewerData
             | ReadViewerSlice
             | InspectScanCleanupPdfFile
-            | ClassifyPageImages
-            | InspectPdfOptimize
-            | Sha256SourceFile => {
+            | InspectPdfOptimize => {
                 return self.read_source(operation, after_page, pages, tail, source_count)
             }
             ExtractPages => {}
@@ -784,7 +778,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let valid_shape = source_count == 1
             && match operation {
                 OcrTextVisibility | InspectScanCleanupPdfFile => true,
-                ClassifyPageImages => tail.is_empty(),
                 ReadCatalog => pages.is_empty(),
                 ReadViewerSlice => pages.len() == 1 && pages[0] != 0 && !tail.is_empty(),
                 ReadViewerData => pages.is_empty() && !tail.is_empty(),
@@ -949,30 +942,11 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 };
                 FileReport::json(report)
             }
-            ClassifyPageImages => {
-                if after_page != 0 {
-                    return Err("classify-page-images takes no flags".into());
-                }
-                FileReport::json(classify_page_images_from_source(
-                    self.source(0),
-                    len,
-                    pages,
-                )?)
-            }
             InspectPdfOptimize => {
                 if after_page != 0 {
                     return Err("inspect-pdf-optimize takes no flags".into());
                 }
                 FileReport::json(inspect_pdf_optimize_from_source(self.source(0), len)?)
-            }
-            Sha256SourceFile => {
-                if after_page != 0 {
-                    return Err("sha256-source-file takes no flags".into());
-                }
-                let sha256 = sha256_source_hex(&self.source(0), len).map_err(io_domain_error)?;
-                FileReport::json(serde_json::to_vec(
-                    &serde_json::json!({ "sha256": sha256, "byteLength": len }),
-                )?)
             }
             _ => FileReport::json(crate::ocr_layer::visibility::dispatch_ocr_text_visibility(
                 self.source(0),
@@ -1336,30 +1310,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             self.append_to_source_file(len, revision)
         })?;
         Ok(written_response(page_count))
-    }
-
-    fn extract_mrc_layer_file(
-        &self,
-        pages: &[u32],
-        tail: &[u8],
-        source_count: u32,
-    ) -> Result<FileReport> {
-        if source_count != 1 || !pages.is_empty() || tail.is_empty() {
-            return Err(domain_error(
-                NativeErrorCode::InvalidRequest,
-                "extract-mrc-layer takes one source and a JSON descriptor",
-            ));
-        }
-        let len = self.source_len(0)?;
-        self.sink_len.set(0);
-        let outcome = extract_mrc_layer_from_source(self.source(0), len, tail, &mut self.sink())?;
-        let written_pages = match &outcome {
-            ExtractMrcLayerOutcome::Extracted(_) => 1,
-            ExtractMrcLayerOutcome::Unsupported { .. } => 0,
-        };
-        let mut response = written_response(written_pages);
-        response.data.extend(serde_json::to_vec(&outcome)?);
-        Ok(response)
     }
 
     fn render_scan_cleanup_raster_file(

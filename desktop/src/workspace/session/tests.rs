@@ -15500,7 +15500,8 @@ fn quit_is_blocked_during_text_review_apply_ocr_adoption_and_page_operations(
         let options = test_session(cx);
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
         let revision = crate::engine::file_revision(&path).unwrap();
-        let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, None, cx));
+        let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared.clone());
         window::open(options, vec![seed], None, cx);
@@ -15518,12 +15519,12 @@ fn quit_is_blocked_during_text_review_apply_ocr_adoption_and_page_operations(
     cx.update(|cx| shared.update(cx, |doc, _| doc.correcting = false));
 
     // 2. Page operation (`paging`) blocks Quit.
-    cx.update(|cx| shared.update(cx, |doc, _| doc.paging = true));
+    cx.update(|cx| shared.update(cx, |doc, _| doc.edits.as_mut().unwrap().set_paging(true)));
     cx.update(quit);
     cx.run_until_parked();
     assert_eq!(cx.read(workspaces).len(), 1, "paging must block Quit");
     assert!(!cx.read(is_quitting));
-    cx.update(|cx| shared.update(cx, |doc, _| doc.paging = false));
+    cx.update(|cx| shared.update(cx, |doc, _| doc.edits.as_mut().unwrap().set_paging(false)));
 
     // 3. OCR adoption (`ocr.applying()`) blocks Quit.
     cx.update(|cx| {
@@ -15952,12 +15953,12 @@ fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_fol
             .unwrap()
         })
     });
-    assert!(cx.read(|cx| shared.read(cx).paging));
+    assert!(cx.read(|cx| shared.read(cx).paging()));
     assert_eq!(guard.waiting_count(), 1);
     cx.update(quit);
     cx.run_until_parked();
     assert!(
-        !cx.read(|cx| shared.read(cx).paging),
+        !cx.read(|cx| shared.read(cx).paging()),
         "confirmed Quit must cancel queued page operation immediately"
     );
     assert_eq!(
@@ -16024,7 +16025,7 @@ fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_fol
             doc.run_step(ticket, None, cx).unwrap()
         })
     });
-    assert!(cx.read(|cx| shared2.read(cx).paging));
+    assert!(cx.read(|cx| shared2.read(cx).paging()));
     assert_eq!(guard2.waiting_count(), 1);
 
     // Document is dirty (unwritten OCR revision), so Quit prompts first, then Discard confirms.
@@ -16035,7 +16036,7 @@ fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_fol
     cx.simulate_keystrokes(win2.window(), "down down enter");
     cx.run_until_parked();
     assert!(
-        !cx.read(|cx| shared2.read(cx).paging),
+        !cx.read(|cx| shared2.read(cx).paging()),
         "confirmed Quit must cancel queued Undo immediately"
     );
     assert_eq!(
