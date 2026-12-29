@@ -1342,27 +1342,24 @@ impl Viewer {
         }
     }
 
-    pub fn unsaved(&self, cx: &gpui::App) -> bool {
-        // A pending picture request reserves its page and blocks close/transfer via
-        // editor.busy(), but is not yet an edit (and must not paint a dirty tab).
+    /// Include input this pane can still commit. A pending picture picker has no edit yet.
+    fn with_local_edits(&self, cx: &gpui::App, check: fn(&SharedDocument) -> bool) -> bool {
         self.editor.image.is_some()
             || self.has_unsaved_note(cx)
             || self.has_typed_value(cx)
-            || self.shared().is_some_and(|shared| shared.read(cx).dirty())
+            || self.shared().is_some_and(|s| check(s.read(cx)))
     }
 
-    /// Whether the tab and the status bar mark the document as unsaved: also after a change the disk did not
-    /// confirm, which Close and Save do not ask about.
+    pub fn unsaved(&self, cx: &gpui::App) -> bool {
+        self.with_local_edits(cx, SharedDocument::dirty)
+    }
+
     pub fn shows_unsaved(&self, cx: &gpui::App) -> bool {
-        self.unsaved(cx)
-            || self.shared().is_some_and(|shared| {
-                let doc = shared.read(cx);
-                doc.review.pending().is_some()
-                    || doc
-                        .edits
-                        .as_ref()
-                        .is_some_and(crate::pilot_edit::PilotEdit::uncertain)
-            })
+        self.with_local_edits(cx, SharedDocument::shows_unsaved)
+    }
+
+    pub(super) fn has_open_edits(&self, cx: &gpui::App) -> bool {
+        self.with_local_edits(cx, SharedDocument::unsaved)
     }
 
     #[cfg(test)]
