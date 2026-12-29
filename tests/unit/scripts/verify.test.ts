@@ -27,6 +27,7 @@ interface IVerifyExports {
         mergeBase: string | null;
         noTests?: boolean;
         nuxtPrepareNeeded?: boolean;
+        readCargoWorkspace?: () => { name: string; manifest_path: string; dependencies: { path?: string | null }[] }[];
     }) => {
         checks: IVerifyStep[];
         ciGated: string[];
@@ -209,13 +210,21 @@ describe('verify CLI and plan selection', () => {
     });
 
     it('serializes scoped host-only Rust checks and skips JS/WASM overhead on Rust-only edits', async () => {
-        const scopedRustPlan = verifyModule.buildVerifyPlan({
-            env: {},
-            fileExists: () => true,
-            files: ['native/evb-engine/src/lib.rs'],
-            memoryBudgetMb: 16_384,
-            mergeBase: 'abc1234',
-        });
+        // Test plan construction with a known graph. The classifier suite checks
+        // the reverse dependencies returned by Cargo in the real workspace.
+        const planFor = (files: string[], full = false) =>
+            verifyModule.buildVerifyPlan({
+                env: {},
+                fileExists: () => true,
+                files,
+                full,
+                memoryBudgetMb: 16_384,
+                mergeBase: 'abc1234',
+                readCargoWorkspace: () => [
+                    { name: 'evb-engine', manifest_path: path.join(repoRoot, 'native/evb-engine/Cargo.toml'), dependencies: [] },
+                ],
+            });
+        const scopedRustPlan = planFor(['native/evb-engine/src/lib.rs']);
         expect(scopedRustPlan.prerequisites).toEqual([]);
         expect(scopedRustPlan.checks.map((step) => step.name)).toEqual(['chance-tests', 'rust:fmt', 'lint:rust', 'test:rust']);
         const rustFmt = scopedRustPlan.checks.find((step) => step.name === 'rust:fmt');
@@ -243,23 +252,15 @@ describe('verify CLI and plan selection', () => {
         expect(scopedRustPlan.ciGated).toContain('lint:rust (wasm32)');
         expect(scopedRustPlan.ciGated).toContain('test:rust (--doc)');
 
-        const buildDependencyPlan = (files: string[]) =>
-            verifyModule.buildVerifyPlan({
-                env: {},
-                fileExists: () => true,
-                files,
-                memoryBudgetMb: 16_384,
-                mergeBase: 'abc1234',
-            });
-        const dependencyPlan = buildDependencyPlan(['package.json', 'pnpm-lock.yaml']);
+        const dependencyPlan = planFor(['package.json', 'pnpm-lock.yaml']);
         expect(dependencyPlan.checks.some((step) => step.group === 'rust')).toBe(false);
         expect(dependencyPlan.checks.map((step) => step.name)).toContain('vitest');
         expect(dependencyPlan.ciGated).toContain('rust');
-        const mixedPlan = buildDependencyPlan(['pnpm-lock.yaml', 'native/evb-engine/src/lib.rs']);
+        const mixedPlan = planFor(['pnpm-lock.yaml', 'native/evb-engine/src/lib.rs']);
         expect(mixedPlan.checks.find((step) => step.name === 'test:rust')?.args).toEqual(testRust?.args);
         expect(mixedPlan.ciGated).not.toContain('rust');
 
-        const hasRustLane = (file: string) => buildDependencyPlan([file]).checks.some((step) => step.group === 'rust');
+        const hasRustLane = (file: string) => planFor([file]).checks.some((step) => step.group === 'rust');
         expect(hasRustLane('packages/contracts/readerCommands.ts')).toBe(false);
         // Every contract that Rust names must keep the local Rust lane.
         const rustContracts = new Set(
@@ -272,13 +273,7 @@ describe('verify CLI and plan selection', () => {
             expect(hasRustLane(contract), contract).toBe(true);
         }
 
-        const workspaceRustPlan = verifyModule.buildVerifyPlan({
-            env: {},
-            fileExists: () => true,
-            files: ['native/Cargo.toml'],
-            memoryBudgetMb: 16_384,
-            mergeBase: 'abc1234',
-        });
+        const workspaceRustPlan = planFor(['native/Cargo.toml']);
         expect(workspaceRustPlan.checks.find((step) => step.name === 'lint:rust')?.args).toContain('--workspace');
         expect(workspaceRustPlan.checks.find((step) => step.name === 'test:rust')?.args).toEqual([
             'scripts/test-rust.mjs',
@@ -287,14 +282,7 @@ describe('verify CLI and plan selection', () => {
             '--no-doc',
         ]);
 
-        const fullRustPlan = verifyModule.buildVerifyPlan({
-            env: {},
-            fileExists: () => true,
-            files: ['native/evb-engine/src/lib.rs'],
-            full: true,
-            memoryBudgetMb: 16_384,
-            mergeBase: 'abc1234',
-        });
+        const fullRustPlan = planFor(['native/evb-engine/src/lib.rs'], true);
         expect(fullRustPlan.checks.find((step) => step.name === 'lint:rust')?.args).toEqual(['run', 'lint:rust']);
         expect(fullRustPlan.checks.find((step) => step.name === 'test:rust')?.args).toEqual([
             'scripts/test-rust.mjs',
@@ -302,13 +290,7 @@ describe('verify CLI and plan selection', () => {
             'test-fast',
         ]);
 
-        const docsOnlyPlan = verifyModule.buildVerifyPlan({
-            env: {},
-            fileExists: () => true,
-            files: ['docs/architecture.md'],
-            memoryBudgetMb: 16_384,
-            mergeBase: 'abc1234',
-        });
+        const docsOnlyPlan = planFor(['docs/architecture.md']);
         expect(docsOnlyPlan.prerequisites).toEqual([]);
         expect(docsOnlyPlan.checks).toEqual([]);
 

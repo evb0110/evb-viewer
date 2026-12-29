@@ -202,6 +202,7 @@ export function isElectronBuildStale(cwd) {
  *   electronBuildStale?: boolean,
  *   memoryBudgetMb?: number,
  *   nuxtPrepareNeeded?: boolean,
+ *   readCargoWorkspace?: () => import('./ci/classify-changed-areas.mjs').ICargoWorkspacePackage[],
  *   env?: NodeJS.ProcessEnv,
  * }} options
  * @returns {IVerifyPlan}
@@ -216,6 +217,7 @@ export function buildVerifyPlan({
     electronBuildStale = undefined,
     memoryBudgetMb = undefined,
     nuxtPrepareNeeded = undefined,
+    readCargoWorkspace,
     env = process.env,
 }) {
     const resourceBudget = resolveHostResourceBudget({
@@ -226,7 +228,8 @@ export function buildVerifyPlan({
     const vitestGroup = heavyGroup ?? 'vitest';
     const rustGroup = heavyGroup ?? 'rust';
     const normalizedFiles = files === null ? null : files.map(normalizePath).filter(Boolean);
-    const plan = selectLocalPrelandChecks(full ? null : normalizedFiles);
+    const options = readCargoWorkspace ? { readCargoWorkspace } : {};
+    const plan = selectLocalPrelandChecks(full ? null : normalizedFiles, options);
     const changedFiles = normalizedFiles ?? [];
     const isIncremental = !full && normalizedFiles !== null;
     /** @type {typeof plan | null} */
@@ -236,7 +239,7 @@ export function buildVerifyPlan({
         if (rustFiles.length === 0) {
             rustPlan = null;
         } else if (rustFiles.length !== changedFiles.length) {
-            rustPlan = selectLocalPrelandChecks(rustFiles);
+            rustPlan = selectLocalPrelandChecks(rustFiles, options);
         }
     }
     const hasNonRustNonDocsFiles =
