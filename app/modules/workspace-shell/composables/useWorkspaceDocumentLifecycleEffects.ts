@@ -82,7 +82,6 @@ interface IWorkspaceDocumentLifecycleEffectsOptions extends Omit<
     ocrCurrentPage: () => number;
     /** A save, history step, export or page operation holds the document. */
     isBusy: Ref<boolean>;
-    clearOcrCache: (path: TDocumentRef) => void;
     ensureHistoryBaselineForMutation: () => Promise<boolean>;
     /** Resolves to the published revision's job, or null when nothing was published. */
     reloadWorkingCopyIntoHistory: () => Promise<IPdfSourceJob | null>;
@@ -108,7 +107,6 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
         closeSearch,
         closeContextMenus,
         closeAllAnnotationNotes,
-        clearOcrCache,
         ensureHistoryBaselineForMutation,
         reloadWorkingCopyIntoHistory,
         runWithDocumentOperationLease,
@@ -293,7 +291,6 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
         if (workingCopyPath.value !== path) {
             return null;
         }
-        clearOcrCache(path);
         resetSearchCache();
         if (!(await ensureHistoryBaselineForMutation())) {
             throw new Error('Failed to prime OCR history before applying searchable PDF result');

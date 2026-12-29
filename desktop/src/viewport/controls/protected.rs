@@ -4,7 +4,7 @@
 //! copy. Cancelling the password question is not a failure of the file: it says nothing and leaves the
 //! view empty. The typed password lives in a `Secret`: the field shows a dot per character, and
 //! neither the log nor the agent snapshot ever sees it.
-use super::{AfterOcr, Dialog, Panel, Status, Viewer};
+use super::{Dialog, Panel, Status, Viewer};
 use crate::shell::status::{Message as _, Voice};
 use crate::{
     application::grant::Grant,
@@ -16,7 +16,7 @@ use crate::{
     ui::{self, tokens},
     viewport::{Error, TabEvent},
     workspace::{
-        document::{self, FailedSave, SaveFailure, SaveKind, SharedDocument},
+        document::{self, SaveFailure, SaveIntent, SaveKind, SharedDocument},
         session::Session,
     },
 };
@@ -93,7 +93,7 @@ pub(in crate::viewport) enum Saving {
     /// Explicitly named by the close dialog after a failed copy.
     Original(PathBuf),
     /// A Save As whose file is already picked.
-    Picked(FailedSave),
+    Picked(SaveIntent),
 }
 
 impl Saving {
@@ -710,43 +710,27 @@ impl Viewer {
         if !saving.current(self, cx) || receipt.as_ref().is_some_and(|r| r.stale(self, cx)) {
             return self.settle_close(false, cx);
         }
-        // The question before a close can have said already that this run stops. Where a file is picked,
-        // `publish_with_receipt` asks once it is chosen, so a cancelled picker leaves the run alone.
-        let picks = match saving {
-            Saving::Save => self.save_picks_a_file(cx),
-            Saving::SaveAs | Saving::NewCopy(_) | Saving::Picked(_) => true,
-            Saving::Repair | Saving::Original(_) | Saving::Retry(_) => false,
+        let Some(shared) = self.shared().map(|s| s.read(cx)) else {
+            return self.settle_close(false, cx);
         };
-        // A Save that goes to the picker writes a copy, unless the file picked was the document's own.
-        let copy = self.shared().is_some_and(|shared| {
-            let shared = shared.read(cx);
-            let copies = |intent: &FailedSave| match intent {
-                FailedSave::SaveAs { path, fact } => !shared.is_own_file(path, fact.as_deref()),
-                FailedSave::NewCopy(_) => true,
-                FailedSave::Save | FailedSave::Repair => false,
-            };
-            match &saving {
-                Saving::SaveAs | Saving::NewCopy(_) => true,
-                Saving::Repair | Saving::Original(_) | Saving::Retry(_) => false,
-                Saving::Picked(intent) => copies(intent),
-                Saving::Save => picks,
-            }
-        });
-        // A clean Save writes nothing unless it picks a new file, so it has nothing to warn about.
-        let writes = picks
-            || self.shared().is_some_and(|shared| {
-                let shared = shared.read(cx);
-                !matches!(saving, Saving::Save) || shared.dirty() || shared.save_failed()
-            });
-        if writes && !picks && self.save_stops_unnamed_ocr(cx) {
-            self.controls.after_ocr = Some(AfterOcr::Save(saving, receipt));
-            return self.show_stop_ocr(window, cx);
+        if matches!(saving, Saving::Save) && receipt.is_none() && shared.ocr_save.is_some() {
+            return self.resume_ocr_save(cx);
         }
-        let asks = writes
-            && self
-                .shared()
-                .is_some_and(|shared| shared.read(cx).asks_before_save(copy, cx));
-        if !asks {
+        let copy = match &saving {
+            Saving::SaveAs | Saving::NewCopy(_) => true,
+            Saving::Repair | Saving::Original(_) | Saving::Retry(_) => false,
+            Saving::Picked(SaveIntent::SaveAs { path, fact }) => {
+                !shared.is_own_file(path, fact.as_deref())
+            }
+            Saving::Picked(intent) => intent.chosen().is_some(),
+            Saving::Save => self.save_picks_a_file(cx),
+        };
+        let writes = copy
+            || !matches!(saving, Saving::Save)
+            || shared.dirty()
+            || shared.save_failed()
+            || shared.ocr.active();
+        if !writes || !shared.asks_before_save(copy, cx) {
             return self.run_save(saving, receipt, cx);
         }
         self.question_before_write(PendingWrite::Save(saving, receipt), copy, window, cx);
@@ -803,18 +787,18 @@ impl Viewer {
         match saving {
             Saving::Retry(failure) => match failure.kind {
                 SaveKind::Save => self.save_with_receipt(receipt, cx),
-                SaveKind::Repair => self.publish_with_receipt(FailedSave::Repair, receipt, cx),
+                SaveKind::Repair => self.publish_with_receipt(SaveIntent::Repair, receipt, cx),
                 SaveKind::SaveAs => self.save_as_with_receipt(receipt, cx),
                 SaveKind::NewCopy => self.save_new_copy(receipt, cx),
             },
-            Saving::Original(_) => self.publish_with_receipt(FailedSave::Save, receipt, cx),
+            Saving::Original(_) => self.publish_with_receipt(SaveIntent::Save, receipt, cx),
             Saving::Save => self.save_with_receipt(receipt, cx),
             Saving::SaveAs => self.save_as_with_receipt(receipt, cx),
             Saving::NewCopy(_) => self.save_new_copy(receipt, cx),
             // Repair PDF and Save (M18): the document's bytes, its pending edits included, rebuilt and
             // validated, then published to its destination like a Save. A copy that fails validation
             // writes nothing and says so.
-            Saving::Repair => self.publish_with_receipt(FailedSave::Repair, receipt, cx),
+            Saving::Repair => self.publish_with_receipt(SaveIntent::Repair, receipt, cx),
             Saving::Picked(intent) => self.publish_with_receipt(intent, receipt, cx),
         }
     }
@@ -823,7 +807,7 @@ impl Viewer {
     /// without a window, so this finds the one that shows the view.
     pub(in crate::viewport) fn ask_unprotected(
         &mut self,
-        intent: FailedSave,
+        intent: SaveIntent,
         mut receipt: Option<super::super::editor::SaveReceipt>,
         cx: &mut Context<Self>,
     ) {

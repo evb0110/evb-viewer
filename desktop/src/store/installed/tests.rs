@@ -994,7 +994,7 @@ fn a_document_opened_through_a_linked_folder_opens_and_saves_to_the_real_one() {
 }
 
 #[test]
-fn activation_records_renderer_exclusions_without_importing_or_resetting_electron_data() {
+fn activation_neither_imports_nor_resets_electron_data() {
     let copy = Copy::new();
     let leveldb = copy.profile.join("Local Storage/leveldb");
     fs::create_dir_all(&leveldb).unwrap();
@@ -1004,15 +1004,6 @@ fn activation_records_renderer_exclusions_without_importing_or_resetting_electro
     let pending = copy.open().unwrap().unwrap();
     pending.ready(0).unwrap();
     let record = fs::read_to_string(&copy.record).unwrap();
-    let values: serde_json::Value = serde_json::from_str(&record).unwrap();
-    assert_eq!(
-        values["excludedRendererPreferences"],
-        json!([
-            "assistant.selection.v2",
-            "assistant.selection",
-            "assistant.modelFavorites"
-        ])
-    );
     assert!(!record.contains("private-selection"));
     assert!(copy.open().unwrap().is_none());
     assert_eq!(fs::read(&log).unwrap(), opaque);

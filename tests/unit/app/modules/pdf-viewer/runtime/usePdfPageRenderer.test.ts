@@ -28,8 +28,6 @@ const rendererFixture = vi.hoisted(() => ({
     wakeDeferredTextLayer: vi.fn(() => false),
     applyPageSearchHighlights: vi.fn(),
     cleanupTextLayerDom: vi.fn(),
-    clearOcrDebug: vi.fn(),
-    scheduleOcrDebugForPage: vi.fn(),
 }));
 const annotationLayerFixture = vi.hoisted(() => ({
     render: vi.fn(),

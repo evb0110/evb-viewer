@@ -13,6 +13,11 @@ pub struct Request {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub memory_mb: Option<usize>,
+    // Optional write allowance for speculative conversion. Outside job identity.
+    #[cfg(not(target_family = "wasm"))]
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub scratch_limit: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize)]

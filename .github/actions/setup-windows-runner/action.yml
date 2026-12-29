@@ -1,0 +1,38 @@
+name: Setup Windows runner
+description: Disables Windows Defender scanning on ephemeral runners and enables LLVM lld-link.
+inputs:
+  lld-link:
+    description: Add LLVM lld-link to PATH and configure CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER.
+    required: false
+    default: 'true'
+  cargo-exclusion:
+    description: Include USERPROFILE\.cargo in Windows Defender exclusions.
+    required: false
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - name: Disable Windows Defender real-time scanning on ephemeral runner
+      if: ${{ runner.os == 'Windows' }}
+      shell: pwsh
+      env:
+        CARGO_EXCLUSION: ${{ inputs.cargo-exclusion }}
+      run: |
+        try {
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          $paths = @("$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP")
+          if ($env:CARGO_EXCLUSION -eq 'true') { $paths += "$env:USERPROFILE\.cargo" }
+          Add-MpPreference -ExclusionPath $paths
+        } catch {
+          Write-Host "::warning::Windows Defender tuning skipped: $_"
+        }
+    - name: Enable lld-link on Windows
+      if: ${{ runner.os == 'Windows' && inputs.lld-link == 'true' }}
+      shell: bash
+      run: |
+        if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+          echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+        fi
+        if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+          echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+        fi

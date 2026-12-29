@@ -221,7 +221,6 @@ impl NoticeText {
             UserReason::AnnotationsUnreadable => {
                 Self::Key("annotations.inventoryIncompleteDocumentParseFailure")
             }
-            UserReason::SaveApplyingOcr => Self::Key("errors.save.applyingOperation"),
             UserReason::BookmarkDepth(limit) => {
                 Self::Limit("errors.annotation.bookmarkDepth", *limit)
             }
@@ -402,19 +401,6 @@ impl Strings {
     pub fn format_percent(&self, percent: i64) -> String {
         let fmt = self.number_format();
         format!("{}{}", self.format_int(percent), fmt.percent_suffix)
-    }
-
-    /// Formats a percentage value (in percentage points, e.g. `12.5`) with up to
-    /// `max_fraction_digits` fractional digits, matching
-    /// `Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits })`.
-    #[allow(dead_code)]
-    pub fn format_percent_decimal(&self, percent: f64, max_fraction_digits: usize) -> String {
-        let fmt = self.number_format();
-        format!(
-            "{}{}",
-            self.format_decimal(percent, max_fraction_digits),
-            fmt.percent_suffix
-        )
     }
 
     /// Formats a percentage value with exactly `fraction_digits` fractional digits, for a live
@@ -775,7 +761,6 @@ mod tests {
             UserReason::SignedOriginal,
             UserReason::SaveReadingAnnotations,
             UserReason::AnnotationsUnreadable,
-            UserReason::SaveApplyingOcr,
             UserReason::BookmarkDepth(128),
             UserReason::RecoveryNoteTooLong,
             UserReason::OutputNameTaken,
@@ -1099,8 +1084,6 @@ mod tests {
         assert_eq!(de.format_decimal(12.0, 2), "12");
         assert_eq!(de.format_decimal(9.99, 1), "10");
         assert_eq!(de.format_decimal(f64::NAN, 1), "0");
-        assert_eq!(de.format_percent_decimal(12.5, 1), "12,5\u{a0}%");
-        assert_eq!(de.format_percent_decimal(12.0, 1), "12\u{a0}%");
         assert_eq!(de.format_percent_fixed(2.0, 1), "2,0\u{a0}%");
 
         // Exact ties round away from zero (Intl.NumberFormat halfExpand),

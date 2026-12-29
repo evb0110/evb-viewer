@@ -521,14 +521,14 @@ mod tree_process_tests {
         assert!(alive(grandchild));
         children.end();
         let deadline = Instant::now() + Duration::from_secs(20);
-        while (provider.exited().is_none() || alive(grandchild)) && Instant::now() < deadline {
+        // Seen gone once is enough: Windows soon gives the number to another process.
+        while provider.exited().is_none() || alive(grandchild) {
+            assert!(
+                Instant::now() < deadline,
+                "the child or what it started outlived the run"
+            );
             thread::sleep(Duration::from_millis(20));
         }
-        assert!(provider.exited().is_some(), "the child outlived its run");
-        assert!(
-            !alive(grandchild),
-            "what the child started outlived the run"
-        );
         assert!(matches!(
             lines.recv_timeout(Duration::from_secs(20)),
             Ok(Line::Closed)

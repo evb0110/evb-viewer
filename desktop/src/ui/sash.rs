@@ -1071,7 +1071,7 @@ mod tests {
                         .update(&mut view, |w, window, cx| {
                             let viewer = w.active_viewer().unwrap().clone();
                             viewer.update(cx, |v, cx| {
-                                v.toggle_scan(window, cx);
+                                v.open_multi_page_scan_for_test(window, cx);
                                 (v.scan_page_list_sash_id(), v.scan_panel_limits().0)
                             })
                         })
@@ -1088,6 +1088,9 @@ mod tests {
                             })
                         })
                         .unwrap();
+                    view.run_until_parked();
+                    let advanced = view.debug_bounds("scan-advanced").unwrap();
+                    view.simulate_click(advanced.center(), Modifiers::none());
                     (id, 240.0, max_w, 320.0, None)
                 }
                 EdgeKind::Assistant => {

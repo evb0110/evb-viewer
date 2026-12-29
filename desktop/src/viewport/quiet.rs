@@ -2675,4 +2675,133 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[gpui::test]
+    fn partial_sharp_page_shows_full_live_stroke_while_gating_pen_down_and_committed_ink(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("quiet-partial-live-stroke", cx);
+        let mut generation = 1000u64;
+        let tall = PageBox {
+            view_box: [0.0, 0.0, 612.0, 2048.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let reader_path = dir.join("tall-stroke.pdf");
+        std::fs::write(&reader_path, b"%PDF-1.4\n").unwrap();
+        let (wake_tx, _wake_rx) = std::sync::mpsc::sync_channel(64);
+        let _opened = view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![tall];
+            doc.pages_generation += 1;
+            viewer.continuous = true;
+            viewer.zoom = super::super::Zoom::Manual(1.0);
+            next(viewer, cx);
+            for _ in 0..16 {
+                deliver_tiles(viewer, &mut generation);
+                if viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .all_ready(&viewer.planned)
+                {
+                    break;
+                }
+            }
+            let opened = super::super::reader::Readers::default().unanswered_pdf_pages(
+                reader_path.clone(),
+                vec![tall],
+                wake_tx,
+            );
+            let (client, _rx) = opened.reader.subscribe();
+            let doc = viewer.document.as_mut().unwrap();
+            doc.reader = opened.reader.clone();
+            doc.session = client;
+            opened
+        });
+        let init_keys: Vec<_> = tick(&view, 0.0, cx)
+            .images
+            .into_iter()
+            .filter_map(|(_, _, k)| k)
+            .collect();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let _ = viewer.painted(init_keys, false, window, cx);
+                viewer.arm(super::super::editor::Tool::Draw, cx);
+                viewer.scroll_by(0.0, 240.0);
+                cx.notify();
+            });
+            window.refresh();
+            let _ = window.draw(cx);
+        });
+
+        let (sharp_pt, blank_pt, painted_bottom_y) = cx.read(|cx| {
+            let viewer = view.read(cx);
+            let doc = viewer.document.as_ref().unwrap();
+            let partial = doc
+                .text
+                .partial_painted_bounds(1)
+                .expect("page 1 must be partially revealed");
+            let painted_bottom_y = partial
+                .iter()
+                .map(|b| f32::from(b.bottom()))
+                .fold(f32::NEG_INFINITY, f32::max);
+            let bounds = doc.text.placement(1).unwrap().bounds;
+            let x = bounds.origin.x + bounds.size.width * 0.5;
+            let sharp_pt = point(x, px(painted_bottom_y - 40.0));
+            let blank_pt = point(x, px(painted_bottom_y + 80.0));
+            assert!(doc.text.painted_contains(1, sharp_pt));
+            assert!(!doc.text.painted_contains(1, blank_pt));
+            (sharp_pt, blank_pt, painted_bottom_y)
+        });
+
+        // Pen-down on the unpainted strip stays rejected.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                assert!(viewer.stroke_from(blank_pt));
+                assert!(viewer.editor.stroke.is_none());
+            });
+        });
+
+        // Starting on the painted strip and dragging into the blank strip renders the live
+        // stroke unclipped by the partial painted strip.
+        let live_masks = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.stroke_from(sharp_pt));
+                assert!(viewer.stroke_to(point(sharp_pt.x, px(painted_bottom_y - 10.0))));
+                assert!(viewer.stroke_to(blank_pt));
+                cx.notify();
+            });
+            window.refresh();
+            let _ = window.draw(cx);
+            super::super::annotations::INK_MASKS.with(|masks| masks.borrow().clone())
+        });
+        assert!(
+            !live_masks.is_empty()
+                && live_masks
+                    .iter()
+                    .all(|mask| f32::from(mask.bottom()) >= f32::from(blank_pt.y)),
+            "live stroke must use the page mask past the painted strip seam ({painted_bottom_y}), got {live_masks:?}"
+        );
+
+        // Committing the stroke keeps existing-annotation clipping at the partial strip seam.
+        let committed_masks = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.stroke_end(cx));
+                cx.notify();
+            });
+            window.refresh();
+            let _ = window.draw(cx);
+            super::super::annotations::INK_MASKS.with(|masks| masks.borrow().clone())
+        });
+        assert!(
+            !committed_masks.is_empty()
+                && committed_masks
+                    .iter()
+                    .all(|mask| f32::from(mask.bottom()) <= painted_bottom_y + 1.0),
+            "committed ink must remain clipped to the painted strip seam ({painted_bottom_y}), got {committed_masks:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

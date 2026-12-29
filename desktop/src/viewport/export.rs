@@ -1140,10 +1140,7 @@ impl Viewer {
     /// annotation edits are applied separately only when rendering a page.
     pub(super) fn text_source(&self, cx: &gpui::App) -> Option<output::Source> {
         let shared = self.shared()?.read(cx);
-        if shared.saving
-            || shared.paging
-            || shared.correcting
-            || shared.ocr.applying()
+        if shared.changing_bytes()
             || self.reopening()
             || self.shown_generation() != shared.generation
         {
@@ -2770,7 +2767,7 @@ mod tests {
         use crate::ocr::review::Choice;
         use crate::pilot_edit::{NoteDrafts, Step};
         use crate::viewport::TabSeed;
-        use crate::workspace::document::FailedSave;
+        use crate::workspace::document::SaveIntent;
         use crate::workspace::session::Session;
         use std::sync::Arc;
 
@@ -2994,7 +2991,7 @@ mod tests {
                         .to_string();
                     shared.update(cx, |doc, cx| {
                         doc.begin_save(
-                            FailedSave::Save,
+                            SaveIntent::Save,
                             &rev,
                             Arc::from([crate::viewport::tab::tests::PAGE]),
                             cx,

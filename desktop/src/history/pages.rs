@@ -210,6 +210,7 @@ impl PageMap {
     }
 
     /// The result pages whose pixels or text may differ from the page they came from.
+    #[cfg(test)]
     pub fn changed(&self) -> impl Iterator<Item = u32> + '_ {
         self.pages
             .iter()

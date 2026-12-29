@@ -72,7 +72,7 @@ export type ExportReport = { files: Array<ExportFile>, pageSizes?: Array<ExportP
 
 export type ExportSource = "pdf" | "djvu" | { "rgba": Array<RasterSize> };
 
-export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutationsReported" | "ocrTextLayer" | "parseAnnotationsToSink" | "annotationNameIndex" | "readPageSizesSidecar" | "decryptFile" | "recompressImagesFile" | "replacePageImagesFile" | "splitPagesFile" | "overlayTextFile" | "printLayoutFile" | "embeddedShapeIndex" | "placedImageSource" | "cropFile" | "removeCropFile" | "equalizePageSizes" | "repairPageTreeFile" | "extractMrcLayerFile" | "renderScanCleanupRasterFile" | "readPageDisplayList" | "decodePageImageFile" | "readViewerData" | "readViewerSlice" | "renderPageTile" | "extractMrcDecodedFile" | "getPageGeometry" | "readCatalog" | "readOpeningCatalog" | "conformance" | "ocrTextVisibility" | "readPageSizes" | "appendAdmission" | "inspectScanCleanupPdfFile" | "classifyPageImages" | "inspectPdfOptimize" | "sha256SourceFile" | "deletePages" | "deletePagesAndPruneBookmarks" | "extractPages" | "reorderPages" | "insertPages" | "mergePages";
+export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutationsReported" | "ocrTextLayer" | "parseAnnotationsToSink" | "annotationNameIndex" | "readPageSizesSidecar" | "decryptFile" | "recompressImagesFile" | "replacePageImagesFile" | "splitPagesFile" | "overlayTextFile" | "printLayoutFile" | "embeddedShapeIndex" | "placedImageSource" | "cropFile" | "removeCropFile" | "equalizePageSizes" | "repairPageTreeFile" | "renderScanCleanupRasterFile" | "readPageDisplayList" | "decodePageImageFile" | "readViewerData" | "readViewerSlice" | "renderPageTile" | "extractMrcDecodedFile" | "getPageGeometry" | "readCatalog" | "readOpeningCatalog" | "conformance" | "ocrTextVisibility" | "readPageSizes" | "appendAdmission" | "inspectScanCleanupPdfFile" | "inspectPdfOptimize" | "deletePages" | "deletePagesAndPruneBookmarks" | "extractPages" | "reorderPages" | "insertPages" | "mergePages";
 
 export type Fingerprint = { bytes: number, sha256: string, };
 
@@ -174,7 +174,7 @@ export type PreviewStage = "raw" | "cleaned";
 
 export type RasterSize = { width: number, height: number, dpiX: number, dpiY: number, };
 
-export type Request = { inputs: Array<string>, scratch: string, job: Job, cores?: number, memoryMb?: number, };
+export type Request = { inputs: Array<string>, scratch: string, job: Job, cores?: number, memoryMb?: number, scratchLimit?: number, };
 
 export type ScanReport = { pageCount: number, summary?: ScanSummary, preview?: JsonValue, resolvedPlanSha256?: string, placementAnchorSummary?: JsonValue, placementAnchors?: JsonValue, matchedSizeReview?: JsonValue, outputMappings: Array<JsonValue>, perPageStreamSizes: Array<JsonValue>, };
 
@@ -190,11 +190,9 @@ export type SearchResponse = { results: Array<SearchMatch>, truncated: boolean, 
 
 export type SearchTask = { "op": "clear" } | { "op": "index", revision: string, pageCount: number | null, } | { "op": "lookup", revision: string, query: WireSearchQuery | null, } | { "op": "pages", revision: string, offset: number, length: number, query: WireSearchQuery, } | { "op": "text", purpose: TextPurpose, pages: Array<number>, };
 
-export type StructureOperation = { "kind": "check" } | { "kind": "page-count" } | { "kind": "rewrite" } | { "kind": "conformance-repair" } | { "kind": "lossless-rewrite" } | { "kind": "optimize-rewrite", recompress: boolean, } | { "kind": "assemble-pages", primary: number | null, selections: Array<StructureSelection>, coalesce: boolean, } | { "kind": "rotate", rotations: Array<StructureRotation>, } | { "kind": "inspect", objects: Array<string>, };
+export type StructureOperation = { "kind": "check" } | { "kind": "page-count" } | { "kind": "rewrite" } | { "kind": "conformance-repair" } | { "kind": "lossless-rewrite" } | { "kind": "optimize-rewrite", recompress: boolean, } | { "kind": "assemble-pages", primary: number | null, selections: Array<StructureSelection>, coalesce: boolean, } | { "kind": "inspect", objects: Array<string>, };
 
 export type StructureReport = { pageCount: number, warnings: Array<string>, pagesMissing?: boolean, };
-
-export type StructureRotation = { degrees: number, range: string, };
 
 export type StructureSelection = { input: number, range: string | null, };
 

@@ -489,6 +489,21 @@ pub(super) fn render_markdown(
     )
 }
 
+fn copied_code_block(
+    copied: Option<CopiedTarget>,
+    message_index: usize,
+    block_index: usize,
+) -> Option<usize> {
+    match copied {
+        Some(CopiedTarget::Code(msg, frag, block))
+            if msg == message_index && frag == block_index =>
+        {
+            Some(block)
+        }
+        _ => None,
+    }
+}
+
 fn render_markdown_block(
     owner: &DocumentTab,
     message_index: usize,
@@ -498,15 +513,12 @@ fn render_markdown_block(
     page_links: Option<crate::ui::PageLinks>,
     cx: &App,
 ) -> AnyElement {
-    let copied_block = match copied {
-        Some(CopiedTarget::Code(msg, block)) if msg == message_index => Some(block),
-        _ => None,
-    };
+    let copied_block = copied_code_block(copied, message_index, block_index);
     let copy_owner = owner.clone();
     let on_copy: crate::ui::CodeCopyHandler = std::sync::Arc::new(move |block_key, code, cx| {
         copy_transcript_text(
             &copy_owner,
-            CopiedTarget::Code(message_index, block_key),
+            CopiedTarget::Code(message_index, block_index, block_key),
             code,
             cx,
         );
@@ -2050,6 +2062,10 @@ mod tests {
             copy_after, copy_before,
             "toggling ph:copy <-> ph:check must not shift layout"
         );
+
+        let frag0 = Some(CopiedTarget::Code(1, 0, 0));
+        assert_eq!(copied_code_block(frag0, 1, 0), Some(0));
+        assert_eq!(copied_code_block(frag0, 1, 1), None);
     }
 
     #[gpui::test]
@@ -2120,6 +2136,14 @@ mod tests {
                 cx.global::<Assistant>().panels[&owner].copied,
                 None,
                 "New Chat must clear panel.copied so Copied never leaks onto another message"
+            );
+
+            copy_transcript_text(&owner, CopiedTarget::Message(0), "Reply".into(), cx);
+            runtime::select_instance(&owner, "claude".into(), cx);
+            assert_eq!(
+                cx.global::<Assistant>().panels[&owner].copied,
+                None,
+                "switching providers must clear panel.copied"
             );
         });
     }

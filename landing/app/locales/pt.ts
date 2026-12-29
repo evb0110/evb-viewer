@@ -550,7 +550,7 @@ export default {
             li2: 'O modo de edição permite criação de marcadores, renomeação, inserção de irmão/filho e eliminação.',
             li3: 'Ações de contexto de marcadores incluem negrito, itálico e cor de texto personalizada.',
             li4: 'O intervalo de estilo permite definir estilo num marcador inicial e aplicar a um intervalo contíguo.',
-            li5: 'Arrastar e largar suporta reordenação da árvore de marcadores.',
+            li5: 'Na aplicação para computador, escolha Editar marcadores. Arraste a pega pontilhada para alterar a ordem ou o nível dos marcadores.',
         },
         search: {
             heading: 'Pesquisa e navegação',
@@ -579,15 +579,16 @@ export default {
             shortcutCol: 'Atalho',
             menuFile: 'Ficheiro',
             menuFileActions:
-                'Abrir ficheiro, Abrir recente, Combinar ficheiros em PDF, Guardar, Guardar como, Imprimir, Exportar documento do Word/Imagens/TIFF, manutenção de PDF, Novo separador, Reabrir separador fechado, Fechar separador',
+                'Abrir ficheiro, Abrir recente, Combinar ficheiros em PDF, Guardar, Guardar como, Imprimir, Exportar PDF… (computador), Exportar documento do Word/Imagens/TIFF, manutenção de PDF, Novo separador, Reabrir separador fechado, Fechar separador',
             menuActions: 'Editar',
             menuActionsActions:
                 'Anular, Refazer, Cortar, Copiar, Copiar como parágrafos, Colar, Selecionar tudo, Procurar / Procurar seguinte / Procurar anterior',
             menuPages: 'Páginas',
-            menuPagesActions: 'Eliminar, extrair, rodar, inserir, recortar, igualar tamanhos de página e numerar páginas',
+            menuPagesActions:
+                'Eliminar, extrair, rodar, inserir, Inserir página em branco (computador), recortar, igualar tamanhos de página e numerar páginas',
             menuView: 'Vista',
             menuViewActions:
-                'Zoom, disposição de páginas, rodar vista, navegação de páginas, Mão/Seleção de texto, Capturar região, Barra lateral, Ecrã inteiro, dividir e maximizar painéis, Modo de mesa digitalizadora, Novo quadro branco',
+                'Zoom, disposição de páginas, Páginas da direita para a esquerda (computador), rodar vista, navegação de páginas, Mão/Seleção de texto, Capturar região, Barra lateral, Ecrã inteiro, dividir e maximizar painéis, Modo de mesa digitalizadora, Novo quadro branco',
             menuAnnotate: 'Anotar',
             menuAnnotateActions:
                 'Painel Anotações (realçar, sublinhar, riscar, linha ondulada, texto, desenhar, formas), Adicionar nota, Inserir imagem do ficheiro, Colar imagem da área de transferência',
@@ -622,7 +623,7 @@ export default {
             heading: 'Leitores de ecrã e acesso por teclado',
             intro: 'A aplicação desktop expõe os menus, a barra de ferramentas, a barra lateral, as Definições, as caixas de diálogo e as páginas PDF visíveis aos leitores de ecrã do sistema (VoiceOver no macOS, Narrador e NVDA no Windows, Orca no Linux).',
             li1: 'Os PDF com etiquetas expõem títulos, ligações, figuras com texto alternativo e blocos de texto; os PDF sem etiquetas expõem o texto por ordem de leitura, e as anotações da página são expostas após o texto da página, além da barra lateral Anotações.',
-            li2: 'Limites conhecidos: a seleção de intervalos de texto por leitor de ecrã em páginas PDF ainda não é suportada (use Selecionar tudo e Copiar ou a seleção com o ponteiro), as digitalizações apenas de imagem precisam de OCR primeiro e as pegas de Limpeza de digitalizações ainda não funcionam por teclado.',
+            li2: 'Pode selecionar texto de PDF e DjVu com um leitor de ecrã, quando o texto está disponível. As digitalizações apenas de imagem precisam de OCR primeiro. Na Limpeza de digitalizações, coloque o foco numa pega e mova-a com as teclas de seta. Use Shift para mover mais de cada vez.',
             li3: 'As verificações automáticas da árvore de acessibilidade passam; os testes práticos de leitura por voz no VoiceOver, Narrador, NVDA e Orca continuam em curso.',
         },
         license: {

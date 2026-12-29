@@ -10,6 +10,7 @@ import select
 import signal
 import subprocess as sp
 import sys
+import termios
 import time
 from pathlib import Path
 
@@ -24,8 +25,11 @@ def prompt(master, pattern, timeout):
     while time.monotonic() < deadline:
         if select.select([master], [], [], .2)[0]:
             text += os.read(master, 4096).decode('utf8', 'replace')
-            if re.search(pattern, text, re.I):
-                return text
+        if re.search(pattern, text, re.I):
+            # pkttyagent prints the prompt before it flushes input and disables echo.
+            if re.search(r'Password\s*:', text, re.I) and termios.tcgetattr(master)[3] & termios.ECHO:
+                continue
+            return text
     raise TimeoutError('Missing polkit prompt or confirmation')
 
 
@@ -35,6 +39,8 @@ def authorize(pid, ready):
             Path(f'/proc/{pid}/exe').resolve() != Path('/usr/bin/evb-viewer').resolve()):
         raise RuntimeError('Expected the installed reader on a hosted Linux desktop')
     account = 'evbcanary'
+    # Leave time for userdel within the caller's 180-second command timeout.
+    deadline = time.monotonic() + 180 - 15
     secret = secrets.token_hex(24)
     sudo('useradd', '-M', '-G', 'sudo', '-s', '/bin/bash', account)
     try:
@@ -56,6 +62,7 @@ def authorize(pid, ready):
             if os.waitpid(agent, os.WNOHANG)[0]:
                 agent = None
                 raise RuntimeError('polkit agent registration failed')
+            reader = os.pidfd_open(pid)
             Path(ready).touch(exist_ok=False)
             question = prompt(master, r'choose (?:an )?identity[^:]*:|Password\s*:', 55)
             if 'com.evb.viewer.update' not in question:
@@ -68,6 +75,9 @@ def authorize(pid, ready):
                 raise RuntimeError('Expected the disposable account')
             os.write(master, (secret + '\n').encode())
             prompt(master, r'AUTHENTICATION COMPLETE|AUTHENTICATION SUCCESSFUL', 25)
+            # Success is printed before the agent replies to polkit. Keep it
+            # registered until the old reader exits. reader.ts owns the timeout.
+            select.select([reader], [], [], max(0, deadline - time.monotonic()))
         finally:
             os.close(read_fd)
             if agent is not None:

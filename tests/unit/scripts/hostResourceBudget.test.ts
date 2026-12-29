@@ -216,6 +216,29 @@ describe('host resource budget detection and tiering', () => {
         expect(largeWorkstation.ts7GoGc).toBeNull();
     });
 
+    it('shares one agent reservation across TypeScript projects, including explicit worker requests', () => {
+        const budget = budgetModule.resolveHostResourceBudget({
+            availableParallelism: 16,
+            env: {},
+            memoryBudgetMb: 36_864,
+        });
+        for (const [slots, projects, workers, perProject] of [
+            [1, 6, 1, 1],
+            [2, 6, 2, 1],
+            [5, 2, 2, 2],
+            [4, 1, 1, 4],
+        ] as const) {
+            const env = { AGENT_ENV_BOOKED: '1', GOMAXPROCS: String(slots), EVB_TYPECHECK_WORKERS: '4' };
+            const config = ts7Module.resolveTs7ExecutionConfig({ budget, env, projectCount: projects });
+            expect(config.workerCount).toBe(workers);
+            expect(config.childEnv.GOMAXPROCS).toBe(String(perProject));
+            expect(env.GOMAXPROCS).toBe(String(slots));
+        }
+        const standalone = ts7Module.resolveTs7ExecutionConfig({ budget, env: { GOMAXPROCS: '2' }, projectCount: 6 });
+        expect(standalone.workerCount).toBe(4);
+        expect(standalone.childEnv.GOMAXPROCS).toBe('2');
+    });
+
     it('respects EVB_MEMORY_BUDGET_MB across ts7, typecheck heap, and strict build env helpers', () => {
         const sixGbBudget = budgetModule.resolveHostResourceBudget({
             availableParallelism: 12,

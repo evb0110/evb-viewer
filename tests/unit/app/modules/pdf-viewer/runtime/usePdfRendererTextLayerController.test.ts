@@ -4,8 +4,6 @@ import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { MaybeRefOrGetter } from 'vue';
 
 import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
-import { requireDocumentRef } from '@contracts/documentRef';
-import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import type { TPdfViewerData } from '@contracts/pdfViewerData';
 import { UnsupportedPdfPageTextError } from '@pdf-core/pdfPageText';
 import type { IPdfPageMatches, IPdfSearchMatch } from '@app/types/pdfUi';
@@ -57,13 +55,6 @@ vi.mock('@app/modules/pdf-viewer/runtime/rendering/createPdfStructTreeLayer', ()
 
 const STAGE_FAILURE_RECEIPT = cast<IFailureReceipt>({ errorId: 'text-layer-receipt' });
 
-vi.mock('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent', () => ({
-    useOcrTextContent: () => ({
-        peekPageOcrData: () => true,
-        getOcrTextContent: () => createPage('OCR fallback').getTextContent(),
-    }),
-}));
-
 function createPage(text: string, withStructure = false, pageNumber = 1) {
     const getTextContent = vi.fn(async () => ({
         items: [{ str: text, dir: 'ltr', transform: [12, 0, 0, 12, 0, 20], width: text.length * 6, height: 12, hasEOL: false }],
@@ -79,7 +70,6 @@ function createPage(text: string, withStructure = false, pageNumber = 1) {
 function createHarness(
     options: {
         scrollActivity?: IPdfViewportScrollActivity;
-        withOcr?: boolean;
         currentSearchMatch?: MaybeRefOrGetter<IPdfSearchMatch | null>;
         viewportContainer?: MaybeRefOrGetter<HTMLElement | null>;
         leasePage?: (pageNumber: number) => Promise<IPdfDocumentPageLease>;
@@ -100,8 +90,8 @@ function createHarness(
     const textLayerRenderer = usePdfTextLayerRenderer({
         searchPageMatches: new Map(),
         currentSearchMatch: options.currentSearchMatch ?? null,
-        workingCopyPath: options.withOcr ? requireDocumentRef('/scan.pdf') : null,
-        documentRevisionToken: options.withOcr ? requireDocumentRevisionToken('scan-revision') : null,
+        workingCopyPath: null,
+        documentRevisionToken: null,
         ...(options.viewportContainer !== undefined ? { viewportContainer: options.viewportContainer } : {}),
         ...(options.leasePage ? { leasePage: options.leasePage } : {}),
         ...(options.scrollActivity ? { scrollActivity: options.scrollActivity } : {}),
@@ -170,8 +160,8 @@ function createHarness(
 }
 
 describe('usePdfRendererTextLayerController', () => {
-    it.each([false, true])('keeps a readable page interactive when the reader declines text (OCR %s)', async (withOcr) => {
-        const harness = createHarness({ withOcr });
+    it('keeps a readable page interactive when the reader declines text', async () => {
+        const harness = createHarness();
         const page = createPage('Native text');
         try {
             expect(await harness.render(page, 1)).toBe(true);
@@ -179,7 +169,7 @@ describe('usePdfRendererTextLayerController', () => {
             const unmeasured = createPage('Unmeasured');
             vi.mocked(unmeasured.getTextContent).mockRejectedValue(new UnsupportedPdfPageTextError(1));
             expect(await harness.render(unmeasured, 1)).toBe(true);
-            expect(harness.textLayerDiv.textContent).toBe(withOcr ? 'OCR fallback' : '');
+            expect(harness.textLayerDiv.textContent).toBe('');
         } finally {
             harness.dispose();
         }

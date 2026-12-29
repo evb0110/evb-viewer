@@ -1,5 +1,5 @@
 //! A drag whose release went to another window must not finish on a later click.
-use super::{preview::image_of, *};
+use super::*;
 use gpui::{Modifiers, MouseButton, VisualTestContext, point, size};
 
 const COMMITTED: Rect = Rect {
@@ -32,7 +32,8 @@ fn a_drag_left_by_the_window_keeps_the_committed_choice(cx: &mut gpui::TestAppCo
         window.activate_window();
         view.update(cx, |viewer, cx| {
             viewer.toggle_scan(window, cx);
-            // The original shows its boxes in this mode.
+            viewer.scan_fix_page(1, cx);
+            viewer.scan.fix_tool = FixTool::Crop;
             viewer.scan_edit(
                 |o| {
                     o.preserve_original_quality = true;
@@ -48,31 +49,23 @@ fn a_drag_left_by_the_window_keeps_the_committed_choice(cx: &mut gpui::TestAppCo
                 w: 1.0,
                 h: 1.0,
             };
-            let image = image_of(image::RgbaImage::new(400, 600), 0);
             let generation = viewer.shared().unwrap().read(cx).generation;
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                source: None,
                 key: Key {
                     page: 1,
                     settings: String::new(),
                     records: 0,
                     generation,
                 },
-                original: image.clone(),
                 turned: (400, 600),
                 rotation: 0,
                 outputs: vec![Shown {
                     half: Half::Full,
-                    image,
                     canvas_size: (400.0, 600.0),
                     mode: OutputMode::Color,
                     region: whole,
                     content: None,
-                    canvas_content: whole,
-                    fold_clip: (0.0, 0.0),
-                    margin_geometry: None,
                 }],
-                detected: true,
                 layout_known: true,
                 layout: Default::default(),
             }));
@@ -113,7 +106,6 @@ fn a_drag_left_by_the_window_keeps_the_committed_choice(cx: &mut gpui::TestAppCo
         view.update(cx, |viewer, _| {
             viewer.scan.cutter_drag = Some(CutterDrag {
                 source: None,
-                original: true,
                 split: None,
                 span: f32::from(page.size.width),
                 start_x: 0.5,
@@ -129,14 +121,6 @@ fn a_drag_left_by_the_window_keeps_the_committed_choice(cx: &mut gpui::TestAppCo
                 now: (0.4, 0.4),
                 rotation: 0,
             });
-            viewer.scan.placement_drag = Some(PlacementDrag {
-                half: Half::Full,
-                bounds: page,
-                start: grip,
-                from: None,
-                hover: Alignment::BottomRight,
-                moved: true,
-            });
             viewer.scan.rail.thumb_drag = Some(1.0);
         })
     });
@@ -145,12 +129,10 @@ fn a_drag_left_by_the_window_keeps_the_committed_choice(cx: &mut gpui::TestAppCo
     view.read_with(cx, |viewer, cx| {
         assert!(viewer.scan.cutter_drag.is_none());
         assert!(viewer.scan.zone_drag.is_none());
-        assert!(viewer.scan.placement_drag.is_none());
         assert!(viewer.scan.rail.thumb_drag.is_none());
         let page = viewer.scan_options(cx).page(1);
         assert_eq!(page.manual_split, None);
         assert!(page.manual_zones.fill.is_empty());
-        assert_eq!(page.placement_overrides.get(Half::Full), None);
     });
     let _ = std::fs::remove_dir_all(dir);
 }

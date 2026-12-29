@@ -2743,6 +2743,24 @@ fn a_djvu_is_selected_by_whole_words_across_lines() {
 }
 
 #[test]
+fn find_uses_the_gap_between_languages_without_changing_copy() {
+    let page = Inventory::from_data(json!({"kind":"text", "content":{"items":[
+        {"str":"😀ﬃ 日本語文 horizontal","hasEOL":true,"dir":"ltr","transform":[20,0,0,20,200,750],"width":220,"height":20},
+        {"str":"日本語文","hasEOL":false,"dir":"ltr","transform":[20,0,0,20,200,700],"width":80,"height":20},
+        {"str":"horizontal","hasEOL":false,"dir":"ltr","transform":[20,0,0,20,281,702],"width":87,"height":20}
+    ], "styles":{}}}))
+    .unwrap();
+    let mut layer = page_of(page, json!([]));
+    layer.begin(pointer(222., 82.), 3);
+    let phrase = layer.selected_phrase().unwrap();
+    assert_eq!(
+        (phrase.text.as_str(), phrase.at),
+        ("日本語文 horizontal", 20)
+    );
+    assert_eq!(layer.copy_text(), "日本語文horizontal");
+}
+
+#[test]
 fn words_of_a_djvu_are_searched_from_their_place_in_its_search_text() {
     // Search reads "exam\u{ad}ple\nrow": the joined word keeps BROKEN_LINE and moves the ones after it.
     let mut text = djvu_layer(djvu_page(

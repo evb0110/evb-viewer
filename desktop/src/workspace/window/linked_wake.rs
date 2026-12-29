@@ -116,6 +116,7 @@ fn check_windows(options: &Options, stored: Stored, cx: &mut TestAppContext) {
 #[derive(PartialEq)]
 enum Case {
     Wake,
+    Saved,
     Move,
     Restart,
     Close,
@@ -176,7 +177,7 @@ fn check_file(case: Case, cx: &mut TestAppContext) {
         continuous_scroll: Some(false),
         ..Default::default()
     });
-    let stored = Stored {
+    let mut stored = Stored {
         partial: false,
         directories: BTreeMap::new(),
         workspace: Workspace {
@@ -196,6 +197,30 @@ fn check_file(case: Case, cx: &mut TestAppContext) {
             restoring: false,
         },
     };
+    if case == Case::Saved {
+        use crate::store::{
+            Store,
+            directory::{DocumentDirectory, Init, Name},
+        };
+        use crate::workspace::checkpoint::Checkpoints;
+        let store = Store::open(&dir.path().join("store")).unwrap();
+        let clean = DocumentDirectory::create(
+            &store,
+            Name::File("book.pdf"),
+            None,
+            Init::Destination(&path),
+        )
+        .unwrap();
+        for tab in [front, asleep] {
+            stored.directories.insert(tab.into(), clean.id().to_owned());
+        }
+        drop(clean);
+        let checkpoints = Checkpoints::new(store);
+        checkpoints.write("w-split", &stored).unwrap();
+        let mut claim = checkpoints.plan_claim().unwrap();
+        checkpoints.remove_leftovers_but(&Default::default(), &mut claim.windows);
+        stored = claim.windows.remove(0);
+    }
     if case == Case::Windows {
         return check_windows(&options, stored, cx);
     }
@@ -292,7 +317,7 @@ fn check_file(case: Case, cx: &mut TestAppContext) {
                 let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
                 note.text = "Keep this".into();
                 edits.accept_sticky(note).unwrap();
-                if matches!(case, Case::SilentReplaced | Case::Weak) {
+                if matches!(case, Case::SilentReplaced | Case::Weak | Case::Saved) {
                     assert!(doc.dirty());
                     cx.notify();
                     return;
@@ -312,7 +337,7 @@ fn check_file(case: Case, cx: &mut TestAppContext) {
             });
         });
         cx.run_until_parked();
-        if matches!(case, Case::SilentReplaced | Case::Weak) {
+        if matches!(case, Case::SilentReplaced | Case::Weak | Case::Saved) {
             let replacement = (case == Case::SilentReplaced).then(|| {
                 std::fs::write(&path, b"%PDF-1.4\nreplacement bytes\n").unwrap();
                 cx.update(|cx| {
@@ -355,6 +380,22 @@ fn check_file(case: Case, cx: &mut TestAppContext) {
                     assert!(peer.opened_ok());
                 }
             });
+            if case == Case::Saved {
+                home.update(cx, |w, window, cx| {
+                    w.tabs[asleep].update(cx, |v, cx| v.handle_undo_redo(false, window, cx));
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.read(|cx| {
+                    let owner = home.read(cx).unwrap().tabs[front]
+                        .read(cx)
+                        .shared()
+                        .unwrap()
+                        .read(cx);
+                    let edits = owner.edits.as_ref().unwrap();
+                    assert!(edits.live().next().is_none() && edits.can_redo());
+                });
+            }
             return;
         }
         home.update(cx, |w, window, cx| {
@@ -417,6 +458,11 @@ fn check_file(case: Case, cx: &mut TestAppContext) {
             assert_eq!(view.shared() == Some(sibling), linked);
         }
     });
+}
+
+#[gpui::test]
+fn waking_a_saved_split_view_can_undo_its_siblings_edit(cx: &mut TestAppContext) {
+    check(Case::Saved, cx);
 }
 
 #[gpui::test]

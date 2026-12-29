@@ -1,5 +1,17 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+    closeSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    openSync,
+    readdirSync,
+    readFileSync,
+    readSync,
+    renameSync,
+    rmSync,
+    writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { BROWSER_WASM_ENGINES } from './wasm-artifacts.mjs';
 
@@ -30,9 +42,31 @@ export function browserWasmCohorts(memberHash) {
     });
 }
 
+/** @param {string} filePath @param {number} [copyFd] */
+function fileSha256(filePath, copyFd) {
+    const hash = createHash('sha256');
+    const chunk = Buffer.allocUnsafe(1024 * 1024);
+    const fd = openSync(filePath, 'r');
+    try {
+        for (;;) {
+            const size = readSync(fd, chunk);
+            if (!size) {
+                return hash.digest('hex');
+            }
+            const bytes = chunk.subarray(0, size);
+            hash.update(bytes);
+            if (copyFd !== undefined) {
+                writeFileSync(copyFd, bytes);
+            }
+        }
+    } finally {
+        closeSync(fd);
+    }
+}
+
 /** @param {string} root */
 export function readStagedBrowserWasmCohorts(root) {
-    return browserWasmCohorts((sourcePath) => sha256(readFileSync(path.join(root, sourcePath))));
+    return browserWasmCohorts((sourcePath) => fileSha256(path.join(root, sourcePath)));
 }
 
 /** @param {ReturnType<typeof browserWasmCohorts>} cohorts */
@@ -86,7 +120,7 @@ function isStagedBrowserWasmCurrent(root, cohorts, serializedMap) {
                 const rel = key.slice(BROWSER_WASM_CONTENT_DIRECTORY.length + 1);
                 expectedKeys.add(rel);
                 const filePath = path.join(directory, rel);
-                if (sha256(readFileSync(filePath)) !== expectedSha) {
+                if (fileSha256(filePath) !== expectedSha) {
                     return false;
                 }
             }
@@ -114,17 +148,13 @@ function isStagedBrowserWasmCurrent(root, cohorts, serializedMap) {
 
 /** @param {string} root */
 export function stageBrowserWasmCohorts(root) {
-    const stagedBytes = new Map();
-    const cohorts = browserWasmCohorts((sourcePath) => {
-        const bytes = readFileSync(path.join(root, sourcePath));
-        stagedBytes.set(sourcePath, bytes);
-        return sha256(bytes);
-    });
-    const serializedMap = serializeBrowserMap(cohorts);
-    if (isStagedBrowserWasmCurrent(root, cohorts, serializedMap)) {
-        return;
-    }
     const directory = path.join(root, 'public', BROWSER_WASM_CONTENT_DIRECTORY);
+    if (existsSync(directory)) {
+        const current = readStagedBrowserWasmCohorts(root);
+        if (isStagedBrowserWasmCurrent(root, current, serializeBrowserMap(current))) {
+            return;
+        }
+    }
     const scratchRoot = path.join(root, '.tmp');
     mkdirSync(scratchRoot, { recursive: true });
     const scratch = mkdtempSync(path.join(scratchRoot, 'browser-wasm-'));
@@ -132,14 +162,26 @@ export function stageBrowserWasmCohorts(root) {
     const previous = path.join(scratch, 'previous');
     const map = path.join(scratch, 'map.json');
     try {
+        // Hash the exact copies we will publish, even if a build replaces a
+        // source during staging. Keep the snapshots on disk, outside the live tree.
+        const cohorts = browserWasmCohorts((sourcePath) => {
+            const copy = path.join(scratch, sourcePath);
+            mkdirSync(path.dirname(copy), { recursive: true });
+            const fd = openSync(copy, 'wx');
+            try {
+                return fileSha256(path.join(root, sourcePath), fd);
+            } finally {
+                closeSync(fd);
+            }
+        });
         for (const { members } of cohorts) {
             for (const { sourcePath, key } of members) {
                 const destination = path.join(staged, key.slice(BROWSER_WASM_CONTENT_DIRECTORY.length + 1));
                 mkdirSync(path.dirname(destination), { recursive: true });
-                writeFileSync(destination, stagedBytes.get(sourcePath));
+                renameSync(path.join(scratch, sourcePath), destination);
             }
         }
-        writeFileSync(map, serializedMap);
+        writeFileSync(map, serializeBrowserMap(cohorts));
         mkdirSync(path.dirname(directory), { recursive: true });
         let movedPrevious = false;
         if (existsSync(directory)) {

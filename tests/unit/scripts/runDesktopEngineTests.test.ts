@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -21,7 +21,7 @@ afterEach(() => {
 });
 
 /** Runs the script with a shell script in place of the test program. */
-function run(program: string, tools: readonly string[] = ['evb-engine', 'evb-windows-job-launcher']) {
+function run(program: string, tools: readonly string[] = ['evb-engine', 'evb-windows-job-launcher'], env = process.env) {
     const root = mkdtempSync(path.join(tmpdir(), 'engine-tests-'));
     roots.push(root);
     mkdirSync(path.join(root, 'tools'));
@@ -34,7 +34,7 @@ function run(program: string, tools: readonly string[] = ['evb-engine', 'evb-win
     return spawnSync(
         process.execPath,
         [SCRIPT, '--program', file, '--tools', path.join(root, 'tools'), '--work', path.join(root, 'work')],
-        { encoding: 'utf8' },
+        { encoding: 'utf8', env },
     );
 }
 
@@ -64,7 +64,7 @@ describe('desktop engine tests', () => {
             expect(result.stdout).toContain(`${ENGINE_TEST_MODULES.length} of ${ENGINE_TEST_MODULES.length} engine tests passed`);
         });
 
-        it('runs stop-timing tests alone at the end after parallel tests finish', () => {
+        it.each(['1', '4'])('respects a booking of %s and runs stop-timing tests last and alone', (slots) => {
             const serialName = SERIAL_ENGINE_TESTS[0]!;
             const withSerial = `${list}\\n${serialName}: test`;
             const body = `case "$*" in
@@ -76,13 +76,21 @@ describe('desktop engine tests', () => {
                     echo '${passes}'
                 ;;
             esac`;
-            const result = run(body);
+            const result = run(body, undefined, { ...process.env, AGENT_ENV_BOOKED: '1', RUST_TEST_THREADS: slots });
             expect(result.stderr).toBe('');
             expect(result.status).toBe(0);
             const total = ENGINE_TEST_MODULES.length + 1;
             expect(result.stdout).toContain(`${total} of ${total} engine tests passed`);
             const lines = result.stdout.split('\n').filter((line) => line.startsWith('ok '));
             expect(lines.at(-1)).toContain(serialName);
+            const events = readFileSync(path.join(roots[0]!, 'work/order.log'), 'utf8').trim().split('\n');
+            expect(events.slice(-2)).toEqual([`start ${serialName}`, `end ${serialName}`]);
+            let active = 0;
+            for (const event of events) {
+                active += event.startsWith('start ') ? 1 : -1;
+                expect(active).toBeLessThanOrEqual(Number(slots));
+            }
+            expect(active).toBe(0);
         });
 
         it.each([
