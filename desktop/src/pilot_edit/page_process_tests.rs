@@ -7883,3 +7883,182 @@ fn undo_insert_restores_the_original_outline_and_form() {
     inspect(&doc, &["Original"]);
     assert_eq!(fs::read(current(&doc)).unwrap(), doc.original);
 }
+
+/// Recognition stands in: page N reads "wordN". Every other job goes to the real engine. The third
+/// new page is the last one unless `go` exists. The first write fails while `refuse` exists.
+#[cfg(unix)]
+const RECOGNIZER: &str = r#"#!/usr/bin/env python3
+import json, os, subprocess, sys, time
+here = os.path.dirname(os.path.abspath(__file__))
+line = sys.stdin.readline()
+request = json.loads(line)
+job = request["job"]
+def emit(event):
+    print(json.dumps(event), flush=True)
+def result(outcome):
+    emit({"type": "result", "result": {"output": None, "kind": job["kind"], "report": {"outcome": outcome, "requestedPages": 6}}})
+    sys.exit(0)
+if job["kind"] == "ocr":
+    result("selected")
+if job["kind"] == "ocr-pages":
+    folder = os.path.join(request["scratch"], "job")
+    os.makedirs(folder, exist_ok=True)
+    for page in range(1, 7):
+        path = os.path.join(folder, "page-%d.json" % page)
+        if not os.path.exists(path):
+            if page == 4 and not os.path.exists(os.path.join(here, "go")):
+                time.sleep(600)
+            box = [30, 20, 230, 60]
+            word = {"text": "word%d" % page, "bbox": box, "direction": "ltr", "spaceAfter": False}
+            text = {"bbox": box, "direction": "ltr", "words": [word]}
+            layer = {"rasterWidthPx": 300, "rasterHeightPx": 200, "blocks": [{"lines": [text]}]}
+            with open(path + ".part", "w") as f:
+                json.dump({"version": 1, "recognizer": 0, "pageNumber": page, "text": "", "layer": layer}, f)
+            os.rename(path + ".part", path)
+            with open(os.path.join(here, "read"), "a") as f:
+                f.write("%d " % page)
+        emit({"type": "progress", "completed": page, "total": 6})
+    result("recognized")
+if job["kind"] == "ocr-write" and os.path.exists(os.path.join(here, "refuse")):
+    os.remove(os.path.join(here, "refuse"))
+    sys.exit(3)
+sys.exit(subprocess.run([ENGINE, "run"], input=line, text=True).returncode)
+"#;
+
+#[cfg(unix)]
+struct Recognizer {
+    folder: tempfile::TempDir,
+    supervisor: crate::jobs::Supervisor,
+}
+
+#[cfg(unix)]
+impl Recognizer {
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let script = folder.path().join("recognizer");
+        let engine = serde_json::to_string(&engine::engine_path().unwrap()).unwrap();
+        crate::test_exec::write_script(&script, &RECOGNIZER.replace("ENGINE", &engine));
+        Self {
+            supervisor: crate::jobs::Supervisor::new(crate::jobs::Config {
+                engine: script,
+                root: folder.path().join("jobs"),
+                max_running: 1,
+                inactivity_timeout: std::time::Duration::from_secs(60),
+            }),
+            folder,
+        }
+    }
+
+    fn mark(&self, name: &str) {
+        fs::write(self.folder.path().join(name), "").unwrap();
+    }
+
+    /// Reads the six pages of `doc`; `stop` presses Stop after the third.
+    fn run(&self, doc: &Check, stop: bool) -> (Arc<super::OcrBasis>, crate::ocr::run::Finish) {
+        use crate::ocr::{chooser::Pages, models::Models, run};
+        let basis = Arc::new(doc.edits.ocr_basis().unwrap());
+        let (tx, events) = std::sync::mpsc::channel();
+        let handle = run::start(
+            run::Request {
+                basis: basis.clone(),
+                pages: Pages::All { count: 6 },
+                settings: Default::default(),
+                owner: 1,
+            },
+            Models::new(self.folder.path().join("models")),
+            self.supervisor.clone(),
+            move |event| {
+                let _ = tx.send(event);
+            },
+        )
+        .unwrap();
+        loop {
+            match events
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .unwrap()
+            {
+                run::Event::Phase(run::Phase::Processing { done: 3, .. }) if stop => {
+                    handle.finish()
+                }
+                run::Event::Phase(_) => {}
+                run::Event::Finished(finish) => return (basis, finish),
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn adopt(doc: &mut Check, basis: &super::OcrBasis, candidate: &crate::ocr::run::Candidate) {
+    let adopted = doc
+        .edits
+        .adopt_ocr(
+            basis,
+            &doc.revision,
+            candidate.path(),
+            &Default::default(),
+            &|| false,
+        )
+        .unwrap();
+    doc.edits.ocr_adopted(adopted);
+}
+
+/// Which word each page got.
+#[cfg(unix)]
+fn words(pdf: &Path) -> Vec<String> {
+    texts(pdf)
+        .iter()
+        .map(|text| {
+            text.split_whitespace()
+                .filter(|word| word.starts_with("word"))
+                .collect()
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and pdftotext"]
+fn stopping_recognition_adds_exactly_the_finished_pages_as_one_step() {
+    use crate::ocr::run::Finish;
+    let mut doc = check("ocr-stop", 6);
+    let recognizer = Recognizer::new();
+    let (basis, finish) = recognizer.run(&doc, true);
+    let Finish::Written(candidate, outline) = finish else {
+        panic!("the finished pages were lost");
+    };
+    let stopped = outline.stopped.unwrap();
+    assert_eq!(stopped.read, [1, 2, 3]);
+    assert_eq!((stopped.with_text, stopped.total), (3, 6));
+    adopt(&mut doc, &basis, &candidate);
+    assert_eq!(
+        words(&current(&doc)),
+        ["word1", "word2", "word3", "", "", ""]
+    );
+    assert!(doc.edits.undo());
+    assert!(!doc.edits.dirty() && doc.edits.working().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and pdftotext"]
+fn a_failed_write_keeps_the_pages_for_the_next_try() {
+    use crate::ocr::run::Finish;
+    let mut doc = check("ocr-retry", 6);
+    let recognizer = Recognizer::new();
+    recognizer.mark("refuse");
+    let (_, finish) = recognizer.run(&doc, true);
+    assert!(matches!(finish, Finish::Failed { code, .. } if code == "engine"));
+    assert!(!doc.edits.dirty() && doc.edits.working().is_none());
+    recognizer.mark("go");
+    let (basis, finish) = recognizer.run(&doc, false);
+    let Finish::Written(candidate, _) = finish else {
+        panic!("the second try wrote nothing");
+    };
+    adopt(&mut doc, &basis, &candidate);
+    assert_eq!(
+        words(&current(&doc)),
+        ["word1", "word2", "word3", "word4", "word5", "word6"]
+    );
+    let read = fs::read_to_string(recognizer.folder.path().join("read")).unwrap();
+    assert_eq!(read, "1 2 3 4 5 6 ", "no page is read twice");
+}

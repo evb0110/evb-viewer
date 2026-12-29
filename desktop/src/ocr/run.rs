@@ -24,7 +24,11 @@ use crate::{
     store::drill,
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::Path, thread};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    thread,
+};
 
 /// `OCR_PAGE_SELECTION_EXPANSION_LIMIT`: larger selections stay ranges.
 const PAGE_LIST_LIMIT: u32 = 5_000;
@@ -40,6 +44,8 @@ pub enum Phase {
     },
     /// The candidate is checked before the document may adopt it.
     Validating,
+    /// Stopped by the reader: the pages finished until then are added.
+    Stopping,
     FinishPicture,
 }
 
@@ -76,6 +82,17 @@ pub struct Outline {
     pub no_text_count: u32,
     /// Pages that kept existing text, counted by the engine apart from the capped notice list.
     pub kept_count: u32,
+    pub stopped: Option<Stopped>,
+}
+
+/// How far a run came that the reader stopped.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stopped {
+    /// The pages it had read.
+    pub read: Vec<u32>,
+    /// How many of them got text.
+    pub with_text: u32,
+    pub total: u32,
 }
 
 impl Outline {
@@ -105,6 +122,7 @@ impl Outline {
             omitted: report["omittedCount"].as_u64().unwrap_or(0) as u32,
             no_text_count: report["noTextPages"].as_u64().unwrap_or(0) as u32,
             kept_count: report["keptPages"].as_u64().unwrap_or(0) as u32,
+            stopped: None,
         }
     }
 
@@ -168,6 +186,8 @@ impl Outline {
 /// A searchable copy the engine wrote and the run checked. Its file lives in job scratch until dropped.
 pub struct Candidate {
     pub output: jobs::Output,
+    /// The recognized pages it was written from.
+    pub pages: Option<jobs::Output>,
 }
 
 impl Candidate {
@@ -177,7 +197,7 @@ impl Candidate {
 }
 
 pub enum Finish {
-    Written(Candidate, Outline),
+    Written(Box<Candidate>, Outline),
     /// Every requested page kept its own text.
     NothingToDo(Outline),
     /// The engine read no words, failed, or a step refused; `code` names it for the interface.
@@ -206,12 +226,20 @@ pub struct Request {
 pub struct Handle {
     cancel: Cancel,
     job: jobs::Stop,
+    recognition: jobs::Stop,
 }
 
 impl Handle {
+    /// Throws the run away.
     pub fn cancel(&self) {
         self.cancel.cancel();
+        self.recognition.stop();
         self.job.stop();
+    }
+
+    /// Ends recognition. The finished pages are still written.
+    pub fn finish(&self) {
+        self.recognition.stop();
     }
 
     pub fn cancelled(&self) -> bool {
@@ -263,7 +291,36 @@ pub fn engine_options(
     if select_only {
         options["selectOnly"] = json!(true);
     }
-    json!({"kind": "ocr", "options": options})
+    json!({"kind": if select_only { "ocr" } else { "ocr-pages" }, "options": options})
+}
+
+/// The finished pages in the folder of an `ocr-pages` job, by page number. The engine names the
+/// folder in there after the whole book. A second one is of another book that shares the slot,
+/// and which of them is this one's cannot be told: neither is used.
+fn finished_pages(folder: &Path) -> std::io::Result<BTreeMap<u32, PathBuf>> {
+    let mut pages = BTreeMap::new();
+    let mut books = 0;
+    for job in std::fs::read_dir(folder)? {
+        let job = job?;
+        if !job.file_type()?.is_dir() {
+            continue;
+        }
+        books += 1;
+        if books > 1 {
+            return Err(std::io::Error::other("Finished pages of two books"));
+        }
+        for file in std::fs::read_dir(job.path())? {
+            let path = file?.path();
+            let page = path
+                .file_name()
+                .and_then(|name| name.to_str()?.strip_prefix("page-")?.strip_suffix(".json"))
+                .and_then(|page| page.parse().ok());
+            if let Some(page) = page {
+                pages.insert(page, path);
+            }
+        }
+    }
+    Ok(pages)
 }
 
 #[cfg(test)]
@@ -293,8 +350,8 @@ pub fn start(
     events: impl Fn(Event) + Send + 'static,
 ) -> std::io::Result<Handle> {
     let handle = Handle {
-        cancel: Cancel::default(),
         job: request.basis.stop.clone(),
+        ..Default::default()
     };
     let run = handle.clone();
     #[cfg(test)]
@@ -302,7 +359,10 @@ pub fn start(
     #[cfg(test)]
     if let Some((candidate, outline)) = NEXT_WRITTEN.with(|slot| slot.borrow_mut().take()) {
         // Deliver the scripted reply before GPUI polls the receiver.
-        events(Event::Finished(Finish::Written(candidate, outline)));
+        events(Event::Finished(Finish::Written(
+            Box::new(candidate),
+            outline,
+        )));
         return Ok(handle);
     }
     thread::Builder::new()
@@ -349,11 +409,11 @@ fn failed(code: &str, outline: Outline) -> Finish {
 /// One engine run through the supervisor; progress goes to `progress`.
 fn engine_run(
     supervisor: &Supervisor,
-    handle: &Handle,
+    stop: &jobs::Stop,
     spec: Spec,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Option<jobs::Output>, Value), Option<engine::Error>> {
-    supervisor.run(spec, &handle.job, progress)
+    supervisor.run(spec, stop, progress)
 }
 
 fn recognize(
@@ -380,7 +440,7 @@ fn recognize(
     };
     let preflight = engine_run(
         supervisor,
-        handle,
+        &handle.job,
         Spec {
             owner: *owner,
             job: engine_options(pages, settings, &[], true),
@@ -472,12 +532,12 @@ fn recognize(
     }));
     let run = engine_run(
         supervisor,
-        handle,
+        &handle.recognition,
         Spec {
             owner: *owner,
             job: engine_options(pages, settings, &all, false),
             inputs,
-            storage: crate::jobs::Storage::Resume,
+            storage: crate::jobs::Storage::Pages,
         },
         &mut |completed, total| {
             let total = if total > 0 { total } else { requested };
@@ -487,29 +547,97 @@ fn recognize(
             }))
         },
     );
-    let (output, report) = match run {
-        Ok(result) => result,
-        Err(_) if handle.cancelled() => return Finish::Cancelled,
+    let (pages, report) = match run {
+        Ok((Some(pages), report)) => (pages, report),
+        Ok((None, _)) => return failed("protocol", outline),
+        Err(_) if handle.cancelled() || handle.recognition.stopped() => return Finish::Cancelled,
         Err(Some(error)) if crate::pilot_edit::is_full_disk(&error.message) => {
             return failed("disk-full", engine_outline(Some(error)));
         }
         Err(error) => return failed("engine", engine_outline(error)),
     };
-    let outline = Outline::from_report(&report);
+    if handle.cancelled() {
+        return Finish::Cancelled;
+    }
+    let stopped = report.is_null();
+    let mut outline = if stopped {
+        outline
+    } else {
+        Outline::from_report(&report)
+    };
     match report["outcome"].as_str() {
-        Some("written") => {}
+        _ if stopped => {}
+        Some("recognized") => {}
         Some("no-pages-to-process") => return Finish::NothingToDo(outline),
         Some("no-text-recognized") => return failed("no-text", outline),
         Some("failed") => return failed("failed", outline),
         _ => return failed("protocol", outline),
     }
-    let Some(output) = output else {
-        return failed("protocol", outline);
+    let (read, files): (Vec<u32>, Vec<PathBuf>) = match finished_pages(&pages.path) {
+        Ok(found) => found.into_iter().unzip(),
+        Err(error) => return failed("engine", engine_outline(Some(error.into()))),
     };
+    if stopped && read.is_empty() {
+        return Finish::Cancelled;
+    }
     events(Event::Phase(Phase::Validating));
+    let written = engine_run(
+        supervisor,
+        &handle.job,
+        Spec {
+            owner: *owner,
+            job: json!({"kind": "ocr-write", "options": {
+                "pages": read, "supersessionPolicy": settings.policy.id()}}),
+            inputs: std::iter::once(input.clone()).chain(files).collect(),
+            storage: crate::jobs::Storage::Scratch,
+        },
+        &mut |_, _| {},
+    );
+    let (output, report) = match written {
+        Ok(result) => result,
+        Err(error) => {
+            // Only the reader's own cancel throws pages away. "Try again" goes on from them.
+            if handle.cancel.is_cancelled() {
+                return Finish::Cancelled;
+            }
+            pages.keep();
+            return match error {
+                None => Finish::Cancelled,
+                Some(error) if crate::pilot_edit::is_full_disk(&error.message) => {
+                    failed("disk-full", engine_outline(Some(error)))
+                }
+                error => failed("engine", engine_outline(error)),
+            };
+        }
+    };
+    let Some(output) = output else {
+        // The pages read until the stop had no text.
+        return if stopped {
+            Finish::Cancelled
+        } else {
+            failed("protocol", outline)
+        };
+    };
+    if stopped {
+        let added = Outline::from_report(&report);
+        outline.diagnostics.extend(added.diagnostics);
+        outline.omitted += added.omitted;
+        outline.no_text_count = added.no_text_count;
+        outline.stopped = Some(Stopped {
+            read,
+            with_text: report["recognizedPages"].as_u64().unwrap_or(0) as u32,
+            total: requested,
+        });
+    }
     drill::delay_at("ocr-validation");
     match validate(input, &output.path, &report, handle) {
-        Some(()) if !handle.cancelled() => Finish::Written(Candidate { output }, outline),
+        Some(()) if !handle.cancelled() => Finish::Written(
+            Box::new(Candidate {
+                output,
+                pages: Some(pages),
+            }),
+            outline,
+        ),
         _ if handle.cancelled() => Finish::Cancelled,
         _ => failed("invalid-result", outline),
     }
@@ -549,7 +677,7 @@ mod tests {
                 &["eng", "ita_old"],
                 false
             ),
-            json!({"kind": "ocr", "options": {
+            json!({"kind": "ocr-pages", "options": {
                 "pages": {"kind": "all", "pageCount": 12, "languages": ["eng"]},
                 "models": ["eng", "ita_old"], "qualityProfile": "balanced",
                 "preprocessingMode": "off", "supersessionPolicy": "replace-all",
@@ -633,10 +761,7 @@ mod tests {
         const CHILD: &str = "EVB_TEST_OCR_STOP_SOURCE_GEOMETRY";
         if let Some(dir) = env::var_os(CHILD) {
             let dir = std::path::PathBuf::from(dir);
-            let handle = Handle {
-                cancel: Cancel::default(),
-                job: jobs::Stop::default(),
-            };
+            let handle = Handle::default();
             let other = handle.clone();
             let signal = dir.join("started");
             let release = dir.join("release");
@@ -664,10 +789,7 @@ mod tests {
                 1,
                 "Stop must not launch a second page-size read"
             );
-            let uninterrupted = Handle {
-                cancel: Cancel::default(),
-                job: jobs::Stop::default(),
-            };
+            let uninterrupted = Handle::default();
             assert!(validate(&input, &input, &json!({}), &uninterrupted).is_some());
             assert_eq!(
                 fs::read_to_string(dir.join("calls"))

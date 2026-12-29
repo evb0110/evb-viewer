@@ -241,7 +241,8 @@ impl SharedDocument {
                             if phase == run::Phase::Validating {
                                 session::log(json!({"event": "ocr-validating"}), cx);
                             }
-                            if matches!(document.ocr.status, Status::Running(_)) {
+                            if matches!(&document.ocr.status, Status::Running(p) if *p != run::Phase::Stopping)
+                            {
                                 let downloading = matches!(phase, run::Phase::Models(_));
                                 if downloading
                                     != matches!(
@@ -340,9 +341,16 @@ impl SharedDocument {
                 let stopped = handle.clone();
                 let basis = basis.clone();
                 let (cancel, committed) = files::with_reply(place, move || {
-                    edits.apply_ocr(&basis, &revision, candidate.path(), during, None, &|| {
-                        stopped.cancelled()
-                    })
+                    let applied =
+                        edits.apply_ocr(&basis, &revision, candidate.path(), during, None, &|| {
+                            stopped.cancelled()
+                        });
+                    if applied.as_ref().is_err_and(|error| error.code != "cancelled")
+                        && let Some(pages) = candidate.pages
+                    {
+                        pages.keep();
+                    }
+                    applied
                 })
                 .cancellable();
                 let _ = run.adoption.set(cancel);
@@ -497,7 +505,16 @@ impl SharedDocument {
         cx.notify();
     }
 
-    /// Stops the run before its result is committed.
+    /// Stops reading; the pages finished until now are added as one change.
+    pub fn stop_ocr(&mut self, cx: &mut Context<Self>) {
+        if self.ocr.stoppable() {
+            self.ocr.stop();
+            session::log(json!({"event": "ocr-stop-requested"}), cx);
+            cx.notify();
+        }
+    }
+
+    /// Throws the run away before its result is committed.
     pub fn cancel_ocr(&mut self, cx: &mut Context<Self>) {
         if self.ocr.active() {
             self.ocr.cancel();
@@ -546,9 +563,13 @@ impl SharedDocument {
             // if the diagnostic cap omitted any no-text page number, do not assume the rest covered.
             if outline.errors.is_empty() && !outline.has_unlisted_no_text() {
                 let no_text = outline.no_text_page_set();
+                let read: Vec<u32> = match &outline.stopped {
+                    Some(stopped) => stopped.read.clone(),
+                    None => run.pages.numbers().collect(),
+                };
                 offer.cover(
                     revision,
-                    run.pages.numbers().filter(|page| !no_text.contains(page)),
+                    read.into_iter().filter(|page| !no_text.contains(page)),
                 );
             }
         }

@@ -87,6 +87,9 @@ pub struct Spec {
 pub enum Storage {
     Scratch,
     Resume,
+    /// `Resume` whose `Output` is the folder of finished pages. A stop hands it over too, with a
+    /// null report.
+    Pages,
     /// Prepare the same PDF as Result, without publishing a recovery item.
     Browsing(Option<PathBuf>, u64),
     /// Hold checkpoints through validation and adoption under the claimed profile.
@@ -100,6 +103,20 @@ pub struct Output {
 }
 
 impl Output {
+    fn of(path: PathBuf, holder: Workspace) -> Self {
+        Self {
+            path,
+            holder: Some(holder),
+        }
+    }
+
+    /// Leaves the finished pages for the next run of the same job.
+    pub fn keep(mut self) {
+        if let Some(workspace) = self.holder.take() {
+            workspace.release(true, true);
+        }
+    }
+
     pub(crate) fn snapshot(folder: OwnedScratch, edits: Option<crate::engine::Scratch>) -> Self {
         Self {
             path: folder.path().to_owned(),
@@ -779,8 +796,8 @@ impl Supervisor {
             matches!(job.phase, Phase::Running | Phase::Stopping)
                 && match job.spec.job["kind"].as_str() {
                     Some(
-                        "ocr" | "images-to-pdf" | "djvu-to-pdf" | "image-export" | "optimize"
-                        | "scan-detect",
+                        "ocr" | "ocr-pages" | "ocr-write" | "images-to-pdf" | "djvu-to-pdf"
+                        | "image-export" | "optimize" | "scan-detect",
                     ) => true,
                     Some("scan-convert") => job.spec.job["options"]["preview"].is_null(),
                     _ => false,
@@ -1211,7 +1228,7 @@ impl Shared {
             let stopped = job.phase == Phase::Stopping;
             let retained = matches!(
                 job.spec.storage,
-                Storage::Result(..) | Storage::Browsing(..)
+                Storage::Result(..) | Storage::Browsing(..) | Storage::Pages
             );
             let report = match ending {
                 Ending::Completed { output, report } if !stopped || retained => {
@@ -1286,6 +1303,7 @@ impl Shared {
             #[cfg(test)]
             Workspace::Barrier(_) => unreachable!(),
         };
+        let pages = matches!(spec.storage, Storage::Pages);
         let inputs: Vec<&Path> = spec.inputs.iter().map(PathBuf::as_path).collect();
         let events = control;
         let limit = match &spec.storage {
@@ -1323,6 +1341,12 @@ impl Shared {
                     let asked = Instant::now();
                     let proven = process.kill().is_ok();
                     let gone = asked.elapsed();
+                    if pages && proven && !keep_checkpoint {
+                        return Ending::Completed {
+                            output: Some(Output::of(dir.to_owned(), holder)),
+                            report: Value::Null,
+                        };
+                    }
                     // A one-page correction is not the book the button resumes.
                     let correction = limit.is_some() && spec.job["options"]["pages"].is_array();
                     holder.release(keep_checkpoint && !correction, proven);
@@ -1364,10 +1388,9 @@ impl Shared {
                     } else {
                         scratch::keep_result(dir, &path);
                     }
-                    Some(Output {
-                        path,
-                        holder: Some(holder),
-                    })
+                    Some(Output::of(path, holder))
+                } else if pages {
+                    Some(Output::of(dir.to_owned(), holder))
                 } else {
                     holder.release(false, true);
                     None

@@ -494,6 +494,8 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 };
             case 'selected':
                 throw new Error('OCR engine returned selection-only outcome');
+            case 'recognized':
+                throw new Error('OCR engine wrote no searchable PDF');
             case 'written': {
                 if (!output) {
                     throw new Error('OCR engine did not return a searchable PDF');

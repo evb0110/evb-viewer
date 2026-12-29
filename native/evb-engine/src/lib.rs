@@ -242,6 +242,7 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
         Job::DjvuRead(_) => String::from("djvu-read"),
         Job::Fingerprint
         | Job::OcrLanguage(_)
+        | Job::OcrWrite(_)
         | Job::OcrScanLanguage(_)
         | Job::PdfOperation(_)
         | Job::PdfStructure(_)
@@ -256,6 +257,7 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
             "result".to_string()
         }
         Job::Ocr(_)
+        | Job::OcrPages(_)
         | Job::ScanDetect(_)
         | Job::ScanConvert(_)
         | Job::DjvuToPdf(_)
@@ -313,11 +315,21 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
         }
         Job::OcrScanLanguage(pages) => Outcome::OcrScanLanguage(ocr::scan_language(&host, *pages)?),
         Job::OcrLanguage(pages) => Outcome::OcrLanguage(ocr::suggest_language(&host, *pages)?),
-        Job::Ocr(options) => {
+        Job::Ocr(options) | Job::OcrPages(options) => {
             if request.inputs.len() != options.models.len() + 1 {
                 return Err("Each OCR model needs one input after the PDF".into());
             }
-            Outcome::Ocr(ocr::run(&host, options)?)
+            if matches!(request.job, Job::Ocr(_)) {
+                Outcome::Ocr(ocr::run(&host, options)?)
+            } else {
+                Outcome::OcrPages(ocr::recognize(&host, options, false)?)
+            }
+        }
+        Job::OcrWrite(options) => {
+            if request.inputs.len() != options.pages.len() + 1 {
+                return Err("Each finished page needs one input after the PDF".into());
+            }
+            Outcome::OcrWrite(ocr::write(&host, options)?)
         }
         Job::Optimize(options) => {
             Outcome::Optimize(evb_pdf_page_ops::optimization::optimize(&host, options)?)

@@ -1574,6 +1574,8 @@ export default {
         start: 'OCR starten',
         keepReading: 'Sie können dieses Fenster schließen und weiterlesen oder Notizen hinzufügen.',
         cancel: 'OCR abbrechen',
+        stopping: 'Wird angehalten. Fertige Seiten werden hinzugefügt…',
+        stopped: 'Text zu {done} von {total} Seiten hinzugefügt',
         recognizing: 'Text wird erkannt',
         pageCount: '{completed} von {total}',
         willSave: 'Wird in {name} gespeichert',

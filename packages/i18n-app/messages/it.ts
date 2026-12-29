@@ -1569,6 +1569,8 @@ export default {
         start: 'Avvia OCR',
         keepReading: 'Puoi chiudere questa finestra e continuare a leggere o ad aggiungere note.',
         cancel: 'Annulla OCR',
+        stopping: 'Interruzione in corso. Aggiunta delle pagine completate…',
+        stopped: 'Testo aggiunto a {done} pagine su {total}',
         recognizing: 'Riconoscimento del testo',
         pageCount: '{completed} di {total}',
         willSave: 'Verrà salvato in {name}',

@@ -1568,6 +1568,8 @@ export default {
         start: 'Iniciar OCR',
         keepReading: 'Você pode fechar esta janela e continuar lendo ou adicionando notas.',
         cancel: 'Cancelar OCR',
+        stopping: 'Parando. Adicionando as páginas concluídas…',
+        stopped: 'Texto adicionado a {done} de {total} páginas',
         recognizing: 'Reconhecendo texto',
         pageCount: '{completed} de {total}',
         willSave: 'Será salvo em {name}',

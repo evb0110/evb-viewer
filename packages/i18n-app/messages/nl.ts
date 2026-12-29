@@ -1566,6 +1566,8 @@ export default {
         start: 'OCR starten',
         keepReading: 'U kunt dit venster sluiten en verder lezen of notities toevoegen.',
         cancel: 'OCR annuleren',
+        stopping: 'Wordt gestopt. Voltooide pagina’s worden toegevoegd…',
+        stopped: 'Tekst toegevoegd aan {done} van {total} pagina’s',
         recognizing: 'Tekst herkennen',
         pageCount: '{completed} van {total}',
         willSave: 'Wordt opgeslagen in {name}',

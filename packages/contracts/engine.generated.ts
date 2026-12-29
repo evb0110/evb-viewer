@@ -86,9 +86,9 @@ export type ImageReport = { pageCount: number, sourceTextLost?: Array<LostText>,
  */
 damagedAttachments?: Array<number>, disabledActions?: Array<DisabledAction>, };
 
-export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "djvu-read", "options": DjvuReadOptions } | { "kind": "fingerprint" } | { "kind": "ocr", "options": OcrOptions } | { "kind": "ocr-language", "options": [number, number] } | { "kind": "ocr-scan-language", "options": [number, number] } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-operation", "options": PdfOptions } | { "kind": "scan-detect", "options": DetectOptions } | { "kind": "scan-convert", "options": ConvertOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "search", "options": SearchTask } | { "kind": "images-to-pdf", "options": ImageOptions } | { "kind": "image-export", "options": ExportOptions };
+export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "djvu-read", "options": DjvuReadOptions } | { "kind": "fingerprint" } | { "kind": "ocr", "options": OcrOptions } | { "kind": "ocr-pages", "options": OcrOptions } | { "kind": "ocr-write", "options": OcrWriteOptions } | { "kind": "ocr-language", "options": [number, number] } | { "kind": "ocr-scan-language", "options": [number, number] } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-operation", "options": PdfOptions } | { "kind": "scan-detect", "options": DetectOptions } | { "kind": "scan-convert", "options": ConvertOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "search", "options": SearchTask } | { "kind": "images-to-pdf", "options": ImageOptions } | { "kind": "image-export", "options": ExportOptions };
 
-export type JobResult = { output: string | null, } & ({ "kind": "djvu-to-pdf", "report": DjvuReport } | { "kind": "djvu-read", "report": DjvuReadReport } | { "kind": "fingerprint", "report": Fingerprint } | { "kind": "ocr", "report": OcrReport } | { "kind": "ocr-language", "report": LanguageEvidence } | { "kind": "ocr-scan-language", "report": LanguageEvidence } | { "kind": "optimize", "report": OptimizeReport } | { "kind": "pdf-operation", "report": PdfReport } | { "kind": "scan-detect", "report": ScanReport } | { "kind": "scan-convert", "report": ScanReport } | { "kind": "pdf-structure", "report": StructureReport } | { "kind": "search", "report": SearchReport } | { "kind": "images-to-pdf", "report": ImageReport } | { "kind": "image-export", "report": ExportReport });
+export type JobResult = { output: string | null, } & ({ "kind": "djvu-to-pdf", "report": DjvuReport } | { "kind": "djvu-read", "report": DjvuReadReport } | { "kind": "fingerprint", "report": Fingerprint } | { "kind": "ocr", "report": OcrReport } | { "kind": "ocr-pages", "report": OcrReport } | { "kind": "ocr-write", "report": OcrReport } | { "kind": "ocr-language", "report": LanguageEvidence } | { "kind": "ocr-scan-language", "report": LanguageEvidence } | { "kind": "optimize", "report": OptimizeReport } | { "kind": "pdf-operation", "report": PdfReport } | { "kind": "scan-detect", "report": ScanReport } | { "kind": "scan-convert", "report": ScanReport } | { "kind": "pdf-structure", "report": StructureReport } | { "kind": "search", "report": SearchReport } | { "kind": "images-to-pdf", "report": ImageReport } | { "kind": "image-export", "report": ExportReport });
 
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
 
@@ -127,7 +127,7 @@ preprocessingMode?: OcrPreprocessingMode, pageSegmentationMode?: number, superse
  */
 selectOnly?: boolean, };
 
-export type OcrOutcome = "written" | "selected" | "no-pages-to-process" | "no-text-recognized" | "failed";
+export type OcrOutcome = "written" | "recognized" | "selected" | "no-pages-to-process" | "no-text-recognized" | "failed";
 
 export type OcrPageRange = { firstPage: number, lastPage: number, };
 
@@ -142,6 +142,12 @@ export type OcrQualityProfile = "balanced" | "accurate" | "poor-scan";
 export type OcrReport = { outcome: OcrOutcome, pageCount: number, requestedPages: number, recognizedPages: number, noTextPages?: number, keptPages?: number, neededModels: Array<string>, optionalModels: Array<string>, errors: Array<string>, diagnostics: Array<OcrDiagnostic>, omittedCount: number, resultSha256?: string, };
 
 export type OcrSupersessionPolicy = "missing-only" | "replace-evb" | "replace-all";
+
+export type OcrWriteOptions = {
+/**
+ * The page of that PDF for each `page-N.json` in `inputs[1..]`.
+ */
+pages: Array<number>, supersessionPolicy: OcrSupersessionPolicy, };
 
 export type OptimizeColor = "original" | "grayscale" | "blackAndWhite";
 
