@@ -375,7 +375,7 @@ describe('verify CLI and plan selection', () => {
             files: ['app/components/Foo.vue', 'native/pdf-search/src/lib.rs'],
             mergeBase: 'abc1234',
         });
-        for (const name of ['depcruise', 'typecheck', 'vitest', 'test:rust']) {
+        for (const name of ['depcruise', 'typecheck', 'vitest:unit-app', 'test:rust']) {
             expect(plan.checks.find((step) => step.name === name)?.group).toBe('heavy');
         }
 

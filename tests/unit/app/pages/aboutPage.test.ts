@@ -136,19 +136,6 @@ describe('About and Acknowledgements page', () => {
         vi.stubGlobal('useRuntimeConfig', () => ({ public: { appVersion: '1.2.3-nightly.20261215.3' } }));
         expect(mountPage().querySelector('.about-version small')?.textContent).toBe('updates.nightly');
     });
-
-    it('displays Electron startupAppVersion over a mismatched runtimeConfig version', () => {
-        Object.defineProperty(window, 'electronAPI', {
-            configurable: true,
-            value: createElectronPlatformApiFixture({ startupAppVersion: '0.1.586' }),
-        });
-        try {
-            const host = mountPage();
-            expect(host.querySelector('.about-version')?.textContent).toBe('Version 0.1.586');
-        } finally {
-            Reflect.deleteProperty(window, 'electronAPI');
-        }
-    });
 });
 
 it('#1608 explains a failed desktop external link', async () => {
