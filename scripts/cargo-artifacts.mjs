@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { chmod, copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export function parseCargoToolBuildRequest(argv, usage) {
@@ -203,8 +203,26 @@ export function discardCargoBuildFromOtherWrapperFlags({ env, projectRoot, rustT
     }
 }
 
-function sha256(bytes) {
-    return createHash('sha256').update(bytes).digest('hex');
+/** @param {string} filePath */
+export async function hashCargoArtifact(filePath) {
+    // A desktop test executable can be hundreds of MiB. Reuse one buffer
+    // per file regardless of its size.
+    const hash = createHash('sha256');
+    const buffer = Buffer.allocUnsafe(1024 * 1024);
+    let byteLength = 0;
+    const file = await open(filePath, 'r');
+    try {
+        for (;;) {
+            const { bytesRead } = await file.read(buffer);
+            if (bytesRead === 0) {
+                return { byteLength, sha256: hash.digest('hex') };
+            }
+            hash.update(buffer.subarray(0, bytesRead));
+            byteLength += bytesRead;
+        }
+    } finally {
+        await file.close();
+    }
 }
 
 export async function collectFiles(sourcePaths) {
@@ -255,8 +273,8 @@ export async function readValidCargoBuildReceipt({ binaryPath, fingerprint, rece
         if (receipt?.schemaVersion !== 1 || receipt.inputFingerprint !== fingerprint || receipt.binaryPath !== binaryPath) {
             return null;
         }
-        const bytes = await readFile(binaryPath);
-        if (receipt.artifact?.byteLength !== bytes.byteLength || receipt.artifact?.sha256 !== sha256(bytes)) {
+        const { byteLength, sha256 } = await hashCargoArtifact(binaryPath);
+        if (receipt.artifact?.byteLength !== byteLength || receipt.artifact?.sha256 !== sha256) {
             return null;
         }
         return receipt;
@@ -293,11 +311,8 @@ export async function copyCargoArtifactVerified(sourcePath, destinationPath, { m
     const temporaryPath = `${destinationPath}.${process.pid}.${randomUUID()}.tmp`;
     try {
         await copyFile(sourcePath, temporaryPath);
-        const [sourceBytes, destinationBytes] = await Promise.all([readFile(sourcePath), readFile(temporaryPath)]);
-        const sourceSha256 = sha256(sourceBytes);
-        const destinationSha256 = sha256(destinationBytes);
-
-        if (sourceSha256 !== destinationSha256) {
+        const [source, staged] = await Promise.all([hashCargoArtifact(sourcePath), hashCargoArtifact(temporaryPath)]);
+        if (source.byteLength !== staged.byteLength || source.sha256 !== staged.sha256) {
             throw new Error(`Staged Cargo artifact does not match build output: ${destinationPath}`);
         }
 
@@ -306,10 +321,7 @@ export async function copyCargoArtifactVerified(sourcePath, destinationPath, { m
         }
         await rename(temporaryPath, destinationPath);
 
-        return {
-            byteLength: sourceBytes.byteLength,
-            sha256: sourceSha256,
-        };
+        return source;
     } finally {
         await rm(temporaryPath, { force: true });
     }

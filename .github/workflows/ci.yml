@@ -1420,7 +1420,7 @@ jobs:
           persist-credentials: false
           filter: blob:none
           sparse-checkout-cone-mode: false
-          sparse-checkout: "/*\n!/*/\n/.github/actions/setup-desktop-linux-libs/\n/.github/actions/setup-desktop-cargo-cache/\n/.github/actions/save-desktop-cargo-cache/\n/desktop/\n/build/shipped-names.nsh\n/public/fonts/annotation/\n/packages/i18n-app/\n/packages/i18n-core/\n/packages/contracts/\n/scripts/checkDesktopLocales.ts\n/scripts/ci/desktop-cargo-cache.mjs\n/scripts/ci/desktop-test-shards.mjs\n"
+          sparse-checkout: "/*\n!/*/\n/.github/actions/setup-desktop-linux-libs/\n/.github/actions/setup-desktop-cargo-cache/\n/.github/actions/save-desktop-cargo-cache/\n/desktop/\n/build/shipped-names.nsh\n/public/fonts/annotation/\n/packages/i18n-app/\n/packages/i18n-core/\n/packages/contracts/\n/scripts/checkDesktopLocales.ts\n/scripts/ci/desktop-cargo-cache.mjs\n/scripts/cargo-artifacts.mjs\n/scripts/ci/desktop-test-shards.mjs\n"
       - run: echo "BUILD_T0=$(date +%s)" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-desktop-linux-libs
         with: { save-on-main: 'true' }
@@ -1468,7 +1468,7 @@ jobs:
           persist-credentials: false
           filter: blob:none
           sparse-checkout-cone-mode: false
-          sparse-checkout: "/*\n!/*/\n/.github/actions/setup-desktop-linux-libs/\n/desktop/\n/build/shipped-names.nsh\n/public/fonts/annotation/\n/packages/i18n-app/\n/packages/i18n-core/\n/packages/contracts/\n/scripts/ci/desktop-test-shards.mjs\n"
+          sparse-checkout: "/*\n!/*/\n/.github/actions/setup-desktop-linux-libs/\n/desktop/\n/build/shipped-names.nsh\n/public/fonts/annotation/\n/packages/i18n-app/\n/packages/i18n-core/\n/packages/contracts/\n/scripts/cargo-artifacts.mjs\n/scripts/ci/desktop-test-shards.mjs\n"
       - run: echo "LANE_T0=$(date +%s)" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-desktop-linux-libs
       - run: now="$(date +%s)"; echo "SETUP_S=$((now - LANE_T0))" >> "$GITHUB_ENV"; echo "DL_T0=$now" >> "$GITHUB_ENV"

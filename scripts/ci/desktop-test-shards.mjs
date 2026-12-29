@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /** Deterministic sharding, single-build staging, exact-SHA execution, and fail-closed union check for Linux desktop CI. */
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { hashCargoArtifact } from '../cargo-artifacts.mjs';
 
 export const NORMAL_SHARDS = Object.freeze(['shard-1', 'shard-2', 'shard-3', 'shard-4']);
 export const LAYOUT_LANE = 'layout';
@@ -81,7 +81,6 @@ const wr = (/** @type {string} */ p, /** @type {string} */ s) => {
     fs.mkdirSync(path.dirname(p), { recursive: true });
     fs.writeFileSync(p, s);
 };
-export const sha256File = (/** @type {string} */ p) => createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 export const parseTestList = (/** @type {string} */ s) =>
     [...new Set(s.split(/\r?\n/u).flatMap((l) => (l.trim().endsWith(': test') ? [l.trim().slice(0, -6)] : [])))].sort();
 const cpExec = (/** @type {string} */ s, /** @type {string} */ d) => {
@@ -203,7 +202,7 @@ const runLibtest = (exe, names, cwd, th) =>
     });
 
 /** @param {string[]} args */
-function cmdPlan(args) {
+async function cmdPlan(args) {
     const [desktopArg = 'desktop', stageArg = '', ghOut = '', ...jsonFiles] = args;
     const [desktopDir, stageDir] = [path.resolve(desktopArg), path.resolve(stageArg)];
     /** @type {Map<string, {id: string, kind: string, name: string, abs: string, rel: string, test: boolean}>} */
@@ -227,14 +226,14 @@ function cmdPlan(args) {
         return parseTestList(r.stdout);
     };
     const vals = [...bins.values()].sort((x, y) => x.id.localeCompare(y.id));
-    const binaries = vals
-        .filter((b) => b.test)
-        .map((b) => {
-            const ign = new Set(list(b.abs, ['--ignored']));
-            totalIgnored += ign.size;
-            testsByBinary[b.id] = list(b.abs, []).filter((n) => !ign.has(n));
-            return { id: b.id, relPath: b.rel, sha256: sha256File(b.abs) };
-        });
+    const binaries = [];
+    for (const b of vals.filter((entry) => entry.test)) {
+        const ign = new Set(list(b.abs, ['--ignored']));
+        totalIgnored += ign.size;
+        testsByBinary[b.id] = list(b.abs, []).filter((n) => !ign.has(n));
+        const { sha256 } = await hashCargoArtifact(b.abs);
+        binaries.push({ id: b.id, relPath: b.rel, sha256 });
+    }
     const mainBin = binaries.find((b) => b.id === MAIN_BIN_ID);
     const fp = vals.find((h) => !h.test && h.kind === 'example' && h.name === 'fake-provider');
     ok(mainBin && fp, `Missing ${MAIN_BIN_ID} or fake-provider`);
@@ -291,7 +290,7 @@ async function cmdRun(args) {
         ok(bin, `Unknown binary ${binId}`);
         const exe = path.join(desktopDir, String(bin?.relPath));
         fs.chmodSync(exe, 0o755);
-        ok(sha256File(exe) === bin?.sha256, `SHA mismatch for ${binId}`);
+        ok((await hashCargoArtifact(exe)).sha256 === bin?.sha256, `SHA mismatch for ${binId}`);
         const early = binId === MAIN_BIN_ID ? names.filter((n) => EARLY_START_TESTS.includes(n)) : [];
         const rest = names.filter((n) => !early.includes(n));
         const th = early.length > 0 ? Math.max(1, cpus - early.length) : undefined;

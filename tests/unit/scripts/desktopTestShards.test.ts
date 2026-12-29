@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,7 +14,6 @@ import {
     TEST_LANES,
     parseTestList,
     planShards,
-    sha256File,
     verifyReceipts,
 } from '../../../scripts/ci/desktop-test-shards.mjs';
 
@@ -186,7 +186,7 @@ console.log('test result: ok. ' + names.length + ' passed; 0 failed; 0 ignored; 
             const ghOut = path.join(tmp, 'gh.out');
             execFileSync(process.execPath, [script, 'plan', desktopDir, stageDir, ghOut, jsonFile]);
 
-            const mainSha = sha256File(mainExe);
+            const mainSha = createHash('sha256').update(readFileSync(mainExe)).digest('hex');
             expect(readFileSync(ghOut, 'utf8')).toContain(`test_binary_sha256=${mainSha}`);
 
             const receiptsDir = path.join(tmp, 'receipts');
