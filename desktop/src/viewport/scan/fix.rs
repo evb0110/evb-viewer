@@ -21,7 +21,12 @@ impl FixTool {
 
 impl Viewer {
     pub(super) fn scan_fix_page(&mut self, page: u32, cx: &mut Context<Self>) {
-        self.scan_select_page(page, Modifiers::none(), cx);
+        if self.scan.selected.contains(&page) {
+            self.scan_commit_active_numbers(cx);
+            self.scan_finish_selection(page, cx);
+        } else {
+            self.scan_select_page(page, Modifiers::none(), cx);
+        }
         self.scan.settings_tab = SettingsTab::Page;
         self.scan.advanced_open = false;
         self.scan_set_preview_view_mode(PreviewViewMode::Original, cx);
@@ -162,7 +167,7 @@ impl Viewer {
             )
             .when(!held, |el| {
                 el.on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
-                    v.scan_edit_page(|p| p.rotate_to(p.rotation_degrees + 90), cx)
+                    v.scan_edit_selection(|p| p.rotate_to(p.rotation_degrees + 90), cx)
                 }))
             }),
         )
@@ -179,7 +184,8 @@ impl Viewer {
             )
             .when(!held, |el| {
                 el.on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
-                    v.scan_edit_page(|p| p.excluded = !p.excluded, cx)
+                    let skip = !v.scan_options(cx).page_ref(v.scan.page).excluded;
+                    v.scan_edit_selection(|p| p.excluded = skip, cx)
                 }))
             }),
         )

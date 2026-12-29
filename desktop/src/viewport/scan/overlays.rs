@@ -1396,15 +1396,13 @@ impl Viewer {
         let poly = ZonePolygon::rectangle(area.x, area.y, area.w, area.h, rotation);
         let page = self.scan.page;
 
-        // Mixed would whiten the paper around a picture on a colour scan.
-        let picture_mode = if kind == ZoneKind::Picture {
+        // Forcing Color on an automatically colour-preserved scan normalizes its paper.
+        let needs_mixed = kind == ZoneKind::Picture && {
             let options = self.scan_options(cx);
-            match self.scan_preview_output_mode(&options, options.page_ref(page), cx) {
-                Some(OutputMode::Color) => Some(OutputMode::Color),
-                _ => Some(OutputMode::Mixed),
-            }
-        } else {
-            None
+            !matches!(
+                self.scan_preview_output_mode(&options, options.page_ref(page), cx),
+                Some(OutputMode::Color | OutputMode::Mixed)
+            )
         };
         let mut added = None;
         self.scan_edit(
@@ -1412,7 +1410,9 @@ impl Viewer {
                 o.edit_page(page, |p| {
                     added = Some(match kind {
                         ZoneKind::Picture => {
-                            p.output_mode_override = picture_mode;
+                            if needs_mixed {
+                                p.output_mode_override = Some(OutputMode::Mixed);
+                            }
                             p.manual_zones.picture.push(PictureZone {
                                 polygon: poly,
                                 layer: PictureZoneLayer::Painter2,
