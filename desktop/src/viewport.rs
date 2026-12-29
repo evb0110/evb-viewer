@@ -969,8 +969,6 @@ pub struct Viewer {
     zoom_timer: Option<Task<()>>,
     /// Zoom began without a complete old frame: suppress stretched stand-ins until sharp rows arrive.
     zoom_waiting_sharp: bool,
-    /// Last zoom target rolled back for memory limits so Retry can ask again.
-    failed_zoom: Option<FailedZoom>,
     /// The page area in the frame on screen, which a pinch must be over.
     page_hitbox: Option<Hitbox>,
     entry: page_entry::PageEntry,
@@ -1091,26 +1089,6 @@ struct HeldBefore {
 enum HoldKind {
     Turn(bool), // same_page
     Zoom(HeldBefore),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FailedZoomReason {
-    Watchdog,
-    Memory,
-}
-
-type FailedKey = (
-    ((u64, u64), usize, (usize, usize)),
-    (Zoom, (f64, f64), f32),
-    (u16, layout::ViewMode, bool, bool),
-);
-
-#[derive(Clone, Copy)]
-struct FailedZoom {
-    key: FailedKey,
-    target: Zoom,
-    focus: (f64, f64),
-    reason: FailedZoomReason,
 }
 
 struct PageTurnHold {
@@ -1302,7 +1280,6 @@ impl Viewer {
             zoom_settles: None,
             zoom_timer: None,
             zoom_waiting_sharp: false,
-            failed_zoom: None,
             page_hitbox: None,
             entry: Default::default(),
             log,
@@ -2824,7 +2801,6 @@ impl Viewer {
                 || (self.zoom_hold_before().is_some() && self.row() != row_before)
         };
         (self.geometry, self.resize_anchor) = (Some(geometry), None);
-        self.sync_failed_zoom();
         if !reversible || turned {
             self.hold_picture(HoldKind::Turn(false));
         } else {
@@ -2961,7 +2937,6 @@ impl Viewer {
     }
 
     fn clear_page_turn_hold(&mut self) {
-        self.clear_failed_zoom();
         (self.zoom_settles, self.zoom_timer, self.zoom_waiting_sharp) = (None, None, false);
         self.drop_held_frame();
     }
@@ -3034,60 +3009,14 @@ impl Viewer {
         });
     }
 
-    fn failed_key(&self) -> Option<FailedKey> {
-        let d = self.document.as_ref()?;
-        let g = (self.zoom, self.viewport, self.scale_factor);
-        let m = (
-            self.rotation,
-            self.view_mode,
-            self.continuous,
-            self.equalize_widths,
-        );
-        Some((((d.id, d.pages_generation), self.page, self.row()), g, m))
-    }
-
-    fn clear_failed_zoom(&mut self) {
-        let Some(f) = self.failed_zoom.take() else {
-            return;
-        };
-        if f.reason == FailedZoomReason::Watchdog {
-            (self.health.problem, self.health.recovered) = (None, false);
-        } else if self.editor.feedback_state().map(|n| n.key()) == Some("zoom.memoryLimited") {
-            self.editor.feedback_key("");
-        }
-    }
-
-    fn sync_failed_zoom(&mut self) -> Option<FailedZoomReason> {
-        let f = self.failed_zoom?;
-        if self.failed_key() == Some(f.key) {
-            return Some(f.reason);
-        }
-        self.clear_failed_zoom();
-        None
-    }
-
-    fn record_failed_zoom(&mut self, target: Zoom, focus: (f64, f64), reason: FailedZoomReason) {
-        self.clear_failed_zoom();
-        if let Some(key) = self.failed_key() {
-            self.failed_zoom = Some(FailedZoom {
-                key,
-                target,
-                focus,
-                reason,
-            });
-        }
-    }
-
-    fn take_failed_zoom(&mut self, only: Option<FailedZoomReason>) -> Option<(Zoom, (f64, f64))> {
-        let r = self.sync_failed_zoom()?;
-        let f = self.failed_zoom.filter(|_| only.is_none_or(|w| r == w))?;
-        self.clear_failed_zoom();
-        Some((f.target, f.focus))
-    }
-
     fn zoom_to(&mut self, zoom: Zoom, focus: (f64, f64)) {
         self.editor.note_tooltip.dismiss_on_viewport_change();
-        self.clear_failed_zoom();
+        if matches!(
+            self.editor.feedback_state().map(|n| n.key()),
+            Some("zoom.memoryLimited" | "errors.file.renderFailedDescription")
+        ) {
+            self.editor.feedback_key("");
+        }
         (self.zoom_settles, self.zoom_timer) = (None, None);
         match (zoom, self.geometry.clone()) {
             (Zoom::Manual(_), Some(current)) => {
@@ -3166,7 +3095,6 @@ impl Viewer {
         let Some(before) = self.zoom_hold_before().cloned() else {
             return false;
         };
-        let target = self.zoom;
         let hold = self.page_turn_hold.take().expect("checked");
         (self.zoom_settles, self.zoom_timer, self.zoom_waiting_sharp) = (None, None, false);
         self.set_current_page(before.page);
@@ -3200,20 +3128,12 @@ impl Viewer {
         }
         self.retire_unowned(hold.frame.images);
         if memory_limited {
-            self.record_failed_zoom(target, before.focus, FailedZoomReason::Memory);
             self.editor.feedback_key("zoom.memoryLimited");
             if let Some(cx) = cx {
                 cx.notify();
             }
         }
         true
-    }
-
-    pub(in crate::viewport) fn retry_failed_zoom(&mut self, cx: &mut Context<Self>) {
-        if let Some((zoom, focus)) = self.take_failed_zoom(None) {
-            self.zoom_to(zoom, focus);
-            cx.notify();
-        }
     }
 
     fn centre(&self) -> (f64, f64) {
@@ -3272,7 +3192,6 @@ impl Viewer {
     }
 
     fn land(&mut self, page: usize, place: impl FnOnce(&mut Self)) {
-        self.clear_failed_zoom();
         let previous = self.page;
         self.set_current_page(page);
         place(self);
@@ -4181,7 +4100,6 @@ impl Viewer {
         if self.continuous {
             self.set_current_page(self.indicated_page(&geometry, self.scroll));
         }
-        self.sync_failed_zoom();
         geometry
     }
 
@@ -11271,7 +11189,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn zoom_memory_limit_keeps_old_sharp_zoom_notifies_and_retries(cx: &mut gpui::TestAppContext) {
+    fn zoom_memory_limit_keeps_old_sharp_zoom_until_the_next_zoom(cx: &mut gpui::TestAppContext) {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let mut generation = 1;
@@ -11308,7 +11226,7 @@ mod tests {
                 .saturating_sub(viewer.ledger.used() + 1024);
             let hog = other_window.reserve_required(hog_bytes);
 
-            // Zooming to 4.0x cannot coexist -> rolls back to sharp 1.0x, notifies, stores Retry.
+            // Zooming to 4.0x cannot coexist -> rolls back to sharp 1.0x, and notifies.
             viewer.zoom_to(Zoom::Manual(4.0), viewer.centre());
             let rolled = viewer.prepare(bounds, 2.0, false, cx);
             assert_eq!(viewer.zoom, Zoom::Manual(1.0));
@@ -11318,17 +11236,11 @@ mod tests {
                 viewer.editor.feedback_state().map(|n| n.key()),
                 Some("zoom.memoryLimited")
             );
-            assert_eq!(
-                viewer.failed_zoom.map(|f| f.target),
-                Some(Zoom::Manual(4.0))
-            );
-
-            // Once the other window releases its memory, Retry succeeds and switches cleanly.
+            // Zoom again once the other window releases its memory.
             other_window.release(hog);
             drop(other_window);
-            viewer.retry_failed_zoom(cx);
+            viewer.zoom_to(Zoom::Manual(4.0), viewer.centre());
             assert_eq!(viewer.zoom, Zoom::Manual(4.0));
-            assert!(viewer.failed_zoom.is_none());
             assert!(viewer.editor.feedback_state().is_none());
             let during = viewer.prepare(bounds, 2.0, false, cx);
             assert_eq!(shown(&during), old_1x);
@@ -12212,10 +12124,6 @@ mod tests {
                 layout::ViewMode::Facing,
                 "full memory pool must not roll back a Facing layout switch"
             );
-            assert!(
-                viewer.failed_zoom.is_none(),
-                "layout switch must not record a zoom-only Retry on memory pressure"
-            );
             assert!(!viewer.restore_zoom_hold(true, Some(cx)));
             assert_eq!(viewer.view_mode, layout::ViewMode::Facing);
 
@@ -12233,7 +12141,7 @@ mod tests {
             assert_eq!(viewer.view_mode, layout::ViewMode::Facing);
             assert!(!facing_frame.images.is_empty());
 
-            // 2. Switch continuous -> paged under a full memory pool: bounded Turn(false), no failed_zoom.
+            // 2. Switch continuous -> paged under a full memory pool: bounded Turn(false).
             let hog_bytes2 = pool
                 .policy()
                 .pool_bytes()
@@ -12253,7 +12161,6 @@ mod tests {
             );
             let _ = viewer.prepare(bounds, 2.0, false, cx);
             assert!(!viewer.continuous);
-            assert!(viewer.failed_zoom.is_none());
 
             other.release(hog2);
             let _ = viewer.prepare(bounds, 2.0, false, cx);
