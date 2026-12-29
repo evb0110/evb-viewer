@@ -2,7 +2,7 @@
 //! reading positions and Clear History, and publish a read-only view to the UI.
 use super::{App, Path, PathBuf, ReadingView, Recent, Session, oneshot};
 use crate::jobs::files;
-use crate::workspace::recent::{Availability, Entry, LIMIT, availability as look_up};
+use crate::workspace::recent::{Availability, Entry, LIMIT, availability as look_up, version};
 use futures::{FutureExt, StreamExt, channel::mpsc, future::Fuse};
 use std::{
     collections::{HashMap, HashSet},
@@ -10,8 +10,20 @@ use std::{
     time::Duration,
 };
 
-/// How long removing the unavailable files waits for their drives. A file without an answer stays.
+/// A slow drive must not hold up later requests, including Clear and Flush.
 const CHECK_LIMIT: Duration = Duration::from_secs(3);
+
+async fn lookup<T: Send + 'static>(
+    path: &Path,
+    executor: &gpui::BackgroundExecutor,
+    read: fn(&Path) -> Option<T>,
+) -> Option<T> {
+    let path = path.to_owned();
+    futures::select_biased! {
+        result = files::run(path.clone(), executor, move || read(&path)).fuse() => result,
+        () = executor.timer(CHECK_LIMIT).fuse() => None,
+    }
+}
 
 enum Request {
     Opened(PathBuf),
@@ -102,26 +114,26 @@ impl History {
                         }
                     };
                     let Some(job) = job else { break };
-                    // The list needs the size and time of these files, and its other changes wait here.
-                    if let Request::Opened(path) | Request::Position(path, ..) = &job
-                        && !files::answers(path, CHECK_LIMIT, &executor).await
-                    {
-                        continue;
-                    }
                     match job {
-                        Request::Opened(path) => match recent.opened(&path) {
-                            Ok(true) => {
-                                // This open is newer evidence than the in-flight scan.
-                                pending.remove(path.to_string_lossy().as_ref());
+                        Request::Opened(path) => {
+                            let now = lookup(&path, &executor, version).await;
+                            match recent.opened_at(&path, now) {
+                                Ok(true) => {
+                                    pending.remove(path.to_string_lossy().as_ref());
+                                }
+                                Ok(false) => continue,
+                                Err(error) => {
+                                    stderr_line!("Cannot update recent files: {error}");
+                                    continue;
+                                }
                             }
-                            Ok(false) => continue,
-                            Err(error) => {
-                                stderr_line!("Cannot update recent files: {error}");
-                                continue;
-                            }
-                        },
+                        }
                         Request::Position(path, left, view) => {
-                            match recent.remember(&path, &left, view) {
+                            let now = lookup(&path, &executor, |p| {
+                                crate::store::witness::path_fact(p).ok().flatten()
+                            })
+                            .await;
+                            match recent.remember_at(&path, &left, view, now) {
                                 Ok(false) => continue,
                                 Ok(true) => {}
                                 Err(error) => {
