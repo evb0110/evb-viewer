@@ -32,6 +32,7 @@ use serde_json::json;
 use std::{collections::BTreeSet, sync::Arc};
 
 mod controls;
+mod fix;
 mod foot;
 #[cfg(test)]
 mod foot_tests;
@@ -153,19 +154,13 @@ impl Side {
     }
 }
 
-/// Which pages the Page section's controls edit (PR-S06).
+/// The one tool with handles on the original.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub(super) enum EditScope {
-    #[default]
-    Page,
-    Selected,
-}
-
-/// Active zone drawing tool on the Original view (PR-S08).
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub(super) enum ZoneToolMode {
+pub(super) enum FixTool {
     #[default]
     Off,
+    Crop,
+    Fold,
     Picture,
     Fill,
 }
@@ -344,12 +339,11 @@ pub(super) struct Drag {
     pub(super) now: Area,
 }
 
-/// An in-progress spread cutter drag on the Original or Cleaned view (PR-S07).
+/// An in-progress spread cutter drag on the original.
 pub(super) struct CutterDrag {
     pub(super) source: Option<Arc<Rendered>>,
-    pub(super) original: bool,
     pub(super) split: Option<crate::scan::settings::Split>,
-    /// Signed pixels per source width at the press, negative on a mirrored spread.
+    /// Pixels per source width at the press.
     pub(super) span: f32,
     pub(super) start_x: f64,
     pub(super) now_x: f64,
@@ -411,7 +405,7 @@ pub(super) enum PreviewViewMode {
     Original,
 }
 
-/// Active tab of the right-hand settings panel (`ScanCleanupSettingsPanel.vue`).
+/// Advanced edits the whole document. Fix this page edits one scan.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) enum SettingsTab {
     #[default]
@@ -425,17 +419,13 @@ pub(super) struct Workspace {
     /// User-resized widths matching Stable (`useScanCleanupPanelWidths.ts`).
     page_list_width: f32,
     settings_width: f32,
-    /// Output half highlighted for crop inspection ("Check crop").
-    crop_focus: Option<Half>,
     page: u32,
     /// Active preview mode (`Cleaned` vs `Original`) and temporary Hold-C original peek.
     preview_view_mode: PreviewViewMode,
     compare_original_held: bool,
-    /// Whether the manual zone editor bar/overlay is toggled on.
-    zone_editing: bool,
     /// Whether the cleaned preview draws the dashed margin boundary guide.
     margin_boundary_visible: bool,
-    /// Active Settings panel tab (`Document` vs `Page`).
+    /// Which editor owns the panel and the controls on the stage.
     settings_tab: SettingsTab,
     settings_reset_shown: bool,
     /// Whether all four document/page margin inputs stay linked.
@@ -449,12 +439,10 @@ pub(super) struct Workspace {
     preview_ui: preview::PreviewUiState,
     /// Settings-panel-private GPUI control entities owned by `controls.rs`.
     controls_ui: Option<controls::ScanControlsUi>,
-    /// Selected 1-based page numbers for multi-page bulk editing (PR-S06).
+    /// Selected 1-based page numbers for cleanup and explicit copying.
     selected: SelectedPages,
     /// Anchor page for Shift+click range selection.
     anchor: Option<u32>,
-    /// Active scope for per-page controls.
-    scope: EditScope,
     /// Background-loaded scan preview keyed by `(Key, preview_retry)`.
     pub(in crate::viewport) preview: Kept<(Key, u64), ScanPreview>,
     /// Monotonic retry counter so clicking Retry asks `Kept` for a fresh render
@@ -476,8 +464,7 @@ pub(super) struct Workspace {
     /// In-progress spread cutter drag on the Original view (PR-S07).
     cutter_drag: Option<CutterDrag>,
     /// Active manual zone tool mode, layer, selection and draft drag (PR-S08).
-    zone_mode: ZoneToolMode,
-    zone_layer: PictureZoneLayer,
+    fix_tool: FixTool,
     selected_zone: Option<SelectedZone>,
     zone_drag: Option<ZoneDrag>,
     /// The keyboard's handles over the shown preview.
@@ -512,11 +499,9 @@ impl Default for Workspace {
             focus: None,
             page_list_width: PAGE_LIST_DEFAULT,
             settings_width: SETTINGS_WIDTH_DEFAULT,
-            crop_focus: None,
             page: 0,
             preview_view_mode: PreviewViewMode::default(),
             compare_original_held: false,
-            zone_editing: false,
             margin_boundary_visible: false,
             settings_tab: SettingsTab::Document,
             settings_reset_shown: false,
@@ -527,7 +512,6 @@ impl Default for Workspace {
             controls_ui: None,
             selected: SelectedPages::default(),
             anchor: None,
-            scope: EditScope::Page,
             preview: Kept::new(),
             preview_retry: 0,
             raw_cache: LruCache::new(),
@@ -538,8 +522,7 @@ impl Default for Workspace {
             detail: Kept::new(),
             drag: None,
             cutter_drag: None,
-            zone_mode: ZoneToolMode::Off,
-            zone_layer: PictureZoneLayer::Painter2,
+            fix_tool: FixTool::Off,
             selected_zone: None,
             zone_drag: None,
             handles: Vec::new(),
@@ -926,10 +909,8 @@ impl Viewer {
     ) {
         self.scan_cancel_drag();
         self.scan.preview_view_mode = mode;
-        self.scan.crop_focus = None;
-        if mode == PreviewViewMode::Cleaned && self.scan.zone_editing {
-            self.scan_close_zones();
-        }
+        self.scan.fix_tool = FixTool::Off;
+        self.scan.selected_zone = None;
         cx.notify();
     }
 
@@ -987,35 +968,18 @@ impl Viewer {
         selected
     }
 
-    /// Explicit 1-based pages edited by the Page tab (`pageTabPageNumbers` in Stable).
-    fn scan_scope_pages(&self) -> Vec<u32> {
-        match self.scan.scope {
-            EditScope::Selected => self.scan_selected_pages(),
-            EditScope::Page => {
-                let selected = self.scan_selected_pages();
-                if selected.len() >= 2 {
-                    selected
-                } else {
-                    vec![self.scan.page.clamp(1, self.scan_page_count())]
-                }
-            }
+    fn scan_edit_selection(&mut self, edit: impl FnMut(&mut PageOverride), cx: &mut Context<Self>) {
+        if self.scan.selected.contains(&self.scan.page) {
+            let pages = self.scan_selected_pages();
+            self.scan_edit(|o| o.edit_pages(pages, edit), cx);
+        } else {
+            self.scan_edit_page(edit, cx);
         }
     }
 
-    /// Effective `PageOverride`s across the active scope for mixed-value display.
-    fn scan_scope_overrides(&self, options: &Options) -> Vec<PageOverride> {
-        self.scan_scope_pages()
-            .into_iter()
-            .map(|p| options.page(p))
-            .collect()
-    }
-
-    fn scan_edit_scope(&mut self, mut edit: impl FnMut(&mut PageOverride), cx: &mut Context<Self>) {
-        let pages = self.scan_scope_pages();
-        self.scan_edit(
-            |options| options.edit_pages(pages.iter().copied(), &mut edit),
-            cx,
-        );
+    fn scan_edit_page(&mut self, edit: impl FnOnce(&mut PageOverride), cx: &mut Context<Self>) {
+        let page = self.scan.page;
+        self.scan_edit(|o| o.edit_page(page, edit), cx);
     }
 
     /// Cancels in-progress scan workspace gestures and clears preview hit targets
@@ -1025,10 +989,8 @@ impl Viewer {
         self.scan.cutter_drag = None;
         self.scan.zone_drag = None;
         self.scan.selected_zone = None;
-        self.scan.crop_focus = None;
         self.scan.output_bounds.clear();
         self.scan.image = None;
-        self.scan.preview_ui.cleaned_cutter = None;
         self.scan.preview_ui.pan_drag = None;
         self.scan.measured = None;
     }
@@ -1098,9 +1060,6 @@ impl Viewer {
                 self.scan.page = next_page;
                 self.scan.selected.replace(next_selected);
                 self.scan.anchor = next_anchor;
-                if self.scan.scope == EditScope::Selected && self.scan.selected.len() < 2 {
-                    self.scan.scope = EditScope::Page;
-                }
             }
             Ok(None) => {
                 let next_page = self.scan.page.clamp(1, max_page);
@@ -1116,7 +1075,6 @@ impl Viewer {
                 self.scan.page = next_page;
                 self.scan.selected.replace(BTreeSet::from([next_page]));
                 self.scan.anchor = Some(next_page);
-                self.scan.scope = EditScope::Page;
             }
         }
         self.scan.retire_pending();
@@ -1205,6 +1163,7 @@ impl Viewer {
             "end" => self.scan_page_to(self.scan_page_count(), cx),
             "pagedown" => self.scan_page_to(self.scan.page + 1, cx),
             "pageup" => self.scan_page_to(self.scan.page.saturating_sub(1), cx),
+            "escape" if self.scan.settings_tab == SettingsTab::Page => self.scan_done(cx),
             "escape" => self.close_scan(window, cx),
             _ => return false,
         }
@@ -1424,11 +1383,10 @@ impl Viewer {
         self.scan.page_list_width = page_list_w;
         self.scan.settings_width = settings_w;
 
-        let crop_focus = self.scan.crop_focus;
         let rail = self.scan.advanced_open.then(|| self.scan_rail(&theme, cx));
         let pages = (self.scan_page_count() > 1).then(|| self.scan_page_list(&theme, cx));
         self.scan_sync_handles(window, cx);
-        let preview = self.scan_preview(&theme, crop_focus, window, cx);
+        let preview = self.scan_preview(&theme, window, cx);
 
         let (page_list_max, settings_max) = self.scan_panel_limits();
         let entity = cx.entity();
@@ -1652,7 +1610,6 @@ fn summary_text(
 #[cfg(test)]
 mod tests {
     use super::{
-        controls::{ScopeValue, resolve_mixed},
         overlays::{MIN_BOX, clamp_split_x, zone_bounds_from_drag},
         preview::{
             PREVIEW_ZOOM_FIT, PREVIEW_ZOOM_MAX, PREVIEW_ZOOM_MIN, clamp_preview_pan,
@@ -1814,25 +1771,6 @@ mod tests {
         let line = summary_text(&summary, false, &strings);
         assert!(line.contains("1, 3"), "{line}");
         assert!(summary.lost_source_content());
-    }
-
-    #[test]
-    fn resolve_mixed_treats_none_as_a_real_value() {
-        assert_eq!(resolve_mixed(std::iter::empty::<u16>()), ScopeValue::Empty);
-        assert_eq!(
-            resolve_mixed([None::<OutputMode>, None]),
-            ScopeValue::Uniform(None)
-        );
-        assert_eq!(
-            resolve_mixed([None, Some(OutputMode::Color)]),
-            ScopeValue::Mixed
-        );
-        assert_eq!(
-            resolve_mixed([Some(OutputMode::Bw), None]),
-            ScopeValue::Mixed
-        );
-        assert_eq!(resolve_mixed([90u16, 90, 90]), ScopeValue::Uniform(90));
-        assert_eq!(resolve_mixed([0u16, 90]), ScopeValue::Mixed);
     }
 
     #[test]
@@ -2317,6 +2255,7 @@ mod tests {
                         button: MouseButton::Left,
                         ..Default::default()
                     };
+                    viewer.scan.fix_tool = FixTool::Fold;
                     assert_eq!(viewer.scan_press(&press, cx), !held, "{state:?}");
                     assert_eq!(viewer.scan.cutter_drag.take().is_some(), !held, "{state:?}");
                 });
@@ -2504,26 +2443,6 @@ mod tests {
         let advanced = cx.debug_bounds("scan-advanced").unwrap();
         cx.simulate_click(advanced.center(), Modifiers::none());
         cx.run_until_parked();
-        let settings_before = cx.debug_bounds("scan-settings").unwrap();
-        let page_tab = cx.debug_bounds("scan-settings-tabs-1").unwrap();
-        let doc_tab = cx.debug_bounds("scan-settings-tabs-0").unwrap();
-        cx.simulate_click(page_tab.center(), Modifiers::none());
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert_eq!(
-            view.read_with(cx, |v, _| v.scan.settings_tab),
-            SettingsTab::Page
-        );
-        assert_eq!(cx.debug_bounds("scan-settings").unwrap(), settings_before);
-
-        cx.simulate_click(doc_tab.center(), Modifiers::none());
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert_eq!(
-            view.read_with(cx, |v, _| v.scan.settings_tab),
-            SettingsTab::Document
-        );
-
         super::foot_tests::preview(&view, cx);
         // 2. Preview compare toggle (Original | Cleaned) and zoom buttons without header shift.
         let zoom_in = cx.debug_bounds("scan-zoomin").unwrap();
@@ -2824,6 +2743,7 @@ mod tests {
                     button: MouseButton::Left,
                     ..Default::default()
                 };
+                viewer.scan.fix_tool = FixTool::Fold;
                 assert!(viewer.scan_press(&press, cx));
                 viewer.scan_move(
                     &MouseMoveEvent {
@@ -2846,9 +2766,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cutter_press_under_4px_records_nothing_in_original_and_cleaned_views(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn cutter_press_under_4px_records_nothing_on_the_fold(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("scan-cutter-threshold", cx);
         cx.update(|window, cx| {
@@ -2868,6 +2786,7 @@ mod tests {
                     button: MouseButton::Left,
                     ..Default::default()
                 };
+                viewer.scan.fix_tool = FixTool::Fold;
                 assert!(viewer.scan_press(&press_orig, cx));
                 viewer.scan_move(
                     &MouseMoveEvent {
@@ -2897,48 +2816,6 @@ mod tests {
                     .manual_split
                     .expect("drag >= 4px records manual_split in Original view");
                 assert!((split.x_normalized - 0.55).abs() < 0.002);
-
-                // Reset and test Cleaned view.
-                viewer.scan_edit(|o| o.edit_page(1, |p| p.manual_split = None), cx);
-                let left_sheet = Bounds::new(point(px(100.), px(50.)), size(px(190.), px(300.)));
-                let right_sheet = Bounds::new(point(px(310.), px(50.)), size(px(190.), px(300.)));
-                viewer.scan.preview_ui.stage_bounds = Some(orig_bounds);
-                viewer.scan.preview_ui.cleaned_cutter =
-                    overlays::CutterLine::for_cleaned_spread(left_sheet, right_sheet, None);
-
-                let press_clean = MouseDownEvent {
-                    position: point(px(301.), px(150.)),
-                    button: MouseButton::Left,
-                    ..Default::default()
-                };
-                assert!(viewer.scan_cleaned_cutter_press(&press_clean, cx));
-                assert!(viewer.scan_cleaned_cutter_move(
-                    &MouseMoveEvent {
-                        position: point(px(304.), px(150.)),
-                        pressed_button: Some(MouseButton::Left),
-                        ..Default::default()
-                    },
-                    cx,
-                ));
-                assert!(viewer.scan_cleaned_cutter_release(cx));
-                assert_eq!(viewer.scan_options(cx).page(1).manual_split, None);
-
-                assert!(viewer.scan_cleaned_cutter_press(&press_clean, cx));
-                assert!(viewer.scan_cleaned_cutter_move(
-                    &MouseMoveEvent {
-                        position: point(px(281.), px(150.)),
-                        pressed_button: Some(MouseButton::Left),
-                        ..Default::default()
-                    },
-                    cx,
-                ));
-                assert!(viewer.scan_cleaned_cutter_release(cx));
-                let split = viewer
-                    .scan_options(cx)
-                    .page(1)
-                    .manual_split
-                    .expect("drag >= 4px records manual_split in Cleaned view");
-                assert!((split.x_normalized - 0.45).abs() < 0.002);
             });
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -2948,41 +2825,13 @@ mod tests {
     fn cleaned_spread_has_separate_sheets_and_divider_stays_within_sheet_and_stage() {
         let stage = Bounds::new(point(px(20.), px(40.)), size(px(800.), px(600.)));
         let sizes = [(500.0_f32, 700.0_f32), (500.0_f32, 700.0_f32)];
-        let (_, union, halves) = preview::fit_cleaned_spread(stage, &sizes, 1.0, (0.0, 0.0));
+        let (_, _, halves) = preview::fit_cleaned_spread(stage, &sizes, 1.0, (0.0, 0.0));
         assert_eq!(halves.len(), 2);
         let (left, right) = (halves[0], halves[1]);
         assert!(
             right.left() - left.right() >= px(16.0),
             "spread halves must be separate sheets with a gap: left={left:?}, right={right:?}"
         );
-        let line = overlays::CutterLine::for_cleaned_spread(left, right, None)
-            .expect("divider line for 2-half spread");
-        assert!(
-            line.x > left.right() && line.x < right.left(),
-            "divider must stand inside the gap: x={:?}, left.right={:?}, right.left={:?}",
-            line.x,
-            left.right(),
-            right.left()
-        );
-        assert_eq!(line.top, union.top());
-        assert_eq!(line.bottom, union.bottom());
-        assert!(line.top >= stage.top() && line.bottom <= stage.bottom());
-
-        // Zero overhang: hit_test rejects points just above or below the sheet edges.
-        assert!(line.hit_test(stage, point(line.x, line.top + px(1.0))));
-        assert!(!line.hit_test(stage, point(line.x, line.top - px(1.0))));
-        assert!(!line.hit_test(stage, point(line.x, line.bottom + px(1.0))));
-
-        // Zoomed in past stage edges: clipped_to keeps the divider strictly inside the stage.
-        let (_, _, zoomed_halves) = preview::fit_cleaned_spread(stage, &sizes, 2.0, (0.0, 0.0));
-        let zoomed_line =
-            overlays::CutterLine::for_cleaned_spread(zoomed_halves[0], zoomed_halves[1], None)
-                .unwrap();
-        let (clipped_top, clipped_bottom) = zoomed_line.clipped_to(stage).unwrap();
-        assert!(clipped_top >= stage.top() && clipped_bottom <= stage.bottom());
-        assert!(!zoomed_line.hit_test(stage, point(zoomed_line.x, stage.bottom() + px(2.0))));
-
-        // Original view uses the same CutterLine contract with zero overhang.
         let orig = Bounds::new(point(px(100.), px(60.)), size(px(500.), px(400.)));
         let orig_line = overlays::CutterLine::for_original(orig, 0.5).unwrap();
         assert_eq!(orig_line.top, orig.top());
@@ -3538,6 +3387,7 @@ mod tests {
                     click_count: 1,
                     first_mouse: false,
                 };
+                viewer.scan.fix_tool = FixTool::Crop;
                 assert!(viewer.scan_press(&press, cx));
                 viewer.scan_move(
                     &gpui::MouseMoveEvent {
@@ -3651,7 +3501,7 @@ mod tests {
                 viewer.scan_edit(|options| options.crop = false, cx);
                 assert!(!viewer.scan_press(&press, cx));
                 viewer.scan_edit(|options| options.crop = true, cx);
-                viewer.scan.zone_editing = true;
+                viewer.scan.fix_tool = FixTool::Off;
                 assert!(!viewer.scan_press(&press, cx));
                 assert!(viewer.scan.drag.is_none());
             });
@@ -3719,7 +3569,7 @@ mod tests {
         cx.simulate_keystrokes("down space down down space down down down space");
         cx.update(|_, cx| {
             view.update(cx, |v, cx| {
-                assert_eq!(v.scan_scope_pages(), vec![2, 4, 7]);
+                assert_eq!(v.scan_selected_pages(), vec![2, 4, 7]);
                 assert_eq!(v.scan.page, 7);
                 assert!(!v.scan_options(cx).page(7).excluded);
             })
@@ -3729,7 +3579,7 @@ mod tests {
         cx.read(|cx| {
             let v = view.read(cx);
             assert_eq!(v.scan.page, 5);
-            assert_eq!(v.scan_scope_pages(), vec![5, 6]);
+            assert_eq!(v.scan_selected_pages(), vec![5, 6]);
         });
         cx.simulate_keystrokes("space");
         cx.read(|cx| assert_eq!(view.read(cx).scan.selected, BTreeSet::from([6])));
@@ -3762,8 +3612,8 @@ mod tests {
                     layout: (LayoutMode::Auto, PageLayout::Auto, None),
                 }));
                 v.scan.preview_view_mode = PreviewViewMode::Original;
-                v.scan.zone_editing = true;
-                v.scan.zone_mode = ZoneToolMode::Picture;
+                v.scan.settings_tab = SettingsTab::Page;
+                v.scan.fix_tool = FixTool::Picture;
                 cx.notify();
             });
         });
@@ -3787,9 +3637,9 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        let picture = cx.read(|cx| text(cx, "scanCleanup.zones.picture"));
-        tab_to(&picture, cx);
-        cx.simulate_keystrokes("right");
+        let erase = cx.read(|cx| text(cx, "scanCleanup.pages.repair.erase"));
+        tab_to(&erase, cx);
+        super::foot_tests::press_enter(cx);
         tab_to(&editor, cx);
         cx.simulate_keystrokes("enter");
         let (x, y, w, h) = zones(cx).fill[0].bounds().unwrap();
@@ -3856,8 +3706,8 @@ mod tests {
                 viewer.toggle_scan(window, cx);
                 show_spread(viewer, cx);
                 viewer.scan.preview_view_mode = PreviewViewMode::Original;
-                viewer.scan.zone_editing = true;
-                viewer.scan.zone_mode = ZoneToolMode::Picture;
+                viewer.scan.settings_tab = SettingsTab::Page;
+                viewer.scan.fix_tool = FixTool::Picture;
                 viewer.scan_edit(
                     |o| {
                         o.crop = true;
@@ -3929,6 +3779,13 @@ mod tests {
             assert!(viewer.scan_open() && viewer.scan_focused(window));
         });
 
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.scan.fix_tool = FixTool::Fold;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
         let cutter = name("scanCleanup.preview.cutter", &[], cx);
         tab_to(&cutter, cx);
         cx.simulate_keystrokes("right shift-left");
@@ -3944,7 +3801,7 @@ mod tests {
         // The content box belongs to the source page, in the default output mode too.
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.scan_close_zones();
+                viewer.scan.fix_tool = FixTool::Crop;
                 show_spread(viewer, cx);
             })
         });
@@ -3965,20 +3822,8 @@ mod tests {
         near(area.width_normalized, 0.405);
         near(area.height_normalized, 0.8);
 
-        // On the cleaned pages the cut goes the way it moves on screen, also right to left.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
-                viewer.scan_edit(
-                    |o| o.reading_order = crate::scan::settings::ReadingOrder::Rtl,
-                    cx,
-                );
-            });
-        });
+        cx.update(|_, cx| view.update(cx, |v, cx| v.scan_done(cx)));
         cx.run_until_parked();
-        tab_to(&cutter, cx);
-        cx.simulate_keystrokes("right");
-        near(page(cx).manual_split.unwrap().x_normalized, 0.45);
         let offered = cx.read(|cx| {
             let handles = &view.read(cx).scan.handles;
             handles.iter().filter(|handle| handle.is_box()).count()
@@ -3988,7 +3833,8 @@ mod tests {
         // A zoomed preview scrolls to the handle that gets the keyboard.
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                viewer.scan_fix_page(1, cx);
+                viewer.scan.fix_tool = FixTool::Crop;
                 show_spread(viewer, cx);
                 viewer.scan_set_zoom(4.0, cx);
             });
@@ -4034,6 +3880,8 @@ mod tests {
             });
         }
 
+        tab_to(&name("scanCleanup.pages.repair.fold", &[], cx), cx);
+        super::foot_tests::press_enter(cx);
         tab_to(&cutter, cx);
         for (key, presses) in [("shift-left", 6), ("shift-right", 12)] {
             for _ in 0..presses {
@@ -4065,8 +3913,8 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
                 viewer.scan.preview_view_mode = PreviewViewMode::Original;
-                viewer.scan.zone_editing = true;
-                viewer.scan.zone_mode = ZoneToolMode::Picture;
+                viewer.scan.settings_tab = SettingsTab::Page;
+                viewer.scan.fix_tool = FixTool::Picture;
                 // 400x400 painted original starting at (100, 100) so 100 px = 0.25 normalized.
                 viewer.scan.image = Some(Bounds::new(
                     point(px(100.), px(100.)),
@@ -4190,8 +4038,8 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
                 viewer.scan.preview_view_mode = PreviewViewMode::Original;
-                viewer.scan.zone_editing = true;
-                viewer.scan.zone_mode = ZoneToolMode::Picture;
+                viewer.scan.settings_tab = SettingsTab::Page;
+                viewer.scan.fix_tool = FixTool::Picture;
                 let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
                     source: None,
@@ -4315,9 +4163,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn rtl_cleaned_view_shows_right_half_first_and_mirrors_cleaned_cutter_drag(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn rtl_cleaned_view_shows_right_half_first_without_a_cutter(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("scan-rtl-cleaned-order", cx);
         cx.update(|window, cx| {
@@ -4421,48 +4267,13 @@ mod tests {
                     right_rect.right() < left_rect.left(),
                     "RTL Cleaned view must place Right sheet left of Left sheet: right={right_rect:?} left={left_rect:?}"
                 );
-                // Dragging the Cleaned divider rightward in RTL widens the Right sheet (on the
-                // left side of screen), so physical `manual_split` must decrease below 0.5.
-                let cutter = overlays::CutterLine::for_cleaned_spread(rects[0], rects[1], None).unwrap();
-                viewer.scan.preview_ui.stage_bounds = Some(stage);
-                viewer.scan.preview_ui.cleaned_cutter = Some(cutter);
-                let press = gpui::MouseDownEvent {
-                    button: MouseButton::Left,
-                    position: point(cutter.x, cutter.top + px(50.)),
-                    modifiers: gpui::Modifiers::none(),
-                    click_count: 1,
-                    first_mouse: false,
-                };
-                assert!(viewer.scan_cleaned_cutter_press(&press, cx));
-                let drag_px = f32::from(cutter.span_width) * 0.10;
-                assert!(viewer.scan_cleaned_cutter_move(
-                    &gpui::MouseMoveEvent {
-                        position: point(cutter.x + px(drag_px), cutter.top + px(50.)),
-                        pressed_button: Some(MouseButton::Left),
-                        modifiers: gpui::Modifiers::none(),
-                    },
-                    cx,
-                ));
-                assert!(viewer.scan_cleaned_cutter_release(cx));
-                let split = viewer
-                    .scan_options(cx)
-                    .page(1)
-                    .manual_split
-                    .expect("expected manual split after RTL Cleaned divider drag")
-                    .x_normalized;
-                assert!(
-                    (split - 0.4).abs() < 1e-3,
-                    "dragging Cleaned divider right by 10% in RTL should set split ~0.40, got {split}"
-                );
             });
         });
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
-    fn zone_editor_shows_mixed_note_for_resolved_auto_and_switches_in_one_undo(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn keeping_a_picture_switches_output_in_one_undo(cx: &mut gpui::TestAppContext) {
         use crate::scan::job;
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("scan-zone-mixed-auto", cx);
@@ -4470,60 +4281,70 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
                 let shared = viewer.shared().cloned().unwrap();
-                shared.update(cx, |doc, _| {
-                    let basis = job::Basis {
-                        input: dir.join("sample.pdf"),
-                        generation: doc.generation,
-                        file_revision: None,
-                        copy_of: None,
-                    };
-                    let detection = doc.scan.options.detection_signature();
-                    let serial = doc.scan.begin(basis.clone(), 1).serial;
-                    assert!(doc.scan.settle(
-                        serial,
-                        Ok(job::Records::for_test(
-                            &dir,
-                            basis,
-                            detection,
-                            vec![job::PageRecord {
-                                page: 1,
-                                layout: Layout::Single,
-                                confidence: 0.95,
-                                recommended: Some(OutputMode::Grayscale),
-                                reason: None,
-                                rotation: 0,
-                                content: Default::default(),
-                                cut: None,
-                                conflict: false,
-                                cohort_conflict: None,
-                                decision_basis: None,
-                                text_axis_sideways: false,
-                                suggested_keep_half: None,
-                                alternate_view: false,
-                            }],
-                        ))
-                    ));
-                });
-                let options = viewer.scan_options(cx);
-                assert_eq!(options.output_mode, OutputMode::Auto);
-                let own = options.page(1);
-                assert_eq!(
-                    viewer.scan_preview_output_mode(&options, &own, cx),
-                    Some(OutputMode::Grayscale)
-                );
+                for (recommended, expected) in [
+                    (OutputMode::Grayscale, Some(OutputMode::Mixed)),
+                    (OutputMode::Color, None),
+                ] {
+                    shared.update(cx, |doc, _| {
+                        let basis = job::Basis {
+                            input: dir.join("sample.pdf"),
+                            generation: doc.generation,
+                            file_revision: None,
+                            copy_of: None,
+                        };
+                        let detection = doc.scan.options.detection_signature();
+                        let serial = doc.scan.begin(basis.clone(), 1).serial;
+                        assert!(doc.scan.settle(
+                            serial,
+                            Ok(job::Records::for_test(
+                                &dir,
+                                basis,
+                                detection,
+                                vec![job::PageRecord {
+                                    page: 1,
+                                    layout: Layout::Single,
+                                    confidence: 0.95,
+                                    recommended: Some(recommended),
+                                    reason: None,
+                                    rotation: 0,
+                                    content: Default::default(),
+                                    cut: None,
+                                    conflict: false,
+                                    cohort_conflict: None,
+                                    decision_basis: None,
+                                    text_axis_sideways: false,
+                                    suggested_keep_half: None,
+                                    alternate_view: false,
+                                }],
+                            ))
+                        ));
+                    });
+                    let options = viewer.scan_options(cx);
+                    assert_eq!(options.output_mode, OutputMode::Auto);
+                    let own = options.page(1);
+                    assert_eq!(
+                        viewer.scan_preview_output_mode(&options, &own, cx),
+                        Some(recommended)
+                    );
 
-                viewer.scan_use_mixed_output(cx);
-                let after = viewer.scan_options(cx);
-                assert!(!after.preserve_original_quality);
-                assert_eq!(after.page(1).output_mode_override, Some(OutputMode::Mixed));
-                assert_eq!(
-                    viewer.scan_preview_output_mode(&after, &after.page(1), cx),
-                    Some(OutputMode::Mixed)
-                );
-
-                // One undo reverts the whole switch back to inherited Auto.
-                viewer.scan_step(false, cx);
-                assert_eq!(viewer.scan_options(cx).page(1).output_mode_override, None);
+                    viewer.scan_add_zone(
+                        ZoneKind::Picture,
+                        Area {
+                            x: 0.2,
+                            y: 0.2,
+                            w: 0.3,
+                            h: 0.4,
+                        },
+                        0,
+                        cx,
+                    );
+                    let after = viewer.scan_options(cx);
+                    assert!(!after.preserve_original_quality);
+                    assert_eq!(after.page(1).output_mode_override, expected);
+                    assert_eq!(after.page(1).manual_zones.picture.len(), 1);
+                    viewer.scan_step(false, cx);
+                    assert_eq!(viewer.scan_options(cx).page(1), own);
+                }
             });
         });
         let _ = std::fs::remove_dir_all(dir);

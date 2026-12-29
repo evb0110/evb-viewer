@@ -706,7 +706,6 @@ impl Options {
         self.set_page(page, value);
     }
 
-    /// Applies one per-page edit to every page in `pages`.
     pub fn edit_pages(
         &mut self,
         pages: impl IntoIterator<Item = u32>,
