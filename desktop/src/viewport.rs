@@ -8843,7 +8843,7 @@ mod tests {
 
             // Cold shell: page 7 has a faint page label so it is never mistaken
             // for a blank book page (D44).
-            let cold_frame = viewer.frame(&placed, bounds, 1.0, cx.background_executor().now());
+            let cold_frame = viewer.frame(&placed, bounds, 1.0, cx.background_executor().now(), cx);
             assert!(
                 cold_frame
                     .shell_labels
@@ -8877,7 +8877,8 @@ mod tests {
                 doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                 req_id += 1;
             }
-            let sharp_frame = viewer.frame(&placed, bounds, 1.0, cx.background_executor().now());
+            let sharp_frame =
+                viewer.frame(&placed, bounds, 1.0, cx.background_executor().now(), cx);
             assert!(
                 sharp_frame
                     .shell_labels
