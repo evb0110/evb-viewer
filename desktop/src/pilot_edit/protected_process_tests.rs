@@ -396,6 +396,131 @@ fn check_signed_save(source: &Path, mut edits: PilotEdit, delete: bool) {
 
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn ordinary_save_after_page_edit_starts_no_extra_engine_process() {
+    use engine::watch::{self, Seen};
+    use std::{cell::RefCell, rc::Rc};
+
+    let watch_jobs = |run: &mut dyn FnMut()| -> Vec<String> {
+        let started: Rc<RefCell<Vec<String>>> = Rc::default();
+        let log = started.clone();
+        watch::set(Some(Box::new(move |seen| {
+            if let Seen::Started(name) = seen {
+                log.borrow_mut().push(name);
+            }
+        })));
+        run();
+        watch::set(None);
+        started.borrow().clone()
+    };
+
+    let (docs, store) = root("no-extra-engine");
+    let source = docs.join("plain.pdf");
+    plain(&source, false);
+    let catalog = engine::read_pdf_catalog(&source).unwrap();
+    assert_eq!(catalog.is_signed, Some(false));
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    edits.note_opened_signature(catalog.is_signed);
+    let revision = engine::file_revision(&source).unwrap();
+    let pages = boxes(&source);
+    edits
+        .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
+        .unwrap();
+
+    // First and second ordinary Save after page edits start no engine process at all.
+    for _ in 0..2 {
+        let op = super::PageOp::Rotate {
+            pages: vec![0],
+            angle: 90,
+        };
+        let ticket = edits.begin_pages(op, &revision, pages.clone()).unwrap();
+        edits.finish_pages(ticket.run()).unwrap();
+        let current = working(&edits);
+        let revision = engine::file_revision(&current).unwrap();
+        let pages = boxes(&current);
+        let jobs = watch_jobs(&mut || {
+            edits.save(None, &revision, &pages).unwrap();
+        });
+        assert!(jobs.is_empty(), "unexpected engine jobs on Save: {jobs:?}");
+        assert!(!edits.dirty());
+    }
+
+    // Annotation Save starts only the mutation write, never a signature check.
+    let revision = engine::file_revision(&source).unwrap();
+    let pages = boxes(&source);
+    edits.highlight(0, pages[0], &MARK).unwrap();
+    let jobs = watch_jobs(&mut || {
+        edits.save(None, &revision, &pages).unwrap();
+    });
+    assert_eq!(jobs, vec!["pdf-operation saveMutations"]);
+    assert!(!edits.dirty());
+
+    // Inserting unsigned foreign pages keeps the unsigned answer without an extra Save check.
+    let extra = docs.join("extra.pdf");
+    plain(&extra, false);
+    let revision = engine::file_revision(&source).unwrap();
+    let pages = boxes(&source);
+    let op = super::PageOp::Insert {
+        after: 1,
+        sources: vec![extra],
+    };
+    let ticket = edits.begin_pages(op, &revision, pages).unwrap();
+    edits.finish_pages(ticket.run()).unwrap();
+    let current = working(&edits);
+    let revision = engine::file_revision(&current).unwrap();
+    let pages = boxes(&current);
+    let jobs = watch_jobs(&mut || {
+        edits.save(None, &revision, &pages).unwrap();
+    });
+    assert!(jobs.is_empty(), "unexpected engine jobs after insert: {jobs:?}");
+    edits.retire(false).unwrap();
+
+    // A signed PDF opened through the catalog refuses Save and renamed Save As without spawning
+    // extra checks, and once saved to a new copy without the signature page, that copy saves in place.
+    let (docs, store) = root("signed-from-catalog");
+    let source = docs.join("signed.pdf");
+    let moved = docs.join("signed-moved.pdf");
+    let copy = docs.join("copy.pdf");
+    signature_field(&source, true);
+    let original = fs::read(&source).unwrap();
+    let catalog = engine::read_pdf_catalog(&source).unwrap();
+    assert_eq!(catalog.is_signed, Some(true));
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    edits.note_opened_signature(catalog.is_signed);
+    let (revision, pages) = marked(&source, &mut edits, true);
+    let jobs = watch_jobs(&mut || {
+        assert_eq!(edits.save(None, &revision, &pages).unwrap_err().code, "save-as");
+    });
+    assert!(jobs.is_empty(), "unexpected engine jobs on signed refusal: {jobs:?}");
+    assert_eq!(fs::read(&source).unwrap(), original);
+    fs::rename(&source, &moved).unwrap();
+    let jobs = watch_jobs(&mut || {
+        assert_eq!(
+            edits.save(Some(&moved), &revision, &pages).unwrap_err().code,
+            "signed-original"
+        );
+    });
+    assert_eq!(
+        jobs,
+        vec!["pdf-operation saveMutations"],
+        "unexpected engine jobs on moved refusal: {jobs:?}"
+    );
+    assert_eq!(fs::read(&moved).unwrap(), original);
+    edits.save(Some(&copy), &revision, &pages).unwrap();
+    assert!(!edits.dirty());
+    // The new copy no longer carries the deleted signature page, so a later edit saves in place.
+    let revision = engine::file_revision(&copy).unwrap();
+    let pages = boxes(&copy);
+    edits
+        .highlight(0, pages[0], &[[30., 80., 200., 80., 30., 50., 200., 50.]])
+        .unwrap();
+    edits.save(None, &revision, &pages).unwrap();
+    assert!(!edits.dirty());
+    assert_eq!(fs::read(&moved).unwrap(), original);
+    edits.retire(false).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn ordinary_save_preserves_signed_originals_even_after_deleting_the_signature_page() {
     for (name, delete) in [("signed-mark", false), ("signed-delete", true)] {
         let (docs, store) = root(name);

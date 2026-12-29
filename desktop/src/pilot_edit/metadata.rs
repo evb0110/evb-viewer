@@ -12,15 +12,19 @@ use std::{path::Path, sync::Arc};
 /// The engine's catalog read of the `total`-page PDF at `path`; runs the engine, so call it on a worker.
 #[cfg(test)]
 pub(super) fn read(path: &Path, total: u32) -> Result<Metadata, Error> {
-    read_cancellable(path, total, &Stop::default())
+    read_cancellable(path, total, &Stop::default()).map(|(metadata, _)| metadata)
 }
 
-pub(super) fn read_cancellable(path: &Path, total: u32, stop: &Stop) -> Result<Metadata, Error> {
+pub(super) fn read_cancellable(
+    path: &Path,
+    total: u32,
+    stop: &Stop,
+) -> Result<(Metadata, Option<bool>), Error> {
     let scratch = Scratch::create()?;
     let stopped = || stop.stopped();
     let report =
         engine::run_cancellable(&[path], &scratch, catalog_job(), &stopped, |_, _| {})?.report;
-    from_report(&report, total)
+    Ok((from_report(&report, total)?, report["data"]["isSigned"].as_bool()))
 }
 
 pub(super) fn catalog_job() -> Value {

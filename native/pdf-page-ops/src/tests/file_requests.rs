@@ -1665,6 +1665,54 @@ fn signature_only_permissions_and_missing_fields() {
 }
 
 #[test]
+fn catalog_reads_report_signature_state_for_signed_unsigned_and_inconclusive_pdfs() {
+    let unsigned = test_pdf_bytes();
+    let signed = {
+        let mut doc = Document::load_mem(&unsigned).unwrap();
+        let sig = doc.add_object(dictionary! {
+            "Type" => "Sig",
+            "ByteRange" => vec![0.into(), 1.into(), 2.into(), 3.into()],
+            "Contents" => Object::String(vec![1], StringFormat::Hexadecimal),
+        });
+        let field = doc.add_object(dictionary! {"FT" => "Sig", "V" => sig});
+        doc.catalog_mut()
+            .unwrap()
+            .set("AcroForm", dictionary! {"Fields" => vec![Object::Reference(field)]});
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    };
+    let inconclusive = {
+        let mut doc = Document::load_mem(&unsigned).unwrap();
+        let sig = doc.add_object(dictionary! {"Type" => "Sig"});
+        let perms = doc.add_object(dictionary! {"DocMDP" => sig});
+        doc.catalog_mut().unwrap().set("Perms", perms);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    };
+    for (bytes, expected) in [
+        (unsigned, Some(false)),
+        (signed, Some(true)),
+        (inconclusive, None),
+    ] {
+        for operation in [FileOperation::ReadOpeningCatalog, FileOperation::ReadCatalog] {
+            let report = FileRequestRunner::new(MemoryHost::new(vec![bytes.clone()]))
+                .execute(FileRequest {
+                    operation,
+                    after_page: 0,
+                    source_count: 1,
+                    pages: &[],
+                    payload: &[],
+                })
+                .unwrap();
+            let data: serde_json::Value = serde_json::from_slice(&report.data).unwrap();
+            assert_eq!(data.get("isSigned").and_then(|v| v.as_bool()), expected);
+        }
+    }
+}
+
+#[test]
 fn extracting_reports_disabled_named_actions_for_the_saved_copy() {
     let mut doc = Document::load_mem(include_bytes!(
         "../../../../tests/fixtures/electron/pdf-preservation/forms.pdf"

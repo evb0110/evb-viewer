@@ -844,11 +844,16 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             }
             ReadCatalog | ReadOpeningCatalog => {
                 let include_bookmarks = operation == ReadCatalog;
-                let source = &if include_bookmarks {
-                    SourcePdf::open_catalog_projection(self.source(0), len, true)?.document
+                let (source, is_signed) = if include_bookmarks {
+                    let (pdf, is_signed) =
+                        SourcePdf::open_catalog_projection(self.source(0), len, true)?;
+                    (pdf.document, is_signed)
                 } else {
-                    SourcePdf::open_catalog_projection(opening_source(), len, false)?.document
+                    let (pdf, is_signed) =
+                        SourcePdf::open_catalog_projection(opening_source(), len, false)?;
+                    (pdf.document, is_signed)
                 };
+                let source = &source;
                 let catalog = if tail.is_empty() {
                     let mut catalog = read_pdf_document_catalog_with_opening_page(source);
                     if let (ReadOpeningCatalog, Some(fields)) = (operation, catalog.as_object_mut())
@@ -871,6 +876,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                             }
                         }
                         Err(_) => catalog["extrasUnknown"] = true.into(),
+                    }
+                    if let Some(signed) = is_signed {
+                        catalog["isSigned"] = signed.into();
                     }
                     catalog
                 } else {

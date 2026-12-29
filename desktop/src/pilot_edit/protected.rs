@@ -230,10 +230,7 @@ impl PilotEdit {
         let revision = super::history_revision(&directory);
         Arc::make_mut(&mut edits.history).set_revision(revision);
         if directory.state().protected_original.is_none() {
-            edits
-                .document
-                .unsigned
-                .store(revision, std::sync::atomic::Ordering::Relaxed);
+            edits.document.set_signature(Some(false));
         }
         *edits.document.hold() = Some(directory);
         Ok(edits)

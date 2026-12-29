@@ -44,7 +44,11 @@ pub(crate) use viewer::{viewer_page_needs_appearance, ViewerSourceSession};
 /// Extension methods attaching `IncrementalDocument` and `NativeMutationsFile`
 /// loading to `evb_pdf_reader::pdf_source::SourcePdf`.
 pub(crate) trait SourcePdfPageOpsExt<S: ByteSource>: Sized {
-    fn open_catalog_projection(bytes: S, len: u64, include_bookmarks: bool) -> Result<Self>;
+    fn open_catalog_projection(
+        bytes: S,
+        len: u64,
+        include_bookmarks: bool,
+    ) -> Result<(Self, Option<bool>)>;
 
     fn open_for_annotations_tolerant(
         bytes: S,
@@ -439,8 +443,12 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
         ))
     }
 
-    fn open_catalog_projection(bytes: S, len: u64, include_bookmarks: bool) -> Result<Self> {
-        let parts = {
+    fn open_catalog_projection(
+        bytes: S,
+        len: u64,
+        include_bookmarks: bool,
+    ) -> Result<(Self, Option<bool>)> {
+        let (parts, is_signed) = {
             let (reader, index) = open_append_base_index(&bytes, len)?;
             let mut target = TargetedLoader::new(&reader, &index);
             target.load_page_tree_all(true)?;
@@ -490,9 +498,13 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
                 }
             }
             target.load_subgraph_stopping_at_pages(seeds)?;
-            target.into_parts()
+            let is_signed = crate::conformance::signature_only_in(&mut target).ok();
+            (target.into_parts(), is_signed)
         };
-        Ok(SourcePdf::from_targeted_parts_pub(parts, bytes, len))
+        Ok((
+            SourcePdf::from_targeted_parts_pub(parts, bytes, len),
+            is_signed,
+        ))
     }
 
     fn open_page_geometry_append_base(

@@ -201,6 +201,9 @@ pub struct PdfCatalog {
     pub has_metadata: bool,
     #[serde(default)]
     pub extras_unknown: bool,
+    /// Whether the form tree carries a filled signature (`None` when inconclusive).
+    #[serde(default)]
+    pub is_signed: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]

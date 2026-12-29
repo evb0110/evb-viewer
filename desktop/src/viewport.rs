@@ -1940,13 +1940,15 @@ impl Viewer {
             && self.options.edits.is_none()
             && self.options.script.is_empty())
         .then(|| {
-            PilotEdit::on(
+            let edits = PilotEdit::on(
                 path,
                 cx.global::<crate::workspace::session::Session>()
                     .store
                     .clone(),
                 file,
-            )
+            );
+            edits.note_opened_signature(reader.catalog.as_ref().and_then(|c| c.is_signed));
+            edits
         });
         // The view joins its shared document only further down.
         let preview_cache = self

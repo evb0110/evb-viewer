@@ -2700,7 +2700,7 @@ fn appends_and_clears_opening_page_open_action_incrementally() {
 
     // Initially no /OpenAction -> openingPageIndex is null.
     let (file, len) = open_source_file(&input_path).unwrap();
-    let initial_source = SourcePdf::open_catalog_projection(file, len, true).unwrap();
+    let (initial_source, _) = SourcePdf::open_catalog_projection(file, len, true).unwrap();
     let initial_catalog = read_pdf_document_catalog_with_opening_page(&initial_source.document);
     assert!(initial_catalog["openingPageIndex"].is_null());
 
@@ -2735,7 +2735,7 @@ fn appends_and_clears_opening_page_open_action_incrementally() {
     assert!(open_action[4].is_null());
 
     let (file, len) = open_source_file(&set_path).unwrap();
-    let set_source = SourcePdf::open_catalog_projection(file, len, true).unwrap();
+    let (set_source, _) = SourcePdf::open_catalog_projection(file, len, true).unwrap();
     let set_catalog = read_pdf_document_catalog_with_opening_page(&set_source.document);
     assert_eq!(set_catalog["openingPageIndex"], 1);
 
@@ -2787,7 +2787,7 @@ fn reads_opening_page_from_goto_actions_named_dests_and_ignores_non_goto() {
     let indirect_path = temp_pdf_path("opening-page-indirect-goto");
     document.save(&indirect_path).unwrap();
     let (file, len) = open_source_file(&indirect_path).unwrap();
-    let indexed = SourcePdf::open_catalog_projection(file, len, true).unwrap();
+    let (indexed, _) = SourcePdf::open_catalog_projection(file, len, true).unwrap();
     assert_eq!(
         read_pdf_opening_page_index(&indexed.document).unwrap(),
         Some(2)

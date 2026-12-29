@@ -470,3 +470,23 @@ fn a_secret_holds_at_most_the_engine_ceiling_and_moves_out_whole() {
     assert!(secret.is_empty());
     assert_eq!(taken.chars(), 2);
 }
+
+#[test]
+fn inserted_pages_only_clear_an_unsigned_proof_when_the_output_is_not_proven_unsigned() {
+    let edits = PilotEdit::new("book.pdf".into(), None);
+    let slot = &edits.document;
+    assert_eq!(slot.signature(), None);
+    edits.note_opened_signature(Some(false));
+    assert_eq!(slot.signature(), Some(false));
+    slot.note_inserted_signature(Some(false));
+    assert_eq!(slot.signature(), Some(false));
+    slot.note_inserted_signature(Some(true));
+    assert_eq!(slot.signature(), None);
+    edits.note_opened_signature(Some(false));
+    slot.note_inserted_signature(None);
+    assert_eq!(slot.signature(), None);
+    // A known signed original stays signed even if an insertion strips signatures from the copy.
+    edits.note_opened_signature(Some(true));
+    slot.note_inserted_signature(Some(false));
+    assert_eq!(slot.signature(), Some(true));
+}

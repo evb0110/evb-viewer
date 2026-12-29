@@ -892,7 +892,8 @@ impl PageTicket {
         }
         let (parsed, locked_reply_refs, inventory) =
             kinds::read_with_inventory(&output, predicted as usize, stop)?;
-        let read_metadata = super::metadata::read_cancellable(&output, predicted, stop)?;
+        let (read_metadata, output_signed) =
+            super::metadata::read_cancellable(&output, predicted, stop)?;
         input.check()?;
         drop(input);
         // PDF edits went into the output. Carry the separate review draft to its
@@ -931,6 +932,9 @@ impl PageTicket {
             .map_err(store_error)?
         {
             MutationResult::Committed(committed) => {
+                if matches!(op, PageOp::Insert { .. }) {
+                    document.note_inserted_signature(output_signed);
+                }
                 kept.extend([expected.unwrap_or(1), committed.id]);
                 document.keep_revisions(directory, kept);
                 let target = match op.pages() {

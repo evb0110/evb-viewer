@@ -601,6 +601,12 @@ fn resolved_object<'a>(document: &'a Document, object: &'a Object) -> Result<&'a
 pub(crate) fn signature_only<S: ByteSource>(bytes: &S, len: u64) -> Result<bool> {
     let (reader, index) = open_append_base_index(bytes, len)?;
     let mut loader = TargetedLoader::new(&reader, &index);
+    signature_only_in(&mut loader)
+}
+
+pub(crate) fn signature_only_in<S: ByteSource>(
+    loader: &mut TargetedLoader<'_, '_, S>,
+) -> Result<bool> {
     let root = loader.document.trailer.get(b"Root")?.clone();
     let catalog = loader.ensure_resolved_object(root)?;
     let catalog = catalog.as_dict()?;
