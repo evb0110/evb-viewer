@@ -5826,3 +5826,174 @@ fn save_as_on_a_slow_delivering_drive_shows_busy_after_chooser_and_is_not_refuse
     cx.run_until_parked();
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Rewrites `path` in place with `bytes` of the same length and restores its modification time,
+/// leaving `path_fact` unchanged while advancing change time.
+fn rewrite_in_place_restoring_mtime(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let modified = fs::metadata(path)?.modified()?;
+    let fact = crate::store::witness::path_fact(path)?;
+    let mut file = fs::OpenOptions::new().write(true).open(path)?;
+    file.write_all(bytes)?;
+    file.flush()?;
+    file.set_modified(modified)?;
+    drop(file);
+    assert_eq!(crate::store::witness::path_fact(path)?, fact);
+    Ok(())
+}
+
+/// S1: Another program rewrites the chosen target in place with restored mtime and length during
+/// the choice lookup (after initial approval, before steady read). Save As must conflict, keep the
+/// rewritten bytes intact, and reopen the chooser.
+#[gpui::test]
+fn save_as_conflicts_when_target_rewritten_during_lookup_before_read(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::drill::testing as hooks;
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::{document::SharedDocument, session::Session};
+    use gpui::AppContext as _;
+
+    hooks::let_time_pass();
+    let dir = crate::store::testing::scratch("save-as-s1-lookup-rewrite");
+    let source = dir.join("sample.pdf");
+    let copy = dir.join("copy.pdf");
+    let original = crate::whiteboard::build_blank_pdf(2);
+    fs::write(&source, &original).unwrap();
+    fs::write(&copy, b"approved").unwrap();
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    install(cx, None, Some(store.clone()));
+    cx.update(crate::field::install);
+    cx.update(|cx| {
+        cx.global_mut::<crate::shell::settings::Settings>()
+            .active
+            .optimize_pdf_on_save_as = false;
+    });
+    let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let shared =
+            cx.new(|cx| SharedDocument::new(source.clone(), revision.clone(), Some(edits), cx));
+        let view = cx.new(|cx| {
+            let mut viewer = test_tab("save-as-s1-lookup-rewrite", shared, &grant, window, cx);
+            viewer.document.as_mut().unwrap().revision = revision.clone().into();
+            viewer
+        });
+        crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
+    });
+    let view = cx.update(|_, cx| host.read(cx).viewer());
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+
+    let target = copy.clone();
+    let mut done = false;
+    hooks::on("save-as-choice-looked", move || {
+        if !std::mem::replace(&mut done, true) {
+            rewrite_in_place_restoring_mtime(&target, b"other's!")?;
+            hooks::sync_file(crate::store::witness::path_stat(&target)?.unwrap());
+        }
+        Ok(())
+    });
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    cx.run_until_parked();
+    hooks::clear();
+
+    assert_eq!(fs::read(&copy).unwrap(), b"other's!");
+    assert!(
+        cx.did_prompt_for_new_path(),
+        "conflict during lookup must reopen the Save As chooser"
+    );
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let shared = view.read(cx).shared().unwrap().read(cx);
+        assert_eq!(shared.failed_save.map(|f| f.kind), Some(SaveKind::SaveAs));
+    });
+    assert_eq!(fs::read(&copy).unwrap(), b"other's!");
+    let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+    cx.run_until_parked();
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// S2: After a steady choice finishes, another program rewrites the target in place with different
+/// bytes while restoring mtime and length (advancing ctime). Publication conflicts and the follow-up
+/// must reopen the Save As chooser for both lasting and fresh targets.
+#[gpui::test]
+fn save_as_reopens_chooser_after_in_place_rewrite_with_restored_mtime(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::drill::testing as hooks;
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::{document::SharedDocument, session::Session};
+    use gpui::AppContext as _;
+
+    let dir = crate::store::testing::scratch("save-as-s2-reopen-chooser");
+    let source = dir.join("sample.pdf");
+    let original = crate::whiteboard::build_blank_pdf(2);
+    fs::write(&source, &original).unwrap();
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    install(cx, None, Some(store.clone()));
+    cx.update(crate::field::install);
+    cx.update(|cx| {
+        cx.global_mut::<crate::shell::settings::Settings>()
+            .active
+            .optimize_pdf_on_save_as = false;
+    });
+    for is_older in [true, false] {
+        hooks::clear();
+        if is_older {
+            hooks::let_time_pass();
+        }
+        let copy = dir.join(format!("copy-{is_older}.pdf"));
+        fs::write(&copy, b"approved").unwrap();
+        let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
+        let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let shared =
+                cx.new(|cx| SharedDocument::new(source.clone(), revision.clone(), Some(edits), cx));
+            let view = cx.new(|cx| {
+                let mut viewer = test_tab("save-as-s2", shared, &grant, window, cx);
+                viewer.document.as_mut().unwrap().revision = revision.clone().into();
+                viewer
+            });
+            crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
+        });
+        let view = cx.update(|_, cx| host.read(cx).viewer());
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+
+        let target = copy.clone();
+        let mut done = false;
+        hooks::on("s3-reserved", move || {
+            if !std::mem::replace(&mut done, true) {
+                rewrite_in_place_restoring_mtime(&target, b"other's!")?;
+                hooks::stop_clock();
+            }
+            Ok(())
+        });
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
+        cx.run_until_parked();
+        cx.simulate_new_path_selection(|_| Some(copy.clone()));
+        cx.run_until_parked();
+        hooks::clear();
+
+        assert_eq!(fs::read(&copy).unwrap(), b"other's!", "is_older={is_older}");
+        assert!(
+            cx.did_prompt_for_new_path(),
+            "in-place rewrite with restored mtime must reopen chooser (is_older={is_older})"
+        );
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+        cx.run_until_parked();
+    }
+    let _ = fs::remove_dir_all(dir);
+}

@@ -2103,73 +2103,6 @@ fn change_unseen(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Touches an extended attribute (or file metadata where xattrs are unsupported) so only the
-/// change time moves while bytes, size, modification time, and identity stay unchanged.
-fn touch_change_time(path: &Path) -> io::Result<()> {
-    let before = witness::approval(path)?;
-    let fact = witness::path_fact(path)?;
-    let deadline = Instant::now() + std::time::Duration::from_secs(2);
-    let mut n = 0u64;
-    loop {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            use std::os::fd::AsRawFd;
-            let file = File::open(path)?;
-            let name = c"user.evb_test";
-            let value = n.to_le_bytes();
-            // SAFETY: open fd, NUL-terminated name, valid value slice.
-            let res = unsafe {
-                #[cfg(target_os = "macos")]
-                {
-                    libc::fsetxattr(
-                        file.as_raw_fd(),
-                        name.as_ptr(),
-                        value.as_ptr().cast(),
-                        value.len(),
-                        0,
-                        0,
-                    )
-                }
-                #[cfg(target_os = "linux")]
-                {
-                    libc::fsetxattr(
-                        file.as_raw_fd(),
-                        name.as_ptr(),
-                        value.as_ptr().cast(),
-                        value.len(),
-                        0,
-                    )
-                }
-            };
-            if res != 0 {
-                let err = io::Error::last_os_error();
-                if err.raw_os_error() == Some(libc::EOPNOTSUPP) {
-                    fs::set_permissions(path, file.metadata()?.permissions())?;
-                } else {
-                    return Err(err);
-                }
-            }
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            let file = OpenOptions::new().write(true).open(path)?;
-            file.set_modified(file.metadata()?.modified()?)?;
-        }
-        assert_eq!(witness::path_fact(path)?, fact);
-        if witness::approval(path)? != before || Instant::now() >= deadline {
-            break;
-        }
-        n += 1;
-        std::thread::yield_now();
-    }
-    assert_ne!(
-        witness::approval(path)?,
-        before,
-        "attribute touch must move the file's change time"
-    );
-    Ok(())
-}
-
 /// The replacement gives both files another id. With `changes`, the replaced one also gets other bytes.
 fn renumber_on_replace(folder: &Path, changes: bool) {
     testing::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
@@ -2646,21 +2579,57 @@ fn a_chosen_file_changed_without_a_trace_before_the_export_is_kept() {
     }
 }
 
-/// An OS mark or extended attribute right after the save dialog moves only the change time;
+/// An OS mark or extended attribute after the save dialog moves only the change time;
 /// the chosen file's content is untouched and must be replaced cleanly without keeping an original.
 #[test]
 fn a_chosen_file_whose_change_time_alone_moved_is_replaced() {
+    testing::let_time_pass();
     let b = Batch::new();
     let path = b.path("book.pdf");
     fs::write(&path, b"approved").unwrap();
-    let target = path.clone();
-    testing::on("export-chosen", move || touch_change_time(&target));
+    let before = witness::approval(&path).unwrap();
     let chosen = b.select("book.pdf");
-    testing::clear();
+    // Controlled clock hook moves only the reported change time without depending on drive xattrs.
+    testing::stop_clock();
+    if before
+        .as_deref()
+        .is_some_and(|v| !v.ends_with("changed:unknown"))
+    {
+        assert_ne!(witness::approval(&path).unwrap(), before);
+    }
     let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+    testing::clear();
     assert!(result.is_ok(), "unexpected failure: {result:?}");
     assert_eq!(fs::read(&path).unwrap(), b"complete");
     assert!(!b.path("book (original).pdf").exists());
+}
+
+/// S1: Another program rewrites the chosen export target in place with restored mtime and length
+/// during the source lookup after the initial approval and before the steady read. Export must not
+/// bind the rewritten bytes and must preserve the displaced file as a backup.
+#[test]
+fn an_export_keeps_backup_when_rewritten_during_lookup_before_read() {
+    let b = Batch::new();
+    let path = b.path("book.docx");
+    fs::write(&path, b"approved").unwrap();
+    let target = path.clone();
+    testing::on("export-chosen", move || {
+        change_unseen(&target, b"other's!")?;
+        testing::sync_file(witness::path_stat(&target)?.unwrap());
+        Ok(())
+    });
+    let chosen = b.select("book.docx");
+    let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+    testing::clear();
+    assert!(
+        matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported),
+        "expected Kept, got {result:?}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"complete");
+    assert_eq!(
+        fs::read(b.path("book (original).docx")).unwrap(),
+        b"other's!"
+    );
 }
 
 /// R1: A block rewritten during the first read with size and mtime restored must not be approved;
