@@ -73,6 +73,7 @@ export const DESKTOP_NATIVE_EXTERNAL_INPUTS = [
     'scripts/ci/desktop-test-shards.mjs',
     'scripts/lib/hash-cargo-artifact.mjs',
     '.github/actions/setup-desktop-linux-libs/**',
+    '.github/actions/setup-windows-runner/**',
     'scripts/win-system-dll-pattern.sh',
     'scripts/release/windows-pe-dependencies.mjs',
     'scripts/release/roundtrip/**',
@@ -246,6 +247,7 @@ export const CI_LANES = [
         id: 'desktop_native_macos',
         workflows: [
             { file: 'ci.yml', jobId: 'desktop_native' },
+            { file: 'ci.yml', jobId: 'desktop_native_parts' },
             { file: 'platform-breakpoint.yml', jobId: 'macos_desktop_native' },
         ],
         tier: { full: 'push', 'desktop-focus': 'breakpoint' },
@@ -264,6 +266,7 @@ export const CI_LANES = [
         id: 'desktop_native_windows',
         workflows: [
             { file: 'ci.yml', jobId: 'desktop_native' },
+            { file: 'ci.yml', jobId: 'desktop_native_parts' },
             { file: 'platform-breakpoint.yml', jobId: 'windows_desktop_native' },
         ],
         tier: { full: 'push', 'desktop-focus': 'breakpoint' },
@@ -301,10 +304,7 @@ export const CI_LANES = [
     },
     {
         id: 'desktop_engine_tests_windows',
-        workflows: [
-            { file: 'ci.yml', jobId: 'desktop_engine_windows_build' },
-            { file: 'ci.yml', jobId: 'desktop_engine_tests_windows' },
-        ],
+        workflows: [{ file: 'ci.yml', jobId: 'desktop_engine_tests_windows' }],
         tier: { full: 'push', 'desktop-focus': 'daily' },
         inputs: [...DESKTOP_NATIVE_INPUTS, 'native/**'],
         platform: 'windows-x64',
@@ -637,16 +637,6 @@ export const CI_LANES = [
         reason: 'Checks public landing deployment availability',
     },
 ] as const satisfies readonly ICiLaneDefinition[];
-
-const LANES_BY_ID = new Map<string, ICiLaneDefinition>(CI_LANES.map((lane) => [lane.id, lane]));
-
-export function getLaneById(id: string): ICiLaneDefinition {
-    const lane = LANES_BY_ID.get(id);
-    if (!lane) {
-        throw new Error(`Unknown CI lane id: ${id}`);
-    }
-    return lane;
-}
 
 export function getLaneTier(lane: ICiLaneDefinition, mode: TCiPolicyMode = CI_POLICY_MODE): TCiTier {
     return lane.tier[mode];
