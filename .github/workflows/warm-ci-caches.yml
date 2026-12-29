@@ -161,8 +161,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          skip-install-scripts: 'true'
-          runtime-data-cache: 'false'
+          install-dependencies: 'false'
 
       - name: Restore Linux native Rust dependency cache
         if: ${{ steps.electron_native_lookup.outputs.cache-hit != 'true' }}

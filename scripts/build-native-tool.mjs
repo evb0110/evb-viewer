@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tsImport } from 'tsx/esm/api';
+import { GENERATED_NATIVE_TOOL_RESOURCES, getGeneratedNativeToolResource } from './nativeResourceManifest.ts';
 import {
     collectFiles,
     copyCargoArtifactVerified,
@@ -93,14 +93,6 @@ export function parseNativeToolBuildRequest(argv) {
         restoreOnly,
         toolIds: [...new Set(toolIds)],
     };
-}
-
-async function resolveTools(request) {
-    const { GENERATED_NATIVE_TOOL_RESOURCES, getGeneratedNativeToolResource } = await tsImport(
-        './nativeResourceManifest.ts',
-        import.meta.url,
-    );
-    return request.all ? [...GENERATED_NATIVE_TOOL_RESOURCES] : request.toolIds.map((toolId) => getGeneratedNativeToolResource(toolId));
 }
 
 function commandVersion(command) {
@@ -441,7 +433,7 @@ export async function runNativeToolBuilder(argv = process.argv.slice(2)) {
     if (!request.all && !request.toolIds.includes('windows-job-launcher')) {
         request.toolIds.push('windows-job-launcher');
     }
-    const tools = await resolveTools(request);
+    const tools = request.all ? GENERATED_NATIVE_TOOL_RESOURCES : request.toolIds.map((toolId) => getGeneratedNativeToolResource(toolId));
     const staticLinuxCrt = target.platform === 'linux' && readBuildEnvironment(process.env).EVB_NATIVE_TARGET_PLATFORM !== undefined;
     const plans = tools.map((tool) => ({
         ...createNativeToolBuildPlan({
