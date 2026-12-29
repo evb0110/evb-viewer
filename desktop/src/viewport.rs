@@ -609,7 +609,7 @@ impl Opened {
                 };
                 (None, pages, viewport_pages, catalog, session)
             };
-            grant.accept_reader()?;
+            grant.recheck()?;
             let reader = readers.register(
                 grant.clone(),
                 revision.clone(),
@@ -627,7 +627,7 @@ impl Opened {
         let file = matches!(source, Source::Pdf(_))
             .then(|| OpenedFile::open(&path))
             .flatten();
-        grant.accept_reader()?;
+        grant.recheck()?;
         Ok(Self {
             grant,
             lease,
@@ -1797,7 +1797,7 @@ impl Viewer {
                 {
                     return Err(Error::new("revision", "The working revision changed"));
                 }
-                opened.grant.accept_reader()?;
+                opened.grant.recheck()?;
             }
             Ok(Some(opened))
         });

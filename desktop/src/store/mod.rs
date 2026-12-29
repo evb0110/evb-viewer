@@ -397,6 +397,18 @@ pub mod testing {
         dir
     }
 
+    /// Like a file manager recording last use, change only ctime, even on a coarse clock.
+    #[cfg(target_os = "linux")]
+    pub fn mark_used(path: &std::path::Path) {
+        let file = std::fs::File::open(path).unwrap();
+        let before = super::witness::stat(&file).unwrap();
+        let start = std::time::Instant::now();
+        while super::witness::stat(&file).unwrap().ctime_ns == before.ctime_ns {
+            assert!(start.elapsed() < std::time::Duration::from_secs(2));
+            super::attributes::sys::set(&file, c"user.lastuseddate", b"today").unwrap();
+        }
+    }
+
     /// The child processes started from now on keep `file` open.
     #[cfg(unix)]
     pub fn share_with_children(file: &std::fs::File) {
