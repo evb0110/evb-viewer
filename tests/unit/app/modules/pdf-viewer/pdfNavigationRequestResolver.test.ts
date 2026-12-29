@@ -664,4 +664,76 @@ describe('PDF navigation request resolver', () => {
             Range.prototype.getClientRects = originalGetClientRects;
         }
     });
+
+    it('keeps page-level navigation instead of selecting a later hit when the text layer match count disagrees', () => {
+        const page = document.createElement('div');
+        page.className = 'page_container';
+        page.dataset.page = '1';
+        page.getBoundingClientRect = () =>
+            cast<DOMRect>({
+                left: 0,
+                top: 0,
+                width: 300,
+                height: 800,
+            });
+
+        const textLayer = document.createElement('div');
+        textLayer.className = 'text-layer';
+        const spans = ['i', 'n', 'in second', 'in last', 'ski', 'ng', '\u05d0'].map((content) => {
+            const span = document.createElement('span');
+            span.textContent = content;
+            return span;
+        });
+        textLayer.append(...spans);
+        page.append(textLayer);
+        const container = document.createElement('div');
+        container.append(page);
+
+        const selectedTexts: string[] = [];
+        const originalGetClientRects = Range.prototype.getClientRects;
+        Range.prototype.getClientRects = vi.fn(function (this: Range) {
+            const span = this.startContainer.parentElement!;
+            selectedTexts.push(span.textContent);
+            const top = spans.indexOf(span) * 100 + 20;
+            return cast<DOMRectList>([
+                {
+                    left: 10,
+                    top,
+                    right: 45,
+                    bottom: top + 12,
+                    width: 35,
+                    height: 12,
+                },
+            ]);
+        });
+
+        try {
+            // Search indexed 3 occurrences ("in", "in second", "in last"), while the
+            // text layer separates "i"/"n" (2 hits with inferred spaces) and joins
+            // "ski"/"ng" into "sking" (4 hits without inferred spaces).
+            const rect = resolveTextAnchorRect(container, {
+                kind: 'text-anchor',
+                page: 1,
+                text: 'in',
+                suffix: ' second',
+                pageMatchIndex: 1,
+                searchQuery: 'in',
+                expectedPageMatchCount: 3,
+                searchOptions: {
+                    matchCase: false,
+                    wholeWord: false,
+                    useRegex: false,
+                },
+                searchRange: {
+                    startOffset: 3,
+                    endOffset: 5,
+                },
+            });
+
+            expect(selectedTexts).not.toContain('in last');
+            expect(rect).toBeNull();
+        } finally {
+            Range.prototype.getClientRects = originalGetClientRects;
+        }
+    });
 });

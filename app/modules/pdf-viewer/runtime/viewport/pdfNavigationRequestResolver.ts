@@ -223,12 +223,9 @@ export function resolveTextAnchorRect(
                           suffix: target.suffix,
                           matchCase,
                       })
-                    : createTextLayerRangesForSearchOccurrence(textLayer, {
-                          text: target.text,
-                          pageMatchIndex: target.pageMatchIndex,
-                          searchQuery: target.searchQuery,
-                          searchOptions: target.searchOptions,
-                      });
+                    : !Number.isSafeInteger(target.expectedPageMatchCount)
+                      ? createTextLayerRangesForSearchOccurrence(textLayer, target)
+                      : null;
         const rect = match ? collectRangesClientRectBox(match.ranges, container) : null;
         if (rect && (rect.width > 0 || rect.height > 0)) {
             const pageRect = page.getBoundingClientRect();
