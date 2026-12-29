@@ -2,7 +2,9 @@
 //! into a folder. Nothing here opens one.
 use super::*;
 use crate::output::attachments::{Attachments, Place, Saved};
+use crate::ui::Button;
 use gpui::uniform_list;
+use gpui_component::{Disableable as _, Sizable as _};
 use std::sync::Arc;
 
 const ROW_HEIGHT: f32 = 48.0;
@@ -79,32 +81,16 @@ impl Viewer {
                 .child(strings.text("sidebar.attachmentsDamaged").to_owned())
         });
         let all = (count > 1).then(|| {
-            let label = strings.text("sidebar.saveAttachments").to_owned();
-            div()
-                .id("attachments-save-all")
-                .debug_selector(|| "attachments-save-all".into())
-                .role(Role::Button)
-                .aria_label(SharedString::from(label.clone()))
-                .keyboard_control(theme)
-                .flex()
+            Button::new("attachments-save-all")
+                .outline()
+                .small()
                 .flex_none()
-                .items_center()
-                .justify_center()
                 .mx(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
                 .mt_2()
                 .h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .text_xs()
-                .control_states(theme.bar, false)
-                .when(self.exporting(), |button| {
-                    button.opacity(tokens::OPACITY_DISABLED)
-                })
-                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                    viewer.save_attachments(None, cx);
-                }))
-                .child(label)
+                .label(strings.text("sidebar.saveAttachments").to_owned())
+                .disabled(self.exporting())
+                .on_click(cx.listener(|viewer, _, _, cx| viewer.save_attachments(None, cx)))
         });
         let rows = uniform_list(
             "attachments-list",
