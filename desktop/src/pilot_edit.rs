@@ -2726,7 +2726,13 @@ impl PilotEdit {
         ) {
             return Err(Error::new("markup", "Unknown text markup"));
         }
-        let (_, lines) = geometry::markers(page, quads)?;
+        let (_, mut lines) = geometry::markers(page, quads)?;
+        if subtype == "Highlight"
+            && lines.len() <= kinds::limits::MARKUP_GEOMETRY_ITEMS
+            && let Some(id) = self.merged_highlight(page_index, &mut lines, color, opacity)?
+        {
+            return Ok(id);
+        }
         if lines.len() > kinds::limits::MARKUP_GEOMETRY_ITEMS {
             return Err(Error::new(
                 "markup",
@@ -2735,9 +2741,6 @@ impl PilotEdit {
                     kinds::limits::MARKUP_GEOMETRY_ITEMS
                 ),
             ).with_reason(crate::engine::UserReason::MarkupFragments(kinds::limits::MARKUP_GEOMETRY_ITEMS)));
-        }
-        if subtype == "Highlight" {
-            return self.merged_highlight(page_index, lines, color, opacity);
         }
         self.create(
             Kind::TextMarkup,
@@ -2770,17 +2773,15 @@ impl PilotEdit {
         first.ok_or(empty)
     }
 
-    /// A new highlight joins the live highlights of the same page and colour its rectangles overlap,
-    /// directly or through one another (`buildHighlightSelectionPlan`): the preferred one takes the
-    /// union, which never overlaps itself so its alpha applies once, and the rest are deleted, all as
-    /// one undoable command.
+    /// Merge overlapping highlights in one Undo step, or leave the uncovered lines for markup
+    /// to create separately when the original threads must stay on their own PDF objects.
     fn merged_highlight(
         &mut self,
         page_index: u32,
-        lines: Vec<geometry::Rect>,
+        lines: &mut Vec<geometry::Rect>,
         color: &str,
         opacity: f64,
-    ) -> Result<String, Error> {
+    ) -> Result<Option<String>, Error> {
         let same_color = |value: Option<&Value>| {
             value
                 .and_then(Value::as_str)
@@ -2816,24 +2817,39 @@ impl PilotEdit {
             .filter(|(_, joined)| **joined)
             .map(|((entity, _), _)| *entity)
             .collect();
-        let union = geometry::union(
+        // Replies belong to their PDF parent. Joining top-level comments cannot move them.
+        let mut threads = connected.iter().copied().filter(|entity| {
+            entity
+                .fields
+                .get("replies")
+                .and_then(Value::as_array)
+                .is_some_and(|r| !r.is_empty())
+        });
+        let parent = threads.next().map(|entity| &entity.identity.id);
+        let separate = threads.next().is_some()
+            || connected
+                .iter()
+                .any(|entity| self.check_delete(&entity.identity.id).is_err());
+        let quad_points = geometry::union(
+            lines,
             candidates
                 .iter()
                 .zip(&joined)
                 .filter(|(_, joined)| **joined)
-                .flat_map(|((_, rects), _)| rects.iter().copied())
-                .chain(lines.iter().copied()),
+                .flat_map(|((_, rects), _)| rects.iter().copied()),
+            separate,
         );
-        if connected.is_empty() || union.len() > kinds::limits::MARKUP_GEOMETRY_ITEMS {
-            let quad_points = if connected.is_empty() { union } else { lines };
-            return self.create(
-                Kind::TextMarkup,
-                page_index,
-                json!({ "subtype": "Highlight", "quadPoints": quad_points, "contents": "",
-                    "color": color, "opacity": opacity }),
-            );
+        if separate || connected.is_empty() {
+            if separate && quad_points.is_empty() {
+                return Ok(Some(connected[0].identity.id.clone()));
+            }
+            *lines = quad_points;
+            return Ok(None);
         }
-        // `preferredHighlightIdentity`: a saved one first, then the oldest, then by identity.
+        if quad_points.len() > kinds::limits::MARKUP_GEOMETRY_ITEMS {
+            return Ok(None);
+        }
+        // Keep the thread, then prefer a saved highlight, the oldest, and finally identity.
         connected.sort_by(|a, b| {
             let persisted = |e: &Entity| e.identity.pdf_ref.is_some() || e.persisted_revision >= 0;
             let created = |e: &Entity| {
@@ -2842,8 +2858,9 @@ impl PilotEdit {
                     .and_then(Value::as_i64)
                     .unwrap_or(i64::MAX)
             };
-            persisted(b)
-                .cmp(&persisted(a))
+            (parent == Some(&b.identity.id))
+                .cmp(&(parent == Some(&a.identity.id)))
+                .then(persisted(b).cmp(&persisted(a)))
                 .then(created(a).cmp(&created(b)))
                 .then(a.identity.id.cmp(&b.identity.id))
         });
@@ -2859,11 +2876,11 @@ impl PilotEdit {
         patch.insert("color".into(), color.into());
         patch.insert("opacity".into(), opacity.into());
         patch.insert("contents".into(), contents.into());
-        patch.insert("quadPoints".into(), json!(union));
+        patch.insert("quadPoints".into(), json!(quad_points));
         if connected.len() == 1 {
             // An unchanged highlight must not register a command and drop Redo.
             self.update(&canonical, patch)?;
-            return Ok(canonical);
+            return Ok(Some(canonical));
         }
         let mut edits = vec![(canonical.clone(), patch, false)];
         edits.extend(
@@ -2875,7 +2892,7 @@ impl PilotEdit {
             .batch(edits, now())
             .map_err(|error| Error::new("history", error))?;
         self.generation += 1;
-        Ok(canonical)
+        Ok(Some(canonical))
     }
 
     /// Creates an annotation of `kind` with its canonical `fields` and returns its identity. The entry
