@@ -1317,6 +1317,107 @@ mod turned_export {
             "the kept leaf has text across its width"
         );
     }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn document_layout_change_preserves_kept_side_across_rotations() {
+        use crate::scan::settings::{Half, PageLayout};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut raster = synthetic_spread_raster(800, 560, 36, 40);
+        // Distinct ink markers so we can prove the exported page is the left half, not the right.
+        for y in 40..110 {
+            for x in 36..220 {
+                raster[y * 800 + x] = 0;
+            }
+        }
+        for y in 450..520 {
+            for x in 580..764 {
+                raster[y * 800 + x] = 0;
+            }
+        }
+        let basis = Basis {
+            input: dir.path().join("spread.pdf"),
+            generation: 0,
+            file_revision: None,
+            copy_of: None,
+        };
+        std::fs::write(&basis.input, minimal_spread_pdf(&[(800, 560, &raster)])).unwrap();
+
+        for angle in [90u16, 180, 270] {
+            let mut options = Options {
+                layout_mode: LayoutMode::Auto,
+                skip_blank_pages: false,
+                match_page_size: false,
+                ..Default::default()
+            };
+            options.edit_page(1, |p| p.choose_layout(PageLayout::KeepLeft));
+            options.edit_page(1, |p| p.rotate_to(angle));
+            options.set_document_layout(LayoutMode::ForceTwoPage);
+            options.edit_page(1, |p| p.rotate_to(0));
+
+            assert_eq!(
+                options.page(1).layout_override,
+                PageLayout::KeepLeft,
+                "angle {angle}: document layout change must preserve KeepLeft on turn back"
+            );
+            let records = detect(&basis, &options);
+            let shown = preview(&basis, &options, Some(&records), 1);
+            assert_eq!(
+                shown.outputs.len(),
+                1,
+                "angle {angle}: preview keeps one half"
+            );
+            assert_eq!(
+                shown.outputs[0].half(),
+                Half::Left,
+                "angle {angle}: kept left half"
+            );
+
+            let cleaned = cleanup(&basis, &options, &records, None, &Stop::default()).unwrap();
+            assert_eq!(
+                cleaned.summary.output_pages, 1,
+                "angle {angle}: export summary count"
+            );
+            let path = &cleaned.output.path;
+            assert_eq!(
+                crate::engine::read_page_sizes(path).unwrap().page_count,
+                1,
+                "angle {angle}: exported PDF has only the kept half"
+            );
+            let written = Basis {
+                input: path.clone(),
+                ..basis.clone()
+            };
+            let image = preview(&written, &whole_pages(), None, 1).original;
+            let dark_in = |x0: u32, x1: u32, y0: u32, y1: u32| -> usize {
+                let mut count = 0;
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        if image.get_pixel(x, y)[0] < 100 {
+                            count += 1;
+                        }
+                    }
+                }
+                count
+            };
+            let (w, h) = image.dimensions();
+            let top_left = dark_in(0, w / 2, 0, h / 4);
+            let bottom_right = dark_in(w / 2, w, h * 3 / 4, h);
+            assert!(
+                top_left > bottom_right * 2,
+                "angle {angle}: exported page must be the left half (top_left={top_left}, bottom_right={bottom_right})"
+            );
+        }
+
+        // An explicit choice on the page itself still clears saved sides across rotations.
+        let mut explicit = Options::default();
+        explicit.edit_page(1, |p| p.choose_layout(PageLayout::KeepLeft));
+        explicit.edit_page(1, |p| p.rotate_to(90));
+        explicit.edit_page(1, |p| p.choose_layout(PageLayout::Auto));
+        explicit.edit_page(1, |p| p.rotate_to(0));
+        assert_eq!(explicit.page(1).layout_override, PageLayout::Auto);
+    }
 }
 
 /// Verifies that `PreviewOutput::composed()` matches the actual written PDF pages produced by
