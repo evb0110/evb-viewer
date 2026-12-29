@@ -1021,7 +1021,8 @@ impl Viewer {
         } else {
             ToastLifetime::Default
         });
-        // Neither button closes the notice: the picker or OCR can still be cancelled or fail.
+        // Neither button closes the notice on click: the picker or OCR dialog can still be
+        // cancelled; starting OCR or finishing a save closes it.
         if document.offers_ocr() {
             let viewer = viewer.downgrade();
             item = item.action(ToastAction::new(
@@ -3236,7 +3237,8 @@ mod tests {
     fn an_unsaved_cleanup_says_so_and_its_notice_waits(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) =
             crate::viewport::tab::tests::editable_tab("scan-completion-unsaved", cx);
-        cx.update(|_, cx| {
+        cx.executor().allow_parking();
+        cx.update(|window, cx| {
             let shared = view.read(cx).shared().cloned().unwrap();
             shared.update(cx, |doc, _| {
                 doc.scan.made = Some(Summary {
@@ -3244,6 +3246,7 @@ mod tests {
                     output_pages: 8,
                     ..Summary::default()
                 });
+                doc.scan.ocr_offer = Some(OcrOffer::new(1));
             });
             let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
             assert_eq!(toast.lifetime, crate::ui::ToastLifetime::Default);
@@ -3260,6 +3263,25 @@ mod tests {
             let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
             assert_eq!(toast.lifetime, crate::ui::ToastLifetime::Persistent);
             assert!(toast.description.unwrap().contains("Not saved yet."));
+
+            // Opening and cancelling the OCR dialog keeps the notice up.
+            (toast.actions[0].on_click)(window, cx);
+            assert_eq!(view.read(cx).controls.dialog_kind(), Some("ocr"));
+            assert!(view.read(cx).scan_toast("tab-1", &view, cx).is_some());
+            view.update(cx, |viewer, cx| viewer.dismiss(window, cx));
+            assert_eq!(view.read(cx).controls.dialog_kind(), None);
+            assert!(view.read(cx).scan_toast("tab-1", &view, cx).is_some());
+
+            // Starting recognition closes the notice without clearing the unsaved state.
+            crate::ocr::run::HOLD_UNTIL_CANCELLED.set(true);
+            shared.update(cx, |doc, cx| {
+                doc.start_ocr(Pages::All { count: 1 }, cx).unwrap();
+            });
+            assert!(shared.read(cx).ocr.active());
+            assert!(view.read(cx).scan_toast("tab-1", &view, cx).is_none());
+            assert!(shared.read(cx).dirty());
+            assert!(view.read(cx).shows_unsaved(cx));
+            shared.update(cx, |doc, cx| doc.cancel_ocr(cx));
         });
         cx.run_until_parked();
         let _ = std::fs::remove_dir_all(dir);
