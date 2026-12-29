@@ -9,8 +9,8 @@ use crate::scan::{
     findings,
     job::{self, Layout},
     settings::{
-        Alignment, Half, Margins, Options, PageLayout, PageOverride, PictureZone, PictureZoneLayer,
-        ReadingOrder, Rect, Split, ZonePolygon,
+        Alignment, Half, LayoutMode, Margins, Options, PageLayout, PageOverride, PictureZone,
+        PictureZoneLayer, ReadingOrder, Rect, Split, ZonePolygon,
     },
 };
 use crate::ui;
@@ -1211,12 +1211,18 @@ impl Viewer {
     /// Normalized X position of the spread cutter on the turned page, if this page has a cut (PR-S07).
     pub(super) fn scan_cutter_x(
         &self,
+        mode: LayoutMode,
         shown: Option<&Rendered>,
         own: &PageOverride,
-        record: Option<&job::PageRecord>,
+        cx: &App,
     ) -> Option<f64> {
         if let Some(drag) = &self.scan.cutter_drag {
             return Some(drag.now_x);
+        }
+        let record = self.scan_page_record(cx);
+        let shown_split = shown.is_some_and(|sh| sh.outputs.len() > 1);
+        if !findings::uses_halves(mode, own, record.as_ref(), shown_split) {
+            return None;
         }
         if let Some(split) = own
             .manual_split
@@ -1224,15 +1230,8 @@ impl Viewer {
         {
             return Some(clamp_split_x(split.x_normalized));
         }
-        let spread_like = matches!(
-            own.layout_override,
-            PageLayout::Spread | PageLayout::KeepLeft | PageLayout::KeepRight
-        ) || shown.is_some_and(|sh| sh.outputs.len() >= 2)
-            || record.is_some_and(|r| r.layout == Layout::Spread || r.cut.is_some());
-        if !spread_like {
-            return None;
-        }
         record
+            .as_ref()
             .filter(|r| shown.is_none_or(|sh| r.rotation == sh.rotation))
             .and_then(|r| r.cut)
             .or_else(|| {
@@ -1304,7 +1303,6 @@ impl Viewer {
         own: &PageOverride,
         cx: &App,
     ) -> Vec<BoxOverlay> {
-        use crate::scan::settings::LayoutMode;
         if !self.scan_original_boxes_shown(options) || own.manual_split.is_some() {
             return Vec::new();
         }
@@ -1658,10 +1656,12 @@ impl Viewer {
                 }
             }
             // PR-S07: grip the spread cutter line before content boxes.
-            let record = self.scan_page_record(cx);
-            if let Some(cut_x) =
-                self.scan_cutter_x(self.scan_current_preview(cx), &page, record.as_ref())
-                && let Some(line) = CutterLine::for_original(image, cut_x)
+            if let Some(cut_x) = self.scan_cutter_x(
+                options.layout_mode,
+                self.scan_current_preview(cx),
+                &page,
+                cx,
+            ) && let Some(line) = CutterLine::for_original(image, cut_x)
                 && line.hit_test(self.scan.preview_ui.stage_bounds.unwrap_or(image), p)
             {
                 if event.click_count == 2 {
@@ -1952,9 +1952,13 @@ impl Viewer {
             self.record(json!({"event": "scan-cutter-reset", "page": current_page}));
             return true;
         }
-        let record = self.scan_page_record(cx);
         let cut_x = self
-            .scan_cutter_x(self.scan_current_preview(cx), &page, record.as_ref())
+            .scan_cutter_x(
+                options.layout_mode,
+                self.scan_current_preview(cx),
+                &page,
+                cx,
+            )
             .unwrap_or(0.5);
         let rotation = self
             .scan_current_preview(cx)

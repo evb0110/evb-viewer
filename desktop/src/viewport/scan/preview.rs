@@ -233,27 +233,12 @@ pub(super) fn raw_uses_high_dpi(
         OutputMode::Color | OutputMode::Grayscale => false,
         OutputMode::Bw | OutputMode::Mixed => true,
         OutputMode::Auto => {
-            let configured_spread = match own.layout_override {
-                crate::scan::settings::PageLayout::Spread => true,
-                crate::scan::settings::PageLayout::Auto => matches!(
-                    options.layout_mode,
-                    crate::scan::settings::LayoutMode::ForceTwoPage
-                ),
-                crate::scan::settings::PageLayout::Single
-                | crate::scan::settings::PageLayout::KeepLeft
-                | crate::scan::settings::PageLayout::KeepRight => false,
-            };
-            let observed_spread = record.is_some_and(|r| {
-                r.layout == job::Layout::Spread && r.rotation == own.rotation_degrees % 360
-            });
-            if configured_spread || observed_spread {
-                true
-            } else {
-                !matches!(
+            let matching = record.filter(|r| r.rotation == own.rotation_degrees % 360);
+            crate::scan::findings::uses_halves(options.layout_mode, &own, matching, false)
+                || !matches!(
                     record.and_then(|r| r.recommended),
                     Some(OutputMode::Color | OutputMode::Grayscale)
                 )
-            }
         }
     }
 }
@@ -2657,7 +2642,6 @@ impl Viewer {
                         })
                     })
                     .collect();
-                let current_record = self.scan_page_record(cx);
                 let rotation_matches = self.scan_geometry_matches(&own, cx);
                 let cutter_paint = (rotation_matches && !awaits_detection)
                     .then(|| {
@@ -2666,7 +2650,7 @@ impl Viewer {
                             focused: self.scan_cutter_handle_focused(window),
                             quiet: false,
                         };
-                        self.scan_cutter_x(Some(shown), &own, current_record.as_ref())
+                        self.scan_cutter_x(options.layout_mode, Some(shown), &own, cx)
                             .map(|x| (x, state))
                     })
                     .flatten();
