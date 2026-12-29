@@ -2,7 +2,7 @@
 //! findings cards, and mixed-scope edits.
 
 use super::super::{Viewer, unit::Unit};
-use super::{EditScope, PreviewViewMode, SettingsTab, Side, overlays::FIXED_ALIGNMENTS, text};
+use super::{EditScope, SettingsTab, Side, overlays::FIXED_ALIGNMENTS, text};
 use crate::shell::status::{Message as _, Voice};
 use crate::{
     ocr::session::fill,
@@ -2419,7 +2419,6 @@ impl Viewer {
     /// Idempotent request to start/retry detection without stopping an active check
     /// (for example, one started from a linked pane before this toolbar redrew).
     pub(super) fn scan_retry_detection(&mut self, cx: &mut Context<Self>) {
-        self.scan_consume_auto_switch();
         if let Some(shared) = self.shared().cloned() {
             let pages = self.scan_page_count();
             shared.update(cx, |document, cx| {
@@ -2439,7 +2438,6 @@ impl Viewer {
     }
 
     pub(super) fn scan_toggle_detection(&mut self, cx: &mut Context<Self>) {
-        self.scan_consume_auto_switch();
         if let Some(shared) = self.shared().cloned() {
             let pages = self.scan_page_count();
             shared.update(cx, |document, cx| {
@@ -2460,7 +2458,6 @@ impl Viewer {
     }
 
     pub(super) fn scan_start_run(&mut self, pages: Option<Vec<u32>>, cx: &mut Context<Self>) {
-        self.scan_consume_auto_switch();
         self.scan_commit_active_numbers(cx);
         if self.scan_run_in_progress(cx) {
             return;
@@ -2606,8 +2603,6 @@ impl Viewer {
         match answer {
             FindingAnswer::CheckCrop(half) => {
                 // The box is shown and changed on the source page.
-                self.scan_consume_auto_switch();
-                self.scan.preview_view_mode = PreviewViewMode::Original;
                 self.scan_close_zones();
                 self.scan.compare_original_held = false;
                 self.scan.crop_focus = Some(half);
@@ -2619,7 +2614,6 @@ impl Viewer {
                 );
             }
             FindingAnswer::KeepThisSize => {
-                self.scan_consume_auto_switch();
                 if let Some(shared) = self.shared().cloned() {
                     shared.update(cx, |document, cx| {
                         if document
@@ -2715,7 +2709,6 @@ impl Viewer {
                 )
                 .on_change(move |next, _, cx| {
                     viewer_tab.update(cx, |viewer, cx| {
-                        viewer.scan_consume_auto_switch();
                         if viewer.scan.settings_tab != next {
                             viewer.scan_commit_active_numbers(cx);
                             viewer.scan.settings_tab = next;
