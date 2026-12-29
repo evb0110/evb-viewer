@@ -727,7 +727,7 @@ impl Recent {
 
 /// A stale availability hint is never a reason to forget a document.
 /// A protected file, an I/O error or a directory is not a missing file, nor is one whose disk is away.
-pub(super) fn is_missing(path: &Path) -> bool {
+pub(crate) fn is_missing(path: &Path) -> bool {
     fs::metadata(path).is_err_and(|error| missing_on_disk(path, &error))
 }
 
@@ -747,8 +747,7 @@ pub(super) fn availability(path: &Path) -> Availability {
 
 /// Stricter than `is_missing`, for removing files nobody has chosen: whatever may be an absent
 /// mount is not gone. That is a link that leads nowhere, a desktop share under `/run/user`, or an
-/// empty folder above a missing subfolder, which is what an unmounted disk leaves at a mount point
-/// `volume_root` does not know. A file's own folder being readable is enough, also when empty.
+/// empty folder, which is what an unmounted disk leaves at a mount point `volume_root` does not know.
 pub(crate) fn is_gone(path: &Path) -> bool {
     if !is_missing(path) || path.starts_with("/run/user") {
         return false;
@@ -761,9 +760,7 @@ pub(crate) fn is_gone(path: &Path) -> bool {
                 return fs::metadata(place).is_ok()
                     && (cfg!(windows)
                         || volume_root(path).is_some()
-                        || fs::read_dir(place).is_ok_and(|mut files| {
-                            path.parent() == Some(place) || files.next().is_some()
-                        }));
+                        || fs::read_dir(place).is_ok_and(|mut files| files.next().is_some()));
             }
         }
     }
@@ -1076,15 +1073,13 @@ pub(super) mod tests {
         }
         #[cfg(unix)]
         {
-            // An empty readable folder is enough for its own files; a missing subfolder beneath
-            // an empty folder (like an unmounted disk's mount point) stays unreachable.
+            // An empty folder (such as an unmounted disk's mount point) stays unreachable,
+            // both for files directly inside it and for missing subfolders beneath it.
             let mount = dir.path().join("mount");
             fs::create_dir(&mount).unwrap();
-            assert_eq!(availability(&mount.join("lost.pdf")), Availability::Gone);
-            assert_eq!(
-                availability(&mount.join("books/lost.pdf")),
-                Availability::Unreachable
-            );
+            for lost in ["lost.pdf", "books/lost.pdf"] {
+                assert_eq!(availability(&mount.join(lost)), Availability::Unreachable);
+            }
             let link = dir.path().join("link");
             std::os::unix::fs::symlink("/Volumes/evb-absent-disk", &link).unwrap();
             assert_eq!(
