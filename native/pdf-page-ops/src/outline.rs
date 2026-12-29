@@ -163,7 +163,7 @@ struct OutlineItem {
     /// What Save writes for the item's own fields; equal for an untouched one.
     fields: Dictionary,
     children: Vec<usize>,
-    /// The object in the file.
+    /// The object in the file; none if that is no bookmark of its own.
     id: Option<ObjectId>,
     open: bool,
 }
@@ -183,7 +183,9 @@ fn collect_outline(
         let mut fields = dictionary! {"Title" => Object::String(title, StringFormat::Hexadecimal)};
         set_bookmark_destination(document, page_resolver, &mut fields, item)?;
         set_bookmark_style(&mut fields, item);
-        let stored = id.and_then(|id| document.dictionary(id).ok());
+        let stored = id
+            .and_then(|id| document.stored_object(id)?.as_dict().ok())
+            .filter(|item| item.has(b"Title"));
         let link = |key: &[u8]| stored?.get(key).ok()?.as_reference().ok();
         let index = output.len();
         siblings.push(index);
@@ -294,7 +296,7 @@ fn write_outline(
 ) -> Result<OutlineLevel> {
     let found = |index: usize| Some(&old_items[(*found.get(index)?)?]);
     for (index, item) in new.iter_mut().enumerate() {
-        let old = found(index).filter(|old| old.id.is_some());
+        let old = found(index);
         item.id = old.and_then(|old| old.id);
         item.open = old.is_none_or(|old| old.open || old.children.is_empty());
         if item.id.is_none() {
@@ -395,25 +397,28 @@ pub(crate) fn set_bookmarks(
     if new.is_empty() {
         return set_entries(document, catalog_id, vec![(b"Outlines", None)]);
     }
-    let catalog = document.dictionary(catalog_id)?;
-    let root = (catalog.get(b"Outlines").and_then(Object::as_reference).ok())
-        .filter(|root| document.dictionary(*root).is_ok());
-    // An outline that cannot be read is replaced.
-    let (old, old_siblings) = root
-        .and_then(|root| {
-            let first = document.dictionary(root).ok()?.get(b"First").ok()?;
-            let items = normalize_bookmark_entries(
-                &read_pdf_outline(document, true).ok()?,
-                bookmarks.total_pages,
-                &bookmarks.untitled_label,
-            );
-            let (first, mut old) = (first.as_reference().ok(), Vec::new());
-            let siblings = collect_outline(document, &page_resolver, &items, first, &mut old);
-            Some((old, siblings.ok()?))
-        })
-        .unwrap_or_default();
+    let outlines = document.dictionary(catalog_id)?.get(b"Outlines");
+    let root = outlines.and_then(Object::as_reference).ok();
+    // The reader ends a list at a repeated or missing object and skips none,
+    // so its entries follow the links. An outline it cannot read, or with an
+    // item that is no bookmark of its own, is replaced.
+    let stored = root.and_then(|root| {
+        let first = document.stored_object(root)?.as_dict().ok()?.get(b"First");
+        let items = normalize_bookmark_entries(
+            &read_pdf_outline(document, true).ok()?,
+            bookmarks.total_pages,
+            &bookmarks.untitled_label,
+        );
+        let (first, mut old) = (first.ok()?.as_reference().ok(), Vec::new());
+        let siblings = collect_outline(document, &page_resolver, &items, first, &mut old).ok()?;
+        let whole = !old.is_empty() && old.iter().all(|item| item.id.is_some());
+        whole.then_some((root, old, siblings))
+    });
+    let (root, old, old_siblings) = stored.unwrap_or_else(|| {
+        let root = document.add_object(dictionary! {"Type" => "Outlines"});
+        (root, Vec::new(), Vec::new())
+    });
     let found = match_outline(&old, &new);
-    let root = root.unwrap_or_else(|| document.add_object(dictionary! {"Type" => "Outlines"}));
     let level = write_outline(document, &old, new, &found, &siblings, root)?;
     let mut entries: Vec<(&[u8], _)> = vec![
         (b"First", level.first.map(Object::Reference)),

@@ -2920,3 +2920,68 @@ fn adding_moving_and_removing_bookmarks_keeps_the_others_folded_and_whole() {
         assert_eq!(titles, ["Web", "Folded", "Open"]);
     }
 }
+
+/// Renames the last top-level bookmark and checks that the outline reads as requested.
+fn rename_last_bookmark(document: &mut Document, append: bool) -> Document {
+    let mut items = serde_json::to_value(read_pdf_outline(document, true).unwrap()).unwrap();
+    items.as_array_mut().unwrap().last_mut().unwrap()["title"] = "New name".into();
+    let saved = save_outline_entries(document, items.clone(), append);
+    let read = serde_json::to_value(read_pdf_outline(&saved, true).unwrap()).unwrap();
+    for (read, item) in read.as_array().unwrap().iter().zip(items.as_array().unwrap()) {
+        let titles = |item: &serde_json::Value| {
+            let children = item["items"].as_array().unwrap().iter();
+            std::iter::once(item).chain(children).map(|item| item["title"].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(titles(read), titles(item));
+    }
+    assert_eq!(read.as_array().unwrap().len(), items.as_array().unwrap().len());
+    assert_eq!(saved.get_pages().len(), 1);
+    saved
+}
+
+#[test]
+fn a_bookmark_list_cut_short_or_used_twice_still_pairs_with_its_own_objects() {
+    for append in [false, true] {
+        let (mut document, ids) = create_outline_with_unknown_fields();
+        let page_beyond = vec![99.into(), Object::Name(b"Fit".to_vec())];
+        for (item, key, value) in [
+            (0, "Dest", Object::Array(page_beyond)),
+            // The first list ends at a missing object, the second starts at one already used.
+            (2, "Next", Object::Reference((9999, 0))),
+            (3, "First", ids[1].into()),
+            (6, "Next", ids[0].into()),
+        ] {
+            document.get_dictionary_mut(ids[item]).unwrap().set(key, value);
+        }
+        let before = document.clone();
+        let saved = rename_last_bookmark(&mut document, append);
+        for (item, key) in [(0, "Dest"), (0, "SE"), (0, "Count"), (1, "SE"), (2, "XXNote"), (3, "XXNote"), (6, "C")] {
+            let value = |document: &Document| document.get_dictionary(ids[item]).unwrap().get(key.as_bytes()).unwrap().clone();
+            assert_eq!(value(&saved), value(&before), "append {append}, bookmark {item}, {key}");
+        }
+    }
+}
+
+#[test]
+fn an_outline_with_foreign_objects_is_replaced_and_leaves_them_alone() {
+    for append in [false, true] {
+        for foreign in ["root", "page", "reference", "outlines"] {
+            let (mut document, ids) = create_outline_with_unknown_fields();
+            let root = document.catalog().unwrap().get(b"Outlines").unwrap().as_reference().unwrap();
+            let page = document.get_pages()[&1];
+            let target = match foreign {
+                "root" => root,
+                "page" => page,
+                _ => document.add_object(Object::Reference(if foreign == "outlines" { root } else { ids[4] })),
+            };
+            if foreign == "outlines" {
+                document.catalog_mut().unwrap().set("Outlines", target);
+            } else {
+                document.get_dictionary_mut(ids[3]).unwrap().set("First", target);
+            }
+            let page_before = document.get_object(page).unwrap().clone();
+            let saved = rename_last_bookmark(&mut document, append);
+            assert_eq!(saved.get_object(page).unwrap(), &page_before, "append {append}, {foreign}");
+        }
+    }
+}
