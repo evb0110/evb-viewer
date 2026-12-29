@@ -5493,8 +5493,6 @@ impl Viewer {
                 )
             })
             .collect();
-        let generation = self.shown_generation();
-        let damaged_pictures = self.damaged_picture_pages();
         let Some(document) = self.document.as_mut() else {
             return frame;
         };
@@ -5517,54 +5515,64 @@ impl Viewer {
             })
             .collect();
         let summaries = document.tiles.summarize_frame(&summary_inputs);
-        let mut all_complete = !page_plans.is_empty()
-            && !document.tiles.held_deferred()
-            && self.zoom_settles.is_none();
         let mut cannot_draw = false;
-        let mut page_bounds_list = Vec::with_capacity(page_plans.len());
-        for ((page, probe, _), summary) in page_plans.iter().zip(&summaries) {
-            let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
-            let page_bounds = to_logical(x, y, f64::from(page.raster.0), f64::from(page.raster.1));
-            frame.pages.push(page_bounds);
-            page_bounds_list.push(page_bounds);
-            let Some(probe) = probe else {
-                all_complete = false;
+        for summary in &summaries {
+            if let Some(summary) = summary {
+                frame.waiting |= !summary.all_ready;
+                if count_rows {
+                    frame.counts.ready_rows += summary.ready_rows;
+                }
+            } else {
                 cannot_draw = true;
-                continue;
-            };
-            let Some(summary) = summary else {
-                all_complete = false;
-                cannot_draw = true;
-                frame.refused.push((probe.clone(), page_bounds));
-                continue;
-            };
-            if count_rows {
-                frame.counts.ready_rows += summary.ready_rows;
-            }
-            if !summary.all_ready {
-                all_complete = false;
-                frame.waiting = true;
             }
         }
-        let pressed = self
-            .page_turn_hold
-            .as_ref()
-            .is_some_and(|hold| hold.pressed);
-        let holding = self.page_turn_hold.is_some() && !cannot_draw && !(all_complete && !pressed);
+        let complete = !page_plans.is_empty()
+            && !cannot_draw
+            && !frame.waiting
+            && !document.tiles.held_deferred()
+            && self.zoom_settles.is_none();
+        let holding = self.page_turn_hold.as_ref().is_some_and(|hold| {
+            if cannot_draw || hold.frame.document_id != doc_id {
+                return false;
+            }
+            // Visible tiles are admitted first. Over budget, let a turn replace the old
+            // page immediately. A layout change can still be showing this same page.
+            hold.pressed
+                || !complete
+                    && (hold.interactive()
+                        || self.ledger.can_reserve(0)
+                        || hold.frame.keys.iter().any(|k| k.page as usize == self.page))
+        });
         let suppress_missing = self.update_quiet(frame.waiting, holding, now);
+        if let Some(hold) = self.page_turn_hold.as_ref().filter(|_| holding) {
+            frame.held = !hold.interactive();
+            let hold = &hold.frame;
+            frame.zoom = hold.zoom;
+            frame.pages = hold.pages.clone();
+            frame.images = hold
+                .images
+                .iter()
+                .map(|(b, img)| (*b, Arc::clone(img), None))
+                .collect();
+            return frame;
+        }
+        let generation = self.shown_generation();
+        let damaged_pictures = self.damaged_picture_pages();
         let Some(document) = self.document.as_mut() else {
             return frame;
         };
         // D33 complete reveal: paint a visible page's sharp raster as a
         // complete set (always painted even while scrolling fast); otherwise
         // show a neutral sheet while fast scrolling or keep stand-ins / shell.
-        for (((page, probe, page_keys), page_bounds), summary) in
-            page_plans.into_iter().zip(page_bounds_list).zip(summaries)
-        {
-            let (Some(probe), Some(summary)) = (probe, summary) else {
+        for ((page, probe, page_keys), summary) in page_plans.into_iter().zip(summaries) {
+            let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
+            let page_bounds = to_logical(x, y, f64::from(page.raster.0), f64::from(page.raster.1));
+            frame.pages.push(page_bounds);
+            let Some(probe) = probe else { continue };
+            let Some(summary) = summary else {
+                frame.refused.push((probe, page_bounds));
                 continue;
             };
-            let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
             if summary.all_ready {
                 if count_rows {
                     frame.counts.painted_rows += summary.ready_rows;
@@ -5712,7 +5720,7 @@ impl Viewer {
                 }
             }
         }
-        if all_complete && !pressed {
+        if complete {
             self.zoom_waiting_sharp = false;
             self.last_complete_frame = (!frame.images.is_empty()).then(|| HeldFrame {
                 document_id: doc_id,
@@ -5745,27 +5753,9 @@ impl Viewer {
                     .collect(),
             });
             self.end_page_turn_hold(false);
-        } else if cannot_draw {
-            // The page shows its error and Retry at once.
+        } else if cannot_draw || self.page_turn_hold.is_some() {
+            // Release the old picture on refusal or memory pressure.
             self.clear_page_turn_hold();
-        } else if let Some(hold) = self
-            .page_turn_hold
-            .as_ref()
-            .filter(|hold| hold.frame.document_id == doc_id)
-        {
-            frame.held = !hold.interactive();
-            let hold = &hold.frame;
-            frame.zoom = hold.zoom;
-            frame.pages = hold.pages.clone();
-            frame.images = hold
-                .images
-                .iter()
-                .map(|(b, img)| (*b, Arc::clone(img), None))
-                .collect();
-            frame.shell_labels.clear();
-            frame.suppressed_pages.clear();
-            frame.painted_clips.clear();
-            frame.counts.painted_rows = 0;
         } else {
             // What is on screen is not whole: nothing to come back to.
             self.last_complete_frame = None;
@@ -10074,27 +10064,23 @@ mod tests {
             );
 
             // Upload remaining tiles of page 25 -> whole page swaps in on one frame!
-            {
-                let doc = viewer.document.as_mut().unwrap();
-                while let Some(key) = doc.tiles.next_visible_request(gen_id, &viewer.ledger) {
-                    assert_eq!(
-                        doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
-                        tiles::Delivery::Ready(key.clone())
-                    );
-                    let img = page_picture(image::RgbaImage::from_pixel(
-                        4,
-                        4,
-                        image::Rgba([200, 200, 200, 255]),
-                    ))
-                    .unwrap();
-                    doc.tiles.uploaded(&key, img, &mut viewer.ledger);
-                    gen_id += 1;
-                }
-            }
+            deliver_tiles(viewer, &mut gen_id);
             let complete25 = viewer.prepare(bounds, 2.0, false, cx);
             assert_eq!(complete25.images.len(), p25_wanted.len());
             assert!(complete25.shell_labels.is_empty());
             assert!(viewer.page_turn_hold.is_none());
+
+            // Even a full pool cannot cancel a turn or pin the previous picture.
+            let mut other = viewer.ledger.pool().join();
+            let hog = other.reserve_required(viewer.ledger.policy().pool_bytes());
+            viewer.jump(30);
+            let waiting = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(waiting.waiting && !waiting.held && waiting.images.is_empty());
+            assert_eq!(viewer.page, 30);
+            other.release(hog);
+            deliver_tiles(viewer, &mut gen_id);
+            let turned = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(!turned.images.is_empty() && !turned.waiting);
 
             // A refused target ends the hold at once, with its Retry.
             viewer.jump(10);
