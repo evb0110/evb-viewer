@@ -164,7 +164,6 @@ const PRODUCT_PATTERNS = Object.freeze([
 ]);
 
 // Browser integration specs that directly or transitively import `@electron/*`.
-// Verified by changedAreaClassifier.test.ts against actual static and dynamic imports.
 export const ELECTRON_IMPORTING_BROWSER_SPECS = Object.freeze(['tests/integration/browser/browserAnnotationSaveAcceptance.test.ts']);
 
 export const SCAN_CLEANUP_BROWSER_SPECS = Object.freeze([
@@ -183,7 +182,6 @@ export const SHARED_SCAN_CLEANUP_PACKAGE_FILES = new Set([
 ]);
 
 // Electron modules transitively imported by app/, landing/, or tests/integration/browser/.
-// Verified by changedAreaClassifier.test.ts against actual static and dynamic imports.
 const BROWSER_IMPORTED_ELECTRON_FILES = new Set([
     'electron/engine.ts',
     'electron/file-access/assertNoSymlinkPathSegments.ts',
