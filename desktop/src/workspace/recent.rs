@@ -640,13 +640,14 @@ impl Recent {
         now: Option<String>,
     ) -> io::Result<bool> {
         let original = path.to_string_lossy();
-        let entry = self
+        let index = self
             .entries
-            .iter_mut()
-            .find(|e| e.original_path == original);
-        let (Some(version), Some(entry)) = (version_of(left), entry) else {
+            .iter()
+            .position(|e| e.original_path == original);
+        let (Some(version), Some(index)) = (version_of(left), index) else {
             return Ok(false);
         };
+        let entry = &mut self.entries[index];
         let stored = if witness::same(now.as_deref(), Some(left)) {
             Some(StoredView {
                 source_witness: now,
@@ -667,8 +668,12 @@ impl Recent {
         if entry.reading_view == stored {
             return Ok(false);
         }
-        entry.reading_view = stored;
-        self.save().map(|()| true)
+        let previous = std::mem::replace(&mut entry.reading_view, stored);
+        if let Err(error) = self.save() {
+            self.entries[index].reading_view = previous;
+            return Err(error);
+        }
+        Ok(true)
     }
 
     /// The view a reader left `path` at, when its bytes are the ones it was left on. Asks the drive.
@@ -1205,16 +1210,16 @@ pub(super) mod tests {
                 .current_page,
             3
         );
-        assert!(
-            recent
-                .remember(&files[5], &left(&files[5]), view(17))
-                .unwrap()
-        );
-        assert!(
-            !recent
-                .remember(&files[5], &left(&files[5]), view(17))
-                .unwrap()
-        );
+        let remember = |recent: &mut Recent| recent.remember(&files[5], &left(&files[5]), view(17));
+        let list = dir.join(FILE);
+        let away = dir.join("away.json");
+        fs::rename(&list, &away).unwrap();
+        fs::create_dir(&list).unwrap();
+        assert!(remember(&mut recent).is_err());
+        fs::remove_dir(&list).unwrap();
+        fs::rename(away, list).unwrap();
+        assert!(remember(&mut recent).unwrap());
+        assert!(!remember(&mut recent).unwrap());
         recent.opened(&files[5]).unwrap();
         let reloaded = Recent::load(Some(&dir), true).unwrap();
         assert_eq!(reloaded.entries()[0].file_name, "book 5.pdf");
