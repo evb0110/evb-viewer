@@ -2605,6 +2605,8 @@ mod tests {
                     shared.update(cx, |doc, _| doc.saving = true);
                 }
                 viewer.sync_loading_delays(cx);
+                // Drawing the accessibility tree can itself take longer than the grace period.
+                viewer.force_busy_elapsed_for_test(Duration::from_millis(299));
             });
             window.draw(cx).clear(cx);
         });
@@ -2636,10 +2638,10 @@ mod tests {
         // Within the 300 ms grace period: buttons stay visually enabled (no grey flicker).
         assert_eq!(bar_disabled(cx), (Some(false), Some(false)));
 
-        // After 300 ms: buttons turn disabled.
+        // At 300 ms: buttons turn disabled.
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.force_busy_elapsed_for_test(Duration::from_millis(350));
+                viewer.force_busy_elapsed_for_test(Duration::from_millis(300));
                 cx.notify();
             });
         });
