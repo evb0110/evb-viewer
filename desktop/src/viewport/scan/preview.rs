@@ -2250,7 +2250,7 @@ impl Viewer {
             .min_w_0()
             .gap(px(tokens::SPACE_SM * scale))
             .px(px(tokens::SPACE_9XL * scale))
-            .py(px(tokens::SPACE_SM * scale))
+            .min_h(px(tokens::SCAN_HEADER_HEIGHT * scale))
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.chrome)
