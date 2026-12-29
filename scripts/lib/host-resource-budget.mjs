@@ -65,6 +65,16 @@ function parsePositiveInteger(raw) {
     return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+/**
+ * agent-env exports the same booking to each nested tool. Outside a booking
+ * each variable keeps its usual per-process meaning.
+ * @param {NodeJS.ProcessEnv} env
+ * @param {'CARGO_BUILD_JOBS' | 'GOMAXPROCS'} key
+ */
+export function bookedWorkers(env, key) {
+    return env.AGENT_ENV_BOOKED === '1' ? parsePositiveInteger(env[key]) : null;
+}
+
 /** @param {string} raw @param {number} totalMemoryBytes @returns {number | null} */
 function parseCgroupLimitBytes(raw, totalMemoryBytes) {
     const trimmed = raw.trim();
@@ -313,7 +323,8 @@ export function resolveHostResourceBudget(options = {}) {
         ts7Workers: computeTs7Workers(memoryLimitMb, cpuCount),
         typecheckNodeHeapMb: computeTypecheckNodeHeapMb(memoryLimitMb),
         typecheckParallelPhases: memoryLimitMb > SERIALIZE_HEAVY_THRESHOLD_MB,
-        verifySerializeHeavyChecks: memoryLimitMb <= SERIALIZE_HEAVY_THRESHOLD_MB,
+        // Vitest, Cargo and the compilers each inherit the whole reservation.
+        verifySerializeHeavyChecks: memoryLimitMb <= SERIALIZE_HEAVY_THRESHOLD_MB || env.AGENT_ENV_BOOKED === '1',
         vitestMaxWorkers,
     };
 }
