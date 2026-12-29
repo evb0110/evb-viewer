@@ -1642,17 +1642,9 @@ impl Viewer {
     }
 
     /// A second view of this document for a split (`linkDocumentView`).
-    /// The new side starts without a side panel and with the whole page width
-    /// in view, leaving the original side unchanged.
     pub fn linked_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
         let mut seed = self.document_seed(false, cx)?;
         seed.notes.clear();
-        if let Some(view) = seed.view.as_mut() {
-            view.zoom = Zoom::FitWidth;
-            if let Some(sidebar) = view.sidebar.as_mut() {
-                sidebar.0 = false;
-            }
-        }
         Some(seed)
     }
 

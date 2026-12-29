@@ -4090,6 +4090,7 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
     assert!(unsplit_labels.iter().any(|l| l == "Open File..."));
     assert!(unsplit_labels.iter().any(|l| l == "New Whiteboard"));
     assert!(!unsplit_labels.iter().any(|l| l == "Close this side"));
+    assert!(!unsplit_labels.iter().any(|l| l == "Join all panes"));
 
     // Keyboard Down + Enter activates "Side by side": splits into 2 horizontal panes.
     view.simulate_keystrokes("down enter");
@@ -4114,8 +4115,13 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
         .unwrap();
     assert_eq!(split_labels[0], "Switch to one above the other");
     assert_eq!(
-        split_labels.last().map(String::as_str),
-        Some("Close this side")
+        split_labels
+            .iter()
+            .rev()
+            .take(2)
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["Join all panes", "Close this side"]
     );
 
     // Switching orientation flips horizontal -> vertical without adding panes.
@@ -4147,14 +4153,14 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
     view.run_until_parked();
     assert_eq!(panes(handle, &mut view).len(), 3);
     click_split(&mut view);
-    view.simulate_keystrokes("up enter");
+    view.simulate_keystrokes("up up enter");
     view.run_until_parked();
     assert_eq!(panes(handle, &mut view).len(), 2);
     handle
         .update(&mut view, |w, window, cx| w.activate_tab(alpha, window, cx))
         .unwrap();
     click_split(&mut view);
-    view.simulate_keystrokes("up enter");
+    view.simulate_keystrokes("up up enter");
     view.run_until_parked();
     let joined = panes(handle, &mut view);
     assert_eq!(
@@ -4168,6 +4174,66 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
         "Close this side keeps all 3 distinct tabs open and drops redundant linked views"
     );
     assert!(joined[0].contains(gamma));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn join_all_panes_collapses_three_panes_keeping_active_pane_and_unique_tabs(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("join-all-panes-three");
+    let (handle, tabs) = three_tabs(&root, cx);
+    let (alpha, beta, gamma) = (&tabs[0], &tabs[1], &tabs[2]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
+    view.run_until_parked();
+
+    // Split into 3 panes, with `alpha` moved into pane 2 and a linked split creating pane 3.
+    click_split(&mut view);
+    view.simulate_keystrokes("down enter");
+    view.run_until_parked();
+    handle
+        .update(&mut view, |w, window, cx| w.activate_tab(gamma, window, cx))
+        .unwrap();
+    click_split(&mut view);
+    view.simulate_keystrokes("down down down down enter");
+    view.run_until_parked();
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::SplitDown), cx)
+    });
+    view.run_until_parked();
+    assert_eq!(panes(handle, &mut view).len(), 3);
+
+    // Activate `beta` in pane 1 and pick "Join all panes" (bottom item of the Split menu).
+    handle
+        .update(&mut view, |w, window, cx| w.activate_tab(beta, window, cx))
+        .unwrap();
+    click_split(&mut view);
+    let labels = handle
+        .update(&mut view, |w, _, cx| w.split_menu_labels_for_test(cx))
+        .unwrap();
+    assert_eq!(labels.last().map(String::as_str), Some("Join all panes"));
+    view.simulate_keystrokes("up enter");
+    view.run_until_parked();
+
+    let joined = panes(handle, &mut view);
+    assert_eq!(joined.len(), 1, "Join all panes collapses all 3 panes to 1");
+    assert_eq!(
+        joined[0].len(),
+        3,
+        "Join all panes keeps all 3 distinct tabs and closes redundant linked views"
+    );
+    assert!(joined[0].contains(alpha));
+    assert!(joined[0].contains(beta));
+    assert!(joined[0].contains(gamma));
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, _| w.agent_tabs().0.cloned())
+            .unwrap()
+            .as_deref(),
+        Some(beta.as_str()),
+        "Join all panes keeps the active pane's shown tab in front"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -4423,7 +4489,7 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
 
     let before = panes(handle, &mut view);
     click_split(&mut view);
-    view.simulate_keystrokes("up enter");
+    view.simulate_keystrokes("up up enter");
     view.run_until_parked();
     let remaining_tabs: usize = panes(handle, &mut view).iter().map(Vec::len).sum();
     assert_eq!(
@@ -4448,7 +4514,7 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
         "keep this uncommitted line"
     );
     click_split(&mut view);
-    view.simulate_keystrokes("up enter");
+    view.simulate_keystrokes("up up enter");
     view.run_until_parked();
     view.update(|window, cx| window.draw(cx).clear(cx));
     let discard = view.debug_bounds("dialog-button-2").unwrap();
@@ -18721,10 +18787,8 @@ fn design5_split_button_stays_in_toolbar_when_assistant_opens_and_closes(
 }
 
 #[gpui::test]
-fn design5_new_split_side_starts_fit_width_without_sidebar_while_old_side_stays_unchanged(
-    cx: &mut gpui::TestAppContext,
-) {
-    let root = crate::store::testing::scratch("design5-new-side-defaults");
+fn new_split_side_keeps_zoom_and_open_sidebar_of_source_pane(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("new-split-keeps-zoom-sidebar");
     let (handle, _) = three_tabs(&root, cx);
     let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
     view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(820.)));
@@ -18789,10 +18853,13 @@ fn design5_new_split_side_starts_fit_width_without_sidebar_while_old_side_stays_
     assert!(old_sidebar, "old side keeps its open sidebar");
     assert_eq!(
         new_zoom,
-        crate::viewport::Zoom::FitWidth,
-        "new split side starts with whole page width in view"
+        crate::viewport::Zoom::Manual(1.8),
+        "new split side keeps the zoom of its source pane"
     );
-    assert!(!new_sidebar, "new split side starts without a side panel");
+    assert!(
+        new_sidebar,
+        "new split side keeps the open sidebar of its source pane"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
