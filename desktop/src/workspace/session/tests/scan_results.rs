@@ -806,6 +806,7 @@ fn closing_a_taken_over_scan_cleanup_result_asks_and_save_as_writes_it(
                 let choice = document::FailedSave::SaveAs {
                     path: target.clone(),
                     fact: None,
+                    content: None,
                 };
                 doc.begin_save(choice, "", std::sync::Arc::from([]), cx)
                     .unwrap()

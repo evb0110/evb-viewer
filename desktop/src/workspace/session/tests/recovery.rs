@@ -1213,6 +1213,7 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         let intent = FailedSave::SaveAs {
             path: root.join("Copy.pdf"),
             fact: None,
+            content: None,
         };
         let revision = crate::engine::file_revision(&file).unwrap();
         let pages = std::sync::Arc::from([PAGE, PAGE]);
@@ -1329,6 +1330,7 @@ fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppConte
         let intent = FailedSave::SaveAs {
             path: root.join("Copy.pdf"),
             fact: None,
+            content: None,
         };
         let revision = crate::engine::file_revision(&file).unwrap();
         let pages = std::sync::Arc::from([PAGE, PAGE]);
@@ -1459,6 +1461,7 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
     let intent = FailedSave::SaveAs {
         path: root.join("Copy.pdf"),
         fact: None,
+        content: None,
     };
     let revision = crate::engine::file_revision(&file).unwrap();
     let pages = std::sync::Arc::from([PAGE, PAGE]);
@@ -2961,6 +2964,7 @@ fn a_failed_save_does_not_grant_a_second_unverified_copy(cx: &mut TestAppContext
             let intent = document::FailedSave::SaveAs {
                 path: path.clone(),
                 fact: None,
+                content: None,
             };
             doc.begin_save(
                 intent,
@@ -3138,6 +3142,7 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
             let choice = document::FailedSave::SaveAs {
                 path: root.join("Copy.pdf"),
                 fact: None,
+                content: None,
             };
             let revision = crate::engine::file_revision(&root.join("Book.pdf")).unwrap();
             let pages = std::sync::Arc::from([PAGE]);
@@ -3579,6 +3584,7 @@ fn a_held_quit_warns_about_a_picture_left_out_during_a_save(cx: &mut TestAppCont
     let intent = FailedSave::SaveAs {
         path: root.join("Copy.pdf"),
         fact: None,
+        content: None,
     };
     let save = document.update(cx, |document, cx| {
         let save = document.begin_save(intent, "", Arc::from([PAGE]), cx);

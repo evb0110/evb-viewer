@@ -99,6 +99,8 @@ pub enum Expected {
     /// know it before the file is there, and then its Save can be under way. So this one looks for nothing beside it.
     Fresh(#[allow(dead_code, reason = "held, never read")] Option<lease::DestinationLock>),
     Version(String),
+    /// An initial approval with content read steadily while it still held.
+    Chosen(String, witness::SteadyContent),
     /// The same version, with a lasting local approval from when its bytes were known.
     Stamped(String, String),
 }
@@ -107,7 +109,7 @@ impl Expected {
     pub fn version(&self) -> Option<&str> {
         match self {
             Self::Any | Self::Missing | Self::New | Self::Fresh(_) => None,
-            Self::Version(version) | Self::Stamped(version, _) => Some(version),
+            Self::Version(v) | Self::Chosen(v, _) | Self::Stamped(v, _) => Some(v),
         }
     }
 
@@ -115,8 +117,8 @@ impl Expected {
         match self {
             Self::Any => true,
             Self::Missing | Self::New | Self::Fresh(_) => found.is_none(),
-            Self::Version(expected) | Self::Stamped(expected, _) => {
-                witness::same(found, Some(expected))
+            Self::Version(e) | Self::Chosen(e, _) | Self::Stamped(e, _) => {
+                witness::same(found, Some(e))
             }
         }
     }
@@ -287,17 +289,31 @@ fn judge_by(
 /// version. The publish record then carries what a crash recovery needs to know the file by. An `approval`
 /// the file has left since, even with its size and time as they were, stays one that matches no file.
 pub fn with_content(destination: &Path, expected: Expected) -> io::Result<Expected> {
+    let (expected, chosen) = match expected {
+        Expected::Chosen(version, chosen) => (Expected::Version(version), Some(chosen)),
+        other => (other, None),
+    };
     let Expected::Version(version) = &expected else {
         return Ok(expected);
     };
-    if let Some(content) = witness::content_fact(version) {
-        let Some(fact) = witness::approved_fact(version) else {
-            return Ok(expected);
-        };
-        let head = version.trim_end_matches(content).trim_end();
-        return Ok(Expected::Stamped(format!("{fact} {content}"), head.into()));
+    if witness::content_fact(version).is_some() {
+        return Ok(expected);
     }
     if let Some(fact) = witness::approved_fact(version) {
+        if let Some(chosen) = chosen {
+            let Some(seen) = witness::Seen::at_path(destination)?.filter(|s| s.fact() == fact)
+            else {
+                return Ok(expected);
+            };
+            let known = format!("{fact} {}", chosen.digest);
+            return Ok(
+                if chosen.was_lasting && seen.lasting().as_deref() == Some(version) {
+                    Expected::Stamped(known, version.clone())
+                } else {
+                    Expected::Version(known)
+                },
+            );
+        }
         let is_approved = || witness::is_approved(destination, Some(version));
         if !is_approved()? {
             return Ok(expected);
@@ -1154,7 +1170,7 @@ pub fn publish(
             Expected::Missing => Target::Missing,
             Expected::New => Target::New,
             Expected::Fresh(_) => Target::Fresh,
-            Expected::Version(_) | Expected::Stamped(..) => {
+            Expected::Version(_) | Expected::Chosen(..) | Expected::Stamped(..) => {
                 backup = displaced_path(destination);
                 Target::BackUp(&backup, &|| Ok(()))
             }

@@ -2593,7 +2593,7 @@ fn a_chosen_file_whose_change_time_alone_moved_is_replaced() {
     testing::stop_clock();
     if before
         .as_deref()
-        .is_some_and(|v| !v.ends_with("changed:unknown"))
+        .is_some_and(|v| witness::proves_unchanged(v, v))
     {
         assert_ne!(witness::approval(&path).unwrap(), before);
     }
@@ -2669,6 +2669,10 @@ fn an_export_succeeds_after_failed_first_read_when_later_read_succeeds() {
     let b = Batch::new();
     let path = b.path("book.docx");
     fs::write(&path, b"approved").unwrap();
+    let has_ctime = witness::approval(&path)
+        .unwrap()
+        .as_deref()
+        .is_some_and(|v| witness::proves_unchanged(v, v));
     let mut failed = false;
     testing::on("whole-read", move || {
         if !std::mem::replace(&mut failed, true) {
@@ -2676,7 +2680,13 @@ fn an_export_succeeds_after_failed_first_read_when_later_read_succeeds() {
         }
         Ok(())
     });
-    let chosen = b.select("book.docx");
+    let selected = Destination::select(&path, &[], &b.store);
+    if !has_ctime {
+        testing::clear();
+        assert!(selected.is_err());
+        return;
+    }
+    let chosen = selected.unwrap();
     let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
     testing::clear();
     assert!(result.is_ok(), "unexpected failure: {result:?}");
@@ -2690,13 +2700,24 @@ fn selecting_source_as_export_target_reads_zero_bytes() {
     let b = Batch::new();
     let path = b.path("book.pdf");
     fs::write(&path, b"approved").unwrap();
+    let has_ctime = witness::approval(&path)
+        .unwrap()
+        .as_deref()
+        .is_some_and(|v| witness::proves_unchanged(v, v));
     testing::take_read();
     let Err(err) = Destination::select(&path, &[path.as_path()], &b.store) else {
         panic!("expected InvalidInput refusal");
     };
     let read = testing::take_read();
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
-    assert_eq!(read, 0);
+    assert_eq!(
+        read,
+        if has_ctime {
+            0
+        } else {
+            b"approved".len() as u64
+        }
+    );
 }
 
 /// Another program writes to the new name before the export is done: that is no success, and its file stays.

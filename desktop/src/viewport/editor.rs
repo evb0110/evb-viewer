@@ -2921,7 +2921,7 @@ impl Viewer {
                                         .map(|doc| (view.entity_id(), doc.id));
                                 }
                                 if error.code == "conflict"
-                                    && let FailedSave::SaveAs { path, fact } = &intent
+                                    && let FailedSave::SaveAs { path, fact, .. } = &intent
                                 {
                                     changed = Some((path.clone(), fact.clone()));
                                 } else if error.code == "save-as" && !save_as {
@@ -3109,27 +3109,28 @@ fn look_at_choice(
         let initial = if changed.as_ref() == Some(&path) {
             file_witness(&path, true)
         } else {
-            witness::initial_choice(&path)
+            witness::choice(&path)
         };
         // Asks the drive once more, so not on the window thread.
-        let mut fact = initial.map_err(|error| classify_save_as_choice_error(&path, error))?;
+        let fact = initial.map_err(|error| classify_save_as_choice_error(&path, error))?;
         // The question of the system was not about this file, so the chooser asks again.
         if fact.is_some() && witness::came_since(&path, closed) {
             return Err(Error::new("conflict", crate::store::replace::changed()));
         }
-        if let Some(before) = fact.take() {
+        let content = fact.as_deref().and_then(|before| {
             #[cfg(test)]
             let _ = crate::store::drill::point("save-as-choice-looked");
-            let skip_read = witness::content_fact(&before).is_some()
-                || edits.as_ref().is_some_and(|e| e.knows_original(&path))
+            let skip = edits.as_ref().is_some_and(|e| e.knows_original(&path))
                 || crate::store::lease::is_free(&path).is_err();
-            fact = Some(if skip_read {
-                before
-            } else {
-                witness::steady_choice(&path, before)
-            });
-        }
-        Ok(Some(FailedSave::SaveAs { path, fact }))
+            (!skip)
+                .then(|| witness::steady_content(&path, before))
+                .flatten()
+        });
+        Ok(Some(FailedSave::SaveAs {
+            path,
+            fact,
+            content,
+        }))
     };
     reach::while_it_delivers(&asked, reach::patience_for(&asked), look).unwrap_or_else(|| {
         Err(Error::new(

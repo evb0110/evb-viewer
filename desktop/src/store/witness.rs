@@ -724,42 +724,34 @@ fn tells_last_change(approval: &str) -> bool {
         .is_some_and(|(_, changed)| changed != UNKNOWN)
 }
 
-/// The initial observation of `path` as a reader just chose it: its `approval` where the volume
-/// tells last change, or its `file_witness` with content immediately where it does not.
-pub fn initial_choice(path: &Path) -> io::Result<Option<String>> {
-    let Some(before) = approval(path)? else {
-        return Ok(None);
-    };
-    if !tells_last_change(&before) {
-        return file_witness(path, true);
-    }
-    Ok(Some(before))
-}
-
-/// Adds content to an `initial_choice` approval only when the read stayed steady (matching
-/// `before` before and after on both descriptor and path). Any disagreement or error keeps `before`.
-pub fn steady_choice(path: &Path, before: String) -> String {
-    if content_fact(&before).is_some() || !tells_last_change(&before) {
-        return before;
-    }
-    let steady = (|| -> io::Result<Option<String>> {
-        let mut file = File::open(path)?;
-        let st = stat(&file)?;
-        let seen = Seen::at(&file, &st);
-        if seen.approval() != before {
-            return Ok(None);
-        }
-        let content = content_of_file(&mut file, st.size)?;
-        let ok = seen.admits(&file) && approval(path)?.as_deref() == Some(before.as_str());
-        Ok(ok.then(|| format!("{} {content}", seen.lasting().unwrap_or_else(|| st.fact()))))
-    })();
-    steady.ok().flatten().unwrap_or(before)
-}
-
-/// The version of `path` as a reader just chose it: `initial_choice` upgraded by `steady_choice`.
-#[cfg(test)]
+/// The version of `path` as a reader just chose it: its `approval`, or where that proves nothing, its content.
+/// Can read the whole file.
 pub fn choice(path: &Path) -> io::Result<Option<String>> {
-    Ok(initial_choice(path)?.map(|before| steady_choice(path, before)))
+    match approval(path)? {
+        Some(approval) if !tells_last_change(&approval) => file_witness(path, true),
+        approval => Ok(approval),
+    }
+}
+
+/// Content read steadily while an approval still held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SteadyContent {
+    pub digest: String,
+    pub was_lasting: bool,
+}
+
+/// Content read steadily while `before` still holds.
+pub fn steady_content(path: &Path, before: &str) -> Option<SteadyContent> {
+    let mut file = tells_last_change(before).then(|| File::open(path).ok())??;
+    let st = stat(&file).ok()?;
+    let seen = Seen::at(&file, &st);
+    let digest =
+        (seen.approval() == before).then(|| content_of_file(&mut file, st.size).ok())??;
+    let ok = seen.admits(&file) && approval(path).ok()?.as_deref() == Some(before);
+    ok.then(|| SteadyContent {
+        digest,
+        was_lasting: seen.lasting().is_some(),
+    })
 }
 
 /// A sync client can move the change time on every probe, even after the
@@ -914,18 +906,10 @@ fn change_time(file: &File, _stat: &Stat) -> io::Result<Option<i128>> {
 /// Whether the file at `path` is still the one a reader approved, by its `approval` or its `file_witness`.
 pub fn is_approved(path: &Path, version: Option<&str>) -> io::Result<bool> {
     Ok(match version {
-        Some(version) if approved_fact(version).is_some() => {
-            let head = content_fact(version).map_or(version, |content| {
-                version.trim_end_matches(content).trim_end()
-            });
-            approval(path)?.is_some_and(|found| proves_unchanged(&found, head))
+        Some(version) if content_fact(version).is_some() => {
+            same(path_fact(path)?.as_deref(), Some(version))
         }
-        Some(version) => match content_fact(version) {
-            Some(content) => {
-                same(path_fact(path)?.as_deref(), Some(version)) && holds(path, content)?
-            }
-            None => same(path_fact(path)?.as_deref(), Some(version)),
-        },
+        Some(version) => approval(path)?.is_some_and(|found| proves_unchanged(&found, version)),
         None => approval(path)?.is_none(),
     })
 }

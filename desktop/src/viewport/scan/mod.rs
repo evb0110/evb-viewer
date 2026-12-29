@@ -5497,6 +5497,7 @@ mod tests {
                 let copy = FailedSave::SaveAs {
                     path: dir.join("copy.pdf"),
                     fact: None,
+                    content: None,
                 };
                 view.update(cx, |viewer, cx| viewer.publish_with_receipt(copy, None, cx));
             });

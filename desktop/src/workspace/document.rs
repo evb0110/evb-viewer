@@ -89,6 +89,7 @@ pub enum FailedSave {
     SaveAs {
         path: PathBuf,
         fact: Option<String>,
+        content: Option<crate::store::witness::SteadyContent>,
     },
     /// Under a name made from this one, which the store makes up (`publication::Expected::Fresh`).
     NewCopy(PathBuf),
@@ -1939,7 +1940,7 @@ impl SharedDocument {
         // M18: a Save of a protected PDF's decrypted copy writes it unprotected; the reader says so first.
         // A Save As that picked the protected file itself is no copy.
         let copy = match &intent {
-            FailedSave::SaveAs { path, fact } => !self.is_own_file(path, fact.as_deref()),
+            FailedSave::SaveAs { path, fact, .. } => !self.is_own_file(path, fact.as_deref()),
             FailedSave::NewCopy(_) => true,
             FailedSave::Save | FailedSave::Repair => false,
         };
@@ -1987,9 +1988,17 @@ impl SharedDocument {
         }
         use crate::store::publication::Expected;
         let (save_as, expected) = match &intent {
-            FailedSave::SaveAs { path, fact } => (
+            FailedSave::SaveAs {
+                path,
+                fact,
+                content,
+            } => (
                 Some(path.as_path()),
-                fact.clone().map_or(Expected::Missing, Expected::Version),
+                match (fact.clone(), content.clone()) {
+                    (Some(initial), Some(steady)) => Expected::Chosen(initial, steady),
+                    (Some(initial), None) => Expected::Version(initial),
+                    (None, _) => Expected::Missing,
+                },
             ),
             FailedSave::NewCopy(path) => (Some(path.as_path()), Expected::Fresh(None)),
             FailedSave::Save | FailedSave::Repair => (None, Expected::Any),

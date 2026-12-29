@@ -28,8 +28,8 @@ const MAX_PLAN_BYTES: u64 = 64 * 1024 * 1024;
 /// called once the chooser has closed. `output::in_time` refuses what came before that call.
 pub struct Destination {
     path: PathBuf,
-    /// The `witness::choice` of the file the export may replace.
-    before: Option<String>,
+    /// The `witness::choice` of the file the export may replace, and optional steady content.
+    before: Option<(String, Option<String>)>,
 }
 
 enum CancelUntil {
@@ -135,7 +135,7 @@ impl Destination {
         if source
             .originals
             .iter()
-            .any(|own| own.matches(&self.path, self.before.as_deref()))
+            .any(|own| own.matches(&self.path, self.before.as_ref().map(|(b, _)| b.as_str())))
         {
             return Err(fsio::invalid("The output cannot replace its source"));
         }
@@ -161,7 +161,7 @@ impl Destination {
             ));
         }
         // A file that appears after this look is not approved, so nobody checks it.
-        let before = witness::initial_choice(&path)?;
+        let before = witness::choice(&path)?;
         drill::point("export-chosen")?;
         let would_replace = |input: &&Path| {
             lease::lookup_key(input) == lease::lookup_key(&path)
@@ -170,7 +170,10 @@ impl Destination {
         if inputs.iter().any(would_replace) {
             return Err(fsio::invalid("The output cannot replace its source"));
         }
-        let before = before.map(|before| witness::steady_choice(&path, before));
+        let before = before.map(|before| {
+            let content = witness::steady_content(&path, &before).map(|c| c.digest);
+            (before, content)
+        });
         Ok(Self { path, before })
     }
 
@@ -458,20 +461,26 @@ impl Entry {
         let backup = replace::sibling_temp(&target.path);
         let file = File::create_new(&temp)?;
         let stat = witness::stat(&file)?;
-        let chosen = target.before.as_deref();
+        let before = target
+            .before
+            .as_ref()
+            .and_then(|(chosen, _)| chosen.split(' ').next())
+            .map(str::to_owned);
+        let approved = target.before.and_then(|(chosen, steady)| {
+            if let Some(content) = witness::content_fact(&chosen) {
+                Some(content.to_owned())
+            } else if steady.is_some() {
+                steady.filter(|_| witness::path_fact(&target.path).ok().flatten() == before)
+            } else {
+                witness::approved_content(&target.path, &chosen)
+                    .ok()
+                    .flatten()
+            }
+        });
         Ok(Self {
             keep_visible: (),
-            // The metadata fact leads each kind of version.
-            before: chosen
-                .and_then(|chosen| chosen.split(' ').next())
-                .map(str::to_owned),
-            // Read here where the choice did not, before the export is made, as it can take long.
-            approved: chosen.and_then(|chosen| match witness::content_fact(chosen) {
-                Some(content) => Some(content.to_owned()),
-                None => witness::approved_content(&target.path, chosen)
-                    .ok()
-                    .flatten(),
-            }),
+            before,
+            approved,
             target: target.path,
             temp,
             backup,

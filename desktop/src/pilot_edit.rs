@@ -2029,8 +2029,7 @@ impl PilotEdit {
 
     /// Whether `path` is this document's own destination whose original bytes are already known.
     pub fn knows_original(&self, path: &Path) -> bool {
-        let hold = self.document.hold();
-        match hold.as_ref() {
+        match self.document.hold().as_ref() {
             Some(doc) => doc.knows_original(path),
             None => {
                 !self.document.unplaced.load(Ordering::Relaxed)

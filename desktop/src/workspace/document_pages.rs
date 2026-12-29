@@ -692,6 +692,7 @@ mod draft_receipts {
                 let intent = FailedSave::SaveAs {
                     path: target,
                     fact: None,
+                    content: None,
                 };
                 let revision = doc.revision.clone();
                 let ticket = doc.begin_save(intent, &revision, Arc::from([PAGE; 2]), cx);
@@ -960,6 +961,7 @@ mod draft_receipts {
                 let intent = FailedSave::SaveAs {
                     path: target.clone(),
                     fact: None,
+                    content: None,
                 };
                 doc.begin_save(intent, &revision, Arc::from([PAGE]), cx)
                     .unwrap()
@@ -1303,6 +1305,7 @@ mod draft_receipts {
                     FailedSave::SaveAs {
                         path: target.clone(),
                         fact: None,
+                        content: None,
                     },
                     "",
                     Arc::from([PAGE; 2]),

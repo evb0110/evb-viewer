@@ -2012,7 +2012,12 @@ fn save_as_over_existing_keeps_lasting_shortcut_and_allows_moved_change_time() {
             .is_some();
 
         hooks::take_read();
-        let chosen = witness::choice(&target).unwrap().unwrap();
+        let initial = witness::choice(&target).unwrap().unwrap();
+        let steady = witness::steady_content(&target, &initial);
+        let save_as_expected = match steady {
+            Some(steady) => Expected::Chosen(initial, steady),
+            None => Expected::Version(initial),
+        };
         if moved_ctime {
             // Moves the reported change time once away from the stamp while keeping it steady for later reads.
             hooks::stop_clock();
@@ -2020,7 +2025,7 @@ fn save_as_over_existing_keeps_lasting_shortcut_and_allows_moved_change_time() {
         let result = doc.save(SaveOptions {
             expected: doc.state().current.map(|current| current.id),
             save_as: Some(&target),
-            save_as_expected: Expected::Version(chosen),
+            save_as_expected,
             ..SaveOptions::default()
         });
         let read = hooks::take_read();
@@ -2048,6 +2053,53 @@ fn save_as_over_existing_keeps_lasting_shortcut_and_allows_moved_change_time() {
     }
 }
 
+/// T1: Replacing the chosen target with a separately created file (new identity) carrying the
+/// exact same bytes before `approve` must still conflict and never overwrite or remove it.
+#[test]
+fn save_as_conflicts_when_replaced_by_different_file_with_identical_bytes() {
+    hooks::let_time_pass();
+    let fixture = Fixture::new("save-as-t1-identical-bytes-new-inode");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let target = fixture.file("Copy.pdf", EXTERNAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+
+    let initial = witness::choice(&target).unwrap().unwrap();
+    let steady = witness::steady_content(&target, &initial);
+    if !witness::proves_unchanged(&initial, &initial) {
+        hooks::clear();
+        return;
+    }
+    let steady = steady.expect("steady read on unchanged local file");
+    let replacement = fixture.file("Copy.new.pdf", EXTERNAL);
+    let new_stat = witness::path_stat(&replacement).unwrap().unwrap();
+    fs::rename(&replacement, &target).unwrap();
+
+    let result = doc.save(SaveOptions {
+        expected: doc.state().current.map(|current| current.id),
+        save_as: Some(&target),
+        save_as_expected: Expected::Chosen(initial.clone(), steady),
+        ..SaveOptions::default()
+    });
+    hooks::clear();
+
+    assert!(
+        matches!(result, Ok(SaveResult::Conflict { .. })),
+        "expected Conflict for different file with identical bytes, got {result:?}"
+    );
+    assert_eq!(
+        witness::path_stat(&target).unwrap().unwrap().ino,
+        new_stat.ino,
+        "new file identity must remain untouched"
+    );
+    assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
+    assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+    assert!(
+        !witness::is_approved(&target, Some(&initial)).unwrap(),
+        "initial approval must reject the replacement so the chooser reopens"
+    );
+}
+
 /// R1: Another writer rewrites a block in place during the first read at choice, preserving size
 /// and restoring mtime (advancing ctime). Save As must conflict and keep the rewritten target intact.
 #[test]
@@ -2059,6 +2111,10 @@ fn save_as_conflicts_when_block_rewritten_during_first_read_with_restored_mtime(
     let mut doc = fixture.open_from(&book);
     append(&mut doc, EDIT_A);
 
+    let has_ctime = witness::approval(&target)
+        .unwrap()
+        .as_deref()
+        .is_some_and(|v| witness::proves_unchanged(v, v));
     let rewritten = std::rc::Rc::new(std::cell::RefCell::new(None::<Vec<u8>>));
     let written_out = rewritten.clone();
     let target_hook = target.clone();
@@ -2070,15 +2126,22 @@ fn save_as_conflicts_when_block_rewritten_during_first_read_with_restored_mtime(
         }
         Ok(())
     });
-    let chosen = witness::choice(&target).unwrap().unwrap();
+    let initial = witness::choice(&target).unwrap().unwrap();
+    let steady = witness::steady_content(&target, &initial);
+    if !has_ctime {
+        hooks::clear();
+        assert!(witness::content_fact(&initial).is_some());
+        assert!(steady.is_none());
+        return;
+    }
     assert!(
-        witness::content_fact(&chosen).is_none(),
-        "disturbed first read must not bind content: {chosen}"
+        steady.is_none(),
+        "disturbed first read must not bind content: {steady:?}"
     );
     let result = doc.save(SaveOptions {
         expected: doc.state().current.map(|current| current.id),
         save_as: Some(&target),
-        save_as_expected: Expected::Version(chosen),
+        save_as_expected: Expected::Version(initial),
         ..SaveOptions::default()
     });
     hooks::clear();
@@ -2105,6 +2168,10 @@ fn save_as_succeeds_after_failed_first_read_when_later_read_succeeds() {
     let mut doc = fixture.open_from(&book);
     append(&mut doc, EDIT_A);
 
+    let has_ctime = witness::approval(&target)
+        .unwrap()
+        .as_deref()
+        .is_some_and(|v| witness::proves_unchanged(v, v));
     let mut failed = false;
     hooks::on("whole-read", move || {
         if !std::mem::replace(&mut failed, true) {
@@ -2112,15 +2179,22 @@ fn save_as_succeeds_after_failed_first_read_when_later_read_succeeds() {
         }
         Ok(())
     });
-    let chosen = witness::choice(&target).unwrap().unwrap();
+    let chosen = witness::choice(&target);
+    if !has_ctime {
+        hooks::clear();
+        assert!(chosen.is_err());
+        return;
+    }
+    let initial = chosen.unwrap().unwrap();
+    let steady = witness::steady_content(&target, &initial);
     assert!(
-        witness::content_fact(&chosen).is_none(),
-        "failed first read must fall back to approval alone: {chosen}"
+        steady.is_none(),
+        "failed first read must fall back to approval alone: {steady:?}"
     );
     let result = doc.save(SaveOptions {
         expected: doc.state().current.map(|current| current.id),
         save_as: Some(&target),
-        save_as_expected: Expected::Version(chosen),
+        save_as_expected: Expected::Version(initial),
         ..SaveOptions::default()
     });
     hooks::clear();

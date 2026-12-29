@@ -9980,6 +9980,7 @@ fn saved_as(
                     document::FailedSave::SaveAs {
                         path: b.clone(),
                         fact: None,
+                        content: None,
                     },
                     &revision,
                     [page].into(),
@@ -14690,6 +14691,7 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
                     FailedSave::SaveAs {
                         path: copy_b.clone(),
                         fact: None,
+                        content: None,
                     },
                     "",
                     std::sync::Arc::from([]),
@@ -14799,6 +14801,7 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
                     FailedSave::SaveAs {
                         path: copy_b2.clone(),
                         fact: None,
+                        content: None,
                     },
                     "",
                     std::sync::Arc::from([]),
@@ -14835,6 +14838,7 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
                     FailedSave::SaveAs {
                         path: copy_b3.clone(),
                         fact: None,
+                        content: None,
                     },
                     "",
                     std::sync::Arc::from([]),
@@ -17001,6 +17005,7 @@ fn combined_suggestion_never_matches_a_disk_grant_and_save_as_establishes_the_de
                 document::FailedSave::SaveAs {
                     path: target.clone(),
                     fact: None,
+                    content: None,
                 },
                 "",
                 std::sync::Arc::from([]),
@@ -17103,6 +17108,7 @@ fn a_recovered_incomplete_copy_says_so_and_never_replaces_its_file(cx: &mut gpui
             document::FailedSave::SaveAs {
                 path: source.clone(),
                 fact: crate::store::witness::approval(&source).unwrap(),
+                content: None,
             },
             "incomplete-original",
         ),

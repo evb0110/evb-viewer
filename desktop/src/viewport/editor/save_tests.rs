@@ -3973,7 +3973,11 @@ fn a_drive_that_dies_after_a_save_as_holds_nothing_back(cx: &mut gpui::TestAppCo
                 view.update(cx, |viewer, cx| {
                     let fact = crate::store::witness::choice(&target).unwrap();
                     fs::write(&target, b"of another program").unwrap();
-                    let intent = FailedSave::SaveAs { path: target, fact };
+                    let intent = FailedSave::SaveAs {
+                        path: target,
+                        fact,
+                        content: None,
+                    };
                     viewer.publish_with_receipt(intent, None, cx);
                     if is_overtaken {
                         let shared = viewer.shared().unwrap().clone();
@@ -4104,7 +4108,11 @@ fn an_older_save_that_fails_leaves_the_newer_choice_of_a_copy(cx: &mut gpui::Tes
                 let path = copy.clone();
                 match chosen {
                     Some(SaveKind::SaveAs) => {
-                        let intent = FailedSave::SaveAs { path, fact: None };
+                        let intent = FailedSave::SaveAs {
+                            path,
+                            fact: None,
+                            content: None,
+                        };
                         viewer.publish_with_receipt(intent, None, cx);
                     }
                     Some(_) => viewer.publish_with_receipt(FailedSave::NewCopy(path), None, cx),
@@ -4394,6 +4402,7 @@ fn an_older_save_that_fails_while_another_chooser_is_open_asks_nothing_over_it(
             let intent = FailedSave::SaveAs {
                 path: target.clone(),
                 fact,
+                content: None,
             };
             viewer.publish_with_receipt(intent, Some(receipt_a), cx);
         });
@@ -5028,6 +5037,7 @@ fn an_older_choice_for_a_copy_never_publishes_after_a_newer_one(cx: &mut gpui::T
             FailedSave::SaveAs {
                 path: dir.join("older.pdf"),
                 fact: None,
+                content: None,
             },
             FailedSave::NewCopy(dir.join("older.pdf")),
         ] {
@@ -5064,7 +5074,15 @@ fn a_chosen_copy_refused_by_a_busy_document_is_told_and_stays_unresolved(
             a.update(cx, |viewer, cx| {
                 viewer.editor.feedback_key("");
                 let path = dir.join("copy.pdf");
-                viewer.publish_with_receipt(FailedSave::SaveAs { path, fact: None }, None, cx);
+                viewer.publish_with_receipt(
+                    FailedSave::SaveAs {
+                        path,
+                        fact: None,
+                        content: None,
+                    },
+                    None,
+                    cx,
+                );
                 assert!(viewer.editor.notice.is_some());
             });
             shared.update(cx, |shared, _| {
@@ -5979,13 +5997,26 @@ fn save_as_reopens_chooser_after_in_place_rewrite_with_restored_mtime(
             }
             Ok(())
         });
+        let compared = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let compared_flag = compared.clone();
+        hooks::on("save-as-compared", move || {
+            compared_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            hooks::take_read();
+            Ok(())
+        });
         cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
         cx.run_until_parked();
         cx.simulate_new_path_selection(|_| Some(copy.clone()));
         cx.run_until_parked();
+        let follow_up_read = hooks::take_read();
         hooks::clear();
 
         assert_eq!(fs::read(&copy).unwrap(), b"other's!", "is_older={is_older}");
+        assert!(compared.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            follow_up_read, 0,
+            "T2: conflict follow-up must check initial approval by metadata alone (is_older={is_older})"
+        );
         assert!(
             cx.did_prompt_for_new_path(),
             "in-place rewrite with restored mtime must reopen chooser (is_older={is_older})"
@@ -5995,5 +6026,193 @@ fn save_as_reopens_chooser_after_in_place_rewrite_with_restored_mtime(
         let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
         cx.run_until_parked();
     }
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// T2 (drive without ctime): when `choice` fell back to a direct `file_witness` with content,
+/// rewriting different bytes under unchanged metadata conflicts at publication and the follow-up
+/// checks metadata only without reprompting in a loop or reading the file again.
+#[gpui::test]
+fn save_as_conflict_on_no_ctime_drive_does_not_reprompt_when_fact_matches(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::drill::testing as hooks;
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::{document::SharedDocument, session::Session};
+    use gpui::AppContext as _;
+
+    let dir = crate::store::testing::scratch("save-as-t2-no-ctime");
+    let source = dir.join("sample.pdf");
+    let copy = dir.join("copy.pdf");
+    let original = crate::whiteboard::build_blank_pdf(2);
+    fs::write(&source, &original).unwrap();
+    fs::write(&copy, b"approved").unwrap();
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    install(cx, None, Some(store.clone()));
+    cx.update(crate::field::install);
+    cx.update(|cx| {
+        cx.global_mut::<crate::shell::settings::Settings>()
+            .active
+            .optimize_pdf_on_save_as = false;
+    });
+    let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let shared =
+            cx.new(|cx| SharedDocument::new(source.clone(), revision.clone(), Some(edits), cx));
+        let view = cx.new(|cx| {
+            let mut viewer = test_tab("save-as-t2-no-ctime", shared, &grant, window, cx);
+            viewer.document.as_mut().unwrap().revision = revision.clone().into();
+            viewer
+        });
+        crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
+    });
+    let view = cx.update(|_, cx| host.read(cx).viewer());
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+
+    hooks::on("change-time", || {
+        Err(std::io::Error::other(crate::store::drill::Forced))
+    });
+    let target = copy.clone();
+    let mut done = false;
+    hooks::on("s3-reserved", move || {
+        if !std::mem::replace(&mut done, true) {
+            rewrite_in_place_restoring_mtime(&target, b"other's!")?;
+        }
+        Ok(())
+    });
+    hooks::on("save-as-compared", || {
+        hooks::take_read();
+        Ok(())
+    });
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
+    cx.run_until_parked();
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    cx.run_until_parked();
+    let follow_up_read = hooks::take_read();
+    hooks::clear();
+
+    assert_eq!(fs::read(&copy).unwrap(), b"other's!");
+    assert_eq!(
+        follow_up_read, 0,
+        "follow-up on a direct content witness must stay metadata-only"
+    );
+    assert!(
+        !cx.did_prompt_for_new_path(),
+        "unchanged file fact on a drive without ctime must end with the conflict error, as on main"
+    );
+    let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+    cx.run_until_parked();
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// T1 end-to-end: after `look_at_choice` completes its steady read, another program atomically
+/// replaces the chosen target with a separately created file of identical bytes (new inode) before
+/// `approve`. Save As must conflict, keep the replacement intact, and reopen the chooser.
+#[gpui::test]
+fn save_as_reopens_chooser_when_replaced_by_new_inode_with_identical_bytes(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::drill::testing as hooks;
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::{document::SharedDocument, session::Session};
+    use gpui::AppContext as _;
+
+    hooks::let_time_pass();
+    let dir = crate::store::testing::scratch("save-as-t1-identical-bytes");
+    let source = dir.join("sample.pdf");
+    let copy = dir.join("copy.pdf");
+    let original = crate::whiteboard::build_blank_pdf(2);
+    fs::write(&source, &original).unwrap();
+    fs::write(&copy, b"approved").unwrap();
+    let has_ctime = crate::store::witness::approval(&copy)
+        .unwrap()
+        .as_deref()
+        .is_some_and(|v| crate::store::witness::proves_unchanged(v, v));
+    if !has_ctime {
+        hooks::clear();
+        let _ = fs::remove_dir_all(dir);
+        return;
+    }
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    install(cx, None, Some(store.clone()));
+    cx.update(crate::field::install);
+    cx.update(|cx| {
+        cx.global_mut::<crate::shell::settings::Settings>()
+            .active
+            .optimize_pdf_on_save_as = false;
+    });
+    let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let shared =
+            cx.new(|cx| SharedDocument::new(source.clone(), revision.clone(), Some(edits), cx));
+        let view = cx.new(|cx| {
+            let mut viewer = test_tab("save-as-t1", shared, &grant, window, cx);
+            viewer.document.as_mut().unwrap().revision = revision.clone().into();
+            viewer
+        });
+        crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
+    });
+    let view = cx.update(|_, cx| host.read(cx).viewer());
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+
+    let fact = crate::store::witness::choice(&copy).unwrap();
+    let content = fact
+        .as_deref()
+        .and_then(|before| crate::store::witness::steady_content(&copy, before));
+    assert!(
+        content.as_ref().is_some_and(|c| c.was_lasting),
+        "steady read on older local target must succeed as lasting: {content:?}"
+    );
+    let replacement = dir.join("copy.new.pdf");
+    fs::write(&replacement, b"approved").unwrap();
+    let new_ino = crate::store::witness::path_stat(&replacement)
+        .unwrap()
+        .unwrap()
+        .ino;
+    fs::rename(&replacement, &copy).unwrap();
+
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.publish_with_receipt(
+                FailedSave::SaveAs {
+                    path: copy.clone(),
+                    fact,
+                    content,
+                },
+                None,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    hooks::clear();
+
+    assert_eq!(
+        crate::store::witness::path_stat(&copy)
+            .unwrap()
+            .unwrap()
+            .ino,
+        new_ino,
+        "new file identity with identical bytes must stay untouched"
+    );
+    assert_eq!(fs::read(&copy).unwrap(), b"approved");
+    assert!(
+        cx.did_prompt_for_new_path(),
+        "replacing target with a different inode of identical bytes must conflict and reopen chooser"
+    );
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+    cx.run_until_parked();
     let _ = fs::remove_dir_all(dir);
 }
