@@ -136,7 +136,6 @@ function mountLifecycleWithXfa(options: {
             closeAllAnnotationNotes: vi.fn(),
             ocrCurrentPage: () => 1,
             isBusy: ref(false),
-            clearOcrCache: vi.fn(),
             ensureHistoryBaselineForMutation: vi.fn(async () => true),
             reloadWorkingCopyIntoHistory: vi.fn(async () => null),
         });

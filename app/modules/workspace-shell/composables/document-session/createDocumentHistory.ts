@@ -60,7 +60,6 @@ interface ICreateDocumentHistoryDeps extends IHistoryRevisionSwapOptions {
         nextState: IPdfLoadedState,
         options?: IApplyLoadedPdfStateOptions,
     ) => Promise<boolean | undefined>;
-    clearOcrCache: (path: TDocumentRef) => void;
     documentFiles: () => Pick<IDocumentsFileIoCapability, 'getDocumentRevision'>;
     documentWorkingCopy: () => TDocumentHistoryWorkingCopyDeps;
     /** The controller's open and logical document: work applies only in the document it began in; a replay, only outside an open it did not start. */
@@ -133,7 +132,6 @@ export function createDocumentHistory(state: IDocumentSessionState, deps: ICreat
             return;
         }
 
-        deps.clearOcrCache(path);
         try {
             await deps.documentWorkingCopy().cleanupFile(path);
         } catch (cleanupError) {
