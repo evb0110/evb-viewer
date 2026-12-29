@@ -1,11 +1,7 @@
 //! Page operations from a view (M18, section 9.2): the page list's selection, the commands that act on
 //! it (Electron's page context menu and selection bar), and the reading position each view keeps through
 //! an operation's page-identity delta. The operation itself belongs to the shared document.
-use super::{
-    Source, Viewer,
-    agent::PageReceipt,
-    controls::{AfterOcr, Choice},
-};
+use super::{Source, Viewer, agent::PageReceipt, controls::Choice};
 use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
@@ -424,9 +420,6 @@ impl Viewer {
         let (Some(shared), Some(pages)) = (self.shared().cloned(), self.pdf_pages()) else {
             return;
         };
-        if self.ocr_reading(cx) {
-            return self.ask_after_ocr(AfterOcr::Pages(op, generation, agent), cx);
-        }
         let name = op.name();
         let summary = match &op {
             PageOp::Delete { pages } => Some(("pageOps.deletedDone", pages.len())),

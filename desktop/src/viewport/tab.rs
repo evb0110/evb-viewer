@@ -400,8 +400,6 @@ pub enum TabEvent {
     Dropped(Vec<PathBuf>),
     /// This view's password question waits for the reader, or a typed password is being tried.
     PasswordQuestion,
-    /// A page change needs the window for the question whether to stop OCR.
-    StopOcr,
     /// An explicit command such as Combine opens its result in front.
     OpenDocument {
         document: Entity<SharedDocument>,

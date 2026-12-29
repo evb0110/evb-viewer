@@ -4,13 +4,14 @@
 //! does; a Save of the document waits while it applies.
 use super::{SharedDocument, session};
 use crate::{
+    history::pages::PageMap,
     jobs::{self, files},
     ocr::{
         chooser::Pages,
         run::{self, Event, Finish, Request},
         session::{self as ocr_session, Outcome, Run, Status},
     },
-    pilot_edit::{Committed, DuringSave, PilotEdit},
+    pilot_edit::{Committed, DuringSave, OcrBasis, PilotEdit},
 };
 use futures::StreamExt;
 use gpui::{AppContext as _, Context};
@@ -205,7 +206,7 @@ impl SharedDocument {
             owner: self.key,
         };
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        let handle = run::start(request, models, supervisor, move |event| {
+        let handle = run::start(request, models, supervisor.clone(), move |event| {
             let _ = tx.unbounded_send(event);
         })
         .map_err(|error| {
@@ -232,6 +233,7 @@ impl SharedDocument {
             cx,
         );
         let read = basis.revision();
+        let started = self.generation;
         cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
                 let finish = match event {
@@ -263,7 +265,7 @@ impl SharedDocument {
                     }
                     Event::Finished(finish) => finish,
                 };
-                let candidate = match finish {
+                let (mut candidate, outline) = match finish {
                     Finish::Written(candidate, outline) => (candidate, outline),
                     Finish::Cancelled => {
                         let _ = this.update(cx, |document, cx| {
@@ -277,11 +279,14 @@ impl SharedDocument {
                         else {
                             return;
                         };
+                        // A page change made here leaves a verdict on the pages read as it is.
                         let current = cx
                             .background_executor()
-                            .spawn(
-                                async move { edits.is_some_and(|edits| edits.ocr_holds(&basis)) },
-                            )
+                            .spawn(async move {
+                                edits.is_some_and(|edits| {
+                                    edits.file_revision() != read || edits.ocr_holds(&basis)
+                                })
+                            })
                             .await;
                         let _ = this.update(cx, |document, cx| {
                             if handle.cancelled() {
@@ -295,28 +300,46 @@ impl SharedDocument {
                         return;
                     }
                 };
-                // A Save started during recognition may still own the side writer.
-                while let Ok(Some((_watch, mut changes))) = this.update(cx, |doc, cx| {
-                    if handle.cancelled() {
-                        return None;
-                    }
-                    let picture = doc.edits.as_ref().is_some_and(|edits| {
-                        let placed = doc.placed_pictures().cloned().collect::<Vec<_>>();
-                        !super::with_drafts(edits, &placed, &doc.review, cx).1
+                let mut placed = outline.clone();
+                let mut basis = basis;
+                loop {
+                    Self::settled_for_ocr(&this, &handle, cx).await;
+                    let next = this.update(cx, |document, cx| {
+                        let (next, moved) = document.moved_basis(&basis, started)?;
+                        if document.ocr.status == Status::Running(run::Phase::FinishPicture) {
+                            document.ocr.status = Status::Running(run::Phase::Validating);
+                            cx.notify();
+                        }
+                        (!handle.cancelled()).then_some((next, moved, document.key))
                     });
-                    if picture && doc.ocr.status != Status::Running(run::Phase::FinishPicture) {
-                        doc.ocr.status = Status::Running(run::Phase::FinishPicture);
-                        cx.notify();
+                    let Ok(Some((next, moved, owner))) = next else {
+                        break;
+                    };
+                    basis = Arc::new(next);
+                    let request = Request {
+                        basis: basis.clone(),
+                        pages: run.pages.clone(),
+                        settings: run.settings.clone(),
+                        owner,
+                    };
+                    let (read, jobs, stop) = (outline.clone(), supervisor.clone(), handle.clone());
+                    let work = cx.background_executor().spawn(async move {
+                        let end =
+                            run::follow(&mut candidate, &read, &request, &moved, &jobs, &stop);
+                        (candidate, end)
+                    });
+                    let followed;
+                    (candidate, followed) = work.await;
+                    match followed {
+                        Ok(outline) => placed = outline,
+                        Err(end) => {
+                            let _ = this.update(cx, |document, cx| match end {
+                                Some(finish) => document.end_ocr(&run, *finish, basis.revision(), cx),
+                                None => document.finish_ocr(&run, Outcome::Changed, cx),
+                            });
+                            return;
+                        }
                     }
-                    (doc.saving || doc.paging() || picture).then(|| {
-                        let (tx, rx) = futures::channel::mpsc::unbounded();
-                        let watch = cx.observe(&cx.entity(), move |_, _, _| {
-                            let _ = tx.unbounded_send(());
-                        });
-                        (watch, rx)
-                    })
-                }) {
-                    changes.next().await;
                 }
                 let Ok(Some((edits, revision, during, place))) = this.update(cx, |document, cx| {
                     if handle.cancelled() {
@@ -337,7 +360,6 @@ impl SharedDocument {
                 }) else {
                     return;
                 };
-                let (candidate, outline) = candidate;
                 let stopped = handle.clone();
                 let basis = basis.clone();
                 let (cancel, committed) = files::with_reply(place, move || {
@@ -366,7 +388,7 @@ impl SharedDocument {
                         document.end_handover(cx, committed.is_err());
                     }
                     match committed {
-                        Ok(adopted) => document.ocr_committed(&run, adopted, outline, cx),
+                        Ok(adopted) => document.ocr_committed(&run, adopted, placed, cx),
                         Err(error) if error.code == "cancelled" => {
                             document.finish_ocr(&run, Outcome::Cancelled, cx)
                         }
@@ -392,6 +414,49 @@ impl SharedDocument {
         .detach();
         cx.notify();
         Ok(admitted)
+    }
+
+    /// Waits until no Save, page operation or open picture holds the document. A Save started during
+    /// recognition may still own the side writer.
+    async fn settled_for_ocr(
+        this: &gpui::WeakEntity<Self>,
+        handle: &run::Handle,
+        cx: &mut gpui::AsyncApp,
+    ) {
+        while let Ok(Some((_watch, mut changes))) = this.update(cx, |doc, cx| {
+            if handle.cancelled() {
+                return None;
+            }
+            let picture = doc.edits.as_ref().is_some_and(|edits| {
+                let placed = doc.placed_pictures().cloned().collect::<Vec<_>>();
+                !super::with_drafts(edits, &placed, &doc.review, cx).1
+            });
+            if picture && doc.ocr.status != Status::Running(run::Phase::FinishPicture) {
+                doc.ocr.status = Status::Running(run::Phase::FinishPicture);
+                cx.notify();
+            }
+            (doc.saving || doc.paging() || picture).then(|| {
+                let (tx, rx) = futures::channel::mpsc::unbounded();
+                let watch = cx.observe(&cx.entity(), move |_, _, _| {
+                    let _ = tx.unbounded_send(());
+                });
+                (watch, rx)
+            })
+        }) {
+            changes.next().await;
+        }
+    }
+
+    /// The bytes that replaced those of `basis`, and where the pages of generation `started` went.
+    /// The text is written again onto them.
+    fn moved_basis(&self, basis: &OcrBasis, started: u64) -> Option<(OcrBasis, PageMap)> {
+        let edits = self.edits.as_ref()?;
+        if edits.file_revision() == basis.revision() {
+            return None;
+        }
+        let moved = self.kept_since(started).ok()?;
+        let next = edits.ocr_basis().ok()?;
+        (next.revision() == edits.file_revision()).then_some((next, moved))
     }
 
     /// Answer only the worker that still owns this adoption.
@@ -563,8 +628,8 @@ impl SharedDocument {
             // if the diagnostic cap omitted any no-text page number, do not assume the rest covered.
             if outline.errors.is_empty() && !outline.has_unlisted_no_text() {
                 let no_text = outline.no_text_page_set();
-                let read: Vec<u32> = match &outline.stopped {
-                    Some(stopped) => stopped.read.clone(),
+                let read: Vec<u32> = match &outline.read {
+                    Some(read) => read.clone(),
                     None => run.pages.numbers().collect(),
                 };
                 offer.cover(

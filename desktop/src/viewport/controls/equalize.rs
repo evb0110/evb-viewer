@@ -15,7 +15,7 @@
 //! page list, an inline `Resize` / `Leave alone` segmented control, and an
 //! expandable virtualized (`uniform_list`) breakdown of individual sizes.
 
-use super::{AfterOcr, Dialog, Panel, Targets, Viewer};
+use super::{Dialog, Panel, Targets, Viewer};
 use crate::{
     jobs::Stop,
     layout::PageBox,
@@ -999,7 +999,6 @@ impl Viewer {
     }
 
     pub(super) fn equalize_apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ocr_reading = self.ocr_reading(cx);
         let (generation, instructions, total, doc_page_count) = {
             let Some(dialog) = self.equalize_dialog() else {
                 return;
@@ -1016,9 +1015,6 @@ impl Viewer {
                 dialog.error_key = Some("equalizeSizes.nothingSelected");
                 cx.notify();
                 return;
-            }
-            if ocr_reading {
-                return self.ask_after_ocr(AfterOcr::Equalize, cx);
             }
             let total = instructions.len() as u32;
             (

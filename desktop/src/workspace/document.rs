@@ -226,8 +226,8 @@ pub struct SharedDocument {
     /// A page operation runs (M18): editing, Save and OCR wait.
     pub(super) paging_work: Option<files::Cancel>,
     /// The page maps of the latest changes of the bytes, by the generation each made current (M18), and
-    /// what Scan Cleanup choices that arrive later need to follow them.
-    moves: Vec<(u64, std::sync::Arc<PageMap>, Carried)>,
+    /// what Scan Cleanup choices that arrive later need to follow them. Last, its history entry.
+    moves: Vec<(u64, std::sync::Arc<PageMap>, Carried, Option<u64>)>,
     /// The newest generation whose page map is no longer kept: pages chosen before it cannot be followed.
     forgotten: u64,
     /// The page changes since the last Save, without the ones taken back.
