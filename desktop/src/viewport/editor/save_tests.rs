@@ -5723,3 +5723,277 @@ fn refusing_a_background_label_keeps_the_keyboard_and_inspector_on_the_sticky(
     assert!(cx.debug_bounds("annotation-text-resize-hint").is_none());
     let _ = fs::remove_dir_all(dir);
 }
+
+fn edited_picture_tab<'a>(
+    case: &str,
+    image_name: &str,
+    image_bytes: &[u8],
+    cx: &'a mut gpui::TestAppContext,
+) -> (
+    std::path::PathBuf,
+    std::path::PathBuf,
+    Vec<u8>,
+    gpui::Entity<Viewer>,
+    &'a mut gpui::VisualTestContext,
+) {
+    use crate::history::pages::PageMap;
+    use crate::store::Store;
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::document::SharedDocument;
+    use gpui::AppContext as _;
+
+    let dir = crate::store::testing::scratch(case);
+    let dir = crate::store::fsio::resolve_destination(&dir).unwrap();
+    let store = Store::open(&dir.join("store")).unwrap();
+    let picture = dir.join(image_name);
+    fs::write(&picture, image_bytes).unwrap();
+    let blank = crate::whiteboard::build_blank_pdf(1);
+    let converted = dir.join("converted.pdf");
+    fs::write(&converted, &blank).unwrap();
+
+    let mut edits = PilotEdit::viewed_picture(&store, &picture, &converted).unwrap();
+    let working = edits.working().unwrap().path.clone();
+    let revision = crate::engine::file_revision(&working).unwrap();
+    edits.import(Vec::new(), &revision).unwrap();
+    edits.apply_pages_for_test(PageMap::touch(1, &[0]).unwrap(), Vec::new());
+    let grant = crate::application::grant::Grant::acquire(working).unwrap();
+    let name = dir.join(format!(
+        "{}.pdf",
+        picture.file_stem().unwrap().to_string_lossy()
+    ));
+
+    install(cx, None, Some(store));
+    cx.update(crate::field::install);
+    cx.update(|cx| {
+        cx.global_mut::<crate::shell::settings::Settings>()
+            .active
+            .optimize_pdf_on_save_as = false;
+    });
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let shared = cx.new(|cx| SharedDocument::new(name, revision.clone(), Some(edits), cx));
+        let viewer = cx.new(|cx| {
+            let mut viewer = test_tab(case, shared, &grant, window, cx);
+            viewer.document.as_mut().unwrap().revision = revision.into();
+            viewer
+        });
+        crate::viewport::chrome::ChromeViewerHost::new(viewer, window, cx)
+    });
+    let view = cx.update(|_, cx| host.read(cx).viewer());
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    (dir, picture, blank, view, cx)
+}
+
+#[gpui::test]
+fn edited_picture_ctrl_s_opens_save_dialog_and_binds_new_pdf(cx: &mut gpui::TestAppContext) {
+    let png = b"\x89PNG\r\n\x1a\npng-picture-bytes";
+    let (dir, picture, edited, view, cx) =
+        edited_picture_tab("picture-ctrl-s", "photo.png", png, cx);
+    let saved = dir.join("photo.pdf");
+    let gate = cx.update(|_, cx| {
+        cx.global::<crate::workspace::session::Session>()
+            .readers
+            .push_open_gate()
+    });
+    cx.read(|cx| {
+        let shared = view.read(cx).shared().unwrap().read(cx);
+        assert!(shared.requires_save_as && shared.dirty());
+        assert_eq!(shared.save_as_name().as_deref(), Some("photo.pdf"));
+        assert_eq!(crate::output::folder(&shared.destination()), dir);
+    });
+
+    // Ctrl+S opens the Save dialog; Cancel leaves edits intact with no red error.
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|proposed| {
+        assert_eq!(proposed, dir);
+        None
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let shared = viewer.shared().unwrap().read(cx);
+        assert!(shared.dirty() && shared.requires_save_as && !shared.save_failed());
+        assert!(viewer.editor.feedback_state().is_none());
+    });
+    assert!(!saved.exists());
+
+    // Saving binds the tab to photo.pdf so the next Ctrl+S saves directly without a dialog.
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|proposed| {
+        assert_eq!(proposed, dir);
+        Some(saved.clone())
+    });
+    cx.run_until_parked();
+    assert_eq!(fs::read(&saved).unwrap(), edited);
+    cx.read(|cx| {
+        let shared = view.read(cx).shared().unwrap().read(cx);
+        assert!(!shared.dirty() && !shared.requires_save_as);
+        assert_eq!(shared.destination(), saved);
+    });
+
+    view.update_in(cx, |viewer, window, cx| {
+        let (_, mut edits) = viewer.edit_snapshot().unwrap();
+        edits.set_fake_publish_for_test();
+        edits
+            .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+            .unwrap();
+        assert!(viewer.commit_edits(edits, cx));
+        viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_new_path());
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.editor.last_publish_target, Some(None));
+        assert!(!viewer.shared().unwrap().read(cx).dirty());
+    });
+    assert_eq!(fs::read(&picture).unwrap(), png);
+    let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+    cx.run_until_parked();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn edited_picture_toolbar_save_opens_save_dialog_and_binds_new_pdf(cx: &mut gpui::TestAppContext) {
+    let jpg = b"\xff\xd8\xff\xe0jpeg-picture-bytes";
+    let (dir, picture, edited, view, cx) =
+        edited_picture_tab("picture-toolbar-save", "shot.jpg", jpg, cx);
+    let saved = dir.join("shot.pdf");
+    let gate = cx.update(|_, cx| {
+        cx.global::<crate::workspace::session::Session>()
+            .readers
+            .push_open_gate()
+    });
+
+    view.update_in(cx, |viewer, window, cx| {
+        let (focus, _, _) = viewer.menu_focus(window, cx);
+        assert!(Action::Reader(Command::Save).state(focus).enabled);
+        viewer.run_action(Action::Reader(Command::Save), Origin::Toolbar, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|proposed| {
+        assert_eq!(proposed, dir);
+        None
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let shared = viewer.shared().unwrap().read(cx);
+        assert!(shared.dirty() && shared.requires_save_as && !shared.save_failed());
+        assert!(viewer.editor.feedback_state().is_none());
+    });
+
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.run_action(Action::Reader(Command::Save), Origin::Toolbar, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(saved.clone()));
+    cx.run_until_parked();
+    assert_eq!(fs::read(&saved).unwrap(), edited);
+    cx.read(|cx| {
+        let shared = view.read(cx).shared().unwrap().read(cx);
+        assert!(!shared.dirty() && !shared.requires_save_as);
+        assert_eq!(shared.destination(), saved);
+    });
+    assert_eq!(fs::read(&picture).unwrap(), jpg);
+    let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+    cx.run_until_parked();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn edited_picture_bytes_stay_unchanged_across_formats_and_saves(cx: &mut gpui::TestAppContext) {
+    for (case, file_name, bytes, pdf_name) in [
+        (
+            "pic-bytes-png",
+            "photo.png",
+            b"\x89PNG\r\n\x1a\npng-data".as_slice(),
+            "photo.pdf",
+        ),
+        (
+            "pic-bytes-jpg",
+            "shot.jpg",
+            b"\xff\xd8\xff\xe0jpg-data".as_slice(),
+            "shot.pdf",
+        ),
+        (
+            "pic-bytes-tiff",
+            "scan.tiff",
+            b"II*\x00tiff-data".as_slice(),
+            "scan.pdf",
+        ),
+    ] {
+        let (dir, picture, edited, view, cx) = edited_picture_tab(case, file_name, bytes, cx);
+        let saved = dir.join(pdf_name);
+        let gate = cx.update(|_, cx| {
+            cx.global::<crate::workspace::session::Session>()
+                .readers
+                .push_open_gate()
+        });
+
+        // Cancel Save dialog.
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path(), "{case}");
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        assert_eq!(fs::read(&picture).unwrap(), bytes, "{case}: cancel");
+
+        // Trying to pick the original picture itself is refused without touching its bytes.
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path(), "{case}");
+        cx.simulate_new_path_selection(|_| Some(picture.clone()));
+        cx.run_until_parked();
+        assert_eq!(fs::read(&picture).unwrap(), bytes, "{case}: self-pick");
+        assert!(
+            cx.read(|cx| view.read(cx).shared().unwrap().read(cx).dirty()),
+            "{case}"
+        );
+
+        // Saving as PDF and then saving a follow-up edit keeps the original picture byte-for-byte intact.
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_new_path(), "{case}");
+        cx.simulate_new_path_selection(|_| Some(saved.clone()));
+        cx.run_until_parked();
+        assert_eq!(fs::read(&saved).unwrap(), edited, "{case}");
+        assert_eq!(fs::read(&picture).unwrap(), bytes, "{case}: after save as");
+
+        view.update_in(cx, |viewer, window, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.set_fake_publish_for_test();
+            edits
+                .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                .unwrap();
+            assert!(viewer.commit_edits(edits, cx));
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_new_path(), "{case}");
+        assert_eq!(
+            fs::read(&picture).unwrap(),
+            bytes,
+            "{case}: after second save"
+        );
+        let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+        cx.run_until_parked();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

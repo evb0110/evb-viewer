@@ -722,7 +722,7 @@ impl Viewer {
                 Saving::SaveAs | Saving::NewCopy(_) => true,
                 Saving::Repair | Saving::Original(_) | Saving::Retry(_) => false,
                 Saving::Picked(intent) => copies(intent),
-                Saving::Save => self.retained_output(),
+                Saving::Save => self.save_picks_a_file(cx),
             }
         });
         // A clean Save writes nothing, so it has nothing to warn about.
