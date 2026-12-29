@@ -1,9 +1,9 @@
-//! Scan cleanup preview overlays: content box, spread cutter, manual zones, and placement drag.
+//! Scan cleanup preview overlays: content box, spread cutter and manual zones.
 
 use super::super::Viewer;
 use super::{
-    Area, CutterDrag, Drag, Grip, PlacementDrag, Rendered, Shown, Side, ZoneCorner, ZoneDrag,
-    ZoneDragMode, ZoneKind, ZoneToolMode, preview::PREVIEW_ZOOM_FIT,
+    Area, CutterDrag, Drag, Grip, Rendered, Shown, Side, ZoneCorner, ZoneDrag, ZoneDragMode,
+    ZoneKind, ZoneToolMode, preview::PREVIEW_ZOOM_FIT,
 };
 use crate::scan::{
     findings,
@@ -150,62 +150,9 @@ pub(super) struct ZoneOverlay {
 /// Resolved theme colors for painting preview paper frames and overlays.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct OverlayColors {
-    pub(super) primary: Hsla,
     pub(super) info: Hsla,
     pub(super) warning: Hsla,
     pub(super) chrome: Hsla,
-    pub(super) page: Hsla,
-}
-
-pub(super) fn alignment_grid_pos(alignment: Alignment) -> (i32, i32) {
-    match alignment {
-        Alignment::TopLeft => (0, 0),
-        Alignment::TopCenter => (1, 0),
-        Alignment::TopRight => (2, 0),
-        Alignment::CenterLeft => (0, 1),
-        Alignment::Center | Alignment::Ink => (1, 1),
-        Alignment::CenterRight => (2, 1),
-        Alignment::BottomLeft => (0, 2),
-        Alignment::BottomCenter => (1, 2),
-        Alignment::BottomRight => (2, 2),
-    }
-}
-
-pub(super) fn alignment_at_grid(col: i32, row: i32) -> Alignment {
-    let idx = (row.clamp(0, 2) * 3 + col.clamp(0, 2)) as usize;
-    FIXED_ALIGNMENTS[idx]
-}
-
-pub(super) fn alignment_from_normalized(nx: f64, ny: f64) -> Alignment {
-    let col = if nx < 1.0 / 3.0 {
-        0
-    } else if nx < 2.0 / 3.0 {
-        1
-    } else {
-        2
-    };
-    let row = if ny < 1.0 / 3.0 {
-        0
-    } else if ny < 2.0 / 3.0 {
-        1
-    } else {
-        2
-    };
-    alignment_at_grid(col, row)
-}
-
-pub(super) fn nudge_alignment(current: Alignment, dx: i32, dy: i32) -> Alignment {
-    let (col, row) = alignment_grid_pos(current);
-    alignment_at_grid(col + dx, row + dy)
-}
-
-pub(super) fn alignment_anchor_point(alignment: Alignment) -> Option<(f32, f32)> {
-    if alignment == Alignment::Ink {
-        return None;
-    }
-    let (col, row) = alignment_grid_pos(alignment);
-    let coords = [0.15_f32, 0.5_f32, 0.85_f32];
-    Some((coords[col as usize], coords[row as usize]))
 }
 
 pub(super) fn clamp_split_x(x: f64) -> f64 {
@@ -741,8 +688,6 @@ pub(super) fn paint_spread_cutter(
     }
 }
 
-/// Paints Stable-styled overlays onto a Cleaned output canvas: optional amber margin boundary
-/// guide and 3x3 placement snap anchor dots (only when placement drag or focus is active).
 /// Applied margins are measured in the pre-render crop grid for an intrinsic
 /// canvas, and in the final placement grid for a matched canvas.
 #[derive(Clone, Copy, Debug)]
@@ -890,11 +835,8 @@ pub(super) fn paint_cleaned_overlays(
     window: &mut Window,
     fitted: Bounds<Pixels>,
     margin_guide: Option<(Area, Area)>,
-    show_placement_anchors: bool,
-    active_alignment: Alignment,
     colors: OverlayColors,
 ) {
-    let (ox, oy) = (f32::from(fitted.origin.x), f32::from(fitted.origin.y));
     let (fw, fh) = (f32::from(fitted.size.width), f32::from(fitted.size.height));
     if fw <= 0.0 || fh <= 0.0 {
         return;
@@ -918,47 +860,6 @@ pub(super) fn paint_cleaned_overlays(
         }
         if outer.size.width >= px(4.0) && outer.size.height >= px(4.0) {
             paint_dashed_rect_outline(window, outer, 1.0, 5.0, 3.0, colors.warning);
-        }
-    }
-
-    if show_placement_anchors {
-        for anchor in FIXED_ALIGNMENTS {
-            if let Some((ax, ay)) = alignment_anchor_point(anchor) {
-                let cx_f = ox + ax * fw;
-                let cy_f = oy + ay * fh;
-                let nearest = anchor == active_alignment;
-                if nearest {
-                    window.paint_quad(fill_quad(
-                        Bounds::new(
-                            point(px(cx_f - 5.5), px(cy_f - 5.5)),
-                            size(px(11.0), px(11.0)),
-                        ),
-                        colors.page,
-                    ));
-                    window.paint_quad(fill_quad(
-                        Bounds::new(
-                            point(px(cx_f - 4.0), px(cy_f - 4.0)),
-                            size(px(8.0), px(8.0)),
-                        ),
-                        colors.primary,
-                    ));
-                } else {
-                    window.paint_quad(fill_quad(
-                        Bounds::new(
-                            point(px(cx_f - 3.5), px(cy_f - 3.5)),
-                            size(px(7.0), px(7.0)),
-                        ),
-                        colors.primary.opacity(0.65),
-                    ));
-                    window.paint_quad(fill_quad(
-                        Bounds::new(
-                            point(px(cx_f - 2.0), px(cy_f - 2.0)),
-                            size(px(4.0), px(4.0)),
-                        ),
-                        colors.chrome,
-                    ));
-                }
-            }
         }
     }
 }
@@ -1303,7 +1204,7 @@ impl Viewer {
         own: &PageOverride,
         cx: &App,
     ) -> Vec<BoxOverlay> {
-        if !self.scan_original_boxes_shown(options) || own.manual_split.is_some() {
+        if !self.scan_original_boxes_shown(options, cx) || own.manual_split.is_some() {
             return Vec::new();
         }
         let Some(record) = self
@@ -1465,23 +1366,17 @@ impl Viewer {
         }
     }
 
-    /// Whether the Original picture shows its content boxes: whenever they decide what is kept,
-    /// except while zones are drawn there. A hidden box takes no press.
-    pub(super) fn scan_original_boxes_shown(&self, options: &Options) -> bool {
-        options.preserve_original_quality || (options.crop && !self.scan.zone_editing)
+    /// Provisional boxes stay hidden during detection. A hidden box takes no press.
+    pub(super) fn scan_original_boxes_shown(&self, options: &Options, cx: &App) -> bool {
+        (options.preserve_original_quality || (options.crop && !self.scan.zone_editing))
+            && !self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).scan.detecting.is_some())
     }
 
     /// Handles a left mouse press on the Original canvas. Returns `true` if the press engaged a
     /// zone, spread cutter, or content box overlay (so zoomed panning does not fight it).
     pub(super) fn scan_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
-        let handled = self.scan_press_inner(event, cx);
-        if handled {
-            self.scan_consume_auto_switch();
-        }
-        handled
-    }
-
-    fn scan_press_inner(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
         if self.scan_stage_held(cx)
@@ -1691,7 +1586,7 @@ impl Viewer {
                 return true;
             }
         }
-        if !self.scan_original_boxes_shown(&options) {
+        if !self.scan_original_boxes_shown(&options, cx) {
             return false;
         }
         // Inside a box a second press zooms, and a drag on a zoomed page pans.
@@ -1901,20 +1796,6 @@ impl Viewer {
         }
     }
 
-    pub(super) fn scan_cleaned_half_at(&self, pos: Point<Pixels>) -> Option<Half> {
-        self.scan
-            .output_bounds
-            .iter()
-            .copied()
-            .find(|(_, b)| {
-                pos.x >= b.origin.x
-                    && pos.x <= b.origin.x + b.size.width
-                    && pos.y >= b.origin.y
-                    && pos.y <= b.origin.y + b.size.height
-            })
-            .map(|(half, _)| half)
-    }
-
     /// Handles a left mouse press near the Cleaned spread divider using the same `CutterLine`
     /// geometry that paints it.
     pub(super) fn scan_cleaned_cutter_press(
@@ -1935,7 +1816,14 @@ impl Viewer {
             )
         });
         let p = event.position;
-        if !line.hit_test(stage, p) {
+        // At small zooms the divider grip reaches into the paper. Only the gap edits the cut.
+        if !line.hit_test(stage, p)
+            || self
+                .scan
+                .output_bounds
+                .iter()
+                .any(|(_, sheet)| sheet.contains(&p))
+        {
             return false;
         }
         let options = self.scan_options(cx);
@@ -2025,112 +1913,6 @@ impl Viewer {
         }
         cx.notify();
         true
-    }
-
-    pub(super) fn scan_placement_press(
-        &mut self,
-        half: Half,
-        event: &MouseDownEvent,
-        cx: &mut Context<Self>,
-    ) {
-        let options = self.scan_options(cx);
-        if !options.match_page_size
-            || self.scan_stage_held(cx)
-            || !self.scan_geometry_matches(&options.page(self.scan.page), cx)
-        {
-            return;
-        }
-        self.scan_consume_auto_switch();
-        self.scan.active_placement = Some(half);
-        let Some((_, bounds)) = self
-            .scan
-            .output_bounds
-            .iter()
-            .copied()
-            .find(|(h, _)| *h == half)
-        else {
-            cx.notify();
-            return;
-        };
-        let from = options
-            .page(self.scan.page)
-            .placement_overrides
-            .get(half)
-            .copied();
-        let hover = from.unwrap_or(options.page_alignment);
-        self.scan.placement_drag = Some(PlacementDrag {
-            half,
-            bounds,
-            start: event.position,
-            from,
-            hover,
-            moved: false,
-        });
-        self.record(
-            json!({"event": "scan-placement-start", "page": self.scan.page, "half": half.id()}),
-        );
-        cx.notify();
-    }
-
-    pub(super) fn scan_placement_at(
-        &self,
-        bounds: Bounds<Pixels>,
-        pos: Point<Pixels>,
-    ) -> Alignment {
-        let w = f32::from(bounds.size.width).max(1.0);
-        let h = f32::from(bounds.size.height).max(1.0);
-        let nx = f64::from((f32::from(pos.x - bounds.origin.x) / w).clamp(0.0, 1.0));
-        let ny = f64::from((f32::from(pos.y - bounds.origin.y) / h).clamp(0.0, 1.0));
-        alignment_from_normalized(nx, ny)
-    }
-
-    pub(super) fn scan_placement_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some((bounds, start, already_moved)) = self
-            .scan
-            .placement_drag
-            .as_ref()
-            .map(|d| (d.bounds, d.start, d.moved))
-        else {
-            return;
-        };
-        let moved = already_moved
-            || f32::from(event.position.x - start.x).hypot(f32::from(event.position.y - start.y))
-                >= PLACEMENT_DRAG_THRESHOLD;
-        if !moved {
-            return;
-        }
-        let hover = self.scan_placement_at(bounds, event.position);
-        if let Some(drag) = &mut self.scan.placement_drag
-            && (!drag.moved || drag.hover != hover)
-        {
-            drag.moved = true;
-            drag.hover = hover;
-            cx.notify();
-        }
-    }
-
-    pub(super) fn scan_placement_release(
-        &mut self,
-        _: &MouseUpEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(drag) = self.scan.placement_drag.take() else {
-            return;
-        };
-        if drag.moved && drag.from != Some(drag.hover) {
-            let page = self.scan.page;
-            self.scan_edit(
-                |o| {
-                    o.edit_page(page, |p| {
-                        p.placement_overrides.set(drag.half, Some(drag.hover))
-                    })
-                },
-                cx,
-            );
-            self.record(json!({"event": "scan-placement", "page": page, "half": drag.half.id(), "alignment": drag.hover}));
-        }
-        cx.notify();
     }
 }
 
