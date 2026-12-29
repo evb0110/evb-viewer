@@ -1,5 +1,5 @@
 use super::{
-    Action, BusyKind, Command, SaveIntent, NoteDraft, PilotEdit, SaveReceipt, Tool, Viewer,
+    Action, BusyKind, Command, NoteDraft, PilotEdit, SaveIntent, SaveReceipt, Tool, Viewer,
 };
 use crate::pilot_edit::Saved;
 use crate::shell::commands::Origin;
@@ -3787,15 +3787,6 @@ fn a_cancelled_new_picker_disarms_an_ordinary_retry(cx: &mut gpui::TestAppContex
 
 #[gpui::test]
 fn a_superseded_retry_cannot_continue_after_protection(cx: &mut gpui::TestAppContext) {
-    superseded_retry(false, cx);
-}
-
-#[gpui::test]
-fn a_superseded_retry_cannot_stop_ocr(cx: &mut gpui::TestAppContext) {
-    superseded_retry(true, cx);
-}
-
-fn superseded_retry(ocr: bool, cx: &mut gpui::TestAppContext) {
     use crate::viewport::tab::tests::test_tab;
     use gpui::AppContext as _;
     let (dir, view, cx) = editable_tab("save-retry-question", cx);
@@ -3807,20 +3798,7 @@ fn superseded_retry(ocr: bool, cx: &mut gpui::TestAppContext) {
         });
         let shared = view.read(cx).shared().unwrap().clone();
         shared.update(cx, |doc, cx| {
-            if ocr {
-                doc.ocr.begin(crate::ocr::session::Run::new(
-                    Default::default(),
-                    crate::ocr::chooser::Pages::All { count: 4 },
-                    Default::default(),
-                ));
-                doc.ocr.status =
-                    crate::ocr::session::Status::Running(crate::ocr::run::Phase::Processing {
-                        done: 1,
-                        total: 4,
-                    });
-            } else {
-                doc.protected = true;
-            }
+            doc.protected = true;
             cx.notify();
         });
         cx.new(|cx| test_tab("other", shared, &grant, window, cx))
@@ -3839,14 +3817,13 @@ fn superseded_retry(ocr: bool, cx: &mut gpui::TestAppContext) {
             );
         });
         view.update(cx, |viewer, cx| {
-            viewer.activate_row(if ocr { 1 } else { 3 }, 1, window, cx);
+            viewer.activate_row(3, 1, window, cx);
         });
     });
     cx.run_until_parked();
     cx.read(|cx| {
         let viewer = view.read(cx);
         assert_eq!(viewer.editor.last_publish_target, None);
-        assert!(!ocr || viewer.ocr_reading(cx));
         assert_eq!(
             viewer.shared().unwrap().read(cx).failed_save.unwrap().kind,
             SaveKind::SaveAs
@@ -4697,7 +4674,7 @@ fn open_chooser(viewer: &Viewer, cx: &mut gpui::Context<Viewer>) -> u64 {
         .shared()
         .unwrap()
         .clone()
-        .update(cx, |doc, cx| doc.open_chooser(cx))
+        .update(cx, |doc, cx| doc.open_chooser("editing", cx))
 }
 
 /// The tab showed another document when the folder dialog failed: the window tells of it, and the document still
@@ -4707,7 +4684,7 @@ fn a_folder_dialog_that_fails_without_its_tab_is_told_by_the_window(cx: &mut gpu
     let (dir, view, cx) = editable_tab("folder-copy-detached", cx);
     let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
     cx.update(|_, cx| {
-        let chooser = shared.update(cx, |shared, cx| shared.open_chooser(cx));
+        let chooser = shared.update(cx, |shared, cx| shared.open_chooser("editing", cx));
         let shared = shared.clone();
         cx.spawn(async move |cx| {
             let error = crate::engine::Error::new("dialog", "no dialog");
@@ -4724,8 +4701,8 @@ fn a_folder_dialog_that_fails_without_its_tab_is_told_by_the_window(cx: &mut gpu
     // A late detached error from an older chooser leaves the newer failure untouched.
     let kept = shared.read_with(cx, |shared, _| shared.failed_save);
     cx.update(|_, cx| {
-        let older = shared.update(cx, |shared, cx| shared.open_chooser(cx));
-        let _newer = shared.update(cx, |shared, cx| shared.open_chooser(cx));
+        let older = shared.update(cx, |shared, cx| shared.open_chooser("editing", cx));
+        let _newer = shared.update(cx, |shared, cx| shared.open_chooser("editing", cx));
         let shared = shared.clone();
         cx.spawn(async move |cx| {
             let error = crate::engine::Error::new("drive-silent", "silent");

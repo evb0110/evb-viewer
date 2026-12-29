@@ -161,6 +161,8 @@ pub struct SharedDocument {
     pub saving: bool,
     saving_since: std::time::Instant,
     saving_intent: Option<SaveKind>,
+    /// The chosen target for this recognition run. Its tab handles any further questions.
+    pub ocr_save: Option<(String, SaveIntent)>,
     /// Where edits and notes go meanwhile.
     during_save: Option<DuringSave>,
     /// The last Save could not write recovered metadata that waits for a read of the PDF, and the reader
@@ -386,6 +388,7 @@ impl SharedDocument {
             saving: false,
             saving_since: std::time::Instant::now(),
             saving_intent: None,
+            ocr_save: None,
             during_save: None,
             saved_without_waiting: false,
             failed_save: None,
@@ -483,7 +486,11 @@ impl SharedDocument {
     }
 
     /// The number of a chooser that just opened, in any view. Earlier retries lose their authority.
-    pub fn open_chooser(&mut self, cx: &mut Context<Self>) -> u64 {
+    pub fn open_chooser(&mut self, tab: &str, cx: &mut Context<Self>) -> u64 {
+        // Suspend a prior choice behind this picker, including when another pane opened it.
+        if let Some((owner, _)) = &mut self.ocr_save {
+            tab.clone_into(owner);
+        }
         self.chooser_turns += 1;
         self.disarm_retry(cx);
         self.chooser_turns
@@ -608,11 +615,11 @@ impl SharedDocument {
         (self.saving && !leaves_save)
             || (self.paging() && !self.paging_queued())
             || (self.correcting && !self.correction_queued())
-            || self.ocr.applying()
+            || (self.ocr.applying() && self.ocr_save.is_none())
     }
 
     pub fn busy(&self) -> bool {
-        self.changing_bytes() || self.ocr.active()
+        self.changing_bytes() || self.ocr.active() || self.ocr_save.is_some()
     }
 
     /// A job of the user's works on this document, so the machine has no time for guesses.
@@ -629,13 +636,14 @@ impl SharedDocument {
             kind,
             run,
         };
-        let ocr = (self.ocr.active() && !self.ocr.stopping).then(|| {
-            let pages = match self.ocr.status {
-                Status::Running(Phase::Processing { done, total }) => Some((done, total)),
-                _ => None,
-            };
-            (job(JobKind::Ocr, self.ocr.generation), pages)
-        });
+        let ocr =
+            (self.ocr.active() && (!self.ocr.stopping || self.ocr_save.is_some())).then(|| {
+                let pages = match self.ocr.status {
+                    Status::Running(Phase::Processing { done, total }) => Some((done, total)),
+                    _ => None,
+                };
+                (job(JobKind::Ocr, self.ocr.generation), pages)
+            });
         let cleanup = match self.scan.run.as_ref().filter(|run| !run.stop.stopped()) {
             Some(run) => Some((
                 job(JobKind::Cleanup, run.serial),
@@ -945,7 +953,7 @@ impl SharedDocument {
     pub fn save_needs_name(&self) -> bool {
         self.published_path().is_none()
             || self.edits.as_ref().is_some_and(PilotEdit::unplaced)
-            || (self.requires_save_as && (self.dirty() || self.save_failed()))
+            || (self.requires_save_as && (self.dirty() || self.save_failed() || self.ocr.active()))
     }
 
     /// Adopt the exact store authority at the existing edit, draft and publication settlement points.
@@ -1053,6 +1061,13 @@ impl SharedDocument {
     pub fn detach_tab(&mut self, tab: &str, discarded: bool, cx: &mut Context<Self>) {
         if let Some(index) = self.views.iter().position(|id| id == tab) {
             self.views.remove(index);
+            if let Some((owner, _)) = &mut self.ocr_save
+                && owner == tab
+                && let Some(next) = self.views.first()
+            {
+                owner.clone_from(next);
+                cx.notify();
+            }
             if index == 0 && !self.views.is_empty() {
                 // The surviving windows now checkpoint against a new root.
                 cx.notify();
@@ -2003,9 +2018,8 @@ impl SharedDocument {
             record("busy", cx);
             return Some(Err(Error::new(
                 "busy",
-                "OCR is applying its result. Save again in a moment.",
-            )
-            .with_reason(crate::engine::UserReason::SaveApplyingOcr)));
+                "Another operation is changing the document.",
+            )));
         }
         use crate::store::publication::Expected;
         let (save_as, expected) = match &intent {
@@ -2142,6 +2156,9 @@ impl SharedDocument {
                 self.unsaved_pages.clear();
                 // The reader has kept the cleanup's result, so its notice has done its work.
                 self.scan.close_notice();
+                if self.ocr.unseen && matches!(saved, crate::pilot_edit::Saved::Done) {
+                    self.ocr.saved = true;
+                }
             }
         }
         if changed_bytes {

@@ -4434,14 +4434,22 @@ impl Viewer {
             | Panel::StopOcr(_) => {
                 // Cancel and one answer that cannot be taken back.
                 let clear = matches!(dialog.panel, Panel::ClearRecent | Panel::AgentSave(_));
-                let without_save = match &dialog.panel {
-                    Panel::StopOcr(_) => true,
-                    Panel::ConfirmClose { changes, .. } => changes.without_save(),
-                    _ => false,
-                };
+                let recognition = matches!(
+                    &dialog.panel,
+                    Panel::ConfirmClose {
+                        save: super::CloseSave::Recognition,
+                        ..
+                    }
+                );
+                let without_save = recognition
+                    || match &dialog.panel {
+                        Panel::StopOcr(_) => true,
+                        Panel::ConfirmClose { changes, .. } => changes.without_save(),
+                        _ => false,
+                    };
                 let (title, description, rows) = match &dialog.panel {
-                    Panel::StopOcr(question) => {
-                        let (t, d) = self.stop_ocr_copy(question, cx);
+                    Panel::StopOcr(_) => {
+                        let (t, d) = self.stop_ocr_copy(cx);
                         (
                             t,
                             d,
@@ -4461,7 +4469,7 @@ impl Viewer {
                             let (title, description) = self.confirm_close_copy(*scope, cx);
                             let mut rows = vec![text(cx, "common.cancel")];
                             match save {
-                                super::CloseSave::Current => {
+                                super::CloseSave::Current | super::CloseSave::Recognition => {
                                     rows.push(text(cx, "status.saveChanges"))
                                 }
                                 super::CloseSave::Copy { original } => {
@@ -4485,10 +4493,14 @@ impl Viewer {
                             (
                                 title,
                                 description,
-                                vec![
-                                    text(cx, "tabs.keepJobRunning"),
-                                    text(cx, "tabs.closeAndStopJob"),
-                                ],
+                                if recognition {
+                                    vec![text(cx, "ocr.keepOpen"), text(cx, "ocr.saveNow")]
+                                } else {
+                                    vec![
+                                        text(cx, "tabs.keepJobRunning"),
+                                        text(cx, "tabs.closeAndStopJob"),
+                                    ]
+                                },
                             )
                         } else if changes.review.is_some() {
                             (
@@ -4558,6 +4570,9 @@ impl Viewer {
                 let last = rows.len() - 1;
                 for (index, label) in rows.into_iter().enumerate() {
                     let button = match (clear || without_save, index) {
+                        (true, 1) if recognition => {
+                            crate::ui::DialogButton::primary(label, row(index))
+                        }
                         (true, 0) => crate::ui::DialogButton::secondary(label, row(index)),
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
                         (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),

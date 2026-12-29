@@ -179,7 +179,7 @@ impl SharedDocument {
         if self.ocr.active() {
             return Err("errors.ocr.alreadyRunning");
         }
-        if self.changing_bytes() {
+        if self.changing_bytes() || self.ocr_save.is_some() {
             return Err("errors.ocr.disabled");
         }
         let edits = self.edits.as_ref().ok_or("errors.ocr.noDocument")?;

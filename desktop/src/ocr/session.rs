@@ -106,6 +106,7 @@ pub struct Session {
     pub stopping: bool,
     /// The run's outcome has not been shown in a dialog yet.
     pub unseen: bool,
+    pub saved: bool,
     /// Bumped when a run ends, so dialogs read model states again.
     pub generation: u64,
     /// Last known model states kept across dialog reopens so installed languages
@@ -234,6 +235,7 @@ impl Session {
         self.run = Some(run);
         self.stopping = false;
         self.unseen = false;
+        self.saved = false;
         self.status = Status::Running(Phase::Preparing);
         self.estimate = Estimate::default();
     }

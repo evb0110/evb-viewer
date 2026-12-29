@@ -30,7 +30,7 @@ use crate::{
     store::witness::{self, file_witness, is_approved},
     workspace::{
         close::Job,
-        document::{SaveIntent, SaveFailure, SaveKind},
+        document::{SaveFailure, SaveIntent, SaveKind},
     },
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
@@ -1751,6 +1751,9 @@ impl Viewer {
     ) {
         use super::controls::Saving;
         self.controls.closing = Some((scope, changes));
+        if self.shared().is_some_and(|s| s.read(cx).ocr_save.is_some()) {
+            return self.publish_with_receipt(SaveIntent::Save, None, cx);
+        }
         if matches!(saving, Saving::SaveAs | Saving::NewCopy(_)) {
             self.disarm_save_retry(cx);
         }
@@ -2265,7 +2268,9 @@ impl Viewer {
                 .failed_save
                 .is_some_and(|failure| failure.kind == SaveKind::Repair)
         });
-        if self.save_picks_a_file(cx) {
+        if self.shared().is_some_and(|s| s.read(cx).ocr_save.is_some()) {
+            self.publish_with_receipt(SaveIntent::Save, receipt, cx);
+        } else if self.save_picks_a_file(cx) {
             // It has no place of its own that a Save could write to.
             self.save_as_with_receipt(receipt, cx);
         } else if repair {
@@ -2344,7 +2349,7 @@ impl Viewer {
             "save-as" => "errors.save.chooseName",
             "unchanged" => "errors.save.noPendingEdits",
             "unprotected" => "errors.save.unencryptedDescription",
-            "busy" => "errors.save.applyingOperation",
+            "busy" => "notifications.documentBusyTitle",
             _ => "errors.save.otherFailure",
         };
         NoticeText::from_error(error, key).for_save(unsaved)
@@ -2543,7 +2548,7 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         };
-        let mut chooser = shared.update(cx, |document, cx| document.open_chooser(cx));
+        let mut chooser = shared.update(cx, |doc, cx| doc.open_chooser(&self.tab.id, cx));
         self.editor.busy = Some(BusyKind::Picker);
         self.editor.feedback_key("");
         self.sync_loading_delays(cx);
@@ -2630,6 +2635,7 @@ impl Viewer {
                     }
                     Err(error) => viewer.save_as_choice_failed(chooser, error, receipt.take(), cx),
                 }
+                viewer.resume_ocr_save(cx);
                 cx.notify();
             });
         })
@@ -2671,7 +2677,7 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return self.settle_close(false, cx);
         };
-        let chooser = shared.update(cx, |document, cx| document.open_chooser(cx));
+        let chooser = shared.update(cx, |document, cx| document.open_chooser(&self.tab.id, cx));
         let name = {
             let shared = shared.read(cx);
             shared.save_as_name().or_else(|| {
@@ -2709,6 +2715,7 @@ impl Viewer {
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
                 viewer.new_copy_folder_chosen(chooser, folder, name, receipt.take(), cx);
+                viewer.resume_ocr_save(cx);
                 cx.notify();
             });
         })
@@ -2744,6 +2751,43 @@ impl Viewer {
         }
     }
 
+    /// Recognition preserves page geometry. Like a note, Save need only wait for moved pages.
+    pub(super) fn resume_ocr_save(&mut self, cx: &mut Context<Self>) {
+        let Some(shared) = self.shared().cloned() else {
+            return;
+        };
+        let doc = shared.read(cx);
+        let Some((owner, _)) = &doc.ocr_save else {
+            return;
+        };
+        if owner != &self.tab.id
+            || doc.ocr.active()
+            || doc.changing_bytes()
+            || doc.importing_annotations()
+            || doc.has_open_picture()
+            || self.editor.busy()
+            || self.note_waits_for_pages(cx)
+        {
+            return;
+        }
+        let (_, intent) = shared.update(cx, |doc, _| doc.ocr_save.take().unwrap());
+        self.editor.copy_choice = None;
+        if self.has_unsaved_note(cx) {
+            let view = cx.entity();
+            cx.defer(move |cx| {
+                cx.with_window(view.entity_id(), |window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.keep_note_open_then(window, cx, move |viewer, _, cx| {
+                            viewer.publish_with_receipt(intent, None, cx);
+                        });
+                    });
+                });
+            });
+        } else {
+            self.publish_with_receipt(intent, None, cx);
+        }
+    }
+
     /// Saves on a worker through the shared document: the edits are frozen here, and the Save settles
     /// against the history as it is when it ends. Every view of the document then reopens the bytes that
     /// hold the edits, at the place it shows.
@@ -2766,6 +2810,30 @@ impl Viewer {
         if save_as && self.is_older_copy(cx) {
             return self.drop_older_copy(receipt.take(), cx);
         }
+        if shared.read(cx).ocr.active() || shared.read(cx).ocr_save.is_some() {
+            if let Some(receipt) = receipt {
+                receipt.finish(Err(
+                    "Wait for text recognition to finish before saving.".into()
+                ));
+                return;
+            }
+            shared.update(cx, |doc, cx| {
+                if let Some((owner, _)) = &mut doc.ocr_save
+                    && !save_as
+                {
+                    owner.clone_from(&self.tab.id);
+                } else {
+                    doc.ocr_save = Some((self.tab.id.clone(), intent));
+                }
+                if self.controls.closing.as_ref().is_some_and(|(_, changes)| {
+                    doc.ocr_job().is_some_and(|job| changes.jobs.contains(&job))
+                }) {
+                    doc.cancel_ocr(cx);
+                }
+                cx.notify();
+            });
+            return;
+        }
         if let Some((id, page)) = shared.read(cx).unfinished_note() {
             let strings = &cx.global::<Settings>().active.strings;
             let detail = format!("{} {page} · {id}", strings.text("annotations.page"));
@@ -2779,6 +2847,12 @@ impl Viewer {
             return;
         }
         if !repair && !save_as && !shared.read(cx).dirty() {
+            if shared.read(cx).ocr.unseen {
+                shared.update(cx, |doc, cx| {
+                    doc.ocr.saved = true;
+                    cx.notify();
+                });
+            }
             if shared.read(cx).save_failed() {
                 shared.update(cx, |shared, cx| {
                     shared.clear_save_failure(cx);
@@ -2793,10 +2867,6 @@ impl Viewer {
             }
             cx.notify();
             return;
-        }
-        // OCR can have begun in another pane while the reader chose the destination.
-        if self.save_stops_unnamed_ocr(cx) {
-            return self.ask_after_ocr(AfterOcr::Publish(intent, receipt), cx);
         }
         let (revision, pages): (&str, std::sync::Arc<[PageBox]>) = match &self.document {
             Some(doc) => (&doc.revision, doc.pages.as_slice().into()),

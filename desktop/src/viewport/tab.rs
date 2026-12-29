@@ -2151,6 +2151,7 @@ impl Viewer {
         }
         self.sync_loading_delays(cx);
         self.scan_take_output(cx);
+        self.resume_ocr_save(cx);
         cx.notify();
     }
 
@@ -2352,6 +2353,7 @@ impl Viewer {
                     if let Some(repeat) = repeat {
                         viewer.repeat_search(repeat, cx);
                     }
+                    viewer.resume_ocr_save(cx);
                     // A change made while this one was read: read it too.
                     if viewer
                         .shared()
