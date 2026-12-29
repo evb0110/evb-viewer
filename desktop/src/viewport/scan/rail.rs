@@ -486,7 +486,7 @@ impl Viewer {
         self.scan_finish_selection(page, cx);
     }
 
-    fn scan_finish_selection(&mut self, page: u32, cx: &mut Context<Self>) {
+    pub(super) fn scan_finish_selection(&mut self, page: u32, cx: &mut Context<Self>) {
         if page != self.scan.page {
             self.scan.page = page;
             let _ = self.scan_clear_loading_original();

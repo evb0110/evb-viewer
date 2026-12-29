@@ -706,7 +706,6 @@ impl Options {
         self.set_page(page, value);
     }
 
-    #[cfg(test)]
     pub fn edit_pages(
         &mut self,
         pages: impl IntoIterator<Item = u32>,

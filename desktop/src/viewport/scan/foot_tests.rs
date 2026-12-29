@@ -192,7 +192,26 @@ fn the_button_says_what_it_cleans(cx: &mut TestAppContext) {
     // A press with a choice of pages cleans those pages.
     check(&view, cx, 2);
     editable(&view, cx);
+    select(cx, &[1, 5]);
+    click(cx, "scan-fix-page");
+    click(cx, "scan-fix-rotate");
+    let turns = |cx: &mut VisualTestContext| {
+        review(&view, cx, |r| {
+            [1, 2, 5].map(|p| r.options.page_ref(p).rotation_degrees)
+        })
+    };
+    assert_eq!(turns(cx), [90, 0, 90]);
+    click(cx, "scan-fix-undo");
+    assert_eq!(turns(cx), [0; 3]);
     select(cx, &[2, 5]);
+    click(cx, "scan-fix-skip");
+    assert_eq!(
+        review(&view, cx, |r| [1, 2, 5]
+            .map(|p| r.options.page_ref(p).excluded)),
+        [true, false, false]
+    );
+    click(cx, "scan-fix-undo");
+    click(cx, "scan-fix-done");
     click(cx, "scan-cleanup");
     assert!(review(&view, cx, Review::has_queued_run));
     let pages = review(&view, cx, |review| {

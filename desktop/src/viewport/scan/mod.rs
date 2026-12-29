@@ -968,6 +968,15 @@ impl Viewer {
         selected
     }
 
+    fn scan_edit_selection(&mut self, edit: impl FnMut(&mut PageOverride), cx: &mut Context<Self>) {
+        if self.scan.selected.contains(&self.scan.page) {
+            let pages = self.scan_selected_pages();
+            self.scan_edit(|o| o.edit_pages(pages, edit), cx);
+        } else {
+            self.scan_edit_page(edit, cx);
+        }
+    }
+
     fn scan_edit_page(&mut self, edit: impl FnOnce(&mut PageOverride), cx: &mut Context<Self>) {
         let page = self.scan.page;
         self.scan_edit(|o| o.edit_page(page, edit), cx);
@@ -4272,70 +4281,70 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
                 let shared = viewer.shared().cloned().unwrap();
-                shared.update(cx, |doc, _| {
-                    let basis = job::Basis {
-                        input: dir.join("sample.pdf"),
-                        generation: doc.generation,
-                        file_revision: None,
-                        copy_of: None,
-                    };
-                    let detection = doc.scan.options.detection_signature();
-                    let serial = doc.scan.begin(basis.clone(), 1).serial;
-                    assert!(doc.scan.settle(
-                        serial,
-                        Ok(job::Records::for_test(
-                            &dir,
-                            basis,
-                            detection,
-                            vec![job::PageRecord {
-                                page: 1,
-                                layout: Layout::Single,
-                                confidence: 0.95,
-                                recommended: Some(OutputMode::Grayscale),
-                                reason: None,
-                                rotation: 0,
-                                content: Default::default(),
-                                cut: None,
-                                conflict: false,
-                                cohort_conflict: None,
-                                decision_basis: None,
-                                text_axis_sideways: false,
-                                suggested_keep_half: None,
-                                alternate_view: false,
-                            }],
-                        ))
-                    ));
-                });
-                let options = viewer.scan_options(cx);
-                assert_eq!(options.output_mode, OutputMode::Auto);
-                let own = options.page(1);
-                assert_eq!(
-                    viewer.scan_preview_output_mode(&options, &own, cx),
-                    Some(OutputMode::Grayscale)
-                );
+                for (recommended, expected) in [
+                    (OutputMode::Grayscale, Some(OutputMode::Mixed)),
+                    (OutputMode::Color, None),
+                ] {
+                    shared.update(cx, |doc, _| {
+                        let basis = job::Basis {
+                            input: dir.join("sample.pdf"),
+                            generation: doc.generation,
+                            file_revision: None,
+                            copy_of: None,
+                        };
+                        let detection = doc.scan.options.detection_signature();
+                        let serial = doc.scan.begin(basis.clone(), 1).serial;
+                        assert!(doc.scan.settle(
+                            serial,
+                            Ok(job::Records::for_test(
+                                &dir,
+                                basis,
+                                detection,
+                                vec![job::PageRecord {
+                                    page: 1,
+                                    layout: Layout::Single,
+                                    confidence: 0.95,
+                                    recommended: Some(recommended),
+                                    reason: None,
+                                    rotation: 0,
+                                    content: Default::default(),
+                                    cut: None,
+                                    conflict: false,
+                                    cohort_conflict: None,
+                                    decision_basis: None,
+                                    text_axis_sideways: false,
+                                    suggested_keep_half: None,
+                                    alternate_view: false,
+                                }],
+                            ))
+                        ));
+                    });
+                    let options = viewer.scan_options(cx);
+                    assert_eq!(options.output_mode, OutputMode::Auto);
+                    let own = options.page(1);
+                    assert_eq!(
+                        viewer.scan_preview_output_mode(&options, &own, cx),
+                        Some(recommended)
+                    );
 
-                viewer.scan_add_zone(
-                    ZoneKind::Picture,
-                    Area {
-                        x: 0.2,
-                        y: 0.2,
-                        w: 0.3,
-                        h: 0.4,
-                    },
-                    0,
-                    cx,
-                );
-                let after = viewer.scan_options(cx);
-                assert!(!after.preserve_original_quality);
-                assert_eq!(after.page(1).output_mode_override, Some(OutputMode::Mixed));
-                assert_eq!(
-                    viewer.scan_preview_output_mode(&after, &after.page(1), cx),
-                    Some(OutputMode::Mixed)
-                );
-
-                // One undo reverts the whole switch back to inherited Auto.
-                viewer.scan_step(false, cx);
-                assert_eq!(viewer.scan_options(cx).page(1).output_mode_override, None);
+                    viewer.scan_add_zone(
+                        ZoneKind::Picture,
+                        Area {
+                            x: 0.2,
+                            y: 0.2,
+                            w: 0.3,
+                            h: 0.4,
+                        },
+                        0,
+                        cx,
+                    );
+                    let after = viewer.scan_options(cx);
+                    assert!(!after.preserve_original_quality);
+                    assert_eq!(after.page(1).output_mode_override, expected);
+                    assert_eq!(after.page(1).manual_zones.picture.len(), 1);
+                    viewer.scan_step(false, cx);
+                    assert_eq!(viewer.scan_options(cx).page(1), own);
+                }
             });
         });
         let _ = std::fs::remove_dir_all(dir);
