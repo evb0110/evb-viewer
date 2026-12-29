@@ -1,4 +1,3 @@
-import { AGENT_PLATFORM_FEATURE } from '@contracts/agentPlatformFeature';
 import { DJVU_PLATFORM_FEATURE } from '@contracts/djvuPlatformFeature';
 import { DOCUMENT_PLATFORM_FEATURES } from '@contracts/documentsPlatformFeature';
 import { HOST_PLATFORM_FEATURE } from '@contracts/hostPlatformFeature';
@@ -23,7 +22,6 @@ export type {
 
 export const PLATFORM_FEATURE_REGISTRY = [
     ...DOCUMENT_PLATFORM_FEATURES,
-    AGENT_PLATFORM_FEATURE,
     SEARCH_PLATFORM_FEATURE,
     DJVU_PLATFORM_FEATURE,
     OCR_PLATFORM_FEATURE,

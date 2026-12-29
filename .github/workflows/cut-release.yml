@@ -19,9 +19,9 @@ on:
           - major
       desktop:
         description: Desktop app of the release.
-        default: electron
+        default: native
         type: choice
-        options: [electron, native]
+        options: [native]
 
 permissions:
   actions: write

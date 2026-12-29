@@ -2,7 +2,6 @@ import { vi } from 'vitest';
 import type { IPlatformMethodDescriptor } from '@contracts/platformApiDescriptor';
 import { DEFAULT_SETTINGS } from '@contracts/settings';
 import { cast } from '@tests/helpers/cast';
-import { createBrowserAgentMcpStatus, createBrowserAssistantState } from '@app/platform/browser-api/browserAgentCapability';
 
 export interface IPlatformApiFixtureEventMethod<TPayload = unknown> {
     /** Deliver a live event to the subscribers that are currently attached. */
@@ -24,29 +23,6 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
         calibration: true,
         conversion: true,
     },
-    'agent.getMcpIntegrationStatus': createBrowserAgentMcpStatus(),
-    'agent.setMcpIntegrationEnabled': {
-        ok: true,
-        status: createBrowserAgentMcpStatus(),
-    },
-    'agent.getAssistantState': createBrowserAssistantState(),
-    'agent.sendAssistantMessage': {
-        ok: true,
-        state: createBrowserAssistantState(),
-    },
-    'agent.interruptAssistant': createBrowserAssistantState(),
-    'agent.resetAssistantChat': createBrowserAssistantState(),
-    'agent.disposeAssistantTab': { ok: true },
-    'agent.getAssistantInstances': {
-        ok: true,
-        instances: [],
-    },
-    'agent.saveAssistantInstances': {
-        ok: true,
-        instances: [],
-    },
-    'agent.submitWorkspaceSnapshot': { accepted: true },
-    'agent.submitCommandResponse': { accepted: true },
     // The contract's shapes, so a consumer reading them gets a list and a boolean.
     'documentFiles.readPdfOpeningPage': null,
     'documentFiles.beginDocxFileStream': { sessionId: 'docx-stream-fixture' },

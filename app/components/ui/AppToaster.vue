@@ -3,6 +3,21 @@
         swipe-direction="right"
         :duration="5000"
     >
+        <!-- Before the app, so the viewport's place in the body is under every
+             dialog the app mounts where neither has a layer of its own. -->
+        <ToastPortal>
+            <ToastViewport
+                class="app-toaster app-toast-viewport"
+                :data-expanded="expanded"
+                :style="{
+                    '--toaster-front-height': `${frontHeight}px`,
+                    '--toaster-height': `${stackHeight}px`,
+                }"
+                @mouseenter="hovered = true"
+                @mouseleave="hovered = false"
+            />
+        </ToastPortal>
+
         <slot />
 
         <AppToast
@@ -17,19 +32,6 @@
             :style="toastStyle(index)"
             @update:open="onUpdateOpen($event, toast.id)"
         />
-
-        <ToastPortal>
-            <ToastViewport
-                class="app-toaster app-toast-viewport"
-                :data-expanded="expanded"
-                :style="{
-                    '--toaster-front-height': `${frontHeight}px`,
-                    '--toaster-height': `${stackHeight}px`,
-                }"
-                @mouseenter="hovered = true"
-                @mouseleave="hovered = false"
-            />
-        </ToastPortal>
     </ToastProvider>
 </template>
 

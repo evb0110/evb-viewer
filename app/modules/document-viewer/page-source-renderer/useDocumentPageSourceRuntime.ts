@@ -78,7 +78,6 @@ import {
 } from '@app/modules/document-viewer/page-source-renderer/documentPageSourcePresentation';
 import { createPageSourcePagedWheelNavigation } from '@app/modules/document-viewer/page-source-renderer/createPageSourcePagedWheelNavigation';
 import { createDocumentPageMetricPublication } from '@app/modules/document-viewer/page-source-renderer/createDocumentPageMetricPublication';
-import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
 import { getPerformanceProfile, type IPerformanceProfile } from '@app/utils/performanceProfile';
 import { resolveOpenPathSecondaryPerformancePolicy } from '@app/utils/resolveOpenPathSecondaryPerformancePolicy';
 import {
@@ -365,17 +364,11 @@ export const useDocumentPageSourceRuntime = (options: {
     const pageSlots = renderSession?.pageSlots;
     const surfaceBudget = chassisAuthority?.surfaceBudget ?? workspaceSurfaceBudgetController;
     const rasterBufferProfile = getPerformanceProfile();
-    const hostResourceProfile = getRawElectronPlatformApi()?.host.getResourceProfile() ?? null;
     const renderConcurrency = resolveDocumentPageSourceRenderConcurrency(
         rasterBufferProfile,
-        hostResourceProfile
-            ? {
-                  logicalCpus: hostResourceProfile.logicalCpus,
-                  totalRamBytes: hostResourceProfile.totalRamBytes,
-              }
-            : typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
-              ? { logicalCpus: navigator.hardwareConcurrency }
-              : null,
+        typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
+            ? { logicalCpus: navigator.hardwareConcurrency }
+            : null,
     );
     const source = shallowRef<IDocumentPageSource | null>(null);
     const isLoading = ref(false);

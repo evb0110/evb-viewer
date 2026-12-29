@@ -1,11 +1,20 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString, StandardFonts } from 'pdf-lib';
 import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import { pdfViewerDomSelectors } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import { chooseViewerFile } from './browserViewer';
-import { clickCenter, collectConsoleProblems, lifecycle, openPdfFromChooser } from './documentLifecycleTestHelpers';
+import {
+    addNote,
+    clickCenter,
+    collectConsoleProblems,
+    lifecycle,
+    noteTexts,
+    openPdfFromChooser,
+    readDownloadBytes,
+    settleActiveOpen,
+} from './documentLifecycleTestHelpers';
 
 interface IAxNode {
     readonly nodeId: string;
@@ -545,6 +554,136 @@ describe('browser split-pane tagged PDF accessibility identity scope (R05)', () 
                 await cdpTable.detach();
             }
 
+            expect(problems).toEqual([]);
+        } finally {
+            await context.close();
+        }
+    });
+
+    it('shares live edits, undo, dirty state, save, and page deletion across split panes while keeping the sibling pane on its page', async () => {
+        const pdf = await PDFDocument.create();
+        const font = await pdf.embedFont(StandardFonts.Helvetica);
+        for (let pageNumber = 1; pageNumber <= 4; pageNumber += 1) {
+            pdf.addPage([612, 792]).drawText(`Split shared page ${String(pageNumber)}`, { x: 48, y: 720, font, size: 18 });
+        }
+        const source = Buffer.from(await pdf.save());
+
+        const context = await lifecycle.browser.newContext({ viewport: { width: 1600, height: 900 } });
+        const page = await context.newPage();
+        const problems = collectConsoleProblems(page);
+        try {
+            await openPdfFromChooser(page, {
+                name: 'split-shared-edits.pdf',
+                mimeType: 'application/pdf',
+                buffer: source,
+            });
+            await settleActiveOpen(page);
+
+            await clickCenter(page, '.editor-pane.is-active .tab.is-active[data-tab-id]', 'right');
+            await page.getByRole('menuitem', { name: 'Split Right', exact: true }).click();
+            await expect.poll(() => page.locator('.editor-pane').count()).toBe(2);
+            const leftPane = page.locator('.editor-pane').first();
+            const rightPane = page.locator('.editor-pane').last();
+            await leftPane.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
+            await rightPane.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
+
+            // Move the right pane to page 3 while the left pane stays on page 1.
+            await rightPane.locator('.tab.is-active').click();
+            await page.locator('.page-controls-display').click();
+            const pageInput = page.locator('.page-controls-inline-input');
+            await pageInput.fill('3');
+            await pageInput.press('Enter');
+            await expect
+                .poll(() => rightPane.locator('.page_container[data-page="3"] .text-layer').innerText())
+                .toContain('Split shared page 3');
+
+            // Add a sticky note in the left pane and verify shared dirty state + live note in the right pane.
+            await leftPane.locator('.tab.is-active').click();
+            const undoneNote = 'Shared split note to undo';
+            await addNote(page, undoneNote, { x: 180, y: 200 });
+            await expect.poll(() => leftPane.locator('.tab.is-active.is-dirty').count()).toBe(1);
+            await expect.poll(() => rightPane.locator('.tab.is-active.is-dirty').count()).toBe(1);
+
+            await rightPane.locator('.tab.is-active').click();
+            await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+            await page.getByRole('tab', { name: /Annotations/u }).click();
+            await expect.poll(() => rightPane.locator('.notes-panel').innerText()).toContain(undoneNote);
+
+            // Undo from the right pane removes the note from both panes (first undo clears text, second removes the note).
+            for (let attempt = 0; attempt < 4; attempt += 1) {
+                if ((await leftPane.locator('.pdf-annotation-editor-note').count()) === 0) {
+                    break;
+                }
+                await page.locator('#editor-global-toolbar-host button[aria-label^="Undo"]:not([disabled])').first().click();
+            }
+            await expect.poll(() => rightPane.locator('.notes-panel').innerText()).not.toContain(undoneNote);
+            await expect.poll(() => leftPane.locator('.pdf-annotation-editor-note').count()).toBe(0);
+
+            // Place a note on page 3 in the right pane, then delete page 1 from the left pane.
+            const keptNote = 'Shared note kept on page 3';
+            await page.getByRole('button', { name: 'Place a note on the page.', exact: true }).click();
+            await rightPane
+                .locator('.page_container--rendered[data-page="3"]:not([aria-busy="true"])')
+                .first()
+                .click({
+                    position: { x: 180, y: 220 },
+                });
+            await page.getByRole('textbox', { name: 'Write annotation note', exact: true }).fill(keptNote);
+            await page.getByRole('button', { name: 'Minimize note', exact: true }).click();
+            await expect.poll(() => rightPane.locator('.notes-panel').innerText()).toContain(keptNote);
+
+            const readCenterPage = (pane: ReturnType<Page['locator']>) =>
+                pane.evaluate((node) => {
+                    const viewer = node.querySelector<HTMLElement>('#pdf-viewer');
+                    const rect = viewer?.getBoundingClientRect();
+                    if (!rect) {
+                        return null;
+                    }
+                    const centerY = rect.top + rect.height / 2;
+                    const match = Array.from(node.querySelectorAll<HTMLElement>('#pdf-viewer .page_container[data-page]')).find(
+                        (container) => {
+                            const box = container.getBoundingClientRect();
+                            return box.height > 0 && box.top <= centerY && box.bottom >= centerY;
+                        },
+                    );
+                    return match ? Number(match.dataset.page) : null;
+                });
+
+            await expect.poll(() => page.locator('.page-controls-current-primary').textContent()).toBe('3');
+            await expect.poll(() => readCenterPage(rightPane)).toBe(3);
+
+            await leftPane.locator('.tab.is-active').click();
+            await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+            await leftPane.getByRole('tab', { name: 'Pages', exact: true }).click();
+            await leftPane.locator('[data-thumbnail-page="1"]').first().click({ button: 'right' });
+            await page.getByRole('menuitem', { name: 'Delete Pages', exact: true }).click();
+
+            await expect.poll(() => page.locator('.page-controls-total').textContent()).toBe('3');
+            await expect.poll(() => rightPane.locator('.page_container[data-page="4"]').count()).toBe(0);
+            // Right pane stays anchored on its original page 3 content (now page 2 after deleting page 1).
+            await expect.poll(() => readCenterPage(rightPane)).toBe(2);
+            await rightPane.locator('.tab.is-active').click();
+            await expect.poll(() => page.locator('.page-controls-current-primary').textContent()).toBe('2');
+            await expect
+                .poll(() => rightPane.locator('.page_container[data-page="2"] .text-layer').innerText())
+                .toContain('Split shared page 3');
+
+            await page.getByRole('button', { name: 'Save options', exact: true }).click();
+            const [download] = await Promise.all([
+                page.waitForEvent('download'),
+                page.getByRole('menuitem', { name: /^Save As/u }).click(),
+            ]);
+            const saved = await PDFDocument.load(await readDownloadBytes(download));
+            expect(saved.getPageCount()).toBe(3);
+            expect(noteTexts(saved, '/Text')).toContain(keptNote);
+            const page2Notes = saved
+                .getPage(1)
+                .node.lookup(PDFName.of('Annots'), PDFArray)
+                .asArray()
+                .map((ref) =>
+                    saved.context.lookup(ref, PDFDict).lookupMaybe(PDFName.of('Contents'), PDFString, PDFHexString)?.decodeText(),
+                );
+            expect(page2Notes).toContain(keptNote);
             expect(problems).toEqual([]);
         } finally {
             await context.close();

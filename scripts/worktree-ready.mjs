@@ -251,7 +251,7 @@ function runTimedStep(label, action) {
 export function runWorktreeReady({ build = false, root = projectRoot } = {}) {
     const totalStart = performance.now();
 
-    runTimedStep('1/7 pnpm install', () => {
+    runTimedStep('1/6 pnpm install', () => {
         if (isPnpmInstallCurrent(root)) {
             return 'up-to-date';
         }
@@ -260,7 +260,7 @@ export function runWorktreeReady({ build = false, root = projectRoot } = {}) {
         return 'installed';
     });
 
-    runTimedStep('2/7 seed caches (CoW)', () => {
+    runTimedStep('2/6 seed caches (CoW)', () => {
         const primaryRoot = resolvePrimaryCheckoutPath(root);
         if (!primaryRoot) {
             return 'primary checkout';
@@ -269,25 +269,21 @@ export function runWorktreeReady({ build = false, root = projectRoot } = {}) {
         return seeded.length > 0 ? `seeded ${seeded.join(', ')}` : 'nothing to seed';
     });
 
-    runTimedStep('3/7 restore WASM + SIMD oracles', () => {
+    runTimedStep('3/6 restore WASM + SIMD oracles', () => {
         const detail = restoreArtifacts(path.join(root, 'scripts', 'ensure-wasm-artifacts.mjs'), [], { build, root });
         runCommandChecked(process.execPath, [path.join(root, 'scripts', 'build-scan-primitives-simd-oracle.mjs'), '--restore-only'], root);
         return detail;
     });
 
-    runTimedStep('4/7 native tools', () =>
+    runTimedStep('4/6 native tools', () =>
         restoreArtifacts(path.join(root, 'scripts', 'build-native-tool.mjs'), ['--all'], { build, root }),
     );
 
-    runTimedStep('5/7 build:electron', () => {
-        runCommandChecked('pnpm', ['run', 'build:electron'], root);
-    });
-
-    runTimedStep('6/7 python env', () => {
+    runTimedStep('5/6 python env', () => {
         runCommandChecked(process.execPath, [path.join(root, 'scripts', 'ensure-python-env.mjs')], root);
     });
 
-    runTimedStep('7/7 check-dev-environment', () => {
+    runTimedStep('6/6 check-dev-environment', () => {
         runCommandChecked(process.execPath, [path.join(root, 'scripts', 'check-dev-environment.mjs'), '--strict'], root);
     });
 

@@ -28,7 +28,6 @@ pub enum FileOperation {
     EmbeddedShapeIndex,
     PlacedImageSource,
     CropFile,
-    RemoveCropFile,
     EqualizePageSizes,
     RepairPageTreeFile,
     RenderScanCleanupRasterFile,
@@ -438,7 +437,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 return self.placed_image_source_to_sink(pages, tail, source_count)
             }
             CropFile => return self.crop_file(after_page != 0, pages, tail, source_count),
-            RemoveCropFile => return self.remove_crop_file(pages, tail, source_count),
             EqualizePageSizes => return self.equalize_page_sizes_file(pages, tail, source_count),
             RepairPageTreeFile => return self.repair_page_tree_file(pages, tail, source_count),
             RenderScanCleanupRasterFile => {
@@ -1247,23 +1245,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let page_count = crop_pages_to_source(self.source(0), len, pages, margins, |revision| {
             self.append_to_source_file(len, revision)
         })?;
-        Ok(written_response(page_count))
-    }
-
-    fn remove_crop_file(
-        &self,
-        pages: &[u32],
-        tail: &[u8],
-        source_count: u32,
-    ) -> Result<FileReport> {
-        if source_count != 1 || pages.is_empty() || !tail.is_empty() {
-            return Err("remove-crop takes one source and at least one page".into());
-        }
-        let len = self.source_len(0)?;
-        let page_count =
-            remove_crop_from_pages_to_source(self.source(0), len, pages, |revision| {
-                self.append_to_source_file(len, revision)
-            })?;
         Ok(written_response(page_count))
     }
 

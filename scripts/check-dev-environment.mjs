@@ -80,7 +80,7 @@ function resolveDisplay() {
         mode: nativeDisplay ? 'headed' : 'headless',
         virtualDisplayAvailable: Boolean(xvfbPath),
         waylandDisplay: process.env.WAYLAND_DISPLAY ?? '',
-        wrapper: !nativeDisplay && xvfbPath ? 'pnpm run electron:run:headless -- <command>' : null,
+        wrapper: !nativeDisplay && xvfbRunPath ? 'xvfb-run -a <command>' : null,
         xdgSessionType: process.env.XDG_SESSION_TYPE ?? '',
         xvfbPath,
         xvfbRunPath,
@@ -150,20 +150,11 @@ Options:
         status: statusFromBoolean(isDir(join(projectRoot, 'node_modules', '.pnpm'))),
     });
 
-    const electronResult = run(process.execPath, ['scripts/check-electron-install.mjs']);
-    addCheck({
-        detail: electronResult.ok ? electronResult.stdout.split('\n').at(-1) : electronResult.stderr || electronResult.error,
-        name: 'Electron binary',
-        remedy: 'Run node scripts/ci-install-dependencies.mjs --frozen-lockfile and allow the electron postinstall script.',
-        required: true,
-        status: electronResult.ok ? 'ok' : 'fail',
-    });
-
     if (process.platform === 'linux' && !display.headed) {
         addCheck({
             detail: display.xvfbPath ?? '',
             name: 'Virtual X display for headless Linux',
-            remedy: 'Install xvfb and use pnpm run electron:run:headless -- <command> for Electron sessions.',
+            remedy: 'Install xvfb for headless Linux integration sessions.',
             required: true,
             status: display.virtualDisplayAvailable ? 'ok' : 'missing',
         });

@@ -183,7 +183,6 @@ describe('TypeScript config & typecheck coverage policy', () => {
             'tsconfig.json',
             'tsconfig.scripts.json',
             'tsconfig.scripts-js.json',
-            'electron/tsconfig.json',
             'server/tsconfig.json',
             'tests/tsconfig.json',
             ...globSync('packages/*/tsconfig.json', { cwd: repoRoot }),
@@ -213,12 +212,9 @@ describe('TypeScript config & typecheck coverage policy', () => {
         expect(testsConfig.include).toContain('../vitest.config.ts');
     });
 
-    it('forbids dead ambient module declarations under types/ and electron/types/', () => {
-        const ambientFiles = [
-            ...globSync('types/**/*.d.ts', { cwd: repoRoot }),
-            ...globSync('electron/types/**/*.d.ts', { cwd: repoRoot }),
-        ];
-        const sourceFiles = globSync('{app,electron,packages,scripts,server,tests,landing}/**/*.{ts,mts,cts,tsx,vue}', {
+    it('forbids dead ambient module declarations under types/', () => {
+        const ambientFiles = globSync('types/**/*.d.ts', { cwd: repoRoot });
+        const sourceFiles = globSync('{app,packages,scripts,server,tests,landing}/**/*.{ts,mts,cts,tsx,vue}', {
             cwd: repoRoot,
             exclude: ['**/node_modules/**', '**/.nuxt/**', '**/dist/**'],
         });

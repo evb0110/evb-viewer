@@ -96,10 +96,6 @@ const {
     compactAppCommands,
     scanCleanupRunning,
     scanCleanupLabel,
-    canUseAssistant,
-    assistantAvailable,
-    assistantOpen,
-    assistantLabel,
     equalizePageWidths,
     documentBusy,
     fullscreenSupported,
@@ -112,10 +108,6 @@ const {
     compactAppCommands: IBrowserMenuCommandItem[];
     scanCleanupRunning: boolean;
     scanCleanupLabel: string;
-    canUseAssistant: boolean;
-    assistantAvailable: boolean;
-    assistantOpen: boolean;
-    assistantLabel: string;
     equalizePageWidths: boolean;
     documentBusy: boolean;
     fullscreenSupported: boolean;
@@ -142,7 +134,6 @@ const emit = defineEmits<{
     'export-tiff': [];
     'repair-save': [];
     'optimize-pdf': [];
-    'toggle-assistant': [];
     'toggle-text-review': [];
     'toggle-sidebar': [];
     'fit-width': [];
@@ -540,14 +531,6 @@ const workspaceItems = computed(() => [
     command(t('menu.openFile'), getReaderCommandMenuIcon('open-file'), () => emit('open-file')),
     command(t('menu.combineFiles'), 'i-ph-stack-plus', () => emit('combine-files')),
     ...compactAppCommands,
-    ...(canUseAssistant
-        ? [
-              command(assistantLabel, 'i-ph-sparkle', () => emit('toggle-assistant'), {
-                  checked: assistantOpen,
-                  disabled: !assistantAvailable,
-              }),
-          ]
-        : []),
 ]);
 
 const sidebarItem = computed(() =>

@@ -98,7 +98,6 @@ const DISPATCH_POLICY = [
     'scripts/ci/classify-changed-areas.mjs',
     'scripts/ci/lanes.ts',
     'desktop-shell-inputs.ts',
-    'scripts/electron-e2e-lanes.mjs',
     'scripts/lib/browser-integration-shards.mjs',
     'scripts/lib/unit-app-shards.mjs',
     'scripts/release/wait-for-exact-sha-ci.mjs',

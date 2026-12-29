@@ -43,7 +43,7 @@ const INTERACTIVE_PDF_OPERATIONS: ReadonlySet<PdfOptions['operation']> = new Set
     'ocrTextVisibility',
 ]);
 
-const INTERACTIVE_PDF_STRUCTURES: ReadonlySet<string> = new Set(['page-count', 'check', 'inspect']);
+const INTERACTIVE_PDF_STRUCTURES: ReadonlySet<string> = new Set(['page-count', 'check']);
 
 const PREFER_BUFFER_OPERATIONS: ReadonlySet<PdfOptions['operation']> = new Set([
     'decodePageImageFile',

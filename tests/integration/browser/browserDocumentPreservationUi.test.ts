@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { PDFDocument, PDFDict, PDFHexString, PDFName, PDFArray, PDFString } from 'pdf-lib';
+import { PDFDocument, PDFDict, PDFHexString, PDFName, PDFArray, PDFNumber, PDFString, StandardFonts } from 'pdf-lib';
 import { spawnSync } from 'node:child_process';
 import { build } from 'esbuild';
 import type { Page } from 'playwright';
@@ -416,4 +416,167 @@ describe('browser document lifecycle UI', () => {
             );
         },
     );
+
+    it('keeps internal links, named, remote, launch, and URI outline targets, and remapped page labels after bookmark rename and page deletion', async () => {
+        const pdf = await PDFDocument.create();
+        const font = await pdf.embedFont(StandardFonts.Helvetica);
+        const pages = Array.from({ length: 4 }, (_, index) => {
+            const sheet = pdf.addPage([612, 792]);
+            sheet.drawText(`Preservation fixture page ${String(index + 1)}`, { x: 48, y: 720, font, size: 18 });
+            return sheet;
+        });
+        const internalLink = pdf.context.register(
+            pdf.context.obj({
+                Type: 'Annot',
+                Subtype: 'Link',
+                Rect: [48, 660, 220, 690],
+                Dest: [pages[2]!.ref, PDFName.of('Fit')],
+            }),
+        );
+        pages[0]!.node.set(PDFName.of('Annots'), pdf.context.obj([internalLink]));
+        pdf.catalog.set(
+            PDFName.of('PageLabels'),
+            pdf.context.register(
+                pdf.context.obj({
+                    Nums: [
+                        0,
+                        pdf.context.obj({ S: PDFName.of('r'), P: PDFString.of('front-'), St: PDFNumber.of(1) }),
+                        2,
+                        pdf.context.obj({ S: PDFName.of('D'), P: PDFString.of('chapter-'), St: PDFNumber.of(1) }),
+                    ],
+                }),
+            ),
+        );
+        pdf.catalog.set(
+            PDFName.of('Dests'),
+            pdf.context.obj({
+                'chapter-three': [pages[2]!.ref, PDFName.of('FitH'), null],
+                'remote-chapter': [pages[3]!.ref, PDFName.of('Fit')],
+            }),
+        );
+        const outlines = pdf.context.obj({ Type: PDFName.of('Outlines') });
+        const outlinesRef = pdf.context.register(outlines);
+        const definitions = [
+            { Title: PDFString.of('Chapter'), Dest: [pages[0]!.ref, PDFName.of('XYZ'), null, 600, null] },
+            { Title: PDFString.of('Named'), Dest: PDFString.of('chapter-three') },
+            {
+                Title: PDFString.of('Remote'),
+                A: { S: PDFName.of('GoToR'), F: PDFString.of('other.pdf'), D: PDFString.of('remote-chapter'), NewWindow: true },
+            },
+            { Title: PDFString.of('Launch'), A: { S: PDFName.of('Launch'), F: PDFString.of('tool.exe') } },
+            {
+                Title: PDFString.of('Site'),
+                A: pdf.context.register(pdf.context.obj({ S: PDFName.of('URI'), URI: PDFHexString.fromText('https://example.org/a?b=1') })),
+            },
+        ];
+        const nodes = definitions.map((definition) => {
+            const node = pdf.context.obj({ ...definition, Parent: outlinesRef });
+            return { node, ref: pdf.context.register(node) };
+        });
+        nodes.forEach(({ node }, index) => {
+            if (index > 0) {
+                node.set(PDFName.of('Prev'), nodes[index - 1]!.ref);
+            }
+            if (index + 1 < nodes.length) {
+                node.set(PDFName.of('Next'), nodes[index + 1]!.ref);
+            }
+        });
+        outlines.set(PDFName.of('First'), nodes[0]!.ref);
+        outlines.set(PDFName.of('Last'), nodes.at(-1)!.ref);
+        outlines.set(PDFName.of('Count'), PDFNumber.of(nodes.length));
+        pdf.catalog.set(PDFName.of('Outlines'), outlinesRef);
+        const source = Buffer.from(await pdf.save());
+
+        const context = await lifecycle.browser.newContext({ viewport: { width: 1280, height: 800 } });
+        const page = await context.newPage();
+        try {
+            await openPdfFromChooser(page, {
+                name: 'links-targets-labels.pdf',
+                mimeType: 'application/pdf',
+                buffer: source,
+            });
+            await settleActiveOpen(page);
+            await expect.poll(() => page.locator('.page-controls-current-primary').textContent()).toBe('front-i');
+
+            await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+            await page.getByRole('tab', { name: 'Bookmarks', exact: true }).click();
+            await page.locator('.document-bookmarks-toolbar__actions button').first().click();
+            const chapterRow = page.locator('.pdf-bookmark-item-row').filter({ hasText: 'Chapter' }).first();
+            await chapterRow.hover();
+            await chapterRow.locator('.pdf-bookmark-item-actions-trigger').click();
+            await page.locator('.bookmarks-context-menu .pdf-context-menu__action').first().click();
+            const bookmarkInput = page.locator('.pdf-bookmark-item-input');
+            await bookmarkInput.waitFor({ state: 'visible' });
+            await bookmarkInput.fill('Chapter renamed');
+            await bookmarkInput.press('Enter');
+            await expect
+                .poll(() => page.locator('.pdf-bookmark-item-row').filter({ hasText: 'Chapter renamed' }).count())
+                .toBeGreaterThan(0);
+
+            await page.getByRole('tab', { name: 'Pages', exact: true }).click();
+            await page.locator('[data-thumbnail-page="2"]').first().click({ button: 'right' });
+            await page.getByRole('menuitem', { name: 'Delete Pages', exact: true }).click();
+            await expect.poll(() => page.locator('.page-controls-total').textContent()).toBe('3');
+            await settleActiveOpen(page);
+
+            await page.getByRole('button', { name: 'Save options', exact: true }).click();
+            const [download] = await Promise.all([
+                page.waitForEvent('download'),
+                page.getByRole('menuitem', { name: /^Save As/u }).click(),
+            ]);
+            const saved = await PDFDocument.load(await readDownloadBytes(download));
+            expect(saved.getPageCount()).toBe(3);
+
+            // Internal link on page 1 must remap from old page 3 to new page 2.
+            const savedLink = saved.getPage(0).node.lookup(PDFName.of('Annots'), PDFArray).lookup(0, PDFDict);
+            const savedLinkDest = savedLink.lookup(PDFName.of('Dest'), PDFArray);
+            expect(savedLinkDest.get(0)).toEqual(saved.getPage(1).ref);
+
+            // Catalog /Dests must remap chapter-three to new page 2 while outlines retain all target types.
+            const savedDests = saved.catalog.lookup(PDFName.of('Dests'), PDFDict);
+            expect(savedDests.lookup(PDFName.of('chapter-three'), PDFArray).get(0)).toEqual(saved.getPage(1).ref);
+            const savedOutlineRows: Array<{
+                title: string;
+                dest: string | undefined;
+                action: string | undefined;
+                uri: string | undefined;
+            }> = [];
+            let cursor = saved.catalog.lookup(PDFName.of('Outlines'), PDFDict).lookupMaybe(PDFName.of('First'), PDFDict);
+            while (cursor) {
+                const actionDict = cursor.lookupMaybe(PDFName.of('A'), PDFDict);
+                savedOutlineRows.push({
+                    title: cursor.lookup(PDFName.of('Title'), PDFString, PDFHexString).decodeText(),
+                    dest: cursor.get(PDFName.of('Dest'))?.toString(),
+                    action: actionDict?.toString(),
+                    uri: actionDict?.lookupMaybe(PDFName.of('URI'), PDFString, PDFHexString)?.decodeText(),
+                });
+                cursor = cursor.lookupMaybe(PDFName.of('Next'), PDFDict);
+            }
+            expect(savedOutlineRows.map((row) => row.title)).toEqual(['Chapter renamed', 'Named', 'Remote', 'Launch', 'Site']);
+            expect(savedOutlineRows[1]?.dest).toMatch(/chapter-three/u);
+            expect(savedOutlineRows[2]?.action).toContain('/GoToR');
+            expect(savedOutlineRows[2]?.action).toContain('other.pdf');
+            expect(savedOutlineRows[2]?.action).toContain('remote-chapter');
+            expect(savedOutlineRows[3]?.action).toContain('/Launch');
+            expect(savedOutlineRows[3]?.action).toContain('tool.exe');
+            expect(savedOutlineRows[4]?.action).toContain('/URI');
+            expect(savedOutlineRows[4]?.uri).toBe('https://example.org/a?b=1');
+
+            // Page labels must remap cleanly: page 1 stays front-i, page 2 starts chapter-1.
+            const nums = saved.catalog.lookup(PDFName.of('PageLabels'), PDFDict).lookup(PDFName.of('Nums'), PDFArray);
+            const labelRanges: Array<{ start: number; prefix: string }> = [];
+            for (let index = 0; index < nums.size(); index += 2) {
+                const start = Number(nums.get(index).toString());
+                const dict = nums.lookup(index + 1, PDFDict);
+                const prefix = dict.lookupMaybe(PDFName.of('P'), PDFString, PDFHexString)?.decodeText() ?? '';
+                labelRanges.push({ start, prefix });
+            }
+            expect(labelRanges).toEqual([
+                { start: 0, prefix: 'front-' },
+                { start: 1, prefix: 'chapter-' },
+            ]);
+        } finally {
+            await context.close();
+        }
+    });
 });

@@ -81,7 +81,6 @@ export interface ITabsMenuBindingDeps {
     /** The View menu's New Pane Right/Down: an empty pane (Split is the tab menu's linked view). */
     openNewPane: (direction: TPaneDirection) => Promise<void> | void;
     handleWindowTabsAction: (action: TWindowTabsAction) => Promise<void> | void;
-    toggleAssistant: () => void;
     /** The View menu's Maximize Pane: the active pane alone, or every pane again. */
     toggleMaximizedPane: () => void;
     togglePenTabletMode: () => void;
@@ -278,9 +277,6 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
                 await deps.clearRecentFiles();
                 await deps.loadRecentFiles();
             });
-        }),
-        documentMenu?.onMenuToggleAssistant?.(() => {
-            runMenuAction('toggle-assistant', () => deps.toggleAssistant());
         }),
         documentMenu?.onMenuToggleMaximizePane?.(() => {
             runMenuAction('toggle-maximize-pane', () => deps.toggleMaximizedPane());

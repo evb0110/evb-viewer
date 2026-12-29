@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { requireDocumentRef } from '@contracts/documentRef';
 import type { IDjvuOpenResult } from '@contracts/electronApiDjvu';
 import { requireRequestId } from '@contracts/shared';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
 const mocks = vi.hoisted(() => ({
     createWorker: vi.fn(),
@@ -38,15 +37,6 @@ function openForViewing(djvuPath: string) {
 describe('browserDjvuCapability routing', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        const electronApi = createElectronPlatformApiFixture({
-            documentFiles: {
-                readFile: mocks.readFile,
-                readFileRange: mocks.readFileRange,
-                statFile: mocks.statFile,
-            },
-        });
-        Reflect.deleteProperty(electronApi.djvu, 'getInfo');
-        vi.stubGlobal('window', { electronAPI: electronApi });
         mocks.createWorker.mockRejectedValue(new Error('browser DjVu worker must not be created'));
         mocks.getPageSizes.mockResolvedValue([
             {

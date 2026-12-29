@@ -110,17 +110,8 @@ describe('desktop evb-engine PDF structure contract', () => {
                 push(enc(xref));
                 await writeFile(binaryStreamPdf, Buffer.concat(chunks));
             }
-            const inspectValid = await runEngine(
-                { kind: 'pdf-structure', options: { kind: 'inspect', objects: ['1 0 R', '4 0 R'] } },
-                [binaryStreamPdf],
-            );
-            expect(inspectValid.report).toEqual({ pageCount: 1, warnings: [] });
-            await expect(
-                runEngine(
-                    { kind: 'pdf-structure', options: { kind: 'inspect', objects: ['99 0 R'] } },
-                    [binaryStreamPdf],
-                ),
-            ).rejects.toThrow(/missing/iu);
+            const checkValid = await runEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [binaryStreamPdf]);
+            expect(checkValid.report).toEqual({ pageCount: 1, warnings: [] });
 
             // Strict conformance rejects duplicate dictionary keys.
             const duplicateDatesFixture = resolve('native/pdf-page-ops/tests/fixtures/page-engine/duplicate-info-dates.pdf');

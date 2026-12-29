@@ -140,12 +140,11 @@ async function runParallelDesktopStrictBuild(strictEnv) {
     await runChecked(generateInvocation.command, generateInvocation.args);
 
     // Phase 2: build disjoint output roots (in parallel on large hosts,
-    // sequentially on memory-constrained containers/machines so nuxi + electron
-    // + native builds do not stack above 6 GiB).
+    // sequentially on memory-constrained containers/machines so nuxi + native
+    // builds do not stack above 6 GiB).
     const nuxiInvocation = getPnpmInvocation(['exec', 'nuxi', 'build']);
-    const electronInvocation = getPnpmInvocation(['run', 'build:electron']);
     const nativeInvocation = getPnpmInvocation(['run', 'build:native']);
-    const phase2Invocations = [nuxiInvocation, electronInvocation, nativeInvocation];
+    const phase2Invocations = [nuxiInvocation, nativeInvocation];
     if (!resolveHostResourceBudget({ env: strictEnv }).strictBuildParallelPhase2) {
         for (const invocation of phase2Invocations) {
             await runChecked(invocation.command, invocation.args);

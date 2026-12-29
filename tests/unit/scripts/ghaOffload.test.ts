@@ -151,21 +151,11 @@ describe('ghaOffload CLI parsing and validation', () => {
             validateLaneRequest({
                 lane: 'e2e-targeted',
                 target: 'default',
-                suite: 'electron-e2e',
+                suite: 'browser-integration',
                 filter: '',
                 runEmulator: false,
             }),
         ).toThrow(/requires --filter/u);
-
-        expect(() =>
-            validateLaneRequest({
-                lane: 'e2e-targeted',
-                target: 'default',
-                suite: 'electron-e2e',
-                filter: 'e2e-visible-window',
-                runEmulator: false,
-            }),
-        ).toThrow(/Visible-window/u);
 
         expect(() =>
             validateLaneRequest({
@@ -691,7 +681,7 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
         }
     });
 
-    it('keeps desktop_native and offload desktop_build in sync and includes unit-policy for macOS policy tests', () => {
+    it('keeps desktop_native and offload desktop_build in sync and includes unit-scripts for macOS print-dialog tests', () => {
         const ciRaw = readFileSync(path.resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
         const offloadRaw = readFileSync(path.resolve(process.cwd(), '.github/workflows/offload.yml'), 'utf8');
         const jobStepSchema = v.object({
@@ -776,8 +766,8 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
         expect(buildExamplesIdx).toBeGreaterThanOrEqual(0);
         expect(cargoTestIdx).toBeGreaterThan(buildExamplesIdx);
 
-        const macosRun = offloadDoc.jobs.macos_headless.steps.find((step) => step.run?.includes('macNightlySigningPolicy.test.ts'))?.run;
-        expect(macosRun).toContain('--project unit-policy');
+        const macosRun = offloadDoc.jobs.macos_headless.steps.find((step) => step.run?.includes('macosPdfPrintDialogCli.test.ts'))?.run;
+        expect(macosRun).toContain('--project unit-scripts');
     });
 
     it.skipIf(process.platform === 'win32').each([
@@ -853,52 +843,6 @@ describe('resolveOffloadE2EPlan', () => {
             apt_group: 'chromium-djvu-print',
             browser_mode: 'nuxt',
         });
-    });
-
-    it('resolves Electron E2E lanes and single specs with exact planner apt dependencies', () => {
-        const saveLane = resolveOffloadE2EPlan({
-            suite: 'electron-e2e',
-            filter: 'e2e-save',
-        });
-        expect(saveLane.electron_project).toBe('e2e-save');
-        expect(saveLane.electron_spec).toBe('');
-        expect(new Set([saveLane.apt_group, ...(saveLane.extra_apt_packages ? saveLane.extra_apt_packages.split(' ') : [])])).toEqual(
-            expect.objectContaining({ size: 2 }),
-        );
-        const saveTools = `${saveLane.apt_group} ${saveLane.extra_apt_packages}`;
-        expect(saveTools).toContain('ffmpeg');
-        expect(saveTools).toContain('xdotool');
-
-        expect(
-            resolveOffloadE2EPlan({
-                suite: 'electron-e2e',
-                filter: 'tests/e2e/electron/save/unsavedWorkQuit.e2e.test.ts',
-            }),
-        ).toMatchObject({
-            electron_project: 'e2e-save',
-            electron_spec: 'tests/e2e/electron/save/unsavedWorkQuit.e2e.test.ts',
-            apt_group: 'pdf-xdotool',
-            extra_apt_packages: '',
-        });
-
-        expect(
-            resolveOffloadE2EPlan({
-                suite: 'electron-e2e',
-                filter: 'tests/e2e/electron/annotations/interopVpsAcceptance.e2e.test.ts',
-            }),
-        ).toMatchObject({
-            electron_project: 'e2e-annotations',
-            electron_spec: 'tests/e2e/electron/annotations/interopVpsAcceptance.e2e.test.ts',
-            apt_group: 'pdf-imagemagick',
-            extra_apt_packages: '',
-        });
-
-        expect(() =>
-            resolveOffloadE2EPlan({
-                suite: 'electron-e2e',
-                filter: 'e2e-visible-window',
-            }),
-        ).toThrow(/Unknown headless Electron E2E lane or spec/u);
     });
 
     it('resolves scan-cleanup-native and scan-cleanup-export plans cleanly', () => {

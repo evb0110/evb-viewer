@@ -40,10 +40,7 @@ import { waitForVisualFrames } from '@app/utils/asyncHelpers';
 import { markStartupMetricOnce } from '@app/utils/startupMetrics';
 import { traceRendererStartup } from '@app/utils/traceRendererStartup';
 import { onBrowserDocumentPersistenceWarning } from '@app/platform/browser/browserDocumentPersistenceWarnings';
-import { isElectronRoutePath, shouldPreferDesktopPlatform } from '@app/utils/platform';
 import { getSettingsCapability } from '@app/utils/getSettingsCapability';
-import { hasElectronPlatformBridge } from '@app/utils/electronPlatformBridge';
-import { getWindowTabsCapability } from '@app/utils/platformWindowTabs';
 
 const DIAGNOSTICS_CONSENT_TOAST_PREFIX = 'diagnostics-consent:';
 
@@ -67,7 +64,6 @@ const {
 } = useUiScale();
 const hostEnvironmentUnsubscribers: Array<() => void> = [];
 const toast = useToast();
-const { isDesktopRuntime } = useRuntimeEnvironment();
 const { locale, t, loadLocaleMessages, setLocale } = useTypedI18n();
 const { fatalRuntimeError, setFatalRuntimeError, reloadAfterFatalRuntimeError } = useFatalRuntimeError();
 const {
@@ -122,7 +118,7 @@ watch(
 
 const route = useRoute();
 const standaloneWebAppEnabled = useRuntimeConfig().public.standaloneWebAppEnabled;
-const showStandaloneWebAppMetadata = computed(() => standaloneWebAppEnabled && !isElectronRoutePath(route.path));
+const showStandaloneWebAppMetadata = computed(() => standaloneWebAppEnabled);
 useDocumentTheme(() => settings.value.theme);
 const { isCompactViewport } = useCompactViewport();
 watch(isCompactViewport, applyDocumentCompactLayout, { immediate: true, flush: 'sync' });
@@ -336,7 +332,7 @@ useHead(() => ({
     htmlAttrs: {
         lang: locale.value,
         dir: 'ltr',
-        'data-shell-runtime': isElectronRoutePath(route.path) ? 'desktop' : 'browser',
+        'data-shell-runtime': 'browser',
         'data-platform': uiHostSnapshot.value.platform,
         'data-integrated-title-bar': integratedTitleBar ? '' : undefined,
         style: `--app-ui-scale: ${uiEffectiveScale.value};`,
@@ -361,17 +357,8 @@ function dispatchAppReady() {
     traceRendererStartup('evb:app-ready dispatched');
 }
 
-// The startup overlay yields to the fatal dialog at once, and main reveals the
-// window instead of waiting for its startup deadline. Without the bridge only
-// the overlay hears it; main's deadline covers that window.
 function publishStartupFailure() {
     window.dispatchEvent(new Event('evb:startup-failed'));
-    if (hasElectronPlatformBridge()) {
-        getWindowTabsCapability().notifyRendererReady({
-            phase: 'failed',
-            reason: 'renderer-error',
-        });
-    }
 }
 
 function installViteReloadDiagnostics() {
@@ -447,35 +434,15 @@ onMounted(async () => {
                 });
             }),
         );
-        if (shouldPreferDesktopPlatform(route.path, isDesktopRuntime.value) && !hasElectronPlatformBridge()) {
-            const presentation = getOrCaptureRendererBootstrapFailure({
-                error: new Error('Electron preload bridge is unavailable during app bootstrap.'),
-                key: 'electron-preload-bridge',
-                message: 'App bootstrap failed',
-                section: 'loader',
-                title: t('errors.runtime.title'),
-            });
-            setFatalRuntimeError('startup', presentation);
-            publishStartupFailure();
-            return;
-        }
-
         applyUiScaleToDocument(uiEffectiveScale.value, uiHostSnapshot.value);
         const unsubscribeHostEnvironment = attachHostEnvironmentListener();
         hostEnvironmentUnsubscribers.push(unsubscribeHostEnvironment);
         void refreshHostSnapshot();
-        let settingsRecoveryNotice;
-        if (hasElectronPlatformBridge()) {
-            // Main already loaded settings before window creation, so both IPC
-            // calls can overlap safely without waiting on sequential round-trips.
-            [, settingsRecoveryNotice] = await Promise.all([loadSettings(), getSettingsCapability().getRecoveryNotice()]);
-        } else {
-            await loadSettings();
-            if (unmounted) {
-                return;
-            }
-            settingsRecoveryNotice = await getSettingsCapability().getRecoveryNotice();
+        await loadSettings();
+        if (unmounted) {
+            return;
         }
+        const settingsRecoveryNotice = await getSettingsCapability().getRecoveryNotice();
         if (unmounted) {
             return;
         }
@@ -485,7 +452,7 @@ onMounted(async () => {
                 title: t('settings.title'),
                 description: settingsRecoveryNotice.quarantinePath
                     ? t('errors.settings.recoveredWithPath', { path: settingsRecoveryNotice.quarantinePath })
-                    : settingsRecoveryNotice.reason === 'unsupported' && !hasElectronPlatformBridge()
+                    : settingsRecoveryNotice.reason === 'unsupported'
                       ? t('errors.settings.newerVersion')
                       : t('errors.settings.recovered'),
             });

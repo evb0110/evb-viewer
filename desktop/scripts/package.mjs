@@ -224,7 +224,7 @@ try {
             productName,
             copyright: shipping.copyright,
             // The builder requires an Electron version even with --prepackaged.
-            electronVersion: require('electron/package.json').version,
+            electronVersion: '44.9.1',
             directories: { output: installers },
             artifactName: prefix + '-${version}-${arch}.${ext}',
             publish: null,

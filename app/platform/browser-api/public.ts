@@ -4,7 +4,6 @@ import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 export { isSupportedBrowserOpenFileName } from '@app/platform/browser-api/browserFileName';
 export { storeHostLaunch } from '@app/platform/browser-api/storeHostLaunch';
 export { getBrowserHostPrinter } from '@app/platform/browser/externalDocuments';
-export { browserAgentCapability } from '@app/platform/browser-api/browserAgentCapability';
 export { browserDjvuCapability } from '@app/platform/browser-api/browserDjvuCapability';
 export { browserHostCapability } from '@app/platform/browser-api/browserHostCapability';
 export { browserOcrCapability } from '@app/platform/browser-api/browserOcrCapability';

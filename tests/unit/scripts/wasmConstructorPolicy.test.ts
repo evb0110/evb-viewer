@@ -5,7 +5,6 @@ import { describe, expect, it } from 'vitest';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const SCANNED_SOURCE_GLOBS = [
-    'electron/**/*.{ts,mts,cts,js,mjs,cjs}',
     'packages/node-runtime/**/*.{ts,mts,cts,js,mjs,cjs}',
     'packages/wasm-runtime/**/*.{ts,mts,cts,js,mjs,cjs}',
     'packages/{djvu-core,ocr-core}/**/*.{ts,mts,cts,js,mjs,cjs}',

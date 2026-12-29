@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +12,6 @@ import { resolveNuxtTypecheckRun } from './run-nuxt-typecheck.mjs';
 
 const OXLINT_BASE_TARGETS = [
     'app',
-    'electron',
     'packages',
     'scripts',
     'server',
@@ -28,7 +27,7 @@ const OXLINT_FLAGS = ['--deny-warnings', '--report-unused-disable-directives'];
 const OXLINT_ARGS = ['exec', 'oxlint', ...OXLINT_BASE_TARGETS, ...OXLINT_FLAGS];
 
 const OXLINT_SCOPED_FILE_PATTERN =
-    /^(?:(?:app|electron|packages|scripts|server|tests|landing)\/.*\.(?:js|cjs|mjs|jsx|ts|cts|mts|tsx|vue)|vitest\.config\.ts|vitest\.shared\.config\.ts|oxlint-plugin-invariants\.mjs|\.dependency-cruiser\.cjs|nuxt\.config\.ts)$/u;
+    /^(?:(?:app|packages|scripts|server|tests|landing)\/.*\.(?:js|cjs|mjs|jsx|ts|cts|mts|tsx|vue)|vitest\.config\.ts|vitest\.shared\.config\.ts|oxlint-plugin-invariants\.mjs|\.dependency-cruiser\.cjs|nuxt\.config\.ts)$/u;
 const OXLINT_FULL_TRIGGER_PATTERN =
     /^(?:\.oxlintrc\.json|oxlint-plugin-invariants\.mjs|package\.json|nuxt\.config\.ts|vitest.*\.ts|\.dependency-cruiser\.cjs|tsconfig.*\.json)$/u;
 const DOCS_FILE_PATTERN = /^(?:docs\/.*|.*\.md)$/u;
@@ -39,7 +38,7 @@ const JS_DEPENDENCY_FILE_PATTERN = /^(?:package\.json|pnpm-lock\.yaml|pnpm-works
 // Rust under native/ embeds only the data, Rust and generated files of packages/contracts.
 const TS_CONTRACT_FILE_PATTERN = /^packages\/contracts\/(?!.*\.generated\.ts$).*\.(?:ts|mjs)$/u;
 const TYPECHECK_TRIGGER_PATTERN =
-    /^(?:(?:app|electron|packages|scripts|server|tests|landing|types)\/.*|.*tsconfig.*\.json|nuxt\.config\.ts|package\.json|pnpm-lock\.yaml|vitest.*\.ts)$/u;
+    /^(?:(?:app|packages|scripts|server|tests|landing|types)\/.*|.*tsconfig.*\.json|nuxt\.config\.ts|package\.json|pnpm-lock\.yaml|vitest.*\.ts)$/u;
 const WASM_INPUT_FILE_PATTERN =
     /^(?:native\/.*|packages\/contracts\/annotationFontCoverage\.json|public\/fonts\/annotation\/.*|scripts\/.*wasm.*|scripts\/desktop-wasm-manifest\.json|rust-toolchain\.toml)$/u;
 // The generated map is written only once every WASM file is staged, so a partial cache restore still builds the rest.
@@ -135,62 +134,6 @@ function normalizePath(filePath) {
     return filePath.split(path.sep).join('/').replace(/^\.\//u, '');
 }
 
-/** @param {string} dir @returns {number} */
-function newestMtimeInTree(dir) {
-    if (!existsSync(dir)) {
-        return 0;
-    }
-    let newest = 0;
-    const entries = readdirSync(dir, { withFileTypes: true });
-    for (const entry of entries) {
-        if (entry.name === 'node_modules' || entry.name === '.nuxt' || entry.name === 'dist') {
-            continue;
-        }
-        const fullPath = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-            const sub = newestMtimeInTree(fullPath);
-            if (sub > newest) {
-                newest = sub;
-            }
-        } else if (entry.isFile()) {
-            const mtime = statSync(fullPath).mtimeMs;
-            if (mtime > newest) {
-                newest = mtime;
-            }
-        }
-    }
-    return newest;
-}
-
-const REQUIRED_ELECTRON_BUILD_FILES = [
-    'dist-electron/main.js',
-    'dist-electron/preload.cjs',
-    'dist-electron/package.json',
-    'dist-electron/ephemeral-session-entry.mjs',
-];
-
-/** @param {string} cwd @returns {boolean} */
-export function isElectronBuildStale(cwd) {
-    let oldestOutputMtime = Number.POSITIVE_INFINITY;
-    for (const relativeFile of REQUIRED_ELECTRON_BUILD_FILES) {
-        const fullPath = path.join(cwd, relativeFile);
-        if (!existsSync(fullPath)) {
-            return true;
-        }
-        const mtime = statSync(fullPath).mtimeMs;
-        if (mtime < oldestOutputMtime) {
-            oldestOutputMtime = mtime;
-        }
-    }
-    for (const referenceFile of [path.join(cwd, 'scripts', 'build-electron.mjs')]) {
-        if (existsSync(referenceFile) && statSync(referenceFile).mtimeMs > oldestOutputMtime) {
-            return true;
-        }
-    }
-    const newestSource = Math.max(newestMtimeInTree(path.join(cwd, 'electron')), newestMtimeInTree(path.join(cwd, 'packages')));
-    return newestSource > oldestOutputMtime;
-}
-
 /**
  * @param {{
  *   files: string[] | null,
@@ -199,7 +142,6 @@ export function isElectronBuildStale(cwd) {
  *   noTests?: boolean,
  *   cwd?: string,
  *   fileExists?: (relativePath: string) => boolean,
- *   electronBuildStale?: boolean,
  *   memoryBudgetMb?: number,
  *   nuxtPrepareNeeded?: boolean,
  *   readCargoWorkspace?: () => import('./ci/classify-changed-areas.mjs').ICargoWorkspacePackage[],
@@ -214,7 +156,6 @@ export function buildVerifyPlan({
     noTests = false,
     cwd = process.cwd(),
     fileExists = (relativePath) => existsSync(path.join(cwd, relativePath)),
-    electronBuildStale = undefined,
     memoryBudgetMb = undefined,
     nuxtPrepareNeeded = undefined,
     readCargoWorkspace,
@@ -316,22 +257,6 @@ export function buildVerifyPlan({
             command: 'node',
             args: ['scripts/build-scan-primitives-simd-oracle.mjs'],
         });
-    }
-    if (!noTests && effectiveUnitProjects.includes('unit-electron')) {
-        // Without the native process supervisor, its unit tests are skipped or fail.
-        prerequisites.push({
-            name: 'native-supervisor',
-            command: 'node',
-            args: ['scripts/build-native-tool.mjs', 'windows-job-launcher'],
-        });
-        const needsElectronBuild = electronBuildStale ?? isElectronBuildStale(cwd);
-        if (needsElectronBuild) {
-            prerequisites.push({
-                name: 'build:electron',
-                command: 'pnpm',
-                args: ['run', 'build:electron'],
-            });
-        }
     }
 
     /** @type {IVerifyStep[]} */
@@ -581,9 +506,6 @@ export function buildVerifyPlan({
     if (plan.browser_specs.length > 0) {
         ciGated.push(`browser-integration (${plan.browser_specs.length} spec${plan.browser_specs.length === 1 ? '' : 's'})`);
     }
-    if (plan.electron_lanes.length > 0) {
-        ciGated.push(`electron-e2e (${plan.electron_lanes.join(', ')})`);
-    }
     if (plan.needs_desktop_build) {
         ciGated.push('build:desktop');
     }
@@ -776,20 +698,6 @@ async function main() {
     };
     for (const step of plan.prerequisites) {
         const failureCode = await runPrerequisite(step);
-        if (failureCode !== 0) {
-            return failureCode;
-        }
-    }
-    // If `wasm` refreshed staged WASM binaries, `dist-electron` now embeds stale
-    // WASM digests even if it looked current before prerequisites ran.
-    const runsUnitElectron = !parsed.noTests && plan.checks.some((step) => step.name === 'vitest' && step.args.includes('unit-electron'));
-    const alreadyBuiltElectron = plan.prerequisites.some((step) => step.name === 'build:electron');
-    if (runsUnitElectron && !alreadyBuiltElectron && isElectronBuildStale(cwd)) {
-        const failureCode = await runPrerequisite({
-            name: 'build:electron',
-            command: 'pnpm',
-            args: ['run', 'build:electron'],
-        });
         if (failureCode !== 0) {
             return failureCode;
         }

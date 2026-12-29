@@ -1,11 +1,12 @@
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick, ref, shallowRef, type App } from 'vue';
 import type { IFailureToastTarget } from '@app/composables/useFailureToast';
+import { setBrowserPlatformApi } from '@app/utils/platform';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { requirePageNumber } from '@contracts/pageNumbers';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 
 const renderFailure = ref(false);
 
@@ -209,16 +210,16 @@ it.each(['reject'])('#1608 explains a failed Recent show-in-folder action (%s)',
             messages.push([notice.title, notice.description].filter(Boolean).join(' '));
         },
     }));
-    vi.stubGlobal(
-        'window',
-        Object.assign(window, {
-            electronAPI: createElectronPlatformApiFixture({
+    setBrowserPlatformApi(
+        createPlatformApiFixture({
+            backend: 'browser',
+            overrides: {
                 documentWindow: {
                     showItemInFolder: async () => {
                         throw new Error('Recent file manager unavailable');
                     },
                 },
-            }),
+            },
         }),
     );
     const state = new Map<string, unknown>();
@@ -260,13 +261,13 @@ it.each(['reject'])('#1608 explains a failed Recent show-in-folder action (%s)',
         host.querySelector('button')!.click();
         await vi.waitFor(() => expect(messages.join(' ')).toMatch(/folder|reveal/i));
     } finally {
-        Reflect.deleteProperty(window, 'electronAPI');
+        setBrowserPlatformApi(null);
     }
 });
 
 it('ends a cold Start Recent open whose claim another open took while its workspace mounts', async () => {
     vi.stubGlobal('useToast', () => ({ add: () => undefined }));
-    vi.stubGlobal('window', Object.assign(window, { electronAPI: createElectronPlatformApiFixture() }));
+    setBrowserPlatformApi(createPlatformApiFixture({ backend: 'browser' }));
     const state = new Map<string, unknown>();
     vi.stubGlobal('useState', (key: string, initial: () => unknown) => {
         if (!state.has(key)) {
@@ -311,7 +312,7 @@ it('ends a cold Start Recent open whose claim another open took while its worksp
         session.claimOpen({ kind: 'open', target: null });
         await expect(recentOpen.followed).resolves.toBe(false);
     } finally {
-        Reflect.deleteProperty(window, 'electronAPI');
+        setBrowserPlatformApi(null);
     }
 });
 

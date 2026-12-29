@@ -98,7 +98,7 @@ function writeProjectFixture(projectRoot: string) {
     }
     writeFileSync(path.join(projectRoot, 'packages', 'contracts', 'index.ts'), 'export const contract = true;\n');
     writeFileSync(
-        path.join(projectRoot, 'scripts', 'check-electron-install.mjs'),
+        path.join(projectRoot, 'scripts', 'check-web-deploy-source.mjs'),
         "import {getCliErrorMessage} from './lib/cli-error.mjs';\n",
     );
     writeFileSync(path.join(projectRoot, 'scripts', 'lib', 'cli-error.mjs'), 'export const getCliErrorMessage = String;\n');
@@ -245,9 +245,9 @@ describe.skipIf(process.platform === 'win32')('private Vercel deployment source'
             expect(existsSync(path.join(prepared.sourceRoot, '.env.example'))).toBe(true);
             expect(existsSync(path.join(prepared.sourceRoot, 'app', 'index.ts'))).toBe(true);
             expect(existsSync(path.join(prepared.sourceRoot, 'packages', 'contracts', 'index.ts'))).toBe(true);
-            const electronInstallCheckPath = path.join(prepared.sourceRoot, 'scripts', 'check-electron-install.mjs');
-            const electronInstallCheck = readFileSync(electronInstallCheckPath, 'utf8');
-            const importedRelativePath = electronInstallCheck.match(/from '([^']+)'/u)?.[1];
+            const deploySourceCheckPath = path.join(prepared.sourceRoot, 'scripts', 'check-web-deploy-source.mjs');
+            const deploySourceCheck = readFileSync(deploySourceCheckPath, 'utf8');
+            const importedRelativePath = deploySourceCheck.match(/from '([^']+)'/u)?.[1];
 
             expect(importedRelativePath).toBe('./lib/cli-error.mjs');
             expect(existsSync(path.join(prepared.sourceRoot, 'scripts', 'lib', 'cli-error.mjs'))).toBe(true);

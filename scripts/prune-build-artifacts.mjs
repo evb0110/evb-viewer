@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const projectRoot = path.resolve(import.meta.dirname, '..');
-const buildRoots = ['dist-electron', 'nuxt-output', '.vercel/output', '.output'];
+const buildRoots = ['nuxt-output', '.vercel/output', '.output'];
 
 const removableDirectoryNames = new Set(['__tests__', 'coverage']);
 
@@ -102,8 +102,7 @@ async function pruneBuildRoot(rootDirectory, relativeRoot) {
         throw error;
     }
 
-    const preserveSourceMaps = relativeRoot === 'dist-electron' && process.env.EVB_ELECTRON_SOURCEMAP === '1';
-    return pruneDirectory(root, { preserveSourceMaps });
+    return pruneDirectory(root);
 }
 
 export async function pruneBuildArtifacts({ rootDirectory = projectRoot, roots = buildRoots } = {}) {

@@ -1,12 +1,10 @@
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { ICropMargins } from '@app/types/crop';
 import type { TPageMoveOperation } from '@contracts/pageNumbers';
-import type { IDocumentRevisionInfo, TDocumentCommitReceipt } from '@contracts/documentRevision';
-import type { TDocumentInstanceId } from '@contracts/documentInstanceId';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import type { TSplitPayload } from '@contracts/windowTabs';
 import type { IWorkspaceCheckpointTab } from '@contracts/workspaceCheckpoint';
-import type { TWorkspaceCommandTarget } from '@app/modules/workspace-shell/document-sessions/workspaceCommandTarget';
 import type { IWorkspaceReaderFollow } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import type { IPdfPageShapeRead } from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
 import type {
@@ -211,16 +209,6 @@ export interface IWorkspaceOpenFailure {
 }
 export type { TDocumentCommitReceipt } from '@contracts/documentRevision';
 
-export interface IWorkspaceAgentCommandContext {
-    signal: AbortSignal;
-    documentIdentity: IDocumentRevisionInfo | null;
-    documentInstanceId: TDocumentInstanceId | null;
-    commandTarget?: TWorkspaceCommandTarget;
-    assertCurrentDocument: (options?: { allowRevisionChange?: boolean }) => void;
-    /** Receives a revision the command itself committed; only that one may succeed it. */
-    recordDocumentCommit?: TDocumentCommitReceipt;
-}
-
 export interface IWorkspaceAutomationStateSnapshot {
     /** Revision identity for the bytes currently opened by the workspace. */
     documentIdentity: IDocumentRevisionInfo | null;
@@ -393,13 +381,6 @@ export interface IWorkspaceExpose extends IWorkspaceDocumentRecoveryPort {
     readerToolbar: IReaderToolbarBinding;
     getOpenFailure: () => IWorkspaceOpenFailure | null;
     waitForDocumentOpenSettled: () => Promise<void>;
-    runAgentAction: (
-        actionId: string,
-        input?: Record<string, unknown>,
-        options?: { dryRun?: boolean },
-        context?: IWorkspaceAgentCommandContext,
-    ) => Promise<Record<string, unknown>>;
-    readAgentResource: (uri: string, context?: IWorkspaceAgentCommandContext) => Promise<Record<string, unknown>>;
     commentAtPoint?: (pageNumber: number, pageX: number, pageY: number, options?: { preferTextAnchor?: boolean }) => Promise<boolean>;
     getAllShapes?: () => unknown[];
     getAutomationStateSnapshot: () => IWorkspaceAutomationStateSnapshot;

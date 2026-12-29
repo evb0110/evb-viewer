@@ -264,7 +264,6 @@
                     class="toolbar-collapsible"
                     data-collapse-at="edges"
                 >
-                    <AssistantToolbarToggle />
                     <ToolbarButton
                         v-if="isCommandInline('settings')"
                         :icon="getReaderCommandToolbarIcon('settings')"
@@ -283,7 +282,6 @@ import { isAuthoringAnnotationTool } from '@app/modules/pdf-viewer/engine/annota
 import type { TAnnotationTool } from '@app/types/annotations';
 import ToolbarButton from '@app/components/ToolbarButton.vue';
 import ToolbarSaveSplitButton from '@app/components/toolbar/ToolbarSaveSplitButton.vue';
-import { AssistantToolbarToggle } from '@app/modules/agent-panel/public/component-exports/assistantToolbarToggle';
 import { useShortcutLabels } from '@app/constants/shortcuts';
 import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
 import { getReaderCommandToolbarIcon } from '@app/utils/readerCommandIcons';

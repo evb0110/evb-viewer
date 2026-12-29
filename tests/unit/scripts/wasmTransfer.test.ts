@@ -55,10 +55,7 @@ const browserPaths = [...sharedWasmPaths, simdOraclePath, evbMlSimdOraclePath];
 const ocrModelPath = 'resources/tesseract/tessdata/eng.traineddata';
 const desktopViewerWasmPaths = DESKTOP_VIEWER_WASM.map((name) => `public/wasm/${name}`);
 const releaseContents: Record<string, string | Uint8Array> = {
-    'dist-electron/main.js': 'main',
-    'dist-electron/preload.cjs': 'preload',
-    'dist-electron/package.json': '{}',
-    'nuxt-output/public/electron/index.html': '<html></html>',
+    'nuxt-output/public/index.html': '<html></html>',
 };
 const scratch = mkdtempSync(path.join(tmpdir(), 'evb-wasm-transfer-test-'));
 const source = path.join(scratch, 'source');
@@ -277,8 +274,7 @@ describe('WASM transfer verification', () => {
         expect(existsSync(path.join(root, 'resources/tesseract'))).toBe(false);
 
         for (const missingPath of [
-            'dist-electron/main.js',
-            'nuxt-output/public/electron/index.html',
+            'nuxt-output/public/index.html',
             'nuxt-output/public/wasm/evb-pdf-reader.wasm',
             'nuxt-output/public/wasm/evb-pdf-tile.wasm',
             'nuxt-output/public/wasm/evb-pdf-search.wasm',

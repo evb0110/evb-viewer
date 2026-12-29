@@ -60,24 +60,6 @@ function defineTransports<const TRows extends Record<string, TTransportMembers>>
 }
 
 export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
-    agent: {
-        getMcpIntegrationStatus: 'agent:getMcpIntegrationStatus',
-        setMcpIntegrationEnabled: 'agent:setMcpIntegrationEnabled',
-        getAssistantState: 'agent:getAssistantState',
-        sendAssistantMessage: 'agent:sendAssistantMessage',
-        interruptAssistant: 'agent:interruptAssistant',
-        resetAssistantChat: 'agent:resetAssistantChat',
-        disposeAssistantTab: 'agent:disposeAssistantTab',
-        getAssistantInstances: 'agent:getAssistantInstances',
-        saveAssistantInstances: 'agent:saveAssistantInstances',
-        submitWorkspaceSnapshot: 'agent:submitWorkspaceSnapshot',
-        submitCommandResponse: 'agent:submitCommandResponse',
-        onMcpIntegrationChanged: { event: 'agent:mcpIntegrationChanged' },
-        onAssistantEvent: { event: 'agent:assistantEvent' },
-        onWorkspaceSnapshotRequest: { event: 'agent:workspaceSnapshotRequest' },
-        onCommandCancelRequest: { event: 'agent:commandCancelRequest' },
-        onCommandRequest: { event: 'agent:commandRequest' },
-    },
     djvu: {
         startOpenForViewing: long('djvu:open:start'),
         releaseViewingPath: 'djvu:releaseViewingPath',

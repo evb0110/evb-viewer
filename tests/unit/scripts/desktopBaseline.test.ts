@@ -1,9 +1,9 @@
-import { readFile, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
-import { pairedHasFailure, runDesktopPilot, summarize, type IRunRecord } from '@scripts/diagnostics/desktopBaseline';
-import { comparePilotPairs, METRICS, type TPilotLane } from '@scripts/diagnostics/desktopBaselinePilot';
+import { measureRun, summarize, type IRunRecord } from '@scripts/diagnostics/desktopBaseline';
+import { invalidObservation, type TPilotLane } from '@scripts/diagnostics/desktopBaselinePilot';
 import {
     evaluateCycles,
     evaluateTeardown,
@@ -11,14 +11,9 @@ import {
     TEARDOWN_WARMUP_MAX_BYTES,
 } from '@scripts/diagnostics/desktopBaselineCycles';
 import { parseKwinGeometryLog, resolveKwinCaptureOrigin } from '@scripts/diagnostics/desktopBaselineNativeCapture';
-import { electronAppUnderTest } from '@scripts/diagnostics/desktopBaselineElectronApp';
 import type { IAppSession } from '@scripts/diagnostics/desktopBaselineTypes';
 import * as memory from '@scripts/diagnostics/processTreeMemory';
 import * as captures from '@scripts/diagnostics/pageCaptureMatch';
-
-vi.mock('@scripts/diagnostics/desktopBaselineElectronApp', () => ({
-    electronAppUnderTest: { name: 'electron', launch: vi.fn() },
-}));
 
 afterEach(() => {
     vi.useRealTimers();
@@ -28,109 +23,6 @@ afterEach(() => {
 const linux = process.platform === 'linux' && process.arch === 'x64';
 
 describe('M07 measurement controls', () => {
-    it.skipIf(!linux)('runs the same four workloads in pairs and keeps missing and failed observations in their slots', async () => {
-        const out = await createTestTemporaryDirectory('evb-pilot-');
-        vi.useFakeTimers();
-        vi.spyOn(console, 'log').mockImplementation(() => {});
-        vi.spyOn(memory, 'sampleProcessTreeMemory').mockImplementation(async () => ({
-            atEpochMs: Date.now(),
-            bytes: 1024 * 1024,
-            privateCommitBytes: null,
-            pids: [1],
-        }));
-        vi.spyOn(captures, 'matchCaptureToEnginePage').mockImplementation(async ({ page, capture }) => ({
-            page,
-            pass: capture.png[0] === page,
-            score: capture.png[0] === page ? 1 : 0,
-            neighbourScores: [],
-        }));
-        const launches: string[] = [];
-        const makeSession =
-            (native: boolean) =>
-            async (path: string | null): Promise<IAppSession> => {
-                const id = path ? basename(path).slice(0, 3) : 'P01';
-                const key = `${id}-${native ? 'E' : 'A'}`;
-                const index = launches.filter((launch) => launch === key).length;
-                launches.push(key);
-                if (native && id === 'P04' && index === 2) {
-                    throw new Error('launch control');
-                }
-                const start = Date.now();
-                const shellTimes = native ? [999, 120, 240, 300, 480, 500] : [1, 100, 200, 300, 400, 500];
-                const trace = (ms: number, stale: number[]) => ({
-                    atEpochMs: start + ms,
-                    scroll: { top: ms, left: ms },
-                    visible: [1],
-                    blank: [],
-                    stale,
-                });
-                return {
-                    rootPid: 1,
-                    processStartEpochMs: start,
-                    clockOffsetMs: 0,
-                    waitForShellSignal: async () => start + shellTimes[index]!,
-                    waitForFirstPageSignal: async () => (!native && id === 'P05' ? null : start + 100),
-                    waitForPageReady: async (page) => Date.now() + page,
-                    waitForViewSettled: async () => Date.now(),
-                    pageCount: async () => 80,
-                    capturePage: async (page) => ({
-                        png: Uint8Array.of(native && id === 'P04' && index === 3 ? 2 : page),
-                        pageFraction: { top: 0, left: 0, bottom: 1, right: 1 },
-                    }),
-                    startVisualTrace: async () => {},
-                    pauseVisualTrace: async () => Date.now(),
-                    resumeVisualTrace: async () => Date.now(),
-                    stopVisualTrace: async () => [trace(0, native ? [1] : []), trace(140, [])],
-                    wheel: async () => {},
-                    setZoom: async () => {},
-                    fitWidth: async () => {},
-                    goToPage: async () => {},
-                    describe: async () => ({
-                        displayServer: 'x11',
-                        backend: 'vulkan',
-                        adapter: 'llvmpipe',
-                        software: id !== 'P04' || index !== 4,
-                    }),
-                    stop: async () => {},
-                };
-            };
-        vi.mocked(electronAppUnderTest.launch).mockImplementation(makeSession(false));
-        const pilot = runDesktopPilot(
-            out,
-            { platform: 'linux', display: 'x11', renderer: 'lavapipe' },
-            {
-                name: 'evb-viewer-next',
-                launch: makeSession(true),
-            },
-        );
-        await vi.runAllTimersAsync();
-        const cases = await pilot;
-        expect(cases.map(({ caseId }) => caseId)).toEqual(['P01', 'P02', 'P04', 'P05']);
-        expect(launches).toHaveLength(48);
-        expect(launches.slice(0, 6)).toEqual(['P01-A', 'P01-E', 'P01-A', 'P01-E', 'P01-E', 'P01-A']);
-        const metric = (id: string, key: string) => cases.find((entry) => entry.caseId === id)?.metrics.find((item) => item.key === key);
-        expect(metric('P01', 'firstSignalMs')).toMatchObject({ aMedian: 300, eMedian: 300, pairedRatio: 1.2, status: 'investigate' });
-        expect(metric('P02', 'longestBlankOrStaleMs')).toMatchObject({
-            aMedian: 0,
-            eMedian: 140,
-            pairedRatio: null,
-            status: 'investigate',
-        });
-        expect(metric('P04', 'busyPeakMiB')).toMatchObject({ matched: 2, status: 'incomplete' });
-        expect(cases.find(({ caseId }) => caseId === 'P04')?.failures).toMatchObject([
-            { run: 2, reason: 'launch: launch control' },
-            { run: 3, reason: 'First page not confirmed' },
-            { run: 4, reason: 'Unconfirmed software renderer' },
-        ]);
-        expect(metric('P04', 'busyPeakMiB')?.raw[1]).toMatchObject({ run: 2, a: 1, e: null, valid: false });
-        expect(metric('P05', 'firstSignalMs')).toMatchObject({ aMedian: null, eMedian: 100, matched: 0, status: 'incomplete' });
-        const table = await readFile(join(out, 'linux-x64-x11-lavapipe', 'paired.md'), 'utf8');
-        expect(table).toContain(
-            '| P05 | Process start to app signal (ms) | - (-, -, -, -, -) | 100 (100, 100, 100, 100, 100) | 0/5 | - | incomplete |',
-        );
-        expect(metric('P05', 'slowestJumpMs')).toMatchObject({ aMedian: 80, eMedian: 80, matched: 5 });
-    });
-
     it('compares the medians of quiescent cycles 2–4 and 8–10, with a strict 10% threshold and an independent ledger check', () => {
         const samples = Array.from({ length: 10 }, (_, index) => ({
             mark: { cycle: index + 1, t: index, ledger: { empty: true, cpu: 0, gpu: 0, leases: 0 } },
@@ -324,12 +216,12 @@ const timer = setInterval(() => {
             score: 1,
             neighbourScores: [],
         }));
-        const makeSubMsSession = (native: boolean) => async (): Promise<IAppSession> => ({
+        const makeSubMsSession = async (): Promise<IAppSession> => ({
             rootPid: 1,
             processStartEpochMs: fakeNow,
             clockOffsetMs: 0,
             waitForShellSignal: async () => fakeNow + 10,
-            waitForFirstPageSignal: async () => (native ? fakeNow + 20 : null),
+            waitForFirstPageSignal: async () => fakeNow + 20,
             waitForPageReady: async () => {
                 // Paint completed at X.75 ms; capture starts immediately at X.85 ms (same integer ms).
                 fakeNow = Math.floor(fakeNow) + 10.75;
@@ -367,74 +259,21 @@ const timer = setInterval(() => {
             }),
             stop: async () => {},
         });
-        vi.mocked(electronAppUnderTest.launch).mockImplementation(makeSubMsSession(false));
         const originalSetTimeout = globalThis.setTimeout;
         vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: (...args: unknown[]) => void) =>
             originalSetTimeout(fn, 0)) as typeof setTimeout);
-        const results = await runDesktopPilot(out, target, { name: 'evb-viewer-next', launch: makeSubMsSession(true) }, ['P05']);
-        expect(results[0]!.failures).toEqual([]);
-        expect(pairedHasFailure(results)).toBe(false);
-    });
-
-    it('treats P05 Electron firstSignalMs as N/A only for that one-sided case and fails on any other incomplete metric', () => {
-        const fullMetric = (
-            key: 'firstSignalMs' | 'slowestJumpMs',
-            status: 'within-screen' | 'incomplete',
-            eValues: Array<number | null> = [1, 1, 1, 1, 1],
-        ) => ({
-            key,
-            label: METRICS[key].label,
-            raw: eValues.map((e, i) => ({ run: i + 1, a: key === 'firstSignalMs' ? null : 1, e, valid: false, ratio: null })),
-            aMedian: key === 'firstSignalMs' ? null : 1,
-            eMedian: eValues.every((e) => e !== null) ? 1 : null,
-            matched: status === 'within-screen' ? 5 : 0,
-            pairedRatio: null,
-            status,
+        const record = await measureRun({
+            app: { name: 'evb-viewer-next', launch: makeSubMsSession },
+            lane: 'macos-arm64',
+            caseId: 'P05',
+            run: 1,
+            warmup: false,
+            documentPath: join(out, 'P05.djvu'),
+            referenceDir: join(out, 'reference'),
         });
-        const p05Ok = {
-            caseId: 'P05' as const,
-            attempts: 5,
-            failures: [],
-            metrics: [fullMetric('firstSignalMs', 'incomplete'), fullMetric('slowestJumpMs', 'within-screen')],
-        };
-        expect(pairedHasFailure([p05Ok])).toBe(false);
-        // Missing even one native P05 startup sample must still fail.
-        expect(
-            pairedHasFailure([
-                {
-                    ...p05Ok,
-                    metrics: [fullMetric('firstSignalMs', 'incomplete', [1, 1, null, 1, 1]), fullMetric('slowestJumpMs', 'within-screen')],
-                },
-            ]),
-        ).toBe(true);
-        // Any other incomplete metric on P05 or another case must still fail.
-        expect(
-            pairedHasFailure([
-                {
-                    ...p05Ok,
-                    metrics: [fullMetric('firstSignalMs', 'incomplete'), fullMetric('slowestJumpMs', 'incomplete')],
-                },
-            ]),
-        ).toBe(true);
-        expect(
-            pairedHasFailure([
-                {
-                    caseId: 'P02' as const,
-                    attempts: 5,
-                    failures: [],
-                    metrics: [fullMetric('firstSignalMs', 'incomplete')],
-                },
-            ]),
-        ).toBe(true);
-        // Any run failure must still fail.
-        expect(
-            pairedHasFailure([
-                {
-                    ...p05Ok,
-                    failures: [{ app: 'evb-viewer-next', run: 5, warmup: false, reason: 'Capture isolation not confirmed' }],
-                },
-            ]),
-        ).toBe(true);
+        expect(record.failure).toBeNull();
+        expect(record.measurementOverlap).toEqual({ busySamples: 0, traceSamples: 0, jumpWindows: 0 });
+        expect(invalidObservation(record, target)).toBeNull();
     });
 
     it('resolves KWin capture origin from buffer geometry under client-side decorations and rejects mismatched extents', () => {
@@ -469,9 +308,9 @@ const timer = setInterval(() => {
         );
     });
 
-    it('preserves native graphics adapter and software flag in paired and single case summaries', () => {
-        const makeRecord = (app: 'electron' | 'evb-viewer-next', run: number, adapter: string, software: boolean): IRunRecord => ({
-            app,
+    it('preserves native graphics adapter and software flag in single case summaries', () => {
+        const makeRecord = (run: number, adapter: string, software: boolean): IRunRecord => ({
+            app: 'evb-viewer-next',
             lane: 'windows-11-x64',
             caseId: 'P02',
             run,
@@ -501,21 +340,10 @@ const timer = setInterval(() => {
                 scrollRange: { top: 400, left: 0 },
             },
             measurementOverlap: { busySamples: 0, traceSamples: 0, jumpWindows: 0 },
-            environment:
-                app === 'evb-viewer-next'
-                    ? { displayServer: 'windows', backend: 'd3d11', adapter, software }
-                    : { displayServer: 'windows' },
+            environment: { displayServer: 'windows', backend: 'd3d11', adapter, software },
         });
 
-        const hardwarePairs = Array.from({ length: 5 }, (_, index) => ({
-            baseline: makeRecord('electron', index + 1, 'Intel UHD Graphics 630', false),
-            candidate: makeRecord('evb-viewer-next', index + 1, 'Intel UHD Graphics 630', false),
-        }));
-        const paired = comparePilotPairs(hardwarePairs, { platform: 'win32', finalBatch: true });
-        expect(paired.failures).toEqual([]);
-        expect(paired.nativeGraphics).toEqual([{ backend: 'd3d11', adapter: 'Intel UHD Graphics 630', software: false }]);
-
-        const single = summarize([makeRecord('evb-viewer-next', 1, 'Microsoft Basic Render Driver', true)]);
+        const single = summarize([makeRecord(1, 'Microsoft Basic Render Driver', true)]);
         expect(single[0]?.nativeGraphics).toEqual([{ backend: 'd3d11', adapter: 'Microsoft Basic Render Driver', software: true }]);
     });
 });

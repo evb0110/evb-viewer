@@ -202,15 +202,12 @@ describe('desktop evb-engine large sparse PDF integration', () => {
         const savedStat = await stat(pdfPath);
         expect(savedStat.size).toBeGreaterThan(originalBytes);
 
-        // 3. ALL save verification and object-inspection gates pass via range-backed
-        //    validation, and reopen parse reads back the persisted annotation with zero truncation.
+        // 3. ALL save verification gates pass via range-backed validation,
+        //    and reopen parse reads back the persisted annotation with zero truncation.
         const parsedSidecarPath = join(tempRoot, 'parsed-annotations.ndjson');
-        const [, inspectEngine] = await Promise.all([
+        const [, checkEngine] = await Promise.all([
             verifyPdfStructureStrict(pdfPath),
-            runEngine(
-                { kind: 'pdf-structure', options: { kind: 'inspect', objects: ['1 0 R'] } },
-                [pdfPath],
-            ),
+            runEngine({ kind: 'pdf-structure', options: { kind: 'check' } }, [pdfPath]),
             runEngine(
                 {
                     kind: 'pdf-operation',
@@ -223,7 +220,7 @@ describe('desktop evb-engine large sparse PDF integration', () => {
                 { outputPath: parsedSidecarPath },
             ),
         ]);
-        expect(inspectEngine.report).toEqual({ pageCount: 1, warnings: [] });
+        expect(checkEngine.report).toEqual({ pageCount: 1, warnings: [] });
 
         const parsedText = await readFile(parsedSidecarPath, 'utf8');
         expect(parsedText).toContain(expectedAnnotationText);

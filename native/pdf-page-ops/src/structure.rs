@@ -40,10 +40,6 @@ pub enum Operation {
         selections: Vec<Selection>,
         coalesce: bool,
     },
-    /// Every requested "number generation R" must resolve to a non-null object.
-    Inspect {
-        objects: Vec<String>,
-    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -92,13 +88,7 @@ pub fn execute_sources<S: ByteSource>(
             let [(source, len)] = inputs else {
                 return Err("Expected one PDF input".into());
             };
-            check_and_inspect(source, *len, &[])
-        }
-        Operation::Inspect { objects } => {
-            let [(source, len)] = inputs else {
-                return Err("Expected one PDF input".into());
-            };
-            check_and_inspect(source, *len, objects)
+            check_source(source, *len)
         }
         Operation::AssemblePages {
             primary,
@@ -246,12 +236,7 @@ fn page_count<S: ByteSource>(source: &S, len: u64) -> Result<Report> {
     }
 }
 
-fn check_and_inspect<S: ByteSource>(source: &S, len: u64, objects: &[String]) -> Result<Report> {
-    let parsed_refs: Vec<(&str, ObjectId)> = objects
-        .iter()
-        .map(|reference| Ok((reference.as_str(), parse_object_ref(reference)?)))
-        .collect::<Result<Vec<_>>>()?;
-
+fn check_source<S: ByteSource>(source: &S, len: u64) -> Result<Report> {
     let cached = RangeCacheSource::new(source);
     match SourcePdf::open_strict_verify(&cached, len) {
         Ok(pdf) => {
@@ -269,9 +254,6 @@ fn check_and_inspect<S: ByteSource>(source: &S, len: u64, objects: &[String]) ->
                 check_streams(&pdf.document, pages, &mut warnings, |id, stream, limit| {
                     pdf.with_bytes(id, stream, limit)
                 })?;
-            }
-            for &(reference, id) in &parsed_refs {
-                inspect_indexed(&pdf.document, reference, id)?;
             }
             Ok(Report {
                 page_count: u32::try_from(pages.len())?,
@@ -299,9 +281,6 @@ fn check_and_inspect<S: ByteSource>(source: &S, len: u64, objects: &[String]) ->
             let mut warnings = Vec::new();
             let (doc, pages) = load(&bytes, &mut warnings)?;
             check(&doc, &pages, &mut warnings)?;
-            for &(reference, id) in &parsed_refs {
-                inspect(&doc, reference, id)?;
-            }
             Ok(Report {
                 page_count: u32::try_from(pages.len())?,
                 warnings,
@@ -752,47 +731,6 @@ fn execute_mutating<S: ByteSource>(
         warnings,
         pages_missing,
     })
-}
-
-fn parse_object_ref(reference: &str) -> Result<ObjectId> {
-    let invalid = || format!("Invalid changed PDF object reference: {reference}");
-    let (number, generation) = reference
-        .strip_suffix(" R")
-        .and_then(|s| s.split_once(' '))
-        .ok_or_else(invalid)?;
-    if !number
-        .bytes()
-        .chain(generation.bytes())
-        .all(|b| b.is_ascii_digit())
-    {
-        return Err(invalid().into());
-    }
-    Ok((
-        number.parse().map_err(|_| invalid())?,
-        generation.parse().map_err(|_| invalid())?,
-    ))
-}
-
-fn inspect_indexed(doc: &Document, reference: &str, id: ObjectId) -> Result<()> {
-    if !matches!(doc.objects.get(&id), Some(obj) if !matches!(obj, Object::Null)) {
-        return Err(format!(
-            "Changed PDF object {reference} is missing from the staged output xref"
-        )
-        .into());
-    }
-    Ok(())
-}
-
-fn inspect(doc: &Document, reference: &str, id: ObjectId) -> Result<()> {
-    if doc.reference_table.get(id.0).and_then(generation_of) != Some(id.1)
-        || matches!(doc.get_object(id), Err(_) | Ok(Object::Null))
-    {
-        return Err(format!(
-            "Changed PDF object {reference} is missing from the staged output xref"
-        )
-        .into());
-    }
-    Ok(())
 }
 
 fn generation_of(entry: &XrefEntry) -> Option<u16> {

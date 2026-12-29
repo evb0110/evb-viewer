@@ -1,5 +1,4 @@
 import type { IPlatformApi } from '@contracts/platformApi';
-import { getRawElectronPlatformApi, hasElectronPlatformBridge } from '@app/utils/electronPlatformBridge';
 import { detectBrowserOnlyPlatform } from '@releaseSelection';
 
 import { isInstalledAndroidApp } from '@app/platform/androidShell';
@@ -40,7 +39,7 @@ export function setBrowserPlatformApi(platformApi: IPlatformApi | null) {
 }
 
 export function hasElectronAPI() {
-    return hasElectronPlatformBridge();
+    return false;
 }
 
 export function isDesktopPlatformActive(electronApiAvailable = hasElectronAPI()) {
@@ -51,32 +50,19 @@ export function isBrowserPlatformActive(electronApiAvailable = hasElectronAPI())
     return !isDesktopPlatformActive(electronApiAvailable);
 }
 
-export function isElectronRoutePath(path: string | null | undefined) {
-    return path === '/electron' || path?.startsWith('/electron/') === true;
-}
-
 export function shouldPreferDesktopPlatform(
-    routePath: string | null | undefined,
+    _routePath: string | null | undefined,
     desktopRuntime = false,
     electronApiAvailable = hasElectronAPI(),
 ) {
-    // An Electron-shaped user agent is not a capability boundary. Embedded
-    // browsers and automation hosts commonly expose it without installing the
-    // preload bridge; only an explicit desktop route/runtime or a real bridge
-    // may select the desktop platform.
-    return electronApiAvailable || desktopRuntime || isElectronRoutePath(routePath);
-}
-
-export function resolveInitialDesktopRuntime(routePath: string | null | undefined, electronApiAvailable = hasElectronAPI()) {
-    return shouldPreferDesktopPlatform(routePath, false, electronApiAvailable);
+    return electronApiAvailable || desktopRuntime;
 }
 
 export function getPlatformAPI(): IPlatformApi {
-    const platformApi = getRawElectronPlatformApi() ?? browserPlatformApi;
-    if (!platformApi) {
+    if (!browserPlatformApi) {
         throw new Error('The browser platform API is used before the browser-platform plugin loaded it');
     }
-    return platformApi;
+    return browserPlatformApi;
 }
 
 /** The workspace fetches the engines a browser PDF open waits on once it is interactive; see `warmBrowserPdfOpenEngines`. */

@@ -3,14 +3,23 @@ import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
-import { PDFDocument } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import type { Page } from 'playwright';
 import { getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256 } from '@contracts/ocrLanguages';
 import { LOCALE_MESSAGES } from '@i18n-app';
 import { inspectLayout } from '@scripts/visual-review/inspect';
 import { chooseViewerFile, openBrowserViewer, seedBrowserViewer, settleActiveOpen } from './browserViewer';
-import { lifecycle, openPdfFromChooser, readDownloadBytes, setViewportSizeAndSettle } from './documentLifecycleTestHelpers';
+import {
+    addNote,
+    installPickerHandleFixture,
+    lifecycle,
+    noteTexts,
+    openPdfFromChooser,
+    readDownloadBytes,
+    setViewportSizeAndSettle,
+    waitForOpenFileReady,
+} from './documentLifecycleTestHelpers';
 
 async function openOcrEngineFixture(page: Page) {
     const [entryBundle, engineWorkerBundle] = await Promise.all([
@@ -445,6 +454,128 @@ describe('browser OCR progress', () => {
             expect(outputs[2]).toMatch(/lantern/iu);
         } finally {
             await page.context().close();
+        }
+    });
+
+    it('keeps accepted note, bookmark, and page-label edits through OCR, Save, Undo, and Save', async () => {
+        const fileName = 'ocr-save-undo-metadata.pdf';
+        const fixtureBytes = await readFile(join(process.cwd(), 'tests/fixtures/release/packaged-core-ocr-smoke.pdf'));
+        const context = await lifecycle.browser.newContext({ viewport: { width: 1280, height: 800 } });
+        const noteText = 'Accepted OCR note';
+        const bookmarkTitle = 'Accepted OCR bookmark';
+        const labelPrefix = 'Accepted-';
+        try {
+            await context.addInitScript(installPickerHandleFixture);
+            await context.addInitScript((name) => {
+                Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
+                Reflect.set(window, 'showOpenFilePicker', async () => [new File([], name)]);
+            }, fileName);
+            const page = await context.newPage();
+            const engModelPath = join(process.cwd(), 'resources/tesseract/tessdata/eng.traineddata');
+            const engModelBytes = existsSync(engModelPath)
+                ? await readFile(engModelPath)
+                : Buffer.from(await (await fetch(getOcrModelDownloadUrl('eng'))).arrayBuffer());
+            await page.route('**/eng.traineddata', (route) =>
+                route.fulfill({
+                    contentType: 'application/octet-stream',
+                    body: engModelBytes,
+                }),
+            );
+            await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
+            await waitForOpenFileReady(page);
+            await page.evaluate(
+                async ({ name, content }) => {
+                    const output = await (
+                        await (await navigator.storage.getDirectory()).getFileHandle(name, { create: true })
+                    ).createWritable();
+                    await output.write(Uint8Array.from(content));
+                    await output.close();
+                },
+                { name: fileName, content: Array.from(fixtureBytes) },
+            );
+            await page.getByRole('button', { name: 'Open File', exact: true }).first().click();
+            await settleActiveOpen(page);
+            await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
+
+            await addNote(page, noteText, { x: 180, y: 180 });
+
+            await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+            await page.getByRole('tab', { name: 'Bookmarks', exact: true }).click();
+            await page.locator('.document-bookmarks-toolbar__actions button').first().click();
+            await page.getByRole('button', { name: 'Add first bookmark', exact: true }).click();
+            const bookmarkInput = page.locator('.pdf-bookmark-item-input');
+            await bookmarkInput.waitFor({ state: 'visible' });
+            await bookmarkInput.fill(bookmarkTitle);
+            await bookmarkInput.press('Enter');
+            await expect.poll(() => page.locator('.pdf-bookmark-item-row').filter({ hasText: bookmarkTitle }).count()).toBeGreaterThan(0);
+
+            await page.getByRole('tab', { name: 'Pages', exact: true }).click();
+            const disclosure = page.locator('.pdf-sidebar-pages-disclosure').first();
+            if ((await disclosure.getAttribute('aria-expanded')) !== 'true') {
+                await disclosure.click();
+            }
+            await page.locator('#page-label-prefix-input').fill(labelPrefix);
+            await page.locator('.pdf-sidebar-pages-primary-button').click();
+            await expect.poll(() => page.locator('.page-controls-current-primary').textContent()).toBe(`${labelPrefix}1`);
+
+            await page.getByRole('button', { name: 'Scan & OCR', exact: true }).click();
+            await page.getByRole('menuitem', { name: 'Recognize text (OCR)…', exact: true }).click();
+            const dialog = page.getByRole('dialog');
+            await dialog.getByRole('button', { name: /^(Download & start OCR|Start OCR)$/u }).click();
+            await dialog.waitFor({ state: 'hidden' });
+            await page.waitForFunction(
+                () =>
+                    document.querySelector('.document-activity-row[data-activity-kind="ocr"]') === null &&
+                    document.body.innerText.includes('OCR complete - PDF is now searchable'),
+                undefined,
+                { timeout: 90_000 },
+            );
+
+            await expect
+                .poll(() => page.locator('.page_container[data-page="1"] .text-layer').innerText(), { timeout: 30_000 })
+                .toMatch(/lantern/iu);
+            expect(await page.locator('.page-controls-current-primary').textContent()).toBe(`${labelPrefix}1`);
+            await page.getByRole('tab', { name: 'Bookmarks', exact: true }).click();
+            await expect
+                .poll(() => page.locator('.pdf-bookmark-item-row, .document-bookmark-item__row').filter({ hasText: bookmarkTitle }).count())
+                .toBeGreaterThan(0);
+
+            const saveButton = page.locator('.save-split-primary').first();
+            const saveAndVerifyMetadata = async () => {
+                await expect.poll(() => saveButton.isDisabled(), { timeout: 15_000 }).toBe(false);
+                await saveButton.click();
+                await expect.poll(() => saveButton.getAttribute('aria-busy'), { timeout: 15_000 }).toBe('false');
+                await expect.poll(() => saveButton.isDisabled(), { timeout: 15_000 }).toBe(true);
+                const bytes = await page.evaluate(async (name) => {
+                    const file = await (await (await navigator.storage.getDirectory()).getFileHandle(name)).getFile();
+                    return Array.from(new Uint8Array(await file.arrayBuffer()));
+                }, fileName);
+                const saved = await PDFDocument.load(Uint8Array.from(bytes));
+                expect(noteTexts(saved, '/Text')).toContain(noteText);
+                const firstOutline = saved.catalog.lookup(PDFName.of('Outlines'), PDFDict).lookup(PDFName.of('First'), PDFDict);
+                expect(firstOutline.lookup(PDFName.of('Title'), PDFString, PDFHexString).decodeText()).toBe(bookmarkTitle);
+                const firstLabelDict = saved.catalog
+                    .lookup(PDFName.of('PageLabels'), PDFDict)
+                    .lookup(PDFName.of('Nums'), PDFArray)
+                    .lookup(1, PDFDict);
+                expect(firstLabelDict.lookup(PDFName.of('P'), PDFString, PDFHexString).decodeText()).toBe(labelPrefix);
+            };
+
+            await saveAndVerifyMetadata();
+            const undoButton = page.locator('#editor-global-toolbar-host button[aria-label^="Undo"]:not([disabled])').first();
+            await undoButton.waitFor({ state: 'visible' });
+            await undoButton.click();
+            await expect
+                .poll(() => page.locator('.page_container[data-page="1"] .text-layer').innerText(), { timeout: 30_000 })
+                .not.toMatch(/lantern/iu);
+            expect(await page.locator('.page-controls-current-primary').textContent()).toBe(`${labelPrefix}1`);
+            await expect
+                .poll(() => page.locator('.pdf-bookmark-item-row, .document-bookmark-item__row').filter({ hasText: bookmarkTitle }).count())
+                .toBeGreaterThan(0);
+
+            await saveAndVerifyMetadata();
+        } finally {
+            await context.close();
         }
     });
 });

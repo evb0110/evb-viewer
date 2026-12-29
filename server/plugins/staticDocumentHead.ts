@@ -3,7 +3,6 @@ import {
     buildStaticBootScriptTag,
     buildStaticRouteHeadTags,
     markEntryModuleScriptTagRenderBlocking,
-    stripElectronPrefetchLinks,
 } from '@server/utils/staticDocumentHead';
 
 export default defineNitroPlugin((nitroApp) => {
@@ -14,14 +13,12 @@ export default defineNitroPlugin((nitroApp) => {
         const landingUrl = typeof runtimeConfig.public.landingUrl === 'string' ? runtimeConfig.public.landingUrl : undefined;
         const siteUrl = resolveSiteUrl(event);
 
-        const nextHead = stripElectronPrefetchLinks(html.head, pathname).map((fragment) =>
-            markEntryModuleScriptTagRenderBlocking(fragment),
-        );
+        const nextHead = html.head.map((fragment: string) => markEntryModuleScriptTagRenderBlocking(fragment));
         html.head.splice(0, html.head.length, ...nextHead);
 
         // Prepend the boot script so sessionStorage is shimmed and the saved
         // theme class is on <html> before first paint.
-        html.head.unshift(buildStaticBootScriptTag(pathname));
+        html.head.unshift(buildStaticBootScriptTag());
 
         const routeHeadTags = buildStaticRouteHeadTags({
             pathname,

@@ -924,23 +924,7 @@ describe('desktop evb-engine PDF raster fidelity and geometry', () => {
             ] as const) {
                 expect(parsedCropRoi.sample(rx, ry)).toEqual(parsedCropMedia.sample(2 + rx, 4 + ry));
             }
-            // Verify box='media' matches rendering a removeCropFile copy while leaving originals byte-identical.
-            const uncroppedCopyPath = join(scratchDir, 'crop-removed.pdf');
-            await runEngine(
-                { kind: 'pdf-operation', options: { operation: 'removeCropFile', pages: [1] } },
-                [cropPath],
-                { outputPath: uncroppedCopyPath },
-            );
-            const uncroppedBytes = await renderPageToPnm(uncroppedCopyPath, scratchDir, {
-                page: 1,
-                box: { xPoints: 0, yPoints: 0, widthPoints: 96, heightPoints: 80 },
-                rotation: 0,
-                userUnit: 1,
-                dpi: 72,
-                intent: 'none',
-                channels: 3,
-            });
-            expect(Buffer.compare(cropMediaBytes, uncroppedBytes)).toBe(0);
+            // Verify box='media' leaves originals byte-identical.
             expect(sha256Bytes(await readFile(cropPath))).toBe(cropShaBefore);
 
             const signedMediaBytes = await renderPageToPnm(signedCropPath, scratchDir, {

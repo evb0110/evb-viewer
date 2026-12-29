@@ -679,6 +679,83 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
 }
 
 #[test]
+fn ocr_oversized_page_above_45mp_is_refused_and_isolated() {
+    // Page 1 is standard Letter; page 2 is 5,000,000 x 5,000,000 pt, which
+    // exceeds the 45 MP OCR raster ceiling even at the 1 DPI floor.
+    let mut pdf = Vec::new();
+    let mut offsets = [0usize; 5];
+    pdf.extend_from_slice(b"%PDF-1.4\n");
+    offsets[1] = pdf.len();
+    pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    offsets[2] = pdf.len();
+    pdf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n");
+    offsets[3] = pdf.len();
+    pdf.extend_from_slice(
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n",
+    );
+    offsets[4] = pdf.len();
+    pdf.extend_from_slice(
+        b"4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 5000000 5000000] >>\nendobj\n",
+    );
+    let xref_pos = pdf.len();
+    pdf.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+    for &offset in &offsets[1..] {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n").as_bytes(),
+    );
+
+    let host = MemoryHost::new(vec![pdf], 1);
+    let p1_cp = OcrCheckpoint {
+        version: 1,
+        recognizer: evb_ocr::REVISION,
+        page_number: 1,
+        layer: Some(sample_layer("NormalPageOne")),
+        text: "NormalPageOne".into(),
+        words: vec![OcrCheckpointWord {
+            text: "NormalPageOne".into(),
+            bbox: [100.0, 120.0, 480.0, 160.0],
+            confidence: 92.0,
+        }],
+        mean_confidence: Some(92.0),
+        diagnostics: vec![],
+    };
+    host.set_scratch("page-1.json", serde_json::to_vec(&p1_cp).unwrap());
+
+    let report = run(
+        &host,
+        &OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: Some(2),
+                languages: vec!["eng".into()],
+            },
+            models: vec![],
+            render_dpi: Some(150),
+            quality_profile: None,
+            preprocessing_mode: None,
+            page_segmentation_mode: None,
+            supersession_policy: None,
+            replace_all_acknowledged: None,
+            select_only: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written);
+    assert_eq!(report.recognized_pages, 1);
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.starts_with("Page 2:") && e.contains("exceeds limits")),
+        "expected oversized page 2 refusal, got: {:?}",
+        report.errors
+    );
+    assert!(host.output().is_some());
+    assert!(host.scratch_bytes("page-2.json").is_none());
+}
+
+#[test]
 fn ocr_real_smoke_and_multilingual_scan_samples() {
     let Some(eng) = read_model("eng") else {
         eprintln!(

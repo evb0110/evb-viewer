@@ -14,7 +14,6 @@ import type { IPresentedFailureCapture } from '@app/utils/failureReporter';
 import type { ISettingsData } from '@contracts/shared';
 import { requireEpochMs } from '@contracts/timestamps';
 import { DEFAULT_SETTINGS } from '@contracts/settings';
-import type { IAgentMcpIntegrationStatus } from '@contracts/agent';
 import SettingsContent from '@app/components/settings/SettingsContent.vue';
 import SettingsPrivacyPanel from '@app/components/settings/SettingsPrivacyPanel.vue';
 
@@ -155,8 +154,6 @@ const settingsSaveError = ref<{
 const settingsSaveFailure = ref<IPresentedFailureCapture | null>(null);
 const settingsSaveStatus = ref<TSettingsPersistenceStatus>('idle');
 let saveSettings: () => Promise<boolean> = async () => true;
-const mcpStatusRead = vi.fn<() => Promise<IAgentMcpIntegrationStatus>>();
-const runtimeStatusListeners = new Set<(status: IAgentMcpIntegrationStatus) => void>();
 vi.mock('@app/composables/useSettings', () => ({
     useSettings: () => ({
         settings: synchronizedSettings,
@@ -227,16 +224,6 @@ vi.mock('@app/utils/platform', async (original) => ({
         bridgeReady: true,
     }),
 }));
-vi.mock('@app/utils/getAgentCapability', () => ({
-    getAgentCapability: () => ({
-        getMcpIntegrationStatus: mcpStatusRead,
-        onAssistantEvent: () => () => undefined,
-        onMcpIntegrationChanged: (listener: (status: IAgentMcpIntegrationStatus) => void) => {
-            runtimeStatusListeners.add(listener);
-            return () => runtimeStatusListeners.delete(listener);
-        },
-    }),
-}));
 vi.mock('@app/components/settings/SettingsGeneralPanel.vue', () => ({ default: { render: () => h('div') } }));
 vi.mock('@app/components/settings/SettingsPerformancePanel.vue', () => ({ default: { render: () => h('div') } }));
 vi.mock('@app/components/settings/SettingsPenTabletPanel.vue', () => ({ default: { render: () => h('div') } }));
@@ -245,21 +232,6 @@ vi.mock('@app/components/settings/SettingsShortcutsPanel.vue', () => ({
 }));
 vi.mock('@app/components/settings/SettingsUpdatesPanel.vue', () => ({ default: { render: () => h('div', { 'data-panel': 'updates' }) } }));
 vi.mock('@app/components/settings/SettingsViewerDefaultsPanel.vue', () => ({ default: { render: () => h('div') } }));
-vi.mock('@app/components/settings/SettingsAgentPanel.vue', () => ({
-    default: defineComponent({
-        props: {
-            status: {
-                type: Object,
-                default: null,
-            },
-        },
-        setup: (props) => () =>
-            h('div', { 'data-panel': 'agent' }, [
-                h('span', { 'data-mcp-enabled': '' }, String(props.status?.enabled)),
-                h('span', { 'data-mcp-running': '' }, String(props.status?.serverRunning)),
-            ]),
-    }),
-}));
 
 // Actual root and Settings share the queue and receipt. Only the toast target and
 // unrelated bootstrap surfaces are replaced; the production presenter renders it.
