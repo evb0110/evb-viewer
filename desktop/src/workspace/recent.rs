@@ -238,7 +238,7 @@ fn version_of(witness: &str) -> Option<Version> {
     Some((size, modified as f64 / 1e6))
 }
 
-fn version(path: &Path) -> Option<Version> {
+pub(super) fn version(path: &Path) -> Option<Version> {
     let meta = fs::metadata(path).ok()?;
     let nanos = match meta.modified().ok()?.duration_since(UNIX_EPOCH) {
         Ok(after) => after.as_nanos() as f64,
@@ -581,19 +581,19 @@ impl Recent {
         Ok(())
     }
 
-    /// An open moves the file to the front, keeping its stored view (`addRecentFile`).
+    #[cfg(test)]
     pub fn opened(&mut self, path: &Path) -> io::Result<bool> {
-        if !self.writable {
-            return Err(io::Error::other(
-                "recent files cannot be updated after a load error",
-            ));
-        }
-        let Some((size, modified)) = version(path) else {
+        self.opened_at(path, version(path))
+    }
+
+    /// An open moves the file to the front, keeping its stored view.
+    pub(super) fn opened_at(&mut self, path: &Path, now: Option<Version>) -> io::Result<bool> {
+        let Some((size, modified)) = now else {
             return Ok(false);
         };
         let original = path.to_string_lossy().into_owned();
         let saved_entries = self.entries.clone();
-        let previous = self
+        let mut previous = self
             .entries
             .iter()
             .position(|entry| entry.original_path == original)
@@ -613,8 +613,8 @@ impl Recent {
                 // Electron drops a whole entry with a time before 1970 here.
                 modified_at: (modified >= 0.).then_some(modified as i64),
                 reading_view: previous
-                    .as_ref()
-                    .and_then(|entry| entry.reading_view.clone()),
+                    .as_mut()
+                    .and_then(|entry| entry.reading_view.take()),
                 extra: previous.map(|entry| entry.extra).unwrap_or_default(),
             },
         );
@@ -626,22 +626,27 @@ impl Recent {
         Ok(true)
     }
 
-    /// Remembers where a reader left a file already in the list; never adds one.
-    /// `left` is the store witness of the version the reader saw: a position in bytes another
-    /// program has replaced since says nothing about the file now.
+    #[cfg(test)]
     pub fn remember(&mut self, path: &Path, left: &str, view: ReadingView) -> io::Result<bool> {
+        self.remember_at(path, left, view, witness::path_fact(path).ok().flatten())
+    }
+
+    /// Only remember the view if the file still matches the version the reader saw.
+    pub(super) fn remember_at(
+        &mut self,
+        path: &Path,
+        left: &str,
+        view: ReadingView,
+        now: Option<String>,
+    ) -> io::Result<bool> {
         let original = path.to_string_lossy();
-        let Some(version) = version_of(left) else {
-            return Ok(false);
-        };
-        let Some(entry) = self
+        let entry = self
             .entries
             .iter_mut()
-            .find(|entry| entry.original_path == original)
-        else {
+            .find(|e| e.original_path == original);
+        let (Some(version), Some(entry)) = (version_of(left), entry) else {
             return Ok(false);
         };
-        let now = witness::path_fact(path).ok().flatten();
         let stored = if witness::same(now.as_deref(), Some(left)) {
             Some(StoredView {
                 source_witness: now,
@@ -727,7 +732,7 @@ impl Recent {
 
 /// A stale availability hint is never a reason to forget a document.
 /// A protected file, an I/O error or a directory is not a missing file, nor is one whose disk is away.
-pub(super) fn is_missing(path: &Path) -> bool {
+pub(crate) fn is_missing(path: &Path) -> bool {
     fs::metadata(path).is_err_and(|error| missing_on_disk(path, &error))
 }
 
@@ -747,8 +752,7 @@ pub(super) fn availability(path: &Path) -> Availability {
 
 /// Stricter than `is_missing`, for removing files nobody has chosen: whatever may be an absent
 /// mount is not gone. That is a link that leads nowhere, a desktop share under `/run/user`, or an
-/// empty folder above a missing subfolder, which is what an unmounted disk leaves at a mount point
-/// `volume_root` does not know. A file's own folder being readable is enough, also when empty.
+/// empty folder, which is what an unmounted disk leaves at a mount point `volume_root` does not know.
 pub(crate) fn is_gone(path: &Path) -> bool {
     if !is_missing(path) || path.starts_with("/run/user") {
         return false;
@@ -761,9 +765,7 @@ pub(crate) fn is_gone(path: &Path) -> bool {
                 return fs::metadata(place).is_ok()
                     && (cfg!(windows)
                         || volume_root(path).is_some()
-                        || fs::read_dir(place).is_ok_and(|mut files| {
-                            path.parent() == Some(place) || files.next().is_some()
-                        }));
+                        || fs::read_dir(place).is_ok_and(|mut files| files.next().is_some()));
             }
         }
     }
@@ -1076,15 +1078,13 @@ pub(super) mod tests {
         }
         #[cfg(unix)]
         {
-            // An empty readable folder is enough for its own files; a missing subfolder beneath
-            // an empty folder (like an unmounted disk's mount point) stays unreachable.
+            // An empty folder (such as an unmounted disk's mount point) stays unreachable,
+            // both for files directly inside it and for missing subfolders beneath it.
             let mount = dir.path().join("mount");
             fs::create_dir(&mount).unwrap();
-            assert_eq!(availability(&mount.join("lost.pdf")), Availability::Gone);
-            assert_eq!(
-                availability(&mount.join("books/lost.pdf")),
-                Availability::Unreachable
-            );
+            for lost in ["lost.pdf", "books/lost.pdf"] {
+                assert_eq!(availability(&mount.join(lost)), Availability::Unreachable);
+            }
             let link = dir.path().join("link");
             std::os::unix::fs::symlink("/Volumes/evb-absent-disk", &link).unwrap();
             assert_eq!(

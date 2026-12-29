@@ -676,8 +676,8 @@ impl AnnotationStore {
     }
 
     /// The entities whose revision the working bytes do not hold.
-    pub fn dirty_entities(&self) -> Vec<&Entity> {
-        self.list().filter(|entity| entity.is_dirty()).collect()
+    pub fn dirty_entities(&self) -> impl Iterator<Item = &Entity> {
+        self.list().filter(|entity| entity.is_dirty())
     }
 
     /// The annotations whose state the working bytes do not hold, each with the semantic fields that

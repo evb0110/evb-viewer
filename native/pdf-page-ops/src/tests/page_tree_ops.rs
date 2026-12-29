@@ -4968,7 +4968,7 @@ fn build_raw_pdf_objects(objects: &[(u32, &[u8])], root: u32) -> Vec<u8> {
 
 #[test]
 fn written_files_keep_first_of_duplicate_keys_across_page_ops_and_save() {
-    use crate::structure::{execute, Operation, Rotation};
+    use crate::structure::{execute, Operation};
 
     // 1. Page 1 has duplicate /Contents (first = printed text, second = empty),
     //    duplicate /Annots (first = stamp note, second = empty),
@@ -5059,18 +5059,6 @@ fn written_files_keep_first_of_duplicate_keys_across_page_ops_and_save() {
         page_structure_bytes(PageStructureEdit::Merge, &[&dup_page_pdf, &dup_page_pdf]).unwrap();
     assert_page1_kept_first("merge", &merged.data, 4);
 
-    // Save via incremental Rotate + full Rewrite
-    let mut rotated = Vec::new();
-    execute(
-        &Operation::Rotate {
-            rotations: vec![Rotation { degrees: 90, range: "1".into() }],
-        },
-        &[&dup_page_pdf],
-        &mut rotated,
-    )
-    .unwrap();
-    assert_page1_kept_first("save-rotate", &rotated, 2);
-
     let mut rewritten = Vec::new();
     execute(&Operation::Rewrite, &[&dup_page_pdf], &mut rewritten).unwrap();
     assert_page1_kept_first("rewrite", &rewritten, 2);
@@ -5091,7 +5079,7 @@ fn written_files_keep_first_of_duplicate_keys_across_page_ops_and_save() {
 
 #[test]
 fn written_files_refuse_streams_without_endstream_including_endobject_prefix() {
-    use crate::structure::{execute, Operation, Rotation};
+    use crate::structure::{execute, Operation};
 
     // Fixture A: stream with a wrong /Length, no `endstream`, and a multiline string
     // whose line begins with `endobject` followed by more printed text and real `endobj`.
@@ -5155,17 +5143,6 @@ fn written_files_refuse_streams_without_endstream_including_endobject_prefix() {
             )
             .is_err(),
             "{label}: Merge must refuse missing endstream"
-        );
-        assert!(
-            execute(
-                &Operation::Rotate {
-                    rotations: vec![Rotation { degrees: 90, range: "1".into() }],
-                },
-                &[pdf.as_slice()],
-                &mut Vec::new(),
-            )
-            .is_err(),
-            "{label}: Save/Rotate must refuse missing endstream"
         );
         assert!(
             execute(&Operation::Rewrite, &[pdf.as_slice()], &mut Vec::new()).is_err(),

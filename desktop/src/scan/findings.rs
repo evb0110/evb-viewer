@@ -120,29 +120,6 @@ impl SizeWarnings {
     pub fn entry_for(&self, page: u32) -> Option<&MatchedSizeEntry> {
         self.by_page.get(&page)
     }
-
-    /// Resolves the preview banner's size-review jump target from this projection.
-    pub fn jump(&self) -> Option<SizeReviewJump> {
-        if self.by_page.is_empty() {
-            return None;
-        }
-        let drivers: Vec<u32> = self
-            .by_page
-            .iter()
-            .filter_map(|(&page, entry)| (entry.role == SizeReviewRole::SetsSize).then_some(page))
-            .collect();
-        let page = drivers
-            .first()
-            .copied()
-            .or_else(|| self.by_page.keys().next().copied())?;
-        let entry = self.by_page.get(&page)?.clone();
-        Some(SizeReviewJump {
-            page,
-            entry,
-            count: self.by_page.len(),
-            unique_driver: drivers.len() == 1,
-        })
-    }
 }
 
 /// Layout, size and orientation findings (`scanCleanupPageFindings`).
@@ -513,59 +490,6 @@ pub fn apply_override_answer(
         }
         FindingAnswer::CheckCrop(_) | FindingAnswer::KeepThisSize => false,
     }
-}
-
-/// The source page the matched size most depends on, and how many pages affect it
-/// (`IScanCleanupSizeReviewJump` in `describeScanCleanupPage.ts`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct SizeReviewJump {
-    pub page: u32,
-    pub entry: MatchedSizeEntry,
-    pub count: usize,
-    /// `page` is the one output that sets the matched size.
-    pub unique_driver: bool,
-}
-
-/// The preview's one-line explanation of the matched size and its review action
-/// (`scanCleanupSizeReviewJumpText` in `describeScanCleanupPage.ts`).
-pub fn size_review_jump_text(jump: &SizeReviewJump, strings: &Strings) -> (String, String) {
-    let named =
-        jump.count == 1 || (jump.unique_driver && jump.entry.role == SizeReviewRole::SetsSize);
-    let message = if !named {
-        strings.count("scanCleanup.preview.sizeReview.multiple", jump.count)
-    } else {
-        let key = match (jump.entry.role, jump.entry.axes) {
-            (SizeReviewRole::SetsSize, SizeReviewAxes::Width) => {
-                "scanCleanup.preview.sizeReview.setsWidth"
-            }
-            (SizeReviewRole::SetsSize, SizeReviewAxes::Height) => {
-                "scanCleanup.preview.sizeReview.setsHeight"
-            }
-            (SizeReviewRole::SetsSize, SizeReviewAxes::Both) => {
-                "scanCleanup.preview.sizeReview.setsBoth"
-            }
-            (SizeReviewRole::FittedToCanvas, SizeReviewAxes::Width) => {
-                "scanCleanup.preview.sizeReview.fittedWidth"
-            }
-            (SizeReviewRole::FittedToCanvas, SizeReviewAxes::Height) => {
-                "scanCleanup.preview.sizeReview.fittedHeight"
-            }
-            (SizeReviewRole::FittedToCanvas, SizeReviewAxes::Both) => {
-                "scanCleanup.preview.sizeReview.fittedBoth"
-            }
-            (SizeReviewRole::OversizedPeer, _) => "scanCleanup.preview.sizeReview.affects",
-        };
-        fill(strings.text(key), &[("page", jump.page.to_string())])
-    };
-    let action = if jump.count == 1 {
-        fill(
-            strings.text("scanCleanup.preview.sizeReview.reviewPage"),
-            &[("page", jump.page.to_string())],
-        )
-    } else {
-        strings.count("scanCleanup.preview.sizeReview.reviewPages", jump.count)
-    };
-    (message, action)
 }
 
 #[cfg(test)]

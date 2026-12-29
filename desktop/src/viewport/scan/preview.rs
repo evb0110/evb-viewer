@@ -1,5 +1,4 @@
-//! Scan cleanup preview stage: header bar, zone editor controls, matched-size banner,
-//! single-stage Cleaned/Original canvas, zoom/pan, and source and result PDF tiles.
+//! Scan cleanup stage. Source and result use the ordinary PDF reader.
 
 use super::super::{Viewer, paint_paper};
 use super::{
@@ -17,17 +16,14 @@ use crate::{
     layout::{self, AxisRange, Slack},
     ocr::session::fill,
     scan::{
-        findings, job,
+        job,
         settings::{Half, Options, OutputMode, PageOverride, PictureZoneLayer, ReadingOrder},
     },
     shell::{
         settings::Settings,
         theme::{KeyboardControl as _, Theme},
     },
-    ui::{
-        Badge, BadgeSize, BadgeTone, BadgeVariant, IconButton, SegmentOption, SegmentedControl,
-        TooltipExt as _, tokens,
-    },
+    ui::{IconButton, SegmentOption, SegmentedControl, TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, FontWeight, Hsla, MouseButton, MouseDownEvent,
@@ -705,44 +701,6 @@ impl Viewer {
         );
     }
 
-    /// Resolves whether any matched-size warning exists for the document and whether the
-    /// preview banner should show on the current page (Stable `sizeReviewJump`: hidden when
-    /// the sole warned page is already on screen).
-    pub(super) fn scan_size_review_banner_jump(
-        &self,
-        options: &Options,
-        cx: &gpui::App,
-    ) -> (bool, Option<findings::SizeReviewJump>) {
-        if !options.match_page_size {
-            return (false, None);
-        }
-        let Some(shared) = self.shared() else {
-            return (false, None);
-        };
-        let Some(jump) = ({
-            let doc = shared.read(cx);
-            doc.scan.size_warnings(doc.generation).jump()
-        }) else {
-            return (false, None);
-        };
-        let shown = !(jump.count == 1 && jump.page == self.scan.page);
-        (true, shown.then_some(jump))
-    }
-
-    /// Jumps from the size-warning banner to `page`, switches to the Page tab, and activates
-    /// the Needs review filter in the rail (Stable `reviewSizePage`).
-    pub(super) fn scan_review_size_page(&mut self, page: u32, cx: &mut Context<Self>) {
-        self.scan_select_page(page, gpui::Modifiers::default(), cx);
-        self.scan.settings_tab = super::SettingsTab::Page;
-        // The size it is about comes from a setting in there.
-        self.scan.advanced_open = true;
-        if !self.scan_rail_displayed(cx).1.is_empty() {
-            self.scan.rail.needs_review_only = true;
-            self.scan.rail.followed_page = 0;
-        }
-        cx.notify();
-    }
-
     /// The fitted sheet and the stage it lies in, as last painted.
     fn scan_fitted(&self) -> (Bounds<Pixels>, Bounds<Pixels>) {
         let ui = &self.scan.preview_ui;
@@ -971,7 +929,6 @@ impl Viewer {
         &self,
         theme: &Theme,
         options: &Options,
-        running: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
@@ -987,8 +944,8 @@ impl Viewer {
         let at_fit = is_fit_zoom(self.scan.zoom);
         let can_zoom_out = self.scan.zoom > PREVIEW_ZOOM_MIN + PREVIEW_ZOOM_EPSILON;
         let can_zoom_in = self.scan.zoom < PREVIEW_ZOOM_MAX - PREVIEW_ZOOM_EPSILON;
-        let zoom_label = if at_fit || self.scan.preview_ui.fit_scale <= 0.0 {
-            strings.text("scanCleanup.preview.zoomFit").to_owned()
+        let zoom_label = if self.scan.preview_ui.fit_scale <= 0. {
+            "…".to_owned()
         } else {
             fill(
                 strings.text("scanCleanup.preview.zoomValue"),
@@ -1002,7 +959,7 @@ impl Viewer {
         };
         let toggle_zoom_label = fill(
             strings.text("scanCleanup.preview.toggleZoom"),
-            &[("zoom", zoom_label)],
+            &[("zoom", zoom_label.clone())],
         );
         let theme_copy = *theme;
 
@@ -1067,7 +1024,7 @@ impl Viewer {
                     .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                         viewer.scan_toggle_zoom(None, cx);
                     }))
-                    .child(strings.text("scanCleanup.preview.zoomFit").to_owned()),
+                    .child(zoom_label),
             )
             .child(
                 div()
@@ -1091,31 +1048,26 @@ impl Viewer {
                     ),
             );
 
-        let zone_entity = entity.clone();
-        let wait = self.scan_geometry_wait(cx);
-        let zone_toggle = IconButton::new(
-            "scan-preview-zone-toggle",
-            "ph:bounding-box",
-            strings.text("scanCleanup.zones.toggle").to_owned(),
-        )
-        .tooltip_text(strings.text("scanCleanup.zones.toggleHint").to_owned())
-        .pressed(self.scan.zone_editing)
-        .states(theme.raised)
-        .size(px(inner_h))
-        .icon_size(px(icon_sm))
-        .disabled(options.preserve_original_quality || running || wait.is_some())
-        .disabled_reason(wait.unwrap_or_default())
-        .on_click(move |_, _, cx| {
-            zone_entity.update(cx, |viewer, cx| {
-                if viewer.scan.zone_editing {
-                    viewer.scan_close_zones();
-                } else {
-                    viewer.scan.zone_editing = true;
-                }
-                cx.notify();
-            });
-        });
-
+        let button = |id: &'static str, key: &'static str, selected: bool| {
+            let label = strings.text(key).to_owned();
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .role(Role::Button)
+                .aria_label(SharedString::from(label.clone()))
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(inner_h))
+                .px(px(tokens::SPACE_LG * scale))
+                .rounded(px(tokens::RADIUS_XS * scale))
+                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                .text_color(theme.text)
+                .whitespace_nowrap()
+                .keyboard_control(theme_copy)
+                .control_states(theme_copy.raised, selected)
+                .child(label)
+        };
         let divider = || {
             div()
                 .flex_none()
@@ -1125,7 +1077,7 @@ impl Viewer {
                 .bg(theme.border)
         };
 
-        let mut pill = div()
+        let pill = div()
             .id("scan-stage-controls")
             .debug_selector(|| "scan-stage-controls".into())
             .role(Role::Toolbar)
@@ -1144,20 +1096,36 @@ impl Viewer {
             .border_color(field_border)
             .bg(theme.chrome)
             .shadow_sm()
-            .child(zoom_group)
+            .child(
+                button("scan-fit", "scanCleanup.preview.zoomFit", at_fit).on_click(
+                    cx.listener(|v, _: &ClickEvent, _, cx| v.scan_set_zoom(PREVIEW_ZOOM_FIT, cx)),
+                ),
+            )
             .child(divider())
-            .child(zone_toggle);
-
-        if self.scan.compare_original_held && !options.preserve_original_quality {
-            pill = pill.child(divider()).child(
-                div().px(px(tokens::SPACE_2XS * scale)).child(
-                    Badge::new(strings.text("scanCleanup.preview.original").to_owned())
-                        .tone(BadgeTone::Primary)
-                        .variant(BadgeVariant::Soft)
-                        .size(BadgeSize::Sm),
+            .child(zoom_group)
+            .when(!options.preserve_original_quality, |el| {
+                el.child(divider()).child(
+                    button(
+                        "scan-compare",
+                        "scanCleanup.preview.original",
+                        self.scan_showing_original(cx),
+                    )
+                    .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+                        let mode = if v.scan_showing_original(cx) {
+                            PreviewViewMode::Cleaned
+                        } else {
+                            PreviewViewMode::Original
+                        };
+                        v.scan_set_preview_view_mode(mode, cx);
+                    })),
+                )
+            })
+            .child(divider())
+            .child(
+                button("scan-fix-page", "scanCleanup.pages.fix", false).on_click(
+                    cx.listener(|v, _: &ClickEvent, _, cx| v.scan_fix_page(v.scan.page, cx)),
                 ),
             );
-        }
 
         div()
             .absolute()
@@ -1413,7 +1381,7 @@ impl Viewer {
             .min_w_0()
             .gap(px(tokens::SPACE_SM * scale))
             .px(px(tokens::SPACE_9XL * scale))
-            .py(px(tokens::SPACE_SM * scale))
+            .min_h(px(tokens::SCAN_HEADER_HEIGHT * scale))
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.chrome)
@@ -1421,98 +1389,6 @@ impl Viewer {
             .justify_between()
             .child(left_controls.children(message_row))
             .child(right_controls)
-            .into_any_element()
-    }
-
-    fn scan_size_review_banner(
-        &self,
-        theme: &Theme,
-        jump: findings::SizeReviewJump,
-        running: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let active = &cx.global::<Settings>().active;
-        let dark = active.dark;
-        let scale = active.scale();
-        let strings = &active.strings;
-        let palette = crate::ui::contrast::palette(dark);
-        let amber: Hsla = rgba(palette.warning_ink).into();
-        let field_border: Hsla = rgba(palette.field_border).into();
-        let (message, action_label) = findings::size_review_jump_text(&jump, strings);
-        let target_page = jump.page;
-        let theme_copy = *theme;
-
-        div()
-            .id("scan-size-review-banner")
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .flex()
-            .flex_none()
-            .flex_wrap()
-            .items_center()
-            .gap_x(px(tokens::SPACE_5XL * scale))
-            .gap_y(px(tokens::SPACE_SM * scale))
-            .px(px(tokens::SPACE_9XL * scale))
-            .py(px(tokens::SPACE_SM * scale))
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.chrome)
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(amber.opacity(if dark { 0.14 } else { 0.10 })),
-            )
-            .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-            .text_color(theme.text)
-            .child(
-                svg()
-                    .path("ph:warning")
-                    .size(px(tokens::ICON_SIZE_XS * scale))
-                    .flex_none()
-                    .text_color(amber),
-            )
-            .child(
-                div()
-                    .id("scan-size-review-message")
-                    .message(Voice::Status, message.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .child(message),
-            )
-            .child(
-                div()
-                    .id("scan-size-review-action")
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(action_label.clone()))
-                    .flex_none()
-                    .px(px(tokens::SPACE_3XL * scale))
-                    .py(px(tokens::SPACE_3XS * scale))
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(field_border)
-                    .bg(theme.chrome)
-                    .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text)
-                    .whitespace_nowrap()
-                    .cursor_default()
-                    .when(!running, |el| {
-                        el.keyboard_control(theme_copy)
-                            .control_states(theme_copy.raised, false)
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default();
-                            })
-                            .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                                viewer.scan_review_size_page(target_page, cx);
-                            }))
-                    })
-                    .when(running, |el| el.opacity(tokens::OPACITY_DISABLED))
-                    .child(action_label),
-            )
             .into_any_element()
     }
 
@@ -1547,20 +1423,10 @@ impl Viewer {
         };
         let theme_copy = *theme;
         let awaits_detection = self.scan_awaits_detection(cx);
-        let detecting_text = fill(
-            strings.text("scanCleanup.pages.detectionPending"),
-            &[("page", page.to_string())],
-        );
-
-        let checking = awaits_detection;
-        let stage_controls = self.scan_stage_controls(theme, &options, running, cx);
+        let stage_controls = self.scan_stage_controls(theme, &options, cx);
         let stage_bottom_pad = (tokens::CONTROL_HEIGHT_SM + 20.0) * scale;
         let zone_bar = (self.scan.zone_editing && !options.preserve_original_quality)
             .then(|| self.scan_zone_editor_bar(theme, &options, &own, held, cx));
-        let (reserve_size_banner, size_banner_jump) =
-            self.scan_size_review_banner_jump(&options, cx);
-        let size_banner =
-            size_banner_jump.map(|jump| self.scan_size_review_banner(theme, jump, running, cx));
 
         let mut shaded_crop = false;
         let stage_body: AnyElement = if let Some(shown) = shown {
@@ -1899,7 +1765,8 @@ impl Viewer {
                 }
 
                 let cleaned_label = labels.join(" / ");
-                let margin_guide = self.scan_geometry_matches(&own, cx)
+                let margin_guide = self.scan.advanced_open
+                    && self.scan_geometry_matches(&own, cx)
                     && options.crop
                     && !options.preserve_original_quality
                     && !self.scan.zone_editing
@@ -2096,11 +1963,7 @@ impl Viewer {
         } else {
             div().flex_1().into_any_element()
         };
-        let stage_top_pad = if reserve_size_banner {
-            (tokens::CONTROL_HEIGHT_SM + tokens::SPACE_SM * 2.0) * scale
-        } else {
-            0.0
-        };
+
         let stage = div()
             .id("scan-preview-stage")
             .debug_selector(|| "scan-preview-stage".into())
@@ -2122,35 +1985,15 @@ impl Viewer {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .pt(px(stage_top_pad))
                     .child(stage_body),
             )
-            .children(size_banner)
-            .when(checking || shown.is_none(), |el| {
-                let text = if checking {
-                    detecting_text
-                } else {
-                    page.to_string()
-                };
-                el.child(
-                    div()
-                        .id("scan-detecting-message")
-                        .message(Voice::Status, text.clone())
-                        .absolute()
-                        .top(px(stage_top_pad))
-                        .left(px(tokens::SPACE_9XL * scale))
-                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                        .text_color(theme.muted)
-                        .child(text),
-                )
-            })
             .when(shaded_crop, |el| {
                 el.child(
                     div()
                         .id("scan-crop-legend")
                         .debug_selector(|| "scan-crop-legend".into())
                         .absolute()
-                        .top(px(stage_top_pad + tokens::SPACE_SM * scale))
+                        .top(px(tokens::SPACE_SM * scale))
                         .left(px(tokens::SPACE_9XL * scale))
                         .px(px(tokens::SPACE_SM * scale))
                         .rounded(px(tokens::RADIUS_XS))

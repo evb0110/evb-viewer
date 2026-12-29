@@ -792,7 +792,7 @@ impl Slot {
         if let Some((path, selected)) = self.destination(directory)? {
             #[cfg(test)]
             store::drill::point("save-destination-selected").unwrap();
-            let before = witness::Seen::at_path(&path)?.ok_or_else(changed)?;
+            let before = witness::Seen::at_path(&path, true)?.ok_or_else(changed)?;
             if !witness::same(Some(&selected), Some(before.fact())) {
                 return Err(changed());
             }
@@ -1068,7 +1068,7 @@ fn content(file: &mut File) -> std::io::Result<String> {
 }
 
 fn lasting(path: &Path) -> Option<String> {
-    witness::Seen::at_path(path).ok()??.lasting()
+    witness::Seen::at_path(path, false).ok()??.lasting()
 }
 
 fn changed() -> Error {
@@ -1817,7 +1817,7 @@ fn ensure_draft_directory(
 
 fn opening_directory(document: &Slot, source: &Path) -> Result<DocumentDirectory, Error> {
     let fact = document.fact.clone().ok_or_else(changed)?;
-    let init = Init::Opened(document.real.as_deref().unwrap_or(source), fact);
+    let init = Init::Opened(document.real.as_deref().unwrap_or(source), fact, None);
     let mut dir = DocumentDirectory::create(
         document.store()?,
         Name::File(&file_name(source)),
@@ -1876,28 +1876,31 @@ fn create_directory(
                 destination,
             },
         )
-    } else if let Some(fact) = document.fact.as_ref()
-        && engine::witness_revision(fact).as_deref() == Some(revision)
-        && witness::path_fact(source)?.as_ref() != Some(fact)
-    {
-        return opening_directory(document, source);
     } else {
-        DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source)).map(
-            |mut directory| {
-                let stable = lasting(source).filter(|now| document.trusted(now));
-                let cloned = directory.clone_destination(|path| {
-                    stable.is_some_and(|before| {
-                        witness::approval(source).ok().flatten() == Some(before)
-                    }) || File::open(path)
+        // The first edit can be long after opening. Never promote a later look
+        // to the approval of the bytes the reader opened.
+        let init = if let Some(seen) = &document.approval
+            && engine::witness_revision(seen.fact()).as_deref() == Some(revision)
+        {
+            let path = document.real.as_deref().unwrap_or(source);
+            Init::Opened(path, seen.fact().into(), Some(seen))
+        } else {
+            Init::Destination(source)
+        };
+        DocumentDirectory::create(store, Name::File(&name), None, init).map(|mut directory| {
+            let stable = lasting(source).filter(|now| document.trusted(now));
+            let cloned = directory.clone_destination(|path| {
+                stable
+                    .is_some_and(|before| witness::approval(source).ok().flatten() == Some(before))
+                    || File::open(path)
                         .and_then(|mut f| document.check_copy(&mut f))
                         .is_ok()
-                });
-                if cloned.is_err() {
-                    document.describe_known(&mut directory);
-                }
-                directory
-            },
-        )
+            });
+            if cloned.is_err() {
+                document.describe_known(&mut directory);
+            }
+            directory
+        })
     };
     created.map_err(store_error)
 }
@@ -1915,7 +1918,7 @@ impl OpenedFile {
         Some(Self {
             approval: witness::stat(&file)
                 .ok()
-                .map(|stat| witness::Seen::at(&file, &stat)),
+                .map(|stat| witness::Seen::at(&file, &stat, true)),
             real: store::fsio::resolve_destination(path).ok(),
             file: store::held::Held::new(file),
         })
@@ -1980,8 +1983,8 @@ impl PilotEdit {
         }
     }
 
-    /// On the opening worker, read the held bytes. A recent local change time
-    /// cannot prove the opening later, so even a large book needs a whole witness.
+    /// On the opening worker, read the held bytes. Keep a full witness for recent
+    /// local files even when a large book would otherwise be sampled.
     pub fn remember_opening(&self, limit: u64) {
         let slot = &self.document;
         if let Some(before) = &slot.approval

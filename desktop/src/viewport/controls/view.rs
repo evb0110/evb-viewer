@@ -1,6 +1,5 @@
 //! The command snapshot is shared by buttons, the compact menu and the
 //! keyboard. Labels and enabled states are projected on every render.
-use super::super::FailedZoomReason;
 use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
 use crate::bounded_json::shown;
@@ -731,9 +730,7 @@ impl Viewer {
         cx: &App,
     ) -> Option<gpui::Bounds<gpui::Pixels>> {
         if self.scan_open() {
-            return self
-                .button_bounds("scan-split-view")
-                .or_else(|| self.button_bounds("menu"));
+            return self.button_bounds("menu");
         }
         let toolbar = self.toolbar_state(
             crate::ui::content_size(window).width,
@@ -3137,19 +3134,6 @@ impl Viewer {
                     },
                 ));
         }
-        if notice_key == Some("zoom.memoryLimited")
-            && self
-                .failed_zoom
-                .is_some_and(|f| f.reason == FailedZoomReason::Memory)
-        {
-            let retry_viewer = weak.clone();
-            item = item.lifetime(ToastLifetime::Persistent).action(
-                ToastAction::new("zoom-retry", text(cx, "common.retry"), move |_, cx| {
-                    let _ = retry_viewer.update(cx, |viewer, cx| viewer.retry_failed_zoom(cx));
-                })
-                .primary(),
-            );
-        }
         if item.tone == ToastTone::Error && self.missed_reopen(cx) {
             let retry_viewer = weak.clone();
             item = item.lifetime(ToastLifetime::Persistent).action(
@@ -3164,14 +3148,12 @@ impl Viewer {
         Some(
             item.on_dismiss(move |_, cx| {
                 let _ = dismiss_viewer.update(cx, |viewer, cx| {
-                    let _ = viewer.take_failed_zoom(Some(FailedZoomReason::Memory));
                     viewer.editor.feedback_key("");
                     cx.notify();
                 });
             })
             .on_expire(move |cx| {
                 let _ = expire_viewer.update(cx, |viewer, cx| {
-                    let _ = viewer.take_failed_zoom(Some(FailedZoomReason::Memory));
                     viewer.editor.feedback_key("");
                     cx.notify();
                 });

@@ -1,18 +1,17 @@
 //! The single top toolbar of Scan Cleanup: Back, title, honest middle state, the
-//! Original / Cleaned switch, the one primary action (replaced in place by Stop while
+//! Advanced settings and the primary action (replaced in place by Stop while
 //! running), and a hairline progress bar along the lower edge.
 //!
 //! Only shows what the review owns (`Review::detecting`, `queued_run`, and `run`).
 //! The primary button keeps its exact width and slot across idle, checking, and running
 //! so nothing shifts when cleanup starts or ends.
-use super::{super::Viewer, PreviewViewMode, text};
+use super::{super::Viewer, text};
 use crate::{
     jobs::eta,
     ocr::session::fill,
     scan::{
         findings,
         job::{Layout, PageRecord, Records},
-        review::Ended,
         settings::{LayoutMode, PageLayout, PageOverride},
     },
     shell::{
@@ -23,15 +22,15 @@ use crate::{
     },
     ui::{
         self, ControlStates as _, Popover, PopoverAlign, PopoverSide, ProgressBar,
-        ProgressBarVariant, SegmentOption, SegmentedControl, TooltipExt as _, popover, tokens,
+        ProgressBarVariant, TooltipExt as _, popover, tokens,
     },
 };
 use gpui::{
-    AnyElement, App, BoxShadow, ClickEvent, Context, EntityId, FocusHandle, Focusable as _,
-    FontWeight, Hsla, KeyDownEvent, Modifiers, MouseButton, Pixels, Role, SharedString, TextStyle,
-    Window, canvas, div, prelude::*, px, relative, rgba, svg,
+    AnyElement, App, ClickEvent, Context, EntityId, FocusHandle, Focusable as _, FontWeight, Hsla,
+    Modifiers, MouseButton, Pixels, Role, SharedString, TextStyle, Window, div, prelude::*, px,
+    relative, rgba, svg,
 };
-use serde_json::json;
+
 use std::sync::Arc;
 
 /// What the primary button cleans: every included page, or the included pages chosen in the rail.
@@ -83,9 +82,6 @@ pub(super) struct ToolbarFocus {
     pub(super) error_trigger: FocusHandle,
     pub(super) inline_retry: FocusHandle,
     pub(super) inline_dismiss: FocusHandle,
-    pub(super) view_trigger: FocusHandle,
-    pub(super) view_segments: [FocusHandle; 2],
-    pub(super) view_menu_items: [FocusHandle; 2],
 }
 
 impl ToolbarFocus {
@@ -94,15 +90,6 @@ impl ToolbarFocus {
             error_trigger: cx.focus_handle().tab_stop(true),
             inline_retry: cx.focus_handle().tab_stop(true),
             inline_dismiss: cx.focus_handle().tab_stop(true),
-            view_trigger: cx.focus_handle().tab_stop(true),
-            view_segments: [
-                cx.focus_handle().tab_stop(true),
-                cx.focus_handle().tab_stop(true),
-            ],
-            view_menu_items: [
-                cx.focus_handle().tab_stop(true),
-                cx.focus_handle().tab_stop(true),
-            ],
         }
     }
 }
@@ -180,10 +167,8 @@ struct DocSummaryKey {
     total_pages: u32,
     review_revision: u64,
     records_ptr: usize,
-    size_warnings_ptr: usize,
     skip_blank_pages: bool,
     layout_mode: LayoutMode,
-    match_page_size: bool,
     default_excluded: bool,
     default_layout: PageLayout,
     override_count: usize,
@@ -257,17 +242,9 @@ struct TextStyleKey {
     display_font: &'static str,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SwitchFit {
-    Hidden,
-    Full,
-    Compact,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct LayoutFitKey {
     avail_w_bits: u32,
-    preserve_original_quality: bool,
     has_error: bool,
     scope: Scope,
 }
@@ -275,7 +252,6 @@ struct LayoutFitKey {
 #[derive(Clone, Copy)]
 struct ToolbarFit {
     compact_back: bool,
-    switch_fit: SwitchFit,
     compact_action: bool,
     show_title: bool,
     show_middle: bool,
@@ -286,12 +262,11 @@ struct CachedTextWidths {
     key: TextStyleKey,
     back_label: SharedString,
     title_text: SharedString,
-    orig_label: SharedString,
-    cleaned_label: SharedString,
+    advanced_label: SharedString,
     stop_label: SharedString,
     back_full_w: f32,
     title_w: f32,
-    switch_w: Option<f32>,
+    advanced_w: f32,
     stop_btn_w: f32,
     primary_scope: Scope,
     primary_label: SharedString,
@@ -303,8 +278,7 @@ struct ToolbarMeasured {
     fit: ToolbarFit,
     back_label: SharedString,
     title_text: SharedString,
-    orig_label: SharedString,
-    cleaned_label: SharedString,
+    advanced_label: SharedString,
     primary_label: SharedString,
     stop_label: SharedString,
 }
@@ -440,10 +414,7 @@ impl Viewer {
         let records = document.scan.current(document.generation).cloned();
         let engine_settings =
             SharedString::from(document.scan.options.engine_settings().to_string());
-        let check_failed = matches!(
-            document.scan.ended(document.generation),
-            Some(Ended::Failed(_))
-        );
+        let check_failed = document.scan.ended(document.generation).is_some();
         #[cfg(test)]
         {
             self.scan.toolbar_cache.preview_plan_rebuilds += 1;
@@ -466,10 +437,8 @@ impl Viewer {
                 total_pages: total,
                 review_revision: 0,
                 records_ptr: 0,
-                size_warnings_ptr: 0,
                 skip_blank_pages: false,
                 layout_mode: LayoutMode::Auto,
-                match_page_size: false,
                 default_excluded: false,
                 default_layout: PageLayout::Auto,
                 override_count: 0,
@@ -490,10 +459,8 @@ impl Viewer {
                 total_pages: total,
                 review_revision: document.scan.state_revision(),
                 records_ptr: document.scan.records_ptr(),
-                size_warnings_ptr: document.scan.size_warnings_ptr(document.generation),
                 skip_blank_pages: options.skip_blank_pages,
                 layout_mode: options.layout_mode,
-                match_page_size: options.match_page_size,
                 default_excluded: options.page_override_defaults.excluded,
                 default_layout: options.page_override_defaults.layout_override,
                 override_count: options.page_overrides.len(),
@@ -509,9 +476,6 @@ impl Viewer {
         let document = shared.read(cx);
         let options = &document.scan.options;
         let has_current_records = current.is_some();
-        let size_warnings = document.scan.size_warnings_ref(document.generation);
-        let has_flag_sources =
-            has_current_records || size_warnings.is_some_and(|w| !w.by_page.is_empty());
         let mut all_included_pages: usize = 0;
         let mut exact_possible = !options.skip_blank_pages && total > 0;
         let mut exact_output: u32 = 0;
@@ -529,14 +493,22 @@ impl Viewer {
                     }
                 }
             }
-            if has_flag_sources
-                && !findings::for_page(
-                    options,
-                    page,
-                    record,
-                    size_warnings.and_then(|w| w.entry_for(page)),
-                )
-                .is_empty()
+            if !own.excluded
+                && let Some(record) = record
+                && findings::for_page(options, page, Some(record), None)
+                    .iter()
+                    .any(|finding| match finding {
+                        findings::Finding::ParkedCrop(_) => true,
+                        findings::Finding::CohortConflict
+                        | findings::Finding::LowConfidenceLayout
+                        | findings::Finding::LayoutFallback => {
+                            options.layout_mode == LayoutMode::Auto
+                                && (record.layout != Layout::Single
+                                    || record.cut.is_some()
+                                    || record.cohort_conflict.is_some())
+                        }
+                        _ => false,
+                    })
             {
                 flagged_pages.push(page);
             }
@@ -674,7 +646,6 @@ impl Viewer {
         &mut self,
         avail_w: f32,
         scale: f32,
-        preserve_original_quality: bool,
         has_error: bool,
         scope: Scope,
         strings: &Strings,
@@ -689,14 +660,12 @@ impl Viewer {
         };
         let fit_key = LayoutFitKey {
             avail_w_bits: avail_w.to_bits(),
-            preserve_original_quality,
             has_error,
             scope,
         };
         let ui_font = SharedString::from(ui::FONT);
         let body_sm = px(tokens::TEXT_SIZE_BODY_SM * scale);
         let title_sz = px(tokens::TEXT_SIZE_TITLE_LG * scale);
-        let seg_pad = tokens::SPACE_3XL * scale * 2.0 + 8.0 * scale;
 
         let shape_primary = |label: &str, calls: &mut ShapeCounter| -> f32 {
             tokens::SPACE_6XL * scale * 2.0
@@ -712,27 +681,6 @@ impl Viewer {
                 )
                 + 8.0 * scale
         };
-        let shape_switch = |orig: &str, cleaned: &str, calls: &mut ShapeCounter| -> f32 {
-            measure_text(
-                window,
-                orig,
-                ui_font.clone(),
-                body_sm,
-                FontWeight::SEMIBOLD,
-                calls,
-            ) + seg_pad
-                + measure_text(
-                    window,
-                    cleaned,
-                    ui_font.clone(),
-                    body_sm,
-                    FontWeight::SEMIBOLD,
-                    calls,
-                )
-                + seg_pad
-                + 4.0
-        };
-
         let cache = &mut self.scan.toolbar_cache;
         let rebuild = cache
             .text
@@ -742,10 +690,8 @@ impl Viewer {
             let back_label = SharedString::from(strings.text("common.back").to_owned());
             let title_text =
                 SharedString::from(strings.text("scanCleanup.workspaceTitle").to_owned());
-            let orig_label =
-                SharedString::from(strings.text("scanCleanup.preview.original").to_owned());
-            let cleaned_label =
-                SharedString::from(strings.text("scanCleanup.preview.cleaned").to_owned());
+            let advanced_label =
+                SharedString::from(strings.text("scanCleanup.advanced.title").to_owned());
             let stop_label = SharedString::from(strings.text("scanCleanup.stop").to_owned());
             let primary_label = SharedString::from(scope.label(strings));
             let back_full_w = tokens::SPACE_3XL * scale * 2.0
@@ -768,8 +714,15 @@ impl Viewer {
                 FontWeight::NORMAL,
                 &mut cache.shape_calls,
             ) + 6.0 * scale;
-            let switch_w = (!preserve_original_quality)
-                .then(|| shape_switch(&orig_label, &cleaned_label, &mut cache.shape_calls));
+            let advanced_w = measure_text(
+                window,
+                &advanced_label,
+                ui_font.clone(),
+                body_sm,
+                FontWeight::MEDIUM,
+                &mut cache.shape_calls,
+            ) + 2. * tokens::SPACE_3XL * scale
+                + 2.;
             let primary_btn_w = shape_primary(&primary_label, &mut cache.shape_calls);
             let stop_btn_w = tokens::SPACE_6XL * scale * 2.0
                 + measure_text(
@@ -785,12 +738,11 @@ impl Viewer {
                 key: style_key,
                 back_label,
                 title_text,
-                orig_label,
-                cleaned_label,
+                advanced_label,
                 stop_label,
                 back_full_w,
                 title_w,
-                switch_w,
+                advanced_w,
                 stop_btn_w,
                 primary_scope: scope,
                 primary_label,
@@ -807,25 +759,11 @@ impl Viewer {
             cached.primary_scope = scope;
             cached.last_fit = None;
         }
-        if !preserve_original_quality && cached.switch_w.is_none() {
-            cached.switch_w = Some(shape_switch(
-                &cached.orig_label,
-                &cached.cleaned_label,
-                &mut cache.shape_calls,
-            ));
-            cached.last_fit = None;
-        }
-
         let fit = if let Some((cached_fit_key, fit)) = cached.last_fit
             && cached_fit_key == fit_key
         {
             fit
         } else {
-            let switch_w = if preserve_original_quality {
-                0.0
-            } else {
-                cached.switch_w.unwrap_or(0.0)
-            };
             let action_w = cached.primary_btn_w.max(cached.stop_btn_w);
             let bar_px = tokens::SPACE_7XL * scale;
             let gap = tokens::SPACE_5XL * scale;
@@ -835,33 +773,7 @@ impl Viewer {
             } else {
                 0.0
             };
-            let split_slot_w = (tokens::TOOLBAR_CONTROL_SIZE * scale).round() + gap;
-            let right_full_w = if switch_w > 0.0 {
-                switch_w + gap + action_w + split_slot_w
-            } else {
-                action_w + split_slot_w
-            };
-            let compact_switch_w = tokens::SPACE_LG * scale * 2.0
-                + tokens::CONTROL_ICON_SM * scale
-                + tokens::SPACE_XS * scale
-                + tokens::ICON_SIZE_XS * scale
-                + 2.0
-                + 4.0 * scale;
-            let right_compact_switch_w = if preserve_original_quality {
-                action_w + split_slot_w
-            } else {
-                compact_switch_w + gap + action_w + split_slot_w
-            };
-            let full_switch = if preserve_original_quality {
-                SwitchFit::Hidden
-            } else {
-                SwitchFit::Full
-            };
-            let compact_switch = if preserve_original_quality {
-                SwitchFit::Hidden
-            } else {
-                SwitchFit::Compact
-            };
+            let right_full_w = cached.advanced_w + gap + action_w;
             let middle_min_w = 120.0 * scale;
             let fits = |left_w: f32, middle_w: f32, right_w: f32| {
                 bar_px * 2.0 + left_w + 2.0 * gap + middle_w + right_w <= avail_w
@@ -873,7 +785,6 @@ impl Viewer {
             ) {
                 ToolbarFit {
                     compact_back: false,
-                    switch_fit: full_switch,
                     compact_action: false,
                     show_title: true,
                     show_middle: true,
@@ -886,7 +797,6 @@ impl Viewer {
             ) {
                 ToolbarFit {
                     compact_back: false,
-                    switch_fit: full_switch,
                     compact_action: false,
                     show_title: true,
                     show_middle: false,
@@ -895,7 +805,6 @@ impl Viewer {
             } else if fits(cached.back_full_w + error_slot_w, 0.0, right_full_w) {
                 ToolbarFit {
                     compact_back: false,
-                    switch_fit: full_switch,
                     compact_action: false,
                     show_title: false,
                     show_middle: false,
@@ -904,16 +813,6 @@ impl Viewer {
             } else if fits(back_icon_w + error_slot_w, 0.0, right_full_w) {
                 ToolbarFit {
                     compact_back: true,
-                    switch_fit: full_switch,
-                    compact_action: false,
-                    show_title: false,
-                    show_middle: false,
-                    show_compact_error: has_error,
-                }
-            } else if fits(back_icon_w + error_slot_w, 0.0, right_compact_switch_w) {
-                ToolbarFit {
-                    compact_back: true,
-                    switch_fit: compact_switch,
                     compact_action: false,
                     show_title: false,
                     show_middle: false,
@@ -922,7 +821,6 @@ impl Viewer {
             } else {
                 ToolbarFit {
                     compact_back: true,
-                    switch_fit: compact_switch,
                     compact_action: true,
                     show_title: false,
                     show_middle: false,
@@ -937,8 +835,7 @@ impl Viewer {
             fit,
             back_label: cached.back_label.clone(),
             title_text: cached.title_text.clone(),
-            orig_label: cached.orig_label.clone(),
-            cleaned_label: cached.cleaned_label.clone(),
+            advanced_label: cached.advanced_label.clone(),
             primary_label: cached.primary_label.clone(),
             stop_label: cached.stop_label.clone(),
         }
@@ -1038,30 +935,11 @@ impl Viewer {
         }
     }
 
-    /// Shows the pages worth a look in the page list, and one of them on the stage.
-    pub(super) fn scan_filter_pages(&mut self, review: bool, cx: &mut Context<Self>) {
-        if self.scan.rail.needs_review_only == review {
-            return;
-        }
-        self.scan.rail.needs_review_only = review;
-        self.scan.rail.followed_page = 0;
-        self.record(json!({"event": "scan-rail-filter", "needsReviewOnly": review}));
-        if review {
-            self.scan_focus_findings(cx);
-        }
+    pub(super) fn scan_fix_page(&mut self, page: u32, cx: &mut Context<Self>) {
+        self.scan_select_page(page, Modifiers::none(), cx);
+        self.scan.settings_tab = super::SettingsTab::Page;
+        self.scan.advanced_open = true;
         cx.notify();
-    }
-
-    fn scan_focus_findings(&mut self, cx: &mut Context<Self>) {
-        let flagged = self.scan_flagged_pages(cx);
-        let hidden = |page: &u32| flagged.binary_search(page).is_err();
-        if hidden(&self.scan.page) {
-            if let Some(&first) = flagged.first() {
-                self.scan_select_page(first, Modifiers::none(), cx);
-            }
-        } else if self.scan.selected.iter().any(hidden) {
-            self.scan_select_page(self.scan.page, Modifiers::none(), cx);
-        }
     }
 
     #[cfg(test)]
@@ -1173,9 +1051,6 @@ impl Viewer {
         let primary_fg: Hsla = rgba(palette.primary_fg).into();
         let s = |v: f32| px(v * scale);
 
-        let preserve_original_quality = self
-            .shared()
-            .is_some_and(|shared| shared.read(cx).scan.options.preserve_original_quality);
         let (summary, scope_summary, displayed_scope) = self.scan_toolbar_summary(cx);
         let scope = scope_summary.scope;
         let state = self.scan_top_bar_state(&summary, &strings, cx);
@@ -1200,7 +1075,6 @@ impl Viewer {
             fit:
                 ToolbarFit {
                     compact_back,
-                    switch_fit,
                     compact_action,
                     show_title,
                     show_middle,
@@ -1208,14 +1082,12 @@ impl Viewer {
                 },
             back_label,
             title_text,
-            orig_label,
-            cleaned_label,
+            advanced_label,
             primary_label,
             stop_label,
         } = self.scan_toolbar_layout(
             avail_w,
             scale,
-            preserve_original_quality,
             has_error,
             scope,
             &strings,
@@ -1228,13 +1100,6 @@ impl Viewer {
             .toolbar_focus
             .get_or_insert_with(|| ToolbarFocus::new(cx))
             .clone();
-        let effective_view_mode = if self.scan_showing_original(cx) {
-            PreviewViewMode::Original
-        } else {
-            PreviewViewMode::Cleaned
-        };
-        let selected_view_ix = usize::from(effective_view_mode == PreviewViewMode::Cleaned);
-
         // Explicitly close disappearing popovers and move keyboard focus to the replacement
         // full control (or back to the Scan Cleanup workspace if the control disappeared).
         if !show_compact_error {
@@ -1266,32 +1131,6 @@ impl Viewer {
         {
             window.focus(focus, cx);
         }
-
-        if switch_fit != SwitchFit::Compact {
-            let mut had_view_focus = toolbar_focus.view_trigger.is_focused(window)
-                || toolbar_focus
-                    .view_menu_items
-                    .iter()
-                    .any(|handle| handle.is_focused(window));
-            if let Some(pop) = self.scan.toolbar_view_popover.take() {
-                had_view_focus |= pop.read(cx).focus_handle(cx).contains_focused(window, cx);
-                if pop.read(cx).is_open() {
-                    pop.update(cx, |pop, cx| pop.close(false, window, cx));
-                }
-            }
-            if had_view_focus {
-                if switch_fit == SwitchFit::Full {
-                    window.focus(&toolbar_focus.view_segments[selected_view_ix], cx);
-                } else if let Some(focus) = &self.scan.focus {
-                    window.focus(focus, cx);
-                }
-            }
-        } else if toolbar_focus.view_segments[0].is_focused(window)
-            || toolbar_focus.view_segments[1].is_focused(window)
-        {
-            window.focus(&toolbar_focus.view_trigger, cx);
-        }
-        let field_border: Hsla = rgba(palette.field_border).into();
 
         // Left group: Back + title (when room allows).
         let back_btn = div()
@@ -1742,10 +1581,13 @@ impl Viewer {
                                         )
                                         .on_click(
                                             cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                                if viewer.scan.rail.needs_review_only {
-                                                    viewer.scan_focus_findings(cx);
-                                                } else {
-                                                    viewer.scan_filter_pages(true, cx);
+                                                let flagged = viewer.scan_flagged_pages(cx);
+                                                if let Some(&page) = flagged
+                                                    .iter()
+                                                    .find(|&&p| p > viewer.scan.page)
+                                                    .or_else(|| flagged.first())
+                                                {
+                                                    viewer.scan_fix_page(page, cx);
                                                 }
                                             }),
                                         ),
@@ -1772,308 +1614,36 @@ impl Viewer {
             .line_height(relative(tokens::LINE_HEIGHT_TEXT))
             .children(middle_content);
 
-        // Right cluster: Original | Cleaned switch (full or compact popover) + stable-width
-        // primary button / Stop slot. Never drops the Original / Cleaned switch due to width.
-        let comparison_label =
-            SharedString::from(strings.text("scanCleanup.preview.comparison").to_owned());
-        let comparison_hint = strings
-            .text("scanCleanup.preview.comparisonHint")
-            .to_owned();
-        let switch: Option<AnyElement> = match switch_fit {
-            SwitchFit::Hidden => None,
-            SwitchFit::Full => {
-                let mode_entity = cx.entity();
-                Some(
-                    div()
-                        .id("scan-preview-comparison")
-                        .debug_selector(|| "scan-preview-comparison".into())
-                        .flex_none()
-                        .app_tooltip(comparison_hint, "")
-                        .child(
-                            SegmentedControl::new(
-                                "scan-preview-view-mode",
-                                comparison_label,
-                                vec![
-                                    SegmentOption::new(PreviewViewMode::Original, orig_label),
-                                    SegmentOption::new(PreviewViewMode::Cleaned, cleaned_label),
-                                ],
-                                effective_view_mode,
-                            )
-                            .single_row()
-                            .focus_handles(toolbar_focus.view_segments.to_vec())
-                            .on_change(move |mode, _, cx| {
-                                mode_entity.update(cx, |viewer, cx| {
-                                    viewer.scan_set_preview_view_mode(mode, cx);
-                                });
-                            }),
-                        )
-                        .into_any_element(),
-                )
-            }
-            SwitchFit::Compact => {
-                let view_popover = self
-                    .scan
-                    .toolbar_view_popover
-                    .get_or_insert_with(|| Popover::new(cx))
-                    .clone();
-                let is_open = view_popover.read(cx).is_open();
-                let current_label = match effective_view_mode {
-                    PreviewViewMode::Original => &orig_label,
-                    PreviewViewMode::Cleaned => &cleaned_label,
-                };
-                let trigger_aria =
-                    SharedString::from(format!("{comparison_label}: {current_label}"));
-                let toggle_popover = view_popover.clone();
-                let key_toggle_popover = view_popover.clone();
-                let trigger = div()
-                    .id("scan-preview-view-compact")
-                    .debug_selector(|| "scan-preview-view-compact".into())
-                    .role(Role::Button)
-                    .aria_label(trigger_aria)
-                    .aria_expanded(is_open)
-                    .app_tooltip(format!("{current_label} · {comparison_hint}"), "")
-                    .track_focus(&toolbar_focus.view_trigger)
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .h(s(tokens::CONTROL_HEIGHT_SM))
-                    .px(s(tokens::SPACE_LG))
-                    .gap(s(tokens::SPACE_XS))
-                    .rounded(s(tokens::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(field_border)
-                    .bg(theme.chrome)
-                    .map(ui::navigation_cursor)
-                    .keyboard_control(*theme)
-                    .control_states(theme.bar, is_open)
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(move |_, window, cx| {
-                        toggle_popover.update(cx, |pop, cx| pop.toggle(window, cx));
-                    })
-                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        let m = event.keystroke.modifiers;
-                        if m.control || m.platform || m.alt {
-                            return;
-                        }
-                        if matches!(event.keystroke.key.as_str(), "down" | "up")
-                            && !key_toggle_popover.read(cx).is_open()
-                        {
-                            cx.stop_propagation();
-                            window.prevent_default();
-                            key_toggle_popover.update(cx, |pop, cx| pop.open(window, cx));
-                        }
-                    })
-                    .child(
-                        svg()
-                            .path("ph:eye")
-                            .size(s(tokens::CONTROL_ICON_SM))
-                            .flex_none()
-                            .text_color(if effective_view_mode == PreviewViewMode::Cleaned {
-                                theme.primary
-                            } else {
-                                theme.text
-                            }),
-                    )
-                    .child(
-                        svg()
-                            .path("ph:caret-down")
-                            .size(s(tokens::ICON_SIZE_XS))
-                            .flex_none()
-                            .text_color(theme.muted),
-                    );
-
-                let nav_handles = toolbar_focus.view_menu_items.clone();
-                let mut menu_rows = div()
-                    .id("scan-preview-view-menu")
-                    .min_w(px(160.0 * scale))
-                    .p(s(tokens::SPACE_XS))
-                    .role(Role::RadioGroup)
-                    .aria_label(comparison_label.clone())
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0));
-                if is_open {
-                    let focus_pop = view_popover.clone();
-                    let active_item = nav_handles[selected_view_ix].clone();
-                    menu_rows = menu_rows.child(
-                        canvas(
-                            |_, _, _| {},
-                            move |_, _, window, cx| {
-                                if focus_pop.read(cx).is_open()
-                                    && focus_pop.read(cx).focus_handle(cx).is_focused(window)
-                                {
-                                    let focus_pop = focus_pop.clone();
-                                    let active_item = active_item.clone();
-                                    window.defer(cx, move |window, cx| {
-                                        if focus_pop.read(cx).is_open()
-                                            && focus_pop
-                                                .read(cx)
-                                                .focus_handle(cx)
-                                                .is_focused(window)
-                                        {
-                                            window.focus(&active_item, cx);
-                                        }
-                                    });
-                                }
-                            },
-                        )
-                        .absolute()
-                        .size(px(0.)),
-                    );
+        let advanced = div()
+            .id("scan-advanced")
+            .debug_selector(|| "scan-advanced".into())
+            .role(Role::Button)
+            .aria_label(advanced_label.clone())
+            .aria_expanded(self.scan.advanced_open)
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(s(tokens::CONTROL_HEIGHT_SM))
+            .px(s(tokens::SPACE_3XL))
+            .rounded(s(tokens::TOOLBAR_BUTTON_RADIUS))
+            .text_size(body_sm)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.text)
+            .whitespace_nowrap()
+            .map(ui::navigation_cursor)
+            .keyboard_control(*theme)
+            .control_states(theme.bar, self.scan.advanced_open)
+            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                viewer.scan_commit_active_numbers(cx);
+                viewer.scan.advanced_open = !viewer.scan.advanced_open;
+                if !viewer.scan.advanced_open {
+                    viewer.scan.crop_focus = None;
+                    viewer.scan_close_zones();
+                    viewer.scan_cancel_drag();
                 }
-                let focus_ring_color = theme.primary;
-                for (ix, (mode, label)) in [
-                    (PreviewViewMode::Original, orig_label),
-                    (PreviewViewMode::Cleaned, cleaned_label),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let is_selected = effective_view_mode == mode;
-                    let item_focus = nav_handles[ix].clone().tab_stop(is_selected);
-                    let row_nav = nav_handles.clone();
-                    let close_pop = view_popover.clone();
-                    let key_close_pop = view_popover.clone();
-                    let mode_entity = cx.entity();
-                    let key_mode_entity = cx.entity();
-                    let row = div()
-                        .id(("scan-preview-view-mode", ix))
-                        .debug_selector(move || format!("scan-preview-view-mode-{ix}"))
-                        .role(Role::MenuItemRadio)
-                        .aria_label(label.clone())
-                        .aria_selected(is_selected)
-                        .aria_toggled(if is_selected {
-                            gpui::Toggled::True
-                        } else {
-                            gpui::Toggled::False
-                        })
-                        .track_focus(&item_focus)
-                        .focus_visible(move |style| {
-                            style.shadow(vec![
-                                BoxShadow::new(px(0.), px(0.), focus_ring_color)
-                                    .spread_radius(px(2.))
-                                    .inset(),
-                            ])
-                        })
-                        .flex()
-                        .items_center()
-                        .gap(s(tokens::SPACE_SM))
-                        .h(s(tokens::CONTROL_HEIGHT_SM))
-                        .px(s(tokens::SPACE_LG))
-                        .rounded(s(tokens::CONTROL_RADIUS))
-                        .text_size(body_sm)
-                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                        .font_weight(if is_selected {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if is_selected {
-                            theme.primary
-                        } else {
-                            theme.text
-                        })
-                        .whitespace_nowrap()
-                        .map(ui::navigation_cursor)
-                        .control_states(theme.row, is_selected)
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(move |_, window, cx| {
-                            close_pop.update(cx, |pop, cx| pop.close(true, window, cx));
-                            mode_entity.update(cx, |viewer, cx| {
-                                viewer.scan_set_preview_view_mode(mode, cx);
-                            });
-                        })
-                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                            let m = event.keystroke.modifiers;
-                            if m.control || m.platform || m.alt {
-                                return;
-                            }
-                            match event.keystroke.key.as_str() {
-                                "down" | "right" | "up" | "left" => {
-                                    cx.stop_propagation();
-                                    window.focus(&row_nav[(ix + 1) % 2], cx);
-                                }
-                                "home" => {
-                                    cx.stop_propagation();
-                                    window.focus(&row_nav[0], cx);
-                                }
-                                "end" => {
-                                    cx.stop_propagation();
-                                    window.focus(&row_nav[1], cx);
-                                }
-                                "enter" | "space" => {
-                                    cx.stop_propagation();
-                                    window.prevent_default();
-                                    key_close_pop.update(cx, |pop, cx| pop.close(true, window, cx));
-                                    key_mode_entity.update(cx, |viewer, cx| {
-                                        viewer.scan_set_preview_view_mode(mode, cx);
-                                    });
-                                }
-                                _ => {}
-                            }
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .justify_center()
-                                .w(s(tokens::CONTROL_ICON_SM))
-                                .when(is_selected, |el| {
-                                    el.child(
-                                        svg()
-                                            .path("ph:check")
-                                            .size(s(tokens::ICON_SIZE_XS))
-                                            .text_color(theme.primary),
-                                    )
-                                }),
-                        )
-                        .child(label);
-                    menu_rows = menu_rows.child(row);
-                }
-
-                let surface_nav = nav_handles;
-                Some(
-                    div()
-                        .id("scan-preview-comparison")
-                        .debug_selector(|| "scan-preview-comparison".into())
-                        .flex_none()
-                        .child(
-                            popover(
-                                &view_popover,
-                                "scan-preview-view-popover",
-                                comparison_label,
-                                trigger,
-                                menu_rows,
-                                cx,
-                            )
-                            .side(PopoverSide::Bottom)
-                            .align(PopoverAlign::End)
-                            .role(Role::Menu)
-                            .on_key_down(move |event, window, cx| {
-                                let m = event.keystroke.modifiers;
-                                if m.control || m.platform || m.alt {
-                                    return;
-                                }
-                                let target = match event.keystroke.key.as_str() {
-                                    "down" | "right" | "up" | "left" => {
-                                        Some((selected_view_ix + 1) % 2)
-                                    }
-                                    "home" => Some(0),
-                                    "end" => Some(1),
-                                    _ => None,
-                                };
-                                if let Some(target_ix) = target {
-                                    cx.stop_propagation();
-                                    window.focus(&surface_nav[target_ix], cx);
-                                }
-                            }),
-                        )
-                        .into_any_element(),
-                )
-            }
-        };
+                cx.notify();
+            }))
+            .child(advanced_label);
 
         let compact_primary_label = SharedString::from(strings.format_uint(scope.pages as u64));
         let action_px = if compact_action {
@@ -2260,9 +1830,8 @@ impl Viewer {
             .flex_none()
             .items_center()
             .gap(s(tokens::SPACE_5XL))
-            .children(switch)
-            .child(action_slot)
-            .child(self.split_view_control("scan-split-view", window, cx));
+            .child(advanced)
+            .child(action_slot);
 
         let edge_progress: Option<AnyElement> = match state {
             TopBarState::Running { filled, .. } => Some(

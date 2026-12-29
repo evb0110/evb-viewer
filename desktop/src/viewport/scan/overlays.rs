@@ -1334,15 +1334,6 @@ impl Viewer {
             ) && let Some(line) = CutterLine::for_original(image, cut_x)
                 && line.hit_test(self.scan.preview_ui.stage_bounds.unwrap_or(image), p)
             {
-                if event.click_count == 2 {
-                    let current_page = self.scan.page;
-                    self.scan_edit(
-                        |o| o.edit_page(current_page, |pg| pg.manual_split = None),
-                        cx,
-                    );
-                    self.record(json!({"event": "scan-cutter-reset", "page": current_page}));
-                    return true;
-                }
                 let rotation = self
                     .scan_current_preview(cx)
                     .map_or(page.rotation_degrees, |sh| sh.rotation);
@@ -1605,15 +1596,6 @@ impl Viewer {
         let page = options.page(self.scan.page);
         if !self.scan_geometry_matches(&page, cx) {
             return false;
-        }
-        if event.click_count == 2 {
-            let current_page = self.scan.page;
-            self.scan_edit(
-                |o| o.edit_page(current_page, |pg| pg.manual_split = None),
-                cx,
-            );
-            self.record(json!({"event": "scan-cutter-reset", "page": current_page}));
-            return true;
         }
         let cut_x = self
             .scan_cutter_x(
