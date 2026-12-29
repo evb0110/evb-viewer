@@ -862,15 +862,14 @@ impl Viewer {
             viewer.refresh_pdf(false, cx);
             cx.notify()
         });
-        let scope = if layout.combine
-            || split && !named
-            || matches!(target, Target::File(Format::Pdf))
-            || selection.is_empty()
-        {
-            Row::All
-        } else {
-            Row::Selected
-        };
+        // One picked page may be only where the reader looks. Several are a choice.
+        let whole_book = (layout.combine || split) && !named && selection.len() < 2;
+        let scope =
+            if whole_book || matches!(target, Target::File(Format::Pdf)) || selection.is_empty() {
+                Row::All
+            } else {
+                Row::Selected
+            };
         let (fallback_source_dpi, has_bookmarks, fallback_page_metrics) =
             match self.document.as_ref() {
                 Some(doc) => match &doc.source {
@@ -3201,6 +3200,10 @@ mod tests {
                 v.choose_row(Row::FirstSingle, 1, w, cx);
                 let d = v.output_dialog_mut().unwrap();
                 assert!(d.layout.print.layout == ViewMode::Facing);
+                v.dismiss(w, cx);
+                v.rail.selection.pages = [1, 3].into();
+                v.open_output(action, w, cx);
+                assert!(v.output_dialog_mut().unwrap().scope == Row::Selected);
             });
         }
     }
@@ -3229,10 +3232,14 @@ mod tests {
             let s = Strings::default();
             assert!(d.scope == Row::All);
             assert_eq!(d.pages(cx), Some(vec![2]));
-            assert!(d.export_summary(&s, cx).starts_with("1 of 4"));
-            d.scope = Row::Selected;
-            assert_eq!(d.pages(cx), Some(vec![1]));
+            v.dismiss(w, cx);
+            v.rail.selection.pages = [1, 3].into();
+            v.open_output(Action::SplitPages, w, cx);
+            let d = v.output_dialog_mut().unwrap();
+            assert!(d.scope == Row::Selected);
+            assert_eq!(d.pages(cx), Some(vec![1, 3]));
             d.scope = Row::All;
+            assert!(d.export_summary(&s, cx).starts_with("1 of 4"));
             d.sizes[1] = (200., 300.);
             assert_eq!(d.export_summary(&s, cx), s.text("print.splitNone"));
             // Enter does no more than the button, which is off.

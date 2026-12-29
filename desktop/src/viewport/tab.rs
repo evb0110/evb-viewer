@@ -5524,6 +5524,7 @@ pub(super) mod tests {
                         "rotate-pages-cw",
                         "rotate-pages-ccw",
                         "crop",
+                        "split-pages",
                         "insert-pages-before",
                         "insert-pages-after",
                         "insert-blank-page",
