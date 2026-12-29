@@ -3786,12 +3786,14 @@ impl Viewer {
         if self.scan_focused(window) {
             return;
         }
-        // Keys in the text review are its own (A25).
+        // Keys in the text review are its own (A25), except PageDown/PageUp outside a text field.
         if self.review_key(event, window, cx) {
             cx.stop_propagation();
             return;
         }
-        if self.review_focused(window, cx) {
+        let review_page_key = self.review_accepts_page_turn(window, cx)
+            && matches!(event.keystroke.key.as_str(), "pagedown" | "pageup");
+        if self.review_focused(window, cx) && !review_page_key {
             return;
         }
         // Only the reading surface turns a page with Space. GPUI turns
@@ -3818,7 +3820,9 @@ impl Viewer {
                 && !self.is_task_manager_page()
                 && !modifiers.modified()
                 && !event.prefer_character_input
-                && (in_list || self.controls.toolbar_focus.contains_focused(window, cx))
+                && (in_list
+                    || self.controls.toolbar_focus.contains_focused(window, cx)
+                    || review_page_key)
             {
                 let key = event.keystroke.key.as_str();
                 match key {
