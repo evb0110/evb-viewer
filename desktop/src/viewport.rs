@@ -1179,22 +1179,8 @@ const SHARPEN_FADE: Duration = Duration::from_millis(120);
 type StretchedImages = Vec<(Bounds<Pixels>, Arc<RenderImage>)>;
 
 #[derive(Clone)]
-struct HeldView {
-    document_id: u64,
-    page: usize,
-    zoom: Zoom,
-    zoom_scale: f64,
-    geometry: Arc<Geometry>,
-    scroll: Scroll,
-    rotation: u16,
-    continuous: bool,
-    view_mode: layout::ViewMode,
-}
-
-#[derive(Clone)]
 struct HeldFrame {
     document_id: u64,
-    view: Option<HeldView>,
     zoom: f32,
     scale_factor: f32,
     origin: (f32, f32),
@@ -2831,15 +2817,6 @@ impl Viewer {
             self.hold_zoom_or_wait(held_before);
         }
         self.rested = false;
-    }
-
-    fn displayed_held_view(&self) -> Option<&HeldView> {
-        let doc = self.document.as_ref()?;
-        self.page_turn_hold
-            .as_ref()
-            .filter(|h| h.interactive())
-            .and_then(|h| h.frame.view.as_ref())
-            .filter(|v| v.document_id == doc.id)
     }
 
     fn zoom_hold_before(&self) -> Option<&HeldBefore> {
@@ -5716,17 +5693,6 @@ impl Viewer {
             self.zoom_waiting_sharp = false;
             self.last_complete_frame = (!frame.images.is_empty()).then(|| HeldFrame {
                 document_id: doc_id,
-                view: self.geometry.clone().map(|geometry| HeldView {
-                    document_id: doc_id,
-                    page: self.page,
-                    zoom: self.zoom,
-                    zoom_scale: self.scale(self.viewport),
-                    geometry,
-                    scroll: self.scroll,
-                    rotation: self.rotation,
-                    continuous: self.continuous,
-                    view_mode: self.view_mode,
-                }),
                 zoom: frame.zoom,
                 scale_factor,
                 origin: self.origin,
@@ -13583,7 +13549,6 @@ mod tests {
             let doc_id = viewer.document.as_ref().unwrap().id;
             viewer.last_complete_frame = Some(HeldFrame {
                 document_id: doc_id,
-                view: None,
                 zoom: 1.0,
                 scale_factor: 1.0,
                 origin: (0.0, 0.0),
@@ -13602,7 +13567,6 @@ mod tests {
             viewer.clear_page_turn_hold();
             viewer.last_complete_frame = Some(HeldFrame {
                 document_id: doc_id,
-                view: None,
                 zoom: 1.0,
                 scale_factor: 1.0,
                 origin: (0.0, 0.0),
