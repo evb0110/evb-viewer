@@ -700,12 +700,6 @@ pub fn detect(
     }
 }
 
-// The engine still serves the other client. Exercise its wire format in interoperability tests.
-#[cfg(test)]
-pub use preview_fixture::*;
-#[cfg(test)]
-mod preview_fixture;
-
 /// `SCAN_CLEANUP_SUMMARY_SCHEMA`: what a run reports about its output.
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1029,18 +1023,6 @@ mod tests {
     }
 
     #[test]
-    fn a_preview_without_records_says_detection_is_open() {
-        let job = preview_job(&Options::default(), None, 3, "raw");
-        assert_eq!(
-            job,
-            json!({"kind": "scan-convert", "options": {
-                "settings": Options::default().engine_settings(), "preview": 3, "previewStage": "raw",
-                "detection": false, "review": {"layoutDetectionComplete": false},
-            }})
-        );
-    }
-
-    #[test]
     fn records_read_their_table_and_refuse_a_wrong_page() {
         let dir = std::env::temp_dir().join(format!("evb-scan-records-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1181,129 +1163,6 @@ mod tests {
         assert_eq!(entry.half, Half::Full);
     }
 
-    fn ink_bounds(img: &image::RgbaImage) -> Option<(u32, u32, u32, u32)> {
-        let (mut min_x, mut min_y, mut max_x, mut max_y) = (u32::MAX, u32::MAX, 0, 0);
-        for (x, y, px) in img.enumerate_pixels() {
-            if px[0] < 200 || px[1] < 200 || px[2] < 200 {
-                min_x = min_x.min(x);
-                min_y = min_y.min(y);
-                max_x = max_x.max(x);
-                max_y = max_y.max(y);
-            }
-        }
-        (min_x <= max_x).then_some((min_x, min_y, max_x, max_y))
-    }
-
-    #[test]
-    fn composed_scales_matched_canvas_without_clipping_right_or_bottom_edge() {
-        // Intrinsic raster 800x1000 scaled onto a 600x800 matched canvas with 50px margins
-        // (matchedCanvasContentWidthPx = 500, matchedCanvasContentHeightPx = 700).
-        let mut raw = image::RgbaImage::from_pixel(800, 1000, image::Rgba([255, 255, 255, 255]));
-        // Draw dark ink markers near all four edges, including x = 760..792 near the right edge.
-        for y in 20..980 {
-            for x in 16..40 {
-                raw.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
-            }
-            for x in 760..792 {
-                raw.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
-            }
-        }
-        let output = PreviewOutput {
-            metadata: json!({
-                "half": "right",
-                "outputMode": "bw",
-                "outputWidthPx": 800,
-                "outputHeightPx": 1000,
-                "intrinsicRasterWidthPx": 800,
-                "intrinsicRasterHeightPx": 1000,
-                "canvasWidthPx": 600,
-                "canvasHeightPx": 800,
-                "matchedCanvasContentWidthPx": 500,
-                "matchedCanvasContentHeightPx": 700,
-                "placementOffsetXPx": 50,
-                "placementOffsetYPx": 50,
-            }),
-            image: raw,
-        };
-        let composed = output.composed();
-        assert_eq!(composed.dimensions(), (600, 800));
-        let (min_x, min_y, max_x, max_y) = ink_bounds(&composed).expect("ink visible");
-        // Expected on canvas: x in [50 + 16*0.625, 50 + 792*0.625] = [60, 545],
-        // y in [50 + 20*0.7, 50 + 980*0.7] = [64, 736].
-        assert!((min_x as i32 - 60).abs() <= 2, "min_x={min_x}");
-        assert!((max_x as i32 - 545).abs() <= 2, "max_x={max_x}");
-        assert!((min_y as i32 - 64).abs() <= 2, "min_y={min_y}");
-        assert!((max_y as i32 - 736).abs() <= 2, "max_y={max_y}");
-        // Right margin [555..600) must remain white, and right-edge marker must not be clipped.
-        for x in 555..600 {
-            assert_eq!(composed.get_pixel(x, 400)[0], 255, "margin polluted at {x}");
-        }
-        // Matches written PDF normalized placement (50/600, 50/800, 500/600, 700/800).
-        let (nx, ny, nw, nh) = output.placement().normalized_content_rect();
-        assert!((nx - 50.0 / 600.0).abs() < 1e-6);
-        assert!((ny - 50.0 / 800.0).abs() < 1e-6);
-        assert!((nw - 500.0 / 600.0).abs() < 1e-6);
-        assert!((nh - 700.0 / 800.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn composed_applies_intrinsic_overflow_and_fold_clip() {
-        // 400x400 intrinsic raster scaled to 200x200 on a 180x180 canvas, with intrinsic overflow
-        // shifting origin negative (-30, -25) and fold clipping 20px on the left and 30px on right.
-        let mut raw = image::RgbaImage::from_pixel(400, 400, image::Rgba([255, 255, 255, 255]));
-        // Fill entire intrinsic raster with dark ink so we can verify exact visible canvas bounds.
-        for y in 0..400 {
-            for x in 0..400 {
-                raw.put_pixel(x, y, image::Rgba([20, 20, 20, 255]));
-            }
-        }
-        let output = PreviewOutput {
-            metadata: json!({
-                "half": "left",
-                "outputMode": "bw",
-                "outputWidthPx": 400,
-                "outputHeightPx": 400,
-                "intrinsicRasterWidthPx": 400,
-                "intrinsicRasterHeightPx": 400,
-                "canvasWidthPx": 180,
-                "canvasHeightPx": 180,
-                "matchedCanvasContentWidthPx": 200,
-                "matchedCanvasContentHeightPx": 200,
-                "placementOffsetXPx": 10,
-                "placementOffsetYPx": 5,
-                "matchedCanvasIntrinsicOverflowLeftPx": 40,
-                "matchedCanvasIntrinsicOverflowTopPx": 30,
-                "foldClipLeftPx": 20,
-                "foldClipRightPx": 30,
-            }),
-            image: raw,
-        };
-        let composed = output.composed();
-        assert_eq!(composed.dimensions(), (180, 180));
-        // Left edge of placed image is 10 - 40 = -30, plus 20px fold clip => starts at -10 (clamped to 0).
-        // Right edge is -30 + 200 - 30 = 140 => ink ends at x = 139, columns [140..180) are white.
-        // Top edge is 5 - 30 = -25 (clamped to 0); bottom edge is -25 + 200 = 175 => rows [175..180) are white.
-        let (min_x, min_y, max_x, max_y) = ink_bounds(&composed).expect("ink visible");
-        assert_eq!(min_x, 0);
-        assert_eq!(min_y, 0);
-        assert!((max_x as i32 - 139).abs() <= 1, "max_x={max_x}");
-        assert!((max_y as i32 - 174).abs() <= 1, "max_y={max_y}");
-        // Also check fold-clip on left when visible inside canvas (no negative overflow).
-        let mut right_meta = output.metadata.clone();
-        right_meta["placementOffsetXPx"] = json!(15);
-        right_meta["matchedCanvasIntrinsicOverflowLeftPx"] = json!(0);
-        right_meta["foldClipLeftPx"] = json!(25);
-        right_meta["foldClipRightPx"] = json!(0);
-        let right_out = PreviewOutput {
-            metadata: right_meta,
-            image: output.image,
-        };
-        let right_composed = right_out.composed();
-        let (rmin_x, _, _, _) = ink_bounds(&right_composed).expect("ink visible");
-        // Starts at 15 + 25 = 40.
-        assert!((rmin_x as i32 - 40).abs() <= 1, "rmin_x={rmin_x}");
-    }
-
     #[test]
     fn matched_size_signature_changes_after_manual_crop_or_exclusion() {
         let options = Options::default();
@@ -1425,7 +1284,7 @@ mod tests {
     }
 
     #[test]
-    fn a_preview_sends_the_matched_size_only_under_the_settings_it_was_measured_with() {
+    fn conversion_sends_the_matched_size_only_under_the_settings_it_was_measured_with() {
         let dir = tempfile::tempdir().unwrap();
         let basis = Basis {
             input: "book.pdf".into(),
@@ -1448,9 +1307,7 @@ mod tests {
             Records::for_test(dir.path(), basis, options.detection_signature(), Vec::new())
                 .with_matched_size_review(&options, measured(400.3, None));
         let sent = |options: &Options| {
-            preview_job(options, Some(&records), 2, "cleaned")["options"]["review"]
-                ["matchedPageSize"]
-                .clone()
+            convert_job(options, &records, None)["options"]["review"]["matchedPageSize"].clone()
         };
         assert_eq!(
             sent(&options),

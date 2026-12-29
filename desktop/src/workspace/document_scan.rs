@@ -5595,25 +5595,15 @@ mod tests {
             copy_of: None,
             generation: 0,
         };
-        let supervisor = jobs::app().unwrap();
         let raw_opts = Options::default();
         sizes
             .pages
             .iter()
             .enumerate()
             .map(|(idx, page)| {
-                let img = job::preview_raw(
-                    &supervisor,
-                    1,
-                    &job::PreviewRequest {
-                        basis: &basis,
-                        options: &raw_opts,
-                        records: None,
-                        page: idx as u32 + 1,
-                    },
-                    &jobs::Stop::default(),
-                )
-                .unwrap();
+                let img =
+                    crate::scan::process_tests::preview(&basis, &raw_opts, None, idx as u32 + 1)
+                        .original;
                 ((page.width_points, page.height_points), img.into_raw())
             })
             .collect()
@@ -5739,8 +5729,7 @@ mod tests {
             )
             .unwrap();
             let page = records.page(1).unwrap();
-            let preview =
-                job::preview(&supervisor, 1, &basis, &options, Some(&records), 1, &stop).unwrap();
+            let preview = crate::scan::process_tests::preview(&basis, &options, Some(&records), 1);
             assert_eq!(preview.outputs.len(), 2);
             let images = preview
                 .outputs

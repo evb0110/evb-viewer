@@ -39,17 +39,124 @@ fn detect(basis: &Basis, options: &Options) -> Records {
     records
 }
 
-fn preview(basis: &Basis, options: &Options, records: Option<&Records>, page: u32) -> job::Preview {
-    job::preview(
-        &jobs::app().unwrap(),
-        1,
-        basis,
-        options,
-        records,
-        page,
-        &Stop::default(),
-    )
-    .unwrap_or_else(|error| panic!("preview failed: {error:?}"))
+// Compare the other client's engine response with a freshly written PDF.
+// A single request returns the source PNG followed by the cleaned images.
+pub(crate) struct Preview {
+    pub(crate) original: image::RgbaImage,
+    pub(crate) outputs: Vec<PreviewOutput>,
+}
+
+pub(crate) struct PreviewOutput {
+    metadata: serde_json::Value,
+    pub(crate) image: image::RgbaImage,
+}
+
+impl PreviewOutput {
+    fn half(&self) -> Half {
+        self.metadata["half"]
+            .as_str()
+            .and_then(Half::parse)
+            .unwrap_or(Half::Full)
+    }
+
+    // The wire images are unplaced. Apply the reported offsets and fold clips
+    // independently of the PDF writer before comparing edges and ink positions.
+    fn composed(&self) -> image::RgbaImage {
+        let field = |key: &str| self.metadata[key].as_f64().unwrap_or(0.);
+        let dim = |key: &str, fallback: f64| {
+            self.metadata[key]
+                .as_f64()
+                .filter(|v| *v >= 1.)
+                .unwrap_or(fallback)
+        };
+        let (w, h) = (
+            f64::from(self.image.width()),
+            f64::from(self.image.height()),
+        );
+        let mut canvas = image::RgbaImage::from_pixel(
+            dim("canvasWidthPx", w).round() as u32,
+            dim("canvasHeightPx", h).round() as u32,
+            image::Rgba([255; 4]),
+        );
+        let width = dim("outputWidthPx", w);
+        let height = dim("outputHeightPx", h);
+        let content = dim("matchedCanvasContentWidthPx", width);
+        let tw = (width * content / dim("intrinsicRasterWidthPx", width))
+            .round()
+            .max(1.) as u32;
+        let th = (height * dim("matchedCanvasContentHeightPx", height)
+            / dim("intrinsicRasterHeightPx", height))
+        .round()
+        .max(1.) as u32;
+        let raster =
+            image::imageops::resize(&self.image, tw, th, image::imageops::FilterType::Triangle);
+        let clip = |key| (field(key) / content * f64::from(tw)).round() as u32;
+        let left = clip("foldClipLeftPx");
+        let right = tw.saturating_sub(clip("foldClipRightPx"));
+        if left < right {
+            let visible = image::GenericImageView::view(&raster, left, 0, right - left, th);
+            let x = field("placementOffsetXPx") - field("matchedCanvasIntrinsicOverflowLeftPx");
+            let y = field("placementOffsetYPx") - field("matchedCanvasIntrinsicOverflowTopPx");
+            image::imageops::overlay(
+                &mut canvas,
+                &*visible,
+                x.round() as i64 + i64::from(left),
+                y.round() as i64,
+            );
+        }
+        canvas
+    }
+}
+
+pub(crate) fn preview(
+    basis: &Basis,
+    options: &Options,
+    records: Option<&Records>,
+    page: u32,
+) -> Preview {
+    use serde_json::json;
+    let mut inputs = vec![basis.input.clone()];
+    let mut job = if let Some(records) = records {
+        assert!(records.fits(basis, options));
+        inputs.push(records.path().to_owned());
+        job::convert_job(options, records, None)
+    } else {
+        json!({"kind":"scan-convert","options":{"settings":options.engine_settings(),"previewStage":"raw","detection":false,"review":{"layoutDetectionComplete":false}}})
+    };
+    job["options"]["preview"] = json!(page);
+    let (file, report) = jobs::app()
+        .unwrap()
+        .run_short(
+            jobs::Spec {
+                owner: 1,
+                job,
+                inputs,
+                storage: jobs::Storage::Scratch,
+            },
+            &Stop::default(),
+        )
+        .unwrap();
+    let file = file.unwrap();
+    let bytes = std::fs::read(&file.path).unwrap();
+    let mut rest = bytes.as_slice();
+    let mut decode = |length: &serde_json::Value| {
+        let (image, next) = rest.split_at(length.as_u64().unwrap() as usize);
+        rest = next;
+        image::load_from_memory(image).unwrap().into_rgba8()
+    };
+    let preview = &report["preview"];
+    let original = decode(&preview["rawLength"]);
+    let outputs = preview["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| PreviewOutput {
+            image: decode(&row["length"]),
+            metadata: row["metadata"].clone(),
+        })
+        .collect();
+    assert!(rest.is_empty());
+    Preview { original, outputs }
 }
 
 fn px(metadata: &serde_json::Value, key: &str) -> f64 {
@@ -116,7 +223,6 @@ fn detection_reads_every_page_and_the_preview_uses_its_records() {
         );
     }
     let shown = preview(&basis, &options, Some(&records), 1);
-    assert!(shown.detected);
     assert!(shown.original.width() > 100 && shown.original.height() > 100);
     assert!(!shown.outputs.is_empty());
     for output in &shown.outputs {
@@ -131,8 +237,6 @@ fn detection_reads_every_page_and_the_preview_uses_its_records() {
     let mut forced = options.clone();
     forced.layout_mode = LayoutMode::ForceSingle;
     assert!(!records.fits(&basis, &forced));
-    let provisional = preview(&basis, &forced, Some(&records), 1);
-    assert!(!provisional.detected);
     // A new generation of the same file is other bytes.
     let next = Basis {
         generation: 1,
@@ -1461,23 +1565,11 @@ fn matched_canvas_preview_matches_written_pdf_pages() {
         file_revision: None,
         copy_of: None,
     };
-    let supervisor = jobs::app().unwrap();
     let raw_opts = Options::default();
     for (index, output) in shown.outputs.iter().enumerate() {
         let composed = output.composed();
         let written_page = 7 + index as u32;
-        let rendered_written = job::preview_raw(
-            &supervisor,
-            1,
-            &job::PreviewRequest {
-                basis: &written_basis,
-                options: &raw_opts,
-                records: None,
-                page: written_page,
-            },
-            &Stop::default(),
-        )
-        .unwrap();
+        let rendered_written = preview(&written_basis, &raw_opts, None, written_page).original;
         let preview_aspect = f64::from(composed.width()) / f64::from(composed.height());
         let written_aspect =
             f64::from(rendered_written.width()) / f64::from(rendered_written.height());
