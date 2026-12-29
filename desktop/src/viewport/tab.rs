@@ -1842,7 +1842,7 @@ impl Viewer {
             };
             let doc = owner.read(cx);
             (rev != document.revision || doc.changed_on_disk(&document.grant))
-                && !(doc.shows(&document.grant) && doc.matches_content(&document.grant, digests))
+                && !(doc.shows(&document.grant) && doc.matches_content(digests))
         });
         let mut replaced_all_key = None;
         if replaced {

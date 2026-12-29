@@ -1819,22 +1819,23 @@ impl Viewer {
 
     fn opened(&mut self, id: u64, opened: Result<Opened, Error>, cx: &mut Context<Self>) {
         use crate::workspace::session;
-        let candidate = match opened {
+        let (source, check) = match opened {
             Ok(candidate)
                 if id == self.next_document
                     && self.implicit_open()
                     && candidate.lease.is_none()
                     && !candidate.grant.is_djvu()
                     // A new linked view can already prove its owner by the admitted grant.
-                    && !self.joins_admitted_owner(candidate.grant(), cx)
-                    && session::needs_comparison(candidate.grant(), cx) =>
+                    && !self.joins_admitted_owner(candidate.grant(), cx) =>
             {
-                candidate
+                let source = candidate.source.clone();
+                match session::compare_opening(candidate, cx) {
+                    Ok(check) => (source, check),
+                    Err(candidate) => return self.finish_opened(id, Ok(*candidate), None, cx),
+                }
             }
             other => return self.finish_opened(id, other, None, cx),
         };
-        let source = candidate.source.clone();
-        let check = session::compare_opening(candidate, cx);
         cx.spawn(async move |this, cx| {
             let result = check.await;
             let _ = this.update(cx, |viewer, cx| match result {

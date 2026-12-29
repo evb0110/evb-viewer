@@ -6070,6 +6070,79 @@ fn reopen_proof_checks_a_saved_owner_without_a_grant(cx: &mut gpui::TestAppConte
 }
 
 #[gpui::test]
+fn reopen_sampled_file_reloads_when_bytes_between_samples_change(cx: &mut gpui::TestAppContext) {
+    use crate::store::witness;
+    use std::io::{Seek, SeekFrom, Write};
+
+    let root = crate::store::testing::scratch("reopen-sampled-gap");
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    // 12 MiB sparse file: sample block 0 is [0, 64 KiB) and block 1 starts near 194 KiB,
+    // leaving 128 KiB strictly between sampled blocks.
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(12 << 20)
+        .unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let seed = Seed::opened(Ok(cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(path.clone(), page)));
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    for _ in 0..3 {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.run_until_parked();
+    }
+    let owner = front_document(handle, &mut view).1;
+    let sample_before =
+        crate::pilot_edit::sample_file(&mut std::fs::File::open(&path).unwrap()).unwrap();
+    view.update(|_, cx| {
+        owner.update(cx, |doc, _| {
+            let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+            edits.remember_sample(0);
+            doc.edits = Some(edits);
+        });
+    });
+
+    // Modify one byte between sampled blocks, restore mtime so fact matches while ctime moves.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let fact = witness::path_fact(&path).unwrap();
+    let approval = witness::approval(&path).unwrap();
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let mut file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.seek(SeekFrom::Start(128 * 1024)).unwrap();
+    file.write_all(&[0x5a]).unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+
+    assert_eq!(witness::path_fact(&path).unwrap(), fact);
+    assert_ne!(witness::approval(&path).unwrap(), approval);
+    assert_eq!(
+        crate::pilot_edit::sample_file(&mut std::fs::File::open(&path).unwrap()).unwrap(),
+        sample_before
+    );
+
+    // Sample-only openings must stay out of reopen_check and reload instead of reusing old pages.
+    let probe_grant = Grant::acquire(path.clone()).unwrap();
+    assert!(view.read(|cx| owner.read(cx).reopen_check(&probe_grant).is_none()));
+    present_path(&path, None, &mut view);
+    assert_ne!(front_document(handle, &mut view).1, owner);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn opening_a_rewritten_busy_file_does_not_fail_a_save(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("open-busy", &["book.pdf"], cx);
     let owner = front_document(handle, &mut view).1;

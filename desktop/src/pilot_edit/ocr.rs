@@ -64,15 +64,7 @@ impl OcrBasis {
         let fact = seen.fact();
         let (length, _) = witness::size_and_mtime(fact).ok_or_else(changed)?;
         let retimed = Some(seen.approval()) != self.admitted.as_deref();
-        // Another size or date at selection needs a whole opening witness: a sample cannot tell
-        // us what the original pages contained. The change time alone also moves when macOS
-        // writes the date of the last use just after a file opened, so there the sample decides.
-        let original = self.opened.content.get();
         let trusted_opening = self.opened.trusted(seen.approval());
-        let different_opening = match &self.opened.approval {
-            Some(opened) => !witness::same(Some(opened.fact()), Some(fact)),
-            None => retimed,
-        };
         // A weak opening clock can miss a same-tick rewrite outside a large PDF's sample.
         let full = |e: &std::io::Error| {
             matches!(
@@ -109,21 +101,20 @@ impl OcrBasis {
         if !copied {
             return no_room();
         }
-        if std::fs::metadata(path)?.len() != length || (original.is_none() && different_opening) {
+        if std::fs::metadata(path)?.len() != length {
             return Err(changed());
         }
-        if let Some(expected) = original
-            && !trusted_opening
-            && witness::content_of_path(path, length)? != *expected
-        {
-            return Err(changed());
-        }
-        if original.is_none()
-            && !trusted_opening
-            && let Some(sample) = self.opened.sample.get()
-            && super::sample(path)? != *sample
-        {
-            return Err(changed());
+        if !trusted_opening {
+            let same_fact = self.opened.approval.as_ref().map_or(!retimed, |opened| {
+                witness::same(Some(opened.fact()), Some(fact))
+            });
+            if !self
+                .opened
+                .check_opening(&mut std::fs::File::open(path)?, None, None)?
+                .holds(same_fact)
+            {
+                return Err(changed());
+            }
         }
         let pin = self.pinned.get_or_init(|| Pinned {
             copy: scratch,
