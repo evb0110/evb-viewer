@@ -403,7 +403,7 @@ impl Viewer {
         }
         self.document
             .as_ref()
-            .is_some_and(|doc| doc.text.dragging())
+            .is_some_and(|doc| doc.text.dragging() && doc.text.pressed_link().is_none())
             .then_some(CursorStyle::IBeam)
     }
 
