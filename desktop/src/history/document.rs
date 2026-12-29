@@ -277,6 +277,7 @@ impl DocumentHistory {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn update(&mut self, id: &str, patch: Map<String, Value>, now: i64) -> Result<(), Error> {
         let command = self.annotations.update(id, patch, now)?;
         self.record(command);
@@ -556,15 +557,18 @@ impl DocumentHistory {
         changed
     }
 
+    #[cfg(test)]
     pub fn undo(&mut self) -> bool {
         self.step(Direction::Undo)
     }
 
+    #[cfg(test)]
     pub fn redo(&mut self) -> bool {
         self.step(Direction::Redo)
     }
 
     /// Drops the whole timeline, as reopening the document does.
+    #[cfg(test)]
     pub fn reset(&mut self) {
         let discarded = self.ledger.reset();
         self.release(discarded);

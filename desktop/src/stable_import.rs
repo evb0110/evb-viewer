@@ -15,7 +15,7 @@ use crate::{
     assistant::{consent, providers::store::accent},
     bounded_json,
     ocr::registry,
-    profile_inspect, scan,
+    scan,
     shell::{
         catalog::LANGUAGES,
         settings::{
@@ -1647,6 +1647,22 @@ fn sanitize_provider_instance(raw: &Value) -> Option<(String, Value, bool)> {
     Some((id.to_owned(), Value::Object(clean), customized))
 }
 
+/// Validates Stable's `assistant/providers.json` top-level object and version (`== 1`).
+fn validate_stable_providers(value: &Value) -> Option<&Vec<Value>> {
+    let record = value.as_object()?;
+    if record.get("version").and_then(Value::as_f64) != Some(1.0) {
+        return None;
+    }
+    record.get("instances").and_then(Value::as_array)
+}
+
+fn is_language_code(code: &str) -> bool {
+    !code.is_empty()
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
 fn import_assistant_providers(stable_dir: &Path, next_dir: &Path) -> StepResult {
     let stable_path = stable_dir.join("assistant").join("providers.json");
     let bytes = match read_stable_file(&stable_path, MAX_JSON_BYTES) {
@@ -1659,7 +1675,7 @@ fn import_assistant_providers(stable_dir: &Path, next_dir: &Path) -> StepResult 
         Ok(value) => value,
         Err(_) => return StepResult::Refused,
     };
-    let Some(stable_instances) = profile_inspect::validate_stable_providers(&parsed) else {
+    let Some(stable_instances) = validate_stable_providers(&parsed) else {
         return StepResult::Refused;
     };
 
@@ -1675,7 +1691,7 @@ fn import_assistant_providers(stable_dir: &Path, next_dir: &Path) -> StepResult 
     let mut next_value = match read_next_json(&next_path) {
         ReadNextJson::Missing => json!({ "version": 1, "instances": [] }),
         ReadNextJson::Ok(value) => {
-            if profile_inspect::validate_stable_providers(&value).is_none() {
+            if validate_stable_providers(&value).is_none() {
                 return StepResult::Refused;
             }
             value
@@ -1864,7 +1880,7 @@ fn clean_import_temps(next_tess: &Path, known: impl Fn(&str) -> bool) {
             continue;
         };
         let id = id.as_bytes();
-        if !profile_inspect::is_language_code(code)
+        if !is_language_code(code)
             || !known(code)
             || id.len() != 36
             || id[14] != b'4'
@@ -1919,7 +1935,7 @@ fn import_ocr_models_with_pins(
         let Some(code) = name_str.strip_suffix(".traineddata") else {
             continue;
         };
-        if !profile_inspect::is_language_code(code) {
+        if !is_language_code(code) {
             continue;
         }
         let Some((expected_bytes, expected_sha256)) = lookup_pin(code) else {

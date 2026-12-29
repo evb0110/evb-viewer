@@ -1,4 +1,3 @@
-#![allow(dead_code)] // Shared UI primitive for Tracks D, H, J, and K.
 //! Determinate and indeterminate progress bar: Stable's `AppProgressBar`
 //! (`inline` pill bar and `edge` 2 px hairline bar, light and dark).
 //!
@@ -32,7 +31,6 @@ pub struct ProgressBar {
     label: SharedString,
     value: Option<f32>,
     variant: ProgressBarVariant,
-    width: Option<Pixels>,
 }
 
 impl ProgressBar {
@@ -42,7 +40,6 @@ impl ProgressBar {
             label: label.into(),
             value: None,
             variant: ProgressBarVariant::Inline,
-            width: None,
         }
     }
 
@@ -54,11 +51,6 @@ impl ProgressBar {
 
     pub fn variant(mut self, variant: ProgressBarVariant) -> Self {
         self.variant = variant;
-        self
-    }
-
-    pub fn width(mut self, width: Pixels) -> Self {
-        self.width = Some(width);
         self
     }
 }
@@ -146,8 +138,7 @@ impl RenderOnce for ProgressBar {
             })
             .relative()
             .overflow_hidden()
-            .when_some(self.width, |el, w| el.w(w))
-            .when(self.width.is_none(), |el| el.w_full())
+            .w_full()
             .h(height)
             .rounded(radius)
             .when(!sweeps, |bar| bar.bg(track_bg))
