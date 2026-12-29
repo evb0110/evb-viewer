@@ -1961,7 +1961,7 @@ impl Viewer {
         let cursor = active_row.and_then(|active| scope_rows.iter().position(|row| *row == active));
         let mut scope = ui::RadioGroup::new(
             "output-scope-group",
-            s.text(if print || split {
+            s.text(if print || split || d.layout.combine {
                 "print.scopeLabel"
             } else {
                 "export.scopeLabel"

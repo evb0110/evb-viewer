@@ -245,7 +245,8 @@ impl PageMap {
         if !self.moved.is_empty() {
             return self.moved.clone();
         }
-        if self.next_count() >= self.previous {
+        // The halves of a split page join again in the page they came from.
+        if self.next_count() >= self.previous || !self.touched.is_empty() {
             return self
                 .not_as_before()
                 .into_iter()
@@ -334,6 +335,9 @@ mod tests {
         let moved = PageMap::move_pages(8, &[2, 3, 4], 6).unwrap();
         assert_eq!(moved.outcome(), [3, 4, 5]);
         assert_eq!(moved.invert().outcome(), [2, 3, 4]);
+        let split = PageMap::split(4, &[1, 2]).unwrap();
+        assert_eq!(split.outcome(), [1, 2, 3, 4]);
+        assert_eq!(split.invert().outcome(), [1, 2]);
     }
 
     #[test]
