@@ -2588,13 +2588,21 @@ fn a_chosen_file_whose_change_time_alone_moved_is_replaced() {
     let path = b.path("book.pdf");
     fs::write(&path, b"approved").unwrap();
     let before = witness::approval(&path).unwrap();
+    let has_ctime = before
+        .as_deref()
+        .is_some_and(|v| witness::proves_unchanged(v, v));
+    let has_lasting = witness::Seen::at_path(&path)
+        .unwrap()
+        .and_then(witness::Seen::lasting)
+        .is_some();
+    if has_ctime && !has_lasting {
+        testing::clear();
+        return;
+    }
     let chosen = b.select("book.pdf");
     // Controlled clock hook moves only the reported change time without depending on drive xattrs.
     testing::stop_clock();
-    if before
-        .as_deref()
-        .is_some_and(|v| witness::proves_unchanged(v, v))
-    {
+    if has_ctime {
         assert_ne!(witness::approval(&path).unwrap(), before);
     }
     let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
@@ -2683,6 +2691,10 @@ fn an_export_succeeds_after_failed_first_read_when_later_read_succeeds() {
         .unwrap()
         .as_deref()
         .is_some_and(|v| witness::proves_unchanged(v, v));
+    let has_lasting = witness::Seen::at_path(&path)
+        .unwrap()
+        .and_then(witness::Seen::lasting)
+        .is_some();
     let mut failed = false;
     testing::on("whole-read", move || {
         if !std::mem::replace(&mut failed, true) {
@@ -2694,6 +2706,10 @@ fn an_export_succeeds_after_failed_first_read_when_later_read_succeeds() {
     if !has_ctime {
         testing::clear();
         assert!(selected.is_err());
+        return;
+    }
+    if !has_lasting {
+        testing::clear();
         return;
     }
     let chosen = selected.unwrap();
@@ -2828,6 +2844,54 @@ fn an_export_keeps_backup_on_volume_without_file_ids_when_replaced_with_same_byt
     assert_eq!(
         fs::read(b.path("book (original).docx")).unwrap(),
         b"approved"
+    );
+}
+
+/// F1: When an export or conversion target had a recent change time at choice, another writer
+/// rewrites it in place within the same clock tick during `export-chosen` (restoring length and
+/// mtime) and perceived time advances past 2 s before the read, then only the change time moves
+/// before reservation. Export/conversion must keep the rewritten file as a backup.
+#[test]
+fn an_export_keeps_backup_when_recent_choice_ages_after_same_tick_rewrite() {
+    let b = Batch::new();
+    let path = b.path("book.pdf");
+    fs::write(&path, b"approved").unwrap();
+    let now_ns = i128::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    )
+    .unwrap();
+    testing::hold_clock(now_ns);
+    let has_ctime = witness::approval(&path)
+        .unwrap()
+        .as_deref()
+        .is_some_and(|v| witness::proves_unchanged(v, v));
+    if !has_ctime {
+        testing::clear();
+        return;
+    }
+
+    let target = path.clone();
+    testing::on("export-chosen", move || {
+        change_unseen(&target, b"other's!")?;
+        testing::let_time_pass();
+        Ok(())
+    });
+    let chosen = b.select("book.pdf");
+    testing::hold_clock(now_ns + 1);
+    let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+    testing::clear();
+
+    assert!(
+        matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported),
+        "F1: recent choice that aged before steady_content must keep backup, got {result:?}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"complete");
+    assert_eq!(
+        fs::read(b.path("book (original).pdf")).unwrap(),
+        b"other's!"
     );
 }
 

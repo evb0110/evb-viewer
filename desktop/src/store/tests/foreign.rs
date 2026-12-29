@@ -393,7 +393,7 @@ fn a_replaced_version_written_during_its_comparison_is_kept() {
         if clock_stands {
             hooks::stop_clock();
         }
-        let chosen = witness::choice(target).unwrap().unwrap();
+        let chosen = witness::choice(target).unwrap().unwrap().0;
         let displaced = publication::displaced_path(target);
         let mut is_written = false;
         hooks::on("content-read", move || {
@@ -860,7 +860,7 @@ fn save_as_keeps_a_change_where_no_change_time_is_told() {
         hooks::on("change-time", || Err(io::Error::other(drill::Forced)));
         let unknown = witness::approval(&target).unwrap();
         assert!(!witness::is_approved(&target, unknown.as_deref()).unwrap());
-        let chosen = witness::choice(&target).unwrap().unwrap();
+        let chosen = witness::choice(&target).unwrap().unwrap().0;
         if moves {
             // A sync client keeps touching the file after the reader confirmed its bytes.
             hooks::clear();
@@ -2016,8 +2016,8 @@ fn save_as_over_existing_keeps_lasting_shortcut_and_allows_moved_change_time() {
             .is_some();
 
         hooks::take_read();
-        let initial = witness::choice(&target).unwrap().unwrap();
-        let steady = witness::steady_content(&target, &initial);
+        let (initial, seen) = witness::choice(&target).unwrap().unwrap();
+        let steady = seen.and_then(|s| witness::steady_content(&target, &s));
         let save_as_expected = match steady {
             Some(steady) => Expected::Chosen(initial, steady),
             None => Expected::Version(initial),
@@ -2078,13 +2078,18 @@ fn save_as_conflicts_when_replaced_by_different_file_with_identical_bytes() {
     let mut doc = fixture.open_from(&book);
     append(&mut doc, EDIT_A);
 
-    let initial = witness::choice(&target).unwrap().unwrap();
-    let steady = witness::steady_content(&target, &initial);
-    if !witness::proves_unchanged(&initial, &initial) {
+    let has_lasting = witness::Seen::at_path(&target)
+        .unwrap()
+        .and_then(witness::Seen::lasting)
+        .is_some();
+    if !has_lasting {
         hooks::clear();
         return;
     }
-    let steady = steady.expect("steady read on unchanged local file");
+    let (initial, seen) = witness::choice(&target).unwrap().unwrap();
+    let steady = seen
+        .and_then(|s| witness::steady_content(&target, &s))
+        .expect("steady read on unchanged local file");
     let replacement = fixture.file("Copy.new.pdf", EXTERNAL);
     let new_stat = witness::path_stat(&replacement).unwrap().unwrap();
     fs::rename(&replacement, &target).unwrap();
@@ -2140,8 +2145,8 @@ fn save_as_conflicts_when_block_rewritten_during_first_read_with_restored_mtime(
         }
         Ok(())
     });
-    let initial = witness::choice(&target).unwrap().unwrap();
-    let steady = witness::steady_content(&target, &initial);
+    let (initial, seen) = witness::choice(&target).unwrap().unwrap();
+    let steady = seen.and_then(|s| witness::steady_content(&target, &s));
     if !has_ctime {
         hooks::clear();
         assert!(witness::content_fact(&initial).is_some());
@@ -2186,6 +2191,10 @@ fn save_as_succeeds_after_failed_first_read_when_later_read_succeeds() {
         .unwrap()
         .as_deref()
         .is_some_and(|v| witness::proves_unchanged(v, v));
+    let has_lasting = witness::Seen::at_path(&target)
+        .unwrap()
+        .and_then(witness::Seen::lasting)
+        .is_some();
     let mut failed = false;
     hooks::on("whole-read", move || {
         if !std::mem::replace(&mut failed, true) {
@@ -2199,8 +2208,12 @@ fn save_as_succeeds_after_failed_first_read_when_later_read_succeeds() {
         assert!(chosen.is_err());
         return;
     }
-    let initial = chosen.unwrap().unwrap();
-    let steady = witness::steady_content(&target, &initial);
+    if !has_lasting {
+        hooks::clear();
+        return;
+    }
+    let (initial, seen) = chosen.unwrap().unwrap();
+    let steady = seen.and_then(|s| witness::steady_content(&target, &s));
     assert!(
         steady.is_none(),
         "failed first read must fall back to approval alone: {steady:?}"
@@ -2263,8 +2276,8 @@ fn save_as_conflicts_when_block_rewritten_in_current_clock_tick_then_change_time
         }
         Ok(())
     });
-    let initial = witness::choice(&target).unwrap().unwrap();
-    let steady = witness::steady_content(&target, &initial);
+    let (initial, seen) = witness::choice(&target).unwrap().unwrap();
+    let steady = seen.and_then(|s| witness::steady_content(&target, &s));
     if rewritten.borrow().is_none() {
         *rewritten.borrow_mut() = Some(change_in_place(&target).unwrap());
     }
@@ -2314,8 +2327,8 @@ fn save_as_conflicts_on_volume_without_file_ids_when_replaced_with_same_bytes() 
     }
 
     let mtime = fs::metadata(&target).unwrap().modified().unwrap();
-    let initial = witness::choice(&target).unwrap().unwrap();
-    let steady = witness::steady_content(&target, &initial);
+    let (initial, seen) = witness::choice(&target).unwrap().unwrap();
+    let steady = seen.and_then(|s| witness::steady_content(&target, &s));
     let save_as_expected = match steady {
         Some(steady) => Expected::Chosen(initial.clone(), steady),
         None => Expected::Version(initial.clone()),

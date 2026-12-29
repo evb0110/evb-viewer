@@ -289,10 +289,19 @@ fn judge_by(
 /// version. The publish record then carries what a crash recovery needs to know the file by. An `approval`
 /// the file has left since, even with its size and time as they were, stays one that matches no file.
 pub fn with_content(destination: &Path, expected: Expected) -> io::Result<Expected> {
-    let (expected, chosen) = match expected {
-        Expected::Chosen(version, digest) => (Expected::Version(version), Some(digest)),
-        other => (other, None),
-    };
+    if let Expected::Chosen(version, digest) = expected {
+        if let Some(fact) = witness::approved_fact(&version)
+            && let Some(seen) = witness::Seen::at_path(destination)?.filter(|s| s.fact() == fact)
+        {
+            let known = format!("{fact} {digest}");
+            return Ok(if seen.proves(&version) {
+                Expected::Stamped(known, version)
+            } else {
+                Expected::Version(known)
+            });
+        }
+        return Ok(Expected::Version(version));
+    }
     let Expected::Version(version) = &expected else {
         return Ok(expected);
     };
@@ -300,18 +309,6 @@ pub fn with_content(destination: &Path, expected: Expected) -> io::Result<Expect
         return Ok(expected);
     }
     if let Some(fact) = witness::approved_fact(version) {
-        if let Some(digest) = chosen {
-            let Some(seen) = witness::Seen::at_path(destination)?.filter(|s| s.fact() == fact)
-            else {
-                return Ok(expected);
-            };
-            let known = format!("{fact} {digest}");
-            return Ok(if seen.proves(version) {
-                Expected::Stamped(known, version.clone())
-            } else {
-                Expected::Version(known)
-            });
-        }
         let is_approved = || witness::is_approved(destination, Some(version));
         if !is_approved()? {
             return Ok(expected);

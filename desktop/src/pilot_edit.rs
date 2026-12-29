@@ -1911,11 +1911,12 @@ pub struct OpenedFile {
 
 impl OpenedFile {
     pub fn open(path: &Path) -> Option<Self> {
+        let now = std::time::SystemTime::now();
         let file = File::open(path).ok()?;
         Some(Self {
             approval: witness::stat(&file)
                 .ok()
-                .map(|stat| witness::Seen::at(&file, &stat)),
+                .map(|stat| witness::Seen::at(&file, &stat, now)),
             real: store::fsio::resolve_destination(path).ok(),
             file: store::held::Held::new(file),
         })

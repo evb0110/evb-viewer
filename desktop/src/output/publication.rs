@@ -170,8 +170,8 @@ impl Destination {
         if inputs.iter().any(would_replace) {
             return Err(fsio::invalid("The output cannot replace its source"));
         }
-        let before = before.map(|before| {
-            let content = witness::steady_content(&path, &before);
+        let before = before.map(|(before, seen)| {
+            let content = seen.and_then(|s| witness::steady_content(&path, &s));
             (before, content)
         });
         Ok(Self { path, before })
@@ -464,18 +464,17 @@ impl Entry {
         let before = target
             .before
             .as_ref()
-            .and_then(|(chosen, _)| chosen.split(' ').next())
+            .and_then(|(c, _)| c.split(' ').next())
             .map(str::to_owned);
-        let approved = target.before.and_then(|(chosen, steady)| {
-            if let Some(content) = witness::content_fact(&chosen) {
-                Some(content.to_owned())
-            } else if steady.is_some() {
-                steady.filter(|_| witness::path_fact(&target.path).ok().flatten() == before)
-            } else {
-                witness::approved_content(&target.path, &chosen)
-                    .ok()
-                    .flatten()
-            }
+        let approved = target.before.and_then(|(chosen, steady)| match steady {
+            Some(s) => (witness::path_fact(&target.path).ok().flatten() == before).then_some(s),
+            None => witness::content_fact(&chosen)
+                .map(str::to_owned)
+                .or_else(|| {
+                    witness::approved_content(&target.path, &chosen)
+                        .ok()
+                        .flatten()
+                }),
         });
         Ok(Self {
             keep_visible: (),

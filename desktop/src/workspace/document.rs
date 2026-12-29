@@ -2004,8 +2004,8 @@ impl SharedDocument {
             } => (
                 Some(path.as_path()),
                 match (fact.clone(), content.clone()) {
-                    (Some(initial), Some(steady)) => Expected::Chosen(initial, steady),
-                    (Some(initial), None) => Expected::Version(initial),
+                    (Some(v), Some(d)) => Expected::Chosen(v, d),
+                    (Some(v), None) => Expected::Version(v),
                     (None, _) => Expected::Missing,
                 },
             ),

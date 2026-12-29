@@ -3097,26 +3097,27 @@ fn look_at_choice(
     use crate::store::reach;
     let asked = path.clone();
     let look = move || {
-        let initial = if changed.as_ref() == Some(&path) {
-            file_witness(&path, true)
+        let (fact, seen) = if changed.as_ref() == Some(&path) {
+            file_witness(&path, true).map(|w| w.map(|w| (w, None)))
         } else {
             witness::choice(&path)
-        };
-        // Asks the drive once more, so not on the window thread.
-        let fact = initial.map_err(|error| classify_save_as_choice_error(&path, error))?;
+        }
+        .map_err(|error| classify_save_as_choice_error(&path, error))?
+        .map_or((None, None), |(f, s)| (Some(f), s));
         // The question of the system was not about this file, so the chooser asks again.
         if fact.is_some() && witness::came_since(&path, closed) {
             return Err(Error::new("conflict", crate::store::replace::changed()));
         }
-        let content = fact.as_deref().and_then(|before| {
-            #[cfg(test)]
+        #[cfg(test)]
+        if fact.is_some() {
             let _ = crate::store::drill::point("save-as-choice-looked");
-            let skip = edits.as_ref().is_some_and(|e| e.knows_original(&path))
-                || crate::store::lease::is_free(&path).is_err();
-            (!skip)
-                .then(|| witness::steady_content(&path, before))
-                .flatten()
-        });
+        }
+        let content = seen
+            .filter(|_| {
+                !edits.as_ref().is_some_and(|e| e.knows_original(&path))
+                    && crate::store::lease::is_free(&path).is_ok()
+            })
+            .and_then(|s| witness::steady_content(&path, &s));
         Ok(Some(FailedSave::SaveAs {
             path,
             fact,

@@ -267,10 +267,11 @@ fn look<T>(
     path: &Path,
     read: &mut impl FnMut(&mut File, u64) -> io::Result<T>,
 ) -> io::Result<(Option<Look<T>>, bool)> {
+    let now = SystemTime::now();
     let mut file = File::open(path)?;
     let before = stat(&file)?;
     let at = Instant::now();
-    let seen = Seen::at(&file, &before);
+    let seen = Seen::at(&file, &before, now);
     let approval = &seen.approval;
     let found = read(&mut file, before.size)?;
     super::drill::point("content-read")?;
@@ -557,7 +558,7 @@ pub fn approval_of_file(file: &File) -> io::Result<String> {
 
 /// The `approval` of an open file whose `stat` was just read.
 pub(crate) fn open_approval(file: &File, stat: &Stat) -> (String, bool) {
-    let seen = Seen::at(file, stat);
+    let seen = Seen::at(file, stat, SystemTime::now());
     (seen.approval, seen.is_lasting)
 }
 
@@ -577,14 +578,15 @@ pub struct Seen {
 impl Seen {
     /// `None` when nothing is at `path`.
     pub fn at_path(path: &Path) -> io::Result<Option<Self>> {
+        let now = SystemTime::now();
         match open_for_metadata(path) {
-            Ok(file) => Ok(Some(Self::at(&file, &stat(&file)?))),
+            Ok(file) => Ok(Some(Self::at(&file, &stat(&file)?, now))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
     }
 
-    pub(crate) fn at(file: &File, stat: &Stat) -> Self {
+    pub(crate) fn at(file: &File, stat: &Stat, now: SystemTime) -> Self {
         let changed = super::drill::point("change-time")
             .and_then(|()| change_time(file, stat))
             .ok()
@@ -592,7 +594,7 @@ impl Seen {
         #[cfg(test)]
         let changed = changed.map(|time| super::drill::testing::clock(time, stat));
         let is_past = changed.is_some_and(|changed| {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            let now = now.duration_since(UNIX_EPOCH);
             #[cfg(test)]
             let now = now.map(|now| now + super::drill::testing::later());
             now.ok()
@@ -724,27 +726,28 @@ fn tells_last_change(approval: &str) -> bool {
         .is_some_and(|(_, changed)| changed != UNKNOWN)
 }
 
-/// The version of `path` as a reader just chose it: its `approval`, or where that proves nothing, its content.
-/// Can read the whole file.
-pub fn choice(path: &Path) -> io::Result<Option<String>> {
-    match approval(path)? {
-        Some(approval) if !tells_last_change(&approval) => file_witness(path, true),
-        approval => Ok(approval),
+/// The version of `path` as a reader just chose it, with the initial `Seen` when that look was
+/// lasting: its `approval`, or where that proves nothing, its content. Can read the whole file.
+pub fn choice(path: &Path) -> io::Result<Option<(String, Option<Seen>)>> {
+    let Some(seen) = Seen::at_path(path)? else {
+        return Ok(None);
+    };
+    if !tells_last_change(&seen.approval) {
+        return Ok(file_witness(path, true)?.map(|w| (w, None)));
     }
+    let approval = seen.approval.clone();
+    Ok(Some((approval, seen.is_lasting.then_some(seen))))
 }
 
-/// Content read steadily while a lasting approval holds. Only a lasting look (local clock, real
-/// file id, change time older than the clock step) may stand for the bytes if only the change time
-/// later moves; anything else stays on the initial approval.
-pub fn steady_content(path: &Path, before: &str) -> Option<String> {
-    let mut file = tells_last_change(before).then(|| File::open(path).ok())??;
+/// Content read steadily while the initial lasting `seen` holds; only a lasting first look
+/// (local clock, real file id, older than the clock step) may stand for the bytes.
+pub fn steady_content(path: &Path, seen: &Seen) -> Option<String> {
+    let mut file = seen.is_lasting.then(|| File::open(path).ok())??;
     let st = stat(&file).ok()?;
-    let seen = Seen::at(&file, &st);
-    let digest = seen
-        .proves(before)
+    let digest = (approval_of(&file, &st) == seen.approval)
         .then(|| content_of_file(&mut file, st.size).ok())??;
-    let ok = seen.admits(&file) && approval(path).ok()?.as_deref() == Some(before);
-    ok.then_some(digest)
+    (seen.admits(&file) && approval(path).ok()?.as_deref() == Some(&seen.approval))
+        .then_some(digest)
 }
 
 /// A sync client can move the change time on every probe, even after the

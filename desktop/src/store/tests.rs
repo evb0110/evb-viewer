@@ -1758,7 +1758,7 @@ fn a_save_as_to_the_name_of_a_kept_original_waits_until_it_is_there_for_good() {
                 drop(super::lease::lock_destination(&other).unwrap());
                 let store = Store::open(&second).unwrap();
                 let mut doc = elsewhere(&store, "second-doc", &other);
-                let approved = witness::choice(&target).unwrap().unwrap();
+                let approved = witness::choice(&target).unwrap().unwrap().0;
                 let current = doc.state();
                 let saved = doc.save(SaveOptions {
                     expected: current.current.map(|version| version.id),
@@ -1994,7 +1994,7 @@ fn an_empty_file_of_a_crashed_save_as_loses_no_work_and_refuses_no_save() {
         assert!(doc.take_kept_originals().is_empty());
         let saved = if again == "New.pdf" {
             // As the chooser approves a file that is there.
-            let approved = witness::choice(&new).unwrap().unwrap();
+            let approved = witness::choice(&new).unwrap().unwrap().0;
             let state = doc.state();
             doc.save(SaveOptions {
                 expected: state.current.map(|current| current.id),
