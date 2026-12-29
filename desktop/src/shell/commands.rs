@@ -1515,9 +1515,10 @@ fn install_key_bindings(cx: &mut App) {
         load_binding("alt-left", NavigateBack, context, cx),
         load_binding("alt-right", NavigateForward, context, cx),
         // Ctrl+Y is the primary Redo accelerator off macOS (menu display);
-        // Ctrl+Shift+Z also redoes, never Cmd+Y (`useTabsShellBindings.ts`).
+        // Ctrl+Shift+Z and Ctrl+Shift+Y also redo, never Cmd+Y (`useTabsShellBindings.ts`).
         load_binding("ctrl-y", field::Redo, context, cx),
         load_binding("ctrl-shift-z", field::Redo, context, cx),
+        load_binding("ctrl-shift-y", field::Redo, context, cx),
         load_binding("ctrl-shift-w", CloseWindow, context, cx),
         load_binding("f1", Guide, context, cx),
         // Preserve Alt+Left/Right for moving bookmarks out/in inside an editable bookmark tree.
@@ -1936,6 +1937,14 @@ mod tests {
                     Action::Reader(Command::Redo),
                 ),
                 (secondary!("shift-z"), Action::Reader(Command::Redo)),
+                (
+                    if cfg!(target_os = "macos") {
+                        "cmd-shift-z"
+                    } else {
+                        "ctrl-shift-y"
+                    },
+                    Action::Reader(Command::Redo),
+                ),
                 (secondary!("="), Action::Reader(Command::Zoom)),
                 (secondary!("+"), Action::Reader(Command::Zoom)),
                 (secondary!("-"), Action::ZoomOut),
