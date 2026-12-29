@@ -217,6 +217,8 @@ impl SharedDocument {
         }
         let run = Run::new(self.ocr.settings.clone(), pages, handle.clone());
         self.ocr.begin(run.clone());
+        // The reader has moved on to text recognition, so the cleanup notice has done its work.
+        self.scan.close_notice();
         if self.ocr.origin == ocr_session::Origin::Manual {
             crate::shell::settings::Settings::remember_ocr_languages(
                 &self.ocr.settings.languages,
