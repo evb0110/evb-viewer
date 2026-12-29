@@ -248,7 +248,7 @@ impl Viewer {
     pub(super) fn page_menu_entries(
         &self,
         targets: Targets,
-        focus: Focus,
+        mut focus: Focus,
         cx: &gpui::App,
     ) -> Vec<ui::MenuEntry<Choice>> {
         use Action::*;
@@ -267,6 +267,7 @@ impl Viewer {
                 .replace("{page}", &format!("\u{2068}{}\u{2069}", label(page))),
             _ => strings.count("pageOps.pagesSelected", targets.pages.len()),
         };
+        focus.target_pages = targets.pages.len();
         let row = |action: Action, focus: Focus| -> ui::MenuEntry<Choice> {
             let state = action.state(focus);
             let mut item = ui::MenuItem::new(
@@ -2283,5 +2284,391 @@ mod tests {
                     if item.label.as_ref() == "Insert Blank Page" && !item.disabled)
             }));
         });
+    }
+
+    /// One owner (`Action::state`) decides Delete Pages across global menu, More Tools, page
+    /// context menu, selection bar, Delete key, and Assistant for editable PDF, read-only PDF,
+    /// DjVu, and a one-page PDF.
+    #[gpui::test]
+    fn delete_pages_follows_action_state_across_every_surface(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            shell::{
+                catalog::Strings,
+                menus::{self, MenuContext},
+            },
+            viewport::{agent::Run, tab::Panel},
+        };
+        use std::collections::BTreeMap;
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Kind {
+            EditablePdf,
+            ReadOnlyPdf,
+            Djvu,
+        }
+
+        fn menu_delete_disabled(focus: Focus) -> Option<bool> {
+            let strings = Strings::default();
+            let menus = menus::build(
+                MenuContext {
+                    is_mac: false,
+                    has_window: true,
+                    focus,
+                    text_edit: None,
+                    scan_undo: false,
+                    scan_redo: false,
+                    updates_supported: false,
+                    recent: Vec::new(),
+                    move_targets: Vec::new(),
+                    merge_targets: Vec::new(),
+                    has_other_windows: false,
+                },
+                &strings,
+            );
+            fn walk(items: &[gpui::MenuItem]) -> Option<bool> {
+                for item in items {
+                    match item {
+                        gpui::MenuItem::Action {
+                            action, disabled, ..
+                        } if Action::from_gpui_action(action.as_ref())
+                            == Some(Action::DeletePages) =>
+                        {
+                            return Some(*disabled);
+                        }
+                        gpui::MenuItem::Submenu(sub) => {
+                            if let Some(found) = walk(&sub.items) {
+                                return Some(found);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                None
+            }
+            menus.iter().find_map(|m| walk(&m.items))
+        }
+
+        let cases = [
+            ("editable-pdf", Kind::EditablePdf, 3usize),
+            ("readonly-pdf", Kind::ReadOnlyPdf, 3),
+            ("djvu", Kind::Djvu, 3),
+            ("one-page-pdf", Kind::EditablePdf, 1),
+        ];
+
+        for (label, kind, total) in cases {
+            let (dir, view, cx) = match kind {
+                Kind::EditablePdf => crate::viewport::tab::tests::editable_tab(label, cx),
+                Kind::ReadOnlyPdf | Kind::Djvu => {
+                    crate::viewport::tab::tests::uneditable_tab(label, cx)
+                }
+            };
+            cx.simulate_accessibility_activation();
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    if kind == Kind::Djvu {
+                        viewer.become_djvu_for_test(cx);
+                    }
+                    if let Some(doc) = viewer.document.as_mut() {
+                        doc.pages.truncate(total);
+                    }
+                    viewer.toggle_sidebar(window, cx);
+                    viewer.show_sidebar_panel(Panel::Pages, window, cx);
+                });
+            });
+
+            let counts: &[usize] = if total > 1 { &[0, total, 1] } else { &[0, 1] };
+            for &selected in counts {
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.rail.selection.pages = (1..=selected).collect();
+                        cx.notify();
+                    });
+                    window.draw(cx).clear(cx);
+                });
+                cx.run_until_parked();
+
+                let expected_selected =
+                    kind == Kind::EditablePdf && selected > 0 && selected < total;
+
+                cx.update(|window, cx| {
+                    let focus = view.read(cx).focus_state(window, cx);
+                    let page_targets = view.read(cx).page_targets_at(1);
+                    let expected_page_menu = kind == Kind::EditablePdf
+                        && !page_targets.pages.is_empty()
+                        && page_targets.pages.len() < total;
+
+                    // 1. Global Pages menu.
+                    let menu_disabled = menu_delete_disabled(focus);
+                    assert_eq!(
+                        menu_disabled,
+                        Some(!expected_selected),
+                        "{label} sel={selected} menu"
+                    );
+
+                    // 2. More Tools.
+                    let more_disabled =
+                        view.read(cx)
+                            .more_tools_action_disabled(Action::DeletePages, window, cx);
+                    if kind == Kind::Djvu {
+                        assert_eq!(more_disabled, None, "{label} sel={selected} more-tools");
+                    } else {
+                        assert_eq!(
+                            more_disabled,
+                            Some(!expected_selected),
+                            "{label} sel={selected} more-tools"
+                        );
+                    }
+
+                    // 3. Right-click page menu on page 1.
+                    let entries = view.read(cx).page_menu_entries(page_targets, focus, cx);
+                    let page_menu_disabled = entries
+                        .iter()
+                        .find_map(|entry| match entry {
+                            ui::MenuEntry::Item(item)
+                                if matches!(
+                                    item.value,
+                                    Choice::Command {
+                                        action: Action::DeletePages,
+                                        ..
+                                    }
+                                ) =>
+                            {
+                                Some(item.disabled)
+                            }
+                            _ => None,
+                        })
+                        .expect("page menu has Delete Pages row");
+                    assert_eq!(
+                        page_menu_disabled, !expected_page_menu,
+                        "{label} sel={selected} page-menu"
+                    );
+
+                    // 4. Selection bar (when at least one page is selected).
+                    if selected > 0 {
+                        let tree: serde_json::Value =
+                            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                        let disabled: BTreeMap<String, bool> = tree["nodes"]
+                            .as_object()
+                            .unwrap()
+                            .values()
+                            .filter_map(|node| {
+                                let name = node["aria"]["label"].as_str()?;
+                                let clickable = node["aria"]["on_action"]
+                                    .as_array()
+                                    .is_some_and(|actions| actions.iter().any(|a| a == "Click"));
+                                Some((name.to_owned(), !clickable))
+                            })
+                            .collect();
+                        let strings = &cx.global::<Settings>().active.strings;
+                        assert_eq!(
+                            disabled.get(strings.text("pageOps.deletePages")),
+                            Some(&!expected_selected),
+                            "{label} sel={selected} bar delete"
+                        );
+                        assert_eq!(
+                            disabled.get(strings.text("pageOps.rotateCw")),
+                            Some(&(kind != Kind::EditablePdf)),
+                            "{label} sel={selected} bar rotate"
+                        );
+                        assert_eq!(
+                            disabled.get(strings.text("pageOps.extractPages")),
+                            Some(&(kind != Kind::EditablePdf)),
+                            "{label} sel={selected} bar extract"
+                        );
+                        assert_eq!(
+                            disabled.get(strings.text("pageOps.exportPages")),
+                            Some(&false),
+                            "{label} sel={selected} bar export"
+                        );
+                    }
+
+                    // 5. Delete key: disabled combinations must neither start paging nor toast.
+                    if !expected_selected {
+                        view.update(cx, |viewer, cx| {
+                            let target = viewer.document.as_ref().map(|d| d.id);
+                            viewer.dispatch(
+                                Action::DeletePages,
+                                Origin::Keyboard,
+                                target,
+                                window,
+                                cx,
+                            );
+                        });
+                        let notice_none = view.update(cx, |viewer, cx| viewer.notice(cx).is_none());
+                        let viewer = view.read(cx);
+                        assert!(
+                            !viewer.shared().is_some_and(|s| s.read(cx).paging),
+                            "{label} sel={selected} key must not start paging"
+                        );
+                        assert!(
+                            notice_none,
+                            "{label} sel={selected} key must not show error notice"
+                        );
+                    } else {
+                        assert!(
+                            Action::DeletePages.state(focus).enabled,
+                            "{label} sel={selected} key must be enabled"
+                        );
+                    }
+
+                    // 6. Assistant `page_ops.delete_selected`.
+                    let agent = view.update(cx, |viewer, cx| {
+                        viewer.agent_action(
+                            "page_ops.delete_selected",
+                            &serde_json::Map::new(),
+                            false,
+                            window,
+                            cx,
+                        )
+                    });
+                    match (kind, expected_selected) {
+                        (Kind::Djvu, _) => match agent {
+                            Ok(Run::Done(value)) => {
+                                assert_eq!(
+                                    value["blocked"], true,
+                                    "{label} sel={selected} assistant djvu"
+                                );
+                            }
+                            Ok(_) => panic!("{label} sel={selected} assistant djvu started"),
+                            Err(err) => panic!("{label} sel={selected} assistant djvu err: {err}"),
+                        },
+                        (_, true) => assert!(
+                            matches!(agent, Ok(Run::Change(_, _))),
+                            "{label} sel={selected} assistant should start"
+                        ),
+                        (_, false) => assert!(
+                            agent.is_err(),
+                            "{label} sel={selected} assistant should refuse"
+                        ),
+                    }
+                });
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// Selection bar honors the 300 ms visual busy delay so short work never flickers buttons
+    /// grey, and right-clicking Delete on a one-page PDF while OCR runs never stops OCR.
+    #[gpui::test]
+    fn selection_bar_keeps_busy_delay_and_one_page_delete_keeps_ocr_running(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::tab::Panel;
+        use std::time::Duration;
+
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("bar-delay-and-one-page-ocr", cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Pages, window, cx);
+                viewer.rail.selection.toggle(1);
+                if let Some(shared) = viewer.shared().cloned() {
+                    shared.update(cx, |doc, _| doc.saving = true);
+                }
+                viewer.sync_loading_delays(cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        let bar_disabled = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let strings = &cx.global::<Settings>().active.strings;
+                let delete_label = strings.text("pageOps.deletePages");
+                let rotate_label = strings.text("pageOps.rotateCw");
+                let find = |wanted: &str| {
+                    tree["nodes"]
+                        .as_object()
+                        .unwrap()
+                        .values()
+                        .find(|n| n["aria"]["label"].as_str() == Some(wanted))
+                        .map(|n| {
+                            !n["aria"]["on_action"]
+                                .as_array()
+                                .is_some_and(|actions| actions.iter().any(|a| a == "Click"))
+                        })
+                };
+                (find(delete_label), find(rotate_label))
+            })
+        };
+
+        // Within the 300 ms grace period: buttons stay visually enabled (no grey flicker).
+        assert_eq!(bar_disabled(cx), (Some(false), Some(false)));
+
+        // After 300 ms: buttons turn disabled.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.force_busy_elapsed_for_test(Duration::from_millis(350));
+                cx.notify();
+            });
+        });
+        assert_eq!(bar_disabled(cx), (Some(true), Some(true)));
+
+        // One-page PDF with running OCR: right-click Delete is disabled and dispatching it
+        // directly neither prompts to stop OCR nor cancels OCR nor flashes an error toast.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                if let Some(shared) = viewer.shared().cloned() {
+                    shared.update(cx, |doc, cx| {
+                        doc.saving = false;
+                        doc.ocr.begin(crate::ocr::session::Run::new(
+                            Default::default(),
+                            crate::ocr::chooser::Pages::All { count: 1 },
+                            Default::default(),
+                        ));
+                        cx.notify();
+                    });
+                }
+                if let Some(doc) = viewer.document.as_mut() {
+                    doc.pages.truncate(1);
+                }
+                viewer.rail.selection.clear();
+                let targets = viewer.page_targets_at(1);
+                let focus = viewer.focus_state(window, cx);
+                let entries = viewer.page_menu_entries(targets.clone(), focus, cx);
+                let disabled = entries.iter().find_map(|entry| match entry {
+                    ui::MenuEntry::Item(item)
+                        if matches!(
+                            item.value,
+                            Choice::Command {
+                                action: Action::DeletePages,
+                                ..
+                            }
+                        ) =>
+                    {
+                        Some(item.disabled)
+                    }
+                    _ => None,
+                });
+                assert_eq!(disabled, Some(true));
+
+                let target = viewer.document.as_ref().map(|d| d.id);
+                viewer.dispatch_for(
+                    Action::DeletePages,
+                    (Origin::Menu, None, None),
+                    target,
+                    Some(targets),
+                    window,
+                    cx,
+                );
+                assert!(
+                    viewer.controls.dialog_kind().is_none(),
+                    "must not ask to stop OCR"
+                );
+                assert!(
+                    viewer.notice(cx).is_none(),
+                    "must not show delete-all error"
+                );
+                assert!(
+                    viewer.shared().is_some_and(|s| s.read(cx).ocr.active()),
+                    "OCR must keep running"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

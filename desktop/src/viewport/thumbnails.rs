@@ -1392,6 +1392,7 @@ impl Viewer {
     fn selection_bar_element(
         &self,
         column: crate::ui::panel::Column,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let selected_count = self.rail.selection.pages.len();
@@ -1409,13 +1410,7 @@ impl Viewer {
         let dark = active.dark;
         let theme = Theme::new(dark);
         let scale = active.scale();
-        let is_djvu = self
-            .document
-            .as_ref()
-            .is_some_and(|doc| matches!(doc.source, Source::Djvu(_)));
-        let busy = self.visual_busy_shown(cx);
-        let ops_disabled = is_djvu || busy;
-        let target = self.document.as_ref().map(|doc| doc.id);
+        let focus = self.visual_focus_state(window, cx);
 
         let deselect_label = strings.text("pageOps.deselect").to_owned();
         let rotate_ccw_label = strings.text("pageOps.rotateCcw").to_owned();
@@ -1426,7 +1421,8 @@ impl Viewer {
 
         let action_btn =
             |id: &'static str, label: String, icon: &'static str, danger: bool, action: Action| {
-                let fg = if ops_disabled {
+                let state = action.state(focus);
+                let fg = if !state.enabled {
                     theme.muted.opacity(crate::ui::tokens::OPACITY_DISABLED)
                 } else if danger {
                     theme.error
@@ -1440,12 +1436,12 @@ impl Viewer {
                     .icon_color(fg)
                     .hover_fg(fg)
                     .states(theme.row)
-                    .disabled(ops_disabled)
+                    .disabled(!state.enabled)
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                         viewer.dispatch(
                             action,
                             crate::shell::commands::Origin::Toolbar,
-                            target,
+                            state.target,
                             window,
                             cx,
                         );
@@ -1625,6 +1621,7 @@ impl Viewer {
     pub(super) fn rail_element(
         &mut self,
         column: crate::ui::panel::Column,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.sync_rail_sections();
@@ -1652,7 +1649,7 @@ impl Viewer {
         let retry_word = active.strings.text("common.retry").to_owned();
         let label = active.strings.text("sidebar.pages").to_owned();
         let opening_page = self.rail_opening_page();
-        let selection_bar = self.selection_bar_element(column, cx);
+        let selection_bar = self.selection_bar_element(column, window, cx);
         // Only the mounted cards need a drag style, even with the entire book selected.
         let drag = self
             .rail

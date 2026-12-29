@@ -450,16 +450,8 @@ impl Viewer {
     fn more_tools_catalog(&self, compact: bool, window: &Window, cx: &App) -> MoreToolsCatalog {
         let focus: Focus = self.focus_state(window, cx);
         let pages = self.page_targets();
-        let selected_pages = self.selected_page_targets().pages.len();
         let tool = |action: Action, key: &'static str, kind: Kind| {
-            let mut state = action.state(focus);
-            state.enabled &= match action {
-                Action::RotatePagesClockwise
-                | Action::RotatePagesCounterclockwise
-                | Action::ExtractPages => !pages.pages.is_empty(),
-                Action::DeletePages => selected_pages > 0 && selected_pages < self.pages().len(),
-                _ => true,
-            };
+            let state = action.state(focus);
             state.visible.then(|| {
                 let mut item = self.command_item(action, key, state, pages.clone(), cx);
                 item.checked = (kind != Kind::Plain).then_some(state.selected);
@@ -475,7 +467,7 @@ impl Viewer {
         let page_command = |action| {
             plain(
                 action,
-                crate::shell::menus::page_command_label(action, selected_pages > 0),
+                crate::shell::menus::page_command_label(action, focus.target_pages > 0),
             )
         };
         let check = |action, key| tool(action, key, Kind::Check);
@@ -1639,6 +1631,28 @@ impl Viewer {
             &sheet.list_scroll,
         );
         overlay(modal.child(body.children(summary).child(list)))
+    }
+}
+
+#[cfg(test)]
+impl Viewer {
+    pub(in crate::viewport) fn more_tools_action_disabled(
+        &self,
+        action: Action,
+        window: &Window,
+        cx: &App,
+    ) -> Option<bool> {
+        let (_, groups) = self.more_tools_contents(false, window, cx);
+        groups
+            .iter()
+            .flat_map(|g| &g.tools)
+            .find(|t| {
+                matches!(
+                    t.item.value,
+                    Choice::Command { action: a, .. } if a == action
+                )
+            })
+            .map(|t| t.item.disabled)
     }
 }
 
