@@ -50,13 +50,13 @@ user guide. Every release ships `SHA256SUMS` and build provenance files.
 
 Desktop builds ship on two tracks: **Stable** (recommended) and **Nightly**
 (earlier, less-tested builds). Nightly builds are currently available only for
-Apple silicon Macs. On the native desktop app, Stable and Nightly are separate
-installers rather than an in-app channel switch:
+Apple silicon Macs.
 
-- **Stable** builds check for newer Stable releases.
-- **Nightly** builds show a **Nightly** badge beside the version in
-  **Settings → About** and check both tracks, so a newer Stable release
-  overtakes Nightly automatically.
+- On those Macs, enable **Settings → Updates → Get Nightly versions** to receive
+  Nightly builds. The app also checks for newer Stable releases.
+- Nightly builds show a **Nightly** badge beside the version in
+  **Settings**. Turning off **Get Nightly versions** never downgrades
+  the installed app.
 - Direct-download builds on macOS (Apple Silicon), Windows 10 1803+ / 11
   (x64 and ARM64), and supported Linux `.deb` installs update in-app via
   **Settings → Updates** or **Check for Updates**. Microsoft Store builds
@@ -69,10 +69,10 @@ will notice:
 
 - Linux `.deb` installs can now update inside the app on supported systems,
   falling back to a manual download otherwise.
-- Stable and Nightly are separate installers instead of a switch in Settings.
+- On Apple silicon Macs, choose **Get Nightly versions** in **Settings → Updates**.
 - Pen tablet mode uses fixed stroke widths; there is no Pen pressure setting.
-- Clicking a direction icon in **Split view** immediately opens another view of
-  the current document in that direction.
+- Choose **Side by side** or **One above the other** under **Split view** to open
+  another view of the current document.
 - If you use the assistant or external MCP, see
   [the assistant](docs/user/assistant.md) and
   [connecting an MCP client](docs/user/mcp-clients.md) for one-time setup
@@ -137,8 +137,8 @@ installed Pi CLI as a provider in Settings. See
 
 The same capabilities are available to outside agents. With external MCP
 enabled, the running app exposes a local Model Context Protocol server with
-15 document tools plus resources and prompts, so Claude Code, Cursor, or any
-MCP client can read pages, search, and drive the viewer. See
+14 advertised document tools plus resources and prompts, so Claude Code, Cursor,
+or any MCP client can read pages, search, and drive the viewer. See
 [connecting an MCP client](docs/user/mcp-clients.md).
 
 ## Why this exists
