@@ -1811,20 +1811,19 @@ export class BrowserDocumentStore {
             return null;
         }
         const release = await this.lock(id, DOCUMENT_LOCK_WAIT_MS);
+        let doc: DocumentDirectory | null = null;
         try {
-            const doc = await openDocument(durable, id);
+            doc = await openDocument(durable, id);
+            const key = doc.state().current ? null : handleKeyOf(doc.state().destination ?? null);
+            const handle = key === null ? null : await resolveFileHandle(key);
+            const file = handle ? await readPickedFile(key!, handle, { prompt: true }) : null;
             const sourceRef = this.namedSources.get(parsed);
             const meta: TEntryMeta = sourceRef
                 ? { kind: 'working', retention: 'transient', ...(sourceRef === parsed ? {} : { sourceRef }) }
                 : {};
-            const entry = await this.hold(this.docEntry(parsed, doc, durable, release, meta));
-            const key = handleKeyOf(entry.doc?.state().destination ?? null);
-            const handle = key !== null && !entry.doc?.state().current ? await resolveFileHandle(key) : null;
-            if (handle) {
-                entry.file = await readPickedFile(key!, handle, { prompt: true });
-            }
-            return entry;
+            return await this.hold(Object.assign(this.docEntry(parsed, doc, durable, release, meta), { file }));
         } catch (error) {
+            await doc?.close().catch(() => undefined);
             release();
             throw error;
         }
