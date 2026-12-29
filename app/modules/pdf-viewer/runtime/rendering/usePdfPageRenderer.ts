@@ -282,7 +282,6 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         }
         if (container) {
             delete container.dataset.pageLayerReadiness;
-            textLayerRenderer.clearOcrDebug(container);
         }
     }
     function cleanupAllLayers() {
@@ -605,7 +604,6 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
             if (incomingText && installedAnnotationLayer) {
                 textLayerRenderer.syncStructTreeAnnotationLinks?.(incomingText, installedAnnotationLayer);
             }
-            textLayerRenderer.scheduleOcrDebugForPage?.(pageNumber, context);
             if (!shouldContinue() || !resources.settleHydration(pageNumber, hydration, 'ready')) {
                 return;
             }
