@@ -3504,38 +3504,6 @@ mod tests {
     }
 
     #[test]
-    fn marker_requires_popup_and_blank_appearance() {
-        let document = test_document();
-        let page_id = document.get_pages().values().next().copied().unwrap();
-        let marker_id = get_page_annots(&document, page_id)
-            .unwrap()
-            .iter()
-            .filter_map(|object| object.as_reference().ok())
-            .find(|object_id| {
-                document
-                    .get_dictionary(*object_id)
-                    .ok()
-                    .map(|dict| {
-                        is_free_text_note_marker(
-                            &document,
-                            dict,
-                            resolve_page_view(&document, page_id).unwrap(),
-                            resolve_page_rotation(&document, page_id).unwrap(),
-                        )
-                    })
-                    .unwrap_or(false)
-            })
-            .unwrap();
-        let page_view = resolve_page_view(&document, page_id).unwrap();
-        assert!(is_free_text_note_marker(
-            &document,
-            document.get_dictionary(marker_id).unwrap(),
-            page_view,
-            resolve_page_rotation(&document, page_id).unwrap(),
-        ));
-    }
-
-    #[test]
     fn normalized_rect_inverse_matches_all_page_rotations() {
         let page_view = PdfRect {
             x1: 10.0,

@@ -125,49 +125,9 @@ function createResidentCanvasFixture(connectCanvas = true, canvasRect: Partial<D
         { flush: 'sync' },
     );
 
-    function mountPageCanvas(pageNumber: number) {
-        const nextPageContainer = document.createElement('div');
-        nextPageContainer.className = 'page_container';
-        nextPageContainer.dataset.page = String(pageNumber);
-        nextPageContainer.getBoundingClientRect = vi.fn(() =>
-            createDomRect({
-                width: 511.459,
-                height: 755,
-            }),
-        );
-        const nextCanvasHost = document.createElement('div');
-        nextCanvasHost.className = 'page_canvas';
-        const nextCanvas = document.createElement('canvas');
-        nextCanvas.width = 1023;
-        nextCanvas.height = 1510;
-        nextCanvas.getBoundingClientRect = vi.fn(() =>
-            createDomRect({
-                top: 0,
-                right: 511.459,
-                bottom: 755,
-                left: 0,
-                width: 511.459,
-                height: 755,
-            }),
-        );
-        nextCanvasHost.append(nextCanvas);
-        nextPageContainer.append(nextCanvasHost);
-        viewerContainer.append(nextPageContainer);
-        currentPage.value = pageNumber;
-        const snapshot = surface.snapshot.value;
-        initialVisual.handlePageCanvasMounted({
-            openSurfaceGeneration: snapshot.generation,
-            documentRevision: snapshot.identity!.documentRevision,
-            requestId: pageNumber,
-            pageNumber: requirePageNumber(pageNumber),
-        });
-    }
-
     return {
-        currentPage,
         initialVisual,
         emitInitialVisualReady,
-        mountPageCanvas,
         surface,
         viewerContainer,
     };

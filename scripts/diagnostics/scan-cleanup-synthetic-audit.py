@@ -268,40 +268,6 @@ def region_mask(
     return mask
 
 
-def align_output_to_source(
-    output: Image.Image,
-    metadata: dict[str, Any],
-    source_size: tuple[int, int],
-) -> Image.Image:
-    canvas_width = max(1.0, float(metadata["canvasWidthPx"]))
-    canvas_height = max(1.0, float(metadata["canvasHeightPx"]))
-    output_scale_x = output.width / canvas_width
-    output_scale_y = output.height / canvas_height
-    left = round(float(metadata["placementOffsetXPx"]) * output_scale_x)
-    top = round(float(metadata["placementOffsetYPx"]) * output_scale_y)
-    width = round(float(metadata["matchedCanvasContentWidthPx"]) * output_scale_x)
-    height = round(float(metadata["matchedCanvasContentHeightPx"]) * output_scale_y)
-    content = output.convert("RGB").crop((left, top, left + width, top + height))
-
-    input_width = max(1.0, float(metadata["inputWidthPx"]))
-    input_height = max(1.0, float(metadata["inputHeightPx"]))
-    source_scale_x = source_size[0] / input_width
-    source_scale_y = source_size[1] / input_height
-    crop = metadata["cropRect"]
-    target_width = max(1, round(float(crop["widthPx"]) * source_scale_x))
-    target_height = max(1, round(float(crop["heightPx"]) * source_scale_y))
-    content = content.resize((target_width, target_height), Image.Resampling.LANCZOS)
-    aligned = Image.new("RGB", source_size, "white")
-    aligned.paste(
-        content,
-        (
-            round(float(crop["xPx"]) * source_scale_x),
-            round(float(crop["yPx"]) * source_scale_y),
-        ),
-    )
-    return aligned
-
-
 def align_source_to_output(
     source: Image.Image,
     metadata: dict[str, Any],
@@ -613,37 +579,6 @@ def best_integer_registration(
                 best_y = y
                 best_iou = iou
     return best, best_x, best_y, best_iou
-
-
-def otsu_threshold_masked(image: Image.Image, mask: Image.Image) -> int:
-    histogram = image.convert("L").histogram(mask=mask)
-    total = sum(histogram)
-    if total == 0:
-        return 127
-    weighted_total = sum(value * count for value, count in enumerate(histogram))
-    background_weight = 0
-    background_sum = 0
-    best_threshold = 127
-    best_variance = -1.0
-    for threshold, count in enumerate(histogram):
-        background_weight += count
-        if background_weight == 0:
-            continue
-        foreground_weight = total - background_weight
-        if foreground_weight == 0:
-            break
-        background_sum += threshold * count
-        background_mean = background_sum / background_weight
-        foreground_mean = (weighted_total - background_sum) / foreground_weight
-        between_variance = (
-            background_weight
-            * foreground_weight
-            * (background_mean - foreground_mean) ** 2
-        )
-        if between_variance > best_variance:
-            best_variance = between_variance
-            best_threshold = threshold
-    return best_threshold
 
 
 def relative_ink_mask(

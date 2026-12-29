@@ -149,43 +149,6 @@ export function screenRectToMargins(
     };
 }
 
-export function boxToNormalizedRect(
-    box: IPdfBox,
-    mediaBox: IPdfBox,
-): {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-} {
-    const totalWidth = mediaBox.width;
-    const totalHeight = mediaBox.height;
-    if (totalWidth <= 0 || totalHeight <= 0) {
-        return {
-            x: 0,
-            y: 0,
-            width: 1,
-            height: 1,
-        };
-    }
-
-    const mediaTop = mediaBox.y + mediaBox.height;
-    const boxRight = box.x + box.width;
-    const boxTop = box.y + box.height;
-
-    const normLeft = clamp01((box.x - mediaBox.x) / totalWidth);
-    const normRight = clamp01((boxRight - mediaBox.x) / totalWidth);
-    const normTop = clamp01((mediaTop - boxTop) / totalHeight);
-    const normBottom = clamp01((mediaTop - box.y) / totalHeight);
-
-    return {
-        x: normLeft,
-        y: normTop,
-        width: Math.max(0, normRight - normLeft),
-        height: Math.max(0, normBottom - normTop),
-    };
-}
-
 function toDisplayNormalizedPoint(x: number, y: number, mediaBox: IPdfBox, rotation: 0 | 90 | 180 | 270) {
     const normX = clamp01((x - mediaBox.x) / Math.max(mediaBox.width, 1));
     const normY = clamp01((y - mediaBox.y) / Math.max(mediaBox.height, 1));
@@ -254,18 +217,6 @@ function marginsToPdfBox(margins: ICropMargins, mediaBox: IPdfBox): IPdfBox {
         width: Math.max(0, mediaBox.width - margins.left - margins.right),
         height: Math.max(0, mediaBox.height - margins.top - margins.bottom),
     };
-}
-
-export function marginsToNormalizedRect(
-    margins: ICropMargins,
-    mediaBox: IPdfBox,
-): {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-} {
-    return boxToNormalizedRect(marginsToPdfBox(margins, mediaBox), mediaBox);
 }
 
 export function marginsToDisplayNormalizedRect(margins: ICropMargins, mediaBox: IPdfBox, rotation: number) {

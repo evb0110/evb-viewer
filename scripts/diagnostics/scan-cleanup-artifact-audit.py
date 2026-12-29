@@ -483,28 +483,6 @@ def _registration_ink_mask(image: Image.Image) -> Any:
     return gray.point(lambda value: 255 if value <= threshold else 0)
 
 
-def _overlap_slices(
-    width: int,
-    height: int,
-    dx: int,
-    dy: int,
-) -> tuple[tuple[slice, slice], tuple[slice, slice]] | None:
-    source_left = max(0, -dx)
-    source_top = max(0, -dy)
-    source_right = min(width, width - dx)
-    source_bottom = min(height, height - dy)
-    if source_right <= source_left or source_bottom <= source_top:
-        return None
-    output_left = max(0, dx)
-    output_top = max(0, dy)
-    output_right = output_left + source_right - source_left
-    output_bottom = output_top + source_bottom - source_top
-    return (
-        (slice(source_top, source_bottom), slice(source_left, source_right)),
-        (slice(output_top, output_bottom), slice(output_left, output_right)),
-    )
-
-
 def _projection_correlation(
     source: list[int],
     output: list[int],

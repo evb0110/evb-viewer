@@ -19,31 +19,9 @@ vi.stubGlobal('useTypedI18n', () => ({
     t: (key: string, params?: Record<string, string>) => (params?.color ? `${key}:${params.color}` : key),
 }));
 
-const FormFieldStub = defineComponent({
-    props: { label: String, help: String, ui: Object },
-    setup:
-        (props, { slots }) =>
-        () =>
-            h('div', { class: 'form-field' }, [
-                props.label ? h('label', props.label) : null,
-                slots.default?.(),
-                props.help ? h('p', { class: 'form-help' }, props.help) : null,
-            ]),
-});
-
 const SelectMenuStub = defineComponent({
     inheritAttrs: false,
     setup: () => () => h('button', { type: 'button', 'aria-haspopup': 'listbox' }),
-});
-
-const InputStub = defineComponent({
-    inheritAttrs: false,
-    props: { modelValue: String },
-    emits: ['update:modelValue'],
-    setup:
-        (props, { attrs }) =>
-        () =>
-            h('input', { ...attrs, value: props.modelValue }),
 });
 
 const RadioGroupStub = defineComponent({
@@ -121,7 +99,6 @@ function mountViewerDefaults(initialColor: string, dir?: 'ltr' | 'rtl') {
                 }),
         }),
     );
-    app.component('AppFormField', FormFieldStub);
     app.component('AppSelect', SelectMenuStub);
     app.component('AppSwitch', SwitchStub);
     app.mount(host);
@@ -253,7 +230,6 @@ describe('SettingsGeneralPanel author field', () => {
         app.component('AppRadioGroup', RadioGroupStub);
         app.component('AppSelect', SelectMenuStub);
         app.component('AppSwitch', SwitchStub);
-        app.component('AppCheckbox', CheckboxStub);
         app.mount(host);
         unmounts.push(() => {
             app.unmount();
@@ -291,10 +267,6 @@ describe('SettingsSavePanel suppress unencrypted save notice switch', () => {
                     }),
             }),
         );
-        app.component('AppFormField', FormFieldStub);
-        app.component('AppInput', InputStub);
-        app.component('AppRadioGroup', RadioGroupStub);
-        app.component('AppSelect', SelectMenuStub);
         app.component('AppSwitch', SwitchStub);
         app.component('AppCheckbox', CheckboxStub);
         app.mount(host);

@@ -115,42 +115,6 @@ export function toScanCleanupLayoutByPage(
 }
 
 /**
- * Compact main-process request identity for the spread classifications a
- * matched render was asked to use.
- *
- * That is the whole of it, because a spread is the only classification the
- * matched canvas reads — every other page is measured as the whole sheet it is,
- * classified or not (see resolveScanCleanupDocumentCanvas). Classifying another
- * page as anything but a spread therefore cannot move the rectangle. Renderer
- * invalidation is deliberately keyed on the resolved canvas plan instead: on
- * a spread-majority book this set can grow hundreds of times while the actual
- * rectangle remains unchanged.
- */
-export function scanCleanupLayoutSignature(layouts: TScanCleanupLayoutByPage) {
-    const spreads = Object.entries(layouts)
-        .filter((entry) => entry[1] === 'two-page-spread')
-        .map((entry) => Number(entry[0]))
-        .sort((left, right) => left - right);
-    const ranges: string[] = [];
-    let rangeStart: number | undefined;
-    let rangeEnd = 0;
-    const flushRange = () => {
-        if (rangeStart !== undefined) {
-            ranges.push(rangeStart === rangeEnd ? String(rangeStart) : `${String(rangeStart)}-${String(rangeEnd)}`);
-        }
-    };
-    for (const spread of spreads) {
-        if (rangeStart === undefined || spread !== rangeEnd + 1) {
-            flushRange();
-            rangeStart = spread;
-        }
-        rangeEnd = spread;
-    }
-    flushRange();
-    return ranges.join(',');
-}
-
-/**
  * The rest of what a cached preview has to be revalidated against when matched
  * page size is on: the document-wide inputs the matched canvas is measured
  * from, which no single page's cache key carries.

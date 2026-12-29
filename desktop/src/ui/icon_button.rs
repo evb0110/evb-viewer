@@ -25,7 +25,6 @@ use std::rc::Rc;
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-#[allow(dead_code)]
 enum Content {
     Icon(&'static str),
     Custom(AnyElement),
@@ -67,7 +66,6 @@ pub struct IconButton {
 impl IconButton {
     /// Creates an icon-only button with a Phosphor `icon` (`"ph:..."`) and a
     /// required localized `label` used for both `aria_label` and tooltip.
-    #[allow(dead_code)]
     pub fn new(
         id: impl Into<ElementId>,
         icon: &'static str,
@@ -78,7 +76,6 @@ impl IconButton {
 
     /// Creates an icon-only control with custom visual content (for example a
     /// colour swatch or a badged icon) and a required localized `label`.
-    #[allow(dead_code)]
     pub fn custom(
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
@@ -129,7 +126,6 @@ impl IconButton {
     }
 
     /// Appends a platform-formatted shortcut to both tooltip and `aria_keyshortcuts`.
-    #[allow(dead_code)]
     pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
         self.shortcut = shortcut.into();
         self
@@ -138,14 +134,12 @@ impl IconButton {
     /// Overrides the visible tooltip text while keeping the constructor `label`
     /// as the accessible name (`aria_label`), for example when `aria_label`
     /// includes row context or a toggle shows a contextual hint.
-    #[allow(dead_code)]
     pub fn tooltip_text(mut self, text: impl Into<SharedString>) -> Self {
         self.tooltip_label = Some(text.into());
         self
     }
 
     /// Sets `aria_description` on the button.
-    #[allow(dead_code)]
     pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
         self
@@ -153,14 +147,12 @@ impl IconButton {
 
     /// Marks the control disabled; it still exposes its hover tooltip (and any
     /// `disabled_reason`) while preventing activation.
-    #[allow(dead_code)]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
     /// Optional localized reason appended to the tooltip when `disabled` is true.
-    #[allow(dead_code)]
     pub fn disabled_reason(mut self, reason: impl Into<SharedString>) -> Self {
         self.disabled_reason = reason.into();
         self
@@ -168,14 +160,12 @@ impl IconButton {
 
     /// Active styling. A tab or a choice also reports it as selected; a plain button reports
     /// nothing, so one that keeps a state uses `pressed`.
-    #[allow(dead_code)]
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = Some(selected);
         self
     }
 
     /// Toggle-button pressed state (`aria_toggled` + active styling).
-    #[allow(dead_code)]
     pub fn pressed(mut self, pressed: bool) -> Self {
         self.pressed = Some(pressed);
         self.selected = Some(pressed);
@@ -183,88 +173,74 @@ impl IconButton {
     }
 
     /// Overrides the default `Role::Button` (e.g. `Role::Tab` for icon-only sidebar tabs).
-    #[allow(dead_code)]
     pub fn role(mut self, role: Role) -> Self {
         self.role = role;
         self
     }
 
-    #[allow(dead_code)]
     pub fn size(mut self, size: Pixels) -> Self {
         self.width = Some(size);
         self.height = Some(size);
         self
     }
 
-    #[allow(dead_code)]
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = Some(width);
         self
     }
 
-    #[allow(dead_code)]
     pub fn height(mut self, height: Pixels) -> Self {
         self.height = Some(height);
         self
     }
 
-    #[allow(dead_code)]
     pub fn padding_x(mut self, padding_x: Pixels) -> Self {
         self.padding_x = Some(padding_x);
         self
     }
 
-    #[allow(dead_code)]
     pub fn icon_size(mut self, size: Pixels) -> Self {
         self.icon_size = Some(size);
         self
     }
 
-    #[allow(dead_code)]
     pub fn radius(mut self, radius: Pixels) -> Self {
         self.radius = Some(radius);
         self
     }
 
     /// Rounds only the left (`(true, false)`) or right (`(false, true)`) corners.
-    #[allow(dead_code)]
     pub fn round_sides(mut self, left: bool, right: bool) -> Self {
         self.round_corners = Some((left, right));
         self
     }
 
-    #[allow(dead_code)]
     pub fn icon_color(mut self, color: Hsla) -> Self {
         self.icon_color = Some(color);
         self
     }
 
-    #[allow(dead_code)]
     pub fn bg(mut self, color: Hsla) -> Self {
         self.bg_color = Some(color);
         self
     }
 
-    #[allow(dead_code)]
     pub fn states(mut self, states: StateColors) -> Self {
         self.states = Some(states);
         self
     }
 
     /// Its menu or popover is open: the look of a pressed button, for as long as that lasts.
-    #[allow(dead_code)]
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
         self
     }
 
-    #[allow(dead_code)]
     pub fn hover_fg(mut self, color: Hsla) -> Self {
         self.hover_fg = Some(color);
         self
     }
 
-    #[allow(dead_code)]
     pub fn border_color(mut self, color: Hsla) -> Self {
         self.border_color = Some(color);
         self
@@ -277,7 +253,6 @@ impl IconButton {
     }
 
     /// Tracks `focus` so keyboard focus shows the tooltip and Escape hides it.
-    #[allow(dead_code)]
     pub fn focus_handle(mut self, focus: FocusHandle) -> Self {
         self.focus = Some(focus);
         self
@@ -285,7 +260,6 @@ impl IconButton {
 
     /// Activation handler wired through GPUI `.on_click` so assistive
     /// technology (AT-SPI, UIA, macOS AX) can press/invoke this control.
-    #[allow(dead_code)]
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,

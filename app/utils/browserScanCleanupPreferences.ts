@@ -353,38 +353,6 @@ export async function saveScanCleanupDocumentPreferences(
     });
 }
 
-export function saveScanCleanupDocumentOverrides(
-    documentKey: string | null | undefined,
-    overrides: TScanCleanupPageOverrides,
-    storage: IScanCleanupPreferenceStorage = browserStorage,
-) {
-    return saveScanCleanupDocumentPreferences(documentKey, { overrides }, storage);
-}
-
-export function saveScanCleanupDocumentMargins(
-    documentKey: string | null | undefined,
-    marginsMm: IScanCleanupMarginsMm,
-    storage: IScanCleanupPreferenceStorage = browserStorage,
-) {
-    return saveScanCleanupDocumentPreferences(documentKey, { marginsMm }, storage);
-}
-
-export function saveScanCleanupDocumentLayoutMode(
-    documentKey: string | null | undefined,
-    layoutMode: TScanCleanupLayoutMode,
-    storage: IScanCleanupPreferenceStorage = browserStorage,
-) {
-    return saveScanCleanupDocumentPreferences(documentKey, { layoutMode }, storage);
-}
-
-export function saveScanCleanupDocumentOutputMode(
-    documentKey: string | null | undefined,
-    outputMode: TScanCleanupOutputModeSetting,
-    storage: IScanCleanupPreferenceStorage = browserStorage,
-) {
-    return saveScanCleanupDocumentPreferences(documentKey, { outputMode }, storage);
-}
-
 export async function resetScanCleanupDocumentOverrides(
     documentKey: string | null | undefined,
     storage: IScanCleanupPreferenceStorage = browserStorage,
