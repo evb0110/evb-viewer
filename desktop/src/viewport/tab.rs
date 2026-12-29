@@ -920,13 +920,7 @@ impl Viewer {
             || !self.accepts_input()
             || self.shared().is_some_and(|shared| {
                 let doc = shared.read(cx);
-                doc.saving
-                    || doc.review.pending().is_some()
-                    || doc.paging
-                    || doc.correcting
-                    || doc.ocr.active()
-                    || doc.scan.detecting.is_some()
-                    || doc.scan.run.is_some()
+                doc.runs_a_job() || doc.review.pending().is_some()
             })
             || crate::assistant::runtime::working(&self.tab.id, self, cx)
     }
@@ -5355,7 +5349,7 @@ pub(super) mod tests {
             })
         });
         assert!(
-            !cx.update(|_, cx| shared.read(cx).paging),
+            !cx.update(|_, cx| shared.read(cx).paging()),
             "a command on the old places does not start"
         );
         let refused = logged(&log, "tab-b", "page-operation-refused");
@@ -5439,7 +5433,7 @@ pub(super) mod tests {
         cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(moved, cx)));
         choose(Action::DeletePages, cx);
         assert_eq!(operated(&log, "tab-a").len(), 3);
-        assert!(!cx.update(|_, cx| shared.read(cx).paging));
+        assert!(!cx.update(|_, cx| shared.read(cx).paging()));
         assert_eq!(
             logged(&log, "tab-a", "page-operation-refused")
                 .last()
@@ -5483,7 +5477,7 @@ pub(super) mod tests {
         });
         cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.chosen(delete, window, cx)));
         assert!(operated(&log, "tab-a").is_empty());
-        assert!(!cx.update(|_, cx| shared.read(cx).paging));
+        assert!(!cx.update(|_, cx| shared.read(cx).paging()));
         cx.run_until_parked();
         let _ = fs::remove_dir_all(dir);
     }
@@ -5768,7 +5762,7 @@ pub(super) mod tests {
             })
         });
         assert!(operated(&log, "tab-a").is_empty());
-        assert!(!cx.update(|_, cx| shared.read(cx).paging));
+        assert!(!cx.update(|_, cx| shared.read(cx).paging()));
 
         cx.update(|window, cx| {
             a.update(cx, |viewer, cx| {
@@ -6111,7 +6105,10 @@ pub(super) mod tests {
                 viewer.delete_pages(targets, None, cx);
             })
         });
-        assert!(!cx.update(|_, cx| shared.read(cx).paging), "nothing starts");
+        assert!(
+            !cx.update(|_, cx| shared.read(cx).paging()),
+            "nothing starts"
+        );
         let refused = logged(&log, "tab-b", "page-operation-refused");
         assert_eq!(refused.len(), 1);
         assert_eq!(refused[0]["code"], "stale");

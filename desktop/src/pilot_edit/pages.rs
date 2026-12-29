@@ -254,6 +254,10 @@ impl PilotEdit {
         self.ready() && !self.paging
     }
 
+    pub fn paging(&self) -> bool {
+        self.paging
+    }
+
     /// Holds every edit while a page operation runs: the read of its result replaces the live state.
     pub fn set_paging(&mut self, paging: bool) {
         self.paging = paging;

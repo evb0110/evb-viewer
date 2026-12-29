@@ -1135,6 +1135,8 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
     assert_eq!(cx.active_idle_sleep_preventions(), 1);
     assert!(supervisor.cancel(bid));
     assert!(matches!(ending(&b).report, Report::Cancelled));
+    // The report goes out before the wake-up, both under one lock: asking takes that lock.
+    assert!(!supervisor.prevents_idle_sleep());
     cx.run_until_parked();
     assert_eq!(cx.active_idle_sleep_preventions(), 0);
 
@@ -1143,6 +1145,7 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
     assert_eq!(cx.active_idle_sleep_preventions(), 1);
     drop(failed);
     assert!(matches!(ending(&c).report, Report::Failed { .. }));
+    assert!(!supervisor.prevents_idle_sleep());
     cx.run_until_parked();
     assert_eq!(cx.active_idle_sleep_preventions(), 0);
 
@@ -1151,6 +1154,7 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
     cx.run_until_parked();
     assert!(supervisor.cancel(did));
     assert!(matches!(ending(&d).report, Report::Cancelled));
+    assert!(!supervisor.prevents_idle_sleep());
     cx.run_until_parked();
     cx.background_executor
         .advance_clock(Duration::from_secs(60));

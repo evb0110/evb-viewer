@@ -1426,9 +1426,7 @@ impl Viewer {
         let document = self.document.as_ref()?;
         let shared = self.shared().map(|s| s.read(cx));
         let document_key = shared.as_ref().map_or(document.id, |s| s.key);
-        let mutating = shared
-            .as_ref()
-            .is_some_and(|s| s.saving || s.paging || s.correcting || s.ocr.active());
+        let mutating = shared.as_ref().is_some_and(|s| s.busy());
         Some(TaskManagerDocInfo {
             document_key,
             name: document.name.clone(),
@@ -6117,10 +6115,7 @@ impl Viewer {
     }
 
     pub(crate) fn tab_busy_active(&self, cx: &gpui::App) -> bool {
-        self.shared().is_some_and(|shared| {
-            let doc = shared.read(cx);
-            doc.saving || doc.paging || doc.correcting || doc.ocr.active()
-        })
+        self.shared().is_some_and(|shared| shared.read(cx).busy())
     }
 
     pub(crate) fn tab_busy_shown(&self, cx: &gpui::App) -> bool {

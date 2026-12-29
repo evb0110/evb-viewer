@@ -1572,7 +1572,7 @@ impl Viewer {
     pub(super) fn note_waits_for_pages(&self, cx: &gpui::App) -> bool {
         self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
-            shared.paging
+            shared.paging()
                 || (shared.generation != self.shown_generation()
                     && !matches!(shared.moves_since(self.shown_generation()), Ok(None)))
         })

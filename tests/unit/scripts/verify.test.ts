@@ -55,6 +55,7 @@ interface INuxtTypecheckExports {
         includeLanding: boolean;
         landingPrepareKey: string;
         landingPrepareKeyPath: string;
+        workspaceEnv: NodeJS.ProcessEnv;
         parallelPhases: boolean;
         prepareKey: string;
         prepareKeyPath: string;
@@ -377,6 +378,30 @@ describe('verify CLI and plan selection', () => {
         expect(prerequisitesFor('electron/engine.ts')).toContain('native-supervisor');
         expect(prerequisitesFor('electron/engine.ts', true)).not.toContain('native-supervisor');
         expect(prerequisitesFor('app/components/Foo.vue')).not.toContain('native-supervisor');
+    });
+
+    it('keeps heavy checks within a shared booking even when the host has abundant RAM', () => {
+        const env = { AGENT_ENV_BOOKED: '1', GOMAXPROCS: '2' };
+        const options = { env, memoryBudgetMb: 32_768 };
+        const plan = verifyModule.buildVerifyPlan({
+            ...options,
+            fileExists: () => true,
+            files: ['app/components/Foo.vue', 'native/pdf-search/src/lib.rs'],
+            mergeBase: 'abc1234',
+        });
+        for (const name of ['depcruise', 'typecheck', 'vitest', 'test:rust']) {
+            expect(plan.checks.find((step) => step.name === name)?.group).toBe('heavy');
+        }
+
+        const full = nuxtTypecheckModule.resolveNuxtTypecheckRun({ ...options, argv: ['--all'] });
+        expect(full.parallelPhases).toBe(false);
+        expect(full.workspaceEnv.GOMAXPROCS).toBe('2');
+        const scoped = nuxtTypecheckModule.resolveNuxtTypecheckRun({ ...options, argv: ['--all', '--scoped'] });
+        expect(scoped.parallelPhases).toBe(true);
+        expect(scoped.workspaceEnv.GOMAXPROCS).toBe('1');
+        const large = nuxtTypecheckModule.resolveNuxtTypecheckRun({ ...options, argv: ['--all'], env: { ...env, GOMAXPROCS: '6' } });
+        expect(large.parallelPhases).toBe(true);
+        expect(large.workspaceEnv.GOMAXPROCS).toBe('4');
     });
 
     it('serializes heavy checks and caps Cargo jobs under 6 GiB memory budgets', () => {

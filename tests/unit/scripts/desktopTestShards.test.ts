@@ -162,6 +162,49 @@ describe('desktop-test-shards', () => {
         );
     });
 
+    it('keeps early and ordinary tests within one reservation and runs every requested case', () => {
+        const tmp = mkdtempSync(path.join(os.tmpdir(), 'desktop-shards-booking-'));
+        try {
+            const script = path.resolve('scripts/ci/desktop-test-shards.mjs');
+            const exe = path.join(tmp, 'tests');
+            const names = [...EARLY_START_TESTS, 'ordinary::one', 'ordinary::two'];
+            writeFileSync(
+                exe,
+                `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const threads = args.find(arg => arg.startsWith('--test-threads='));
+const slots = Number(threads ? threads.split('=')[1] : process.env.RUST_TEST_THREADS);
+const cases = args.filter(arg => !arg.startsWith('-'));
+console.log('slots ' + slots);
+for (const name of cases) console.log('case ' + name);
+console.log('test result: ok. ' + cases.length + ' passed; 0 failed; 0 ignored;');
+`,
+            );
+            const sha = sha256File(exe);
+            writeFileSync(
+                path.join(tmp, 'meta.json'),
+                JSON.stringify({ mainSha256: sha, binaries: [{ id: MAIN_BIN_ID, relPath: 'tests', sha256: sha }] }),
+            );
+            mkdirSync(path.join(tmp, 'lanes'));
+            for (const [lane, slots] of [
+                ['shard-1', 1],
+                ['part-2', 2],
+                ['shard-3', 3],
+            ] as const) {
+                writeFileSync(path.join(tmp, 'lanes', lane + '.txt'), names.map((name) => MAIN_BIN_ID + '::' + name).join('\n'));
+                const output = execFileSync(process.execPath, [script, 'run', lane, tmp, tmp, '', path.join(tmp, lane + '.json')], {
+                    encoding: 'utf8',
+                    env: { ...process.env, AGENT_ENV_BOOKED: '1', RUST_TEST_THREADS: String(slots) },
+                });
+                const total = [...output.matchAll(/^slots (\d+)$/gmu)].reduce((sum, match) => sum + Number(match[1]), 0);
+                expect(total).toBeLessThanOrEqual(slots);
+                expect([...output.matchAll(/^case (.*)$/gmu)].map((match) => match[1]).sort()).toEqual([...names].sort());
+            }
+        } finally {
+            rmSync(tmp, { recursive: true, force: true });
+        }
+    });
+
     it('runs end-to-end plan -> run -> verify with a real fake libtest executable', () => {
         const tmp = mkdtempSync(path.join(os.tmpdir(), 'desktop-shards-e2e-'));
         try {
