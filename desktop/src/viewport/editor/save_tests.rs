@@ -5997,3 +5997,128 @@ fn edited_picture_bytes_stay_unchanged_across_formats_and_saves(cx: &mut gpui::T
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[gpui::test]
+fn unedited_picture_ctrl_s_opens_save_dialog_while_clean_signed_or_protected_pdf_does_nothing(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::Store;
+    use crate::viewport::tab::tests::{editable_tab, install, test_tab};
+    use crate::workspace::document::SharedDocument;
+    use gpui::AppContext as _;
+
+    // 1. Unedited picture: Ctrl+S opens Save As proposing a PDF name, never touches the picture.
+    let dir = crate::store::testing::scratch("clean-picture-ctrl-s");
+    let dir = crate::store::fsio::resolve_destination(&dir).unwrap();
+    let store = Store::open(&dir.join("store")).unwrap();
+    let png = b"\x89PNG\r\n\x1a\nclean-picture-bytes";
+    let picture = dir.join("photo.png");
+    fs::write(&picture, png).unwrap();
+    let blank = crate::whiteboard::build_blank_pdf(1);
+    let converted = dir.join("converted.pdf");
+    fs::write(&converted, &blank).unwrap();
+    let mut edits = PilotEdit::viewed_picture(&store, &picture, &converted).unwrap();
+    let working = edits.working().unwrap().path.clone();
+    let revision = crate::engine::file_revision(&working).unwrap();
+    edits.import(Vec::new(), &revision).unwrap();
+    let grant = crate::application::grant::Grant::acquire(working).unwrap();
+    let saved = dir.join("photo.pdf");
+
+    install(cx, None, Some(store));
+    cx.update(crate::field::install);
+    cx.update(|cx| {
+        cx.global_mut::<crate::shell::settings::Settings>()
+            .active
+            .optimize_pdf_on_save_as = false;
+    });
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let shared =
+            cx.new(|cx| SharedDocument::new(saved.clone(), revision.clone(), Some(edits), cx));
+        let viewer = cx.new(|cx| {
+            let mut viewer = test_tab("clean-picture-ctrl-s", shared, &grant, window, cx);
+            viewer.document.as_mut().unwrap().revision = revision.into();
+            viewer
+        });
+        crate::viewport::chrome::ChromeViewerHost::new(viewer, window, cx)
+    });
+    let view = cx.update(|_, cx| host.read(cx).viewer());
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    let gate = cx.update(|_, cx| {
+        cx.global::<crate::workspace::session::Session>()
+            .readers
+            .push_open_gate()
+    });
+
+    cx.read(|cx| {
+        let shared = view.read(cx).shared().unwrap().read(cx);
+        assert!(!shared.dirty() && shared.requires_save_as && shared.save_needs_name());
+    });
+    view.update_in(cx, |viewer, window, cx| {
+        let focus = viewer.focus_state(window, cx);
+        assert!(Action::Reader(Command::Save).state(focus).enabled);
+        viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|proposed| {
+        assert_eq!(proposed, dir);
+        None
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let shared = viewer.shared().unwrap().read(cx);
+        assert!(!shared.dirty() && shared.requires_save_as && !shared.save_failed());
+        assert!(viewer.editor.feedback_state().is_none());
+    });
+    assert!(!saved.exists());
+
+    view.update_in(cx, |viewer, window, cx| {
+        viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(saved.clone()));
+    cx.run_until_parked();
+    assert_eq!(fs::read(&saved).unwrap(), blank);
+    assert_eq!(fs::read(&picture).unwrap(), png);
+    let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+    cx.run_until_parked();
+    fs::remove_dir_all(dir).unwrap();
+
+    // 2. Unedited signed or password-protected PDF already on disk: Ctrl+S does nothing and shows no warning.
+    for (case, signed, protected) in [
+        ("clean-signed", true, false),
+        ("clean-protected", false, true),
+        ("clean-signed-and-protected", true, true),
+    ] {
+        let (pdf_dir, pdf_view, pdf_cx) = editable_tab(case, cx);
+        pdf_cx.update(|_, cx| {
+            let shared = pdf_view.read(cx).shared().unwrap().clone();
+            shared.update(cx, |doc, _| {
+                doc.requires_save_as = signed;
+                doc.protected = protected;
+            });
+        });
+        pdf_view.update_in(pdf_cx, |viewer, window, cx| {
+            let shared = viewer.shared().unwrap().read(cx);
+            assert!(!shared.dirty() && !shared.save_needs_name(), "{case}");
+            let focus = viewer.focus_state(window, cx);
+            assert!(
+                !Action::Reader(Command::Save).state(focus).enabled,
+                "{case}"
+            );
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            viewer.save_guarded(crate::viewport::controls::Saving::Save, window, cx);
+        });
+        pdf_cx.run_until_parked();
+        assert!(!pdf_cx.did_prompt_for_new_path(), "{case}");
+        pdf_cx.read(|cx| {
+            let viewer = pdf_view.read(cx);
+            assert!(viewer.dialog_kind().is_none(), "{case}");
+            assert!(viewer.editor.feedback_state().is_none(), "{case}");
+        });
+        let _ = fs::remove_dir_all(pdf_dir);
+    }
+}
