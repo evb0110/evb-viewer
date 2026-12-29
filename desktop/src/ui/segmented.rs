@@ -59,10 +59,8 @@ pub struct SegmentedControl<T: Clone + PartialEq + 'static> {
     options: Vec<SegmentOption<T>>,
     selected: T,
     equal_widths: bool,
-    single_row: bool,
     stacked: bool,
     disabled: bool,
-    focus_handles: Option<Vec<FocusHandle>>,
     on_change: Option<ChangeHandler<T>>,
 }
 
@@ -79,10 +77,8 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
             options,
             selected,
             equal_widths: false,
-            single_row: false,
             stacked: false,
             disabled: false,
-            focus_handles: None,
             on_change: None,
         }
     }
@@ -97,13 +93,6 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
         self
     }
 
-    /// Keeps segments on one non-wrapping row with natural label widths and crisp interior
-    /// dividers (no negative border-collapse margins, suitable for single-row toolbars).
-    pub fn single_row(mut self) -> Self {
-        self.single_row = true;
-        self
-    }
-
     /// One compact full-width row per option, as Stable's card radio group.
     pub fn stacked(mut self) -> Self {
         self.stacked = true;
@@ -112,13 +101,6 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-        self
-    }
-
-    /// Uses caller-owned per-segment focus handles so parent layout transitions can
-    /// focus the active segment directly without colliding across panes.
-    pub fn focus_handles(mut self, handles: Vec<FocusHandle>) -> Self {
-        self.focus_handles = Some(handles);
         self
     }
 
@@ -178,29 +160,20 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         let handles: Vec<FocusHandle> = (0..self.options.len())
             .map(|ix| {
                 let is_tab_stop = !group_disabled && ix == selected_ix.unwrap_or(0);
-                let handle = self
-                    .focus_handles
-                    .as_ref()
-                    .and_then(|supplied| supplied.get(ix))
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        let key = (self.id.clone(), SharedString::from(ix.to_string()));
-                        let state = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle());
-                        state.read(cx).clone()
-                    });
-                handle.tab_stop(is_tab_stop)
+                let key = (self.id.clone(), SharedString::from(ix.to_string()));
+                let state = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle());
+                state.read(cx).clone().tab_stop(is_tab_stop)
             })
             .collect();
 
         let equal_widths = self.equal_widths;
         let stacked = self.stacked;
-        let single_row = self.single_row && !stacked && !equal_widths;
         let mut row = div()
             .id(self.id.clone())
             .role(Role::RadioGroup)
             .aria_label(self.label)
             .flex()
-            .when(!equal_widths && !single_row, |el| el.flex_wrap())
+            .when(!equal_widths, |el| el.flex_wrap())
             .w_full()
             .min_h(px(CONTROL_HEIGHT_SM * scale))
             .overflow_hidden()
@@ -263,14 +236,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .when(equal_widths, |el| {
                     el.flex_1().min_w_0().px(px(SPACE_LG * scale))
                 })
-                .when(single_row, |el| {
-                    el.flex_grow(1.0)
-                        .flex_shrink_0()
-                        .min_h(px((CONTROL_HEIGHT_SM * scale - 2.).max(20.)))
-                        .px(px(SPACE_3XL * scale))
-                        .when(ix > 0, |el| el.border_l_1().border_color(field_border))
-                })
-                .when(!equal_widths && !single_row, |el| {
+                .when(!equal_widths, |el| {
                     el.max_w_full()
                         .flex_grow(1.0)
                         .flex_shrink_0()
@@ -291,8 +257,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .line_height(relative(LINE_HEIGHT_TEXT))
                 .font_weight(FontWeight::MEDIUM)
                 .when(equal_widths, |el| el.whitespace_normal().text_center())
-                .when(single_row || stacked, |el| el.whitespace_nowrap())
-                .when(!single_row && !stacked && !equal_widths, |el| {
+                .when(stacked, |el| el.whitespace_nowrap())
+                .when(!stacked && !equal_widths, |el| {
                     el.whitespace_normal().text_center()
                 })
                 .when(equal_widths && ix > 0, |el| {
@@ -366,7 +332,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             segment = segment.child(
                 div()
                     .debug_selector(|| format!("{}-{ix}-label", self.id))
-                    .when(!single_row, |el| el.min_w_0())
+                    .min_w_0()
                     .child(option.label.clone()),
             );
             // Inset focus outline matching Stable (`main.css:1078-1094`, `:focus-visible`):
