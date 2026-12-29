@@ -37,7 +37,6 @@ import { forgetBrowserDjvuComponentGroupForRef, releaseRestoredBrowserDjvuSource
 
 interface IComponentGroupSnapshot {
     indexDigest: string | null;
-    files: readonly File[];
     reader: ReturnType<typeof createComponentFiles>;
     versionToken: string;
     pinnedInMemory: boolean;
@@ -187,7 +186,6 @@ function installSnapshot(indexRef: TDocumentRef, files: readonly File[], indexDi
     const deduped = dedupeDjvuComponentFiles(files);
     const snapshot: IComponentGroupSnapshot = {
         indexDigest,
-        files: deduped,
         reader: createComponentFiles(deduped),
         versionToken: createSnapshotVersion(indexDigest),
         pinnedInMemory,

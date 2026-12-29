@@ -1731,8 +1731,6 @@ export async function generateOcrLanguageQualityFixture({ repositoryRoot, output
         manifest: renderedManifest,
         pdfPath,
         pageImages,
-        languagePages: pageImages.filter((entry) => entry.page.kind === 'language').map((entry) => entry.page),
-        mixedPages: pageImages.filter((entry) => entry.page.kind !== 'language').map((entry) => entry.page),
     };
 }
 

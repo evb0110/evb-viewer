@@ -64,15 +64,11 @@ export async function* readLatinProbePages(
     options: IProbeBenchmarkOptions = {},
 ): AsyncGenerator<{
     readonly code: TOcrLanguageCode;
-    readonly index: number;
-    readonly dpi: 200 | 300;
-    readonly model: 'fra' | 'eng';
     readonly words: readonly IOcrRecognizedWord[];
     readonly expectedText: string;
 }> {
     const samples: Array<{
         readonly code: TOcrLanguageCode;
-        readonly index: number;
         readonly png: Uint8Array;
         readonly expectedText: string;
         readonly dpi: number;
@@ -86,7 +82,6 @@ export async function* readLatinProbePages(
             const input = words.slice(index * 150, (index + 1) * 150);
             samples.push({
                 code,
-                index,
                 expectedText: input.join(' '),
                 png: renderProbeParagraph(input, dpi, index === 1 ? 'Sans' : 'Serif'),
                 dpi,
@@ -110,9 +105,6 @@ export async function* readLatinProbePages(
             const page = recognized.get(pageIndex + 1);
             yield {
                 code: sample.code,
-                index: sample.index,
-                dpi,
-                model,
                 words: page?.words ?? [],
                 expectedText: sample.expectedText,
             };

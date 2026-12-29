@@ -785,10 +785,6 @@ export function decodeScanCleanupSettingsFileWithDiagnostics(value: unknown): IS
     };
 }
 
-export function decodeScanCleanupSettingsFile(value: unknown): IScanCleanupSettingsFile {
-    return decodeScanCleanupSettingsFileWithDiagnostics(value).settingsFile;
-}
-
 export function createDefaultScanCleanupSettingsFile(): IScanCleanupSettingsFile {
     return {
         schemaVersion: SCAN_CLEANUP_SETTINGS_SCHEMA_VERSION,

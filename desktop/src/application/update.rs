@@ -4880,210 +4880,160 @@ mod tests {
                 mark_up_to_date: Some(UpToDateStatus::NoPublished),
             }
         );
-        // Retryable download failure keeps State::Available and sets offers another download.
-        assert_eq!(
-            resolve_event(
-                &Event::Refused(Refusal::Unavailable("drop".into())),
-                &avail,
-                Origin::Manual,
-                true,
-                false,
-                false,
-                Some("0.1.638"),
-                ts()
-            ),
-            EventResolution::ShowToast {
-                toast: UpdateToastKind::Error {
-                    key: "updates.networkUnavailable",
-                    version: Some("0.1.638".into()),
-                    reason: "update service unavailable: drop".into(),
-                    step: UpdateStep::Download,
-                    occurred_at: ts(),
-                    retry: Some(Command::Download),
+        let check_error = |name: &str,
+                           event: Event,
+                           state: &StateSummary,
+                           downloading: bool,
+                           installing: bool,
+                           offered: Option<&str>,
+                           key: &'static str,
+                           version: Option<&str>,
+                           reason: &str,
+                           step: UpdateStep,
+                           retry: Option<Command>,
+                           mark_download_failed: bool| {
+            assert_eq!(
+                resolve_event(
+                    &event,
+                    state,
+                    Origin::Manual,
+                    downloading,
+                    installing,
+                    false,
+                    offered,
+                    ts(),
+                ),
+                EventResolution::ShowToast {
+                    toast: UpdateToastKind::Error {
+                        key,
+                        version: version.map(Into::into),
+                        reason: reason.into(),
+                        step,
+                        occurred_at: ts(),
+                        retry,
+                    },
+                    close_modal: true,
+                    mark_download_failed,
+                    mark_up_to_date: None,
                 },
-                close_modal: true,
-                mark_download_failed: true,
-                mark_up_to_date: None,
-            }
+                "{name}",
+            );
+        };
+        // Retryable download failure keeps State::Available and sets offers another download.
+        check_error(
+            "download_unavailable",
+            Event::Refused(Refusal::Unavailable("drop".into())),
+            &avail,
+            true,
+            false,
+            Some("0.1.638"),
+            "updates.networkUnavailable",
+            Some("0.1.638"),
+            "update service unavailable: drop",
+            UpdateStep::Download,
+            Some(Command::Download),
+            true,
         );
         // A failure that dropped the offer starts again with a check.
-        assert_eq!(
-            resolve_event(
-                &Event::Refused(Refusal::Storage("disk".into())),
-                &StateSummary::Idle,
-                Origin::Manual,
-                true,
-                false,
-                false,
-                None,
-                ts()
-            ),
-            EventResolution::ShowToast {
-                toast: UpdateToastKind::Error {
-                    key: "updates.downloadStorageFailed",
-                    version: None,
-                    reason: "staging failed: disk".into(),
-                    step: UpdateStep::Download,
-                    occurred_at: ts(),
-                    retry: Some(Command::Check),
-                },
-                close_modal: true,
-                mark_download_failed: false,
-                mark_up_to_date: None,
-            }
+        check_error(
+            "download_storage",
+            Event::Refused(Refusal::Storage("disk".into())),
+            &StateSummary::Idle,
+            true,
+            false,
+            None,
+            "updates.downloadStorageFailed",
+            None,
+            "staging failed: disk",
+            UpdateStep::Download,
+            Some(Command::Check),
+            false,
         );
         // Verification refusal during download carries Verify step and exact reason.
-        assert_eq!(
-            resolve_event(
-                &Event::Refused(Refusal::Publisher("team mismatch".into())),
-                &StateSummary::Idle,
-                Origin::Manual,
-                true,
-                false,
-                false,
-                Some("0.1.638"),
-                ts()
-            ),
-            EventResolution::ShowToast {
-                toast: UpdateToastKind::Error {
-                    key: "updates.installUnverified",
-                    version: Some("0.1.638".into()),
-                    reason: "publisher refused: team mismatch".into(),
-                    step: UpdateStep::Verify,
-                    occurred_at: ts(),
-                    retry: Some(Command::Check),
-                },
-                close_modal: true,
-                mark_download_failed: false,
-                mark_up_to_date: None,
-            }
+        check_error(
+            "download_publisher",
+            Event::Refused(Refusal::Publisher("team mismatch".into())),
+            &StateSummary::Idle,
+            true,
+            false,
+            Some("0.1.638"),
+            "updates.installUnverified",
+            Some("0.1.638"),
+            "publisher refused: team mismatch",
+            UpdateStep::Verify,
+            Some(Command::Check),
+            false,
         );
         // Check failure (network vs generic), NoFeed, Suppressed, InstallFailed, InstallPrep failure.
-        assert_eq!(
-            resolve_event(
-                &Event::Refused(Refusal::Unavailable("offline".into())),
-                &StateSummary::Idle,
-                Origin::Manual,
-                false,
-                false,
-                false,
-                None,
-                ts()
-            ),
-            EventResolution::ShowToast {
-                toast: UpdateToastKind::Error {
-                    key: "updates.networkUnavailable",
-                    version: None,
-                    reason: "update service unavailable: offline".into(),
-                    step: UpdateStep::Check,
-                    occurred_at: ts(),
-                    retry: Some(Command::Check),
-                },
-                close_modal: true,
-                mark_download_failed: false,
-                mark_up_to_date: None,
-            }
+        check_error(
+            "check_unavailable",
+            Event::Refused(Refusal::Unavailable("offline".into())),
+            &StateSummary::Idle,
+            false,
+            false,
+            None,
+            "updates.networkUnavailable",
+            None,
+            "update service unavailable: offline",
+            UpdateStep::Check,
+            Some(Command::Check),
+            false,
         );
-        assert_eq!(
-            resolve_event(
-                &Event::NoFeed(tag),
-                &StateSummary::Idle,
-                Origin::Manual,
-                false,
-                false,
-                false,
-                None,
-                ts()
-            ),
-            EventResolution::ShowToast {
-                toast: UpdateToastKind::Error {
-                    key: "updates.feedUnavailable",
-                    version: Some("0.1.638".into()),
-                    reason: "no update feed published for release 0.1.638".into(),
-                    step: UpdateStep::Check,
-                    occurred_at: ts(),
-                    retry: None,
-                },
-                close_modal: true,
-                mark_download_failed: false,
-                mark_up_to_date: None,
-            }
+        check_error(
+            "no_feed",
+            Event::NoFeed(tag),
+            &StateSummary::Idle,
+            false,
+            false,
+            None,
+            "updates.feedUnavailable",
+            Some("0.1.638"),
+            "no update feed published for release 0.1.638",
+            UpdateStep::Check,
+            None,
+            false,
         );
-        assert_eq!(
-            resolve_event(
-                &Event::Suppressed,
-                &StateSummary::Suppressed,
-                Origin::Manual,
-                false,
-                false,
-                false,
-                Some("0.1.638"),
-                ts()
-            ),
-            EventResolution::ShowToast {
-                toast: UpdateToastKind::Error {
-                    key: "updates.installSuppressed",
-                    version: Some("0.1.638".into()),
-                    reason: "release 0.1.638 is suppressed after previous failed update attempts"
-                        .into(),
-                    step: UpdateStep::Install,
-                    occurred_at: ts(),
-                    retry: None,
-                },
-                close_modal: true,
-                mark_download_failed: false,
-                mark_up_to_date: None,
-            }
+        check_error(
+            "suppressed",
+            Event::Suppressed,
+            &StateSummary::Suppressed,
+            false,
+            false,
+            Some("0.1.638"),
+            "updates.installSuppressed",
+            Some("0.1.638"),
+            "release 0.1.638 is suppressed after previous failed update attempts",
+            UpdateStep::Install,
+            None,
+            false,
         );
-        assert_eq!(
-            resolve_event(
-                &Event::InstallFailed("helper exited with code 9".into()),
-                &StateSummary::Idle,
-                Origin::Manual,
-                false,
-                true,
-                false,
-                Some("0.1.638"),
-                ts()
-            ),
-            EventResolution::ShowToast {
-                toast: UpdateToastKind::Error {
-                    key: "updates.installFailed",
-                    version: Some("0.1.638".into()),
-                    reason: "helper exited with code 9".into(),
-                    step: UpdateStep::Install,
-                    occurred_at: ts(),
-                    retry: Some(Command::Check),
-                },
-                close_modal: true,
-                mark_download_failed: false,
-                mark_up_to_date: None,
-            }
+        check_error(
+            "install_failed",
+            Event::InstallFailed("helper exited with code 9".into()),
+            &StateSummary::Idle,
+            false,
+            true,
+            Some("0.1.638"),
+            "updates.installFailed",
+            Some("0.1.638"),
+            "helper exited with code 9",
+            UpdateStep::Install,
+            Some(Command::Check),
+            false,
         );
-        assert_eq!(
-            resolve_event(
-                &Event::Refused(Refusal::Busy),
-                &StateSummary::Idle,
-                Origin::Manual,
-                false,
-                true,
-                false,
-                None,
-                ts()
-            ),
-            EventResolution::ShowToast {
-                toast: UpdateToastKind::Error {
-                    key: "updates.packagesBusy",
-                    version: None,
-                    reason: "another update is using the staging directory".into(),
-                    step: UpdateStep::Install,
-                    occurred_at: ts(),
-                    retry: Some(Command::Check),
-                },
-                close_modal: true,
-                mark_download_failed: false,
-                mark_up_to_date: None,
-            }
+        check_error(
+            "install_busy",
+            Event::Refused(Refusal::Busy),
+            &StateSummary::Idle,
+            false,
+            true,
+            None,
+            "updates.packagesBusy",
+            None,
+            "another update is using the staging directory",
+            UpdateStep::Install,
+            Some(Command::Check),
+            false,
         );
     }
 

@@ -92,7 +92,6 @@ type TOpeningWorkspace = Pick<IWorkspaceExpose, 'followReader'>;
 interface IOpeningReader {
     openSurface: TOpeningSurface;
     reader: IWorkspaceReaderFollow;
-    workspace: TOpeningWorkspace;
 }
 
 // A document's normal open, with the surface of the view it began in and that
@@ -107,7 +106,6 @@ export function followOpeningReader(controller: IWorkspaceDocumentController, op
         ? {
               openSurface,
               reader,
-              workspace,
           }
         : null;
     if (opening) {

@@ -45,10 +45,7 @@ const mockElectronAPI = createElectronPlatformApiFixture({
             convertCompleteListeners.add(listener);
             return () => convertCompleteListeners.delete(listener);
         }),
-        getJobState: vi.fn(),
-        getPageSizes: vi.fn(),
         cancel: vi.fn(),
-        cleanupTemp: vi.fn(),
     },
     documentFiles: mockDocumentFilesCapability,
     documentWorkingCopy: mockDocumentWorkingCopyCapability,
@@ -196,7 +193,6 @@ describe('useDjvu', () => {
                 };
             },
         );
-        mockElectronAPI.djvu.getPageSizes.mockResolvedValue([]);
         mockDocumentWorkingCopyCapability.cleanupFile.mockResolvedValue(undefined);
         toastAddMock.mockClear();
     });

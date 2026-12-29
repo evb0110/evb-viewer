@@ -390,14 +390,6 @@ impl Leases {
         }
         now
     }
-
-    #[allow(
-        dead_code,
-        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
-    )]
-    pub fn leased(&self, file: &str) -> bool {
-        self.table().counts.get(file).copied().unwrap_or(0) > 0
-    }
 }
 
 /// Exactly `length` bytes of the revision file at `path` stay readable while this lives.
@@ -405,10 +397,6 @@ pub struct ReadLease {
     leases: Leases,
     pub path: PathBuf,
     file: String,
-    #[allow(
-        dead_code,
-        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
-    )]
     pub length: u64,
 }
 

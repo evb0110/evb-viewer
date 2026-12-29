@@ -16,17 +16,10 @@ export const usePenTabletMode = () => {
         }
     }
 
-    function setPressure(value: TPenPressureResponse) {
-        if (isLoaded.value && value !== pressure.value) {
-            updateSetting('penPressure', value);
-        }
-    }
-
     return {
         enabled,
         pressure,
         setEnabled,
-        setPressure,
         toggle: () => setEnabled(!enabled.value),
     };
 };

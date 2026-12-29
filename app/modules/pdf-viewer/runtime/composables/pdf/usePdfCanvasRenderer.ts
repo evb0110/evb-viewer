@@ -306,10 +306,6 @@ export const usePdfCanvasRenderer = (deps: {
         };
     }
 
-    function estimateRequestedPixels(cssWidth: number, cssHeight: number) {
-        return calculateCanvasPixelSize(cssWidth, cssHeight).requestedPixels;
-    }
-
     function setupCanvas(canvas: HTMLCanvasElement, pixelSize: ICanvasPixelSize, region: IPdfPageRegion | undefined) {
         canvas.width = pixelSize.pixelWidth;
         canvas.height = pixelSize.pixelHeight;
@@ -646,7 +642,6 @@ export const usePdfCanvasRenderer = (deps: {
     return {
         cleanupCanvas,
         cleanupCanvasRenderResult,
-        estimateRequestedPixels,
         prepareCanvasRender,
         renderCanvas,
         applyContainerUserUnit,

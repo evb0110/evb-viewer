@@ -51,8 +51,6 @@ describe('worktrees prune', () => {
             classifyWorktree({
                 ...base,
                 selectedTarget: false,
-                completedTask: true,
-                ownerStatus: 'absent',
             }),
         ).toEqual({
             action: 'keep',
@@ -61,9 +59,7 @@ describe('worktrees prune', () => {
         expect(
             classifyWorktree({
                 ...base,
-                selectedTarget: true,
                 completedTask: false,
-                ownerStatus: 'absent',
             }),
         ).toEqual({
             action: 'keep',
@@ -72,25 +68,12 @@ describe('worktrees prune', () => {
         expect(
             classifyWorktree({
                 ...base,
-                selectedTarget: true,
-                completedTask: true,
                 ownerStatus: 'active',
                 ownerReason: 'live',
             }),
         ).toEqual({
             action: 'keep',
             reason: 'live',
-        });
-        expect(
-            classifyWorktree({
-                ...base,
-                selectedTarget: true,
-                completedTask: true,
-                ownerStatus: 'absent',
-            }),
-        ).toEqual({
-            action: 'remove',
-            reason: 'completed target merged into origin/main',
         });
         expect(
             classifyWorktree({

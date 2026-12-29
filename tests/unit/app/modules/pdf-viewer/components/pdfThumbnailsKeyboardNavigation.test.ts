@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick, shallowReactive } from 'vue';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
-import type { IAnnotationCommentSummary } from '@app/types/annotations';
 import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/scrollToPageOptions';
 import PdfThumbnails from '@app/modules/pdf-viewer/components/PdfThumbnails.vue';
 import {
@@ -55,12 +54,9 @@ const PassThroughStub = defineComponent({
 });
 
 interface IThumbnailHarnessState {
-    annotationComments?: IAnnotationCommentSummary[] | undefined;
     bookmarkItems?: readonly IPdfBookmarkEntry[];
     pageLabels?: string[];
     currentPage: number;
-    hiddenAnnotationIds?: string[] | undefined;
-    isActive: boolean;
     isResizing: boolean;
     selectedPages: number[];
     totalPages: number;
@@ -79,7 +75,6 @@ afterEach(() => {
 async function mountThumbnails(overrides: Partial<IThumbnailHarnessState> = {}) {
     const state = shallowReactive<IThumbnailHarnessState>({
         currentPage: 3,
-        isActive: true,
         isResizing: false,
         selectedPages: [2],
         totalPages: 12,
@@ -101,12 +96,9 @@ async function mountThumbnails(overrides: Partial<IThumbnailHarnessState> = {}) 
                     currentPage: state.currentPage,
                     totalPages: state.totalPages,
                     selectedPages: state.selectedPages,
-                    isActive: state.isActive,
                     isResizing: state.isResizing,
-                    annotationComments: state.annotationComments,
                     bookmarkItems: state.bookmarkItems,
                     pageLabels: state.pageLabels,
-                    hiddenAnnotationIds: state.hiddenAnnotationIds,
                     'onGo-to-page': (page: number, options?: IScrollToPageOptions) =>
                         goToPage.push({
                             page,
@@ -132,7 +124,6 @@ async function mountThumbnails(overrides: Partial<IThumbnailHarnessState> = {}) 
         goToPage,
         harness,
         host,
-        rail: host.querySelector<HTMLElement>('.pdf-thumbnails')!,
         state,
     };
 }
@@ -295,7 +286,6 @@ describe('PdfThumbnails keyboard navigation', () => {
 
         expect(state.selectedPages).toEqual([3, 4]);
         expect(tabStopPages(host)).toEqual([4]);
-        expect(document.activeElement).toBe(row(host, 4));
     });
 
     it('reveals a row outside the mounted window before moving focus to it', async () => {

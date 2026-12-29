@@ -34,8 +34,6 @@ interface IWorkspaceOpenSettleHarness {
     initialVisualReady: Ref<boolean>;
     totalPages: Ref<number>;
     documentOpenSettled: Readonly<Ref<boolean>>;
-    /** What the mounted feature pack exposes to the shell. */
-    viewer?: Readonly<Ref<IDocumentViewerExpose | null>>;
 }
 
 function createWorkspaceOpenSettleHarness(): IWorkspaceOpenSettleHarness {
@@ -93,7 +91,6 @@ function createFeaturePackHost(
             settleHarness.initialVisualReady = settle.initialDocumentVisualReady;
             settleHarness.totalPages = totalPages;
             settleHarness.documentOpenSettled = settle.documentOpenSettled;
-            settleHarness.viewer = featurePack;
             provide(documentViewerRuntimeKey, authority);
             return () => {
                 const snapshot = surface.snapshot.value;

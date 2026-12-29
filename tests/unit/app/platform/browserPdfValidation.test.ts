@@ -6,10 +6,8 @@ import { createPdfConformanceFixture } from '@tests/helpers/createPdfConformance
 import type { IBrowserPdfConformanceFacts } from '@contracts/browserPageOpsWorker';
 
 const browserDocumentStoreMock = vi.hoisted(() => ({
-    stat: vi.fn(),
     requireEntry: vi.fn(async () => ({ fileName: 'User $& file.pdf' })),
     read: vi.fn(),
-    readRange: vi.fn(),
     readableBlob: vi.fn(),
     readableRevision: vi.fn(),
     getDocumentRevision: vi.fn(async () => ({ token: 'revision-1' })),
@@ -36,12 +34,8 @@ const engineRun = vi.hoisted(() => vi.fn());
 vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({ runBrowserEngine: engineRun }));
 
 function storeDocument(bytes: Uint8Array) {
-    browserDocumentStoreMock.stat.mockResolvedValue({ size: bytes.byteLength });
     browserDocumentStoreMock.read.mockResolvedValue(bytes);
     browserDocumentStoreMock.readableBlob.mockResolvedValue(new Blob([bytes as BlobPart]));
-    browserDocumentStoreMock.readRange.mockImplementation(async (_path: string, offset: number, length: number) =>
-        bytes.slice(offset, offset + length),
-    );
 }
 
 function conformanceResult(overrides: Partial<IBrowserPdfConformanceFacts> = {}) {
@@ -74,15 +68,10 @@ describe('browserPdfValidation', () => {
         engineRun.mockReset();
         engineRun.mockResolvedValue({ report: { pageCount: 1, warnings: [] }, output: null });
         vi.unstubAllGlobals();
-        browserDocumentStoreMock.stat.mockReset();
         browserDocumentStoreMock.read.mockReset();
         browserDocumentStoreMock.readableBlob.mockReset();
         browserDocumentStoreMock.readableRevision.mockReset();
         browserDocumentStoreMock.readableRevision.mockImplementation(readableRevisionOfMocks);
-        browserDocumentStoreMock.readRange.mockReset();
-        browserDocumentStoreMock.readRange.mockImplementation(
-            async (_path: string, _offset: number, length: number) => new Uint8Array(length),
-        );
         browserDocumentStoreMock.read.mockResolvedValue(new Uint8Array([0x25, 0x50, 0x44, 0x46]));
     });
 

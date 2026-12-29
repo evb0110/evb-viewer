@@ -211,7 +211,6 @@ function resolveNearestMetricEntryIndex(entries: readonly IKnownMetricEntry[], t
 }
 
 function createSparsePageMetrics(options: {
-    pageMetrics: readonly IPdfPageMetric[] | IPdfLazyIndexedCollection<IPdfPageMetric>;
     totalPages: number;
     fallbackMetric: IPdfPageMetric;
     hasExplicitFallbackWidth: boolean;
@@ -435,7 +434,6 @@ export function normalizePageMetrics(options: {
         // viewer. The returned value is a lazy indexed collection at this
         // scale, with numeric reads supplied by its proxy.
         return createSparsePageMetrics({
-            pageMetrics,
             totalPages,
             fallbackMetric: projectedFallbackMetric,
             hasExplicitFallbackWidth,

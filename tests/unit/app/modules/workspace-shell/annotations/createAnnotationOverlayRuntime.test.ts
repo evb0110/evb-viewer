@@ -80,7 +80,6 @@ function setupViewportHarness(pageCount: number) {
         });
         pageTrack.append(page);
         pages.set(pageNumber, page);
-        return page;
     };
 
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
@@ -120,17 +119,13 @@ function setupViewportHarness(pageCount: number) {
     });
 
     return {
-        workspaceRoot,
         viewportRoot,
-        pageTrack,
         pages,
         pageRects,
         notes,
         positions,
-        zoom,
         visible,
         runtime,
-        mountPage,
         setViewportRect(next: DOMRect) {
             viewportRect = next;
         },

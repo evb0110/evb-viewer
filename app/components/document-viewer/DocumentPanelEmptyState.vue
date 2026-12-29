@@ -1,8 +1,5 @@
 <template>
-    <div
-        class="document-panel-empty-state"
-        :class="{ 'has-action': Boolean(slots.action) }"
-    >
+    <div class="document-panel-empty-state">
         <AppIcon
             :name="icon"
             class="document-panel-empty-state__icon"

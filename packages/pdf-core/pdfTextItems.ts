@@ -765,7 +765,6 @@ export function isUniformGlyphlessOcrStyle(style: IPdfTextRunStyle | undefined):
 
 interface ICoalescedInlineRun {
     firstItem: IPdfTextLayerRawItem;
-    lastItem: IPdfTextLayerRawItem;
     fontName: string;
     dir: string;
     ux: number;
@@ -979,7 +978,6 @@ function coalesceInlineTextLayerSlice(
                     recordSpace(active, itemSpaceWidth);
                 }
                 active.text += item.str;
-                active.lastItem = item;
                 active.endX = x + ux * width;
                 active.endY = y + uy * width;
                 active.hasEOL = item.hasEOL === true;
@@ -995,7 +993,6 @@ function coalesceInlineTextLayerSlice(
         const initialSpace = resolvePositiveSpaceWidth(item.spaceWidth);
         active = {
             firstItem: item,
-            lastItem: item,
             fontName: item.fontName!,
             dir: item.dir,
             ux,

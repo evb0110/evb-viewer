@@ -15,9 +15,6 @@ export const OCR_MODEL_SUBLANGUAGES = Object.freeze({
     ell: Object.freeze(['grc']),
 });
 
-/** Optional early-print rereading models consulted lazily by `evb-engine` for Latin-script pages. */
-export const EARLY_PRINT_MODEL_CODES = Object.freeze(['ita_old', 'fra', 'lat_dictionary']);
-
 const LATIN_SCRIPT_LANGUAGE_CODES = new Set([
     'eng',
     'fra',
@@ -83,7 +80,6 @@ export const OCR_QUALITY_RECOGNITION_PRESETS = Object.freeze({
  * @typedef {{
  *   qualityProfile?: TOcrQualityProfile,
  *   preprocessingMode?: TOcrPreprocessingMode,
- *   pageSegmentationMode?: number,
  * }} IOcrRecognitionPresetOptions
  * @typedef {{
  *   code: string,
@@ -276,7 +272,6 @@ export function resolveOcrJobModelInputs({
  *   recognitionOptions?: IOcrRecognitionPresetOptions,
  *   supersessionPolicy?: TOcrSupersessionPolicy,
  *   replaceAllAcknowledged?: boolean,
- *   selectOnly?: boolean,
  *   cores?: number,
  *   memoryMb?: number,
  * }} params
@@ -291,7 +286,6 @@ export function buildOcrJobRequest({
     recognitionOptions,
     supersessionPolicy = 'replace-all',
     replaceAllAcknowledged = true,
-    selectOnly,
     cores,
     memoryMb,
 }) {
@@ -315,17 +309,11 @@ export function buildOcrJobRequest({
     if (recognitionOptions?.preprocessingMode !== undefined) {
         options.preprocessingMode = recognitionOptions.preprocessingMode;
     }
-    if (recognitionOptions?.pageSegmentationMode !== undefined) {
-        options.pageSegmentationMode = recognitionOptions.pageSegmentationMode;
-    }
     if (supersessionPolicy !== undefined) {
         options.supersessionPolicy = supersessionPolicy;
     }
     if (replaceAllAcknowledged !== undefined) {
         options.replaceAllAcknowledged = replaceAllAcknowledged;
-    }
-    if (selectOnly !== undefined) {
-        options.selectOnly = selectOnly;
     }
     /** @type {Record<string, unknown>} */
     const request = {
@@ -610,7 +598,6 @@ export async function createLosslessRasterPdf({ raster, dpi, outputPath, format 
     await mkdir(dirname(outputPath), { recursive: true });
     await writeFile(outputPath, pdfBytes);
     return {
-        pdfPath: outputPath,
         width: embedded.width,
         height: embedded.height,
         dpi,
@@ -651,9 +638,6 @@ export async function convertDjvuPageToPdf({ binaryPath, djvuPath, pageNumber, s
     await copyFile(stagedPath, outputPath);
     const bytes = await readFile(outputPath);
     return {
-        pdfPath: outputPath,
-        pageCount: Number(result.report.pageCount ?? 0),
-        strategy: String(result.report.strategy ?? 'direct'),
         pdfSha256: createHash('sha256').update(bytes).digest('hex'),
     };
 }

@@ -5,9 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 interface ILocalArtifactPolicyModule {
     AGENT_INSTRUCTION_FILE_NAMES: string[];
-    PUBLISHED_ROOT_AGENT_INSTRUCTION_FILE_NAMES: string[];
     LOCAL_ONLY_DIRECTORY_NAMES: string[];
-    ROOT_ONLY_LOCAL_ARTIFACT_FILE_NAMES: string[];
     REQUIRED_GITIGNORE_PATTERNS: string[];
     REQUIRED_ROOT_GITIGNORE_PATTERNS: string[];
     describeForbiddenArtifactPath: (filePath: string) => string | null;

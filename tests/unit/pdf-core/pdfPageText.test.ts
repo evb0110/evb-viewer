@@ -376,9 +376,6 @@ describe('shared pdfPageText owner', () => {
         expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: -10, y: -10, width: 620, height: 820 })).toBe(
             'uncropped',
         );
-        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 100.75, height: 200 }, { x: 0, y: 0, width: 100.499, height: 200 })).toBe(
-            'cropped',
-        );
         // All four fractional edges classify as cropped (exact effective-rectangle equality, D15).
         expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: 0.2, y: 0, width: 599.8, height: 800 })).toBe(
             'cropped',

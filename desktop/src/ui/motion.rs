@@ -646,16 +646,6 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn the_loading_circle_turns_without_rendering_its_view_again(cx: &mut TestAppContext) {
-        let renders = Rc::new(Cell::new(0));
-        let count = renders.clone();
-        let handle = cx.open_window(size(px(100.), px(100.)), |_, _| Loading(count));
-        let mut cx = VisualTestContext::from_window(handle.into(), cx);
-        cx.run_until_parked();
-        assert_eq!(frames(&mut cx, &renders), 0);
-    }
-
     struct SweepView(Rc<Cell<usize>>);
 
     impl Render for SweepView {

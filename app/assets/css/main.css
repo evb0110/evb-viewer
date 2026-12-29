@@ -1790,7 +1790,6 @@ html:not([data-shell-layout='compact']) .app-shell-root:not(.is-zen-mode) {
         --app-action-size-sm: var(--app-compact-touch-target);
         --app-statusbar-height: var(--app-compact-touch-target);
         --app-statusbar-action-size: var(--app-compact-touch-target);
-        --app-install-hint-block-end: calc(var(--app-statusbar-height) + var(--app-install-hint-gap));
     }
 
     html[data-shell-runtime='browser'] :is(.browser-install-dismiss, .browser-install-link) {

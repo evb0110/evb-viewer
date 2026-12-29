@@ -19,10 +19,6 @@ export type ISerializableErrorEnvelope<TCode extends string = string, TDetails =
     details?: TDetails;
 };
 
-export function isSerializableErrorEnvelope(value: unknown): value is ISerializableErrorEnvelope {
-    return v.safeParse(SERIALIZABLE_ERROR_ENVELOPE_SCHEMA, value, { abortEarly: true }).success;
-}
-
 type TSerializableErrorEnvelopeSchema<TEnvelope extends ISerializableErrorEnvelope> = v.GenericSchema<unknown, TEnvelope>;
 
 interface IDecodeSerializableErrorEnvelopeOptions {

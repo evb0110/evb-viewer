@@ -130,7 +130,6 @@ export function createDocumentViewportWritePort(options: IDocumentViewportWriteP
     const authorityWrites = new WeakMap<
         HTMLElement,
         {
-            intentId: string;
             left: number;
             top: number;
         }
@@ -392,7 +391,6 @@ export function createDocumentViewportWritePort(options: IDocumentViewportWriteP
             const targetTop = resolveAuthoredOffset(write.top, container.scrollTop, container.scrollHeight, container.clientHeight);
             if (write.left !== undefined) {
                 authorityWrites.set(container, {
-                    intentId: write.intent.intentId,
                     left: targetLeft,
                     top: container.scrollTop,
                 });
@@ -403,7 +401,6 @@ export function createDocumentViewportWritePort(options: IDocumentViewportWriteP
             }
             if (write.top !== undefined) {
                 authorityWrites.set(container, {
-                    intentId: write.intent.intentId,
                     left: container.scrollLeft,
                     top: targetTop,
                 });
@@ -413,7 +410,6 @@ export function createDocumentViewportWritePort(options: IDocumentViewportWriteP
                 container.scrollTop = targetTop;
             }
             authorityWrites.set(container, {
-                intentId: write.intent.intentId,
                 left: container.scrollLeft,
                 top: container.scrollTop,
             });

@@ -4,8 +4,6 @@ import type { IWorkspaceCommandRegistration } from '@app/types/workspaceCommand'
 interface IWorkspaceCommand {
     readonly source: TWorkspaceUndoSource;
     readonly entityIds: ReadonlySet<string> | null;
-    readonly checkpoint: number;
-    readonly inverse: 'undo';
     readonly estimatedBytes: number;
     readonly onDiscard: (() => void) | undefined;
     canUndo(): boolean;
@@ -30,8 +28,6 @@ export const useWorkspaceCommandLedger = () => {
         return {
             source: input.source,
             entityIds: input.entityIds ? new Set(input.entityIds) : null,
-            checkpoint: commands.value.length,
-            inverse: 'undo',
             estimatedBytes: Math.max(0, input.estimatedBytes ?? DEFAULT_WORKSPACE_COMMAND_BYTES),
             onDiscard: input.onDiscard,
             canUndo: input.canUndo ?? (() => true),

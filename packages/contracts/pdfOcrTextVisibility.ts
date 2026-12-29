@@ -7,9 +7,6 @@ export const PDF_OCR_TEXT_VISIBILITY_REPORT_MAX_BYTES = 64 * 1024 * 1024;
 
 const UNIT_COORD_SCHEMA = v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1));
 
-/** Normalized displayed-page `[left, top, right, bottom]` box in `[0, 1]` (top-left origin). */
-export type TPdfOcrNormalizedBox = [number, number, number, number];
-
 /**
  * One line of an EVB OCR layer in the layer's text space, y up: its text
  * block, the origins of its first and last glyphs, its baseline, font size,

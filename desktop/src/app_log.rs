@@ -280,12 +280,10 @@ pub fn emit_str(level: Level, message: &str) {
     }
 }
 
-#[allow(dead_code)]
 pub fn info(message: &str) {
     emit_str(Level::Info, message);
 }
 
-#[allow(dead_code)]
 pub fn warn(message: &str) {
     emit_str(Level::Warn, message);
 }

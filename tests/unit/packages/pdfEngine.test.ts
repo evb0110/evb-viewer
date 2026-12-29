@@ -105,8 +105,6 @@ function padPdfWithTrailingComment(bytes: Uint8Array, targetLength: number): Uin
 /** Creates an in-memory `IPdfWorkerLike` wired directly to `createPdfEngineWorkerController`. */
 function createInMemoryWorker(): IPdfWorkerLike {
     const messageListeners = new Set<(event: MessageEvent<unknown>) => void>();
-    const errorListeners = new Set<(event: ErrorEvent) => void>();
-    const messageErrorListeners = new Set<(event: MessageEvent<unknown>) => void>();
     let terminated = false;
 
     const controller = createPdfEngineWorkerController(
@@ -137,27 +135,17 @@ function createInMemoryWorker(): IPdfWorkerLike {
         addEventListener(type, listener) {
             if (type === 'message') {
                 messageListeners.add(listener as (event: MessageEvent<unknown>) => void);
-            } else if (type === 'error') {
-                errorListeners.add(listener as (event: ErrorEvent) => void);
-            } else if (type === 'messageerror') {
-                messageErrorListeners.add(listener as (event: MessageEvent<unknown>) => void);
             }
         },
         removeEventListener(type, listener) {
             if (type === 'message') {
                 messageListeners.delete(listener as (event: MessageEvent<unknown>) => void);
-            } else if (type === 'error') {
-                errorListeners.delete(listener as (event: ErrorEvent) => void);
-            } else if (type === 'messageerror') {
-                messageErrorListeners.delete(listener as (event: MessageEvent<unknown>) => void);
             }
         },
         terminate() {
             terminated = true;
             controller.dispose();
             messageListeners.clear();
-            errorListeners.clear();
-            messageErrorListeners.clear();
         },
     };
 }

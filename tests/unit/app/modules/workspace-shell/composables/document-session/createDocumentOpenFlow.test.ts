@@ -84,12 +84,10 @@ function claimEachOpen(
         ...flow,
         openFile: (...args: Parameters<typeof flow.openFile>) => (claim(), flow.openFile(...args)),
         openFileDirect: (...args: Parameters<typeof flow.openFileDirect>) => (claim(), flow.openFileDirect(...args)),
-        openFileDirectBatch: (...args: Parameters<typeof flow.openFileDirectBatch>) => (claim(), flow.openFileDirectBatch(...args)),
     };
 }
 
 interface IResetHistoryTestOptions {
-    reuseSnapshot?: boolean;
     isCurrent?: (() => boolean) | undefined;
 }
 
@@ -115,7 +113,6 @@ function createOpenFlowHarness() {
     };
 
     return {
-        controller,
         deps,
         openFlow: claimEachOpen(controller, createDocumentOpenFlow(state, deps)),
         state,

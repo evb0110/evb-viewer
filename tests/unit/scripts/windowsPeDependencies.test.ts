@@ -88,7 +88,6 @@ function createPeFile(
     fileVersion?: number,
 ) {
     copyFileSync(createPeFixture(machine, imports, linkerVersion, fileVersion), filePath);
-    return filePath;
 }
 
 describe('Windows PE dependency helpers', () => {

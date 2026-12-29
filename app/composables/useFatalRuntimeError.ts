@@ -66,10 +66,6 @@ export const useFatalRuntimeError = () => {
         };
     }
 
-    function clearFatalRuntimeError() {
-        fatalRuntimeError.value = null;
-    }
-
     function reloadAfterFatalRuntimeError() {
         if (!import.meta.client || typeof window === 'undefined') {
             return;
@@ -80,7 +76,6 @@ export const useFatalRuntimeError = () => {
     return {
         fatalRuntimeError,
         setFatalRuntimeError,
-        clearFatalRuntimeError,
         reloadAfterFatalRuntimeError,
     };
 };

@@ -58,7 +58,6 @@ export type TBrowserOcrJobOutcome =
           stage: TBrowserOcrStagedOutput;
           /** The host's own copy of the result, kept until the result is applied or not wanted. */
           hold?: IEngineHold | undefined;
-          length: number;
           sha256: string;
           sourceRevisionToken: TDocumentRevisionToken;
           errors: string[];
@@ -533,7 +532,6 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                             kind: 'written',
                             stage: { kind: 'append', lease },
                             hold,
-                            length: output.size,
                             sha256,
                             sourceRevisionToken: pinnedSource.token,
                             errors: [...report.errors],
@@ -555,7 +553,6 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     kind: 'written',
                     stage: { kind: 'document', stagedRef },
                     hold,
-                    length: output.size,
                     sha256,
                     sourceRevisionToken: pinnedSource.token,
                     errors: [...report.errors],

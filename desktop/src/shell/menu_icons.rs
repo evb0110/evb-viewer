@@ -6,18 +6,6 @@ use super::{catalog::Strings, commands::Action};
 pub fn icon(action: Action) -> &'static str {
     use Action::*;
     match action {
-        SplitRight | NewPaneRight => "ph:square-split-horizontal",
-        SplitDown | NewPaneDown => "ph:square-split-vertical",
-        MoveTabToNewWindow => "ph:arrow-square-out",
-        ExportImages | ExportTiff => "ph:images",
-        CombineFiles => "ph:stack",
-        InsertPagesBefore | InsertPagesAfter | InsertBlankPage => "ph:file-plus",
-        ExtractPages => "ph:export",
-        RotatePagesClockwise => "ph:arrow-clockwise",
-        RotatePagesCounterclockwise => "ph:arrow-counter-clockwise",
-        SetOpeningPage => "ph:book-open",
-        ResetOpeningPage => "ph:arrow-u-up-left",
-        DeletePages => "ph:trash",
         Edit => "ph:chat-circle-dots",
         other => other.descriptor().2,
     }

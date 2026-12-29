@@ -54,7 +54,6 @@
                 v-if="cancelLabel"
                 class="app-progress-overlay-cancel"
                 :label="cancelLabel"
-                :disabled="cancelDisabled"
                 variant="outline"
                 color="neutral"
                 size="sm"
@@ -77,7 +76,6 @@ interface IAppProgressOverlayProps {
     subDetail?: string;
     reserveSubDetail?: boolean;
     cancelLabel?: string;
-    cancelDisabled?: boolean;
     inertPane?: boolean;
     modal?: boolean;
     /** An animated bar with no value reads as fake progress next to the spinner. */
@@ -85,7 +83,6 @@ interface IAppProgressOverlayProps {
 }
 
 const {
-    cancelDisabled = false,
     cancelLabel = '',
     detail = '',
     inertPane = false,

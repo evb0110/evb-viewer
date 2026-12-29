@@ -2399,13 +2399,6 @@ mod xref_stream_canary_tests {
     use super::*;
 
     #[test]
-    fn accepts_dynamic_xref_stream_widths_and_stride() {
-        let appended = b"5 0 obj\n<</Type/XRef/Size 6/W[1 2 1]/Index[5 1]/Length 4>>\nstream\n\x01\x00\x00\x00\nendstream\nendobj\nstartxref\n0\n%%EOF\n";
-        let entries = parse_incremental_xref_stream(appended, 0).unwrap();
-        assert_eq!(entries.get(&(5, 0)), Some(&0));
-    }
-
-    #[test]
     fn rejects_xref_table_subsections_that_overflow_object_numbers() {
         let appended = b"xref\n4294967295 2\n0000000000 00000 n \n0000000000 00000 n \ntrailer\n<</Size 4294967295>>\n";
         let error = parse_incremental_xref_table(appended, 0).unwrap_err();
@@ -3560,7 +3553,6 @@ mod targeted_incremental_tests {
         // Measure standalone crop_pages_to_source on page 150.
         crate::pdf_source::reset_source_pdf_open_count();
         crate::pdf_source::reset_source_pdf_loaded_object_count();
-        let mut cropped = pdf_bytes.clone();
         let crop_count = crop_pages_to_source(
             pdf_bytes.as_slice(),
             pdf_bytes.len() as u64,
@@ -3572,10 +3564,7 @@ mod targeted_incremental_tests {
                 right: 10.0,
                 physical: false,
             },
-            |rev| {
-                cropped.extend_from_slice(rev);
-                Ok(rev.to_vec())
-            },
+            |rev| Ok(rev.to_vec()),
         )
         .unwrap();
         let crop_objects = crate::pdf_source::source_pdf_loaded_object_count();

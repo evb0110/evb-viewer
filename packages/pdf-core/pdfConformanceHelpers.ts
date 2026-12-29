@@ -101,7 +101,6 @@ export function buildPdfSaveRestrictions(profile: TPdfConformanceProfileBase) {
 
 export const PDF_LOSSLESS_OPTIMIZE_MIN_BYTES = 64 * 1024 * 1024;
 export const PDF_CONFORMANCE_MARKER_SCAN_CHUNK_BYTES = 4 * 1024 * 1024;
-export const PDF_CONFORMANCE_MARKER_SCAN_OVERLAP_BYTES = 4 * 1024;
 
 export function getPdfOptimizeRefusalReason(profile: IPdfConformanceProfile, options?: { allowRemovePdfa?: boolean }): string | null {
     if (profile.isSigned) {

@@ -775,10 +775,6 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
             options.emitAnnotationContextMenu(buildAnnotationContextMenuPayload(comment, event.clientX, event.clientY));
         },
     };
-    const annotations = {
-        highlight,
-        crud,
-    };
     const getDeletedCanonicalAnnotationIds = () =>
         Array.from(new Set([...retiredPdfAnnotationIds.value, ...documentAnnotations.deletedAnnotationIds.value]));
     const thumbnailHiddenAnnotationIds = computed(() => new Set(getDeletedCanonicalAnnotationIds()));
@@ -907,7 +903,6 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
         getDeletedEmbeddedShapeStableKeys: shapeTool.getDeletedEmbeddedShapeStableKeys,
     });
     return {
-        annotations,
         annotationApplication,
         captureCanonicalAnnotationRecovery: (additionalDrafts: TAnnotationRecoveryDraftInput = []): ICanonicalAnnotationRecovery => {
             const drafts = Array.from(textBoxDrafts, ([annotationId, text]) => {

@@ -61,11 +61,7 @@ function createSurfaceHarness(options: Partial<Parameters<typeof usePdfAnnotatio
     };
     return {
         annotationApplication,
-        isActive,
-        emitAnnotationModified,
-        emitShapeContextMenu,
         onCreationCompleted,
-        onTextBoxDraftChanged,
         surface,
         stop,
     };

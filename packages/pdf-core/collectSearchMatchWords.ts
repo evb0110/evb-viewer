@@ -267,7 +267,6 @@ function maxOccurrenceInSuffixIndex(suffixIndex: ISuffixMaxIndex, needle: string
     }
     const rangeStart = low;
 
-    low = rangeStart;
     high = length;
     while (low < high) {
         const mid = low + ((high - low) >>> 1);

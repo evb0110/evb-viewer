@@ -2,8 +2,6 @@ import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import type { TPdfRasterLayerPolicy } from '@contracts/pdfRasterJob';
 import type { IPdfPageViewportRawDims } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
 
-export type { IPdfPageViewportRawDims };
-
 /**
  * A PDF document session. Its two lifecycle operations are separate:
  * `cleanup` reclaims caches of a document that stays open and may be used

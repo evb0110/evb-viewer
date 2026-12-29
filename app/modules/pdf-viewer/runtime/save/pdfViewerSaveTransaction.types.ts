@@ -26,7 +26,6 @@ export type TPdfViewerAnnotationSaveReason =
     | 'changed-annotation-ids-covered-by-embedded-operations'
     | 'unreplayable-changed-annotation-ids'
     | 'changed-annotations-not-replayable'
-    | 'editor-only-annotations-pending-materialization'
     | 'writer-save-forced'
     | 'writer-save-forced-with-annotation-changes'
     | 'no-annotation-work';

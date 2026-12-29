@@ -970,7 +970,6 @@ mod tests {
         assert_eq!(pool.windows(), 2);
         assert_eq!(pool.totals(), (2 * FLOOR, 2 * FLOOR));
         assert_eq!(pool.peak(), (3 * FLOOR, 3 * FLOOR));
-        let _ = c;
         first.release(a);
         second.release(b);
         drop(second);

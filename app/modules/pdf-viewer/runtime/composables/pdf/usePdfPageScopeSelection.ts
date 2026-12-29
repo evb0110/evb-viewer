@@ -3,7 +3,6 @@ import {
     createExplicitPageSelection,
     createPredicatePageSelection,
     createRangePageSelection,
-    iteratePageSelectionBatches,
     materializePageSelection,
     normalizeSelectedPageNumbers,
     pageSelectionCount,
@@ -122,11 +121,6 @@ export const usePdfPageScopeSelection = (options: IPdfPageScopeSelectionOptions)
         }
     }
 
-    function resolveScopedPageBatches(batchSize = 1_024): Generator<number[]> | null {
-        const selection = resolveScopedPageSelection();
-        return selection ? iteratePageSelectionBatches(selection, { batchSize }) : null;
-    }
-
     watch(normalizedSelectedPageSelection, (selection) => {
         if (scope.value === 'selected' && pageSelectionCount(selection) === 0) {
             scope.value = 'all';
@@ -142,6 +136,5 @@ export const usePdfPageScopeSelection = (options: IPdfPageScopeSelectionOptions)
         resetScopeForOpen,
         resolveScopedPageNumbers,
         resolveScopedPageSelection,
-        resolveScopedPageBatches,
     };
 };

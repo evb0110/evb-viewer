@@ -6,12 +6,10 @@ import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requireEpochMs } from '@contracts/timestamps';
 
 const toastAdd = vi.fn((_options: unknown) => undefined);
-const toastUpdate = vi.fn();
 
 function installUseToastStub() {
     vi.stubGlobal('useToast', () => ({
         add: toastAdd,
-        update: toastUpdate,
     }));
 }
 

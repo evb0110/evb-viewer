@@ -455,7 +455,6 @@ function instrumentEngineDocument(document: IPdfDocument, plan: IMockBrowserPdfO
 export function createMockBrowserPdfLoader() {
     let defaultPlan: IMockBrowserPdfOpenPlan = { pageCount: 1 };
     const queue: IQueuedBrowserOpen[] = [];
-    const openedHandles: IMockBrowserPdfOpenHandle[] = [];
 
     function enqueueOpen(plan: IMockBrowserPdfOpenPlan = {}): IMockBrowserPdfOpenHandle {
         const { handle, bindRuntime } = createOpenHandle();
@@ -505,7 +504,6 @@ export function createMockBrowserPdfLoader() {
             const fallback = queued ? null : createOpenHandle();
             const handle = queued?.handle ?? fallback!.handle;
             const bindRuntime = queued?.attach ?? fallback!.bindRuntime;
-            openedHandles.push(handle);
 
             const controller = new AbortController();
             const { signal } = controller;
@@ -592,7 +590,6 @@ export function createMockBrowserPdfLoader() {
     function reset() {
         defaultPlan = { pageCount: 1 };
         queue.length = 0;
-        openedHandles.length = 0;
         loadBrowserPdfDocument.mockClear();
     }
 
@@ -602,7 +599,6 @@ export function createMockBrowserPdfLoader() {
         enqueueDeferredOpen,
         enqueueRejectedOpen,
         setDefaultOpen,
-        openedHandles,
         reset,
     };
 }

@@ -1528,9 +1528,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, _| BulkHost { items, open: false });
 
         BUILT_WORK_ENTRIES.with(|n| n.set(0));
-        let t_collapsed = std::time::Instant::now();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let collapsed_us = t_collapsed.elapsed().as_micros();
         let collapsed_built = BUILT_WORK_ENTRIES.with(|n| n.get());
         assert_eq!(
             collapsed_built, 0,
@@ -1538,7 +1536,6 @@ mod tests {
         );
 
         BUILT_WORK_ENTRIES.with(|n| n.set(0));
-        let t_open = std::time::Instant::now();
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
                 this.open = true;
@@ -1546,14 +1543,10 @@ mod tests {
             });
             window.draw(cx).clear(cx);
         });
-        let open_us = t_open.elapsed().as_micros();
         let open_built = BUILT_WORK_ENTRIES.with(|n| n.get());
         assert_eq!(
             open_built, 200,
             "expanded work group builds all 200 entries"
-        );
-        eprintln!(
-            "work_group_200_items: collapsed_built={collapsed_built} ({collapsed_us}us) vs open_built={open_built} ({open_us}us)"
         );
     }
 

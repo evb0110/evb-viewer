@@ -312,7 +312,6 @@ fn complete_adjacent_dark_zones(
     let adjacency_radius = (dpi * 1.5 / 25.4).round().clamp(2.0, 32.0) as usize;
     let accepted_halo = dilate(accepted, adjacency_radius, adjacency_radius);
     let component_count = grouped.components().len();
-    let mut dark_counts = vec![0usize; component_count + 1];
     let mut dense_counts = vec![0usize; component_count + 1];
     let mut dark_bounds = vec![None::<(usize, usize, usize, usize)>; component_count + 1];
     let mut touches_accepted = vec![false; component_count + 1];
@@ -330,7 +329,6 @@ fn complete_adjacent_dark_zones(
             if label == 0 {
                 continue;
             }
-            dark_counts[label] += 1;
             dark_bounds[label] = Some(
                 dark_bounds[label].map_or((x, y, x, y), |(left, top, right, bottom)| {
                     (left.min(x), top.min(y), right.max(x), bottom.max(y))

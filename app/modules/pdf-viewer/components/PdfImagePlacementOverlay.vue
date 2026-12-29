@@ -265,7 +265,6 @@ interface IActiveInteraction {
     startClientY: number;
     containerRect: IImagePlacementContainerRect;
     originRotationDegrees: number;
-    activeCursor: string;
 }
 
 let activeInteraction: IActiveInteraction | null = null;
@@ -348,18 +347,6 @@ const IMAGE_PLACEMENT_HANDLE_ANGLES_FOR_CURSOR: Record<TImagePlacementResizeHand
     nw: 225,
 };
 
-function getInteractionCursor(mode: IActiveInteraction['mode'], handle?: TImagePlacementResizeHandle) {
-    if (mode === 'move' || mode === 'rotate') {
-        return 'grabbing';
-    }
-
-    if (!handle) {
-        return 'move';
-    }
-
-    return getImagePlacementResizeCursorStyle(handle, placement?.rotationDegrees ?? 0);
-}
-
 function getContainerRect(): IImagePlacementContainerRect | null {
     const pageContainer = frameRef.value?.parentElement;
     if (!pageContainer) {
@@ -416,7 +403,6 @@ function startInteraction(mode: IActiveInteraction['mode'], event: PointerEvent,
     stopInteraction();
 
     const captureElement = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
-    const activeCursor = getInteractionCursor(mode, handle);
 
     captureElement?.setPointerCapture(event.pointerId);
 
@@ -430,7 +416,6 @@ function startInteraction(mode: IActiveInteraction['mode'], event: PointerEvent,
         startClientY: event.clientY,
         containerRect,
         originRotationDegrees: placement.rotationDegrees,
-        activeCursor,
     };
     setGlobalInteractionCursor('none');
     createVirtualCursor(buildVirtualCursorSvg(mode, handle));

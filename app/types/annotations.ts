@@ -86,8 +86,6 @@ export interface IShapeAnnotation extends Omit<IPdfNativeShapeAnnotation, TEdito
 
 export type TAnnotationStableKey = `nm:${string}` | `ann:${number}:${string}`;
 
-export type TImmutableShapeKey = 'id' | 'pageIndex';
-
 export type TAnnotationSettingChange = {
     [K in keyof IAnnotationSettings]: {
         key: K;

@@ -45,13 +45,6 @@ interface IPdfSearchRunResult {
     results: unknown[];
     truncated: boolean;
     canceled?: boolean;
-    coverage?: {
-        pageCount: number;
-        pagesScanned: number;
-        pagesWritten: number;
-        truncated: boolean;
-        missingTextPageSample: number[];
-    };
 }
 
 const mockSearch = {

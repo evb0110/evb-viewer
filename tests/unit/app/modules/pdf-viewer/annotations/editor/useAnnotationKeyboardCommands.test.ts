@@ -12,8 +12,6 @@ function harness() {
         nudgeSelectionByPdfPoints: vi.fn(),
         undo: vi.fn(() => true),
         redo: vi.fn(() => true),
-        selectAll: vi.fn(() => true),
-        handleEscape: vi.fn(() => true),
     };
 }
 

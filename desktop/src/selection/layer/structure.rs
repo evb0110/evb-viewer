@@ -76,7 +76,6 @@ impl PlannedNode {
     }
 }
 
-#[derive(Clone)]
 struct ContentSlice {
     text: String,
     page_byte_start: usize,

@@ -426,10 +426,6 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
                 'optimizePdfForInteraction',
                 'sender',
             ),
-            ipc: {
-                args: optimizeInteractionArgs,
-                result: validationResult,
-            },
             ...electronImplementedOptional,
         },
         optimizePdfAsCopy: {
@@ -504,10 +500,6 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
                 'applyPdfNativeMutationsToWorkingCopy',
                 'sender',
             ),
-            ipc: {
-                args: applyNativeMutationsArgs,
-                result: nativeSaveResult,
-            },
             ...electronImplementedOptional,
             browser: { method: 'applyPdfNativeMutationsToWorkingCopy' },
         },
@@ -530,10 +522,6 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
                 'cloneStagedPdfNativeMutationToWorkingCopy',
                 'sender',
             ),
-            ipc: {
-                args: cloneStagedNativeMutationArgs,
-                result: documentRefResult,
-            },
             ...electronImplementedOptional,
             browser: { method: 'cloneStagedPdfNativeMutationToWorkingCopy' },
         },
@@ -545,10 +533,6 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
                 'replaceWorkingCopyFromStagedPdfNativeMutation',
                 'sender',
             ),
-            ipc: {
-                args: replaceWorkingCopyFromStagedNativeMutationArgs,
-                result: booleanResult,
-            },
             ...electronImplementedOptional,
             browser: { method: 'replaceWorkingCopyFromStagedPdfNativeMutation' },
         },

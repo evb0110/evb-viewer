@@ -1,7 +1,6 @@
 import * as v from 'valibot';
 
 export const PDF_APPEND_ADMISSION_REPAIR_KINDS = ['xref', 'page-tree'] as const;
-export type TPdfAppendAdmissionRepairKind = (typeof PDF_APPEND_ADMISSION_REPAIR_KINDS)[number];
 
 /**
  * `evb-pdf-page-ops append-admission` stdout. `repairable` damage keeps the

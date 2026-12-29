@@ -187,7 +187,6 @@ describe('pdfPrint', () => {
         });
         return {
             root,
-            head,
             sections,
             images,
             canvases,

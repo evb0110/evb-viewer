@@ -60,7 +60,6 @@ describe('createPdfReloadWaiter', () => {
                     ...state,
                 });
             },
-            viewportSession,
         };
     }
 

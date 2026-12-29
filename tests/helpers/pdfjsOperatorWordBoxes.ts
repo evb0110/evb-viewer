@@ -80,10 +80,6 @@ interface IPdfjsOperatorListLike {
     argsArray: ArrayLike<unknown>;
 }
 
-interface IExtractPdfjsWordBoxOptions {
-    throwIfAborted?: () => void;
-}
-
 function identityMatrix(): TMatrix {
     return [1, 0, 0, 1, 0, 0];
 }
@@ -393,12 +389,7 @@ function nextLine(state: ITextState) {
     moveText(state, 0, -state.leading);
 }
 
-export function extractPdfjsWordBoxesFromOperatorList(
-    operatorList: IPdfjsOperatorListLike,
-    pageBox: IPdfPageViewBox,
-    ops: TPdfjsTextOps,
-    options: IExtractPdfjsWordBoxOptions = {},
-) {
+export function extractPdfjsWordBoxesFromOperatorList(operatorList: IPdfjsOperatorListLike, pageBox: IPdfPageViewBox, ops: TPdfjsTextOps) {
     const words: IOcrWord[] = [];
     const state = createInitialTextState();
     let ctm = identityMatrix();
@@ -410,7 +401,6 @@ export function extractPdfjsWordBoxesFromOperatorList(
     let activeWord: IActiveWord | null = null;
 
     for (let index = 0; index < operatorList.fnArray.length; index += 1) {
-        options.throwIfAborted?.();
         const op = operatorList.fnArray[index];
         const rawArgs = operatorList.argsArray[index];
         const args = arrayFromUnknownArrayLike(rawArgs) ?? [];
@@ -520,8 +510,6 @@ export function extractPdfjsWordBoxesFromOperatorList(
                 state.charSpacing = finiteNumber(args[1], state.charSpacing);
                 nextLine(state);
                 activeWord = showTextArgument(args[2], state, ctm, pageBox, words, activeWord);
-                break;
-            case undefined:
                 break;
             default:
                 break;

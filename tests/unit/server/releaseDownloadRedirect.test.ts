@@ -5,11 +5,7 @@ import { parseAllowedReleaseRedirectUrl, toLandingReleaseDownloadHref } from '..
 const eventStub = {} as never;
 const endpointPath = resolve(process.cwd(), 'landing/server/api/releases/download/[tag]/[asset].get.ts');
 
-function stubEndpointGlobals(options: {
-    params: Record<string, string | undefined>;
-    fetchImpl: ReturnType<typeof vi.fn>;
-    runtimeConfig?: Record<string, string>;
-}) {
+function stubEndpointGlobals(options: { params: Record<string, string | undefined>; fetchImpl: ReturnType<typeof vi.fn> }) {
     const setHeader = vi.fn();
     const sendRedirect = vi.fn((_event: unknown, location: string, code: number) => ({ location, code }));
     const createError = vi.fn((details: { statusCode: number; statusMessage: string }) =>
@@ -22,7 +18,6 @@ function stubEndpointGlobals(options: {
         githubDownloadBase: 'https://github.com',
         githubOwner: 'evb0110',
         githubRepo: 'evb-viewer',
-        ...options.runtimeConfig,
     }));
     vi.stubGlobal('fetch', options.fetchImpl);
     vi.stubGlobal('sendRedirect', sendRedirect);

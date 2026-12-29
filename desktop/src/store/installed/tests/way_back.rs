@@ -304,10 +304,6 @@ fn work_that_cannot_be_marked_does_not_return() {
 #[cfg(unix)]
 #[test]
 fn work_that_cannot_be_read_does_not_return() {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = |path: &Path, mode| {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    };
     for (whole, unread) in [
         (false, "work"),
         (true, "documents/work"),

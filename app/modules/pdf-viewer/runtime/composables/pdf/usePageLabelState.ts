@@ -7,7 +7,6 @@ import type { IWorkspaceMetadataRecovery } from '@contracts/workspaceCheckpoint'
 import {
     createPageLabelModel,
     derivePageLabelRangesFromLabels,
-    getPageLabelWindow,
     materializePageLabelsForCompatibility,
     normalizePageLabelRanges,
     PAGE_LABEL_DENSE_READ_MAX_PAGES,
@@ -259,10 +258,6 @@ export const usePageLabelState = (deps: {
         return pageLabelModel.value.readWindow(startPage, endPageOrCount);
     }
 
-    function getPageLabelWindowForState(startPage: number, endPageOrCount?: number) {
-        return getPageLabelWindow(pageLabelModel.value.totalPages, pageLabelModel.value.ranges, startPage, endPageOrCount);
-    }
-
     // The latest read a document change started; a page mutation waits for it
     // rather than refusing while the labels it must preserve are being read.
     let scheduledSync: Promise<void> = Promise.resolve();
@@ -338,13 +333,11 @@ export const usePageLabelState = (deps: {
         pageLabels,
         pageLabelModel,
         pageLabelRanges,
-        pageLabelSegments: computed(() => pageLabelModel.value.segments),
         pageLabelsDirty,
         pageLabelsResolved,
         whenPageLabelsSettled,
         labelAt,
         readPageLabelWindow,
-        getPageLabelWindow: getPageLabelWindowForState,
         syncPageLabelsFromDocument,
         markPageLabelsSaved,
         getPageLabelsRevision,

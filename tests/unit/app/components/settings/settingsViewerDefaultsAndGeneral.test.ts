@@ -132,7 +132,6 @@ function mountViewerDefaults(initialColor: string, dir?: 'ltr' | 'rtl') {
     return {
         host,
         emitted,
-        settings,
     };
 }
 

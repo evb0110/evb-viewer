@@ -94,7 +94,6 @@ impl BidiText {
 
 #[derive(Clone, Debug, PartialEq)]
 struct FgStyle {
-    font_family: SharedString,
     font_weight: FontWeight,
     font_style: FontStyle,
     color: Hsla,
@@ -109,7 +108,6 @@ fn fg_at(
 ) -> FgStyle {
     let base_font = base.font();
     let mut style = FgStyle {
-        font_family: base_font.family,
         font_weight: base_font.weight,
         font_style: base_font.style,
         color: base.color,
@@ -207,7 +205,6 @@ fn lay_out(
         for (seg_range, fg) in segments {
             let piece = &text[seg_range];
             let mut font = base_font.clone();
-            font.family = fg.font_family;
             font.weight = fg.font_weight;
             font.style = fg.font_style;
             let piece_run = TextRun {

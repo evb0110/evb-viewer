@@ -36,7 +36,6 @@ export const useCombinePdfOperation = <
     const progress = shallowRef<IDocumentsBatchProgress | null>(null);
     const combineError = ref<string | null>(null);
     const combineFailure = shallowRef<IFailureReceipt | null>(null);
-    const combineErrorIsExpected = ref(false);
     const pendingCombinedResult = shallowRef<IOpenPdfResult | null>(null);
     const activeSaveResults = new Set<IOpenPdfResult>();
     const deferredCleanupResults = new Set<IOpenPdfResult>();
@@ -90,7 +89,6 @@ export const useCombinePdfOperation = <
             files.value = removeCompletedCombineSnapshot(files.value, snapshot);
         } catch (error) {
             const expected = error instanceof CombinePdfError && error.code !== 'open-failed';
-            combineErrorIsExpected.value = expected;
             if (error instanceof CombinePdfError && error.code === 'canceled') {
                 return;
             }
@@ -148,7 +146,6 @@ export const useCombinePdfOperation = <
                 return;
             }
             combineError.value = translate('errors.file.save');
-            combineErrorIsExpected.value = false;
             combineFailure.value = BrowserLogger.error('pdf-combine', 'Saving the combined PDF failed', error, {
                 code: 'RENDERER_PDF_COMBINE_OPERATION_FAILED',
             });
@@ -187,7 +184,6 @@ export const useCombinePdfOperation = <
     function clearError() {
         combineError.value = null;
         combineFailure.value = null;
-        combineErrorIsExpected.value = false;
     }
 
     function discardPendingResult() {
@@ -217,7 +213,6 @@ export const useCombinePdfOperation = <
         progress,
         combineError,
         combineFailure,
-        combineErrorIsExpected,
         pendingCombinedResult,
         queueMutationLocked: computed(() => isCombining.value || pendingCombinedResult.value !== null),
         canCancel: ref(isCombineCancellationSupported()),

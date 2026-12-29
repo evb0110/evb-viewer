@@ -22,7 +22,6 @@ import * as v from 'valibot';
 
 export const PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS = {
     textBoxes: 256,
-    textBoxTextBytes: 64 * 1024,
     totalTextBytes: 1024 * 1024,
     requestBytes: 8 * 1024 * 1024,
     /** Encoded PDF bytes. Decoded resources have separate limits. */

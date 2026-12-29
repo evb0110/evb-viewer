@@ -11,8 +11,6 @@ export const DEFAULT_SCAN_CLEANUP_PAGE_OVERRIDE: Readonly<IScanCleanupPageOverri
     manualSplit: null,
 });
 
-export { SCAN_CLEANUP_OUTPUT_HALVES } from '@contracts/scan-cleanup/domain';
-
 // Page overrides are plain data at structured-clone and persistence
 // boundaries. Keep the document-wide default associated with the in-memory
 // record so shared callers can resolve a page with only its page number.
@@ -64,16 +62,6 @@ export function attachScanCleanupPageOverrideDefaults(
         return;
     }
     scanCleanupPageOverrideDefaults.set(overrides, createScanCleanupPageOverride(defaults, documentMargins));
-}
-
-export function setScanCleanupPageOverrideDefaults(
-    overrides: TScanCleanupPageOverrides,
-    defaults: IScanCleanupPageOverride,
-    documentMargins?: IScanCleanupMarginsMm,
-) {
-    const normalized = createScanCleanupPageOverride(defaults, documentMargins);
-    scanCleanupPageOverrideDefaults.set(overrides, normalized);
-    return normalized;
 }
 
 export function getScanCleanupPageOverrideDefaults(overrides: TScanCleanupPageOverrides): IScanCleanupPageOverride {

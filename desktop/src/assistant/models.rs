@@ -622,7 +622,6 @@ pub fn merge(
 /// `choice` as it was made, while the provider has not said which models it has. It was made from such a
 /// list, and the custom models alone would put another model in its place.
 pub fn unresolved(driver: super::providers::Driver, choice: &Choice) -> Settings {
-    use super::providers::Driver;
     let tier = match driver {
         Driver::Codex => Some("priority"),
         Driver::Claude => Some("fast"),

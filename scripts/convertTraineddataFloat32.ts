@@ -80,7 +80,6 @@ interface IWeightMatrixSpan {
     mode: number;
     dim1: number;
     dim2: number;
-    emptyOffset: number;
     weightsOffset: number;
     endOffset: number;
 }
@@ -276,7 +275,6 @@ function parseLstmComponent(lstmBytes: Uint8Array, expectedPrecision: 'f64' | 'f
             mode,
             dim1,
             dim2,
-            emptyOffset,
             weightsOffset,
             endOffset: reader.offset,
         };

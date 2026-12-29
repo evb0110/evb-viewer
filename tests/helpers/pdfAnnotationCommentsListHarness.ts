@@ -65,9 +65,6 @@ interface IMountAnnotationCommentsListOptions {
 
 interface IAnnotationCommentsListHarnessEvents {
     deleted: IAnnotationCommentSummary[];
-    focused: IAnnotationCommentSummary[];
-    opened: IAnnotationCommentSummary[];
-    edited: IAnnotationCommentSummary[];
 }
 
 export function mountAnnotationCommentsList({
@@ -84,9 +81,6 @@ export function mountAnnotationCommentsList({
     });
     const events: IAnnotationCommentsListHarnessEvents = {
         deleted: [],
-        focused: [],
-        opened: [],
-        edited: [],
     };
     const app = createApp(
         defineComponent({
@@ -94,9 +88,6 @@ export function mountAnnotationCommentsList({
                 h(PdfAnnotationCommentsList, {
                     ...viewProps,
                     onDeleteComment: (comment: IAnnotationCommentSummary) => events.deleted.push(comment),
-                    onFocusComment: (comment: IAnnotationCommentSummary) => events.focused.push(comment),
-                    onOpenNote: (comment: IAnnotationCommentSummary) => events.opened.push(comment),
-                    onEditTextBox: (comment: IAnnotationCommentSummary) => events.edited.push(comment),
                 }),
         }),
     );

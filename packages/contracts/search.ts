@@ -151,11 +151,6 @@ export const pdfSearchResponseSchema = v.pipe(
 );
 export type IPdfSearchResponse = v.InferOutput<typeof pdfSearchResponseSchema>;
 
-function decodeExcerpt(value: unknown): IPdfSearchExcerpt | null {
-    const result = v.safeParse(searchExcerptSchema, value, { abortEarly: true });
-    return result.success ? result.output : null;
-}
-
 function decodeResult(value: unknown, pageCount?: number): IPdfSearchResult | null {
     const result = v.safeParse(pdfSearchResultSchema, value, { abortEarly: true });
     return result.success && parsePageNumber(result.output.pageNumber, pageCount) !== null ? result.output : null;
@@ -170,10 +165,8 @@ function decodeResponse(value: unknown, pageCount?: number): IPdfSearchResponse 
 
 /** The shared search result shape used at worker and native-process boundaries. */
 export const SEARCH_WIRE_CODEC = {
-    decodeExcerpt,
     decodeResult,
     decodeResponse,
-    decodeProgress,
 } as const;
 
 const searchRequestIdSchema = v.pipe(
@@ -226,11 +219,6 @@ export const pdfSearchProgressSchema = v.pipe(
     })),
 );
 export type IPdfSearchProgress = v.InferOutput<typeof pdfSearchProgressSchema>;
-
-function decodeProgress(value: unknown): IPdfSearchProgress | null {
-    const result = v.safeParse(pdfSearchProgressSchema, value, { abortEarly: true });
-    return result.success ? result.output : null;
-}
 
 export const SEARCH_ERROR_CODES = [
     'SEARCH_INVALID_PAYLOAD',

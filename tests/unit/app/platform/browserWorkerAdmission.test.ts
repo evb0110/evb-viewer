@@ -370,10 +370,8 @@ function createControlledDesktopBridge() {
     const reclaimListeners = new Set<(event: IRendererHeavyWorkReclaimEvent) => void>();
     const pendingGrants: Array<{
         cycleId: string;
-        workload: string;
         signal: AbortSignal | undefined;
         resolve: (result: IAcquireRendererHeavyWorkResult) => void;
-        reject: (error: Error) => void;
     }> = [];
     const releaseCalls: Array<{ cycleId: string; leaseId?: string | undefined; retainDjvuDecoder: boolean; workload?: string }> = [];
     const acquireCalls: Array<{ cycleId: string; workload: string }> = [];
@@ -403,15 +401,10 @@ function createControlledDesktopBridge() {
                 signal?.addEventListener('abort', onAbort, { once: true });
                 pendingGrants.push({
                     cycleId: request.cycleId,
-                    workload: request.workload,
                     signal,
                     resolve: (result) => {
                         signal?.removeEventListener('abort', onAbort);
                         resolve(result);
-                    },
-                    reject: (error) => {
-                        signal?.removeEventListener('abort', onAbort);
-                        reject(error);
                     },
                 });
             });

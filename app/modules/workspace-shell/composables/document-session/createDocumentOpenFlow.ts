@@ -205,7 +205,6 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             title: deps.t('errors.file.open'),
             description: message,
         };
-        return receipt;
     }
 
     function recordHandledOpenAbsence(message: string, data?: unknown) {

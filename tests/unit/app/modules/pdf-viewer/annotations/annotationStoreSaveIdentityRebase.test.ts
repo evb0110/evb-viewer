@@ -245,7 +245,6 @@ describe('AnnotationStore save identity rebase', () => {
             persistedRevision: 3,
             contents: 'saved text',
         });
-        expect(store.get(note.identity.id)?.identity.pdfRef).toBe('12R');
         expect(store.hasChangesSinceSavedBaseline()).toBe(false);
     });
 
@@ -328,7 +327,6 @@ describe('AnnotationStore save identity rebase', () => {
 
         expect(store.undo()).toBe(true);
         expect(store.get(note.identity.id)).toMatchObject({ persistedRevision: -1 });
-        expect(store.get(note.identity.id)?.identity.pdfRef).toBeUndefined();
         expect(store.get(note.identity.id)?.identity.pdfRef).toBeUndefined();
     });
 

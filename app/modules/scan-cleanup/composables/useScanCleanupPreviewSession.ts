@@ -238,17 +238,6 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
             rawResult.value = previewResult;
         }
     }
-    const classificationDiffersByPage = computed<ReadonlyMap<number, boolean>>(() => {
-        const differences = new Map<number, boolean>();
-        for (const [pageNumber, metadata] of metadataByPage) {
-            const authoritative = options.authoritativeLayoutByPage.value.get(pageNumber);
-            if (authoritative !== undefined && authoritative !== metadata.layoutClassification) {
-                differences.set(pageNumber, true);
-            }
-        }
-        return differences;
-    });
-
     function enqueueCancelPreview(target: ICancelPreviewTarget, invalidateRawCache: boolean): Promise<void> {
         const capability = getScanCleanupCapability();
         if (!capability) {
@@ -929,7 +918,6 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
 
     return {
         cancel,
-        classificationDiffersByPage,
         clearDetail,
         error,
         errorCode,

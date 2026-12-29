@@ -175,18 +175,12 @@ export type TOcrSearchablePdfPageSelection = v.InferOutput<typeof OCR_SEARCHABLE
 export const OCR_SEARCHABLE_PDF_PAGES_SCHEMA = v.union([ocrSearchablePdfPagesSchema, OCR_SEARCHABLE_PDF_PAGE_SELECTION_SCHEMA]);
 export type TOcrSearchablePdfPages = v.InferOutput<typeof OCR_SEARCHABLE_PDF_PAGES_SCHEMA>;
 
-/** Aliases used by worker-side code and callers that refer to page plans. */
-export type IOcrPageRequest = IOcrSearchablePdfPage;
-export type IOcrPageRange = IOcrSearchablePdfPageRange;
-export type TOcrPageSelection = TOcrSearchablePdfPageSelection;
-
 export const OCR_QUALITY_PROFILES = ['balanced', 'accurate', 'poor-scan'] as const;
 export type TOcrQualityProfile = (typeof OCR_QUALITY_PROFILES)[number];
 export const OCR_PREPROCESSING_MODES = ['off', 'clean'] as const;
 export type TOcrPreprocessingMode = (typeof OCR_PREPROCESSING_MODES)[number];
 export const OCR_TEXT_SUPERSESSION_POLICIES = ['missing-only', 'replace-evb', 'replace-all'] as const;
 export type TOcrTextSupersessionPolicy = (typeof OCR_TEXT_SUPERSESSION_POLICIES)[number];
-export type TOcrPageTextClassification = 'native-text' | 'foreign-hidden-ocr' | 'evb-current-generation' | 'no-text';
 
 /** Replacing other apps' text needs an explicit acknowledgement at every OCR entry point. */
 export const OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM = 'replace-all OCR requires replaceAllAcknowledged=true';
@@ -239,7 +233,6 @@ export const OCR_PROGRESS_PHASES = [
 ] as const;
 export type TOcrProgressPhase = (typeof OCR_PROGRESS_PHASES)[number];
 export const OCR_PROGRESS_STATUSES = ['running', 'success', 'canceled', 'failed'] as const;
-export type TOcrProgressStatus = (typeof OCR_PROGRESS_STATUSES)[number];
 
 export const OCR_MODEL_DOWNLOAD_PROGRESS_SCHEMA = v.object({
     languageCode: v.picklist(OCR_MODEL_CODES),
@@ -277,7 +270,6 @@ export const OCR_JOB_START_RESULT_SCHEMA = v.object({
 export type IOcrJobStartResult = v.InferOutput<typeof OCR_JOB_START_RESULT_SCHEMA>;
 
 export const OCR_CANCEL_FAILURE_REASONS = ['invalid-request', 'not-found', 'failed'] as const;
-export type TOcrCancelFailureReason = (typeof OCR_CANCEL_FAILURE_REASONS)[number];
 export const OCR_CANCEL_RESULT_SCHEMA = v.object({
     canceled: v.boolean(),
     reason: v.optional(v.picklist(OCR_CANCEL_FAILURE_REASONS)),
@@ -341,22 +333,6 @@ export const OCR_COMPLETE_RESULT_SCHEMA = v.pipe(
     v.check((result) => !result.success || result.outcome === undefined, 'successful OCR results cannot have an outcome'),
 );
 export type IOcrCompleteResult = v.InferOutput<typeof OCR_COMPLETE_RESULT_SCHEMA>;
-
-export type TOcrJobProjectionPhase = TOcrProgressPhase | 'queued' | 'recognizing' | 'applying' | 'cancel-requested';
-
-export interface IOcrJobProjectionState {
-    readonly jobId: TJobId;
-    readonly requestId: TRequestId;
-    readonly status: 'queued' | 'running' | 'handoff' | 'completed' | 'canceled' | 'failed';
-    readonly phase: TOcrJobProjectionPhase;
-    readonly percent: number;
-    readonly current?: number;
-    readonly total?: number;
-    readonly error?: string;
-    readonly updatedAtMs: number;
-    readonly supersessionPolicy?: TOcrTextSupersessionPolicy;
-    readonly replaceAllAcknowledged?: boolean;
-}
 
 export interface IPreprocessingValidationResult extends IOcrErrorEnvelopeCarrier {
     readonly valid: boolean;

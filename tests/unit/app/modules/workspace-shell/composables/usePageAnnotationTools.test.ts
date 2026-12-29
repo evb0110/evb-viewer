@@ -14,17 +14,12 @@ function createEditorState(overrides: Partial<IAnnotationEditorState> = {}): IAn
 }
 
 function createHarness() {
-    const viewer = {
-        prepareAnnotationToolChange: vi.fn(),
-    };
-
     const deps = {
         clearAnnotationChanges: vi.fn(),
         hasAnnotationChanges: vi.fn(() => false),
     };
 
     return {
-        viewer,
         deps,
         tools: usePageAnnotationTools(deps),
     };

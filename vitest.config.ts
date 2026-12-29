@@ -10,14 +10,7 @@ export default defineConfig({
         teardownTimeout: electronE2ETeardownTimeoutMs,
         coverage: {
             provider: 'v8',
-            include: [
-                'app/**/*.{ts,vue}',
-                'electron/**/*.ts',
-                'packages/**/*.ts',
-                'packages/scan-cleanup/**/*.ts',
-                'scripts/**/*.{ts,mjs,cjs}',
-                'server/**/*.ts',
-            ],
+            include: ['app/**/*.{ts,vue}', 'electron/**/*.ts', 'packages/**/*.ts', 'scripts/**/*.{ts,mjs,cjs}', 'server/**/*.ts'],
             exclude: ['**/*.d.ts', 'app/.nuxt/**', 'coverage/**', 'node_modules/**', 'tests/**'],
             reporter: ['text', 'json-summary', 'lcov'],
         },

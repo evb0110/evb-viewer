@@ -5,12 +5,7 @@ import { requirePageIndex } from '@contracts/pageNumbers';
 import { createEpochMs } from '@contracts/timestamps';
 import type { AnnotationEntity, AnnotationId, IShapeEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
-import {
-    asAnnotationId,
-    isReadOnlyAnnotation,
-    mintAnnotationId,
-    toLegacyShapeAnnotation,
-} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { asAnnotationId, isReadOnlyAnnotation, mintAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import { AnnotationStore, type IAnnotationSaveFrontier } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
 import { annotationCommentSource, buildSerializationPlan } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
 import { normalizePdfAnnotationId } from '@app/utils/pdfAnnotationRefs';
@@ -278,10 +273,6 @@ export class AnnotationApplication {
                   .list({ includeDeleted: true })
                   .find((entity) => entity.kind === 'shape' && normalizedPdfRef(entity.identity.pdfRef) === pdfRef)?.identity.id ?? null)
             : null;
-    }
-
-    toLegacyShape(entity: IShapeEntity): IShapeAnnotation {
-        return toLegacyShapeAnnotation(entity);
     }
 
     beginSave(documentRevisionToken: TDocumentRevisionToken | null = null): IAnnotationSaveSession {

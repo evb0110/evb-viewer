@@ -47,11 +47,7 @@ function createHarness(
     });
 
     return {
-        hasPendingUnsavedChanges,
         scope,
-        systemCapability,
-        unsubscribe,
-        workingCopyPath,
         invoke: async () => {
             expect(callback).toEqual(expect.any(Function));
             return callback ? await callback() : {};

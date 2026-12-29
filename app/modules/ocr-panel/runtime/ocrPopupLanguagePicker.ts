@@ -6,11 +6,8 @@ type TOcrLanguagePickerGroup = 'selected' | 'installed' | 'missing' | 'unavailab
 export type TOcrLanguageModelDisplayState = 'ready' | 'missing' | 'downloading' | 'error' | 'unavailable';
 
 const OCR_LANGUAGE_BCP47_OVERRIDES: Partial<Record<TOcrLanguageCode, string>> = {
-    grc: 'grc',
-    kmr: 'kmr',
     nor: 'no',
     srp: 'sr-Cyrl',
-    syr: 'syr',
 } as const satisfies Partial<Record<TOcrLanguageCode, string>>;
 
 export const OCR_LANGUAGE_ENGLISH_FALLBACK_NAMES = {

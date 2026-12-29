@@ -53,14 +53,11 @@ describe('AppTooltip', () => {
         };
 
         const triggerWrapper = host.querySelector<HTMLElement>('.app-tooltip-trigger')!;
-        const button = host.querySelector<HTMLButtonElement>('.trigger-btn')!;
 
         return {
             usefulness,
             triggerWrapper,
-            button,
             getLatestDisabled: () => observedDisabled.at(-1),
-            observedDisabled,
         };
     }
 

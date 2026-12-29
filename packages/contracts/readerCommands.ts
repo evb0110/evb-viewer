@@ -50,13 +50,6 @@ export interface IReaderCommandSurface {
     readonly menu: TReaderCommandMap;
 }
 
-export interface IReaderCommandState {
-    readonly id: TReaderCommandId;
-    readonly enabled: boolean;
-    readonly visible: boolean;
-    readonly selected?: boolean;
-}
-
 export const READER_COMMAND_DESCRIPTORS = Object.freeze({
     'capture-region': {
         id: 'capture-region',
