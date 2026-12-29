@@ -58,13 +58,12 @@ mod protected;
 mod save_log;
 mod settings_page;
 pub(crate) use settings_page::AboutFrom;
+mod recognition;
 pub(super) mod status_bar;
-mod stop_ocr;
 mod task_manager_page;
 mod view;
 pub(crate) use agent_save::AgentSaveAnswer;
 pub(super) use protected::Saving;
-pub(super) use stop_ocr::AfterOcr;
 #[cfg(test)]
 pub(super) use view::capture_text;
 
@@ -189,8 +188,6 @@ enum Panel {
     },
     /// A12 (M20): OCR of the document.
     Ocr(Box<ocr::OcrDialog>),
-    /// A page change would waste the OCR that runs.
-    StopOcr(stop_ocr::StopOcrDialog),
     /// A03 (M18): crop margins and the pages they apply to.
     Crop(crop::CropDialog),
     /// Extract Pages options when document-wide attachments or metadata are present (#3578).
@@ -306,8 +303,6 @@ pub(super) struct Controls {
     copy_task: Option<gpui::Task<()>>,
     /// A close waiting on the Save its question chose: it goes on once the Save publishes.
     pub(super) closing: Option<(Scope, Changes)>,
-    /// What waits for the window to ask whether to stop OCR.
-    after_ocr: Option<stop_ocr::AfterOcr>,
     /// Settings rendered as a page inside this tab (C8, W25).
     settings_page: Option<settings_page::SettingsPage>,
     shown_update: Option<update::StateSummary>,
@@ -409,7 +404,6 @@ impl Controls {
             copy_notice: None,
             copy_task: None,
             closing: None,
-            after_ocr: None,
             settings_page: None,
             shown_update: None,
             combine_page: None,
@@ -479,7 +473,6 @@ impl Controls {
             Panel::SaveLog(_) => "save-log",
             Panel::ConfirmClose { .. } => "confirm-close",
             Panel::AgentSave(_) => "assistant-save",
-            Panel::StopOcr(_) => "stop-ocr",
             _ => "other",
         })
     }
@@ -1331,7 +1324,6 @@ impl Viewer {
                 | Panel::PrintConfirm { .. }
                 | Panel::Unprotected(_)
                 | Panel::AgentSave(_)
-                | Panel::StopOcr(_)
                 | Panel::MoreTools(_)
                 | Panel::SaveLog(_) => false,
             }
@@ -2004,7 +1996,6 @@ impl Viewer {
                 Panel::Ocr(_) => self.acknowledge_ocr(cx),
                 Panel::Password(_) => self.password_cancelled(cx),
                 Panel::Unprotected(notice) => self.unprotected_cancelled(notice, window, cx),
-                Panel::StopOcr(question) => self.stop_ocr_cancelled(question),
                 Panel::Optimize(ref optimize) if optimize.running() => {
                     self.controls.parked.optimize = Some(dialog);
                 }
@@ -2448,7 +2439,6 @@ impl Viewer {
             Panel::MoreTools(sheet) => ("more-tools", sheet.row_ids()),
             Panel::SaveLog(_) => ("save-log", Vec::new()),
             Panel::ConfirmClose { .. } => ("confirm-close", Vec::new()),
-            Panel::StopOcr(_) => ("stop-ocr", Vec::new()),
             _ => ("other", Vec::new()),
         };
         json!({"panel": kind, "rows": rows, "selected": dialog.selected})
@@ -3014,7 +3004,7 @@ impl Viewer {
             Reader(Undo | Redo) => {
                 // The Assistant's step does not take the reader away from the page.
                 let turn = (source == Origin::Agent).then(|| turn.unwrap_or_default());
-                self.step_history(action == Reader(Redo), turn, None, cx)
+                self.step_history(action == Reader(Redo), turn, cx)
             }
             Reader(Save | SaveAs) | RepairAndSave => {
                 use protected::Saving;
@@ -3239,8 +3229,6 @@ impl Viewer {
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
             Panel::AgentSave(_) => return self.agent_save_row(index, window, cx),
-            Panel::StopOcr(_) if index == 1 => return self.stop_ocr_and_go_on(window, cx),
-            Panel::StopOcr(_) => return self.dismiss(window, cx),
             Panel::Optimize(_) => return self.optimize_row(index, window, cx),
             Panel::MoreTools(_) => return self.more_tools_activate_row(index, window, cx),
             Panel::ConfirmClose {
@@ -3325,7 +3313,7 @@ impl Viewer {
         if let Some(dialog) = &mut self.controls.dialog {
             let len = match &dialog.panel {
                 Panel::Updates { .. } => return self.updates_key(event, window, cx),
-                Panel::ClearRecent | Panel::AgentSave(_) | Panel::StopOcr(_) => 2,
+                Panel::ClearRecent | Panel::AgentSave(_) => 2,
                 Panel::Extract(state) => state.count() + 2,
                 Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
                 Panel::ConfirmClose { save, changes, .. } => save.discard_row(changes) + 1,

@@ -8027,7 +8027,7 @@ fn stopping_recognition_adds_exactly_the_finished_pages_as_one_step() {
         panic!("the finished pages were lost");
     };
     let stopped = outline.stopped.unwrap();
-    assert_eq!(stopped.read, [1, 2, 3]);
+    assert_eq!(outline.read.unwrap(), [1, 2, 3]);
     assert_eq!((stopped.with_text, stopped.total), (3, 6));
     adopt(&mut doc, &basis, &candidate);
     assert_eq!(
@@ -8061,4 +8061,89 @@ fn a_failed_write_keeps_the_pages_for_the_next_try() {
     );
     let read = fs::read_to_string(recognizer.folder.path().join("read")).unwrap();
     assert_eq!(read, "1 2 3 4 5 6 ", "no page is read twice");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and pdftotext"]
+fn text_follows_its_pages_and_a_turned_page_gets_none() {
+    use crate::{history::pages::PageMap, ocr::run as ocr};
+    let mut doc = check("ocr-follow", 6);
+    let recognizer = Recognizer::new();
+    recognizer.mark("go");
+    let (_, finish) = recognizer.run(&doc, false);
+    let ocr::Finish::Written(mut candidate, outline) = finish else {
+        panic!("nothing was written");
+    };
+    let mut follow = |doc: &Check, moved: &PageMap| {
+        let basis = Arc::new(doc.edits.ocr_basis().unwrap());
+        let request = ocr::Request {
+            basis: basis.clone(),
+            pages: crate::ocr::chooser::Pages::All { count: 6 },
+            settings: Default::default(),
+            owner: 1,
+        };
+        let (jobs, stop) = (&recognizer.supervisor, Default::default());
+        let Ok(now) = ocr::follow(&mut candidate, &outline, &request, moved, jobs, &stop) else {
+            panic!("the text did not follow");
+        };
+        (basis, now.changed, words(candidate.path()))
+    };
+    // Page 2 goes, and comes back while the text is written again: the opened file stands again.
+    run(&mut doc, PageOp::Delete { pages: vec![1] }).unwrap();
+    let deleted = PageMap::delete(6, &[1]).unwrap();
+    let all = ["word1", "word2", "word3", "word4", "word5", "word6"];
+    assert_eq!(follow(&doc, &deleted).2, [&all[..1], &all[2..]].concat());
+    undo(&mut doc);
+    let (basis, _, text) = follow(&doc, &PageMap::identity(6));
+    assert!(basis.lease.is_none());
+    assert_eq!(text, all);
+    // It goes again and is saved, then page 6 comes first, and page 4 is turned where it stands.
+    redo(&mut doc);
+    save(&mut doc);
+    doc.revision = engine::file_revision(&doc.source).unwrap();
+    assert_eq!(follow(&doc, &deleted).2, [&all[..1], &all[2..]].concat());
+    let (pages, insert_at) = (vec![4], 0);
+    run(&mut doc, PageOp::Move { pages, insert_at }).unwrap();
+    let (pages, angle) = (vec![3], 90);
+    run(&mut doc, PageOp::Rotate { pages, angle }).unwrap();
+    let moved = deleted
+        .then(&PageMap::move_pages(5, &[4], 0).unwrap())
+        .then(&PageMap::touch(5, &[3]).unwrap());
+    let (basis, changed, _) = follow(&doc, &moved);
+    assert_eq!(changed, [4]);
+    adopt(&mut doc, &basis, &candidate);
+    let now = current(&doc);
+    assert_eq!(words(&now), ["word6", "word1", "word3", "", "word5"]);
+    for (text, page) in texts(&now).iter().zip([6, 1, 3, 4, 5]) {
+        assert!(text.contains(&format!("Page number {page}")), "{text}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and pdftotext"]
+fn an_undone_page_change_gives_the_opened_file_its_text() {
+    use crate::{history::pages::PageMap, ocr::run as ocr};
+    let mut doc = check("ocr-undone", 6);
+    let recognizer = Recognizer::new();
+    recognizer.mark("go");
+    let (_, finish) = recognizer.run(&doc, false);
+    let ocr::Finish::Written(mut candidate, outline) = finish else {
+        panic!("nothing was written");
+    };
+    run(&mut doc, PageOp::Delete { pages: vec![1] }).unwrap();
+    undo(&mut doc);
+    let request = ocr::Request {
+        basis: Arc::new(doc.edits.ocr_basis().unwrap()),
+        pages: crate::ocr::chooser::Pages::All { count: 6 },
+        settings: Default::default(),
+        owner: 1,
+    };
+    let (jobs, same) = (&recognizer.supervisor, PageMap::identity(6));
+    let stop = Default::default();
+    assert!(ocr::follow(&mut candidate, &outline, &request, &same, jobs, &stop).is_ok());
+    adopt(&mut doc, &request.basis, &candidate);
+    let all = ["word1", "word2", "word3", "word4", "word5", "word6"];
+    assert_eq!(words(&current(&doc)), all);
 }

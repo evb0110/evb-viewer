@@ -4428,10 +4428,7 @@ impl Viewer {
                     );
                 Some(modal.into_any_element())
             }
-            Panel::ConfirmClose { .. }
-            | Panel::ClearRecent
-            | Panel::AgentSave(_)
-            | Panel::StopOcr(_) => {
+            Panel::ConfirmClose { .. } | Panel::ClearRecent | Panel::AgentSave(_) => {
                 // Cancel and one answer that cannot be taken back.
                 let clear = matches!(dialog.panel, Panel::ClearRecent | Panel::AgentSave(_));
                 let recognition = matches!(
@@ -4443,22 +4440,10 @@ impl Viewer {
                 );
                 let without_save = recognition
                     || match &dialog.panel {
-                        Panel::StopOcr(_) => true,
                         Panel::ConfirmClose { changes, .. } => changes.without_save(),
                         _ => false,
                     };
                 let (title, description, rows) = match &dialog.panel {
-                    Panel::StopOcr(_) => {
-                        let (t, d) = self.stop_ocr_copy(cx);
-                        (
-                            t,
-                            d,
-                            vec![
-                                text(cx, "ocr.stillRunning.wait"),
-                                text(cx, "ocr.stillRunning.stop"),
-                            ],
-                        )
-                    }
                     Panel::ConfirmClose {
                         scope,
                         changes,
@@ -4642,13 +4627,6 @@ impl Viewer {
             .flatten()
             .collect();
         (title, body.join(" "))
-    }
-
-    /// What the running OCR has done, once it counts pages.
-    pub(super) fn ocr_pages_done(&self, cx: &App) -> Option<String> {
-        let jobs = self.shared()?.read(cx).running_jobs();
-        let (_, pages) = jobs.into_iter().find(|(job, _)| job.kind == JobKind::Ocr)?;
-        Some(pages_done(pages?, cx))
     }
 
     pub(super) fn confirm_close_copy(
