@@ -295,13 +295,20 @@ pub(super) struct Activation {
     receipt: Receipt,
 }
 
+/// The native assistant starts with its own model choice and favourites.
+/// These are exclusions, never claims that a particular key was present.
+const EXCLUDED_RENDERER_PREFERENCES: [&str; 3] = [
+    "assistant.selection.v2",
+    "assistant.selection",
+    "assistant.modelFavorites",
+];
+
 impl Activation {
     pub(super) fn ready(&self, documents: usize) -> io::Result<()> {
         let mut record = serde_json::to_value(&self.receipt)?;
         record["restoredDocuments"] = documents.into();
         // Report the adoption policy without looking inside Chromium's database.
-        record["excludedRendererPreferences"] =
-            serde_json::json!(crate::profile_inspect::EXCLUDED_RENDERER_PREFERENCES);
+        record["excludedRendererPreferences"] = serde_json::json!(EXCLUDED_RENDERER_PREFERENCES);
         fsio::write_atomic(&self.path, &serde_json::to_vec(&record)?)?;
         drill::point("profile-ready")
     }

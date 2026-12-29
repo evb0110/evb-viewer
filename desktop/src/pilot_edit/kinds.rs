@@ -30,6 +30,7 @@ use std::{
 /// Native mutation and identity-binding limits shared directly with
 /// `packages/contracts/nativePdfMutationAdmission.ts` and
 /// `packages/contracts/nativePdfIdentityBindings.ts`.
+#[allow(dead_code)]
 pub(crate) mod limits {
     include!(concat!(env!("OUT_DIR"), "/native_mutation_limits.rs"));
 }

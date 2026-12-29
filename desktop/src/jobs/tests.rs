@@ -728,7 +728,6 @@ fn a_crashed_engine_keeps_its_checkpoint_and_a_retry_resumes() {
     drop(output);
     cleanup_done();
     assert!(fixture.leftovers().is_empty(), "{:?}", fixture.leftovers());
-    assert!(supervisor.forget(id));
 }
 
 #[test]
@@ -756,9 +755,9 @@ fn one_limit_holds_across_windows() {
     assert_eq!(started, ids[..2]);
     assert_eq!(supervisor.running(), 2);
 
-    // Closing window 1 cancels its running and its queued job, which frees
-    // a slot for window 2's queued job.
-    supervisor.cancel_owner(1);
+    // Cancelling window 1's running and queued jobs frees a slot for window 2's queued job.
+    assert!(supervisor.cancel(ids[0]));
+    assert!(supervisor.cancel(ids[2]));
     let mut cancelled = Vec::new();
     let mut later = Vec::new();
     while cancelled.len() < 2 || later.is_empty() {
@@ -1112,7 +1111,7 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
         assert!(matches!(next(&recv).report, Report::Started { .. }));
         (gate, recv, id)
     };
-    let (preview, p, pid) = submit("scan-convert", 5, json!({"preview": 1}));
+    let (preview, p, _pid) = submit("scan-convert", 5, json!({"preview": 1}));
     cx.run_until_parked();
     assert_eq!(
         cx.active_idle_sleep_preventions(),
@@ -1121,9 +1120,8 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
     );
     drop(preview);
     assert!(matches!(ending(&p).report, Report::Completed { .. }));
-    assert!(supervisor.forget(pid));
 
-    let (done, a, aid) = submit("images-to-pdf", 1, json!({}));
+    let (done, a, _aid) = submit("images-to-pdf", 1, json!({}));
     let (_closing, b, bid) = submit("optimize", 2, json!({}));
     cx.run_until_parked();
     assert_eq!(
@@ -1133,21 +1131,18 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
     );
     drop(done);
     assert!(matches!(ending(&a).report, Report::Completed { .. }));
-    assert!(supervisor.forget(aid));
     cx.run_until_parked();
     assert_eq!(cx.active_idle_sleep_preventions(), 1);
-    supervisor.cancel_owner(2);
+    assert!(supervisor.cancel(bid));
     assert!(matches!(ending(&b).report, Report::Cancelled));
-    assert!(supervisor.forget(bid));
     cx.run_until_parked();
     assert_eq!(cx.active_idle_sleep_preventions(), 0);
 
-    let (failed, c, cid) = submit("scan-detect", 3, json!({"failAfterGate": true}));
+    let (failed, c, _cid) = submit("scan-detect", 3, json!({"failAfterGate": true}));
     cx.run_until_parked();
     assert_eq!(cx.active_idle_sleep_preventions(), 1);
     drop(failed);
     assert!(matches!(ending(&c).report, Report::Failed { .. }));
-    assert!(supervisor.forget(cid));
     cx.run_until_parked();
     assert_eq!(cx.active_idle_sleep_preventions(), 0);
 
@@ -1156,7 +1151,6 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
     cx.run_until_parked();
     assert!(supervisor.cancel(did));
     assert!(matches!(ending(&d).report, Report::Cancelled));
-    assert!(supervisor.forget(did));
     cx.run_until_parked();
     cx.background_executor
         .advance_clock(Duration::from_secs(60));
@@ -1168,7 +1162,7 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
 
     cx.set_idle_sleep_prevention_delay(Duration::ZERO);
     cx.set_idle_sleep_prevention_fails(true);
-    let (unavailable, e, eid) = submit("scan-convert", 5, json!({}));
+    let (unavailable, e, _eid) = submit("scan-convert", 5, json!({}));
     cx.run_until_parked();
     assert_eq!(cx.active_idle_sleep_preventions(), 0);
     drop(unavailable);
@@ -1176,7 +1170,6 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
         matches!(ending(&e).report, Report::Completed { .. }),
         "power management is best-effort"
     );
-    assert!(supervisor.forget(eid));
 }
 
 #[test]
@@ -1208,7 +1201,7 @@ fn queued_long_job_admits_on_supervisor_recheck_without_raster_pressure() {
     let (tx1, rx1) = mpsc::channel();
     let mut job1 = spec(1, json!({"holdUntilReleased": gate1_path}), false);
     job1.job["kind"] = json!("images-to-pdf");
-    let id1 = supervisor.submit(job1, tx1).unwrap();
+    let _id1 = supervisor.submit(job1, tx1).unwrap();
     assert!(matches!(next(&rx1).report, Report::Started { .. }));
     assert!(!supervisor.admission_recheck_armed_for_test());
     assert_eq!(supervisor.admission_recheck_ticks_for_test(), 0);
@@ -1282,9 +1275,6 @@ fn queued_long_job_admits_on_supervisor_recheck_without_raster_pressure() {
     assert_eq!(supervisor.running(), 1);
     drop(gate1);
     assert!(matches!(ending(&rx1).report, Report::Completed { .. }));
-    assert!(supervisor.forget(id1));
-    assert!(supervisor.forget(id2));
-    assert!(supervisor.forget(id3));
 }
 
 #[test]

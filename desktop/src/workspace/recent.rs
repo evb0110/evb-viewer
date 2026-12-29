@@ -238,7 +238,7 @@ fn version_of(witness: &str) -> Option<Version> {
     Some((size, modified as f64 / 1e6))
 }
 
-fn version(path: &Path) -> Option<Version> {
+pub(super) fn version(path: &Path) -> Option<Version> {
     let meta = fs::metadata(path).ok()?;
     let nanos = match meta.modified().ok()?.duration_since(UNIX_EPOCH) {
         Ok(after) => after.as_nanos() as f64,
@@ -581,19 +581,19 @@ impl Recent {
         Ok(())
     }
 
-    /// An open moves the file to the front, keeping its stored view (`addRecentFile`).
+    #[cfg(test)]
     pub fn opened(&mut self, path: &Path) -> io::Result<bool> {
-        if !self.writable {
-            return Err(io::Error::other(
-                "recent files cannot be updated after a load error",
-            ));
-        }
-        let Some((size, modified)) = version(path) else {
+        self.opened_at(path, version(path))
+    }
+
+    /// An open moves the file to the front, keeping its stored view.
+    pub(super) fn opened_at(&mut self, path: &Path, now: Option<Version>) -> io::Result<bool> {
+        let Some((size, modified)) = now else {
             return Ok(false);
         };
         let original = path.to_string_lossy().into_owned();
         let saved_entries = self.entries.clone();
-        let previous = self
+        let mut previous = self
             .entries
             .iter()
             .position(|entry| entry.original_path == original)
@@ -613,8 +613,8 @@ impl Recent {
                 // Electron drops a whole entry with a time before 1970 here.
                 modified_at: (modified >= 0.).then_some(modified as i64),
                 reading_view: previous
-                    .as_ref()
-                    .and_then(|entry| entry.reading_view.clone()),
+                    .as_mut()
+                    .and_then(|entry| entry.reading_view.take()),
                 extra: previous.map(|entry| entry.extra).unwrap_or_default(),
             },
         );
@@ -626,22 +626,27 @@ impl Recent {
         Ok(true)
     }
 
-    /// Remembers where a reader left a file already in the list; never adds one.
-    /// `left` is the store witness of the version the reader saw: a position in bytes another
-    /// program has replaced since says nothing about the file now.
+    #[cfg(test)]
     pub fn remember(&mut self, path: &Path, left: &str, view: ReadingView) -> io::Result<bool> {
+        self.remember_at(path, left, view, witness::path_fact(path).ok().flatten())
+    }
+
+    /// Only remember the view if the file still matches the version the reader saw.
+    pub(super) fn remember_at(
+        &mut self,
+        path: &Path,
+        left: &str,
+        view: ReadingView,
+        now: Option<String>,
+    ) -> io::Result<bool> {
         let original = path.to_string_lossy();
-        let Some(version) = version_of(left) else {
-            return Ok(false);
-        };
-        let Some(entry) = self
+        let entry = self
             .entries
             .iter_mut()
-            .find(|entry| entry.original_path == original)
-        else {
+            .find(|e| e.original_path == original);
+        let (Some(version), Some(entry)) = (version_of(left), entry) else {
             return Ok(false);
         };
-        let now = witness::path_fact(path).ok().flatten();
         let stored = if witness::same(now.as_deref(), Some(left)) {
             Some(StoredView {
                 source_witness: now,

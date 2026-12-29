@@ -1,4 +1,3 @@
-#![allow(dead_code)] // Shared UI primitive for Tracks D, H, J, and K.
 //! Numeric stepper input: Stable's `AppInputNumber` built on Next's native
 //! [`Field`] (no `gpui_component::input`, keeping `gdiplus.dll` out of the
 //! Windows executable).

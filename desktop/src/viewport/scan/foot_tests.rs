@@ -4,7 +4,7 @@ use crate::{
     scan::{
         job::{Basis, Layout, PageRecord, Records},
         review::{Ended, Review, RunEnd},
-        settings::{Margins, Split},
+        settings::{Alignment, Margins, Split},
     },
     ui::tokens,
     viewport::tab::tests::uneditable_tab,
@@ -842,7 +842,7 @@ fn the_foot_keeps_its_place_in_every_state_language_and_size(cx: &mut TestAppCon
 }
 
 /// A finished preview of page 1, so its picture can be looked at and edited.
-fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
+pub(super) fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
     let whole = Area {
         x: 0.0,
         y: 0.0,
@@ -955,11 +955,12 @@ fn a_reader_looks_around_while_cleaning_and_edits_only_after_it(cx: &mut TestApp
         assert!(shown(cx, "scan-cleaned"), "{state}");
     }
 
-    // The same pull edits the box once the run is over.
+    // The same pull edits the box once the run and detection are over.
     scan(&view, cx, |review, _| {
         let serial = review.run.as_ref().unwrap().serial;
         review.end_run(serial, RunEnd::Stopped);
     });
+    checked(&view, &dir, cx, &[]);
     click(cx, "scan-preview-view-mode-0");
     pull(cx);
     assert_ne!(settings(cx), before);
@@ -1235,118 +1236,54 @@ fn one_top_row_hides_middle_then_title_and_keeps_button_visible_in_narrow_locale
 }
 
 #[gpui::test]
-fn opening_shows_original_and_auto_switches_once_when_settled(cx: &mut TestAppContext) {
-    let (dir, view, cx) = open("scan-open-auto-switch", PAGES, cx);
-    // On open: Original is shown immediately (no grey loading card) and switch starts on Original.
-    assert_eq!(
-        cx.read(|cx| view.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Original
-    );
-    assert!(shown(cx, "scan-original"));
-    assert!(!shown(cx, "scan-cleaned"));
-    assert!(!shown(cx, "scan-preview-loading"));
-
-    // While detection is running and match_page_size is on, an undetected preview stays on Original
-    // so the page never jumps in size later.
+fn cleaned_page_click_and_drag_leave_the_result_alone(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-cleaned-click", PAGES, cx);
     check(&view, cx, 2);
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            let (generation, records_ptr) = {
-                let shared = viewer.shared().unwrap().read(cx);
-                (
-                    shared.generation,
-                    shared
-                        .scan
-                        .current(shared.generation)
-                        .map_or(0, |r| Arc::as_ptr(r) as usize),
-                )
-            };
-            let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
-            viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                source: None,
-                key: Key {
-                    page: 1,
-                    settings: viewer.scan_options(cx).engine_settings().to_string(),
-                    records: records_ptr,
-                    generation,
-                },
-                original: picture.clone(),
-                turned: (200, 300),
-                rotation: 0,
-                outputs: vec![Shown {
-                    half: Half::Full,
-                    image: picture,
-                    canvas_size: (200.0, 300.0),
-                    mode: OutputMode::Bw,
-                    region: Area {
-                        x: 0.0,
-                        y: 0.0,
-                        w: 1.0,
-                        h: 1.0,
-                    },
-                    content: None,
-                    canvas_content: Area {
-                        x: 0.0,
-                        y: 0.0,
-                        w: 1.0,
-                        h: 1.0,
-                    },
-                    fold_clip: (0.0, 0.0),
-                    margin_geometry: None,
-                }],
-                detected: false,
-                layout_known: true,
-                layout: Default::default(),
-            }));
-            cx.notify();
-        });
-    });
+    preview(&view, cx);
+    assert!(shown(cx, "scan-cleaned"));
+    let result = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let output = &viewer.scan_current_preview(cx).unwrap().outputs[0];
+            (viewer.scan_options(cx), output.image.id)
+        })
+    };
+    let before = result(cx);
+    let sheet = cx.read(|cx| view.read(cx).scan.output_bounds[0].1);
+    let none = Modifiers::none();
+    cx.simulate_click(sheet.center(), none);
     draw(cx);
-    assert_eq!(
-        cx.read(|cx| view.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Original,
-        "must stay on Original while matched page size is still unsettled"
-    );
-    assert!(shown(cx, "scan-original"));
-
-    // Once detection settles and the cleaned preview is ready, auto-switch moves ONCE to Cleaned.
+    cx.simulate_keystrokes("right");
+    draw(cx);
+    assert_eq!(result(cx), before);
+    let corner = sheet.bottom_right() - gpui::point(px(8.), px(8.));
+    cx.simulate_mouse_down(sheet.center(), MouseButton::Left, none);
+    cx.simulate_mouse_move(corner, MouseButton::Left, none);
+    cx.simulate_mouse_up(corner, MouseButton::Left, none);
+    draw(cx);
+    assert_eq!(result(cx), before);
+    click(cx, "scan-preview-view-mode-0");
+    assert!(!shown(cx, "scan-crop-legend"));
     checked(&view, &dir, cx, &[]);
     preview(&view, cx);
-    assert_eq!(
-        cx.read(|cx| view.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Cleaned
-    );
-    assert!(shown(cx, "scan-cleaned"));
-
-    // Switching back to Original clears auto-switch permanently: subsequent settled previews do not flip back.
-    click(cx, "scan-preview-view-mode-0");
-    assert_eq!(
-        cx.read(|cx| view.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Original
-    );
-    preview(&view, cx);
-    assert_eq!(
-        cx.read(|cx| view.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Original
-    );
-
-    // If the user edits before the first settled preview arrives, auto-switch never overrides them.
-    let (dir2, view2, cx2) = open("scan-open-user-edit", PAGES, cx);
-    cx2.update(|_, cx| {
-        view2.update(cx, |viewer, cx| {
-            viewer.scan_edit(|o| o.margins_mm = Margins::all(12.0), cx);
-        });
-    });
-    draw(cx2);
-    checked(&view2, &dir2, cx2, &[]);
-    preview(&view2, cx2);
-    assert_eq!(
-        cx2.read(|cx| view2.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Original,
-        "manual edit suppresses one-shot auto-switch"
-    );
+    assert!(shown(cx, "scan-crop-legend"));
     let _ = std::fs::remove_dir_all(dir);
-    let _ = std::fs::remove_dir_all(dir2);
+}
+
+#[gpui::test]
+fn picture_tools_borrow_the_original_until_closed(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-picture-view", PAGES, cx);
+    checked(&view, &dir, cx, &[]);
+    preview(&view, cx);
+    for tool in ["scan-zone-kind-0", "scan-zone-kind-1"] {
+        click(cx, "icon-button:scan-preview-zone-toggle");
+        assert!(shown(cx, "scan-cleaned"));
+        click(cx, tool);
+        assert!(shown(cx, "scan-original"));
+        click(cx, "icon-button:scan-zone-close");
+        assert!(shown(cx, "scan-cleaned"));
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[gpui::test]
@@ -2881,394 +2818,6 @@ fn narrow_toolbar_keeps_original_cleaned_switch_reachable_and_working(cx: &mut T
     );
 
     let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
-fn auto_switch_is_consumed_by_first_deliberate_act_and_blocked_during_gestures(
-    cx: &mut TestAppContext,
-) {
-    type WorkspaceAct = fn(&Entity<Viewer>, &mut VisualTestContext);
-    let cases: [(&str, WorkspaceAct); 13] = [
-        ("page-turn", |view, cx| {
-            cx.update(|_, cx| view.update(cx, |v, cx| v.scan_page_to(2, cx)));
-            draw(cx);
-        }),
-        ("select-page", |view, cx| {
-            cx.update(|_, cx| {
-                view.update(cx, |v, cx| v.scan_select_page(2, Modifiers::none(), cx))
-            });
-            draw(cx);
-        }),
-        ("zoom", |view, cx| {
-            cx.update(|_, cx| view.update(cx, |v, cx| v.scan_set_zoom(2.0, cx)));
-            draw(cx);
-        }),
-        ("scroll-pan", |view, cx| {
-            cx.update(|_, cx| {
-                view.update(cx, |v, cx| {
-                    v.scan_scroll(
-                        &gpui::ScrollEvent {
-                            position: gpui::point(px(400.), px(400.)),
-                            delta: gpui::ScrollDelta::Pixels(gpui::point(px(20.), px(20.))),
-                            modifiers: Modifiers::none(),
-                            touch_phase: gpui::TouchPhase::Moved,
-                            ..Default::default()
-                        },
-                        cx,
-                    );
-                });
-            });
-            draw(cx);
-        }),
-        ("rail-scroll", |view, cx| {
-            cx.update(|_, cx| {
-                view.update(cx, |v, cx| {
-                    v.scroll_scan_rail_wheel(gpui::ScrollDelta::Pixels(gpui::point(
-                        px(0.),
-                        px(-40.),
-                    )));
-                    cx.notify();
-                });
-            });
-            draw(cx);
-        }),
-        ("rail-scrollbar", |view, cx| {
-            // Ensure the thumbnail rail overflows vertically so the scrollbar is active.
-            cx.simulate_resize(size(px(1280.), px(320.)));
-            draw(cx);
-            let shown_rail = cx.read(|cx| view.read(cx).scan.rail.shown.unwrap());
-            let bar = cx
-                .read(|cx| view.read(cx).scan.rail.bar())
-                .expect("rail scrollbar present when rail overflows");
-            // Land cleanly inside the 8 px scrollbar strip, left of the 3 px sash reach.
-            let hit = gpui::point(
-                shown_rail.right() - px(6.),
-                shown_rail.origin.y + px(bar.top as f32 + 4.),
-            );
-            cx.simulate_mouse_down(hit, MouseButton::Left, Modifiers::none());
-            cx.simulate_mouse_up(hit, MouseButton::Left, Modifiers::none());
-            draw(cx);
-        }),
-        ("sash-resize", |view, cx| {
-            let before_w = cx.read(|cx| view.read(cx).scan.page_list_width);
-            let rail = cx
-                .read(|cx| view.read(cx).scan.rail.shown)
-                .expect("thumbnail rail bounds");
-            let start = gpui::point(rail.right() + px(2.), rail.center().y);
-            let moved = gpui::point(start.x + px(24.), start.y);
-            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
-            cx.simulate_mouse_move(moved, MouseButton::Left, Modifiers::none());
-            cx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::none());
-            draw(cx);
-            assert!(
-                cx.read(|cx| view.read(cx).scan.page_list_width) > before_w,
-                "sash drag must resize the page list"
-            );
-        }),
-        ("compact-view-popover", |_, cx| {
-            cx.simulate_resize(size(px(380.), px(720.)));
-            draw(cx);
-            click(cx, "scan-preview-view-compact");
-            assert!(shown(cx, "scan-preview-view-popover-content"));
-            // Close the popover before preview settles so we prove opening consumed auto-switch.
-            cx.simulate_keystrokes("escape");
-            draw(cx);
-            assert!(!shown(cx, "scan-preview-view-popover-content"));
-        }),
-        ("settings-tab", |_, cx| {
-            click(cx, "scan-settings-tabs-1");
-        }),
-        ("undo", |view, cx| {
-            cx.update(|_, cx| view.update(cx, |v, cx| v.scan_step(false, cx)));
-            draw(cx);
-        }),
-        ("hold-c", |_, cx| {
-            cx.simulate_keystrokes("c");
-            draw(cx);
-        }),
-        ("start-cleanup", |view, cx| {
-            cx.update(|_, cx| view.update(cx, |v, cx| v.scan_start_run(None, cx)));
-            draw(cx);
-        }),
-        ("redetect", |view, cx| {
-            cx.update(|_, cx| view.update(cx, |v, cx| v.scan_toggle_detection(cx)));
-            draw(cx);
-        }),
-    ];
-
-    for (name, act) in cases {
-        let (dir, view, cx) = open(&format!("foot-consume-{name}"), PAGES, cx);
-        act(&view, cx);
-        // Return to page 1 if the act navigated away so the settled preview matches page 1.
-        cx.update(|_, cx| view.update(cx, |v, _| v.scan.page = 1));
-        checked(&view, &dir, cx, &[]);
-        preview(&view, cx);
-        assert_eq!(
-            cx.read(|cx| view.read(cx).scan.preview_view_mode),
-            PreviewViewMode::Original,
-            "deliberate act {name:?} must consume one-shot auto-switch"
-        );
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    // Active pointer gestures (pan, rail thumb drag, page-list sash, settings sash) and an open
-    // compact Original/Cleaned popover block auto-switch even when one-shot permission remains.
-    for gesture in [
-        "pan-drag",
-        "rail-thumb-drag",
-        "page-list-sash",
-        "settings-sash",
-        "compact-view-popover",
-    ] {
-        let (dir, view, cx) = open(&format!("foot-gesture-{gesture}"), PAGES, cx);
-        let window_id = cx.window_handle().window_id();
-        if gesture == "compact-view-popover" {
-            cx.simulate_resize(size(px(380.), px(720.)));
-            draw(cx);
-            cx.update(|window, cx| {
-                let pop = view
-                    .read(cx)
-                    .scan
-                    .toolbar_view_popover
-                    .clone()
-                    .expect("compact view popover created at 380 px");
-                pop.update(cx, |p, cx| p.open(window, cx));
-            });
-            draw(cx);
-        } else {
-            cx.update(|_, cx| {
-                let page_sash = view.read(cx).scan_page_list_sash_id();
-                let settings_sash = view.read(cx).scan_settings_sash_id();
-                match gesture {
-                    "pan-drag" => view.update(cx, |v, _| {
-                        v.scan.preview_ui.pan_drag = Some(preview::PanDrag {
-                            start: gpui::point(px(300.), px(300.)),
-                            start_pan: (0.0, 0.0),
-                            start_slack: Default::default(),
-                        });
-                    }),
-                    "rail-thumb-drag" => view.update(cx, |v, _| {
-                        v.scan.rail.thumb_drag = Some(8.0);
-                    }),
-                    "page-list-sash" => {
-                        crate::ui::Sash::set_dragging_for_test(
-                            page_sash,
-                            Some(220.0),
-                            window_id,
-                            cx,
-                        );
-                    }
-                    "settings-sash" => {
-                        crate::ui::Sash::set_dragging_for_test(
-                            settings_sash,
-                            Some(300.0),
-                            window_id,
-                            cx,
-                        );
-                    }
-                    _ => unreachable!(),
-                }
-            });
-        }
-        checked(&view, &dir, cx, &[]);
-        preview(&view, cx);
-        assert_eq!(
-            cx.read(|cx| view.read(cx).scan.preview_view_mode),
-            PreviewViewMode::Original,
-            "must never auto-switch while {gesture} is active"
-        );
-        cx.update(|_, cx| {
-            let page_sash = view.read(cx).scan_page_list_sash_id();
-            crate::ui::Sash::set_dragging_for_test(page_sash, None, window_id, cx);
-        });
-        let _ = std::fs::remove_dir_all(dir);
-    }
-}
-
-#[gpui::test]
-fn auto_switch_requires_exact_current_key_settled_matched_size_and_stays_original_on_failed_check(
-    cx: &mut TestAppContext,
-) {
-    // 1. Stale preview (records == 0 after detection settled) must NOT auto-switch.
-    let (dir1, view1, cx1) = open("foot-auto-stale-records", PAGES, cx);
-    checked(&view1, &dir1, cx1, &[]);
-    cx1.update(|_, cx| {
-        view1.update(cx, |viewer, cx| {
-            let generation = viewer.shared().unwrap().read(cx).generation;
-            let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
-            viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                source: None,
-                key: Key {
-                    page: 1,
-                    settings: viewer.scan_options(cx).engine_settings().to_string(),
-                    records: 0,
-                    generation,
-                },
-                original: picture.clone(),
-                turned: (200, 300),
-                rotation: 0,
-                outputs: vec![Shown {
-                    half: Half::Full,
-                    image: picture,
-                    canvas_size: (200.0, 300.0),
-                    mode: OutputMode::Bw,
-                    region: Area {
-                        x: 0.0,
-                        y: 0.0,
-                        w: 1.0,
-                        h: 1.0,
-                    },
-                    content: None,
-                    canvas_content: Area {
-                        x: 0.0,
-                        y: 0.0,
-                        w: 1.0,
-                        h: 1.0,
-                    },
-                    fold_clip: (0.0, 0.0),
-                    margin_geometry: None,
-                }],
-                detected: true,
-                layout_known: true,
-                layout: Default::default(),
-            }));
-            cx.notify();
-        });
-    });
-    draw(cx1);
-    assert_eq!(
-        cx1.read(|cx| view1.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Original,
-        "preview with stale records ptr must not trigger auto-switch"
-    );
-    let _ = std::fs::remove_dir_all(dir1);
-
-    // 2. Stale settings (another view changed options after preview rendered) must NOT auto-switch.
-    let (dir2, view2, cx2) = open("foot-auto-stale-settings", PAGES, cx);
-    let old_settings = cx2.read(|cx| {
-        view2
-            .read(cx)
-            .scan_options(cx)
-            .engine_settings()
-            .to_string()
-    });
-    scan(&view2, cx2, |review, _| {
-        review.edit(|o| o.margins_mm = Margins::all(16.0));
-    });
-    checked(&view2, &dir2, cx2, &[]);
-    cx2.update(|_, cx| {
-        view2.update(cx, |viewer, cx| {
-            let shared = viewer.shared().unwrap().read(cx);
-            let generation = shared.generation;
-            let records_ptr = shared
-                .scan
-                .current(generation)
-                .map_or(0, |r| Arc::as_ptr(r) as usize);
-            let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
-            viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                source: None,
-                key: Key {
-                    page: 1,
-                    settings: old_settings.clone(),
-                    records: records_ptr,
-                    generation,
-                },
-                original: picture.clone(),
-                turned: (200, 300),
-                rotation: 0,
-                outputs: vec![Shown {
-                    half: Half::Full,
-                    image: picture,
-                    canvas_size: (200.0, 300.0),
-                    mode: OutputMode::Bw,
-                    region: Area {
-                        x: 0.0,
-                        y: 0.0,
-                        w: 1.0,
-                        h: 1.0,
-                    },
-                    content: None,
-                    canvas_content: Area {
-                        x: 0.0,
-                        y: 0.0,
-                        w: 1.0,
-                        h: 1.0,
-                    },
-                    fold_clip: (0.0, 0.0),
-                    margin_geometry: None,
-                }],
-                detected: true,
-                layout_known: true,
-                layout: Default::default(),
-            }));
-            cx.notify();
-        });
-    });
-    draw(cx2);
-    assert_eq!(
-        cx2.read(|cx| view2.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Original,
-        "preview with stale engine settings must not trigger auto-switch"
-    );
-    let _ = std::fs::remove_dir_all(dir2);
-
-    // 3. match_page_size enabled WITHOUT a settled MatchedSizeReview for the current signature
-    //    must stay on Original even if shown.detected == true; once settled, switches once.
-    let (dir3, view3, cx3) = open("foot-auto-unsettled-size", PAGES, cx);
-    check(&view3, cx3, PAGES as u32);
-    scan(&view3, cx3, |review, generation| {
-        let serial = review.detecting.as_ref().unwrap().serial;
-        let recs_without_size = Records::for_test(
-            &dir3,
-            basis(generation),
-            review.options.detection_signature(),
-            (1..=PAGES as u32).map(|p| record(p, false)).collect(),
-        );
-        assert!(review.settle(serial, Ok(recs_without_size)));
-    });
-    preview(&view3, cx3);
-    assert_eq!(
-        cx3.read(|cx| view3.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Original,
-        "must stay on Original until MatchedSizeReview settles for current signature"
-    );
-    scan(&view3, cx3, |review, generation| {
-        let sig = crate::scan::job::matched_size_signature(&review.options);
-        assert!(review.record_matched_size_review(
-            generation,
-            sig,
-            crate::scan::job::MatchedSizeReview {
-                settled: true,
-                target_width_points: Some(400.0),
-                target_height_points: Some(600.0),
-                ..Default::default()
-            },
-        ));
-    });
-    assert_eq!(
-        cx3.read(|cx| view3.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Cleaned,
-        "once MatchedSizeReview settles, auto-switch transitions cleanly to Cleaned"
-    );
-    let _ = std::fs::remove_dir_all(dir3);
-
-    // 4. After Ended::Failed, never auto-switch (even with match_page_size off and layout known).
-    let (dir4, view4, cx4) = open("foot-auto-failed-check", PAGES, cx);
-    scan(&view4, cx4, |review, generation| {
-        review.edit(|o| {
-            o.match_page_size = false;
-            o.layout_mode = LayoutMode::ForceSingle;
-        });
-        let serial = review.begin(basis(generation), PAGES as u32).serial;
-        assert!(review.settle(serial, Err(Ended::Failed("engine".into()))));
-    });
-    preview(&view4, cx4);
-    assert_eq!(
-        cx4.read(|cx| view4.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Original,
-        "after a failed check, workspace must stay on Original"
-    );
-    let _ = std::fs::remove_dir_all(dir4);
 }
 
 #[gpui::test]

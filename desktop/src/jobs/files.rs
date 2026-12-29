@@ -7,7 +7,7 @@
 pub(crate) mod volume;
 
 use crate::store::gate;
-use futures::{FutureExt as _, channel::oneshot};
+use futures::channel::oneshot;
 use gpui::BackgroundExecutor;
 use std::{
     collections::VecDeque,
@@ -519,20 +519,6 @@ pub(crate) fn run_detached(
         return;
     }
     submit(&LANES, lane, Box::new(work));
-}
-
-/// Whether the drive of `file` says anything about it within `limit`.
-pub(crate) async fn answers(file: &Path, limit: Duration, executor: &BackgroundExecutor) -> bool {
-    let path = file.to_owned();
-    let mut asked = run(path.clone(), executor, move || {
-        drop(crate::store::witness::path_fact(&path));
-    })
-    .fuse();
-    let mut limit = executor.timer(limit).fuse();
-    futures::select_biased! {
-        () = asked => true,
-        () = limit => false,
-    }
 }
 
 /// Windows ends a process only when its last request to a dead share has ended. The app ends now, so these

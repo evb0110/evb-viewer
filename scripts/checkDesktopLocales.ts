@@ -9,7 +9,7 @@ interface IToken {
     string?: boolean;
 }
 const TEST_FILE = /(?:^|\/)(?:tests(?:\/|\.rs$)|[^/]+_tests\.rs$)/u;
-const DIAGNOSTIC = /(?:^|\/)(?:probe|profile_inspect|view_check)\.rs$/u;
+const DIAGNOSTIC = /(?:^|\/)(?:probe|view_check)\.rs$/u;
 // These owners also contain dotted MCP action IDs, not catalogue key tables.
 const TECHNICAL_KEYS = /(?:^|\/)(?:assistant\/(?:mcp\/|bridge\.rs$|workspace\.rs$)|viewport\/agent(?:\/|\.rs$))/u;
 const FILE_EXTENSION = /\.(?:json|asar|pdf|djvu?|png|jpe?g|webp|tiff?|gif|bmp|txt|docx|exe|dll)$/iu;
