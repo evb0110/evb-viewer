@@ -3693,6 +3693,7 @@ mod loading_original_tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
+                viewer.scan.fix_tool = FixTool::Crop;
                 settle_page1_detection(viewer, &dir, "rev-1", job::Layout::Single, None, false, cx);
                 let mut options = viewer.scan_options(cx);
                 options.crop = true;
