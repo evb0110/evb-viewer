@@ -886,8 +886,7 @@ mod pointer_tests {
             seen.push(shown(cx));
         }
         cx.simulate_mouse_up(end, left, Modifiers::none());
-        seen.dedup();
-        if seen != ["PointingHand", "IBeam"] {
+        if seen != ["PointingHand", "PointingHand", "PointingHand", "IBeam"] {
             wrong.push(("drag".to_owned(), seen));
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
