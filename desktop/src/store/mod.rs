@@ -405,7 +405,9 @@ pub mod testing {
         let start = std::time::Instant::now();
         while super::witness::stat(&file).unwrap().ctime_ns == before.ctime_ns {
             assert!(start.elapsed() < std::time::Duration::from_secs(2));
-            super::attributes::sys::set(&file, c"user.lastuseddate", b"today").unwrap();
+            // ext4 skips a write of the value the attribute already has.
+            let now = start.elapsed().as_nanos().to_ne_bytes();
+            super::attributes::sys::set(&file, c"user.lastuseddate", &now).unwrap();
         }
     }
 
