@@ -10,7 +10,8 @@ use crate::{
     engine::{self, Error, Scratch},
     history::{
         annotations::{
-            Binding, Entity, Identity as EntityIdentity, Kind, MAX_KEPT_PICTURES, RecoveryFile,
+            BatchEdit, Binding, Entity, Identity as EntityIdentity, Kind, MAX_KEPT_PICTURES,
+            RecoveryFile,
         },
         document::{DocumentHistory, PendingSave, Settled},
     },
@@ -106,6 +107,12 @@ fn modified_at() -> String {
 thread_local! {
     /// Walks over the live annotations on this thread.
     pub(crate) static LIVE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn retain_changes(entity: &Entity, patch: &mut serde_json::Map<String, Value>) {
+    patch.retain(|key, value| {
+        !crate::history::semantic::same_field(entity.kind, key, entity.fields.get(key), Some(value))
+    });
 }
 
 fn entity(kind: Kind, page_index: u32, author: Option<String>, fields: Value) -> Entity {
@@ -1983,17 +1990,14 @@ impl PilotEdit {
         }
     }
 
-    /// On the opening worker, read the held bytes. Keep a full witness for recent
-    /// local files even when a large book would otherwise be sampled.
+    /// On the opening worker, sample large books and read smaller ones whole.
     pub fn remember_opening(&self, limit: u64) {
         let slot = &self.document;
-        if let Some(before) = &slot.approval
-            && let Some(opened) = &slot.opened
+        if let Some(opened) = &slot.opened
             && let Ok(mut file) = opened.bytes()
             && let Ok(meta) = file.metadata()
         {
-            let sample = meta.len() > limit && !before.recent_local(&file);
-            self.remember(&mut file, sample);
+            self.remember(&mut file, meta.len() > limit);
         }
     }
 
@@ -2723,31 +2727,7 @@ impl PilotEdit {
         color: &str,
         opacity: f64,
     ) -> Result<String, Error> {
-        if !matches!(
-            subtype,
-            "Highlight" | "Underline" | "StrikeOut" | "Squiggly"
-        ) {
-            return Err(Error::new("markup", "Unknown text markup"));
-        }
-        let (_, lines) = geometry::markers(page, quads)?;
-        if lines.len() > kinds::limits::MARKUP_GEOMETRY_ITEMS {
-            return Err(Error::new(
-                "markup",
-                format!(
-                    "This highlight covers too many text fragments (maximum {}); split it into smaller highlights.",
-                    kinds::limits::MARKUP_GEOMETRY_ITEMS
-                ),
-            ).with_reason(crate::engine::UserReason::MarkupFragments(kinds::limits::MARKUP_GEOMETRY_ITEMS)));
-        }
-        if subtype == "Highlight" {
-            return self.merged_highlight(page_index, lines, color, opacity);
-        }
-        self.create(
-            Kind::TextMarkup,
-            page_index,
-            json!({ "subtype": subtype, "quadPoints": lines, "contents": "",
-                "color": color, "opacity": opacity }),
-        )
+        self.markup_pages(subtype, &[(page_index, page, quads)], color, opacity)
     }
 
     /// One markup per page of a selection, all as one Undo step. A page of which no letter is inside its
@@ -2759,31 +2739,63 @@ impl PilotEdit {
         color: &str,
         opacity: f64,
     ) -> Result<String, Error> {
-        let before = self.history.step_key();
+        if !matches!(
+            subtype,
+            "Highlight" | "Underline" | "StrikeOut" | "Squiggly"
+        ) {
+            return Err(Error::new("markup", "Unknown text markup"));
+        }
+        let mut batch = Vec::with_capacity(pages.len());
         let mut first = None;
         let mut empty = Error::new("selection-empty", "");
         for &(index, page, quads) in pages {
-            match self.markup(subtype, index, page, quads, color, opacity) {
-                Ok(id) => _ = first.get_or_insert(id),
-                Err(error) if error.code == "selection-empty" => empty = error,
+            let mut lines = match geometry::markers(page, quads) {
+                Ok((_, lines)) => lines,
+                Err(error) if error.code == "selection-empty" => {
+                    empty = error;
+                    continue;
+                }
                 Err(error) => return Err(error),
+            };
+            if subtype == "Highlight"
+                && lines.len() <= kinds::limits::MARKUP_GEOMETRY_ITEMS
+                && let Some(id) =
+                    self.merged_highlight(index, &mut lines, color, opacity, &mut batch)
+            {
+                first.get_or_insert(id);
+                continue;
             }
+            if lines.len() > kinds::limits::MARKUP_GEOMETRY_ITEMS {
+                let limit = kinds::limits::MARKUP_GEOMETRY_ITEMS;
+                return Err(Error::new(
+                    "markup",
+                    format!("This highlight covers too many text fragments (maximum {limit}); split it into smaller highlights."),
+                ).with_reason(crate::engine::UserReason::MarkupFragments(limit)));
+            }
+            let mark = entity(
+                Kind::TextMarkup,
+                index,
+                self.author.clone(),
+                json!({ "subtype": subtype, "quadPoints": lines, "contents": "",
+                    "color": color, "opacity": opacity }),
+            );
+            first.get_or_insert_with(|| mark.identity.id.clone());
+            batch.push(BatchEdit::Create(mark));
         }
-        Arc::make_mut(&mut self.history).join_steps(before);
+        self.apply_batch(batch)?;
         first.ok_or(empty)
     }
 
-    /// A new highlight joins the live highlights of the same page and colour its rectangles overlap,
-    /// directly or through one another (`buildHighlightSelectionPlan`): the preferred one takes the
-    /// union, which never overlaps itself so its alpha applies once, and the rest are deleted, all as
-    /// one undoable command.
+    /// Merge overlapping highlights in one Undo step, or leave the uncovered lines for markup
+    /// to create separately when the original threads must stay on their own PDF objects.
     fn merged_highlight(
-        &mut self,
+        &self,
         page_index: u32,
-        lines: Vec<geometry::Rect>,
+        lines: &mut Vec<geometry::Rect>,
         color: &str,
         opacity: f64,
-    ) -> Result<String, Error> {
+        batch: &mut Vec<BatchEdit>,
+    ) -> Option<String> {
         let same_color = |value: Option<&Value>| {
             value
                 .and_then(Value::as_str)
@@ -2819,24 +2831,39 @@ impl PilotEdit {
             .filter(|(_, joined)| **joined)
             .map(|((entity, _), _)| *entity)
             .collect();
-        let union = geometry::union(
+        // Replies belong to their PDF parent. Joining top-level comments cannot move them.
+        let mut threads = connected.iter().copied().filter(|entity| {
+            entity
+                .fields
+                .get("replies")
+                .and_then(Value::as_array)
+                .is_some_and(|r| !r.is_empty())
+        });
+        let parent = threads.next().map(|entity| &entity.identity.id);
+        let separate = threads.next().is_some()
+            || connected
+                .iter()
+                .any(|entity| self.check_delete(&entity.identity.id).is_err());
+        let quad_points = geometry::union(
+            lines,
             candidates
                 .iter()
                 .zip(&joined)
                 .filter(|(_, joined)| **joined)
-                .flat_map(|((_, rects), _)| rects.iter().copied())
-                .chain(lines.iter().copied()),
+                .flat_map(|((_, rects), _)| rects.iter().copied()),
+            separate,
         );
-        if connected.is_empty() || union.len() > kinds::limits::MARKUP_GEOMETRY_ITEMS {
-            let quad_points = if connected.is_empty() { union } else { lines };
-            return self.create(
-                Kind::TextMarkup,
-                page_index,
-                json!({ "subtype": "Highlight", "quadPoints": quad_points, "contents": "",
-                    "color": color, "opacity": opacity }),
-            );
+        if separate || connected.is_empty() {
+            if separate && quad_points.is_empty() {
+                return Some(connected[0].identity.id.clone());
+            }
+            *lines = quad_points;
+            return None;
         }
-        // `preferredHighlightIdentity`: a saved one first, then the oldest, then by identity.
+        if quad_points.len() > kinds::limits::MARKUP_GEOMETRY_ITEMS {
+            return None;
+        }
+        // Keep the thread, then prefer a saved highlight, the oldest, and finally identity.
         connected.sort_by(|a, b| {
             let persisted = |e: &Entity| e.identity.pdf_ref.is_some() || e.persisted_revision >= 0;
             let created = |e: &Entity| {
@@ -2845,8 +2872,9 @@ impl PilotEdit {
                     .and_then(Value::as_i64)
                     .unwrap_or(i64::MAX)
             };
-            persisted(b)
-                .cmp(&persisted(a))
+            (parent == Some(&b.identity.id))
+                .cmp(&(parent == Some(&a.identity.id)))
+                .then(persisted(b).cmp(&persisted(a)))
                 .then(created(a).cmp(&created(b)))
                 .then(a.identity.id.cmp(&b.identity.id))
         });
@@ -2862,23 +2890,20 @@ impl PilotEdit {
         patch.insert("color".into(), color.into());
         patch.insert("opacity".into(), opacity.into());
         patch.insert("contents".into(), contents.into());
-        patch.insert("quadPoints".into(), json!(union));
+        patch.insert("quadPoints".into(), json!(quad_points));
         if connected.len() == 1 {
             // An unchanged highlight must not register a command and drop Redo.
-            self.update(&canonical, patch)?;
-            return Ok(canonical);
+            retain_changes(connected[0], &mut patch);
         }
-        let mut edits = vec![(canonical.clone(), patch, false)];
-        edits.extend(
+        if !patch.is_empty() {
+            batch.push(BatchEdit::Update(canonical.clone(), patch));
+        }
+        batch.extend(
             connected[1..]
                 .iter()
-                .map(|entity| (entity.identity.id.clone(), serde_json::Map::new(), true)),
+                .map(|e| BatchEdit::Delete(e.identity.id.clone())),
         );
-        Arc::make_mut(&mut self.history)
-            .batch(edits, now())
-            .map_err(|error| Error::new("history", error))?;
-        self.generation += 1;
-        Ok(canonical)
+        Some(canonical)
     }
 
     /// Creates an annotation of `kind` with its canonical `fields` and returns its identity. The entry
@@ -2905,14 +2930,7 @@ impl PilotEdit {
         session_key: Option<u64>,
     ) -> Result<Option<u64>, Error> {
         let entity = self.editable_entity(id)?;
-        patch.retain(|key, value| {
-            !crate::history::semantic::same_field(
-                entity.kind,
-                key,
-                entity.fields.get(key),
-                Some(value),
-            )
-        });
+        retain_changes(entity, &mut patch);
         if !patch.is_empty() {
             let key = Arc::make_mut(&mut self.history)
                 .update_coalesced(id, patch, now(), session_key)
@@ -2985,13 +3003,18 @@ impl PilotEdit {
                 }
                 Delete => {
                     self.check_thread_delete(entity)?;
-                    Some(serde_json::Map::new())
+                    batch.push(BatchEdit::Delete(id.to_owned()));
+                    continue;
                 }
             };
             if let Some(patch) = patch {
-                batch.push((id.to_owned(), patch, matches!(edit, Delete)));
+                batch.push(BatchEdit::Update(id.to_owned(), patch));
             }
         }
+        self.apply_batch(batch)
+    }
+
+    fn apply_batch(&mut self, batch: Vec<BatchEdit>) -> Result<bool, Error> {
         if batch.is_empty() {
             return Ok(false);
         }

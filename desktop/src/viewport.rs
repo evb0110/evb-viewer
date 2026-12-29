@@ -609,7 +609,7 @@ impl Opened {
                 };
                 (None, pages, viewport_pages, catalog, session)
             };
-            grant.accept_reader()?;
+            grant.recheck()?;
             let reader = readers.register(
                 grant.clone(),
                 revision.clone(),
@@ -627,7 +627,7 @@ impl Opened {
         let file = matches!(source, Source::Pdf(_))
             .then(|| OpenedFile::open(&path))
             .flatten();
-        grant.accept_reader()?;
+        grant.recheck()?;
         Ok(Self {
             grant,
             lease,
@@ -920,8 +920,6 @@ pub struct Viewer {
     /// `window.drop_image`.
     retired_stand_ins: Vec<Arc<RenderImage>>,
     owner_window: gpui::AnyWindowHandle,
-    /// Keep painted originals until the reader, preview and worker all let go.
-    painted_scan_originals: std::collections::HashMap<gpui::ImageId, Arc<RenderImage>>,
     #[cfg(test)]
     pub(super) dropped_image_ptrs: Vec<usize>,
     multiplied: annotations::Multiplied,
@@ -1234,7 +1232,6 @@ impl Viewer {
             closing: Vec::new(),
             retired_stand_ins: Vec::new(),
             owner_window: window.window_handle(),
-            painted_scan_originals: std::collections::HashMap::new(),
             #[cfg(test)]
             dropped_image_ptrs: Vec::new(),
             multiplied: Default::default(),
@@ -1406,8 +1403,7 @@ impl Viewer {
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
             self.rail.cancel_drag();
-            let _ = self.scan_clear_loading_original();
-            let _ = self.scan.clear_caches(false, |_| false);
+            self.scan.demand.clear();
         }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
@@ -1486,17 +1482,10 @@ impl Viewer {
         freed
     }
 
-    fn drain_unused_scan_originals(&mut self) -> impl Iterator<Item = Arc<RenderImage>> + '_ {
-        self.painted_scan_originals
-            .extract_if(|_, image| Arc::strong_count(image) == 1)
-            .map(|(_, image)| image)
-    }
-
     // A detached tab will never paint in this window again. GPUI defers removal
     // of any atlas entry still used by the window's current frame.
     fn retire_tab_images(&mut self, cx: &mut gpui::App) {
-        let mut images = std::mem::take(&mut self.retired_stand_ins);
-        images.extend(self.painted_scan_originals.drain().map(|(_, image)| image));
+        let images = std::mem::take(&mut self.retired_stand_ins);
         self.drop_on_owner_window(images, cx);
     }
 
@@ -1530,7 +1519,6 @@ impl Viewer {
                 retired.extend(h.frame.images.into_iter().map(|(_, i)| i));
             }
             (self.zoom_settles, self.zoom_timer, self.zoom_waiting_sharp) = (None, None, false);
-            freed = freed.saturating_add(self.scan_clear_loading_original());
         }
         self.rail.stretched.clear();
         retired.extend(self.rail.stretched.left.drain(..).map(|(_, i)| i));
@@ -1549,9 +1537,7 @@ impl Viewer {
             retired.append(&mut doc.dropped_stand_ins);
             (doc._preview_warm_task, doc.base_retry_task) = (None, None);
             if keeps_visible {
-                retired.extend(doc.tiles.release_non_visible(&mut self.ledger, |image| {
-                    self.scan.holds_loading_original(image)
-                }));
+                retired.extend(doc.tiles.release_non_visible(&mut self.ledger, |_| false));
                 let mut kept = doc.tiles.viewport_plan().to_vec();
                 kept.extend(doc.tiles.base_plan().iter().cloned());
                 doc.session.plan(&kept, None);
@@ -1573,21 +1559,10 @@ impl Viewer {
                 .saturating_add(before.saturating_sub(self.ledger.used()))
                 .saturating_add(Self::clear_document_preview_caches(doc));
         }
-        freed = freed.saturating_add(self.scan.clear_caches(keeps_visible, |id| {
-            self.painted_scan_originals.contains_key(&id)
-        }));
         retired.append(&mut self.retired_stand_ins);
         let mut seen = std::collections::HashSet::with_capacity(retired.len());
         retired.retain(|img| seen.insert(Arc::as_ptr(img) as usize));
         retired.retain(|img| Arc::strong_count(img) == 1 && !self.holds_picture(img));
-        // A borrowed reader tile already contributed its lease to the ledger delta.
-        for image in self.drain_unused_scan_originals() {
-            if !seen.contains(&(Arc::as_ptr(&image) as usize)) {
-                freed =
-                    freed.saturating_add(image.as_bytes(0).map_or(0, |bytes| bytes.len() as u64));
-            }
-            retired.push(image);
-        }
         (freed, retired)
     }
 
@@ -1758,7 +1733,7 @@ impl Viewer {
                 {
                     return Err(Error::new("revision", "The working revision changed"));
                 }
-                opened.grant.accept_reader()?;
+                opened.grant.recheck()?;
             }
             Ok(Some(opened))
         });
@@ -2928,7 +2903,6 @@ impl Viewer {
         self.page_turn_hold.as_ref().is_some_and(in_hold)
             || self.rail.stretched.holds(image)
             || self.scan.rail.stretched.holds(image)
-            || self.scan.holds_loading_original(image)
     }
 
     fn end_page_turn_hold(&mut self, cancelled: bool) {
@@ -3812,12 +3786,14 @@ impl Viewer {
         if self.scan_focused(window) {
             return;
         }
-        // Keys in the text review are its own (A25).
+        // Keys in the text review are its own (A25), except PageDown/PageUp outside a text field.
         if self.review_key(event, window, cx) {
             cx.stop_propagation();
             return;
         }
-        if self.review_focused(window, cx) {
+        let review_page_key = self.review_accepts_page_turn(window, cx)
+            && matches!(event.keystroke.key.as_str(), "pagedown" | "pageup");
+        if self.review_focused(window, cx) && !review_page_key {
             return;
         }
         // Only the reading surface turns a page with Space. GPUI turns
@@ -3844,7 +3820,9 @@ impl Viewer {
                 && !self.is_task_manager_page()
                 && !modifiers.modified()
                 && !event.prefer_character_input
-                && (in_list || self.controls.toolbar_focus.contains_focused(window, cx))
+                && (in_list
+                    || self.controls.toolbar_focus.contains_focused(window, cx)
+                    || review_page_key)
             {
                 let key = event.keystroke.key.as_str();
                 match key {
@@ -4894,11 +4872,20 @@ impl Viewer {
         {
             return;
         }
-        if self
-            .planned
-            .iter()
-            .any(|key| key.appearance != document.appearance_on(key.page))
-        {
+        if self.planned.iter().any(|key| {
+            if self
+                .scan
+                .result
+                .as_ref()
+                .is_some_and(|r| r.id == key.document)
+            {
+                return false;
+            }
+            let current = key.document == document.id
+                || (key.document == scan::media_id(document.id)
+                    && self.scan.media.is_some_and(|(page, _)| page == key.page));
+            !current || key.appearance != document.appearance_on(key.page)
+        }) {
             // A reply for the old plan raced an edit. Prepare the next frame first.
             return;
         }
@@ -4915,6 +4902,8 @@ impl Viewer {
         let mut failed = None;
         let mut retry_base = false;
         let max_in_flight = asks.pages;
+        let result = self.scan.result.as_ref();
+        let media = self.scan.media;
         let send_tile =
             |document: &mut Document, key: TileKey, next_id: u64| -> Result<bool, String> {
                 let optional = document.tiles.is_base(&key);
@@ -4930,18 +4919,23 @@ impl Viewer {
                     }
                     .map_err(|error| error.to_string());
                 };
-                let Some(page) = document.pages.get(key.page as usize - 1) else {
+                let output = result.filter(|r| r.id == key.document);
+                let pages = output.map_or(&document.pages, |r| &r.pages);
+                let Some(page) = pages.get(key.page as usize - 1) else {
                     return Err("A tile requests an absent page".to_string());
                 };
+                let view_box = media
+                    .filter(|_| key.document == scan::media_id(document.id))
+                    .map_or(page.view_box, |(_, view)| view);
                 let (mut matrix, _, _) = page_transform(
-                    page.view_box,
+                    view_box,
                     page.user_unit,
                     f64::from_bits(key.scale),
                     key.rotation,
                 );
                 matrix[4] -= f64::from(key.rect[0]);
                 matrix[5] -= f64::from(key.rect[1]);
-                let request = TileRequest {
+                let mut request = TileRequest {
                     generation: next_id,
                     page: key.page,
                     matrix,
@@ -4956,6 +4950,14 @@ impl Viewer {
                         .map_or(slice, |(edited, _)| edited)
                         .clone(),
                 };
+                if let Some(result) = output {
+                    request.slice = json!({"intent": "display"});
+                    return result
+                        .session
+                        .render(key, request, Vec::new())
+                        .map(|_| true)
+                        .map_err(|error| error.to_string());
+                }
                 if optional {
                     document
                         .session
@@ -5633,15 +5635,7 @@ impl Viewer {
         for tiles in &mut self.closing {
             dropped.extend(tiles.frame_painted(&mut self.ledger));
         }
-        for image in &dropped {
-            if self.scan.holds_loading_original(image) {
-                self.scan_note_painted_original(image);
-            }
-        }
-        dropped.retain(|image| {
-            !self.holds_picture(image) && !self.painted_scan_originals.contains_key(&image.id)
-        });
-        dropped.extend(self.drain_unused_scan_originals());
+        dropped.retain(|image| !self.holds_picture(image));
         let had_closing = !self.closing.is_empty();
         self.closing.retain(|tiles| tiles.draining() > 0);
         if had_closing && self.closing.is_empty() {
@@ -7235,11 +7229,6 @@ impl Viewer {
     #[cfg(test)]
     pub(crate) fn has_page_turn_hold_for_test(&self) -> bool {
         self.page_turn_hold.is_some()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn holds_scan_loading_original_for_test(&self, image: &Arc<RenderImage>) -> bool {
-        self.scan.holds_loading_original(image) && self.holds_picture(image)
     }
 
     #[cfg(test)]
@@ -13508,32 +13497,13 @@ mod tests {
             assert!(viewer.search_loading.is_shown());
         });
 
-        // 3. Scan preview loading stays hidden before 300ms and never renders a second ProgressBar under the spinner.
+        // Scan opens the ordinary source reader immediately.
         let (_dir, view, cx) = tab::tests::editable_tab("class2-scan-loading", cx);
         cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.toggle_scan(window, cx);
-            });
+            view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx));
             window.draw(cx).clear(cx);
         });
-        assert!(
-            cx.debug_bounds("scan-preview-loading").is_none(),
-            "scan preview loading must stay plain before 300ms"
-        );
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer
-                    .scan
-                    .preview
-                    .force_waiting_elapsed_for_test(LOADING_REVEAL_DELAY);
-                cx.notify();
-            });
-            window.draw(cx).clear(cx);
-        });
-        assert!(
-            cx.debug_bounds("scan-preview-loading-progress").is_none(),
-            "scan preview loading must not draw a second ProgressBar under the spinner"
-        );
+        assert!(cx.debug_bounds("scan-original").is_some());
     }
 
     #[gpui::test]

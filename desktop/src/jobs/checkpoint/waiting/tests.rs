@@ -153,11 +153,11 @@ fn a_receipt_renamed_during_refresh_never_reports_a_failed_conversion() {
         fs::rename(dir.join(PREPARED), dir.join(WAITING))
     });
     let mut reserved = Default::default();
-    let during = Output::list(root, &store, &mut reserved);
+    let during = Output::list(root, &store, Some(&mut reserved));
     testing::clear();
     assert!(slot.dir.join(WAITING).is_file());
     assert!(during.is_empty(), "{during:?}");
-    assert!(Output::list(root, &store, &mut reserved).is_empty());
+    assert!(Output::list(root, &store, Some(&mut reserved)).is_empty());
     assert!(reserved.contains("finished-moving"));
     drop(holder);
     let visible = Output::recover(root, &store);

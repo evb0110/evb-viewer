@@ -21,5 +21,7 @@
 - No change may make opening, page turning, scrolling, zoom, drawing, search or saving slower. Show release-build times before and after (median and worst, also with all cores loaded).
 - Native desktop code lives in `desktop/` and follows `docs/gpui-migration.md`.
   Before adding state, a control or an operation there, find its owner in `desktop/ARCHITECTURE.md` and use it.
+  For [local desktop checks](docs/gpui-migration.md#local-desktop-checks), run Cargo from `desktop/` and select the affected package and target.
+  Group related test names in one invocation and confirm each ran. Size the booking from a comparable peak before retrying a memory kill.
 - Run release tooling from an up-to-date `origin/main` checkout, and follow the two-phase release freeze (`APP MERGES OK` / `FREEZE OVER` + `--assert-no-live-release-in-flight`; hold `.github/` merges while a live `release.yml` run is active, ending when the Next draft is ready) (`docs/release-channels.md`; `scripts/release/cut-next.mjs`, `tests/unit/scripts/releasePolicy.test.ts`).
 - Any script run from a sparse checkout or helper archive must ship every relative module it imports (`tests/unit/scripts/workflowSubsetClosure.test.ts`, `tests/unit/scripts/releasePolicy.test.ts`; details in `docs/release-channels.md`).

@@ -4,9 +4,8 @@ use crate::{
     scan::{
         job::{Basis, Layout, PageRecord, Records},
         review::{Ended, Review, RunEnd},
-        settings::{Alignment, Margins, Split},
+        settings::{Margins, Split},
     },
-    ui::tokens,
     viewport::tab::tests::uneditable_tab,
 };
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, size};
@@ -66,17 +65,26 @@ fn record(page: u32, odd: bool) -> PageRecord {
         page,
         layout: Layout::Single,
         confidence: if odd { 0.1 } else { 0.95 },
-        recommended: None,
+        recommended: Some(OutputMode::Bw),
         reason: None,
         rotation: 0,
-        content: Default::default(),
-        cut: None,
+        content: crate::scan::settings::PerHalf {
+            full: Some(Rect {
+                rotation_degrees: 0,
+                x_normalized: 0.2,
+                y_normalized: 0.2,
+                width_normalized: 0.6,
+                height_normalized: 0.6,
+            }),
+            ..Default::default()
+        },
+        cut: odd.then_some(0.5),
         conflict: false,
         cohort_conflict: None,
         decision_basis: None,
         text_axis_sideways: false,
         suggested_keep_half: None,
-        alternate_view: false,
+        alternate_view: None,
     }
 }
 
@@ -108,7 +116,12 @@ fn check(view: &Entity<Viewer>, cx: &mut VisualTestContext, done: u32) {
     });
 }
 
-fn checked(view: &Entity<Viewer>, dir: &std::path::Path, cx: &mut VisualTestContext, odd: &[u32]) {
+pub(super) fn checked(
+    view: &Entity<Viewer>,
+    dir: &std::path::Path,
+    cx: &mut VisualTestContext,
+    odd: &[u32],
+) {
     check(view, cx, PAGES as u32);
     scan(view, cx, |review, generation| {
         let serial = review.detecting.as_ref().unwrap().serial;
@@ -190,10 +203,31 @@ fn the_button_says_what_it_cleans(cx: &mut TestAppContext) {
     select(cx, &[]);
     assert_eq!(scope(cx).pages, 5);
 
+    // Repairs use the selection only when it includes the displayed page.
+    select(cx, &[1, 5]);
+    click(cx, "scan-fix-page");
+    click(cx, "scan-fix-rotate");
+    let turns = |cx: &mut VisualTestContext| {
+        review(&view, cx, |r| {
+            [1, 2, 5].map(|p| r.options.page_ref(p).rotation_degrees)
+        })
+    };
+    assert_eq!(turns(cx), [90, 0, 90]);
+    click(cx, "scan-fix-undo");
+    assert_eq!(turns(cx), [0; 3]);
+    select(cx, &[2, 5]);
+    click(cx, "scan-fix-skip");
+    assert_eq!(
+        review(&view, cx, |r| [1, 2, 5]
+            .map(|p| r.options.page_ref(p).excluded)),
+        [true, false, false]
+    );
+    click(cx, "scan-fix-undo");
+    click(cx, "scan-fix-done");
+
     // A press with a choice of pages cleans those pages.
     check(&view, cx, 2);
     editable(&view, cx);
-    select(cx, &[2, 5]);
     click(cx, "scan-cleanup");
     assert!(review(&view, cx, Review::has_queued_run));
     let pages = review(&view, cx, |review| {
@@ -358,334 +392,6 @@ fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn scan_filter_starts_at_first_finding_and_omits_clean_pages(cx: &mut TestAppContext) {
-    let (dir, view, cx) = open("scan-filter", PAGES, cx);
-    checked(&view, &dir, cx, &[3, 5]);
-    click(cx, "scan-page-filter-1");
-    cx.read(|cx| assert_eq!(view.read(cx).scan.page, 3));
-    cx.read(|cx| assert_eq!(view.read(cx).scan.rail.displayed_pages, [3, 5]));
-    click(cx, "icon-button:scan-last");
-    cx.read(|cx| {
-        let scan = &view.read(cx).scan;
-        assert_eq!(scan.page, PAGES as u32);
-        assert!(!scan.rail.needs_review_only);
-        assert_eq!(scan.rail.displayed_pages.len(), PAGES);
-    });
-    click(cx, "scan-page-filter-1");
-    click(cx, "icon-button:scan-first");
-    cx.read(|cx| {
-        let scan = &view.read(cx).scan;
-        assert_eq!(scan.page, 1);
-        assert_eq!(scan.rail.displayed_pages.len(), PAGES);
-    });
-    click(cx, "scan-page-filter-1");
-    click(cx, "scan-page-number");
-    cx.simulate_keystrokes("up enter");
-    draw(cx);
-    cx.read(|cx| {
-        let scan = &view.read(cx).scan;
-        assert_eq!(scan.page, 4);
-        assert!(!scan.rail.needs_review_only);
-    });
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-fn resolve_first_warning(view: &Entity<Viewer>, dir: &std::path::Path, cx: &mut VisualTestContext) {
-    checked(view, dir, cx, &[2, 4]);
-    click(cx, "scan-page-filter-1");
-    scan(view, cx, |review, generation| {
-        review.edit(|o| o.edit_page(2, |p| p.layout_override = PageLayout::Single));
-        let serial = review.begin(basis(generation), PAGES as u32).serial;
-        let updated = records(dir, review, generation, &[2, 4]);
-        assert!(review.settle(serial, Ok(updated)));
-    });
-    draw(cx);
-}
-
-#[gpui::test]
-fn scan_findings_revisits_active_filter(cx: &mut TestAppContext) {
-    let (dir, view, cx) = open("scan-findings-active", PAGES, cx);
-    resolve_first_warning(&view, &dir, cx);
-    click(cx, "scan-page-filter-1");
-    cx.read(|cx| {
-        let scan = &view.read(cx).scan;
-        assert_eq!(scan.rail.displayed_pages, [2, 4]);
-        assert_eq!(scan.page, 2);
-        assert_eq!(scan.selected.iter().copied().collect::<Vec<_>>(), [2]);
-    });
-    click(cx, "scan-findings");
-    cx.read(|cx| {
-        let v = view.read(cx);
-        assert_eq!(v.scan.page, 4);
-        assert_eq!(v.scan_scope_pages(), [4]);
-        assert_eq!(v.scan.rail.displayed_pages, [4]);
-    });
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
-fn scan_row_removal_reanchors_shift_range(cx: &mut TestAppContext) {
-    let (dir, view, cx) = open("scan-row-removal", PAGES, cx);
-    cx.simulate_resize(size(px(1280.), px(2400.)));
-    checked(&view, &dir, cx, &[2, 4]);
-    let row = |cx: &mut VisualTestContext, id: &'static str, modifiers| {
-        let label = cx.debug_bounds(id).unwrap();
-        cx.simulate_click(label.center() - gpui::point(px(40.), px(0.)), modifiers);
-        draw(cx);
-    };
-    let ctrl = Modifiers {
-        control: true,
-        ..Default::default()
-    };
-    row(cx, "scan-row-label-1", ctrl);
-    cx.read(|cx| assert_eq!(view.read(cx).scan.selected.len(), 1));
-    row(cx, "scan-row-label-2", ctrl);
-    row(cx, "scan-row-label-4", ctrl);
-    row(cx, "scan-row-label-4", ctrl);
-    let anchor = cx.read(|cx| {
-        let v = view.read(cx);
-        assert_eq!(v.scan_scope_pages(), [1, 2]);
-        assert_eq!(v.scan.scope, EditScope::Selected);
-        assert!([1, 2].contains(&v.scan.page));
-        v.scan.page
-    });
-    row(
-        cx,
-        "scan-row-label-3",
-        Modifiers {
-            shift: true,
-            ..Default::default()
-        },
-    );
-    cx.read(|cx| {
-        let v = view.read(cx);
-        assert_eq!(v.scan.page, 3);
-        assert_eq!(v.scan_scope_pages(), (anchor..=3).collect::<Vec<_>>());
-    });
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
-fn scan_filter_keeps_resolved_selection_until_plain_click(cx: &mut TestAppContext) {
-    let (dir, view, cx) = open("scan-filter-resolved", PAGES, cx);
-    resolve_first_warning(&view, &dir, cx);
-    cx.read(|cx| {
-        let scan = &view.read(cx).scan;
-        assert_eq!(scan.rail.displayed_pages, [2, 4]);
-        assert_eq!(scan.page, 2);
-        assert_eq!(scan.selected.iter().copied().collect::<Vec<_>>(), [2]);
-    });
-    // The warning button inside the label handles its own click.
-    let warning = cx
-        .debug_bounds("icon-button:scan-page-attention-4")
-        .unwrap();
-    cx.simulate_click(
-        warning.center(),
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
-    draw(cx);
-    let margin = |cx: &mut VisualTestContext, mm| {
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.scan_edit_scope(|p| p.margins_mm = Some(Margins::all(mm)), cx);
-            })
-        });
-        draw(cx);
-    };
-    margin(cx, 12.);
-    cx.read(|cx| {
-        let v = view.read(cx);
-        assert_eq!(v.scan_scope_pages(), [2, 4]);
-        assert_eq!(v.scan.rail.displayed_pages, [2, 4]);
-        assert_eq!(v.scan.scope, EditScope::Selected);
-    });
-    let warning = cx
-        .debug_bounds("icon-button:scan-page-attention-4")
-        .unwrap();
-    cx.simulate_click(
-        warning.center(),
-        Modifiers {
-            platform: true,
-            ..Default::default()
-        },
-    );
-    draw(cx);
-    margin(cx, 17.);
-    cx.read(|cx| {
-        let v = view.read(cx);
-        let options = v.scan_options(cx);
-        assert_eq!(options.page(2).margins_mm, Some(Margins::all(17.)));
-        assert_eq!(options.page(4).margins_mm, Some(Margins::all(12.)));
-        assert_eq!(v.scan.page, 2);
-        assert_eq!(v.scan.scope, EditScope::Page);
-        assert_eq!(v.scan_scope_pages(), [2]);
-    });
-    let row = cx.debug_bounds("scan-row-label-4").unwrap();
-    cx.simulate_click(
-        row.center() - gpui::point(px(40.), px(0.)),
-        Modifiers::none(),
-    );
-    draw(cx);
-    margin(cx, 19.);
-    cx.read(|cx| {
-        let v = view.read(cx);
-        assert_eq!(v.scan.rail.displayed_pages, [4]);
-        assert_eq!(v.scan_scope_pages(), [4]);
-        let options = v.scan_options(cx);
-        assert_eq!(options.page(2).margins_mm, Some(Margins::all(17.)));
-        assert_eq!(options.page(4).margins_mm, Some(Margins::all(19.)));
-    });
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
-fn scan_filter_waits_for_current_alignment_measurement(cx: &mut TestAppContext) {
-    use crate::scan::job::{
-        MatchedSizeEntry, MatchedSizeReview, SizeReviewAxes, SizeReviewRole, matched_size_signature,
-    };
-    let (dir, view, cx) = open("scan-filter-measure", PAGES, cx);
-    checked(&view, &dir, cx, &[]);
-    scan(&view, cx, |r, generation| {
-        r.record_matched_size_review(
-            generation,
-            matched_size_signature(&r.options),
-            MatchedSizeReview {
-                settled: true,
-                total_count: 1,
-                entries: vec![MatchedSizeEntry {
-                    page: 2,
-                    half: Half::Full,
-                    role: SizeReviewRole::FittedToCanvas,
-                    axes: SizeReviewAxes::Both,
-                    width_points: 500.,
-                    height_points: 750.,
-                }],
-                ..Default::default()
-            },
-        );
-    });
-    click(cx, "scan-page-filter-1");
-    cx.read(|cx| assert_eq!(view.read(cx).scan.page, 2));
-    scan(&view, cx, |r, generation| {
-        r.edit(|o| o.page_alignment = Alignment::Center);
-        assert!(!r.has_settled_matched_size(generation));
-    });
-    cx.read(|cx| {
-        let rail = &view.read(cx).scan.rail;
-        assert!(rail.needs_review_only);
-        assert_eq!(rail.displayed_pages, [2]);
-    });
-    scan(&view, cx, |r, generation| {
-        r.record_matched_size_review(
-            generation,
-            matched_size_signature(&r.options),
-            MatchedSizeReview {
-                settled: true,
-                ..Default::default()
-            },
-        );
-    });
-    cx.read(|cx| assert!(!view.read(cx).scan.rail.needs_review_only));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
-fn review_keys_preserve_later_page_and_cleanup_scope(cx: &mut TestAppContext) {
-    let (dir, view, cx) = open("scan-filter-keys", PAGES, cx);
-    checked(&view, &dir, cx, &[3, 5]);
-    click(cx, "scan-page-filter-1");
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.scan_select_page(
-                5,
-                Modifiers {
-                    control: true,
-                    ..Default::default()
-                },
-                cx,
-            );
-        })
-    });
-    draw(cx);
-    for key in ["space", "enter", "left", "right"] {
-        cx.simulate_keystrokes(key);
-        draw(cx);
-        cx.read(|cx| {
-            let v = view.read(cx);
-            assert_eq!(v.scan.page, 5, "{key}");
-            assert_eq!(v.scan.scope, EditScope::Selected);
-            assert_eq!(v.scan_scope_pages(), [3, 5]);
-            assert_eq!(v.scan.rail.needs_review_only, key != "left");
-        });
-    }
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
-fn entering_review_keeps_a_flagged_leader(cx: &mut TestAppContext) {
-    let (dir, view, cx) = open("scan-filter-later", PAGES, cx);
-    checked(&view, &dir, cx, &[3, 5]);
-    cx.update(|_, cx| view.update(cx, |v, cx| v.scan_page_to(5, cx)));
-    draw(cx);
-    click(cx, "scan-page-filter-0");
-    cx.simulate_keystrokes("right");
-    draw(cx);
-    cx.read(|cx| {
-        let scan = &view.read(cx).scan;
-        assert!(scan.rail.needs_review_only);
-        assert_eq!(scan.page, 5);
-    });
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
-fn scan_picture_areas_leave_the_stage_in_place(cx: &mut TestAppContext) {
-    let (dir, view, cx) = open("scan-picture-areas", PAGES, cx);
-    checked(&view, &dir, cx, &[]);
-    preview(&view, cx);
-    click(cx, "scan-preview-view-mode-0");
-    let stage = cx.debug_bounds("scan-preview-stage").unwrap();
-    let sheet = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scan.image.unwrap());
-    let fit = sheet(cx);
-    click(cx, "icon-button:scan-preview-zone-toggle");
-    assert_eq!(cx.debug_bounds("scan-preview-stage"), Some(stage));
-    assert_eq!(sheet(cx), fit);
-    let bar = cx.debug_bounds("scan-zone-controls").unwrap();
-    cx.simulate_event(gpui::ScrollEvent {
-        position: stage.center(),
-        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(400.))),
-        touch_phase: gpui::TouchPhase::Moved,
-        ..Default::default()
-    });
-    draw(cx);
-    assert!(sheet(cx).top() > bar.bottom());
-    assert_eq!(sheet(cx).size, fit.size);
-    for dy in [12., -12.] {
-        cx.simulate_event(gpui::ScrollEvent {
-            position: stage.center(),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
-            modifiers: Modifiers {
-                platform: true,
-                ..Default::default()
-            },
-            touch_phase: gpui::TouchPhase::Moved,
-            ..Default::default()
-        });
-        draw(cx);
-        if dy > 0. {
-            assert!(sheet(cx).size.height > fit.size.height);
-        }
-    }
-    click(cx, "icon-button:scan-zone-close");
-    assert!((sheet(cx).top() - fit.top()).abs() < px(0.01));
-    assert!((sheet(cx).size.height - fit.size.height).abs() < px(0.01));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
 fn findings_and_failures_lead_somewhere(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("foot-findings", PAGES, cx);
     checked(&view, &dir, cx, &[3, 5]);
@@ -693,7 +399,7 @@ fn findings_and_failures_lead_somewhere(cx: &mut TestAppContext) {
     click(cx, "scan-findings");
     cx.read(|cx| {
         let viewer = view.read(cx);
-        assert!(viewer.scan.rail.needs_review_only);
+        assert_eq!(viewer.scan.settings_tab, SettingsTab::Page);
         assert_eq!(viewer.scan.page, 3);
     });
     let _ = std::fs::remove_dir_all(dir);
@@ -804,7 +510,7 @@ fn the_foot_keeps_its_place_in_every_state_language_and_size(cx: &mut TestAppCon
                         "{case}: primary button shifted from {first_slot:?} to {action:?}"
                     ));
                 }
-                if let Some(switch) = cx.debug_bounds("scan-preview-comparison") {
+                if let Some(switch) = cx.debug_bounds("scan-advanced") {
                     let first_switch = *switch_place.get_or_insert(switch);
                     if first_switch != switch {
                         bad.push(format!(
@@ -818,7 +524,7 @@ fn the_foot_keeps_its_place_in_every_state_language_and_size(cx: &mut TestAppCon
                     "scan-stoprun",
                     "scan-findings",
                     "scan-checking",
-                    "scan-preview-comparison",
+                    "scan-advanced",
                 ] {
                     if let Some(at) = cx.debug_bounds(id)
                         && (at.left() < bar.left()
@@ -843,59 +549,50 @@ fn the_foot_keeps_its_place_in_every_state_language_and_size(cx: &mut TestAppCon
 
 /// A finished preview of page 1, so its picture can be looked at and edited.
 pub(super) fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
-    let whole = Area {
-        x: 0.0,
-        y: 0.0,
-        w: 1.0,
-        h: 1.0,
-    };
-    let content = Area {
-        x: 0.2,
-        y: 0.2,
-        w: 0.6,
-        h: 0.6,
-    };
+    use crate::scan::review::{Preparation, Proof};
     cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            let (generation, records_ptr) = {
-                let shared = viewer.shared().unwrap().read(cx);
-                (
-                    shared.generation,
-                    shared
-                        .scan
-                        .current(shared.generation)
-                        .map_or(0, |r| Arc::as_ptr(r) as usize),
-                )
+        let shared = view.read(cx).shared().unwrap().clone();
+        shared.update(cx, |document, cx| {
+            let generation = document.generation;
+            let Some(records) = document.scan.current(generation).cloned() else {
+                return;
             };
-            let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
-            viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                source: None,
-                key: Key {
-                    page: 1,
-                    settings: viewer.scan_options(cx).engine_settings().to_string(),
-                    records: records_ptr,
-                    generation,
-                },
-                original: picture.clone(),
-                turned: (200, 300),
-                rotation: 0,
-                outputs: vec![Shown {
-                    half: Half::Full,
-                    image: picture,
-                    canvas_size: (200.0, 300.0),
-                    mode: OutputMode::Bw,
-                    region: whole,
-                    content: Some(content),
-                    canvas_content: content,
-                    fold_clip: (0.0, 0.0),
-                    margin_geometry: None,
-                }],
-                detected: true,
-                layout_known: true,
-                layout: Default::default(),
-            }));
+            let path = document.view_path();
+            let mapping = if document.scan.options.page(1).layout_override == PageLayout::Spread {
+                vec![(Half::Right, 1), (Half::Left, 2)]
+            } else {
+                vec![(Half::Full, 1)]
+            };
+            let opened = crate::viewport::Readers::default().inert_pdf_pages(
+                path.clone(),
+                vec![
+                    crate::layout::PageBox {
+                        view_box: [0., 0., 200., 300.],
+                        rotation: 0,
+                        user_unit: 1.,
+                    };
+                    mapping.len()
+                ],
+            );
+            let edits = document
+                .edits
+                .get_or_insert_with(|| crate::pilot_edit::PilotEdit::new(path, None));
+            document.scan.preparation = Some(Preparation {
+                generation,
+                records,
+                content: edits.content(),
+                options: document.scan.options.clone(),
+                stop: Default::default(),
+                book: None,
+                shown: Some(Proof {
+                    opened,
+                    pages: [(1, mapping)].into(),
+                    corrected: None,
+                    size_review: None,
+                }),
+            });
             cx.notify();
-        })
+        });
     });
     draw(cx);
 }
@@ -947,12 +644,12 @@ fn a_reader_looks_around_while_cleaning_and_edits_only_after_it(cx: &mut TestApp
         click(cx, "scan-zoomin");
         click(cx, "scan-zoomreset");
         assert_eq!(zoom(cx), PREVIEW_ZOOM_FIT, "{state}");
-        click(cx, "scan-preview-view-mode-0");
+        click(cx, "scan-compare");
         assert!(shown(cx, "scan-original"), "{state}");
         pull(cx);
         assert_eq!(settings(cx), before, "{state}");
-        click(cx, "scan-preview-view-mode-1");
-        assert!(shown(cx, "scan-cleaned"), "{state}");
+        click(cx, "scan-compare");
+        assert!(shown(cx, "scan-original"), "{state}");
     }
 
     // The same pull edits the box once the run and detection are over.
@@ -961,7 +658,8 @@ fn a_reader_looks_around_while_cleaning_and_edits_only_after_it(cx: &mut TestApp
         review.end_run(serial, RunEnd::Stopped);
     });
     checked(&view, &dir, cx, &[]);
-    click(cx, "scan-preview-view-mode-0");
+    click(cx, "scan-fix-page");
+    click(cx, "scan-fix-crop");
     pull(cx);
     assert_ne!(settings(cx), before);
     let _ = std::fs::remove_dir_all(dir);
@@ -1015,6 +713,7 @@ fn the_size_lines_stay_in_place_while_a_crop_is_measured(cx: &mut TestAppContext
 fn a_failed_write_is_reported_in_the_foot_until_a_write_succeeds(cx: &mut TestAppContext) {
     use crate::scan::preferences::NotStored;
     let (dir, view, cx) = open("scan-not-stored", PAGES, cx);
+    click(cx, "scan-advanced");
     for reason in [
         NotStored::FileChanged,
         NotStored::TooManyPages,
@@ -1022,10 +721,8 @@ fn a_failed_write_is_reported_in_the_foot_until_a_write_succeeds(cx: &mut TestAp
     ] {
         scan(&view, cx, |review, _| review.not_stored = Some(reason));
         let panel = cx.debug_bounds("scan-settings").unwrap();
-        let tabs = cx.debug_bounds("scan-settings-tab-bar").unwrap();
         let message = cx.debug_bounds("scan-choices-not-saved").unwrap();
         assert!(panel.contains(&message.center()));
-        assert!(message.top() >= tabs.bottom());
         click(cx, "scan-back");
         assert!(!shown(cx, "scan-choices-not-saved"));
         cx.read(|cx| {
@@ -1038,6 +735,8 @@ fn a_failed_write_is_reported_in_the_foot_until_a_write_succeeds(cx: &mut TestAp
             );
         });
         cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        draw(cx);
+        click(cx, "scan-advanced");
         scan(&view, cx, |review, _| review.not_stored = None);
         assert!(!shown(cx, "scan-choices-not-saved"));
     }
@@ -1045,46 +744,11 @@ fn a_failed_write_is_reported_in_the_foot_until_a_write_succeeds(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn interaction_compare_waits_for_the_crop_release(cx: &mut TestAppContext) {
-    let (dir, view, cx) = open("scan-compare-drag", PAGES, cx);
-    checked(&view, &dir, cx, &[]);
-    preview(&view, cx);
-    assert!(shown(cx, "scan-cleaned"));
-    cx.simulate_event(KeyDownEvent {
-        keystroke: gpui::Keystroke::parse("c").unwrap(),
-        is_held: false,
-        prefer_character_input: false,
-    });
-    draw(cx);
-    let sheet = cx.read(|cx| view.read(cx).scan.image).unwrap();
-    let at = |x: f32| gpui::point(sheet.left() + sheet.size.width * x, sheet.center().y);
-    cx.simulate_mouse_down(at(0.2), MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_move(at(0.3), MouseButton::Left, Modifiers::none());
-    cx.simulate_event(KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("c").unwrap(),
-    });
-    draw(cx);
-    assert!(
-        shown(cx, "scan-original"),
-        "the pressed surface owns release"
-    );
-    cx.simulate_mouse_up(at(0.3), MouseButton::Left, Modifiers::none());
-    draw(cx);
-    assert!(shown(cx, "scan-cleaned"));
-    assert!(review(&view, cx, |r| r
-        .options
-        .page(1)
-        .manual_content_boxes
-        .full
-        .is_some()));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
 fn interaction_retained_box_cannot_edit_a_different_layout(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("scan-retained-layout", PAGES, cx);
     preview(&view, cx);
-    click(cx, "scan-preview-view-mode-0");
+    click(cx, "scan-fix-page");
+    click(cx, "scan-fix-crop");
     let sheet = cx.read(|cx| view.read(cx).scan.image).unwrap();
     let at = |x: f32| gpui::point(sheet.left() + sheet.size.width * x, sheet.center().y);
     scan(&view, cx, |review, _| {
@@ -1182,7 +846,7 @@ fn one_top_row_hides_middle_then_title_and_keeps_button_visible_in_narrow_locale
     assert!(shown(cx, "scan-back"));
     assert!(shown(cx, "scan-title"));
     assert!(shown(cx, "scan-checking"));
-    assert!(shown(cx, "scan-preview-comparison"));
+    assert!(shown(cx, "scan-advanced"));
     assert!(shown(cx, "scan-cleanup"));
     assert!(!shown(cx, "scan-preview-header"));
     assert!(!shown(cx, "scan-foot"));
@@ -1206,8 +870,8 @@ fn one_top_row_hides_middle_then_title_and_keeps_button_visible_in_narrow_locale
                 .unwrap_or_else(|| panic!("{locale} {width}: scan-cleanup missing"));
             let back = cx.debug_bounds("scan-back").unwrap();
             let switch = cx
-                .debug_bounds("scan-preview-comparison")
-                .unwrap_or_else(|| panic!("{locale} {width}: scan-preview-comparison missing"));
+                .debug_bounds("scan-advanced")
+                .unwrap_or_else(|| panic!("{locale} {width}: scan-advanced missing"));
             assert!(
                 btn.left() >= bar.left()
                     && btn.right() <= bar.right() + px(1.)
@@ -1238,14 +902,16 @@ fn one_top_row_hides_middle_then_title_and_keeps_button_visible_in_narrow_locale
 #[gpui::test]
 fn cleaned_page_click_and_drag_leave_the_result_alone(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("scan-cleaned-click", PAGES, cx);
-    check(&view, cx, 2);
+    checked(&view, &dir, cx, &[]);
     preview(&view, cx);
     assert!(shown(cx, "scan-cleaned"));
     let result = |cx: &mut VisualTestContext| {
         cx.read(|cx| {
             let viewer = view.read(cx);
-            let output = &viewer.scan_current_preview(cx).unwrap().outputs[0];
-            (viewer.scan_options(cx), output.image.id)
+            (
+                viewer.scan_options(cx),
+                viewer.scan.result.as_ref().unwrap().id,
+            )
         })
     };
     let before = result(cx);
@@ -1262,7 +928,9 @@ fn cleaned_page_click_and_drag_leave_the_result_alone(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(corner, MouseButton::Left, none);
     draw(cx);
     assert_eq!(result(cx), before);
-    click(cx, "scan-preview-view-mode-0");
+    check(&view, cx, 2);
+    click(cx, "scan-fix-page");
+    click(cx, "scan-fix-crop");
     assert!(!shown(cx, "scan-crop-legend"));
     checked(&view, &dir, cx, &[]);
     preview(&view, cx);
@@ -1275,12 +943,12 @@ fn picture_tools_borrow_the_original_until_closed(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("scan-picture-view", PAGES, cx);
     checked(&view, &dir, cx, &[]);
     preview(&view, cx);
-    for tool in ["scan-zone-kind-0", "scan-zone-kind-1"] {
-        click(cx, "icon-button:scan-preview-zone-toggle");
-        assert!(shown(cx, "scan-cleaned"));
+    for tool in ["scan-fix-picture", "scan-fix-erase"] {
+        click(cx, "scan-fix-page");
+        assert!(shown(cx, "scan-original"));
         click(cx, tool);
         assert!(shown(cx, "scan-original"));
-        click(cx, "icon-button:scan-zone-close");
+        click(cx, "scan-fix-done");
         assert!(shown(cx, "scan-cleaned"));
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -1309,85 +977,13 @@ fn stage_controls_float_below_fitted_page_without_covering_print(cx: &mut TestAp
         "fitted cleaned page {cleaned:?} must not be covered by stage controls {controls:?}"
     );
 
-    click(cx, "scan-preview-view-mode-0");
+    click(cx, "scan-compare");
     let original = cx.debug_bounds("scan-original").expect("original page");
-    assert!(shown(cx, "scan-crop-legend"));
+    assert!(!shown(cx, "scan-crop-legend"));
     let controls = cx.debug_bounds("scan-stage-controls").unwrap();
     assert!(
         original.bottom() <= controls.top() + px(1.),
         "fitted original page {original:?} must not be covered by stage controls {controls:?}"
-    );
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
-fn tab_order_follows_back_switch_button_rail_stage_panel(cx: &mut TestAppContext) {
-    let (dir, view, cx) = open("scan-tab-order", PAGES, cx);
-    checked(&view, &dir, cx, &[]);
-    preview(&view, cx);
-    cx.simulate_accessibility_activation();
-    draw(cx);
-
-    let mut order = Vec::new();
-    for _ in 0..80 {
-        let hit = cx.update(|window, cx| {
-            window.focus_next(cx);
-            window.draw(cx).clear(cx);
-            let tree = window.debug_a11y_tree_json().unwrap();
-            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-            let focus = tree["gpui_focus"].as_str()?;
-            let label = tree["nodes"][focus]["aria"]["label"].as_str()?;
-            Some(label.to_owned())
-        });
-        if let Some(label) = hit {
-            if order.first().is_some_and(|first| first == &label) && order.len() > 5 {
-                break;
-            }
-            if order.last().is_none_or(|prev| prev != &label) {
-                order.push(label);
-            }
-        }
-    }
-    let back_idx = order
-        .iter()
-        .position(|label| label.contains("Back"))
-        .unwrap_or_else(|| panic!("missing \"Back\" in tab order: {order:#?}"));
-    order.rotate_left(back_idx);
-    let pos = |needle: &str| {
-        order
-            .iter()
-            .position(|label| label.contains(needle))
-            .unwrap_or_else(|| panic!("missing {needle:?} in tab order: {order:#?}"))
-    };
-    let back = pos("Back");
-    let switch = order
-        .iter()
-        .position(|l| l == "Original" || l == "Cleaned")
-        .unwrap_or_else(|| panic!("missing comparison switch in tab order: {order:#?}"));
-    let button = pos("Clean up");
-    let rail = order
-        .iter()
-        .position(|l| {
-            l.contains("Needs review")
-                || l.contains("Check all pages")
-                || l.contains("Include in output")
-                || l.starts_with("Page 1")
-        })
-        .unwrap_or_else(|| panic!("missing rail control in tab order: {order:#?}"));
-    let stage = order
-        .iter()
-        .position(|l| l.contains("Zoom in") || l.contains("Fit"))
-        .unwrap_or_else(|| panic!("missing stage control in tab order: {order:#?}"));
-    let filter = pos("All pages · 6");
-    let panel = order
-        .iter()
-        .position(|label| label == "All pages")
-        .expect("settings scope");
-    assert!(button < filter && filter < stage, "{order:#?}");
-
-    assert!(
-        back < switch && switch < button && button < rail && rail < stage && stage < panel,
-        "expected Back({back}) < switch({switch}) < button({button}) < rail({rail}) < stage({stage}) < panel({panel}); full order={order:#?}"
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1400,48 +996,15 @@ fn right_panel_controls_alignment_no_dots_divider_menus_and_contrast_themes(
     use crate::ui::contrast::SystemColors;
 
     let (dir, view, cx) = open("scan-panel-audit", PAGES, cx);
-    cx.simulate_resize(size(px(1280.), px(960.)));
+    cx.simulate_resize(size(px(1280.), px(2200.)));
     checked(&view, &dir, cx, &[]);
     preview(&view, cx);
 
-    // 1. All pages | Page 1 segmented control has ordinary 32px height inside panel padding.
-    let panel = cx.debug_bounds("scan-settings").unwrap();
-    let tab0 = cx.debug_bounds("scan-settings-tabs-0").unwrap();
-    let tab1 = cx.debug_bounds("scan-settings-tabs-1").unwrap();
-    assert!(
-        tab0.left() > panel.left() + px(8.) && tab1.right() < panel.right() - px(8.),
-        "segmented tab switch must sit inside panel padding: panel={panel:?} tab0={tab0:?} tab1={tab1:?}"
-    );
-    assert!(
-        (f32::from(tab0.size.height) - tokens::CONTROL_HEIGHT_SM).abs() <= 2.5,
-        "expected ordinary 32px segmented height, got {:?}",
-        tab0.size.height
-    );
-
-    // 2. Consistent left edge: Output label and Advanced trigger align at 0px within panel padding.
-    let output_label = cx.debug_bounds("scan-doc-output-label").unwrap();
-    let advanced_trigger = cx.debug_bounds("scan-advanced-trigger").unwrap();
-    assert!(
-        (output_label.left() - advanced_trigger.left()).abs() <= px(0.5),
-        "Advanced trigger {:?} must align flush with sibling labels {:?}",
-        advanced_trigger.left(),
-        output_label.left()
-    );
-
-    // 3. Switch to Page tab: unmodified page has no changed banner, shows helper under Output,
-    //    no divider row on single page even if a stale manual_split exists, and Use These Settings For aligns flush.
-    click(cx, "scan-settings-tabs-1");
+    click(cx, "scan-fix-page");
+    click(cx, "scan-fix-settings");
     assert!(!shown(cx, "scan-page-changed-banner"));
     assert!(!shown(cx, "scan-page-customized"));
     assert!(shown(cx, "scan-page-output-helper"));
-    let use_for = cx.debug_bounds("scan-page-apply-scope-btn").unwrap();
-    let page_adv = cx.debug_bounds("scan-advanced-trigger").unwrap();
-    assert!(
-        (use_for.left() - page_adv.left()).abs() <= px(0.5),
-        "Use These Settings For {:?} must align flush with Advanced {:?}",
-        use_for.left(),
-        page_adv.left()
-    );
 
     // Stale manual_split on a single (non-split) page must NOT show the Divider row.
     scan(&view, cx, |review, _| {
@@ -1488,10 +1051,6 @@ fn right_panel_controls_alignment_no_dots_divider_menus_and_contrast_themes(
     assert!(
         tree.contains("Find Automatically"),
         "missing Find Automatically button"
-    );
-    assert!(
-        tree.contains("Changed"),
-        "rail summary should show Changed in words"
     );
 
     // Clicking Find Automatically clears manual_split and hides the Divider row.
@@ -1705,76 +1264,6 @@ fn scan_one_row_screenshots() {
     }
 
     /// Draws one crisp cleaned B&W half-page matching the synthetic spread.
-    fn synthetic_cleaned_half(w: u32, h: u32, side: u32, seed: u32) -> image::RgbaImage {
-        let mut img = image::RgbaImage::from_pixel(w, h, image::Rgba([0xFF, 0xFF, 0xFF, 0xFF]));
-        let fill_rect =
-            |img: &mut image::RgbaImage, x0: u32, y0: u32, rw: u32, rh: u32, px: [u8; 4]| {
-                for y in y0.min(h)..(y0 + rh).min(h) {
-                    for x in x0.min(w)..(x0 + rw).min(w) {
-                        img.put_pixel(x, y, image::Rgba(px));
-                    }
-                }
-            };
-        let pad_x = w / 8;
-        let pad_y = h / 10;
-        let text_w = w.saturating_sub(pad_x * 2);
-        let ink = [0x14, 0x14, 0x16, 0xFF];
-        let rule = [0x60, 0x60, 0x66, 0xFF];
-        let line_h = (h / 54).max(3);
-        let line_step = (h / 25).max(7);
-        // Header + crisp rule
-        fill_rect(
-            &mut img,
-            pad_x + text_w / 4,
-            pad_y - h / 24,
-            text_w / 2,
-            line_h.max(2),
-            rule,
-        );
-        fill_rect(&mut img, pad_x, pad_y - h / 48, text_w, 1, rule);
-        let start_row = if side == 0 && seed.is_multiple_of(3) {
-            fill_rect(
-                &mut img,
-                pad_x,
-                pad_y + h / 32,
-                (text_w * 3) / 5,
-                (line_h * 2).max(6),
-                ink,
-            );
-            3
-        } else {
-            0
-        };
-        for row in start_row..18u32 {
-            let y = pad_y + h / 28 + row * line_step;
-            if y + line_h >= h - pad_y {
-                break;
-            }
-            let para_break = (row + seed + side * 3) % 7 == 6;
-            let indent = if (row + seed + side * 3).is_multiple_of(7) {
-                text_w / 12
-            } else {
-                0
-            };
-            let rw = if para_break {
-                (text_w * 5) / 8
-            } else {
-                let jitter = (row * 17 + seed * 13 + side * 7) % 9;
-                text_w.saturating_sub(indent + (text_w * jitter) / 90)
-            };
-            fill_rect(&mut img, pad_x + indent, y, rw, line_h, ink);
-        }
-        fill_rect(
-            &mut img,
-            pad_x + text_w / 2 - (w / 32).max(4),
-            h - pad_y + h / 36,
-            (w / 16).max(8),
-            line_h.max(2),
-            rule,
-        );
-        img
-    }
-
     struct ScanShotHost {
         chrome: Entity<ChromeViewerHost>,
         toasts: Entity<ToastHost>,
@@ -1797,13 +1286,6 @@ fn scan_one_row_screenshots() {
 
     let total_pages: usize = 158;
     let spread_orig = synthetic_original_spread(840, 580, 0);
-    let spread_left = synthetic_cleaned_half(400, 560, 0, 0);
-    let spread_right = synthetic_cleaned_half(400, 560, 1, 0);
-
-    let orig_render = preview::image_of(spread_orig.clone(), 0);
-    let left_render = preview::image_of(spread_left, 0);
-    let right_render = preview::image_of(spread_right, 0);
-
     let make_records = |options: &Options, generation: u64| {
         Records::for_test(
             &tmp_dir,
@@ -1824,7 +1306,7 @@ fn scan_one_row_screenshots() {
                     decision_basis: None,
                     text_axis_sideways: false,
                     suggested_keep_half: None,
-                    alternate_view: false,
+                    alternate_view: None,
                 })
                 .collect(),
         )
@@ -1841,20 +1323,17 @@ fn scan_one_row_screenshots() {
 
     let make_rendered = |options: &Options, generation: u64, records_ptr: usize| {
         Arc::new(Rendered {
-            source: None,
             key: Key {
                 page: 1,
                 settings: options.engine_settings().to_string(),
                 records: records_ptr,
                 generation,
             },
-            original: orig_render.clone(),
             turned: (840, 580),
             rotation: 0,
             outputs: vec![
                 Shown {
                     half: Half::Left,
-                    image: left_render.clone(),
                     canvas_size: (400.0, 560.0),
                     mode: OutputMode::Bw,
                     region: Area {
@@ -1869,18 +1348,9 @@ fn scan_one_row_screenshots() {
                         w: 0.38,
                         h: 0.84,
                     }),
-                    canvas_content: Area {
-                        x: 0.12,
-                        y: 0.10,
-                        w: 0.76,
-                        h: 0.80,
-                    },
-                    fold_clip: (0.0, 0.0),
-                    margin_geometry: None,
                 },
                 Shown {
                     half: Half::Right,
-                    image: right_render.clone(),
                     canvas_size: (400.0, 560.0),
                     mode: OutputMode::Bw,
                     region: Area {
@@ -1895,17 +1365,8 @@ fn scan_one_row_screenshots() {
                         w: 0.38,
                         h: 0.84,
                     }),
-                    canvas_content: Area {
-                        x: 0.12,
-                        y: 0.10,
-                        w: 0.76,
-                        h: 0.80,
-                    },
-                    fold_clip: (0.0, 0.0),
-                    margin_geometry: None,
                 },
             ],
-            detected: true,
             layout_known: true,
             layout: (
                 options.layout_mode,
@@ -2002,7 +1463,9 @@ fn scan_one_row_screenshots() {
                             } else {
                                 synthetic_original_spread(320, 220, key.page)
                             };
-                            let pic = preview::image_of(rgba, 0);
+                            let mut rgba = rgba;
+                            crate::viewport::rgba_to_bgra(&mut rgba);
+                            let pic = Arc::new(gpui::RenderImage::new([image::Frame::new(rgba)]));
                             doc.tiles.uploaded(&key, pic, &mut v.ledger);
                             doc.tiles.painted(&key, &mut v.ledger);
                             uploaded_any = true;
@@ -2361,24 +1824,7 @@ fn scan_one_row_screenshots() {
             });
         });
         draw_and_fill_rail(&mut cx, tight_win, &tight_viewer);
-        cx.update_window(tight_win, |_, window, cx| {
-            let pop = tight_viewer
-                .read(cx)
-                .scan
-                .toolbar_view_popover
-                .clone()
-                .expect("compact view popover at 380px");
-            pop.update(cx, |p, cx| p.open(window, cx));
-        })
-        .unwrap();
-        capture_only(&mut cx, tight_win, &tight_viewer, "narrow-view-menu");
-        cx.update_window(tight_win, |_, window, cx| {
-            if let Some(pop) = tight_viewer.read(cx).scan.toolbar_view_popover.clone() {
-                pop.update(cx, |p, cx| p.close(false, window, cx));
-            }
-        })
-        .unwrap();
-
+        capture_only(&mut cx, tight_win, &tight_viewer, "narrow-controls");
         // 14. narrow-error-open: 380px narrow bar with CheckFailed -> compact warning trigger
         //     and popover open with full error text + Retry button.
         cx.update(|cx| {
@@ -2413,7 +1859,10 @@ fn top_row_caches_text_shaping_across_frames_and_resizes(cx: &mut TestAppContext
     let shape_calls =
         |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scan.toolbar_cache.shape_calls());
     let initial = shape_calls(cx);
-    assert_eq!(initial, 6, "first frame shapes the six top-row labels once");
+    assert_eq!(
+        initial, 5,
+        "first frame shapes the five top-row labels once"
+    );
 
     // Repeated frames, Original <-> Cleaned switches, and single-page navigation must not re-shape.
     for page in 1..=6 {
@@ -2448,7 +1897,7 @@ fn top_row_caches_text_shaping_across_frames_and_resizes(cx: &mut TestAppContext
         "window resizes must reuse cached text widths without calling shape_line"
     );
 
-    // Changing to a multi-page selection shapes ONLY the new primary button label (+1, not +6).
+    // Changing to a multi-page selection shapes ONLY the new primary button label (+1).
     cx.update(|_, cx| {
         view.update(cx, |v, cx| {
             v.scan.selected.replace(BTreeSet::from([2, 3, 5]));
@@ -2473,7 +1922,7 @@ fn top_row_caches_text_shaping_across_frames_and_resizes(cx: &mut TestAppContext
     });
     draw(cx);
     let after_lang = shape_calls(cx);
-    assert_eq!(after_lang, after_scope + 6);
+    assert_eq!(after_lang, after_scope + initial);
     for _ in 0..4 {
         draw(cx);
     }
@@ -2492,7 +1941,7 @@ fn top_row_caches_text_shaping_across_frames_and_resizes(cx: &mut TestAppContext
     });
     draw(cx);
     let after_scale = shape_calls(cx);
-    assert_eq!(after_scale, after_lang + 6);
+    assert_eq!(after_scale, after_lang + initial);
     draw(cx);
     assert_eq!(shape_calls(cx), after_scale);
     cx.update(|_, cx| {
@@ -2739,83 +2188,6 @@ fn narrow_toolbar_keeps_errors_announced_and_actions_reachable(cx: &mut TestAppC
     click(cx, "scan-dismiss-error");
     assert!(!shown(cx, "scan-run-failed"));
     assert!(!shown(cx, "scan-error-trigger"));
-
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
-fn narrow_toolbar_keeps_original_cleaned_switch_reachable_and_working(cx: &mut TestAppContext) {
-    let (dir, view, cx) = open("foot-narrow-switch", PAGES, cx);
-    checked(&view, &dir, cx, &[]);
-    preview(&view, cx);
-    assert_eq!(
-        cx.read(|cx| view.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Cleaned
-    );
-
-    // Resize to a tight split pane in German where the full segmented switch cannot fit beside
-    // the translated primary button.
-    cx.update(|window, cx| {
-        cx.global_mut::<Settings>().active.strings =
-            crate::shell::catalog::Strings::new(crate::shell::catalog::language("de"));
-        window.refresh();
-    });
-    cx.simulate_resize(size(px(460.), px(720.)));
-    cx.simulate_accessibility_activation();
-    draw(cx);
-
-    assert!(shown(cx, "scan-preview-comparison"));
-    assert!(shown(cx, "scan-preview-view-compact"));
-    let bar = cx.debug_bounds("scan-toolbar").unwrap();
-    let cmp = cx.debug_bounds("scan-preview-comparison").unwrap();
-    let btn = cx.debug_bounds("scan-cleanup").unwrap();
-    assert!(
-        cmp.left() >= bar.left()
-            && cmp.right() <= btn.left()
-            && btn.right() <= bar.right() + px(1.),
-        "bar={bar:?} cmp={cmp:?} btn={btn:?}"
-    );
-
-    // Opening the compact switch popover exposes both Original and Cleaned with full accessible
-    // names and switches back and forth without resizing.
-    click(cx, "scan-preview-view-compact");
-    assert!(shown(cx, "scan-preview-view-popover-content"));
-    assert!(shown(cx, "scan-preview-view-mode-0"));
-    assert!(shown(cx, "scan-preview-view-mode-1"));
-    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
-    let orig_word = cx.read(|cx| {
-        cx.global::<Settings>()
-            .active
-            .strings
-            .text("scanCleanup.preview.original")
-            .to_owned()
-    });
-    let cleaned_word = cx.read(|cx| {
-        cx.global::<Settings>()
-            .active
-            .strings
-            .text("scanCleanup.preview.cleaned")
-            .to_owned()
-    });
-    assert!(tree.contains(&orig_word), "missing {orig_word} in popover");
-    assert!(
-        tree.contains(&cleaned_word),
-        "missing {cleaned_word} in popover"
-    );
-
-    click(cx, "scan-preview-view-mode-0");
-    assert_eq!(
-        cx.read(|cx| view.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Original
-    );
-    assert!(!shown(cx, "scan-preview-view-popover-content"));
-
-    click(cx, "scan-preview-view-compact");
-    click(cx, "scan-preview-view-mode-1");
-    assert_eq!(
-        cx.read(|cx| view.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Cleaned
-    );
 
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -3215,6 +2587,7 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     // 4. Typing a margin without leaving the field and clicking Clean up ONCE commits the
     //    margin and starts immediately with 14 mm (never requiring a second click).
     click(cx, "scan-stoprun");
+    click(cx, "scan-advanced");
     cx.update(|_, cx| {
         view.update(cx, |v, cx| {
             v.scan.selected.replace(BTreeSet::from([1]));
@@ -3327,12 +2700,8 @@ fn narrow_toolbar_compact_action_fits_at_min_width_large_scale_with_error_in_de_
         let bar = cx.debug_bounds("scan-toolbar").unwrap();
         let back = cx.debug_bounds("scan-back").unwrap();
         let err = cx.debug_bounds("scan-error-trigger").unwrap();
-        let cmp = cx.debug_bounds("scan-preview-comparison").unwrap();
+        let cmp = cx.debug_bounds("scan-advanced").unwrap();
         let btn = cx.debug_bounds("scan-cleanup").unwrap();
-        assert!(
-            shown(cx, "scan-preview-view-compact"),
-            "{locale}: compact view trigger expected at min width Large scale"
-        );
         assert!(
             btn.size.width < px(160.),
             "{locale}: compact icon+count primary button expected at min width Large scale, got {btn:?}"
@@ -3340,7 +2709,7 @@ fn narrow_toolbar_compact_action_fits_at_min_width_large_scale_with_error_in_de_
         for (name, b) in [
             ("scan-back", back),
             ("scan-error-trigger", err),
-            ("scan-preview-comparison", cmp),
+            ("scan-advanced", cmp),
             ("scan-cleanup", btn),
         ] {
             assert!(
@@ -3381,7 +2750,7 @@ fn narrow_toolbar_compact_action_fits_at_min_width_large_scale_with_error_in_de_
             let options = review.options.clone();
             review.begin_run((1..=1250).collect(), options);
         });
-        let cmp_running = cx.debug_bounds("scan-preview-comparison").unwrap();
+        let cmp_running = cx.debug_bounds("scan-advanced").unwrap();
         let stop = cx.debug_bounds("scan-stoprun").unwrap();
         assert!(
             stop.left() >= cmp_running.right() - tol && stop.right() <= bar.right() + tol,
@@ -3416,152 +2785,23 @@ fn narrow_toolbar_compact_action_fits_at_min_width_large_scale_with_error_in_de_
     let _ = std::fs::remove_dir_all(dir);
 }
 
+pub(super) fn press_enter(cx: &mut VisualTestContext) {
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(KeyUpEvent { keystroke });
+    draw(cx);
+    draw(cx);
+}
+
 #[gpui::test]
-fn disappearing_compact_popovers_close_transfer_focus_and_view_menu_supports_arrows(
-    cx: &mut TestAppContext,
-) {
-    let press_enter = |cx: &mut VisualTestContext| {
-        let keystroke = gpui::Keystroke::parse("enter").unwrap();
-        cx.simulate_event(KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        cx.simulate_event(KeyUpEvent { keystroke });
-        draw(cx);
-        draw(cx);
-    };
+fn disappearing_compact_error_popovers_transfer_focus(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("foot-popover-focus-arrows", PAGES, cx);
     checked(&view, &dir, cx, &[]);
     preview(&view, cx);
-    assert_eq!(
-        cx.read(|cx| view.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Cleaned
-    );
-
-    // 1. Compact view popover: arrow keys move between Original and Cleaned, Enter chooses and
-    //    restores trigger focus.
-    cx.simulate_resize(size(px(380.), px(720.)));
-    draw(cx);
-    assert!(shown(cx, "scan-preview-view-compact"));
-
-    cx.update(|window, cx| {
-        let trigger = view
-            .read(cx)
-            .scan
-            .toolbar_focus
-            .as_ref()
-            .unwrap()
-            .view_trigger
-            .clone();
-        window.focus(&trigger, cx);
-    });
-    draw(cx);
-    press_enter(cx);
-    assert!(shown(cx, "scan-preview-view-popover-content"));
-    assert!(
-        cx.update(|window, cx| {
-            view.read(cx)
-                .scan
-                .toolbar_focus
-                .as_ref()
-                .unwrap()
-                .view_menu_items[1]
-                .is_focused(window)
-        }),
-        "opening compact view popover must focus the active Cleaned choice"
-    );
-
-    cx.simulate_keystrokes("up");
-    draw(cx);
-    assert!(
-        cx.update(|window, cx| {
-            view.read(cx)
-                .scan
-                .toolbar_focus
-                .as_ref()
-                .unwrap()
-                .view_menu_items[0]
-                .is_focused(window)
-        }),
-        "Up arrow must move focus from Cleaned to Original"
-    );
-    assert!(shown(cx, "scan-preview-view-popover-content"));
-
-    cx.simulate_keystrokes("down");
-    draw(cx);
-    assert!(
-        cx.update(|window, cx| {
-            view.read(cx)
-                .scan
-                .toolbar_focus
-                .as_ref()
-                .unwrap()
-                .view_menu_items[1]
-                .is_focused(window)
-        }),
-        "Down arrow must move focus from Original to Cleaned"
-    );
-
-    cx.simulate_keystrokes("home");
-    draw(cx);
-    assert!(cx.update(|window, cx| {
-        view.read(cx)
-            .scan
-            .toolbar_focus
-            .as_ref()
-            .unwrap()
-            .view_menu_items[0]
-            .is_focused(window)
-    }));
-    cx.simulate_keystrokes("enter");
-    draw(cx);
-    assert_eq!(
-        cx.read(|cx| view.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Original
-    );
-    assert!(!shown(cx, "scan-preview-view-popover-content"));
-    assert!(
-        cx.update(|window, cx| {
-            view.read(cx)
-                .scan
-                .toolbar_focus
-                .as_ref()
-                .unwrap()
-                .view_trigger
-                .is_focused(window)
-        }),
-        "choosing with Enter must restore focus to compact trigger"
-    );
-
-    // 2. Widening while the compact view popover is open closes the popover cleanly and
-    //    transfers focus to the matching full segmented control button.
-    press_enter(cx);
-    let view_pop = cx.read(|cx| view.read(cx).scan.toolbar_view_popover.clone().unwrap());
-    assert!(cx.read(|cx| view_pop.read(cx).is_open()));
-
-    cx.simulate_resize(size(px(1200.), px(720.)));
-    draw(cx);
-    assert!(
-        !cx.read(|cx| view_pop.read(cx).is_open()),
-        "disappearing compact view popover must close explicitly"
-    );
-    assert!(cx.read(|cx| view.read(cx).scan.toolbar_view_popover.is_none()));
-    assert!(
-        cx.update(|window, cx| {
-            view.read(cx)
-                .scan
-                .toolbar_focus
-                .as_ref()
-                .unwrap()
-                .view_segments[0]
-                .is_focused(window)
-        }),
-        "focus must transfer from disappearing compact view popover to full Original segment"
-    );
-    // Full segmented control immediately responds to Right arrow.
-    cx.simulate_keystrokes("right");
-    draw(cx);
     assert_eq!(
         cx.read(|cx| view.read(cx).scan.preview_view_mode),
         PreviewViewMode::Cleaned
@@ -3710,7 +2950,7 @@ fn loading_page_redraws_build_no_detection_signature(cx: &mut TestAppContext) {
     scan(&view, cx, |review, generation| {
         review.begin(basis(generation), total_pages as u32);
     });
-    // Jump to an unvisited page so no preview is shown yet (loading state).
+    // An unvisited page already shows its source while detection is pending.
     cx.update(|_, cx| {
         view.update(cx, |v, cx| {
             v.scan_page_to(2, cx);
@@ -3718,7 +2958,8 @@ fn loading_page_redraws_build_no_detection_signature(cx: &mut TestAppContext) {
         });
     });
     draw(cx);
-    assert!(cx.read(|cx| view.read(cx).scan_current_preview(cx).is_none()));
+    assert!(shown(cx, "scan-original"));
+    assert!(cx.read(|cx| view.read(cx).scan_awaits_detection(cx)));
 
     let before_empty = crate::scan::settings::detection_signature_calls();
     for step in 0..20u32 {
@@ -3754,7 +2995,8 @@ fn loading_page_redraws_build_no_detection_signature(cx: &mut TestAppContext) {
         });
     });
     draw(cx);
-    assert!(cx.read(|cx| view.read(cx).scan_current_preview(cx).is_none()));
+    assert!(shown(cx, "scan-original"));
+    assert!(cx.read(|cx| view.read(cx).scan_awaits_detection(cx)));
 
     let before_stale = crate::scan::settings::detection_signature_calls();
     for step in 0..20u32 {
@@ -3807,7 +3049,9 @@ fn uses_halves_single_owner_across_controls_cutter_and_preview(cx: &mut TestAppC
     });
 
     // Switch to the Page tab.
-    click(cx, "scan-settings-tabs-1");
+    click(cx, "scan-fix-page");
+    click(cx, "scan-fix-fold");
+    click(cx, "scan-fix-settings");
 
     // 1. Auto page recorded as Single, cut by hand: uses_halves = true ->
     //    settings panel shows "Moved by hand" and "Find Automatically", cutter is shown at
@@ -3851,16 +3095,10 @@ fn uses_halves_single_owner_across_controls_cutter_and_preview(cx: &mut TestAppC
             viewer.scan_cutter_x(opts.layout_mode, None, &own, cx),
             Some(0.48)
         );
-        assert!(super::preview::raw_uses_high_dpi(
-            &opts,
-            1,
-            Some(&single_color)
-        ));
     });
 
     // 2. Single page override (or ForceSingle) with a stale manual_split: uses_halves = false ->
-    //    settings panel hides Divider row, cutter returns None (no phantom divider line), and
-    //    Auto raw preview respects the Color recommendation (low DPI).
+    //    settings panel hides Divider row and cutter returns None (no phantom divider line).
     for (doc_mode, page_layout) in [
         (LayoutMode::Auto, PageLayout::Single),
         (LayoutMode::ForceSingle, PageLayout::Auto),
@@ -3888,11 +3126,6 @@ fn uses_halves_single_owner_across_controls_cutter_and_preview(cx: &mut TestAppC
                 true
             ));
             assert_eq!(viewer.scan_cutter_x(opts.layout_mode, None, &own, cx), None);
-            assert!(!super::preview::raw_uses_high_dpi(
-                &opts,
-                1,
-                Some(&single_color)
-            ));
         });
     }
 

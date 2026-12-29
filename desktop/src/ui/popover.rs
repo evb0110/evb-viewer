@@ -146,13 +146,9 @@ pub fn popover(
         side: PopoverSide::Bottom,
         align: PopoverAlign::Start,
         offset: None,
-        role: Role::Dialog,
         disabled: false,
-        on_key_down: None,
     }
 }
-
-type PopoverKeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 
 /// Builder element returned by [`popover`].
 #[derive(IntoElement)]
@@ -166,9 +162,7 @@ pub struct PopoverElement {
     side: PopoverSide,
     align: PopoverAlign,
     offset: Option<Pixels>,
-    role: Role,
     disabled: bool,
-    on_key_down: Option<PopoverKeyHandler>,
 }
 
 impl PopoverElement {
@@ -192,21 +186,8 @@ impl PopoverElement {
         self
     }
 
-    pub fn role(mut self, role: Role) -> Self {
-        self.role = role;
-        self
-    }
-
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-        self
-    }
-
-    pub fn on_key_down(
-        mut self,
-        handler: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_key_down = Some(Rc::new(handler));
         self
     }
 }
@@ -301,7 +282,6 @@ impl RenderOnce for PopoverElement {
             let dismiss_entity = self.entity.clone();
             let dismiss_bounds = trigger_bounds_cell.clone();
             let key_entity = self.entity.clone();
-            let on_key_down = self.on_key_down;
 
             let shadows: Vec<BoxShadow> = palette
                 .shadow_popup
@@ -318,7 +298,7 @@ impl RenderOnce for PopoverElement {
             let surface = div()
                 .id((self.id.clone(), "content"))
                 .debug_selector(|| format!("{}-content", self.id))
-                .role(self.role)
+                .role(Role::Dialog)
                 .aria_label(self.label)
                 .track_focus(&content_focus)
                 .occlude()
@@ -337,10 +317,6 @@ impl RenderOnce for PopoverElement {
                     if event.keystroke.key.as_str() == "escape" {
                         cx.stop_propagation();
                         key_entity.update(cx, |this, cx| this.close(true, window, cx));
-                        return;
-                    }
-                    if let Some(handler) = &on_key_down {
-                        handler(event, window, cx);
                     }
                 })
                 .child(self.content);

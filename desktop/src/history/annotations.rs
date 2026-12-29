@@ -234,6 +234,13 @@ impl SavedEntry {
     }
 }
 
+/// The edits of one selection, in page order.
+pub enum BatchEdit {
+    Create(Entity),
+    Update(String, Map<String, Value>),
+    Delete(String),
+}
+
 /// One annotation's change: absent before a creation, absent after a removal.
 #[derive(Clone, Debug)]
 struct Change {
@@ -251,15 +258,6 @@ pub struct AnnotationCommand {
 }
 
 impl AnnotationCommand {
-    /// Makes one command of this one and the one made after it. Returns the annotations of both.
-    pub(super) fn join(&mut self, next: Self) -> BTreeSet<String> {
-        let shared = self.ids.intersection(&next.ids).cloned().collect();
-        self.changes.extend(next.changes);
-        self.ids.extend(next.ids);
-        self.bytes = estimate_changes(&self.changes);
-        shared
-    }
-
     /// Folds a single-entity follow-up edit for `id` into this command,
     /// preserving the original `before` snapshot so repeated Saves stay one Undo step.
     pub(super) fn coalesce_single(&mut self, id: &str, next: &Self) -> bool {
@@ -813,7 +811,12 @@ impl AnnotationStore {
     }
 
     /// A deleted annotation still waiting for its Save comes back under its id, bound to its object.
-    pub fn create(&mut self, mut entity: Entity) -> Result<AnnotationCommand, Error> {
+    pub fn create(&mut self, entity: Entity) -> Result<AnnotationCommand, Error> {
+        let change = self.creation(entity)?;
+        Ok(self.commit(vec![change]))
+    }
+
+    fn creation(&self, mut entity: Entity) -> Result<Change, Error> {
         let deleted = self.get(entity.id()).cloned();
         if deleted.as_ref().is_some_and(|live| !live.deleted) {
             return Err(Error::Duplicate(entity.id().to_owned()));
@@ -828,11 +831,11 @@ impl AnnotationStore {
                 .rebase(Some(entity), Some(deleted))
                 .expect("a snapshot stays one");
         }
-        Ok(self.commit(vec![Change {
+        Ok(Change {
             id: entity.id().to_owned(),
             before: deleted,
             after: Some(entity),
-        }]))
+        })
     }
 
     /// Changes the kind's fields; identity and page are not fields.
@@ -842,45 +845,31 @@ impl AnnotationStore {
         patch: Map<String, Value>,
         now: i64,
     ) -> Result<AnnotationCommand, Error> {
-        self.change(id, now, |entity| entity.patch(patch))
+        let change = self.change(id, now, |entity| entity.patch(patch))?;
+        Ok(self.commit(vec![change]))
     }
 
     pub fn delete(&mut self, id: &str, now: i64) -> Result<AnnotationCommand, Error> {
-        self.change(id, now, |entity| entity.deleted = true)
+        let change = self.change(id, now, |entity| entity.deleted = true)?;
+        Ok(self.commit(vec![change]))
     }
 
-    /// Several entities changed as one undoable command: each gets its patch, and is deleted when asked.
-    pub fn batch(
-        &mut self,
-        edits: Vec<(String, Map<String, Value>, bool)>,
-        now: i64,
-    ) -> Result<AnnotationCommand, Error> {
+    /// Resolve the whole selection before applying or retaining any of it.
+    pub fn batch(&mut self, edits: Vec<BatchEdit>, now: i64) -> Result<AnnotationCommand, Error> {
         let mut changes = Vec::with_capacity(edits.len());
-        for (id, patch, delete) in edits {
-            let before = self.get(&id).ok_or_else(|| Error::Unknown(id.clone()))?;
-            if before.deleted {
-                return Err(Error::Deleted(id));
-            }
-            let mut after = before.clone();
-            after.patch(patch);
-            after.deleted = delete;
-            after.revision = before.revision + 1;
-            after.fields.insert("modifiedAt".into(), now.into());
-            changes.push(Change {
-                id,
-                before: Some(before.clone()),
-                after: Some(after),
+        for edit in edits {
+            changes.push(match edit {
+                BatchEdit::Create(entity) => self.creation(entity)?,
+                BatchEdit::Update(id, patch) => {
+                    self.change(&id, now, |entity| entity.patch(patch))?
+                }
+                BatchEdit::Delete(id) => self.change(&id, now, |entity| entity.deleted = true)?,
             });
         }
         Ok(self.commit(changes))
     }
 
-    fn change(
-        &mut self,
-        id: &str,
-        now: i64,
-        edit: impl FnOnce(&mut Entity),
-    ) -> Result<AnnotationCommand, Error> {
+    fn change(&self, id: &str, now: i64, edit: impl FnOnce(&mut Entity)) -> Result<Change, Error> {
         let before = self.get(id).ok_or_else(|| Error::Unknown(id.to_owned()))?;
         if before.deleted {
             return Err(Error::Deleted(id.to_owned()));
@@ -889,11 +878,11 @@ impl AnnotationStore {
         edit(&mut after);
         after.revision = before.revision + 1;
         after.fields.insert("modifiedAt".into(), now.into());
-        Ok(self.commit(vec![Change {
+        Ok(Change {
             id: id.to_owned(),
             before: Some(before.clone()),
             after: Some(after),
-        }]))
+        })
     }
 
     fn commit(&mut self, mut changes: Vec<Change>) -> AnnotationCommand {

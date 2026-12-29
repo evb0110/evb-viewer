@@ -163,6 +163,33 @@ fn a_sharing_violation_after_staging_is_identified_only_if_the_original_remains(
 }
 
 #[test]
+fn one_undo_removes_a_129_page_underline_without_losing_the_previous_edit() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let quad = [[20., 60., 100., 60., 20., 50., 100., 50.]];
+    edits.highlight(0, page(), &quad).unwrap();
+    let pages: Vec<_> = (0..129).map(|i| (i, page(), quad.as_slice())).collect();
+    let underlined = |edits: &PilotEdit| {
+        edits
+            .live()
+            .filter(|e| e.fields["subtype"] == "Underline")
+            .map(|e| e.page_index)
+            .collect::<BTreeSet<_>>()
+    };
+    edits
+        .markup_pages("Underline", &pages, "#ffd400", 1.)
+        .unwrap();
+    assert_eq!(underlined(&edits), (0..129).collect());
+    assert!(edits.undo());
+    assert!(underlined(&edits).is_empty());
+    assert!(edits.redo());
+    assert_eq!(underlined(&edits), (0..129).collect());
+    assert!(edits.undo());
+    assert_eq!(edits.live().count(), 1);
+    assert!(edits.undo());
+    assert!(edits.live().next().is_none());
+}
+
+#[test]
 fn a_highlight_over_pages_is_one_step_and_joins_what_it_meets() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let quad = [[20., 60., 100., 60., 20., 50., 100., 50.]];
@@ -2933,7 +2960,9 @@ fn a_recent_large_local_opening_can_checkpoint_scan_choices() {
         .unwrap();
     let edits = PilotEdit::new(source.clone(), None);
     let revision = engine::file_revision(&source).unwrap();
+    store::drill::testing::take_read();
     edits.remember_opening(64 << 20);
+    assert_eq!(store::drill::testing::take_read(), 0);
     let expected = crate::preview_cache::hash_file(&source).unwrap();
     assert_eq!(edits.opened_sha256(true)(&revision), Some(expected));
 }

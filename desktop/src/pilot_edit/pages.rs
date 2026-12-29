@@ -484,6 +484,10 @@ impl PilotEdit {
 }
 
 impl OutputEdits {
+    pub(crate) fn needs_write(&self) -> bool {
+        !self.deletes.is_empty() || !self.written.is_empty() || !self.metadata.is_empty()
+    }
+
     pub fn apply(&self, input: &Path, stop: &Stop) -> Result<(Option<Scratch>, PathBuf), Error> {
         with_edits(
             (&self.document, &self.history),

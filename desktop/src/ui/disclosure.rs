@@ -9,9 +9,8 @@
 use super::{
     choice::Badge,
     tokens::{
-        CONTROL_HEIGHT_XS, DROP_INDICATOR_HEIGHT, ICON_SIZE_XS, LINE_HEIGHT_BODY, LINE_HEIGHT_TEXT,
-        OPACITY_DISABLED, RADIUS_XS, SPACE_3XL, SPACE_SM, SPACE_XS, TEXT_SIZE_BODY_SM,
-        TEXT_SIZE_KICKER,
+        CONTROL_HEIGHT_XS, DROP_INDICATOR_HEIGHT, ICON_SIZE_XS, LINE_HEIGHT_TEXT, OPACITY_DISABLED,
+        RADIUS_XS, SPACE_3XL, SPACE_SM, SPACE_XS, TEXT_SIZE_BODY_SM,
     },
 };
 use crate::shell::{settings::Settings, theme::Theme};
@@ -46,7 +45,6 @@ pub struct Disclosure {
     caret_side: CaretSide,
     full_width: bool,
     badge: Option<Badge>,
-    note: Option<SharedString>,
     body: Vec<AnyElement>,
     on_toggle: Option<ToggleHandler>,
 }
@@ -68,7 +66,6 @@ impl Disclosure {
             caret_side: CaretSide::Leading,
             full_width: true,
             badge: None,
-            note: None,
             body: Vec::new(),
             on_toggle: Some(Rc::new(on_toggle)),
         }
@@ -81,12 +78,6 @@ impl Disclosure {
 
     pub fn badge(mut self, badge: Badge) -> Self {
         self.badge = Some(badge);
-        self
-    }
-
-    /// A line below the closed trigger about what the section hides. It also ends the spoken name.
-    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
-        self.note = Some(note.into());
         self
     }
 
@@ -113,11 +104,6 @@ impl Disclosure {
 
     pub fn child(mut self, child: impl IntoElement) -> Self {
         self.body.push(child.into_any_element());
-        self
-    }
-
-    pub fn children(mut self, children: impl IntoIterator<Item = AnyElement>) -> Self {
-        self.body.extend(children);
         self
     }
 }
@@ -184,18 +170,12 @@ impl RenderOnce for Disclosure {
         if let Some(badge) = self.badge {
             label_row = label_row.child(badge);
         }
-        let note = self.note.filter(|_| !open);
-        let spoken = match &note {
-            Some(note) => SharedString::from(format!("{}. {note}", self.label)),
-            None => self.label,
-        };
-
         let trigger_selector = format!("{}-trigger", self.id);
         let mut trigger = div()
             .id((self.id.clone(), "trigger"))
             .debug_selector(move || trigger_selector.clone())
             .role(Role::Button)
-            .aria_label(spoken)
+            .aria_label(self.label)
             .aria_expanded(open)
             .track_focus(&handle)
             .flex()
@@ -259,25 +239,13 @@ impl RenderOnce for Disclosure {
             }
         }
 
-        let note = note.map(|note| {
-            let selector = format!("{}-note", self.id);
-            div()
-                .debug_selector(move || selector.clone())
-                .text_size(s(TEXT_SIZE_KICKER))
-                .line_height(relative(LINE_HEIGHT_BODY))
-                .text_color(theme.muted)
-                .whitespace_normal()
-                .child(note)
-        });
-
         let mut container = div()
             .id(self.id)
             .flex()
             .flex_col()
             .w_full()
             .min_w_0()
-            .child(trigger)
-            .children(note);
+            .child(trigger);
 
         if open && !self.body.is_empty() {
             let body = div()

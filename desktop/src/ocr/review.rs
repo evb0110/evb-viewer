@@ -459,43 +459,6 @@ fn align_page_words<'a>(
     (cursor == tokens.len()).then_some(spans)
 }
 
-/// Fallback when sequential alignment fails (e.g. a layout omitted a header or footer):
-/// match each edited paragraph uniquely in `tokens` without overlaps (`alignEditedParagraphs`).
-fn align_edited_paragraphs<'a>(
-    tokens: &[(&str, usize, usize)],
-    paragraphs: &'a [Paragraph],
-) -> Option<Vec<(&'a Paragraph, usize, usize)>> {
-    let mut aligned = Vec::new();
-    let mut claimed: Vec<(usize, usize)> = Vec::new();
-    for paragraph in paragraphs.iter().filter(|p| p.source != p.text) {
-        let ws = words(&paragraph.source);
-        if ws.is_empty() || ws.len() > tokens.len() {
-            return None;
-        }
-        let mut found = None;
-        for start in 0..=(tokens.len() - ws.len()) {
-            if ws
-                .iter()
-                .enumerate()
-                .all(|(i, w)| tokens[start + i].0 == *w)
-            {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(start);
-            }
-        }
-        let start = found?;
-        let end = start + ws.len();
-        if claimed.iter().any(|&(from, to)| start < to && end > from) {
-            return None;
-        }
-        claimed.push((start, end));
-        aligned.push((paragraph, start, end));
-    }
-    Some(aligned)
-}
-
 /// Formats one edited paragraph span against the page's original tokens and separators,
 /// keeping untouched words' original line breaks (`formatEditedSpan`).
 fn format_edited_span(
@@ -620,9 +583,7 @@ pub fn lines(page: &Page, paragraphs: &[Paragraph]) -> String {
     if let Some(s) = start {
         tokens.push((&page.text[s..], s, page.text.len()));
     }
-    let Some(aligned) = align_page_words(page.word_map.as_ref(), &tokens, paragraphs)
-        .or_else(|| align_edited_paragraphs(&tokens, paragraphs))
-    else {
+    let Some(aligned) = align_page_words(page.word_map.as_ref(), &tokens, paragraphs) else {
         return paragraphs
             .iter()
             .map(|p| p.text.as_str())
@@ -1280,7 +1241,7 @@ Per"
     }
 
     #[test]
-    fn copy_lines_preserves_untouched_line_breaks_on_insert_delete_and_partial_layout() {
+    fn copy_lines_preserves_untouched_line_breaks_on_insert_and_delete() {
         // Word insertion inside a multiline paragraph preserves line breaks around untouched words.
         let text = "Alpha beta\ngamma delta\n\nSecond line\nstays intact";
         let reviewed = page(
@@ -1302,19 +1263,6 @@ Per"
         assert_eq!(
             lines(&reviewed, &draft.paragraphs),
             "Alpha\ndelta\n\nSecond line\nstays intact"
-        );
-
-        // Partial layout (header omitted from layout) still aligns uniquely matched edited paragraph
-        // and preserves the untouched header and footer separators.
-        let page_with_header = page(
-            "HEADER 42\n\nFirst body\nline two\n\nFOOTER",
-            Some(one_column(&["First body line two"])),
-        );
-        let mut partial = Draft::new(&page_with_header);
-        partial.edit(0, "First corrected body line two".into(), Choice::Auto);
-        assert_eq!(
-            lines(&page_with_header, &partial.paragraphs),
-            "HEADER 42\n\nFirst corrected body\nline two\n\nFOOTER"
         );
     }
 
@@ -1424,6 +1372,27 @@ Per"
             );
             assert_eq!(lines(&page, &draft.paragraphs), format!("{right}\nUnit 14"));
         }
+
+        // Line-ending hyphen before an uppercase continuation: page.text joins "Well-\nKnown"
+        // into "WellKnown" while layout keeps two words. Copy must never search the page and
+        // move paragraph 0's edit into an identical second paragraph.
+        let collision = ocr_page(&[
+            ocr_line(0, "Well-", 20.0, 200.0, 200.0),
+            ocr_line(0, "Known 12 12", 20.0, 200.0, 180.0),
+            ocr_line(1, "Well- Known 12 12", 20.0, 200.0, 145.0),
+        ]);
+        let mut draft = Draft::new(&collision);
+        draft.edit(0, "Well- Known 12 13".into(), Choice::Auto);
+        assert_eq!(
+            correction(&collision, &draft.paragraphs),
+            Some(json!({
+                "pageIndex": 0, "words": [{"index": 3, "before": "12", "after": "13"}]
+            }))
+        );
+        assert_eq!(
+            lines(&collision, &draft.paragraphs),
+            "Well- Known 12 13\n\nWell- Known 12 12"
+        );
     }
 
     #[test]

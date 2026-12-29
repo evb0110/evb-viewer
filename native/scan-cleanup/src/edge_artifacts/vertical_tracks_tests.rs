@@ -272,6 +272,36 @@ fn a_frame_and_a_frame_with_a_broken_corner_stay_authored() {
             "frame with corner gap {gap} is authored"
         );
     }
+    // At 150 dpi a 0.7 mm x-height lands on the fourth pixel. At that
+    // size we must still distinguish a flush rule from a scanner surround.
+    for ([top, right, bottom, left], printed) in [
+        ([2, 2, 2, 2], true),
+        ([2, 3, 3, 2], true),
+        ([2, 4, 2, 2], false),
+        ([14; 4], false),
+        ([2, 2, 0, 2], false),
+    ] {
+        let mut sheet = Sheet::new().text_blocks();
+        sheet.fill(0, 0, WIDTH, top, 0);
+        sheet.fill(0, 0, left, HEIGHT, 0);
+        sheet.fill(WIDTH - right, 0, right, HEIGHT, 0);
+        sheet.fill(0, HEIGHT - bottom, WIDTH, bottom, 0);
+        let ink = local_ink(&sheet.image, DPI);
+        let mut search = sheet.search(&ink, &[600.0]);
+        for height in [3., 4., 5.] {
+            search.x_height_px = Some(height);
+            let mask = measure_tracks(&search).mask(WIDTH, HEIGHT);
+            let remove = !printed && height >= 4.;
+            assert_eq!(mask.get(100, 0), remove, "head at {height} px");
+            assert_eq!(mask.get(0, 400), remove, "left at {height} px");
+            assert_eq!(mask.get(WIDTH - 1, 400), remove, "right at {height} px");
+            assert_eq!(
+                mask.get(100, HEIGHT - 1),
+                remove && bottom > 0,
+                "tail at {height} px"
+            );
+        }
+    }
 }
 
 #[test]

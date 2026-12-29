@@ -6,7 +6,8 @@
 //! model (`shell::commands`) disables document Undo and Redo while a field is focused.
 
 use super::annotations::{
-    AnnotationCommand, AnnotationStore, Binding, Entity, Error, Frontier, PageState, RecoveryFile,
+    AnnotationCommand, AnnotationStore, BatchEdit, Binding, Entity, Error, Frontier, PageState,
+    RecoveryFile,
 };
 use super::ledger::{Direction, Ledger, Outcome, Registration, Source};
 use super::metadata::{Metadata, MetadataCommand, MetadataSide, MetadataStore};
@@ -313,30 +314,7 @@ impl DocumentHistory {
         Ok(self.ledger.last_applied_key())
     }
 
-    pub fn step_key(&self) -> Option<u64> {
-        self.ledger.last_applied_key()
-    }
-
-    /// Makes one Undo step of the annotation edits recorded after the step `key`.
-    pub fn join_steps(&mut self, key: Option<u64>) {
-        let mut shared = Vec::new();
-        self.ledger.join_applied(key, |first, next| {
-            let (Command::Annotation(first), Command::Annotation(next)) = (first, next) else {
-                unreachable!("only annotation edits are made as one step");
-            };
-            shared.push(first.join(next));
-            first.bytes
-        });
-        for ids in shared {
-            self.annotations.release(&ids);
-        }
-    }
-
-    pub fn batch(
-        &mut self,
-        edits: Vec<(String, Map<String, Value>, bool)>,
-        now: i64,
-    ) -> Result<(), Error> {
+    pub fn batch(&mut self, edits: Vec<BatchEdit>, now: i64) -> Result<(), Error> {
         let command = self.annotations.batch(edits, now)?;
         self.record(command);
         Ok(())

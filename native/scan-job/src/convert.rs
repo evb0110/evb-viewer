@@ -1248,11 +1248,6 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             page.options.match_page_size = false;
         }
     }
-    let preview_matched_size_review = if options.preview.is_some() && !is_detail_preview {
-        matched_size_review
-    } else {
-        None
-    };
     if options.preview.is_some() {
         let mut page = pages.remove(0);
         let s = &sheets[page.index];
@@ -1509,7 +1504,11 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                     return Ok(Report {
                         page_count: count,
                         preview: Some(receipt),
-                        matched_size_review: preview_matched_size_review,
+                        matched_size_review: if is_detail_preview {
+                            None
+                        } else {
+                            matched_size_review
+                        },
                         ..Default::default()
                     });
                 }
@@ -1685,6 +1684,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         page_count: count,
         summary: Some(summary),
         resolved_plan_sha256: Some(digest),
+        matched_size_review,
         output_mappings: mappings,
         per_page_stream_sizes,
         ..Default::default()
