@@ -115,21 +115,23 @@ export async function reader(directory: string) {
         }
     }
     async function restart(pid: number) {
+        let newPid: number;
         if (mac || windows) {
             await act('press:Install and Restart');
+            newPid = await opened(pid);
         } else {
             const ready = join(directory, 'agent-ready');
             const approval = output('/usr/bin/python3', ['-I', join(import.meta.dirname, 'authorize.py'), String(pid), ready]);
             // The agent must be listening before the reader calls pkexec.
-            await Promise.all([
+            [, newPid] = await Promise.all([
                 approval,
                 (async () => {
                     await waitUntil('system authentication agent', async () => existsSync(ready), 20_000);
                     await act('press:Install and Restart');
+                    return opened(pid);
                 })(),
             ]);
         }
-        const newPid = await opened(pid);
         await stopped(pid);
         if (mac) {
             // The replacement process can appear before the helper has validated
