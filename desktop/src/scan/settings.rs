@@ -781,7 +781,7 @@ impl Options {
         };
         self.edit_all_pages(|page| {
             if page.layout_override == inherited || page.layout_override == matching {
-                page.choose_layout(PageLayout::Auto);
+                page.layout_override = PageLayout::Auto;
             }
         });
     }
