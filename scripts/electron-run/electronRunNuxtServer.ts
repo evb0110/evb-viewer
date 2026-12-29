@@ -13,14 +13,14 @@ import {
 import { getActiveDevServerOutputTee } from '@scripts/electron-run/devServerOutputTee';
 import { isReusableNuxtResponse } from '@scripts/electron-run/isReusableNuxtResponse';
 import { DEFAULT_NUXT_PORT, getNuxtPort, setNuxtPort } from '@scripts/electron-run/electronRunPortConfig';
-import { collectDescendantPidsUnix, findFreePort, isProcessAlive, killProcessTree } from '@scripts/electron-run/electronRunProcessTree';
+import { collectDescendantPidsUnix, findFreePort, isProcessAlive, killProcessTree } from '@scripts/lib/processTree';
 import { createStartupLogger } from '@scripts/electron-run/createStartupLogger';
 import {
     isVerifiedSessionProcess,
     killVerifiedSessionProcess,
     type ISessionProcessIdentityExpectation,
 } from '@scripts/electron-run/electronRunProcessIdentity';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { projectRoot } from '@scripts/lib/projectRoot';
 import {
     classifySessionControllerOwnership,
     getSessionInfo,

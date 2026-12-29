@@ -6,8 +6,8 @@ import {
     getPidsOnPort,
     isProcessAlive,
     killProcessTree,
-} from '@scripts/electron-run/electronRunProcessTree';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
+} from '@scripts/lib/processTree';
+import { projectRoot } from '@scripts/lib/projectRoot';
 import { isJsonRecord } from '@scripts/electron-run/isJsonRecord';
 import { electronUserDataPath, sessionDir } from '@scripts/electron-run/electronRunSessionPaths';
 

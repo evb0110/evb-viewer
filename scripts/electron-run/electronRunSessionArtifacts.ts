@@ -16,7 +16,7 @@ import {
     sessionsBaseDir,
 } from '@scripts/electron-run/electronRunSessionPaths';
 import { E2E_RUN_ID_ENV } from '@scripts/electron-run/electronRunRunId';
-import { isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
+import { isProcessAlive } from '@scripts/lib/processTree';
 import {
     findSessionOwnedElectronPids,
     inspectProcessIdentity,

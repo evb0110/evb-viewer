@@ -21,11 +21,11 @@ import {
     type IDevServerOutputTee,
 } from '@scripts/electron-run/devServerOutputTee';
 import { hasOtherAliveSessionUsingNuxt, readNuxtSessionShareMetadata, startNuxtServer } from '@scripts/electron-run/electronRunNuxtServer';
-import { isProcessAlive, killProcessTrees, killSpawnedProcessTree, waitForProcessExit } from '@scripts/electron-run/electronRunProcessTree';
+import { isProcessAlive, killProcessTrees, killSpawnedProcessTree, waitForProcessExit } from '@scripts/lib/processTree';
 import { createStartupLogger } from '@scripts/electron-run/createStartupLogger';
 import { usesBuiltRenderer } from '@scripts/electron-run/appRendererUrl';
 import { findSessionOwnedElectronPids, killVerifiedSessionProcess } from '@scripts/electron-run/electronRunProcessIdentity';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { projectRoot } from '@scripts/lib/projectRoot';
 import { parseElectronRunCommandRequest } from '@scripts/electron-run/electronRunProtocol';
 import {
     killElectronProcessesByCdpPort,

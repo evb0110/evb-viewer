@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { sumBy } from 'es-toolkit/math';
 import * as v from 'valibot';
 import { assertNever } from '@contracts/assertNever';
-import { collectDescendantPidsUnix } from '@scripts/electron-run/electronRunProcessTree';
+import { collectDescendantPidsUnix } from '@scripts/lib/processTree';
 
 const execFileAsync = promisify(execFile);
 

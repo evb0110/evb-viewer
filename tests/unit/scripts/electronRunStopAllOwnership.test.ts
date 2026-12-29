@@ -4,14 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type * as TElectronRunProcessIdentity from '@scripts/electron-run/electronRunProcessIdentity';
-import type * as TElectronRunProcessTree from '@scripts/electron-run/electronRunProcessTree';
+import type * as TElectronRunProcessTree from '@scripts/lib/processTree';
 import type * as TElectronRunSessionArtifacts from '@scripts/electron-run/electronRunSessionArtifacts';
 import type * as TSendCommand from '@scripts/electron-run/sendCommand';
 import { cleanupOrphanedProjectNuxtRoots, probeNuxtListenersOnPort } from '@scripts/electron-run/electronRunNuxtServer';
 import { DEFAULT_NUXT_PORT, setNuxtPort } from '@scripts/electron-run/electronRunPortConfig';
-import { findFreePort, isProcessAlive, killProcessTree } from '@scripts/electron-run/electronRunProcessTree';
+import { findFreePort, isProcessAlive, killProcessTree } from '@scripts/lib/processTree';
 import { sessionDir, sessionFilePath, sessionKeepNuxtMarkerPath } from '@scripts/electron-run/electronRunSessionPaths';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { projectRoot } from '@scripts/lib/projectRoot';
 import { runCli } from '@scripts/electron-run/runCli';
 import { stopSingleSession } from '@scripts/electron-run/stopSession';
 import type { ISessionInfo, ISessionStartingInfo } from '@scripts/electron-run/electronRunSessionTypes';
@@ -38,7 +38,7 @@ vi.mock('@scripts/electron-run/electronRunSessionArtifacts', async (importOrigin
     listAllSessionNames: sessionArtifacts.listAllSessionNames,
 }));
 
-vi.mock('@scripts/electron-run/electronRunProcessTree', async (importOriginal) => {
+vi.mock('@scripts/lib/processTree', async (importOriginal) => {
     const original = await importOriginal<typeof TElectronRunProcessTree>();
     return {
         ...original,

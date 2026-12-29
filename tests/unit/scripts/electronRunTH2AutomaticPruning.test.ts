@@ -2,8 +2,8 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { findFreePort, isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { findFreePort, isProcessAlive } from '@scripts/lib/processTree';
+import { projectRoot } from '@scripts/lib/projectRoot';
 import {
     electronAppTempDirPath,
     electronUserDataPath,

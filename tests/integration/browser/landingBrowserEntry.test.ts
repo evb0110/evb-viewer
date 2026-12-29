@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { Browser, Page } from 'playwright';
-import { buildNuxtDevServerEnv } from '@scripts/electron-run/electronRunLaunchConfig';
-import { findFreePort, killProcessTree } from '@scripts/electron-run/electronRunProcessTree';
+import { buildNuxtDevServerEnv } from '@scripts/lib/nuxtDevServerEnv';
+import { findFreePort, killProcessTree } from '@scripts/lib/processTree';
 import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
 const apkName = 'EVB-Viewer-0.1.534-android-arm64.apk';

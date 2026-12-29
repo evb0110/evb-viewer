@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import puppeteer from 'puppeteer-core';
 import type { Browser, Page } from 'puppeteer-core';
-import { collectDescendantPidsUnix, findFreePort } from '@scripts/electron-run/electronRunProcessTree';
+import { collectDescendantPidsUnix, findFreePort } from '@scripts/lib/processTree';
 import { emulateAutomationFocus } from '@scripts/electron-run/emulateAutomationFocus';
 import { assertNoRetiredNativeToolRequests, stripRetiredNativeToolEnv } from '@scripts/release/assertNoPackagedRendererFailures';
 import { startOwnedPackagedProcess, type TOwnedHelperCleanup } from '@scripts/release/runPackagedAutomation';

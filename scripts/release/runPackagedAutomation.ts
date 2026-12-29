@@ -11,7 +11,7 @@ import {
     removeMacOSAutomationCopyRecords,
     unregisterMacOSAutomationCopy,
 } from '@scripts/release/preparePackagedAutomationLaunch';
-import { isProcessAlive, killProcessTree } from '@scripts/electron-run/electronRunProcessTree';
+import { isProcessAlive, killProcessTree } from '@scripts/lib/processTree';
 
 function isProcessGroupAlive(pid: number) {
     try {

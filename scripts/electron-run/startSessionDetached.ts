@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { Socket } from 'node:net';
 import { delay } from 'es-toolkit/promise';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { projectRoot } from '@scripts/lib/projectRoot';
 import { DEV_OUTPUT_TEE_STABLE_LOG_DISABLED_ENV } from '@scripts/electron-run/devServerOutputTee';
 import {
     cleanupStaleSessionArtifacts,
@@ -16,7 +16,7 @@ import {
 } from '@scripts/electron-run/electronRunSessionArtifacts';
 import { cleanupSessionAppTempIfUnowned, hasWorkspaceRecoveryEvidence } from '@scripts/electron-run/electronRunSessionCleanup';
 import { getCurrentSessionName, sessionDir, sessionLogFilePath } from '@scripts/electron-run/electronRunSessionPaths';
-import { isProcessAlive, killProcessTree } from '@scripts/electron-run/electronRunProcessTree';
+import { isProcessAlive, killProcessTree } from '@scripts/lib/processTree';
 import { INITIAL_OPEN_PATHS_ENV, normalizeInitialOpenPaths } from '@scripts/electron-run/electronLaunch';
 
 const DEV_DETACHED_SESSION_READY_TIMEOUT_MS = 120_000;

@@ -10,7 +10,7 @@ import { PDFDocument } from 'pdf-lib';
 import type { Page } from 'puppeteer-core';
 import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
 import { findSessionOwnedElectronPids } from '@scripts/electron-run/electronRunProcessIdentity';
-import { collectDescendantPidsUnix, isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
+import { collectDescendantPidsUnix, isProcessAlive } from '@scripts/lib/processTree';
 import { getSessionInfo } from '@scripts/electron-run/electronRunSessionArtifacts';
 import {
     createFixturePath,

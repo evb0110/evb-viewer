@@ -15,7 +15,7 @@ import {
 } from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import { createE2ERunScopedSessionName } from '@scripts/electron-run/electronRunRunId';
 import { getSessionInfo } from '@scripts/electron-run/electronRunSessionArtifacts';
-import { isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
+import { isProcessAlive } from '@scripts/lib/processTree';
 import {
     AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV,
     NATIVE_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS,

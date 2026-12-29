@@ -48,7 +48,7 @@ import {
 } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
 import { stopSingleSession } from '@scripts/electron-run/stopSession';
 import { getSessionInfo } from '@scripts/electron-run/electronRunSessionArtifacts';
-import { isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
+import { isProcessAlive } from '@scripts/lib/processTree';
 import { decodeWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
 import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRef, PDFString } from 'pdf-lib';

@@ -28,7 +28,7 @@ import { delay } from 'es-toolkit/promise';
 import * as v from 'valibot';
 import { assertNever } from '@contracts/assertNever';
 import { getErrorMessage } from '@contracts/getErrorMessage';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { projectRoot } from '@scripts/lib/projectRoot';
 import {
     buildM25SweepPlan,
     detectSweepLane,

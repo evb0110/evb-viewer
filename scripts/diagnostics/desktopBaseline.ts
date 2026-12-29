@@ -33,13 +33,9 @@ import { delay } from 'es-toolkit/promise';
 import * as v from 'valibot';
 import { getErrorMessage } from '@contracts/getErrorMessage';
 import { assertNever } from '@contracts/assertNever';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
-import {
-    electronAppUnderTest,
-    type IAppSession,
-    type IAppUnderTest,
-    type IVisualSample,
-} from '@scripts/diagnostics/desktopBaselineElectronApp';
+import { projectRoot } from '@scripts/lib/projectRoot';
+import { electronAppUnderTest } from '@scripts/diagnostics/desktopBaselineElectronApp';
+import type { IAppSession, IAppUnderTest, IVisualSample } from '@scripts/diagnostics/desktopBaselineTypes';
 import { matchCaptureToEnginePage, type IPageMatchResult } from '@scripts/diagnostics/pageCaptureMatch';
 import {
     memoryMethodForPlatform,

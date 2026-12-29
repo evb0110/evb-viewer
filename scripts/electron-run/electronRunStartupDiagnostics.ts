@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { isRecord } from '@contracts/runtimeGuards';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { projectRoot } from '@scripts/lib/projectRoot';
 
 const COMMAND_TIMEOUT_MS = 1_500;
 const MAX_COMMAND_BUFFER_BYTES = 256 * 1024;

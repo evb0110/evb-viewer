@@ -23,7 +23,7 @@ import {
 import { startOwnedPackagedProcess } from '@scripts/release/runPackagedAutomation';
 import type { IOwnedPackagedProcess } from '@scripts/release/runPackagedAutomation';
 import { waitForPackagedCdpEndpoint, waitForPackagedRendererPage } from '@scripts/release/waitForPackagedCdpEndpoint';
-import { findFreePort, isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
+import { findFreePort, isProcessAlive } from '@scripts/lib/processTree';
 import { capturePackagedCorePdfFailureArtifacts } from '@tests/e2e/electron/helpers/capturePackagedCorePdfFailureArtifacts';
 import {
     assertOcrPdfSemanticOutput,
