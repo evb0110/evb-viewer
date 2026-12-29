@@ -1755,13 +1755,8 @@ impl Viewer {
         } else if options.output_mode != OutputMode::Auto {
             Some(options.output_mode)
         } else {
-            self.shared().and_then(|shared| {
-                let doc = shared.read(cx);
-                doc.scan
-                    .current(doc.generation)
-                    .and_then(|r| r.page(self.scan.page))
-                    .and_then(|rec| rec.recommended)
-            })
+            self.scan_preview_records(cx)
+                .and_then(|r| r.page(self.scan.page).and_then(|rec| rec.recommended))
         };
         let page_skew_val =
             match resolve_mixed(scope_overrides.iter().map(|p| p.manual_skew_degrees)) {
@@ -2658,13 +2653,9 @@ impl Viewer {
                 }
             }
             other => {
-                let record = self.shared().and_then(|shared| {
-                    let doc = shared.read(cx);
-                    doc.scan
-                        .current(doc.generation)
-                        .and_then(|r| r.page(page))
-                        .cloned()
-                });
+                let record = self
+                    .scan_preview_records(cx)
+                    .and_then(|r| r.page(page).cloned());
                 self.scan_edit(
                     |options| {
                         options.edit_page(page, |p| {
@@ -2908,15 +2899,9 @@ impl Viewer {
         let lossless = options.preserve_original_quality;
         let palette = crate::ui::contrast::palette(dark);
 
-        let shared = self.shared();
-        let pages = shared
-            .as_ref()
-            .and_then(|shared| {
-                let doc = shared.read(cx);
-                doc.scan.current(doc.generation)
-            })
-            .map_or(&[][..], |records| records.pages.as_slice());
-        let blank_page_count = pages.iter().filter(|page| page.blank()).count();
+        let blank_page_count = self.scan_preview_records(cx).map_or(0, |records| {
+            records.pages.iter().filter(|page| page.blank()).count()
+        });
 
         let preview_output_mode =
             self.scan_preview_output_mode(options, &options.page(self.scan.page), cx);
@@ -3946,21 +3931,20 @@ impl Viewer {
         let scope_overrides = self.scan_scope_overrides(options);
         let defaults = &options.page_override_defaults;
 
-        let (records, current_record, current_size, run_active) =
-            if let Some(shared) = self.shared() {
-                let doc = shared.read(cx);
-                let review = &doc.scan;
-                let records = review.current(doc.generation).cloned();
-                let record = records.as_deref().and_then(|r| r.page(page)).cloned();
-                let size = review
-                    .size_warnings(doc.generation)
-                    .entry_for(page)
-                    .cloned();
-                let running = review.run.is_some() || review.has_queued_run();
-                (records, record, size, running)
-            } else {
-                (None, None, None, false)
-            };
+        let records = self.scan_preview_records(cx);
+        let (current_record, current_size, run_active) = if let Some(shared) = self.shared() {
+            let doc = shared.read(cx);
+            let review = &doc.scan;
+            let record = records.as_deref().and_then(|r| r.page(page)).cloned();
+            let size = review
+                .size_warnings(doc.generation)
+                .entry_for(page)
+                .cloned();
+            let running = review.run.is_some() || review.has_queued_run();
+            (record, size, running)
+        } else {
+            (None, None, false)
+        };
 
         let wait = self.scan_geometry_wait(cx);
         let mut root = div()

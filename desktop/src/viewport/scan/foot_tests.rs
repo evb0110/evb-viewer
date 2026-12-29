@@ -4136,3 +4136,93 @@ fn disappearing_compact_popovers_close_transfer_focus_and_view_menu_supports_arr
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui::test]
+fn loading_page_redraws_build_no_detection_signature(cx: &mut TestAppContext) {
+    let total_pages: usize = 1_000;
+    let (dir, view, cx) = open("loading-no-sig", total_pages, cx);
+
+    // Turn all 1,000 pages by hand while detection runs with no records yet.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan_edit(
+                |o| {
+                    for page in 1..=total_pages as u32 {
+                        o.edit_page(page, |p| p.rotation_degrees = 90);
+                    }
+                },
+                cx,
+            );
+        });
+    });
+    scan(&view, cx, |review, generation| {
+        review.begin(basis(generation), total_pages as u32);
+    });
+    // Jump to an unvisited page so no preview is shown yet (loading state).
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan_page_to(2, cx);
+            cx.notify();
+        });
+    });
+    draw(cx);
+    assert!(cx.read(|cx| view.read(cx).scan_current_preview(cx).is_none()));
+
+    let before_empty = crate::scan::settings::detection_signature_calls();
+    for step in 0..20u32 {
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.scan.scope = if step % 2 == 0 {
+                    EditScope::Document
+                } else {
+                    EditScope::Page
+                };
+                cx.notify();
+            });
+        });
+        draw(cx);
+    }
+    assert_eq!(
+        crate::scan::settings::detection_signature_calls() - before_empty,
+        0,
+        "redraws while loading with no records must not build detection_signature"
+    );
+
+    // Also cover stale records from an earlier detection while re-detection is in flight.
+    scan(&view, cx, |review, generation| {
+        let serial = review.begin(basis(generation), total_pages as u32).serial;
+        let stale = Records::for_test(&dir, basis(generation), "stale-sig".to_owned(), Vec::new());
+        assert!(review.settle(serial, Ok(stale)));
+        review.begin(basis(generation), total_pages as u32);
+    });
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan_page_to(3, cx);
+            cx.notify();
+        });
+    });
+    draw(cx);
+    assert!(cx.read(|cx| view.read(cx).scan_current_preview(cx).is_none()));
+
+    let before_stale = crate::scan::settings::detection_signature_calls();
+    for step in 0..20u32 {
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.scan.scope = if step % 2 == 0 {
+                    EditScope::Document
+                } else {
+                    EditScope::Page
+                };
+                cx.notify();
+            });
+        });
+        draw(cx);
+    }
+    assert_eq!(
+        crate::scan::settings::detection_signature_calls() - before_stale,
+        0,
+        "redraws while loading with stale records must not build detection_signature"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}

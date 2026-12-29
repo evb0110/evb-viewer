@@ -1184,12 +1184,13 @@ impl Viewer {
         else {
             return false;
         };
+        let has_records = self.scan_preview_records(cx).is_some();
         self.shared().is_some_and(|shared| {
             let document = shared.read(cx);
             let (scan, generation) = (&document.scan, document.generation);
             if scan.options.page(shown.key.page).excluded {
                 false
-            } else if scan.current(generation).is_some() {
+            } else if has_records {
                 // The records are here and the preview made from them is on its way.
                 self.scan
                     .shown_error(shown.key.page, Some(generation))
@@ -1221,13 +1222,9 @@ impl Viewer {
         if options.output_mode != OutputMode::Auto {
             return Some(options.output_mode);
         }
-        let detected = self.shared().and_then(|shared| {
-            let doc = shared.read(cx);
-            doc.scan
-                .current(doc.generation)
-                .and_then(|records| records.page(self.scan.page))
-                .and_then(|rec| rec.recommended)
-        });
+        let detected = self
+            .scan_preview_records(cx)
+            .and_then(|records| records.page(self.scan.page).and_then(|rec| rec.recommended));
         detected
             .filter(|&mode| mode != OutputMode::Auto)
             .or_else(|| {
@@ -1832,10 +1829,7 @@ impl Viewer {
         if self.scan.detail.wanted_key() == Some(&detail_key) {
             return;
         }
-        let records = {
-            let doc = shared.read(cx);
-            doc.scan.current(doc.generation).cloned()
-        };
+        let records = self.scan_preview_records(cx);
         let detected_mode = records
             .as_deref()
             .and_then(|r| r.page(shown.key.page))
@@ -2576,18 +2570,17 @@ impl Viewer {
             &[("page", page.to_string())],
         );
 
+        let preview_records = self.scan_preview_records(cx);
         let checking = awaits_detection
             || (shown.is_none()
                 && current_error.is_none()
-                && self.shared().is_some_and(|shared| {
-                    let doc = shared.read(cx);
-                    doc.scan.detecting.is_some()
-                        && doc
-                            .scan
-                            .current(doc.generation)
-                            .and_then(|r| r.page(page))
-                            .is_none()
-                }));
+                && self
+                    .shared()
+                    .is_some_and(|shared| shared.read(cx).scan.detecting.is_some())
+                && preview_records
+                    .as_deref()
+                    .and_then(|r| r.page(page))
+                    .is_none());
         let stage_controls = self.scan_stage_controls(theme, &options, running, cx);
         let stage_bottom_pad = (tokens::CONTROL_HEIGHT_SM + 20.0) * scale;
         let zone_bar = (self.scan.zone_editing && !options.preserve_original_quality)
@@ -2601,14 +2594,10 @@ impl Viewer {
         let stage_body: AnyElement = if let Some(shown) = shown {
             let is_blank_skipped = !own.excluded
                 && options.skip_blank_pages
-                && self.shared().is_some_and(|shared| {
-                    let document = shared.read(cx);
-                    document
-                        .scan
-                        .current(document.generation)
-                        .and_then(|records| records.page(page))
-                        .is_some_and(|record| record.blank())
-                });
+                && preview_records
+                    .as_deref()
+                    .and_then(|records| records.page(page))
+                    .is_some_and(|record| record.blank());
             let empty_message = if !showing_original && own.excluded {
                 Some(strings.text("scanCleanup.preview.excluded").to_owned())
             } else if !showing_original && is_blank_skipped && shown.outputs.is_empty() {
