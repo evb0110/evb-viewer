@@ -191,6 +191,23 @@ describe('verify CLI and plan selection', () => {
         expect(noTestsPlan.checks.find((step) => step.name === 'typecheck')?.env).toBeUndefined();
     });
 
+    it('runs policy tests without a Rust fixture build unless another project needs it', () => {
+        const planFor = (...files: string[]) =>
+            verifyModule.buildVerifyPlan({
+                env: {},
+                fileExists: () => false,
+                files,
+                mergeBase: 'abc1234',
+                nuxtPrepareNeeded: false,
+            });
+        const policy = 'tests/unit/scripts/releasePolicy.test.ts';
+        const only = planFor(policy);
+        expect(only.checks.find((step) => step.name === 'vitest')?.args).toContain('unit-policy');
+        expect(only.prerequisites.map((step) => step.name)).not.toContain('fixture-codec');
+        const mixed = planFor(policy, 'tests/unit/scripts/verify.test.ts');
+        expect(mixed.prerequisites.map((step) => step.name)).toContain('fixture-codec');
+    });
+
     it('serializes scoped host-only Rust checks and skips JS/WASM overhead on Rust-only edits', async () => {
         const scopedRustPlan = verifyModule.buildVerifyPlan({
             env: {},
