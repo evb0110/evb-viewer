@@ -8182,6 +8182,7 @@ mod tests {
                     crate::viewport::controls::Choice::Command {
                         action: Action::Draw,
                         target,
+                        origin: crate::shell::commands::Origin::Menu,
                         pages: None,
                     },
                     window,
@@ -8230,6 +8231,7 @@ mod tests {
                     crate::viewport::controls::Choice::Command {
                         action: Action::Reader(Command::Ocr),
                         target,
+                        origin: crate::shell::commands::Origin::Menu,
                         pages: None,
                     },
                     window,

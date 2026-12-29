@@ -1,13 +1,74 @@
 //! Real local sockets, the foreground queue and a real Combine page.
 use super::{handoff::*, *};
 use crate::workspace::session;
-use futures::{StreamExt, channel::mpsc, executor::block_on};
+use futures::{
+    Future, Stream,
+    channel::{mpsc, oneshot},
+};
+use std::{
+    pin::Pin,
+    task::{Context, Poll, Wake, Waker},
+};
 
-fn receive(rx: &mut mpsc::UnboundedReceiver<Activation>) -> handoff::Request {
-    let Some(Activation::Handoff(request)) = block_on(rx.next()) else {
-        panic!("missing handover")
-    };
-    request
+struct ThreadWaker(thread::Thread);
+
+impl Wake for ThreadWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+fn receive(
+    rx: &mut mpsc::UnboundedReceiver<Activation>,
+    mut ended: Option<&mut oneshot::Receiver<String>>,
+) -> handoff::Request {
+    let waker = Waker::from(Arc::new(ThreadWaker(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let deadline = ended.is_none().then(|| Instant::now() + COMBINE_TIMEOUT);
+    loop {
+        if let Some(done) = ended.as_deref_mut()
+            && let Poll::Ready(result) = Pin::new(done).poll(&mut cx)
+        {
+            match result {
+                Ok(error) => panic!("handover sender ended before request arrived: {error}"),
+                Err(_) => panic!("handover sender panicked before request arrived"),
+            }
+        }
+        match Pin::new(&mut *rx).poll_next(&mut cx) {
+            Poll::Ready(Some(Activation::Handoff(request))) => return request,
+            Poll::Ready(_) => panic!("missing handover"),
+            Poll::Pending => {}
+        }
+        if let Some(deadline) = deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "timed out waiting for handover");
+            thread::park_timeout(left);
+        } else {
+            thread::park();
+        }
+    }
+}
+
+fn send_and_admit<T: Send + std::fmt::Debug>(
+    cx: &mut gpui::TestAppContext,
+    rx: &mut mpsc::UnboundedReceiver<Activation>,
+    send: impl FnOnce() -> T + Send,
+) -> T {
+    let (done, mut ended) = oneshot::channel();
+    thread::scope(|scope| {
+        let sent = scope.spawn(move || {
+            let result = send();
+            let _ = done.send(format!("{result:?}"));
+            result
+        });
+        let request = receive(rx, Some(&mut ended));
+        let _ = cx.update(|cx| request.admit(cx));
+        sent.join().unwrap()
+    })
 }
 
 #[gpui::test]
@@ -29,16 +90,16 @@ fn an_admitted_retry_needs_neither_the_share_nor_another_window_turn(
     let picture = profile.join("share.jpg");
     fs::write(&picture, "picture").unwrap();
     let batch = Batch::new(std::slice::from_ref(&picture), true);
-    let first = peer.submit(&batch, TIMEOUT).unwrap();
-    let pending = receive(&mut rx);
-    let _second = peer.submit(&batch, TIMEOUT).unwrap();
-    let racing = receive(&mut rx);
+    let first = peer.submit(&batch, COMBINE_TIMEOUT).unwrap();
+    let pending = receive(&mut rx, None);
+    let _second = peer.submit(&batch, COMBINE_TIMEOUT).unwrap();
+    let racing = receive(&mut rx, None);
     drop(first);
     assert_eq!(cx.update(|cx| pending.admit(cx)), Ok(()));
     fs::remove_file(picture).unwrap();
     // Do not service another activation. The success must be available
     // even if the foreground is busy and the original file has gone.
-    assert_eq!(peer.send(&batch, TIMEOUT).unwrap(), Ok(()));
+    assert_eq!(peer.send(&batch, COMBINE_TIMEOUT).unwrap(), Ok(()));
     assert_eq!(cx.update(|cx| racing.admit(cx)), Ok(()));
     cx.read(|cx| {
         let tabs = session::front(cx).unwrap().read(cx).unwrap().agent_tabs().1;
@@ -70,33 +131,23 @@ fn next_waits_for_admission_and_retries_the_same_batch(cx: &mut gpui::TestAppCon
     wrong.version.push_str(".1");
     assert!(wrong.confirm(profile).is_err());
     assert_eq!(
-        wrong.send(&missing, TIMEOUT).unwrap(),
+        wrong.send(&missing, COMBINE_TIMEOUT).unwrap(),
         Err(Refusal::Unavailable)
     );
     assert!(!receipt.exists());
     let confirm = |cx: &mut gpui::TestAppContext, rx: &mut mpsc::UnboundedReceiver<Activation>| {
-        thread::scope(|scope| {
-            let sent = scope.spawn(|| peer.confirm(profile));
-            let request = receive(rx);
-            let _ = cx.update(|cx| request.admit(cx));
-            sent.join().unwrap()
-        })
+        send_and_admit(cx, rx, || peer.confirm(profile))
     };
     assert!(confirm(cx, &mut rx).is_err());
     assert!(!receipt.exists());
     let deliver = |batch: &Batch,
                    cx: &mut gpui::TestAppContext,
                    rx: &mut mpsc::UnboundedReceiver<Activation>| {
-        thread::scope(|scope| {
-            let sent = scope.spawn(|| peer.send(batch, TIMEOUT));
-            let request = receive(rx);
-            let _ = cx.update(|cx| request.admit(cx));
-            sent.join().unwrap().unwrap()
-        })
+        send_and_admit(cx, rx, || peer.send(batch, COMBINE_TIMEOUT)).unwrap()
     };
     assert_eq!(deliver(&missing, cx, &mut rx), Err(Refusal::Window));
-    let lost = peer.submit(&missing, TIMEOUT).unwrap();
-    let refused = receive(&mut rx);
+    let lost = peer.submit(&missing, COMBINE_TIMEOUT).unwrap();
+    let refused = receive(&mut rx, None);
     drop(lost);
     assert_eq!(cx.update(|cx| refused.admit(cx)), Err(Refusal::Window));
     cx.spawn(async move |mut cx| session::start(options, None, &mut cx).await)
@@ -136,13 +187,13 @@ fn next_waits_for_admission_and_retries_the_same_batch(cx: &mut gpui::TestAppCon
         )
         .unwrap();
     drop(late);
-    let expired = receive(&mut rx);
+    let expired = receive(&mut rx, None);
     assert_eq!(cx.update(|cx| expired.admit(cx)), Err(Refusal::Expired));
-    let lost = peer.submit(&missing, TIMEOUT).unwrap();
-    let pending = receive(&mut rx);
+    let lost = peer.submit(&missing, COMBINE_TIMEOUT).unwrap();
+    let pending = receive(&mut rx, None);
     drop(lost);
     assert_eq!(cx.update(|cx| pending.admit(cx)), Ok(()));
-    assert_eq!(peer.send(&missing, TIMEOUT).unwrap(), Ok(()));
+    assert_eq!(peer.send(&missing, COMBINE_TIMEOUT).unwrap(), Ok(()));
     cx.run_until_parked();
     cx.read(|cx| {
         let lists: Vec<_> = session::front(cx)
@@ -159,8 +210,8 @@ fn next_waits_for_admission_and_retries_the_same_batch(cx: &mut gpui::TestAppCon
 
     fs::remove_file(&receipt).unwrap();
     let closing = Batch::new(&[picture], true);
-    let _socket = peer.submit(&closing, TIMEOUT).unwrap();
-    let request = receive(&mut rx);
+    let _socket = peer.submit(&closing, COMBINE_TIMEOUT).unwrap();
+    let request = receive(&mut rx, None);
     cx.update(|cx| {
         session::quit(cx);
         assert_eq!(request.admit(cx), Err(Refusal::Closing));
@@ -215,19 +266,14 @@ fn system_exit_refuses_new_batches_but_replays_success(cx: &mut gpui::TestAppCon
     fs::write(&picture, "picture").unwrap();
     let admitted = Batch::new(std::slice::from_ref(&picture), true);
     let fresh = Batch::new(&[picture], true);
-    let mut receive = |batch| {
-        let socket = peer.submit(batch, TIMEOUT).unwrap();
-        let Some(Activation::Handoff(request)) = block_on(rx.next()) else {
-            panic!("missing handover")
-        };
-        (socket, request)
-    };
-    let (_first, request) = receive(&admitted);
+    let _first = peer.submit(&admitted, COMBINE_TIMEOUT).unwrap();
+    let request = receive(&mut rx, None);
     assert_eq!(cx.update(|cx| request.admit(cx)), Ok(()));
-    let (_new, request) = receive(&fresh);
+    let _new = peer.submit(&fresh, COMBINE_TIMEOUT).unwrap();
+    let request = receive(&mut rx, None);
     let resume = crate::application::shutdown::test_support::pause_system_exit();
     assert_eq!(cx.update(|cx| request.admit(cx)), Err(Refusal::Closing));
-    assert_eq!(peer.send(&admitted, TIMEOUT).unwrap(), Ok(()));
+    assert_eq!(peer.send(&admitted, COMBINE_TIMEOUT).unwrap(), Ok(()));
     cx.read(|cx| {
         let tabs = session::front(cx).unwrap().read(cx).unwrap().agent_tabs().1;
         assert_eq!(tabs.len(), 1);

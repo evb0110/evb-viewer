@@ -2793,7 +2793,7 @@ impl WorkspaceWindow {
                     move |window, cx| {
                         let _ = workspace
                             .update(cx, |workspace, cx| workspace.activate_tab(&tab, window, cx));
-                        let _ = target.update(cx, |viewer, cx| viewer.open_ocr(window, cx));
+                        let _ = target.update(cx, |viewer, cx| viewer.open_ocr_details(window, cx));
                     },
                     cx,
                 ) {

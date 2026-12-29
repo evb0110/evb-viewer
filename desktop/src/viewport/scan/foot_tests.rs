@@ -1560,7 +1560,10 @@ fn right_panel_controls_alignment_no_dots_divider_menus_and_contrast_themes(
     // Clicking Find Automatically clears manual_split and hides the Divider row.
     click(cx, "scan-page-split-clear");
     assert!(!shown(cx, "scan-page-split-row"));
-    assert_eq!(review(&view, cx, |r| r.options.page(1).manual_split), None);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan_options(cx).page(1).manual_split),
+        None
+    );
 
     // Clicking inline Reset Page clears remaining page overrides and dismisses the banner.
     click(cx, "scan-page-reset-overrides");
@@ -4223,6 +4226,150 @@ fn loading_page_redraws_build_no_detection_signature(cx: &mut TestAppContext) {
         0,
         "redraws while loading with stale records must not build detection_signature"
     );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `uses_halves` is the one app owner for whether a page uses split halves across settings
+/// controls (`scan-page-split-row`), original cutter overlay (`scan_cutter_x`), and raw preview
+/// DPI (`raw_uses_high_dpi`).
+#[gpui::test]
+fn uses_halves_single_owner_across_controls_cutter_and_preview(cx: &mut TestAppContext) {
+    use crate::scan::{
+        findings::uses_halves,
+        settings::{LayoutMode, OutputMode, PageLayout},
+    };
+
+    let (dir, view, cx) = open("uses-halves-one-owner", 3, cx);
+    cx.simulate_accessibility_activation();
+
+    // Detection records page 1 as Single (color recommendation, no automatic cut).
+    let mut single_color = record(1, false);
+    single_color.recommended = Some(OutputMode::Color);
+    scan(&view, cx, |review, generation| {
+        let serial = review.begin(basis(generation), 3).serial;
+        let recs = Records::for_test(
+            &dir,
+            basis(generation),
+            review.options.detection_signature(),
+            vec![single_color.clone(), record(2, false), record(3, false)],
+        );
+        review.settle(serial, Ok(recs));
+    });
+
+    // Switch to the Page tab.
+    click(cx, "scan-settings-tabs-1");
+
+    // 1. Auto page recorded as Single, cut by hand: uses_halves = true ->
+    //    settings panel shows "Moved by hand" and "Find Automatically", cutter is shown at
+    //    manual_split, and Auto raw preview uses high DPI.
+    scan(&view, cx, |review, _| {
+        review.edit(|o| {
+            o.layout_mode = LayoutMode::Auto;
+            o.edit_page(1, |p| {
+                p.layout_override = PageLayout::Auto;
+                p.manual_split = Some(Split {
+                    x_normalized: 0.48,
+                    rotation_degrees: 0,
+                });
+            });
+        });
+    });
+    assert!(
+        shown(cx, "scan-page-split-row"),
+        "Auto page recorded as single with hand cut must show Divider row"
+    );
+    assert!(
+        shown(cx, "scan-page-split-clear"),
+        "Auto page recorded as single with hand cut must show Find Automatically"
+    );
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(
+        tree.contains("Find Automatically"),
+        "missing Find Automatically button"
+    );
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let opts = viewer.scan_options(cx);
+        let own = opts.page(1);
+        assert!(uses_halves(
+            opts.layout_mode,
+            &own,
+            Some(&single_color),
+            false
+        ));
+        assert_eq!(
+            viewer.scan_cutter_x(opts.layout_mode, None, &own, cx),
+            Some(0.48)
+        );
+        assert!(super::preview::raw_uses_high_dpi(
+            &opts,
+            1,
+            Some(&single_color)
+        ));
+    });
+
+    // 2. Single page override (or ForceSingle) with a stale manual_split: uses_halves = false ->
+    //    settings panel hides Divider row, cutter returns None (no phantom divider line), and
+    //    Auto raw preview respects the Color recommendation (low DPI).
+    for (doc_mode, page_layout) in [
+        (LayoutMode::Auto, PageLayout::Single),
+        (LayoutMode::ForceSingle, PageLayout::Auto),
+    ] {
+        scan(&view, cx, |review, _| {
+            review.edit(|o| {
+                o.layout_mode = doc_mode;
+                o.edit_page(1, |p| {
+                    p.layout_override = page_layout;
+                });
+            });
+        });
+        assert!(
+            !shown(cx, "scan-page-split-row"),
+            "{doc_mode:?}/{page_layout:?} must hide Divider row even with stale manual_split"
+        );
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let opts = viewer.scan_options(cx);
+            let own = opts.page(1);
+            assert!(!uses_halves(
+                opts.layout_mode,
+                &own,
+                Some(&single_color),
+                true
+            ));
+            assert_eq!(viewer.scan_cutter_x(opts.layout_mode, None, &own, cx), None);
+            assert!(!super::preview::raw_uses_high_dpi(
+                &opts,
+                1,
+                Some(&single_color)
+            ));
+        });
+    }
+
+    // 3. Returning to Auto brings "Moved by hand" + "Find Automatically" back; clicking
+    //    "Find Automatically" clears manual_split and hides the row.
+    scan(&view, cx, |review, _| {
+        review.edit(|o| {
+            o.layout_mode = LayoutMode::Auto;
+            o.edit_page(1, |p| p.layout_override = PageLayout::Auto);
+        });
+    });
+    assert!(shown(cx, "scan-page-split-row"));
+    click(cx, "scan-page-split-clear");
+    assert!(!shown(cx, "scan-page-split-row"));
+    cx.read(|cx| {
+        let own = view.read(cx).scan_options(cx).page(1);
+        assert_eq!(own.manual_split, None);
+        // Without a record yet, a split preview falls back to true; once recorded Single, false.
+        assert!(uses_halves(LayoutMode::Auto, &own, None, true));
+        assert!(!uses_halves(
+            LayoutMode::Auto,
+            &own,
+            Some(&single_color),
+            true
+        ));
+    });
 
     let _ = std::fs::remove_dir_all(dir);
 }

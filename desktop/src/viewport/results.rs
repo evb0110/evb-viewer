@@ -56,7 +56,7 @@ impl Row {
     }
 }
 
-/// One preference across queries. Only pages changed individually need storage.
+/// Folded page groups for the current results. Only pages changed individually need storage.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Folds {
     pub(super) collapsed: bool,
@@ -1400,7 +1400,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn collapse_all_survives_a_new_query_and_opens_the_selected_page(
+    fn collapse_all_applies_to_current_results_and_a_new_search_opens_all_pages(
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-collapse", cx);
@@ -1423,10 +1423,15 @@ mod tests {
             viewer.select_match(1, cx);
         });
         cx.run_until_parked();
-        assert!(cx.debug_bounds("search-hit-0").is_none());
+        assert!(cx.read(|cx| !view.read(cx).found().unwrap().folded.collapsed));
+        assert!(cx.debug_bounds("search-hit-0").is_some());
         assert!(cx.debug_bounds("search-hit-1").is_some());
         toggle(cx);
+        assert!(cx.debug_bounds("search-hit-0").is_none());
+        assert!(cx.debug_bounds("search-hit-1").is_none());
+        toggle(cx);
         assert!(cx.debug_bounds("search-hit-0").is_some());
+        assert!(cx.debug_bounds("search-hit-1").is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 

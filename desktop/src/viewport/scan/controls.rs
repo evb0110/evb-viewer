@@ -348,26 +348,6 @@ fn apply_scope_menu_entries(is_multi: bool, strings: &Strings) -> Vec<MenuEntry<
         .collect()
 }
 
-/// Whether `own` produces a split page under `options` and `record`.
-fn page_is_effectively_split(
-    options: &Options,
-    own: &PageOverride,
-    record: Option<&PageRecord>,
-    shown_split: bool,
-) -> bool {
-    match own.layout_override {
-        PageLayout::Spread | PageLayout::KeepLeft | PageLayout::KeepRight => true,
-        PageLayout::Single => false,
-        PageLayout::Auto => match options.layout_mode {
-            LayoutMode::ForceTwoPage => true,
-            LayoutMode::ForceSingle => false,
-            LayoutMode::Auto => record.map_or(shown_split, |r| {
-                r.layout == Layout::Spread || r.cut.is_some()
-            }),
-        },
-    }
-}
-
 /// Concise human-readable names of per-page fields that differ from document defaults.
 fn page_changed_fields(
     options: &Options,
@@ -4606,7 +4586,12 @@ impl Viewer {
             .zip(scope_overrides.iter())
             .filter(|&(&p, own)| {
                 let rec = records.as_deref().and_then(|r| r.page(p));
-                page_is_effectively_split(options, own, rec, shown_split_page == Some(p))
+                crate::scan::findings::uses_halves(
+                    options.layout_mode,
+                    own,
+                    rec,
+                    shown_split_page == Some(p),
+                )
             })
             .map(|(_, own)| own.manual_split)
             .collect();

@@ -273,7 +273,7 @@ impl Viewer {
                 }
             }
         }
-        if let Some(x) = self.scan_cutter_x(Some(shown), page, self.scan_page_record(cx).as_ref()) {
+        if let Some(x) = self.scan_cutter_x(options.layout_mode, Some(shown), page, cx) {
             places.push((Target::Cutter, Place::Line(x)));
         }
         if !self.scan.zone_editing || options.preserve_original_quality {
@@ -553,9 +553,12 @@ impl Viewer {
     fn scan_nudge_cutter(&mut self, dx: f64, cx: &mut Context<Self>) {
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
-        let record = self.scan_page_record(cx);
-        let Some(from) = self.scan_cutter_x(self.scan_current_preview(cx), &page, record.as_ref())
-        else {
+        let Some(from) = self.scan_cutter_x(
+            options.layout_mode,
+            self.scan_current_preview(cx),
+            &page,
+            cx,
+        ) else {
             return;
         };
         let sign = if self.scan_showing_original(&options) {

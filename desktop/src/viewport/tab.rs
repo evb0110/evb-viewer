@@ -3264,7 +3264,7 @@ impl Viewer {
         let pages = (panel == Panel::Pages).then(|| {
             self.sync_sidebar_numbering(window, cx);
             (
-                self.rail_element(column, cx),
+                self.rail_element(column, window, cx),
                 self.number_pages_footer(numbering_open, column, cx),
             )
         });
@@ -5874,7 +5874,7 @@ pub(super) mod tests {
                 let target = viewer.document.as_ref().map(|doc| doc.id);
                 viewer.dispatch(
                     Action::InsertPagesAfter,
-                    crate::shell::commands::Origin::Menu,
+                    crate::shell::commands::Origin::Platform,
                     target,
                     window,
                     cx,

@@ -4,9 +4,9 @@ fn request(id: &str, message: &Message, wait: Duration) -> io::Result<UnixStream
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(fsio::invalid("invalid instance identity"));
     }
-    let mut stream = connect(&activation_path(id), TIMEOUT)?;
+    let mut stream = connect(&activation_path(id), COMBINE_TIMEOUT)?;
     // Both limits before the request: macOS refuses them on a socket whose peer has answered and closed.
-    stream.set_write_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(COMBINE_TIMEOUT))?;
     stream.set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
     stream.write_all(b"EVB1")?;
     write(&mut stream, message)?;
@@ -14,7 +14,7 @@ fn request(id: &str, message: &Message, wait: Duration) -> io::Result<UnixStream
 }
 
 pub(crate) fn probe(id: &str) -> io::Result<Status> {
-    let status: Status = read(&mut request(id, &Message::Probe, TIMEOUT)?)?;
+    let status: Status = read(&mut request(id, &Message::Probe, COMBINE_TIMEOUT)?)?;
     if status.owner.id != id {
         return Err(fsio::invalid("another owner"));
     }
@@ -36,7 +36,7 @@ impl Peer {
         if read::<bool>(&mut request(
             &self.id,
             &Message::Confirm(self.clone()),
-            TIMEOUT,
+            COMBINE_TIMEOUT,
         )?)? && fs::read_to_string(profile.join("native-usable"))? == self.receipt()
             && fs::read_to_string(profile.join("native-instance"))? == self.id
             && probe(&self.id)?.owner == *self
