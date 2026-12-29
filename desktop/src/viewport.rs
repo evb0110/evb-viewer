@@ -12462,8 +12462,8 @@ mod tests {
                 "main view must not treat the disk JPEG as sharp"
             );
             assert!(
-                waiting_frame.images.is_empty(),
-                "main view must not settle on the disk JPEG"
+                matches!(&waiting_frame.images[..], [(_, shown, _)] if Arc::ptr_eq(shown, &disk_img)),
+                "the page list's picture lies on the sheet until the sharp one is there"
             );
             // A real non-preview engine request goes out for sharp pixels, while no duplicate
             // rail request is emitted and the page list keeps showing the disk preview.
