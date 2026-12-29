@@ -1325,7 +1325,7 @@ impl Review {
         let mode = options.layout_mode;
         let fold = |page: &PageOverride, record: &super::job::PageRecord| {
             if record.rotation != page.rotation_degrees
-                || !super::findings::uses_halves(mode, page, record)
+                || !super::findings::uses_halves(mode, page, Some(record), false)
             {
                 return None;
             }
