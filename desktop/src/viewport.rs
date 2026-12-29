@@ -5587,122 +5587,68 @@ impl Viewer {
                 }
                 continue;
             }
-            let already_sharp = summary.has_painted_same_raster;
-            if suppress_missing && !already_sharp {
-                frame.missing += page_keys.len();
-                frame.suppressed_pages.push(page.page);
-                continue;
-            }
-            let damaged = document.tiles.damaged(&probe) || damaged_pictures.contains(&probe.page);
-            enum Resolved {
-                Complete(Vec<(TileKey, Arc<RenderImage>)>),
-                StandIns(Vec<(TileKey, Arc<RenderImage>)>),
-                Shell,
-            }
-            let resolved = match document
-                .tiles
-                .reveal_page_with_summary(&probe, &page_keys, &summary)
-            {
-                PageReveal::Complete(sharp) => Resolved::Complete(
-                    sharp
-                        .into_iter()
-                        .map(|(k, img)| (k.clone(), img.clone()))
-                        .collect(),
-                ),
-                PageReveal::StandIns(stand_ins) => {
-                    if suppress_missing {
-                        frame.missing += page_keys.len();
-                        frame.suppressed_pages.push(page.page);
-                        continue;
-                    }
-                    if self.zoom_waiting_sharp
-                        && stand_ins.iter().any(|(k, _)| !k.same_raster(&probe))
-                    {
-                        Resolved::Shell
-                    } else {
-                        Resolved::StandIns(
-                            stand_ins
-                                .into_iter()
-                                .map(|(k, i)| (k.clone(), i.clone()))
-                                .collect(),
-                        )
-                    }
+            let mut settled = false;
+            let mut partial = false;
+            match document.tiles.reveal_page_with_summary(
+                &probe,
+                &page_keys,
+                &summary,
+                suppress_missing,
+                self.zoom_waiting_sharp,
+            ) {
+                PageReveal::Suppressed => {
+                    frame.missing += page_keys.len();
+                    frame.suppressed_pages.push(page.page);
+                    continue;
                 }
-                PageReveal::Shell => {
-                    if suppress_missing {
-                        frame.missing += page_keys.len();
-                        frame.suppressed_pages.push(page.page);
-                        continue;
-                    }
-                    Resolved::Shell
-                }
-            };
-            match resolved {
-                Resolved::Complete(sharp) => {
+                PageReveal::Complete(sharp) => {
                     frame.missing += page_keys.len() - sharp.len();
-                    if !already_sharp && !sharp.is_empty() {
-                        document.tiles.counts.partial_visible_tile_frames += 1;
-                    }
+                    partial = !summary.has_painted_same_raster && !sharp.is_empty();
                     if count_rows {
                         frame.counts.painted_rows += summary.ready_rows;
                     }
-                    if damaged {
-                        frame.damaged.push((probe.page, page_bounds));
-                    }
-                    if sharp.iter().any(|(key, _)| key.revision == probe.revision) {
-                        document.page_settled(probe.page, generation);
-                    }
                     let mut painted_rects = Vec::with_capacity(sharp.len());
                     for (key, image) in sharp {
+                        settled = settled || key.revision == probe.revision;
                         let [tx, ty, tw, th] = key.rect.map(f64::from);
                         let rect = to_logical(x + tx, y + ty, tw, th);
                         painted_rects.push(rect);
-                        frame.images.push((rect, image, Some(key)));
+                        frame.images.push((rect, image.clone(), Some(key.clone())));
                     }
                     merge_painted_rects(&mut painted_rects);
                     frame.painted_clips.push((page.page, painted_rects));
                 }
-                Resolved::StandIns(stand_ins) => {
+                PageReveal::StandIns(stand_ins) => {
                     frame.missing += page_keys.len();
-                    if damaged {
-                        frame.damaged.push((probe.page, page_bounds));
-                    }
-                    if stand_ins
-                        .iter()
-                        .any(|(key, _)| key.revision == probe.revision)
-                    {
-                        document.page_settled(probe.page, generation);
-                    }
                     for (key, image) in stand_ins {
+                        settled = settled || key.revision == probe.revision;
                         let delta_rot = (360 + page.rotation - key.rotation) % 360;
                         let (rect, (rw, rh)) = tiles::rotate_rect(key.rect, key.raster, delta_rot);
                         let sx = f64::from(page.raster.0) / f64::from(rw.max(1));
                         let sy = f64::from(page.raster.1) / f64::from(rh.max(1));
                         let [tx, ty, tw, th] = rect.map(f64::from);
                         let painted_image = if delta_rot == 0 {
-                            image
+                            image.clone()
                         } else {
                             let cache_key = (key.clone(), delta_rot);
                             document
                                 .rotated_stand_ins
                                 .entry(cache_key)
                                 .or_insert_with(|| {
-                                    rotate_render_image(&image, delta_rot).unwrap_or(image)
+                                    rotate_render_image(image, delta_rot)
+                                        .unwrap_or_else(|| image.clone())
                                 })
                                 .clone()
                         };
                         frame.images.push((
                             to_logical(x + tx * sx, y + ty * sy, tw * sx, th * sy),
                             painted_image,
-                            Some(key),
+                            Some(key.clone()),
                         ));
                     }
                 }
-                Resolved::Shell => {
+                PageReveal::Shell => {
                     frame.missing += page_keys.len();
-                    if damaged {
-                        frame.damaged.push((probe.page, page_bounds));
-                    }
                     let label: gpui::SharedString = document
                         .labels
                         .label(page.page)
@@ -5710,6 +5656,15 @@ impl Viewer {
                         .into();
                     frame.shell_labels.push((page_bounds, label));
                 }
+            }
+            if document.tiles.damaged(&probe) || damaged_pictures.contains(&probe.page) {
+                frame.damaged.push((probe.page, page_bounds));
+            }
+            if partial {
+                document.tiles.counts.partial_visible_tile_frames += 1;
+            }
+            if settled {
+                document.page_settled(probe.page, generation);
             }
         }
         if all_complete && !pressed {
