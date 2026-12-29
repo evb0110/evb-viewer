@@ -762,6 +762,7 @@ fn loss_message(loss: &Lost, strings: &Strings) -> String {
         Lost::Visibility => strings.text("pageOps.visibilityDisabled").to_owned(),
         Lost::Keystroke => strings.text("pageOps.keystrokeDisabled").to_owned(),
         Lost::Field => strings.text("pageOps.fieldDetached").to_owned(),
+        Lost::Tags => strings.text("pageOps.tagsRemoved").to_owned(),
         Lost::Import => strings.text("pageOps.importDisabled").to_owned(),
     }
 }
@@ -1244,7 +1245,9 @@ impl Viewer {
             .unwrap_or_default()
             .to_string_lossy();
         let stem = if let Some(layout) = layout {
-            let key = if layout.print.layout != crate::layout::ViewMode::Single {
+            let key = if layout.print.layout != crate::layout::ViewMode::Single
+                && layout.direction != output::Direction::Ttb
+            {
                 "print.layoutFacing"
             } else if layout.imposed() || layout.marks {
                 "print.layoutLabel"
@@ -1476,6 +1479,9 @@ impl Viewer {
                         ));
                         detail = message.detail;
                         let retry = match format {
+                            output::Format::Pdf if layout.is_some_and(|l| l.combine) => {
+                                Action::CombinePages
+                            }
                             output::Format::Pdf if layout.is_some() => Action::ExportPdf,
                             output::Format::Pdf => Action::ConvertDjvu,
                             output::Format::MultipageTiff => Action::ExportTiff,

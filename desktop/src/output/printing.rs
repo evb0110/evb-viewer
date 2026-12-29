@@ -273,10 +273,33 @@ impl Paper {
     }
 }
 
+/// The order of two pages on one sheet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Direction {
+    #[default]
+    Ltr,
+    Rtl,
+    /// The first page above the second.
+    Ttb,
+}
+
+impl Direction {
+    /// The engine's name for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ltr => "ltr",
+            Self::Rtl => "rtl",
+            Self::Ttb => "ttb",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct PdfLayout {
+    /// Chosen in Combine Two Pages into One.
+    pub combine: bool,
     pub print: Print,
-    pub rtl: bool,
+    pub direction: Direction,
     pub paper: Paper,
     pub marks: bool,
     pub extras: super::ExtractOptions,
@@ -285,7 +308,7 @@ pub struct PdfLayout {
 
 impl PdfLayout {
     pub fn groups(self, count: usize) -> grouping::Groups {
-        grouping::Groups::new(count, self.print.layout, self.rtl)
+        grouping::Groups::new(count, self.print.layout, self.direction == Direction::Rtl)
     }
     pub fn rewrites(self, count: usize, total: u32) -> bool {
         self.imposed() || self.marks || self.extras.requires_extraction(count, total)
@@ -296,7 +319,8 @@ impl PdfLayout {
     fn payload(self) -> Value {
         let (mode, orientation) = self.print.names();
         let target = self.paper.target();
-        json!({"choice":"all","viewMode":mode,"direction":if self.rtl{"rtl"}else{"ltr"},"orientation":orientation,"target":target})
+        let direction = self.direction.name();
+        json!({"choice":"all","viewMode":mode,"direction":direction,"orientation":orientation,"target":target})
     }
 }
 
@@ -466,7 +490,13 @@ impl Export {
             ),
             Err(e) if stop.stopped() || e.code == "cancelled" => super::Outcome::Cancelled,
             Err(e) => super::Outcome::Warning(super::OutputNotice::plain(if e.code == "omitted" {
-                strings.text("print.missing").replace("{page}", &e.message)
+                strings
+                    .text(if layout.combine {
+                        "print.missingCombined"
+                    } else {
+                        "print.missing"
+                    })
+                    .replace("{page}", &e.message)
             } else {
                 e.message
             })),
@@ -794,7 +824,7 @@ mod tests {
         };
         let mut layout = PdfLayout::default();
         layout.print.layout = ViewMode::Facing;
-        layout.rtl = true;
+        layout.direction = Direction::Rtl;
         let (count, pages, _, image) = request()
             .preview_pdf(
                 &source,

@@ -130,6 +130,11 @@ pub enum PageOp {
         pages: Vec<u32>,
         instructions: Vec<EqualizePage>,
     },
+    /// Each page becomes two, the half read first in front.
+    Split {
+        pages: Vec<u32>,
+        direction: crate::output::Direction,
+    },
 }
 
 impl PageOp {
@@ -143,6 +148,7 @@ impl PageOp {
             Self::Crop { .. } => "crop",
             Self::RemoveCrop { .. } => "removeCrop",
             Self::EqualizeSizes { .. } => "equalizeSizes",
+            Self::Split { .. } => "split",
         }
     }
 
@@ -154,7 +160,8 @@ impl PageOp {
             | Self::Move { pages, .. }
             | Self::Crop { pages, .. }
             | Self::RemoveCrop { pages }
-            | Self::EqualizeSizes { pages, .. } => pages,
+            | Self::EqualizeSizes { pages, .. }
+            | Self::Split { pages, .. } => pages,
             Self::Insert { .. } | Self::Blank { .. } => &[],
         }
     }
@@ -677,6 +684,14 @@ fn jobs(
                     "payload": { "pages": items },
                 }
             });
+            (vec![job], Vec::new(), map)
+        }
+        PageOp::Split { pages, direction } => {
+            let map = PageMap::split(count, pages).map_err(map_error)?;
+            let job = json!({"kind": "pdf-operation", "options": {
+                "operation": "splitPagesInTwo",
+                "payload": {"pages": pages, "direction": direction.name()},
+            }});
             (vec![job], Vec::new(), map)
         }
     })

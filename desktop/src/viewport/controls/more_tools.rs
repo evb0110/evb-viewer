@@ -616,6 +616,8 @@ impl Viewer {
                 page_command(Action::RotatePagesClockwise),
                 page_command(Action::RotatePagesCounterclockwise),
                 check(reader(Command::Crop), "toolbar.crop"),
+                plain(Action::SplitPages, "menu.splitPages"),
+                plain(Action::CombinePages, "menu.combineTwoPages"),
                 plain(Action::NumberPages, "pageNumbering.numberPages"),
                 page_command(Action::ExtractPages),
                 plain(Action::DeletePages, "menu.deleteSelectedPages"),

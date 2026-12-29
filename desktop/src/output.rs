@@ -11,7 +11,7 @@ mod printing;
 mod publication;
 #[cfg(test)]
 pub use printing::Warning;
-pub use printing::{Orientation, Paper, PdfLayout, Prepared, Print};
+pub use printing::{Direction, Orientation, Paper, PdfLayout, Prepared, Print};
 #[cfg(test)]
 pub(crate) use publication::tests::{Cut, Interrupted, displaced_original, recover};
 pub(crate) use publication::{ExportReceipt, Recovered, pending, settle};

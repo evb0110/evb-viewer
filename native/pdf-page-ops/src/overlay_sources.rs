@@ -152,7 +152,7 @@ fn append_overlay_pages(
             ))
         })
         .collect::<Result<_>>()?;
-    let remap = split_destination_mapper(source, &pages);
+    let remap = split_destination_mapper(source, &pages, SplitCatalog::Assembly);
     let mut copied = HashMap::new();
     let mut omitted = Vec::new();
     for &(source_id, target_id, instruction, _) in pages.iter().filter(|p| !p.2.link_only) {

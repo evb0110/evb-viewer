@@ -239,6 +239,8 @@ impl Viewer {
         match action {
             Reader(Command::Print | Command::ExportDocx | Command::Crop)
             | ExportPdf
+            | SplitPages
+            | CombinePages
             | ExportImages
             | ExportTiff
             | ConvertDjvu
@@ -338,6 +340,7 @@ impl Viewer {
             row(RotatePagesClockwise, focus),
             row(RotatePagesCounterclockwise, focus),
             row(Reader(Command::Crop), focus),
+            row(SplitPages, focus),
             ui::MenuEntry::Separator,
             row(InsertPagesBefore, focus),
             row(InsertPagesAfter, focus),
@@ -424,6 +427,7 @@ impl Viewer {
             PageOp::Delete { pages } => Some(("pageOps.deletedDone", pages.len())),
             PageOp::Move { pages, .. } => Some(("pageOps.movedDone", pages.len())),
             PageOp::Rotate { pages, .. } => Some(("pageOps.rotatedDone", pages.len())),
+            PageOp::Split { pages, .. } => Some(("pageOps.splitDone", pages.len())),
             _ => None,
         };
         let blank = match &op {
@@ -678,6 +682,7 @@ impl Viewer {
                     "crop" => "errors.pageOps.crop",
                     "removeCrop" => "errors.pageOps.removeCrop",
                     "equalizeSizes" => "errors.pageOps.equalizeSizes",
+                    "split" => "errors.pageOps.split",
                     _ => "errors.pageOps.extract",
                 }),
                 Some(detail),

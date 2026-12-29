@@ -1669,8 +1669,14 @@ export default {
             'Auf Seite {page} kann ein Feld oder eine Markierung nicht angezeigt werden. Lassen Sie die Datei bearbeitbar oder wählen Sie andere Seiten.',
         marks: 'Markierungen und Felder',
         printable: 'Druckbare Darstellungen',
+        topToBottom: 'Von oben nach unten',
+        split: 'Teilen',
+        splitSummary: '{count} von {total} Seiten werden in zwei geteilt.',
+        splitNone: 'Keine Doppelseiten gefunden. Um Seiten trotzdem zu teilen, wählen Sie sie oben aus.',
+        missingCombined: 'Auf Seite {page} kann ein Feld oder eine Markierung nicht angezeigt werden. Wählen Sie andere Seiten.',
+        firstPageSingle: 'Erste Seite einzeln lassen',
         composedNote:
-            'Nicht druckbare Markierungen, Kommentare und Antworten, Links, Lesezeichen, Anhänge, interaktive Formularfelder und Signaturen entfallen. Ausgeblendete Ebenen können erhalten bleiben.',
+            'Nicht druckbare Markierungen, Kommentare und Antworten, Links, Lesezeichen, Anhänge, interaktive Formularfelder, Signaturen und Tags für Screenreader entfallen. Ausgeblendete Ebenen können erhalten bleiben.',
         sourcePages: 'Seiten {left} und {right}',
         sheet: 'Blatt {page} von {total}',
         tryPreview: 'Erneut versuchen',
@@ -1803,6 +1809,8 @@ export default {
         navigateForward: 'Vorwärts',
         insertPages: 'Seiten einfügen...',
         equalizePageSizes: 'Seiten auf gleiche Größe bringen...',
+        splitPages: 'Seiten in zwei teilen...',
+        combineTwoPages: 'Zwei Seiten zu einer zusammenfügen...',
         view: 'Ansicht',
         zoomIn: 'Vergrößern',
         zoomOut: 'Verkleinern',
@@ -2527,6 +2535,7 @@ export default {
         rewrittenSignatures: 'Digitale Signaturen des Originals gelten nicht für diese neue PDF-Datei.',
         signatureRemoved: 'Digitale Signaturen wurden entfernt. Prüfen Sie die Originale.',
         xfaRemoved: 'XFA wurde entfernt. Prüfen Sie die verbleibenden Formularfelder.',
+        tagsRemoved: 'Tags für Screenreader wurden entfernt.',
         scriptDisabled: 'Einige Dokumentskripte wurden deaktiviert.',
         visibilityDisabled: 'Einige Aktionen zur Feldsichtbarkeit wurden deaktiviert.',
         keystrokeDisabled: 'Einige Eingabefilter wurden deaktiviert.',
@@ -2586,6 +2595,10 @@ export default {
         rotatedDone: plural({
             one: '{count} Seite gedreht',
             other: '{count} Seiten gedreht',
+        }),
+        splitDone: plural({
+            one: '{count} Seite geteilt',
+            other: '{count} Seiten geteilt',
         }),
     },
     activity: {
@@ -3230,6 +3243,7 @@ export default {
             reorder: 'Seiten konnten nicht verschoben werden',
             crop: 'Seiten konnten nicht zugeschnitten werden',
             removeCrop: 'Zuschnitt konnte nicht entfernt werden',
+            split: 'Seiten konnten nicht geteilt werden',
             equalizeSizes: 'Seitengröße konnte nicht angepasst werden',
         },
         annotation: {

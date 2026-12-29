@@ -9,10 +9,11 @@ use crate::{
     layout::ViewMode,
     ocr::chooser,
     output::{
-        Conversion, Export, Format, Orientation, Paper, PdfLayout, Print,
+        Conversion, Direction, Export, Format, Orientation, Paper, PdfLayout, Print,
         djvu_convert::{self, DjvuConvertInfo, PageMetric, SizeEstimate, SourceEstimate},
     },
     page_range,
+    pilot_edit::PageOp,
     shell::{catalog::Strings, settings::Settings, theme::Theme},
     ui::{
         self, Badge, BadgeSize, BadgeTone, BadgeVariant, CaretSide, Checkbox, CheckboxSize,
@@ -93,6 +94,7 @@ enum Row {
     Orientation,
     Paper,
     Order,
+    FirstSingle,
     Marks,
     Attachments,
     Metadata,
@@ -128,12 +130,14 @@ enum Target {
     ExportPdf,
     File(Format),
     Print(Print),
+    /// The open document, in place.
+    Split,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Setting {
     Layout(ViewMode),
-    Order(bool),
+    Order(Direction),
     Size(Paper),
     Turn(Orientation),
     Marks(bool),
@@ -157,17 +161,22 @@ struct PdfSelect {
     _sub: gpui::Subscription,
 }
 impl PdfSelect {
-    fn new(row: Row, cx: &mut Context<Viewer>) -> Self {
+    fn new(row: Row, stacked: bool, cx: &mut Context<Viewer>) -> Self {
         let s = &cx.global::<Settings>().active.strings;
         let option = |setting, key| SelectOption::new(setting, s.text(key).to_owned());
         let options = match row {
             Row::Layout => LAYOUTS
                 .map(|v| option(Setting::Layout(v), layout_key(v)))
                 .to_vec(),
-            Row::Order => vec![
-                option(Setting::Order(false), "scanCleanup.layout.leftToRight"),
-                option(Setting::Order(true), "scanCleanup.layout.rightToLeft"),
-            ],
+            Row::Order => [
+                (Direction::Ltr, "scanCleanup.layout.leftToRight"),
+                (Direction::Rtl, "scanCleanup.layout.rightToLeft"),
+                (Direction::Ttb, "print.topToBottom"),
+            ]
+            .into_iter()
+            .take(if stacked { 3 } else { 2 })
+            .map(|(v, key)| option(Setting::Order(v), key))
+            .collect(),
             Row::Paper => Paper::ALL
                 .map(|v| {
                     SelectOption::new(
@@ -204,7 +213,7 @@ impl PdfSelect {
             };
             match event.0 {
                 Setting::Layout(mode) => d.layout.print.layout = mode,
-                Setting::Order(rtl) => d.layout.rtl = rtl,
+                Setting::Order(direction) => d.layout.direction = direction,
                 Setting::Size(paper) => d.layout.paper = paper,
                 Setting::Turn(turn) => d.layout.print.orientation = turn,
                 Setting::Marks(marks) => d.layout.marks = marks,
@@ -224,7 +233,7 @@ impl PdfSelect {
     fn sync(&self, l: PdfLayout, cx: &mut App) {
         let value = match self.row {
             Row::Layout => Setting::Layout(l.print.layout),
-            Row::Order => Setting::Order(l.rtl),
+            Row::Order => Setting::Order(l.direction),
             Row::Paper => Setting::Size(l.paper),
             Row::Orientation => Setting::Turn(l.print.orientation),
             Row::Marks => Setting::Marks(l.imposed() || l.marks),
@@ -254,6 +263,8 @@ type Preview = Result<
 >;
 pub(super) struct OutputDialog {
     selects: Vec<PdfSelect>,
+    /// Each page's width and height as shown, for Split.
+    sizes: Vec<(f64, f64)>,
     extras: (bool, bool),
     layout: crate::output::PdfLayout,
     sheet: u32,
@@ -386,12 +397,22 @@ impl OutputDialog {
         if matches!(self.target, Target::File(Format::Pdf)) {
             rows.extend([Row::Conversion, Row::AdvancedRaster]);
         }
-        rows.extend([Row::All, Row::Current]);
+        rows.push(Row::All);
+        if !self.layout.combine {
+            rows.push(Row::Current);
+        }
         if !self.selection.is_empty() {
             rows.push(Row::Selected);
         }
         rows.push(Row::Range);
         match self.target {
+            Target::ExportPdf if self.layout.combine => {
+                rows.extend([Row::Order, Row::FirstSingle]);
+                if self.retry_preview() {
+                    rows.push(Row::Retry);
+                }
+                rows.extend([Row::Previous, Row::Next]);
+            }
             Target::ExportPdf => {
                 rows.push(Row::Layout);
                 if self.layout.print.layout != ViewMode::Single {
@@ -417,6 +438,7 @@ impl OutputDialog {
                 }
                 rows.extend([Row::Previous, Row::Next, Row::PrintLayout]);
             }
+            Target::Split => rows.push(Row::Order),
             Target::File(Format::Pdf) => rows.push(Row::Bookmarks),
             Target::Docx | Target::File(Format::MultipageTiff) => {}
             Target::Print(_) => rows.extend([Row::Layout, Row::Orientation]),
@@ -433,6 +455,8 @@ impl OutputDialog {
     fn title(&self) -> &'static str {
         match self.target {
             Target::Docx => "toolbar.exportDocx",
+            Target::ExportPdf if self.layout.combine => "menu.combineTwoPages",
+            Target::Split => "menu.splitPages",
             Target::ExportPdf => "print.exportPdf",
             Target::File(Format::Pdf) => "djvu.convertDialog.title",
             Target::File(Format::MultipageTiff) => "dialogs.exportMultiPageTiff",
@@ -482,6 +506,7 @@ impl OutputDialog {
             Row::Layout => s.text("print.layoutLabel").to_owned(),
             Row::Orientation => s.text("print.orientationLabel").to_owned(),
             Row::Order => s.text("scanCleanup.layout.readingOrder").to_owned(),
+            Row::FirstSingle => s.text("print.firstPageSingle").to_owned(),
             Row::Paper => s.text("print.size").to_owned(),
             Row::Attachments => s.text("pageOps.extractOmitAttachments").to_owned(),
             Row::Metadata => s.text("pageOps.extractOmitMetadata").to_owned(),
@@ -500,6 +525,7 @@ impl OutputDialog {
                     Target::File(Format::MultipageTiff) => "export.exportTiffAction",
                     Target::File(Format::Pdf) => "common.convert",
                     Target::Print(_) => "print.action",
+                    Target::Split => "print.split",
                     Target::File(_) => "export.exportImagesAction",
                 })
                 .to_owned(),
@@ -511,6 +537,17 @@ impl OutputDialog {
         match self.scope {
             Row::Current => Some(vec![self.current]),
             Row::Selected => Some(self.selection.clone()),
+            // All leaves single pages, such as the cover, whole.
+            Row::All if self.target == Target::Split => Some(
+                (1..)
+                    .zip(&self.sizes)
+                    .filter(|(_, (width, height))| match self.layout.direction {
+                        Direction::Ttb => height > width,
+                        _ => width > height,
+                    })
+                    .map(|(page, _)| page)
+                    .collect(),
+            ),
             Row::All if self.total as usize <= MAX_MATERIALIZED_PAGES => {
                 Some((1..=self.total).collect())
             }
@@ -687,6 +724,17 @@ impl OutputDialog {
     }
 
     fn export_summary(&self, s: &Strings, cx: &App) -> String {
+        if self.target == Target::Split
+            && let Some(pages) = self.pages(cx)
+        {
+            return if pages.is_empty() {
+                s.text("print.splitNone").to_owned()
+            } else {
+                s.text("print.splitSummary")
+                    .replace("{count}", &s.format_uint(pages.len() as u64))
+                    .replace("{total}", &s.format_uint(u64::from(self.total)))
+            };
+        }
         match self.scope {
             Row::All => s
                 .text("export.summaryAll")
@@ -716,14 +764,15 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let targets = self.command_targets(action, crate::shell::commands::Origin::Toolbar, None);
-        self.open_output_on(action, targets, window, cx);
+        self.open_output_on(action, targets, false, window, cx);
     }
 
-    /// `open_output` with the resolved `targets` for this command.
+    /// `open_output` with the resolved `targets` for this command, `named` by a page's own menu.
     pub(in crate::viewport) fn open_output_on(
         &mut self,
         action: Action,
         targets: Targets,
+        named: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -735,7 +784,7 @@ impl Viewer {
             Action::Reader(Command::ExportDocx) => Target::Docx,
             Action::ExportTiff => Target::File(Format::MultipageTiff),
             Action::ExportImages => Target::File(Format::Png),
-            Action::ExportPdf => {
+            Action::ExportPdf | Action::CombinePages => {
                 if matches!(
                     self.document.as_ref().map(|doc| &doc.source),
                     Some(super::Source::Djvu(_))
@@ -745,6 +794,7 @@ impl Viewer {
                 Target::ExportPdf
             }
             Action::ConvertDjvu => Target::File(Format::Pdf),
+            Action::SplitPages => Target::Split,
             _ => return,
         };
         let total = self.pages().len() as u32;
@@ -762,6 +812,18 @@ impl Viewer {
             .filter(|page| *page <= total)
             .collect();
         let print = matches!(target, Target::Print(_));
+        let mut layout = crate::output::PdfLayout::default();
+        if action == Action::CombinePages {
+            layout.combine = true;
+            layout.print.layout = match self.view_mode {
+                ViewMode::FacingFirstSingle => ViewMode::FacingFirstSingle,
+                _ => ViewMode::Facing,
+            };
+        }
+        let split = target == Target::Split;
+        if (layout.combine || split) && self.right_to_left() {
+            layout.direction = Direction::Rtl;
+        }
         let label = cx
             .global::<Settings>()
             .active
@@ -800,11 +862,14 @@ impl Viewer {
             viewer.refresh_pdf(false, cx);
             cx.notify()
         });
-        let scope = if matches!(target, Target::File(Format::Pdf)) || selection.is_empty() {
-            Row::All
-        } else {
-            Row::Selected
-        };
+        // One picked page may be only where the reader looks. Several are a choice.
+        let whole_book = (layout.combine || split) && !named && selection.len() < 2;
+        let scope =
+            if whole_book || matches!(target, Target::File(Format::Pdf)) || selection.is_empty() {
+                Row::All
+            } else {
+                Row::Selected
+            };
         let (fallback_source_dpi, has_bookmarks, fallback_page_metrics) =
             match self.document.as_ref() {
                 Some(doc) => match &doc.source {
@@ -852,26 +917,33 @@ impl Viewer {
             format!("{printed} · {physical}")
         };
         let dialog = OutputDialog {
-            selects: if target == Target::ExportPdf {
-                [
+            selects: match target {
+                Target::ExportPdf => &[
                     Row::Layout,
                     Row::Order,
                     Row::Paper,
                     Row::Orientation,
                     Row::Marks,
-                ]
-                .map(|row| PdfSelect::new(row, cx))
-                .into_iter()
-                .collect()
-            } else {
-                vec![]
-            },
+                ][..],
+                Target::Split => &[Row::Order],
+                _ => &[],
+            }
+            .iter()
+            .map(|&row| PdfSelect::new(row, layout.combine || split, cx))
+            .collect(),
+            sizes: self
+                .document
+                .iter()
+                .filter(|_| split)
+                .flat_map(|doc| &doc.pages)
+                .map(|page| page.turned_size(0))
+                .collect(),
             extras: self
                 .document
                 .as_ref()
                 .and_then(|doc| doc.document_extras())
                 .unwrap_or((true, true)),
-            layout: Default::default(),
+            layout,
             sheet: 1,
             picture: Kept::new(),
             frozen: Default::default(),
@@ -913,7 +985,7 @@ impl Viewer {
         }
         if target == Target::File(Format::Pdf) {
             self.start_djvu_info_load(cx);
-        } else if target == Target::ExportPdf {
+        } else {
             self.refresh_pdf(false, cx);
         }
     }
@@ -1057,6 +1129,9 @@ impl Viewer {
             return;
         };
         if d.target != Target::ExportPdf {
+            for select in &d.selects {
+                select.sync(d.layout, cx);
+            }
             return;
         }
         if d.frozen.0 != revision {
@@ -1456,6 +1531,12 @@ impl Viewer {
                     return;
                 }
                 Row::Paper | Row::Order | Row::Marks => return,
+                Row::FirstSingle => {
+                    d.layout.print.layout = match d.layout.print.layout {
+                        ViewMode::FacingFirstSingle => ViewMode::Facing,
+                        _ => ViewMode::FacingFirstSingle,
+                    }
+                }
                 Row::Attachments => {
                     d.layout.extras.include_attachments = !d.layout.extras.include_attachments
                 }
@@ -1471,7 +1552,7 @@ impl Viewer {
                         cx.notify();
                         return;
                     }
-                    let Some(pages) = d.pages(cx) else {
+                    let Some(pages) = d.pages(cx).filter(|pages| !pages.is_empty()) else {
                         if d.scope == Row::Range {
                             d.range_touched = true;
                             window.focus(&d.field.focus_handle(cx), cx);
@@ -1485,7 +1566,7 @@ impl Viewer {
                         d.conversion
                     };
                     let (target, bookmarks) = (d.target, d.bookmarks && d.has_bookmarks);
-                    let generation = d.generation;
+                    let (generation, direction) = (d.generation, d.layout.direction);
                     if target == Target::ExportPdf {
                         let key = d.request(revision, pages);
                         if blocked || !d.accepts(&key) {
@@ -1551,6 +1632,13 @@ impl Viewer {
                         ),
                         Target::Print(print) => {
                             self.start_print(print, pages, generation, window, cx)
+                        }
+                        Target::Split => {
+                            let pages = pages.into_iter().map(|page| page - 1).collect();
+                            self.after_note(window, cx, move |viewer, _, cx| {
+                                let op = PageOp::Split { pages, direction };
+                                viewer.run_page_op(op, generation, cx);
+                            })
                         }
                         Target::ExportPdf => unreachable!(),
                     }
@@ -1651,7 +1739,8 @@ impl Viewer {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
         let s = settings.active.strings.clone();
-        let title = if d.target == Target::ExportPdf {
+        let split = d.target == Target::Split;
+        let title = if split || d.target == Target::ExportPdf {
             s.text(d.title()).trim_end_matches(['…', '.']).to_owned()
         } else {
             s.text(d.title()).to_owned()
@@ -1664,7 +1753,9 @@ impl Viewer {
         let conversion_allowed =
             djvu_source.is_none_or(|source| djvu_convert::preset_allowed(source, d.conversion));
         let djvu_ready = !djvu || d.djvu_info.current().is_some_and(Result::is_ok);
-        let can_apply = selected_pages.is_some() && conversion_allowed && djvu_ready;
+        let can_apply = selected_pages.as_ref().is_some_and(|p| !p.is_empty())
+            && conversion_allowed
+            && djvu_ready;
         let show_range_error = if pdf {
             selected_pages.is_none()
         } else {
@@ -1870,7 +1961,7 @@ impl Viewer {
         let cursor = active_row.and_then(|active| scope_rows.iter().position(|row| *row == active));
         let mut scope = ui::RadioGroup::new(
             "output-scope-group",
-            s.text(if print {
+            s.text(if print || split || d.layout.combine {
                 "print.scopeLabel"
             } else {
                 "export.scopeLabel"
@@ -2210,6 +2301,40 @@ impl Viewer {
                     ))),
             );
         }
+        let select_row = |row: Row| {
+            let select = d.selects.iter().find(|f| f.row == row)?;
+            let label = d.caption(row, &s);
+            Some(
+                div()
+                    .id(("pdf-setting", row as usize))
+                    .when(
+                        row == Row::Layout || row == Row::Order && d.layout.combine,
+                        |el| el.mt(pad(tokens::SPACE_3XL)),
+                    )
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(pad(tokens::SPACE_MD))
+                    .control_states(theme.raised, active_row == Some(row))
+                    .child(
+                        div()
+                            .w(pad(112.))
+                            .flex_none()
+                            .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                            .child(label.clone()),
+                    )
+                    .child(
+                        div().min_w_0().flex_1().child(
+                            ui::select(&select.field, ("pdf-select", row as usize), label, cx)
+                                .whole_label()
+                                .disabled(row == Row::Marks && d.layout.imposed()),
+                        ),
+                    ),
+            )
+        };
+        if split {
+            body = body.children(select_row(Row::Order));
+        }
         if !djvu && (!pdf || show_range_error) {
             let narrow_summary = window.viewport_size().width < px(27.0 * tokens::FONT_SIZE_BASE);
             body = body.children(summary.take().map(|summary_el| {
@@ -2256,55 +2381,27 @@ impl Viewer {
                     })
             };
             let mut rows = d.rows();
-            if d.layout.imposed() {
+            if d.layout.imposed() && !d.layout.combine {
                 rows.push(Row::Marks);
             }
             for row in rows {
-                if let Some(select) = d.selects.iter().find(|f| f.row == row) {
-                    let label = d.caption(row, &s);
-                    body = body.child(
-                        div()
-                            .id(("pdf-setting", row as usize))
-                            .when(row == Row::Layout, |el| el.mt(pad(tokens::SPACE_3XL)))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(pad(tokens::SPACE_MD))
-                            .control_states(theme.raised, active_row == Some(row))
-                            .child(
-                                div()
-                                    .w(pad(112.))
-                                    .flex_none()
-                                    .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
-                                    .child(label.clone()),
-                            )
-                            .child(
-                                div().min_w_0().flex_1().child(
-                                    ui::select(
-                                        &select.field,
-                                        ("pdf-select", row as usize),
-                                        label,
-                                        cx,
-                                    )
-                                    .whole_label()
-                                    .disabled(row == Row::Marks && d.layout.imposed()),
-                                ),
-                            ),
-                    );
+                if let Some(select) = select_row(row) {
+                    body = body.child(select);
                 }
-                if matches!(row, Row::Metadata | Row::Attachments) {
-                    let omit = if row == Row::Metadata {
-                        !d.layout.extras.include_metadata
-                    } else {
-                        !d.layout.extras.include_attachments
-                    };
+                let checked = match row {
+                    Row::Metadata => Some(!d.layout.extras.include_metadata),
+                    Row::Attachments => Some(!d.layout.extras.include_attachments),
+                    Row::FirstSingle => Some(d.layout.print.layout == ViewMode::FacingFirstSingle),
+                    _ => None,
+                };
+                if let Some(checked) = checked {
                     let viewer = handle.clone();
                     body = body.child(
                         div()
                             .id(("pdf-extra-row", row as usize))
                             .control_states(theme.raised, active_row == Some(row))
                             .child(
-                                Checkbox::new(("pdf-extras", row as usize), omit)
+                                Checkbox::new(("pdf-extras", row as usize), checked)
                                     .label(d.caption(row, &s))
                                     .on_change(move |_, w, cx| {
                                         viewer.update(cx, |v, cx| v.choose_row(row, 1, w, cx))
@@ -2456,10 +2553,11 @@ impl Viewer {
         // The footer cursor follows the existing output keyboard order.
         let cancel_label = d.caption(Row::Cancel, &s);
         let apply_label = d.caption(Row::Apply, &s);
+        let printable = pdf && !d.layout.combine;
         let footer_selected = match active_row {
             Some(Row::PrintLayout) => Some(0),
-            Some(Row::Cancel) => Some(usize::from(pdf)),
-            Some(Row::Apply) => Some(1 + usize::from(pdf)),
+            Some(Row::Cancel) => Some(usize::from(printable)),
+            Some(Row::Apply) => Some(1 + usize::from(printable)),
             _ => None,
         };
         let target_width = if pdf {
@@ -2499,7 +2597,7 @@ impl Viewer {
             .on_dismiss(s.text("common.close").to_owned(), move |window, cx| {
                 dismiss.update(cx, |viewer, cx| viewer.dismiss(window, cx))
             });
-        if pdf {
+        if printable {
             let viewer = cx.entity();
             modal = modal.button(
                 ui::DialogButton::secondary(d.caption(Row::PrintLayout, &s), move |w, cx| {
@@ -3064,6 +3162,98 @@ mod tests {
                 cx.run_until_parked();
             }
         }
+    }
+
+    #[gpui::test]
+    fn combine_starts_ready_and_only_it_offers_one_page_above_the_other(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-pages", cx);
+        // Export starts at the first of two orders, Combine at the second of three.
+        for (action, steps) in [(Action::ExportPdf, 2), (Action::CombinePages, 1)] {
+            cx.update(|w, cx| {
+                view.update(cx, |v, cx| {
+                    v.view_mode = ViewMode::FacingFirstSingle;
+                    v.right_to_left = Some(true);
+                    v.rail.selection.pages = [1].into();
+                    v.open_output(action, w, cx);
+                    let d = v.output_dialog_mut().unwrap();
+                    let order = d.selects.iter().find(|f| f.row == Row::Order).unwrap();
+                    order.field.update(cx, |f, cx| f.cycle(steps, w, cx));
+                })
+            });
+            cx.run_until_parked();
+            view.update_in(cx, |v, w, cx| {
+                let d = v.output_dialog_mut().unwrap();
+                if action == Action::ExportPdf {
+                    assert!(d.layout.direction != Direction::Ttb);
+                    return v.dismiss(w, cx);
+                }
+                assert_eq!(
+                    d.ids(),
+                    "Close All Selected Range Order FirstSingle Previous Next Cancel Apply"
+                        .split(' ')
+                        .collect::<Vec<_>>()
+                );
+                assert!(d.scope == Row::All && d.layout.direction == Direction::Ttb);
+                assert!(d.layout.print.layout == ViewMode::FacingFirstSingle);
+                v.choose_row(Row::FirstSingle, 1, w, cx);
+                let d = v.output_dialog_mut().unwrap();
+                assert!(d.layout.print.layout == ViewMode::Facing);
+                v.dismiss(w, cx);
+                v.rail.selection.pages = [1, 3].into();
+                v.open_output(action, w, cx);
+                assert!(v.output_dialog_mut().unwrap().scope == Row::Selected);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn split_takes_every_double_page_and_leaves_the_single_ones(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("split-pages", cx);
+        view.update_in(cx, |v, w, cx| {
+            // Only the second page is wider than tall as shown.
+            let pages = &mut v.document.as_mut().unwrap().pages;
+            pages[1].view_box = [0., 0., 300., 200.];
+            pages[2].view_box = [0., 0., 300., 200.];
+            pages[2].rotation = 90;
+            for page in [0, 3] {
+                pages[page].view_box = [0., 0., 200., 300.];
+            }
+            v.rail.selection.pages = [1].into();
+            v.open_output(Action::SplitPages, w, cx);
+            let d = v.output_dialog_mut().unwrap();
+            assert_eq!(
+                d.ids(),
+                "Close All Current Selected Range Order Cancel Apply"
+                    .split(' ')
+                    .collect::<Vec<_>>()
+            );
+            let s = Strings::default();
+            assert!(d.scope == Row::All);
+            assert_eq!(d.pages(cx), Some(vec![2]));
+            v.dismiss(w, cx);
+            v.rail.selection.pages = [1, 3].into();
+            v.open_output(Action::SplitPages, w, cx);
+            let d = v.output_dialog_mut().unwrap();
+            assert!(d.scope == Row::Selected);
+            assert_eq!(d.pages(cx), Some(vec![1, 3]));
+            d.scope = Row::All;
+            assert!(d.export_summary(&s, cx).starts_with("1 of 4"));
+            d.sizes[1] = (200., 300.);
+            assert_eq!(d.export_summary(&s, cx), s.text("print.splitNone"));
+            // Enter does no more than the button, which is off.
+            v.choose_row(Row::Apply, 1, w, cx);
+            let d = v.output_dialog_mut().unwrap();
+            let order = d.selects[0].field.clone();
+            order.update(cx, |f, cx| f.cycle(2, w, cx));
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |v, _, cx| {
+            let d = v.output_dialog_mut().unwrap();
+            assert!(d.layout.direction == Direction::Ttb);
+            assert_eq!(d.pages(cx), Some(vec![1, 2, 3, 4]));
+        });
     }
 
     #[gpui::test]
@@ -4320,6 +4510,8 @@ mod tests {
                 let commands = [
                     Reader(Cmd::Print),
                     ExportPdf,
+                    SplitPages,
+                    CombinePages,
                     ExportImages,
                     ExportTiff,
                     Reader(Cmd::ExportDocx),
@@ -4363,6 +4555,8 @@ mod tests {
                                 _ => match action {
                                     Reader(Cmd::Print | Cmd::ExportDocx | Cmd::Crop)
                                     | ExportPdf
+                                    | SplitPages
+                                    | CombinePages
                                     | ExportImages
                                     | ExportTiff
                                     | ConvertDjvu

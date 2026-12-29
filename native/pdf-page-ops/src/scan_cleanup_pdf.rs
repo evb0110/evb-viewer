@@ -6031,7 +6031,13 @@ mod tests {
         let mut append = source.take_append_base().unwrap();
         let mut request = crate::split_pages::parse_split_pages(&bytes).unwrap();
         request.from_scan_inspection = true;
-        crate::split_pages::split_pages_incremental(&mut append, Some(&source), &request).unwrap();
+        crate::split_pages::split_pages_incremental(
+            &mut append,
+            Some(&source),
+            &request,
+            &mut |_, _| Ok(()),
+        )
+        .unwrap();
         let mut revised = input.to_vec();
         revised.extend(crate::build_incremental_revision(&mut append).unwrap());
         assert_eq!(saved_view(&revised), (exact, 0));

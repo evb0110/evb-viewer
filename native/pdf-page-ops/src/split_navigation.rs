@@ -8,7 +8,7 @@ use crate::catalog::{
 use crate::internal_destinations::{
     collect_remapped_name_tree_dests, collect_remapped_outline, deref_local,
     emit_remapped_outlines, remap_action_root, remap_open_action, remap_resolved_destination,
-    split_destination_in_view, NamedDestinations,
+    split_destination_in_view, NamedDestinations, ResolvedDestinationMode,
 };
 use crate::split_catalog::SplitCatalog;
 use lopdf::dictionary;
@@ -188,7 +188,7 @@ pub(crate) fn rebind_retained_destinations_in<S: ByteSource>(
 ) -> Result<RetainedDestinationRebind> {
     let output = incremental.get_prev_documents();
     let pages = output_plan_pages(output, instructions)?;
-    let remap = split_destination_mapper(output, &pages);
+    let remap = split_destination_mapper(output, &pages, SplitCatalog::Assembly);
     let mut rebound = Vec::new();
     for page in pages.iter().filter(|page| page.2.link_only) {
         let Ok(annots) = output.get_dictionary(page.1)?.get(b"Annots") else {
@@ -440,7 +440,7 @@ fn restore_source_catalog<S: ByteSource>(
         |id| identities.contains_key(&id),
         MAX_ENCODED_PDF_BYTES,
     )?;
-    let remap = split_destination_mapper(&navigation, &identity_pages);
+    let remap = split_destination_mapper(&navigation, &identity_pages, SplitCatalog::Assembly);
     let catalog = crate::text_layer::clone_object_graph(
         &navigation,
         &mut output.new_document,
@@ -530,7 +530,7 @@ pub(crate) fn remap_split_catalog(
         }
         catalog.set("PageLabels", dictionary! {"Nums" => nums});
     }
-    let remap = split_destination_mapper(source, pages);
+    let remap = split_destination_mapper(source, pages, kind);
     catalog.remove(b"Dests");
     if let Some(dests) = source_catalog
         .get(b"Dests")
@@ -554,7 +554,7 @@ pub(crate) fn remap_split_catalog(
         .and_then(|n| n.as_dict().ok())
     {
         let mut names = match kind {
-            SplitCatalog::Source => source_names.clone(),
+            SplitCatalog::Source | SplitCatalog::Halves => source_names.clone(),
             SplitCatalog::Assembly => {
                 let mut dests = Dictionary::new();
                 if let Ok(tree) = source_names.get(b"Dests") {
@@ -588,7 +588,7 @@ pub(crate) fn remap_split_catalog(
         }
     }
     match kind {
-        SplitCatalog::Source => {
+        SplitCatalog::Source | SplitCatalog::Halves => {
             if let Some(action) = catalog.remove(b"OpenAction") {
                 if let Some(remapped) =
                     remap_open_action(source, &action, &mut |dest| remap(dest), &mut |value| {
@@ -635,10 +635,12 @@ fn remap_assembly_open_action(
 }
 
 /// A split chooses the first surviving output containing a destination, so
-/// duplicates and removed pages follow one policy in both catalog modes.
+/// duplicates and removed pages follow one policy in both catalog modes. Halves lose
+/// no target: one that names no place, or a place off the page, goes to the nearest.
 pub(crate) fn split_destination_mapper<'a>(
     source: &'a Document,
     pages: &[OverlayPage<'a>],
+    kind: SplitCatalog,
 ) -> impl Fn(&Object) -> Result<Option<Object>> + 'a {
     let mut by_source: HashMap<ObjectId, Vec<OverlayPage<'a>>> = HashMap::new();
     for page in pages {
@@ -652,6 +654,34 @@ pub(crate) fn split_destination_mapper<'a>(
         let Some(outputs) = by_source.get(&resolved.page_id) else {
             return Ok(None);
         };
+        if matches!(kind, SplitCatalog::Halves) {
+            let (x, y) = match resolved.mode {
+                ResolvedDestinationMode::Xyz { left, top, .. } => (left, top),
+                ResolvedDestinationMode::FitH(top) | ResolvedDestinationMode::FitBH(top) => {
+                    (None, top)
+                }
+                ResolvedDestinationMode::FitV(left) | ResolvedDestinationMode::FitBV(left) => {
+                    (left, None)
+                }
+                ResolvedDestinationMode::FitR {
+                    left,
+                    bottom,
+                    right,
+                    top,
+                } => (Some((left + right) / 2.0), Some((bottom + top) / 2.0)),
+                ResolvedDestinationMode::Fit | ResolvedDestinationMode::FitB => (None, None),
+            };
+            let outside = |at: Option<f64>, low: f64, high: f64| {
+                at.map_or(0.0, |at| (low - at).max(at - high).max(0.0))
+            };
+            let distance = |page: &OverlayPage<'_>| {
+                outside(x, page.3.x1, page.3.x2).hypot(outside(y, page.3.y1, page.3.y2))
+            };
+            return Ok(outputs
+                .iter()
+                .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+                .map(|page| Object::Array(resolved.to_pdf_array(page.1))));
+        }
         Ok(outputs
             .iter()
             .find(|page| split_destination_in_view(&resolved, page))

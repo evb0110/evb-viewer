@@ -595,6 +595,7 @@ pub enum FormAction {
     Keystroke,
     Import,
     Field,
+    Tags,
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
@@ -1378,57 +1379,93 @@ pub(crate) fn preserve_single_source_document_metadata(
 
 /// A signature covers the exact original bytes. An XFA template describes one
 /// document. Keep the ordinary AcroForm fallback, never the old attestations.
+#[derive(Default)]
+pub(crate) struct FormDetachment {
+    pub(crate) xfa: bool,
+    pub(crate) signed: bool,
+}
+
+pub(crate) fn form_detachment(
+    source: &Document,
+    retained: impl IntoIterator<Item = ObjectId>,
+    input: usize,
+) -> Result<FormDetachment> {
+    use crate::conformance::{catalog_xfa_form, document_is_signed};
+    let xfa = if let Some(kind) = catalog_xfa_form(source) {
+        let mut fallback = false;
+        if kind == "hybrid" {
+            for id in retained {
+                let entries = crate::split_navigation::source_annotation_entries(source, id)?;
+                if entries.iter().any(|item| is_widget(source, item)) {
+                    fallback = true;
+                    break;
+                }
+            }
+        }
+        if !fallback {
+            return Err(format!(
+                "PDF input {} requires XFA rendering and has no reliable AcroForm fallback",
+                input + 1
+            )
+            .into());
+        }
+        true
+    } else {
+        false
+    };
+    Ok(FormDetachment {
+        xfa,
+        signed: document_is_signed(source),
+    })
+}
+
+pub(crate) fn detach_form_catalog(
+    target: &Document,
+    catalog: &mut Dictionary,
+    detach: &FormDetachment,
+) {
+    if detach.xfa {
+        catalog.remove(b"NeedsRendering");
+        if let Some(mut form) = action_dictionary(target, catalog, b"AcroForm").cloned() {
+            form.remove(b"XFA");
+            catalog.set("AcroForm", form);
+        }
+    }
+    if detach.signed {
+        catalog.remove(b"Perms");
+    }
+}
+
+pub(crate) fn has_signature_value(source: &Document, field: &Dictionary) -> bool {
+    action_dictionary(source, field, b"V")
+        .is_some_and(|value| crate::conformance::dictionary_is_signature(source, value))
+}
+
 fn detach_document_forms(
     context: &mut PageCloneContext,
     catalog: &mut Dictionary,
     inputs: &[usize],
     disabled: &mut Vec<DisabledAction>,
 ) -> Result<()> {
-    use crate::conformance::{catalog_xfa_form, dictionary_is_signature, document_is_signed};
     let mut signed = HashSet::new();
     for &input in inputs {
         let source = context.sources[input];
-        if let Some(kind) = catalog_xfa_form(source) {
-            let mut fallback = false;
-            if kind == "hybrid" {
-                for &id in context.retained_pages[input].keys() {
-                    let entries = crate::split_navigation::source_annotation_entries(source, id)?;
-                    if entries.iter().any(|item| is_widget(source, item)) {
-                        fallback = true;
-                        break;
-                    }
-                }
-            }
-            if !fallback {
-                return Err(format!(
-                    "PDF input {} requires XFA rendering and has no reliable AcroForm fallback",
-                    input + 1
-                )
-                .into());
-            }
+        let detach = form_detachment(source, context.retained_pages[input].keys().copied(), input)?;
+        if detach.xfa {
             disabled.push(DisabledAction {
                 input,
                 action: FormAction::Xfa,
             });
-            if input == 0 {
-                catalog.remove(b"NeedsRendering");
-                if let Some(mut form) =
-                    action_dictionary(&context.target, catalog, b"AcroForm").cloned()
-                {
-                    form.remove(b"XFA");
-                    catalog.set("AcroForm", form);
-                }
-            }
         }
-        if document_is_signed(source) {
+        if detach.signed {
             signed.insert(input);
             disabled.push(DisabledAction {
                 input,
                 action: FormAction::Signature,
             });
-            if input == 0 {
-                catalog.remove(b"Perms");
-            }
+        }
+        if input == 0 {
+            detach_form_catalog(&context.target, catalog, &detach);
         }
     }
     if !signed.is_empty() {
@@ -1440,8 +1477,7 @@ fn detach_document_forms(
             if source
                 .get_dictionary(original)
                 .ok()
-                .and_then(|field| action_dictionary(source, field, b"V"))
-                .is_some_and(|value| dictionary_is_signature(source, value))
+                .is_some_and(|field| has_signature_value(source, field))
             {
                 context.target.get_dictionary_mut(copy)?.remove(b"V");
             }

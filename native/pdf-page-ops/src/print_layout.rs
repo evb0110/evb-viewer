@@ -4,7 +4,8 @@ use crate::split_pages::PdfMatrix;
 use serde::Serialize;
 #[path = "print_plan.rs"]
 mod print_plan;
-use print_plan::{Choice, ExportPlan, Groups, Target};
+pub(crate) use print_plan::Direction;
+use print_plan::{Choice, ExportPlan, Groups};
 
 const MAX_OC_GRAPH_DEPTH: usize = 64;
 const MAX_OC_GRAPH_NODES: usize = 100_000;
@@ -1214,7 +1215,7 @@ fn build_print_layout_with_spellings(
         let sheet = if export.is_none() && view_mode == PrintViewMode::Single {
             single_page_sheet(&placed, spread[0].unwrap(), orientation)
         } else {
-            spread_sheet(&placed, spread, orientation, export.map(|plan| plan.target))?
+            spread_sheet(&placed, spread, orientation, export)?
         };
         if let Some((number, _, count)) = &preview {
             report.preview = Some(sheet.preview_data(&placed, *number, *count));
@@ -1324,23 +1325,30 @@ fn spread_sheet(
     placed: &[PlacedPage],
     spread: [Option<usize>; 2],
     orientation: PrintOrientation,
-    target: Option<Target>,
+    export: Option<&ExportPlan>,
 ) -> Result<Sheet> {
+    let stacked = export.is_some_and(|plan| matches!(plan.direction, Direction::Ttb));
+    let turned = |(x, y): (f64, f64)| if stacked { (y, x) } else { (x, y) };
     let pages = spread.map(|slot| slot.map(|index| (index, &placed[index])));
     let visible = pages.iter().flatten().collect::<Vec<_>>();
-    let blank_width = if target.is_some() {
+    // Lengths run along the row or column of the two pages.
+    let blank_length = if export.is_some() {
         0.
     } else {
-        visible[0].1.display_size().0
+        turned(visible[0].1.display_size()).0
     };
-    let slot_widths = pages.map(|slot| slot.map_or(blank_width, |(_, page)| page.display_size().0));
-    let natural_width = slot_widths[0] + slot_widths[1];
-    let natural_height = visible
-        .iter()
-        .map(|(_, page)| page.display_size().1)
-        .fold(f64::MIN, f64::max);
-    let (width, height, scale) = if let Some(target) = target {
-        target.fit(natural_width, natural_height, orientation)?
+    let slot_lengths =
+        pages.map(|slot| slot.map_or(blank_length, |(_, page)| turned(page.display_size()).0));
+    let (natural_width, natural_height) = turned((
+        slot_lengths[0] + slot_lengths[1],
+        visible
+            .iter()
+            .map(|(_, page)| turned(page.display_size()).1)
+            .fold(f64::MIN, f64::max),
+    ));
+    let (width, height, scale) = if let Some(plan) = export {
+        plan.target
+            .fit(natural_width, natural_height, orientation)?
     } else {
         let (width, height) = a4_sheet(orientation != PrintOrientation::Portrait);
         (
@@ -1350,17 +1358,22 @@ fn spread_sheet(
         )
     };
     let top_inset = (height - natural_height * scale) / 2.0;
-    let mut cursor_x = (width - natural_width * scale) / 2.0;
+    let mut cursor = turned(((width - natural_width * scale) / 2.0, top_inset)).0;
     let mut draws = Vec::new();
-    for (slot, slot_width) in pages.into_iter().zip(slot_widths) {
+    for (slot, slot_length) in pages.into_iter().zip(slot_lengths) {
         if let Some((page_index, page)) = slot {
-            let draw_height = page.display_size().1 * scale;
+            let (page_width, page_height) = page.display_size();
+            let (x, top) = if stacked {
+                ((width - page_width * scale) / 2.0, cursor)
+            } else {
+                (cursor, top_inset)
+            };
             draws.push((
                 page_index,
-                page.placement(cursor_x, height - top_inset - draw_height, scale),
+                page.placement(x, height - top - page_height * scale, scale),
             ));
         }
-        cursor_x += slot_width * scale;
+        cursor += slot_length * scale;
     }
     Ok(Sheet {
         width,

@@ -253,6 +253,68 @@ fn page_structure_edits_verify_written_output_inline() {
 }
 
 #[test]
+fn split_pages_in_two_file_reports_visible_halves() {
+    let mut doc = Document::load_mem(&test_pdf_bytes()).unwrap();
+    let page = doc.get_pages()[&1];
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let contents = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"BT /F1 10 Tf 10 50 Td (LEFTTOKEN) Tj ET BT /F1 10 Tf 120 50 Td (RIGHTTOKEN) Tj ET"
+            .to_vec(),
+    ));
+    let page_dict = doc.get_dictionary_mut(page).unwrap();
+    page_dict.set(
+        "Resources",
+        dictionary! { "Font" => dictionary! { "F1" => font } },
+    );
+    page_dict.set("Contents", contents);
+    let mut input = Vec::new();
+    doc.save_to(&mut input).unwrap();
+    let host = MemoryHost::new(vec![input]);
+    let operation = serde_json::from_str::<FileOperation>(r#""splitPagesInTwo""#).unwrap();
+    let report = FileRequestRunner::new(host.clone())
+        .execute(FileRequest {
+            operation,
+            source_count: 1,
+            after_page: 0,
+            pages: &[],
+            payload: br#"{"pages":[0],"direction":"ltr"}"#,
+        })
+        .unwrap();
+    assert_eq!(report.page_count, 2);
+    assert_eq!(report.data, br#"{"disabledActions":[]}"#);
+    let bytes = host.sink_bytes();
+    assert_eq!(Document::load_mem(&bytes).unwrap().get_pages().len(), 2);
+    for (number, expected, other) in [
+        (1, "LEFTTOKEN", "RIGHTTOKEN"),
+        (2, "RIGHTTOKEN", "LEFTTOKEN"),
+    ] {
+        let query = serde_json::to_vec(&serde_json::json!({
+            "kind":"text","pageNumber":number,"options":{"textBox":"visible"}
+        }))
+        .unwrap();
+        let text = crate::pdf_source::viewer::read_viewer_data(
+            bytes.as_slice(),
+            bytes.len() as u64,
+            &query,
+        )
+        .unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&text).unwrap();
+        let items = data["content"]["items"].as_array().unwrap();
+        let content: String = items
+            .iter()
+            .map(|item| item["str"].as_str().unwrap())
+            .collect();
+        assert!(content.contains(expected), "{content}");
+        assert!(!content.contains(other), "{content}");
+    }
+}
+
+#[test]
 fn noop_print_layout_append_writes_zero_sink_bytes() {
     let host = MemoryHost::new(vec![test_pdf_bytes()]);
     let runner = FileRequestRunner::new(host.clone());

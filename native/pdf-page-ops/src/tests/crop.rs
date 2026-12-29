@@ -2127,7 +2127,7 @@ fn browser_and_incremental_paths_preserve_exact_f64_page_boxes_and_spelling_life
         (s, b)
     };
     let split_instructions: SplitPagesFile = serde_json::from_slice(split_json).unwrap();
-    split_pages_incremental(&mut inc, Some(&pdf as StructuralSource), &split_instructions).unwrap();
+    split_pages_incremental(&mut inc, Some(&pdf as StructuralSource), &split_instructions, &mut |_, _| Ok(())).unwrap();
     inc.new_document.version = inc.get_prev_documents().version.clone();
     let inc_rev = build_incremental_revision(&mut inc).unwrap();
     let mut inc_split = raw.clone();

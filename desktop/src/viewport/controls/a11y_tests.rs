@@ -95,6 +95,8 @@ fn every_document_screen_names_its_controls(cx: &mut TestAppContext) {
         ("crop", Action::Reader(Command::Crop)),
         ("equal page sizes", Action::EqualizePageSizes),
         ("PDF export", Action::ExportPdf),
+        ("split pages", Action::SplitPages),
+        ("combine pages", Action::CombinePages),
         ("image export", Action::ExportImages),
         ("clear recent", Action::ClearRecent),
     ] {

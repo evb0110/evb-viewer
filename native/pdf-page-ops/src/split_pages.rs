@@ -1,5 +1,87 @@
 use super::*;
+use crate::page_structure_edit::{DisabledAction, FormAction};
+use crate::print_layout::Direction;
 use lopdf::dictionary;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SplitPagesInTwoPayload {
+    /// Zero-based, in any order.
+    #[serde(deserialize_with = "deserialize_collection")]
+    pages: Vec<u32>,
+    direction: Direction,
+}
+
+/// The request as the reader sees the page, after its rotation; the plan as the page is stored.
+fn plan_split_pages_in_two(
+    document: &impl PdfObjectSource,
+    pages: &[ObjectId],
+    payload: &SplitPagesInTwoPayload,
+) -> Result<SplitPagesFile> {
+    let selected: HashSet<_> = payload.pages.iter().map(|&index| index as usize).collect();
+    if selected.is_empty() || selected.iter().any(|&index| index >= pages.len()) {
+        return Err(domain_error(
+            NativeErrorCode::InvalidRequest,
+            "split in two needs pages of the document",
+        ));
+    }
+    let mut instructions = Vec::with_capacity(pages.len());
+    for (index, &page_id) in pages.iter().enumerate() {
+        let view = resolve_page_view(document, page_id)?;
+        let whole_page = !selected.contains(&index);
+        let halves = if whole_page {
+            vec![view]
+        } else {
+            let quarter = resolve_page_rotation(document, page_id)? / 90;
+            let stacked = matches!(payload.direction, Direction::Ttb);
+            // The first shown half is at the high end of its axis: the top of an upright page.
+            let first_is_high = match payload.direction {
+                Direction::Ltr => matches!(quarter, 2 | 3),
+                Direction::Rtl => matches!(quarter, 0 | 1),
+                Direction::Ttb => matches!(quarter, 0 | 3),
+            };
+            let (mut low, mut high) = (view, view);
+            if stacked == (quarter % 2 == 1) {
+                low.x2 = (view.x1 + view.x2) / 2.0;
+                high.x1 = low.x2;
+            } else {
+                low.y2 = (view.y1 + view.y2) / 2.0;
+                high.y1 = low.y2;
+            }
+            if first_is_high {
+                vec![high, low]
+            } else {
+                vec![low, high]
+            }
+        };
+        let outputs = halves.into_iter().map(|half| {
+            let crop_rect = SplitCropRect {
+                x: half.x1,
+                y: half.y1,
+                width: half.width(),
+                height: half.height(),
+            };
+            SplitPageOutput {
+                crop_rect,
+                content_transform: None,
+                source_clip_rect: (!whole_page).then_some(crop_rect),
+            }
+        });
+        instructions.push(SplitPageInstruction {
+            source_page_index: index,
+            rotation_quarter_turns: 0,
+            whole_page,
+            kept_region: None,
+            outputs: outputs.collect(),
+        });
+    }
+    Ok(SplitPagesFile {
+        from_scan_inspection: false,
+        pages: instructions,
+        provenance_stamp_hex: None,
+        catalog: SplitCatalog::Halves,
+    })
+}
 
 pub(crate) fn parse_split_pages(bytes: &[u8]) -> Result<SplitPagesFile> {
     let instructions: SplitPagesFile = parse_json_sidecar_bytes(bytes, "split-pages instructions")?;
@@ -359,15 +441,19 @@ pub(crate) fn split_pages_bytes(data: &[u8], instructions: &[u8]) -> Result<Repo
     }
     let source = SourcePdf::open_plaintext(data, u64::try_from(data.len())?)
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
-    let ((page_count, accessibility_tags_removed), data) = write_bounded_pdf_bytes(|writer| {
-        let (pages, tags_removed, writer) =
-            crate::split_output::write_split_pages_full(source, &instructions, writer)?;
-        Ok(((pages, tags_removed), writer))
+    let ((page_count, lost), data) = write_bounded_pdf_bytes(|writer| {
+        let (pages, lost, writer) = crate::split_output::write_split_pages_full(
+            source,
+            &instructions,
+            writer,
+            &mut |_, _| Ok(()),
+        )?;
+        Ok(((pages, lost), writer))
     })?;
     Ok(ReportedBytes {
         page_count,
         data,
-        report: scan_cleanup_page_ops_report(accessibility_tags_removed, &[], None)?,
+        report: scan_cleanup_page_ops_report(lost.contains(&FormAction::Tags), &[], None)?,
     })
 }
 
@@ -380,38 +466,82 @@ pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
     sink: &mut W,
     append: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
 ) -> Result<(u32, Vec<u8>)> {
-    let parse_err = |error| classify_pdf_load_error(error, "Failed to parse PDF structure");
-    let large = len > MAX_ENCODED_PDF_BYTES as u64;
-    let mut pdf = if large {
+    let pdf = open_split_source(source, len)?;
+    let (pages, lost, incremental) =
+        split_opened_pages(pdf, len, instructions, sink, &mut |_, _| Ok(()), append)?;
+    let report = if incremental {
+        serde_json::to_vec(&serde_json::json!({ "incrementalRevision": true }))?
+    } else {
+        scan_cleanup_page_ops_report(lost.contains(&FormAction::Tags), &[], None)?
+    };
+    Ok((pages, report))
+}
+
+fn open_split_source<S: ByteSource>(source: S, len: u64) -> Result<SourcePdf<S>> {
+    if len > MAX_ENCODED_PDF_BYTES as u64 {
         SourcePdf::open_append_base(source, len)
     } else {
         SourcePdf::open_plaintext(source, len)
     }
-    .map_err(parse_err)?;
-    let rewrite = |pdf| {
-        let (pages, accessibility_tags_removed, sink) =
-            crate::split_output::write_split_pages_full(pdf, instructions, sink)?;
+    .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))
+}
+
+pub(crate) fn split_pages_in_two_to_sink<S: ByteSource, W: Write>(
+    source: S,
+    len: u64,
+    tail: &[u8],
+    sink: &mut W,
+    mut progress: impl FnMut(u32, u32) -> Result<()>,
+    append: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+) -> Result<(u32, Vec<u8>)> {
+    let payload: SplitPagesInTwoPayload =
+        parse_json_sidecar_bytes(tail, "split-pages-in-two instructions")?;
+    let pdf = open_split_source(source, len)?;
+    let tree = PageTreeResolver::validated(&pdf.document)?;
+    let pages = tree.validated_pages().ok_or("Missing page tree")?;
+    let view = DocumentWithSpellings::new(&pdf.document, Some(pdf.reals()));
+    let plan = plan_split_pages_in_two(&view, pages, &payload)?;
+    let (pages, lost, _) = split_opened_pages(pdf, len, &plan, sink, &mut progress, append)?;
+    let disabled: Vec<_> = lost
+        .into_iter()
+        .map(|action| DisabledAction { input: 0, action })
+        .collect();
+    let report = serde_json::to_vec(&serde_json::json!({ "disabledActions": disabled }))?;
+    Ok((pages, report))
+}
+
+fn split_opened_pages<S: ByteSource, W: Write>(
+    mut pdf: SourcePdf<S>,
+    len: u64,
+    instructions: &SplitPagesFile,
+    sink: &mut W,
+    progress: &mut dyn FnMut(u32, u32) -> Result<()>,
+    append: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+) -> Result<(u32, Vec<FormAction>, bool)> {
+    let parse_err = |error| classify_pdf_load_error(error, "Failed to parse PDF structure");
+    let rewrite = |pdf, progress: &mut dyn FnMut(u32, u32) -> Result<()>| {
+        let (pages, lost, sink) =
+            crate::split_output::write_split_pages_full(pdf, instructions, sink, progress)?;
         sink.flush().map_err(io_domain_error)?;
-        Ok((
-            pages,
-            scan_cleanup_page_ops_report(accessibility_tags_removed, &[], None)?,
-        ))
+        Ok((pages, lost, false))
     };
-    if !large {
-        return rewrite(pdf);
+    if len <= MAX_ENCODED_PDF_BYTES as u64 {
+        return rewrite(pdf, progress);
     }
     // Keep the source spellings available if clipping forces a full rewrite.
     crate::pdf_source::validate_append_tree(&pdf.document).map_err(parse_err)?;
     let mut incremental = pdf.take_append_base_unchecked().map_err(parse_err)?;
-    if !split_pages_incremental(
+    let Some(lost) = split_pages_incremental(
         &mut incremental,
         Some(&pdf as StructuralSource),
         instructions,
-    )? {
+        progress,
+    )?
+    else {
         pdf.document = incremental.previous_document;
         drop(incremental.new_document);
-        return rewrite(pdf);
-    }
+        return rewrite(pdf, progress);
+    };
     let revision = build_incremental_revision(&mut incremental)?;
     let expected_object_ids = collect_incremental_append_object_ids(&incremental);
     validate_incremental_append_bytes(
@@ -420,20 +550,21 @@ pub(crate) fn split_pages_to_sink<S: ByteSource, W: Write>(
         incremental.previous_xref_start(),
         &expected_object_ids,
     )?;
+    let total = u32::try_from(instructions.pages.len())?;
+    progress(total, total)?;
     validate_incremental_append_bytes(
         &append(&revision)?,
         len,
         incremental.previous_xref_start(),
         &expected_object_ids,
     )?;
+    progress(total, total)?;
     let output_page_count: usize = instructions
         .pages
         .iter()
         .map(|page| page.outputs.len())
         .sum();
-    let pages = u32::try_from(output_page_count)?;
-    let report = serde_json::to_vec(&serde_json::json!({ "incrementalRevision": true }))?;
-    Ok((pages, report))
+    Ok((u32::try_from(output_page_count)?, lost, true))
 }
 
 /// What `split-pages` and `overlay-text` report: whether the tag tree was
@@ -459,15 +590,16 @@ pub(crate) fn scan_cleanup_page_ops_report(
     Ok(serde_json::to_vec(&report)?)
 }
 
-/// False means the prepared revision would retain an omitted answer in its base.
+/// None means the prepared revision would retain an omitted answer or a signature in its base.
 pub(crate) fn split_pages_incremental(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     instructions: &SplitPagesFile,
-) -> Result<bool> {
+    progress: &mut dyn FnMut(u32, u32) -> Result<()>,
+) -> Result<Option<Vec<FormAction>>> {
     incremental.preserve_trailer_id = matches!(instructions.catalog, SplitCatalog::Assembly);
     incremental.new_document.version = incremental.get_prev_documents().version.clone();
-    let (origins, fields) = crate::split_output::build_split_output(
+    let (origins, fields, lost) = crate::split_output::build_split_output(
         &incremental.previous_document,
         Some(&incremental.base_reals),
         &mut incremental.new_document,
@@ -475,10 +607,11 @@ pub(crate) fn split_pages_incremental(
         instructions,
         structural,
         Some(&incremental.unavailable_base_streams),
+        progress,
     )?;
-    if matches!(instructions.catalog, SplitCatalog::Source) {
-        if fields.dropped > 0 {
-            return Ok(false);
+    if !matches!(instructions.catalog, SplitCatalog::Assembly) {
+        if fields.dropped > 0 || lost.contains(&FormAction::Signature) {
+            return Ok(None);
         }
         let source = &incremental.previous_document;
         if crate::conformance::catalog_xfa_form(source).is_some()
@@ -487,7 +620,7 @@ pub(crate) fn split_pages_incremental(
             fields.original_answers(source)?;
         }
     }
-    Ok(true)
+    Ok(Some(lost))
 }
 
 pub(crate) use crate::types::PdfMatrix;

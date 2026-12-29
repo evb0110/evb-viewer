@@ -2866,6 +2866,7 @@ impl Viewer {
         }
         self.cancel_capture(cx);
         let centre = self.centre();
+        let named = pages.is_some();
         let targets = self.command_targets(action, source, pages);
         match action {
             Reader(OpenFile) => self.choose(window, cx),
@@ -3067,9 +3068,13 @@ impl Viewer {
             Reader(ScanCleanup) => self.toggle_scan(window, cx),
             Reader(ExportDocx) if self.exporting_docx() => self.cancel_export(cx),
             Reader(CaptureRegion) => self.arm_capture(window, cx),
-            Reader(Print | ExportDocx) | ExportPdf | ExportImages | ExportTiff | ConvertDjvu => {
-                self.open_output_on(action, targets, window, cx)
-            }
+            Reader(Print | ExportDocx)
+            | ExportPdf
+            | SplitPages
+            | CombinePages
+            | ExportImages
+            | ExportTiff
+            | ConvertDjvu => self.open_output_on(action, targets, named, window, cx),
             Reader(PrintCurrentPage) => {
                 let pages = targets.pages.into_iter().map(|page| page + 1).collect();
                 self.start_print(Default::default(), pages, targets.generation, window, cx);

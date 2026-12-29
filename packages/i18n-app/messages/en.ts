@@ -1642,8 +1642,14 @@ export default {
         missing: 'Page {page} has a field or mark we can’t show. Keep editable or choose different pages.',
         marks: 'Marks and fields',
         printable: 'Printable appearances',
+        topToBottom: 'Top to bottom',
+        split: 'Split',
+        splitSummary: '{count} of {total} pages will be split in two.',
+        splitNone: 'No double pages found. To split pages anyway, choose them above.',
+        missingCombined: 'Page {page} has a field or mark we can’t show. Choose different pages.',
+        firstPageSingle: 'Keep first page single',
         composedNote:
-            'Nonprinting marks, comments and replies, links, bookmarks, attachments, interactive form fields and signatures are omitted. Hidden layers may remain.',
+            'Nonprinting marks, comments and replies, links, bookmarks, attachments, interactive form fields, signatures and accessibility tags are omitted. Hidden layers may remain.',
         sourcePages: 'Pages {left} and {right}',
         sheet: 'Sheet {page} of {total}',
         tryPreview: 'Try Again',
@@ -1774,6 +1780,8 @@ export default {
         navigateForward: 'Forward',
         insertPages: 'Insert Pages...',
         equalizePageSizes: 'Make Pages the Same Size...',
+        splitPages: 'Split Pages in Two...',
+        combineTwoPages: 'Combine Two Pages into One...',
         view: 'View',
         zoomIn: 'Zoom In',
         zoomOut: 'Zoom Out',
@@ -2478,6 +2486,7 @@ export default {
         rewrittenSignatures: 'Digital signatures on the original do not apply to this new PDF.',
         signatureRemoved: 'Digital signatures were removed. Verify the originals.',
         xfaRemoved: 'XFA was removed. Check the remaining form fields.',
+        tagsRemoved: 'Accessibility tags for screen readers were removed.',
         scriptDisabled: 'Some document scripts were disabled.',
         visibilityDisabled: 'Some field visibility actions were disabled.',
         keystrokeDisabled: 'Some input filters were disabled.',
@@ -2535,6 +2544,10 @@ export default {
         rotatedDone: plural({
             one: 'Rotated {count} page',
             other: 'Rotated {count} pages',
+        }),
+        splitDone: plural({
+            one: 'Split {count} page',
+            other: 'Split {count} pages',
         }),
     },
     activity: {
@@ -3128,6 +3141,7 @@ export default {
             reorder: 'Could not move the pages',
             crop: 'Could not crop the pages',
             removeCrop: 'Could not remove the crop',
+            split: 'Could not split the pages',
             equalizeSizes: 'Could not resize the pages',
         },
         annotation: {

@@ -2399,6 +2399,16 @@ mod tests {
             assert_eq!(document.kept_since(0).unwrap(), first);
             step(document, first.invert(), 1, false, cx);
             assert_eq!(document.kept_since(0).unwrap(), PageMap::identity(5));
+            // A page split in two is whole again, whichever half stood where.
+            let halves = PageMap::split(5, &[0, 3]).unwrap();
+            let step_five = [halves.clone(), halves.invert(), halves.clone()];
+            for (map, whole) in step_five.into_iter().zip([false, true, false]) {
+                step(document, map, 5, false, cx);
+                let kept = document.kept_since(0).unwrap();
+                assert_eq!(kept == PageMap::identity(5), whole);
+                assert_eq!(kept.map(3), Some(if whole { 3 } else { 4 }));
+            }
+            step(document, halves.invert(), 5, false, cx);
             // Another page inserted at the place of the deleted one is not that page.
             step(document, first.clone(), 3, false, cx);
             step(document, PageMap::insert(4, 0, 1).unwrap(), 4, false, cx);

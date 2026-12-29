@@ -146,6 +146,7 @@ impl SplitOwner<'_> {
 /// the nearest, so cropping a margin or the space between two halves loses no
 /// comment. A note stays out when the source page did not show it either, and
 /// every annotation does when its part of the page was left out on purpose.
+/// Split Pages in Two (`halves`) keeps the note even then: cutting drops nothing.
 pub(crate) fn keep_split_annotation(
     source: &Document,
     outputs: &[crate::split_output::SplitOutputPage],
@@ -154,6 +155,7 @@ pub(crate) fn keep_split_annotation(
     listed: &HashSet<ObjectId>,
     source_view: PdfRect,
     source_rotation: i64,
+    halves: bool,
 ) -> Result<bool> {
     let output = &outputs[index];
     let owner = thread_owner(source, annotation, output.source_id, listed)?;
@@ -180,7 +182,8 @@ pub(crate) fn keep_split_annotation(
     if owner.shown_on(output) {
         return Ok(true);
     }
-    if note
+    if !halves
+        && note
         && !owner
             .rect
             .is_some_and(|rect| holds_centre(source_view, rect))
@@ -215,8 +218,10 @@ pub(crate) fn transform_split_annotations(
     target: &mut Document,
     pages: &mut [crate::split_output::SplitOutputPage],
     page_index: &HashMap<ObjectId, usize>,
+    halves: bool,
 ) -> Result<crate::split_output::SplitAnnotationMap> {
-    let (copies, pending) = crate::split_output::allocate_split_annotations(source, target, pages)?;
+    let (copies, pending) =
+        crate::split_output::allocate_split_annotations(source, target, pages, halves)?;
     let named_destinations = crate::internal_destinations::NamedDestinations::new(source);
     for (index, copy_id, mut annotation) in pending {
         let output = &pages[index];
@@ -256,15 +261,36 @@ pub(crate) fn transform_split_annotations(
             view: output.crop,
             rotation: resolve_page_rotation(source, output.source_id)?,
         };
-        crate::split_navigation::place_split_copy(
-            target,
-            &mut annotation,
-            source,
-            &note_copy,
-            page_index,
-            &named_destinations,
-        )
-        .map_err(|error| match page_index.get(&output.source_id) {
+        let placed = if !halves {
+            crate::split_navigation::place_split_copy(
+                target,
+                &mut annotation,
+                source,
+                &note_copy,
+                page_index,
+                &named_destinations,
+            )
+        } else if output.keeps_page() {
+            Ok(())
+        } else {
+            // Coordinates do not move in a cut; only a note's marker may need to fit its half.
+            crate::note_placement::prepare_note_copy(
+                source,
+                &mut annotation,
+                source,
+                output.source_id,
+            )
+            .and_then(|note| {
+                crate::note_placement::fit_note_to_view(
+                    source,
+                    &mut annotation,
+                    output.crop,
+                    note_copy.rotation,
+                    note,
+                )
+            })
+        };
+        placed.map_err(|error| match page_index.get(&output.source_id) {
             Some(index) => evb_native_support::page_error(index + 1, error).into(),
             None => error,
         })?;
@@ -451,7 +477,7 @@ mod tests {
         reset_thread_owner_annots_scans();
         let page_index = HashMap::from([(page_id, 0)]);
         let _copies =
-            transform_split_annotations(&source, &mut target, &mut split_pages, &page_index)
+            transform_split_annotations(&source, &mut target, &mut split_pages, &page_index, false)
                 .unwrap();
         // Built ONCE for the shared source page across both split halves (not 10,000 times!).
         assert_eq!(thread_owner_annots_scans(), 1);

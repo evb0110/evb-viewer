@@ -1661,8 +1661,14 @@ export default {
         missing: 'Não é possível mostrar um campo ou uma marca na página {page}. Mantenha o PDF editável ou escolha outras páginas.',
         marks: 'Anotações e campos',
         printable: 'Aparências imprimíveis',
+        topToBottom: 'De cima para baixo',
+        split: 'Dividir',
+        splitSummary: '{count} de {total} páginas serão divididas em duas.',
+        splitNone: 'Nenhuma página dupla encontrada. Para dividir páginas mesmo assim, escolha-as acima.',
+        missingCombined: 'Não é possível mostrar um campo ou uma marca na página {page}. Escolha outras páginas.',
+        firstPageSingle: 'Manter a primeira página única',
         composedNote:
-            'Marcas não imprimíveis, comentários e respostas, links, marcadores, anexos, campos interativos e assinaturas são omitidos. Camadas ocultas podem permanecer.',
+            'Marcas não imprimíveis, comentários e respostas, links, marcadores, anexos, campos interativos, assinaturas e marcações de acessibilidade são omitidos. Camadas ocultas podem permanecer.',
         sourcePages: 'Páginas {left} e {right}',
         sheet: 'Folha {page} de {total}',
         tryPreview: 'Tentar novamente',
@@ -1794,6 +1800,8 @@ export default {
         navigateForward: 'Avançar',
         insertPages: 'Inserir páginas...',
         equalizePageSizes: 'Igualar o tamanho das páginas...',
+        splitPages: 'Dividir páginas em duas...',
+        combineTwoPages: 'Juntar duas páginas em uma...',
         view: 'Exibir',
         zoomIn: 'Ampliar',
         zoomOut: 'Reduzir',
@@ -2503,6 +2511,7 @@ export default {
         rewrittenSignatures: 'As assinaturas digitais do original não se aplicam a este novo PDF.',
         signatureRemoved: 'As assinaturas digitais foram removidas. Verifique os originais.',
         xfaRemoved: 'O XFA foi removido. Verifique os campos restantes do formulário.',
+        tagsRemoved: 'As marcações para leitores de tela foram removidas.',
         scriptDisabled: 'Alguns scripts do documento foram desativados.',
         visibilityDisabled: 'Algumas ações de visibilidade de campos foram desativadas.',
         keystrokeDisabled: 'Alguns filtros de entrada foram desativados.',
@@ -2562,6 +2571,10 @@ export default {
         rotatedDone: plural({
             one: '{count} página girada',
             other: '{count} páginas giradas',
+        }),
+        splitDone: plural({
+            one: '{count} página dividida',
+            other: '{count} páginas divididas',
         }),
     },
     activity: {
@@ -3177,6 +3190,7 @@ export default {
             reorder: 'Não foi possível mover as páginas',
             crop: 'Não foi possível recortar as páginas',
             removeCrop: 'Não foi possível remover o recorte',
+            split: 'Não foi possível dividir as páginas',
             equalizeSizes: 'Não foi possível redimensionar as páginas',
         },
         annotation: {
