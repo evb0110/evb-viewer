@@ -4181,7 +4181,7 @@ impl Viewer {
             }
             layout_plan_secs += t.elapsed().as_secs_f64();
         }
-        let mut frame = self.frame(&placed, bounds, scale_factor, now);
+        let mut frame = self.frame(&placed, bounds, scale_factor, now, cx);
         // A page still opening has one loading mark, and a fast one has none.
         if self.opening_indicator_shown(cx)
             || (matches!(self.status, Status::Presenting) && self.opening_active(cx))
@@ -5139,21 +5139,13 @@ impl Viewer {
                 .preview_cache
                 .as_ref()
                 .is_some_and(|cache| !cache.budget_reached())
-            && (crate::preview_cache::next_missing_sidebar_page(
+            && crate::preview_cache::next_missing_page(
                 self.page,
                 doc.pages.len(),
                 &doc.preview_cached_pages,
                 |page| doc.preview_skip_warm(page),
             )
             .is_some()
-                || (doc.pages.len() >= crate::preview_cache::MIN_PAGES_FOR_WARM
-                    && crate::preview_cache::next_missing_page(
-                        self.page,
-                        doc.pages.len(),
-                        &doc.preview_cached_pages,
-                        |page| doc.preview_skip_warm(page),
-                    )
-                    .is_some()))
     }
 
     fn can_warm_preview_cache(&self, cx: &gpui::App) -> bool {
@@ -5198,25 +5190,19 @@ impl Viewer {
             return;
         };
         let anchor = self.page;
-        let (sidebar_page, full_book_eligible) =
-            match self.document.as_ref().filter(|d| d.id == doc_id) {
-                Some(doc) => (
-                    crate::preview_cache::next_missing_sidebar_page(
-                        anchor,
-                        doc.pages.len(),
-                        &doc.preview_cached_pages,
-                        |page| doc.preview_skip_warm(page),
-                    ),
-                    doc.pages.len() >= crate::preview_cache::MIN_PAGES_FOR_WARM,
-                ),
-                None => return,
-            };
+        let Some(doc) = self.document.as_ref().filter(|d| d.id == doc_id) else {
+            return;
+        };
+        let sidebar_page = crate::preview_cache::next_missing_sidebar_page(
+            anchor,
+            doc.pages.len(),
+            &doc.preview_cached_pages,
+            |page| doc.preview_skip_warm(page),
+        );
         let required_delay = if sidebar_page.is_some() {
             crate::preview_cache::SIDEBAR_PREWARM_DELAY
-        } else if full_book_eligible {
-            crate::preview_cache::IDLE_DELAY
         } else {
-            return;
+            crate::preview_cache::IDLE_DELAY
         };
         if let Some(remaining) = required_delay.checked_sub(idle)
             && !remaining.is_zero()
@@ -5245,16 +5231,12 @@ impl Viewer {
             return;
         };
         let Some(page) = sidebar_page.or_else(|| {
-            full_book_eligible
-                .then(|| {
-                    crate::preview_cache::next_missing_page(
-                        anchor,
-                        document.pages.len(),
-                        &document.preview_cached_pages,
-                        |page| document.preview_skip_warm(page),
-                    )
-                })
-                .flatten()
+            crate::preview_cache::next_missing_page(
+                anchor,
+                document.pages.len(),
+                &document.preview_cached_pages,
+                |page| document.preview_skip_warm(page),
+            )
         }) else {
             return;
         };
@@ -5345,6 +5327,14 @@ impl Viewer {
         .detach();
     }
 
+    /// The page list's picture of `page` as it is now: its edits and its turn.
+    fn small_picture(&self, page: usize) -> Option<(TileKey, Arc<RenderImage>)> {
+        let wanted = self.thumbnail_key_for(page - 1, crate::preview_cache::PREVIEW_WIDTH_PX)?;
+        let (key, image) = self.document.as_ref()?.tiles.thumbnail_image(&wanted)?;
+        key.same_picture(&wanted)
+            .then(|| (key.clone(), Arc::clone(image)))
+    }
+
     fn dragging_pages(&self) -> bool {
         matches!(self.drag, Some(Drag::Thumb(..) | Drag::Pan(..)))
     }
@@ -5359,6 +5349,7 @@ impl Viewer {
         bounds: Bounds<Pixels>,
         scale_factor: f32,
         now: Instant,
+        cx: &mut Context<Self>,
     ) -> Frame {
         let sf = scale_factor;
         let to_logical = |x: f64, y: f64, w: f64, h: f64| {
@@ -5450,6 +5441,23 @@ impl Viewer {
             .is_some_and(|hold| hold.pressed);
         let holding = self.page_turn_hold.is_some() && !cannot_draw && !(all_complete && !pressed);
         let suppress_missing = self.update_quiet(frame.waiting, holding, now);
+        if !holding {
+            let bare = page_plans.iter().zip(&summaries);
+            let bare = bare.filter(|(_, summary)| summary.as_ref().is_some_and(|it| !it.all_ready));
+            let bare: Vec<usize> = bare.map(|((page, ..), _)| page.page).collect();
+            // The small picture of the page list lies under what is still missing.
+            let without = (bare.iter().copied())
+                .filter(|page| self.small_picture(*page).is_none())
+                .collect();
+            self.hydrate_previews(without, cx);
+            for ((page, ..), bounds) in page_plans.iter().zip(&page_bounds_list) {
+                if bare.contains(&page.page)
+                    && let Some((key, image)) = self.small_picture(page.page)
+                {
+                    frame.images.push((*bounds, image, Some(key)));
+                }
+            }
+        }
         let Some(document) = self.document.as_mut() else {
             return frame;
         };
