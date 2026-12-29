@@ -3,7 +3,6 @@ export default {
         title: 'EVB Viewer',
         description:
             'Ferramentas offline para limpar digitalizações brutas e ficheiros DjVu, fazer OCR, adicionar anotações e exportar PDFs no navegador e no macOS, Windows, Linux e Android. Gratuito e com licença MIT.',
-        seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
         nav: {
@@ -69,17 +68,7 @@ export default {
         share: 'Anotar e partilhar',
         files: 'Converter e reparar ficheiros',
         extractPages: {
-            aliases: 'dividir separar um pdf em ficheiros guardar uma página',
             title: 'Selecionar e extrair páginas de um PDF',
-            description: 'Guarde apenas as páginas que pretende num PDF à parte. No vídeo, escolhemos as páginas 2, 3 e 5.',
-            open: 'Abrir o separador Páginas',
-            openText: 'Abra o PDF e escolha Páginas no painel lateral. No telemóvel, toque no botão do painel lateral junto ao menu.',
-            select: 'Marcar as páginas',
-            selectText:
-                'Passe o rato sobre a miniatura e marque a caixa no canto superior esquerdo. No telemóvel, a caixa já está visível. Tocar na miniatura apenas abre essa página.',
-            extract: 'Extrair para Novo PDF',
-            extractText:
-                'No fundo do painel, escolha o ícone da folha com a seta para baixo. Se lhe for pedido, guarde o ficheiro com um novo nome. Caso contrário, procure-o nas transferências.',
         },
     },
     home: {
@@ -95,15 +84,10 @@ export default {
             iosWebApp: 'No iPhone ou iPad, use a aplicação Web.',
             legacyWindowsWebApp: 'No Windows 7, 8 ou 8.1, use a aplicação Web no Firefox 115 ESR.',
             downloadFor: 'Transferir para {platform}',
-            downloadForArch: 'Transferir para {platform} ({arch})',
             downloadInstaller: 'Transferir {installerLabel}',
             browseInstallers: 'Ver todos os instaladores',
             chromeExtension: 'Extensão Chrome',
             openInBrowser: 'Usar no navegador',
-            detectionUnavailable:
-                'A deteção automática do instalador não está disponível. Ainda pode abrir a aplicação web ou escolher uma build desktop abaixo.',
-            suggestedDevice: 'Build desktop sugerida: {installerLabel}',
-            published: 'Publicado em {date}',
         },
         film: {
             ariaLabel: 'Após o reconhecimento do texto alemão do livro de 1880, o EVB Viewer encontra duas ocorrências de «Edessa».',
@@ -113,15 +97,9 @@ export default {
             caption: 'Limpamos as páginas digitalizadas de um livro de 1880, reconhecemos o texto em alemão e procuramos «Edessa».',
         },
         installers: {
-            heading: 'Transferências',
-            description:
-                'Escolha a versão para o seu dispositivo. Também pode limpar as páginas digitalizadas e reconhecer o texto no navegador.',
             loading: 'A carregar links da versão mais recente...',
             error: 'Não foi possível carregar os artefactos da versão neste momento.',
             retry: 'Tentar novamente',
-            selectLabel: 'Selecionar instalador',
-            details: '{name} · {size}',
-            downloadSelected: 'Transferir instalador selecionado',
             stableRelease: 'Versão estável no GitHub',
             nightly: {
                 title: 'Transferências Nightly',
@@ -273,7 +251,6 @@ export default {
                 point1: 'Abertura de ficheiros PDF, DjVu e imagens',
                 point2: 'Sem instalação nem atualizações manuais',
                 point3: 'Limpeza de digitalizações, reconhecimento de texto e edição de páginas',
-                action: 'Abrir aplicação web',
             },
             chromeExtension: {
                 title: 'Extensão para o Chrome',
@@ -281,7 +258,6 @@ export default {
                 point1: 'Substitui o visualizador de PDF do Chrome e abre ligações DjVu',
                 point2: 'Executa localmente pesquisa, anotações, edição de páginas, OCR e limpeza de digitalizações',
                 point3: 'Acesso opcional a ficheiros locais e modo anónimo nas definições do Chrome',
-                action: 'Instalar a partir da Chrome Web Store',
             },
             desktop: {
                 title: 'Aplicação desktop',
@@ -290,15 +266,12 @@ export default {
                 point1: 'Limpeza de digitalizações antes do OCR',
                 point2: 'Trabalhos maiores de junção e exportação',
                 point3: 'Diálogos desktop nativos e integração com o sistema operativo',
-                action: 'Ver builds desktop',
             },
         },
         explore: {
             heading: 'Explore o produto em contexto',
             description:
                 'Use as páginas detalhadas para orientação sobre funcionalidades do navegador vs. desktop e um guia prático do utilizador.',
-            featuresPage: 'Abrir página completa de funcionalidades',
-            docsPage: 'Abrir documentação completa',
         },
     },
     features: {
@@ -436,16 +409,12 @@ export default {
             title: 'Nesta página',
             browserQuickstart: 'Início rápido no navegador',
             chromeExtension: 'Extensão para o Chrome',
-            repository: 'Repositório',
             workspaceOverview: 'Visão geral do espaço de trabalho',
             unsignedInstallation: 'Instalação',
             openAndCombine: 'Abrir e combinar ficheiros',
             tabsAndSplits: 'Separadores e editor dividido',
-            windowManagement: 'Gestão de janelas',
             pagesPanel: 'Painel de páginas e ordenação',
             annotationsNotes: 'Anotações e notas',
-            bookmarksPanel: 'Painel de marcadores',
-            searchNavigation: 'Pesquisa e navegação',
             ocrExport: 'OCR e exportações',
             menusShortcuts: 'Menus e atalhos',
             accessibility: 'Leitores de ecrã e acesso por teclado',
@@ -458,6 +427,8 @@ export default {
             li2: 'Abaixo dos separadores: barra de ferramentas para guardar, imprimir, anular/refazer, zoom, modo seleção/mão, anotações, Digitalização e OCR, Procurar, Mais ferramentas e Definições.',
             li3: 'Centro: visualizador de documentos com layouts de página única ou páginas lado a lado.',
             li4: 'Barra lateral esquerda: painéis de anotações, páginas, marcadores e pesquisa.',
+            bookmarksDrag:
+                'Arraste a pega pontilhada para alterar a ordem ou o nível dos marcadores. No navegador, escolha primeiro Editar marcadores.',
             li5: 'Barra de estado inferior: caminho do ficheiro, tamanho do ficheiro, zoom, estado de gravação e «Mostrar na pasta».',
         },
         unsigned: {
@@ -517,15 +488,6 @@ export default {
             li3: 'Painéis divididos incluem um divisor arrastável para poder reequilibrar o espaço do layout.',
             li4: 'Feche o separador direito com ×. O separador original fica aberto.',
         },
-        windowMgmt: {
-            heading: 'Gestão de janelas',
-            intro: 'O EVB Viewer pode mover separadores entre janelas nativas e unir espaços de trabalho inteiros.',
-            li1: '{menuPath} destaca o separador atual.',
-            li2: '{menuPath} transfere o separador para outra janela EVB Viewer aberta.',
-            li3: '{menuPath} move todos os separadores para uma janela de destino selecionada.',
-            li4: 'Quando uma transferência esvazia uma janela de origem, essa janela fecha automaticamente.',
-            li5: 'O menu de contexto do separador inclui comandos por separador para mover para outra janela.',
-        },
         pagesPanel: {
             heading: 'Painel de páginas e ordenação',
             li1: 'Clique numa miniatura para saltar para uma página.',
@@ -543,22 +505,6 @@ export default {
             li3: 'Notas adesivas podem ser criadas a partir de texto selecionado ou colocadas em qualquer posição numa página.',
             li4: 'A lista de notas suporta filtragem, foco rápido, cópia de texto e ações de eliminação.',
             li5: 'Um duplo clique numa nota abre a sua janela pop-up de nota para edição focada.',
-        },
-        bookmarksPanelSection: {
-            heading: 'Painel de marcadores',
-            li1: 'Modos de visualização: apenas nível superior, totalmente expandido ou caminho atual expandido.',
-            li2: 'O modo de edição permite criação de marcadores, renomeação, inserção de irmão/filho e eliminação.',
-            li3: 'Ações de contexto de marcadores incluem negrito, itálico e cor de texto personalizada.',
-            li4: 'O intervalo de estilo permite definir estilo num marcador inicial e aplicar a um intervalo contíguo.',
-            li5: 'Na aplicação para computador, escolha Editar marcadores. Arraste a pega pontilhada para alterar a ordem ou o nível dos marcadores.',
-        },
-        search: {
-            heading: 'Pesquisa e navegação',
-            li1: 'Prima {shortcut} para saltar para o separador de pesquisa na barra lateral.',
-            li2: 'A pesquisa percorre páginas e mostra progresso durante a indexação de documentos grandes.',
-            li3: 'Use {enter} para a próxima correspondência e {shiftEnter} para a anterior.',
-            li4: 'Clique em qualquer resultado de pesquisa para ir diretamente para essa correspondência no documento.',
-            li5: 'O menu suspenso de página controla saltos rápidos de página e funciona com rótulos de página personalizados.',
         },
         ocrExport: {
             heading: 'OCR e exportações',
@@ -630,15 +576,5 @@ export default {
             heading: 'Licença',
             text: 'MIT. Copyright © 2026 Eugene Barsky.',
         },
-    },
-    languages: {
-        en: 'English',
-        ru: 'Русский',
-        fr: 'Français',
-        de: 'Deutsch',
-        es: 'Español',
-        it: 'Italiano',
-        pt: 'Português',
-        nl: 'Nederlands',
     },
 } as const;

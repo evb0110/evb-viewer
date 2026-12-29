@@ -3,7 +3,6 @@ export default {
         title: 'EVB Viewer',
         description:
             'Offline tools to clean raw scans and DjVu files, run OCR, add annotations, and export PDFs in the browser and on macOS, Windows, Linux, and Android. Free and MIT licensed.',
-        seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
         nav: {
@@ -69,17 +68,7 @@ export default {
         share: 'Mark up and share',
         files: 'Convert and repair files',
         extractPages: {
-            aliases: 'split a pdf into separate files save one page cut out selected pages',
             title: 'Select and extract PDF pages',
-            description: 'Save just the pages you need in a separate PDF. In the video, we keep pages 2, 3 and 5.',
-            open: 'Open the Pages tab',
-            openText: 'Open your PDF and choose Pages in the sidebar. On a phone, tap the sidebar button next to the menu.',
-            select: 'Check the pages you want',
-            selectText:
-                'Hover over a thumbnail and tick the box at the top left. On a phone, the box is always visible. Pressing the thumbnail itself just takes you to that page.',
-            extract: 'Extract to New PDF',
-            extractText:
-                'Choose the document with a down arrow at the bottom of the sidebar. Save under a new name if prompted, or look in your downloads.',
         },
     },
     home: {
@@ -95,15 +84,10 @@ export default {
             iosWebApp: 'On iPhone or iPad, use the web app.',
             legacyWindowsWebApp: 'On Windows 7, 8 or 8.1, use the web app in Firefox 115 ESR.',
             downloadFor: 'Download for {platform}',
-            downloadForArch: 'Download for {platform} ({arch})',
             downloadInstaller: 'Download {installerLabel}',
             browseInstallers: 'Browse all installers',
             chromeExtension: 'Chrome extension',
             openInBrowser: 'Use in browser',
-            detectionUnavailable:
-                'Automatic installer detection is unavailable. You can still open the web app or choose a desktop build below.',
-            suggestedDevice: 'Suggested desktop build: {installerLabel}',
-            published: 'Published {date}',
         },
         film: {
             ariaLabel: 'EVB Viewer demo: after recognizing the German text in an 1880 book, the search finds two mentions of “Edessa”.',
@@ -113,14 +97,9 @@ export default {
             caption: 'Watch us clean up a scan of a book from 1880, recognize the German text and search for “Edessa”.',
         },
         installers: {
-            heading: 'Download EVB Viewer',
-            description: 'Choose your operating system to see the available installers.',
             loading: 'Loading latest release links...',
             error: 'Could not load the list of installers.',
             retry: 'Retry',
-            selectLabel: 'Select installer',
-            details: '{name} · {size}',
-            downloadSelected: 'Download selected installer',
             stableRelease: 'Stable release on GitHub',
             nightly: {
                 title: 'Nightly downloads',
@@ -270,7 +249,6 @@ export default {
                 point1: 'Open PDFs, DjVu files and images.',
                 point2: 'Nothing to install or update manually.',
                 point3: 'Add notes, organize pages and recognize text.',
-                action: 'Open web app',
             },
             chromeExtension: {
                 title: 'Chrome extension',
@@ -278,7 +256,6 @@ export default {
                 point1: 'Replaces Chrome’s PDF viewer and opens DjVu links',
                 point2: 'Runs search, annotations, page edits, OCR, and scan cleanup locally',
                 point3: 'Optional local file access and Incognito support in Chrome settings',
-                action: 'Install from Chrome Web Store',
             },
             desktop: {
                 title: 'Desktop app',
@@ -286,14 +263,11 @@ export default {
                 point1: 'Scan cleanup before OCR',
                 point2: 'Combine large files and export pages.',
                 point3: 'Open separate windows and move tabs between them.',
-                action: 'Browse desktop builds',
             },
         },
         explore: {
             heading: 'Getting started',
             description: 'Choose a topic to jump to the instructions.',
-            featuresPage: 'Open full features page',
-            docsPage: 'Open full documentation',
         },
     },
     features: {
@@ -425,16 +399,12 @@ export default {
             title: 'On this page',
             browserQuickstart: 'Browser quick start',
             chromeExtension: 'Chrome extension',
-            repository: 'Repository',
             workspaceOverview: 'Workspace overview',
             unsignedInstallation: 'Installation',
             openAndCombine: 'Open and combine files',
             tabsAndSplits: 'Tabs and split editor',
-            windowManagement: 'Window management',
             pagesPanel: 'Pages panel and ordering',
             annotationsNotes: 'Annotations and notes',
-            bookmarksPanel: 'Bookmarks panel',
-            searchNavigation: 'Search and navigation',
             ocrExport: 'OCR and exports',
             menusShortcuts: 'Menus and shortcuts',
             accessibility: 'Screen readers and keyboard access',
@@ -447,6 +417,7 @@ export default {
             li2: 'Under tabs: toolbar for save, print, undo/redo, zoom, selection/hand mode, annotations, Scan & OCR, Find, More tools, and Settings.',
             li3: 'Center: document viewer with single page or facing layouts.',
             li4: 'Left sidebar: annotations, pages, bookmarks, and search panels.',
+            bookmarksDrag: 'Drag a bookmark’s grip to reorder or nest it. In the browser, choose Edit bookmarks first.',
             li5: 'Bottom status bar: file path, file size, zoom, save state, and "Reveal in Folder".',
         },
         unsigned: {
@@ -503,15 +474,6 @@ export default {
             li3: 'Drag the divider to resize the panes.',
             li4: 'Close the right tab with ×. The original tab stays open.',
         },
-        windowMgmt: {
-            heading: 'Window management',
-            intro: 'EVB Viewer can move tabs between native windows and merge entire workspaces.',
-            li1: '{menuPath} detaches the current tab.',
-            li2: '{menuPath} transfers the tab to another open EVB Viewer window.',
-            li3: '{menuPath} moves all tabs into a selected target window.',
-            li4: 'When a transfer empties a source window, the source window closes automatically.',
-            li5: 'Tab context menu includes per-tab move commands to another window.',
-        },
         pagesPanel: {
             heading: 'Pages panel and ordering',
             li1: 'Click a thumbnail to jump to a page.',
@@ -529,22 +491,6 @@ export default {
             li3: 'Sticky notes can be created from selected text or placed at any position on a page.',
             li4: 'Notes list supports filtering, quick focus, copy text, and delete actions.',
             li5: 'Double-clicking a note opens its pop-up note window for focused editing.',
-        },
-        bookmarksPanelSection: {
-            heading: 'Bookmarks panel',
-            li1: 'Display modes: top-level only, fully expanded, or current-path expanded.',
-            li2: 'Edit mode enables bookmark creation, rename, sibling/child insertion, and deletion.',
-            li3: 'Bookmark context actions include bold, italic, and custom text color.',
-            li4: 'Style range lets you set style at a start bookmark and apply to a contiguous range.',
-            li5: 'On desktop, choose Edit bookmarks and drag a bookmark’s grip to reorder or nest it.',
-        },
-        search: {
-            heading: 'Search and navigation',
-            li1: 'Press {shortcut} to jump to the sidebar search tab.',
-            li2: 'Search runs across pages and shows progress while indexing large documents.',
-            li3: 'Use {enter} for next match and {shiftEnter} for previous match.',
-            li4: 'Click any search result to go directly to that match in the document.',
-            li5: 'Page dropdown controls fast page jumps and works with custom page labels.',
         },
         ocrExport: {
             heading: 'OCR and exports',
@@ -613,15 +559,5 @@ export default {
             heading: 'License',
             text: 'MIT. Copyright © 2026 Eugene Barsky.',
         },
-    },
-    languages: {
-        en: 'English',
-        ru: 'Русский',
-        fr: 'Français',
-        de: 'Deutsch',
-        es: 'Español',
-        it: 'Italiano',
-        pt: 'Português',
-        nl: 'Nederlands',
     },
 } as const;

@@ -3,7 +3,6 @@ export default {
         title: 'EVB Viewer',
         description:
             'Offline-Werkzeuge zum Bereinigen roher Scans und von DjVu-Dateien, für OCR, Annotationen und PDF-Export im Browser und auf macOS, Windows, Linux und Android. Kostenlos und unter der MIT-Lizenz.',
-        seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
         nav: {
@@ -69,18 +68,7 @@ export default {
         share: 'Kommentieren und teilen',
         files: 'Dateien umwandeln und reparieren',
         extractPages: {
-            aliases: 'pdf teilen aufteilen zerlegen einzelne seiten speichern',
             title: 'PDF-Seiten auswählen und extrahieren',
-            description: 'Speichern Sie nur die gewünschten Seiten als eigene PDF-Datei. Im Video sind es die Seiten 2, 3 und 5.',
-            open: 'Den Tab „Seiten“ öffnen',
-            openText:
-                'Öffnen Sie die PDF-Datei und wählen Sie „Seiten“ in der Seitenleiste. Auf dem Smartphone finden Sie die Taste für die Seitenleiste neben dem Menü.',
-            select: 'Seiten markieren',
-            selectText:
-                'Bewegen Sie den Mauszeiger über die Miniaturansicht und setzen Sie oben links ein Häkchen. Auf dem Smartphone ist das Kästchen sofort sichtbar. Ein Klick auf das Vorschaubild selbst führt nur zur Seite.',
-            extract: 'In neue PDF extrahieren',
-            extractText:
-                'Wählen Sie unten in der Seitenleiste das Blattsymbol mit dem Pfeil nach unten. Speichern Sie die Datei auf Nachfrage unter einem neuen Namen oder sehen Sie im Downloadordner nach.',
         },
     },
     home: {
@@ -96,15 +84,10 @@ export default {
             iosWebApp: 'Auf dem iPhone oder iPad die Web-App verwenden.',
             legacyWindowsWebApp: 'Unter Windows 7, 8 oder 8.1 die Web-App in Firefox 115 ESR verwenden.',
             downloadFor: 'Für {platform} herunterladen',
-            downloadForArch: 'Für {platform} ({arch}) herunterladen',
             downloadInstaller: '{installerLabel} herunterladen',
             browseInstallers: 'Alle Installer anzeigen',
             chromeExtension: 'Chrome-Erweiterung',
             openInBrowser: 'Im Browser verwenden',
-            detectionUnavailable:
-                'Die automatische Installer-Erkennung ist nicht verfügbar. Du kannst weiterhin die Web-App öffnen oder unten einen Desktop-Build auswählen.',
-            suggestedDevice: 'Empfohlener Desktop-Build: {installerLabel}',
-            published: 'Veröffentlicht am {date}',
         },
         film: {
             ariaLabel: 'EVB Viewer findet nach der Texterkennung zwei Treffer für „Edessa“ im Buch von 1880.',
@@ -114,14 +97,9 @@ export default {
             caption: 'Wir bereinigen den Scan eines Buchs von 1880, lassen den deutschen Text erkennen und suchen nach „Edessa“.',
         },
         installers: {
-            heading: 'Downloads',
-            description: 'Wähle die passende Version für dein Gerät. Auch im Browser kannst du Scans bereinigen und Text erkennen.',
             loading: 'Links zur neuesten Version werden geladen...',
             error: 'Release-Artefakte konnten im Moment nicht geladen werden.',
             retry: 'Erneut versuchen',
-            selectLabel: 'Installer auswählen',
-            details: '{name} · {size}',
-            downloadSelected: 'Ausgewählten Installer herunterladen',
             stableRelease: 'Stabile Version auf GitHub',
             nightly: {
                 title: 'Nightly-Downloads',
@@ -274,7 +252,6 @@ export default {
                 point1: 'PDFs, DjVu-Dateien und Bilder öffnen',
                 point2: 'Keine Installation oder manuellen Updates nötig',
                 point3: 'Scans bereinigen, Text erkennen und Seiten bearbeiten',
-                action: 'Web-App öffnen',
             },
             chromeExtension: {
                 title: 'Chrome-Erweiterung',
@@ -283,7 +260,6 @@ export default {
                 point1: 'Ersetzt den PDF-Viewer von Chrome und öffnet DjVu-Links',
                 point2: 'Führt Suche, Anmerkungen, Seitenbearbeitung, OCR und Scan-Bereinigung lokal aus',
                 point3: 'Optionaler Zugriff auf lokale Dateien und Inkognito-Modus in den Chrome-Einstellungen',
-                action: 'Aus dem Chrome Web Store installieren',
             },
             desktop: {
                 title: 'Desktop-App',
@@ -292,15 +268,12 @@ export default {
                 point1: 'Scan-Bereinigung vor der OCR',
                 point2: 'Größere Zusammenführungs- und Exportaufgaben',
                 point3: 'Native Desktop-Dialoge und Betriebssystemintegration',
-                action: 'Desktop-Builds anzeigen',
             },
         },
         explore: {
             heading: 'Produkt im Kontext erkunden',
             description:
                 'Nutze die Detailseiten für Hinweise zu Browser- gegenüber Desktop-Funktionen und eine praktische Benutzeranleitung.',
-            featuresPage: 'Vollständige Funktionsseite öffnen',
-            docsPage: 'Vollständige Dokumentation öffnen',
         },
     },
     features: {
@@ -438,16 +411,12 @@ export default {
             title: 'Auf dieser Seite',
             browserQuickstart: 'Browser-Schnellstart',
             chromeExtension: 'Chrome-Erweiterung',
-            repository: 'Repository',
             workspaceOverview: 'Arbeitsbereichsübersicht',
             unsignedInstallation: 'Installation',
             openAndCombine: 'Dateien öffnen und kombinieren',
             tabsAndSplits: 'Tabs und geteilter Editor',
-            windowManagement: 'Fensterverwaltung',
             pagesPanel: 'Seitenbereich und Sortierung',
             annotationsNotes: 'Annotationen und Notizen',
-            bookmarksPanel: 'Lesezeichenbereich',
-            searchNavigation: 'Suche und Navigation',
             ocrExport: 'OCR und Exporte',
             menusShortcuts: 'Menüs und Tastenkürzel',
             accessibility: 'Screenreader und Tastaturbedienung',
@@ -460,6 +429,8 @@ export default {
             li2: 'Unter den Tabs: Werkzeugleiste für Speichern, Drucken, Rückgängig/Wiederholen, Zoom, Auswahl-/Handmodus, Annotationen, Scan & OCR, Suche, Weitere Werkzeuge und Einstellungen.',
             li3: 'Mitte: Dokumentanzeige mit Einzel- oder Doppelseitenlayouts.',
             li4: 'Linke Seitenleiste: Bereiche für Annotationen, Seiten, Lesezeichen und Suche.',
+            bookmarksDrag:
+                'Ziehe ein Lesezeichen am Anfasser, um es neu anzuordnen oder zu verschachteln. Wähle im Browser zuerst „Lesezeichen bearbeiten“.',
             li5: 'Untere Statusleiste: Dateipfad, Dateigröße, Zoom, Speicherstatus und „Im Ordner anzeigen“.',
         },
         unsigned: {
@@ -520,15 +491,6 @@ export default {
             li3: 'Geteilte Bereiche enthalten einen ziehbaren Trenner, damit du den Layoutplatz neu ausbalancieren kannst.',
             li4: 'Schließen Sie den rechten Tab mit ×. Der ursprüngliche Tab bleibt geöffnet.',
         },
-        windowMgmt: {
-            heading: 'Fensterverwaltung',
-            intro: 'EVB Viewer kann Tabs zwischen nativen Fenstern verschieben und ganze Arbeitsbereiche zusammenführen.',
-            li1: '{menuPath} löst den aktuellen Tab ab.',
-            li2: '{menuPath} überträgt den Tab in ein anderes geöffnetes EVB-Viewer-Fenster.',
-            li3: '{menuPath} verschiebt alle Tabs in ein ausgewähltes Zielfenster.',
-            li4: 'Wenn eine Übertragung ein Quellfenster leert, wird dieses Quellfenster automatisch geschlossen.',
-            li5: 'Das Tab-Kontextmenü enthält Befehle, um einzelne Tabs in ein anderes Fenster zu verschieben.',
-        },
         pagesPanel: {
             heading: 'Seitenbereich und Sortierung',
             li1: 'Klicke auf eine Miniaturansicht, um zu einer Seite zu springen.',
@@ -546,22 +508,6 @@ export default {
             li3: 'Haftnotizen können aus ausgewähltem Text erstellt oder an beliebiger Position auf einer Seite platziert werden.',
             li4: 'Die Notizliste unterstützt Filtern, schnellen Fokus, Textkopie und Löschaktionen.',
             li5: 'Ein Doppelklick auf eine Notiz öffnet ihr Popup-Notizfenster für fokussierte Bearbeitung.',
-        },
-        bookmarksPanelSection: {
-            heading: 'Lesezeichenbereich',
-            li1: 'Anzeigemodi: nur oberste Ebene, vollständig erweitert oder aktueller Pfad erweitert.',
-            li2: 'Der Bearbeitungsmodus ermöglicht Erstellen, Umbenennen, Einfügen von Geschwistern/Kindern und Löschen von Lesezeichen.',
-            li3: 'Lesezeichen-Kontextaktionen umfassen Fett, Kursiv und benutzerdefinierte Textfarbe.',
-            li4: 'Der Stilbereich lässt dich Stil an einem Startlesezeichen setzen und auf einen zusammenhängenden Bereich anwenden.',
-            li5: 'Wähle in der Desktop-App „Lesezeichen bearbeiten“. Ziehe ein Lesezeichen am Anfasser, um es neu anzuordnen oder zu verschachteln.',
-        },
-        search: {
-            heading: 'Suche und Navigation',
-            li1: 'Drücke {shortcut}, um zum Suchtab der Seitenleiste zu springen.',
-            li2: 'Die Suche läuft über alle Seiten und zeigt beim Indizieren großer Dokumente den Fortschritt.',
-            li3: 'Nutze {enter} für den nächsten Treffer und {shiftEnter} für den vorherigen Treffer.',
-            li4: 'Klicke auf ein Suchergebnis, um direkt zu dieser Fundstelle im Dokument zu springen.',
-            li5: 'Das Seitenauswahlmenü steuert schnelle Seitensprünge und funktioniert mit benutzerdefinierten Seitenlabels.',
         },
         ocrExport: {
             heading: 'OCR und Exporte',
@@ -633,15 +579,5 @@ export default {
             heading: 'Lizenz',
             text: 'MIT. Copyright © 2026 Eugene Barsky.',
         },
-    },
-    languages: {
-        en: 'English',
-        ru: 'Русский',
-        fr: 'Français',
-        de: 'Deutsch',
-        es: 'Español',
-        it: 'Italiano',
-        pt: 'Português',
-        nl: 'Nederlands',
     },
 } as const;
