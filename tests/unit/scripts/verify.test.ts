@@ -71,6 +71,14 @@ const nuxtTypecheckModule = (await import(
     pathToFileURL(path.resolve(repoRoot, 'scripts/run-nuxt-typecheck.mjs')).href
 )) as INuxtTypecheckExports;
 
+// A known graph: `cargo metadata` in a test can start a toolchain download.
+const readCargoWorkspace = () =>
+    ['evb-engine', 'evb-pdf-search'].map((name) => ({
+        name,
+        manifest_path: path.join(repoRoot, 'native', name.replace('evb-pdf', 'pdf'), 'Cargo.toml'),
+        dependencies: [],
+    }));
+
 describe('verify CLI and plan selection', () => {
     it('parses CLI flags cleanly', () => {
         expect(verifyModule.parseVerifyArgs([])).toEqual({
@@ -207,8 +215,6 @@ describe('verify CLI and plan selection', () => {
     });
 
     it('serializes scoped host-only Rust checks and skips JS/WASM overhead on Rust-only edits', async () => {
-        // Test plan construction with a known graph. The classifier suite checks
-        // the reverse dependencies returned by Cargo in the real workspace.
         const planFor = (files: string[], full = false) =>
             verifyModule.buildVerifyPlan({
                 env: {},
@@ -217,9 +223,7 @@ describe('verify CLI and plan selection', () => {
                 full,
                 memoryBudgetMb: 16_384,
                 mergeBase: 'abc1234',
-                readCargoWorkspace: () => [
-                    { name: 'evb-engine', manifest_path: path.join(repoRoot, 'native/evb-engine/Cargo.toml'), dependencies: [] },
-                ],
+                readCargoWorkspace,
             });
         const scopedRustPlan = planFor(['native/evb-engine/src/lib.rs']);
         expect(scopedRustPlan.prerequisites).toEqual([]);
@@ -313,6 +317,7 @@ describe('verify CLI and plan selection', () => {
             env: {},
             fileExists: () => true,
             files: ['app/components/Foo.vue', 'native/pdf-search/src/lib.rs'],
+            readCargoWorkspace,
             memoryBudgetMb: 16_384,
             mergeBase: 'abc1234',
         });
@@ -373,6 +378,7 @@ describe('verify CLI and plan selection', () => {
             ...options,
             fileExists: () => true,
             files: ['app/components/Foo.vue', 'native/pdf-search/src/lib.rs'],
+            readCargoWorkspace,
             mergeBase: 'abc1234',
         });
         for (const name of ['depcruise', 'typecheck', 'vitest:unit-app', 'test:rust']) {
@@ -395,6 +401,7 @@ describe('verify CLI and plan selection', () => {
             env: {},
             fileExists: () => true,
             files: ['app/components/Foo.vue', 'scripts/ci/lanes.ts', 'native/pdf-search/src/lib.rs'],
+            readCargoWorkspace,
             memoryBudgetMb: 6_144,
             mergeBase: 'abc1234',
         });

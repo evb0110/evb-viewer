@@ -7,16 +7,12 @@ import { isReleaseTagForChannel, parseReleaseChannel } from '../../packages/cont
 // Validate public configuration before the packaging script materializes either signing key.
 export function androidReleaseConfig(env: NodeJS.ProcessEnv) {
     const channel = parseReleaseChannel(env.EVB_RELEASE_CHANNEL);
-    const drill = env.DRILL === 'true';
     const tag = env.TAG;
-    if (!['true', 'false'].includes(env.DRILL ?? '') || !tag || !isReleaseTagForChannel(tag, channel, drill)) {
-        throw new Error('Invalid Android release tag for the requested channel and drill mode');
+    if (!tag || !isReleaseTagForChannel(tag, channel)) {
+        throw new Error('Invalid Android release tag for the requested channel');
     }
     const packageId = 'com.evbviewer.app';
-    const code = androidVersionCode(drill ? '0.0.0' : tag, drill, channel);
-    if (drill) {
-        return { packageId, code, certificate: null };
-    }
+    const code = androidVersionCode(tag, false, channel);
     // Both public channels update the same installed app and must match its
     // reviewed APK certificate and the same production OTA trust bundle.
     const certificate = ANDROID_SIGNING_CERT_SHA256;
@@ -36,5 +32,5 @@ export function androidReleaseConfig(env: NodeJS.ProcessEnv) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     const { packageId, code, certificate } = androidReleaseConfig(process.env);
-    console.log(packageId, code, certificate ?? 'drill');
+    console.log(packageId, code, certificate);
 }

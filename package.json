@@ -73,8 +73,6 @@
     "diag:scan-cleanup-rendered-metrics": "node scripts/run-python.mjs scripts/diagnostics/scan-cleanup-rendered-metrics.py",
     "release": "HUSKY=0 node scripts/release/release.mjs",
     "release:cut": "HUSKY=0 node scripts/release/cut-release.mjs",
-    "release:nightly": "HUSKY=0 node scripts/release/cut-nightly.mjs",
-    "release:nightly:publish": "HUSKY=0 node scripts/release/release-nightly.mjs",
     "release:status": "node scripts/release/release-status.mjs",
     "check:dev-env": "node scripts/check-dev-environment.mjs",
     "worktree:ready": "node scripts/worktree-ready.mjs",

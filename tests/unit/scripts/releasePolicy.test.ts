@@ -552,7 +552,6 @@ describe('release policy', () => {
         expect(workflow.jobs).not.toHaveProperty('prepare_predecessor');
         expect(native.needs).toEqual(['gate']);
         expect(native.if).toContain("!cancelled() && needs.gate.result == 'success'");
-        expect(native.if).toContain('!inputs.android');
         expect(native.if).toContain("!inputs.publish_next && needs.gate.outputs.drill == 'true'");
         expect(native.if).toContain(
             "needs.gate.outputs.desktop == 'native' && (inputs.publish_next || inputs.native_nightly) && !inputs.native_drill",
@@ -575,9 +574,7 @@ describe('release policy', () => {
         expect(reserveNextTag.needs).toEqual(['gate']);
         expect(reserveNextTag.permissions).toEqual({ actions: 'read', contents: 'write' });
         expect(reserveNextTag.environment).toBe('nightly');
-        expect(reserveNextTag.if).toContain(
-            '(inputs.publish_next || inputs.native_nightly) && !inputs.native_drill && !inputs.dry_run && !inputs.android',
-        );
+        expect(reserveNextTag.if).toContain('(inputs.publish_next || inputs.native_nightly) && !inputs.native_drill && !inputs.dry_run');
         expect(reserveNextTag.if).toContain("needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly'");
         expect(reserveNextTag.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
         expect(reserveNextTag.if).toContain("needs.gate.outputs.drill == 'false'");
@@ -587,9 +584,7 @@ describe('release policy', () => {
         expect(next.needs).toEqual(['gate', 'reserve_next_tag', 'package_native']);
         expect(next.permissions).toEqual({ actions: 'read', contents: 'write' });
         expect(next.environment).toBe('nightly');
-        expect(next.if).toContain(
-            '(inputs.publish_next || inputs.native_nightly) && !inputs.native_drill && !inputs.dry_run && !inputs.android',
-        );
+        expect(next.if).toContain('(inputs.publish_next || inputs.native_nightly) && !inputs.native_drill && !inputs.dry_run');
         expect(next.if).toContain("needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly'");
         expect(next.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
         expect(next.if).toContain("needs.reserve_next_tag.result == 'success'");
@@ -714,7 +709,6 @@ describe('release policy', () => {
         for (const name of ['Select Android packaging', 'Validate mirror credentials']) {
             expect(gate.steps.find((step) => step.name === name)?.if).toContain("steps.resolve.outputs.complete == 'true'");
         }
-        expect(finalize.if).toContain('!inputs.native_drill');
         expect(finalize.needs).toContain('desktop_packages');
         expect(finalize.needs).not.toContain('package_native');
         expect(finalize.needs).not.toContain('package');
@@ -792,7 +786,6 @@ describe('release policy', () => {
         for (const patch of [
             { NATIVE_DRILL: 'true' },
             { DRY_RUN: 'true' },
-            { ANDROID_DRILL: 'true' },
             { INPUT_VERSION: '' },
             { INPUT_TAG: 'v1.2.3' },
             { INPUT_CANDIDATE_SHA: '' },
@@ -806,7 +799,6 @@ describe('release policy', () => {
             expect(run({ ...publish, ...patch }).status, JSON.stringify(patch)).toBe(1);
             expect(run({ ...nightly, ...patch }).status, JSON.stringify(patch)).toBe(1);
         }
-        expect(run({ ANDROID_DRILL: 'true' }).status).toBe(1);
         expect(run({ INPUT_VERSION: live.INPUT_VERSION }).status).toBe(1);
         for (const patch of [
             { EVB_RELEASE_CHANNEL: 'stable' },
@@ -929,7 +921,6 @@ ${publicationCheck?.run}`,
         for (const patch of [
             { INPUT_VERSION: '' },
             { INPUT_VERSION: '1.2.4-nightly.20261225.1' },
-            { ANDROID_DRILL: 'true' },
             { STABLE_DESKTOP: 'other' },
             { EVB_RELEASE_CHANNEL: 'nightly' },
             { NATIVE_DRILL: 'true' },
@@ -989,43 +980,36 @@ ${publicationCheck?.run}`,
         expect(select('rehearsal', 'success', '20')).toBe('failed');
     });
 
-    it.skipIf(process.platform === 'win32')('keeps drill draft targets separate from verified release tags', () => {
+    it.skipIf(process.platform === 'win32')('drafts only a verified release tag', () => {
         const source = readFileSync('.github/workflows/release.yml', 'utf8');
         const workflow = cast<{ jobs: { finalize: { steps: IWorkflowStep[] } } }>(parseYaml(source));
         const step = workflow.jobs.finalize.steps.find((item) => item.name?.startsWith('Create or reuse draft release'));
-        const createDraft = (drill: boolean) => {
-            const result = spawnSync(
-                'bash',
-                [
-                    '-c',
-                    `
+        const result = spawnSync(
+            'bash',
+            [
+                '-c',
+                `
                 gh() { [[ "$2" != view ]] || return 1; printf '%s\\n' "$@"; }
                 node() { :; }
                 ${step?.run}
             `,
-                ],
-                {
-                    encoding: 'utf8',
-                    env: { DRILL: String(drill), TAG: drill ? 'v0.0.0-drill.42' : 'v1.2.3', TARGET_SHA: 'tested-commit' },
-                },
-            );
-            expect(result.status, result.stderr).toBe(0);
-            return result.stdout.trim().split('\n');
-        };
-        const drill = createDraft(true);
-        expect(drill).toContain('--prerelease');
-        expect(drill[drill.indexOf('--target') + 1]).toBe('main');
-        expect(drill.join(' ')).toContain('tested-commit');
-        const production = createDraft(false);
+            ],
+            {
+                encoding: 'utf8',
+                env: { TAG: 'v1.2.3' },
+            },
+        );
+        expect(result.status, result.stderr).toBe(0);
+        const production = result.stdout.trim().split('\n');
         expect(production).toContain('--verify-tag');
         expect(production).not.toContain('--target');
     });
 
-    it.skipIf(process.platform === 'win32')('refuses to reuse public or wrong-channel drafts before touching release assets', () => {
+    it.skipIf(process.platform === 'win32')('refuses to reuse public or prerelease drafts before touching release assets', () => {
         const source = readFileSync('.github/workflows/release.yml', 'utf8');
         const workflow = cast<{ jobs: { finalize: { steps: IWorkflowStep[] } } }>(parseYaml(source));
         const step = workflow.jobs.finalize.steps.find((item) => item.name === 'Create or reuse draft release');
-        const reuse = (channel: string, drill: boolean, draft: boolean, prerelease: boolean) =>
+        const reuse = (draft: boolean, prerelease: boolean) =>
             spawnSync(
                 'bash',
                 [
@@ -1039,21 +1023,14 @@ ${publicationCheck?.run}`,
                     encoding: 'utf8',
                     env: {
                         PATH: process.env.PATH ?? '',
-                        EVB_RELEASE_CHANNEL: channel,
-                        DRILL: String(drill),
                         TAG: 'fixture-tag',
                         FIXTURE: JSON.stringify({ isDraft: draft, isPrerelease: prerelease }),
                     },
                 },
             ).status;
-        expect(reuse('stable', false, true, false)).toBe(0);
-        expect(reuse('nightly', false, true, true)).toBe(0);
-        expect(reuse('stable', true, true, true)).toBe(0);
-        expect(reuse('nightly', true, true, true)).toBe(0);
-        expect(reuse('stable', false, true, true)).toBe(1);
-        expect(reuse('nightly', false, true, false)).toBe(1);
-        expect(reuse('stable', true, true, false)).toBe(1);
-        expect(reuse('nightly', true, false, true)).toBe(1);
+        expect(reuse(true, false)).toBe(0);
+        expect(reuse(true, true)).toBe(1);
+        expect(reuse(false, false)).toBe(1);
     });
 
     it('keeps setup-ci-env WASM cache shared between CI and release and saves pnpm toolchain before store restore', () => {
@@ -1165,9 +1142,8 @@ ${publicationCheck?.run}`,
         expect(verdictStartIdx).toBeGreaterThan(-1);
         expect(validateIdx).toBeGreaterThan(verdictStartIdx);
         expect(verdictIdx).toBeGreaterThan(validateIdx);
-        expect(finalizeSteps[verdictIdx + 1]?.id).toBe('stable_witness');
-        expect(finalizeSteps[verdictIdx + 2]?.id).toBe('frontier');
-        expect(createTagIdx).toBe(verdictIdx + 3);
+        expect(finalizeSteps[verdictIdx + 1]?.name).toBe('Revalidate channel frontier under the publication lock');
+        expect(createTagIdx).toBe(verdictIdx + 2);
         expect(checksumsIdx).toBeGreaterThan(createTagIdx);
         expect(createDraftIdx).toBeGreaterThan(checksumsIdx);
         expect(mirrorStartIdx).toBeGreaterThan(createDraftIdx);
@@ -1176,7 +1152,6 @@ ${publicationCheck?.run}`,
         expect(mirrorWaitIdx).toBeGreaterThan(attestIdx);
         expect(androidProbeIdx).toBeGreaterThan(mirrorWaitIdx);
         expect(finalizeSteps[androidProbeIdx]?.if).toContain("needs.gate.outputs.android == 'true'");
-        expect(finalizeSteps[androidProbeIdx]?.if).toContain("needs.gate.outputs.drill != 'true'");
         expect(promoteIdx).toBeGreaterThan(androidProbeIdx);
         expect(activateIdx).toBeGreaterThan(promoteIdx);
         expect(finalizeSteps[verdictStartIdx]?.if).toBe(
@@ -1186,9 +1161,7 @@ ${publicationCheck?.run}`,
         expect(finalizeSteps[checksumsIdx]?.run).toContain('release-checksums.mjs generate artifacts --verify');
         expect(finalizeSteps[mirrorStartIdx]?.run).toContain('--stage');
         expect(finalizeSteps[activateIdx]?.run).toContain('--activate-only --transaction');
-        expect(finalizeSteps[createTagIdx]?.if).toBe(
-            "${{ steps.resume_nightly.outputs.public != 'true' && inputs.candidate_sha != '' && needs.desktop_packages.result == 'success' && needs.gate.outputs.drill != 'true' }}",
-        );
+        expect(finalizeSteps[createTagIdx]?.if).toBe("${{ inputs.candidate_sha != '' && needs.desktop_packages.result == 'success' }}");
         expect(finalizeSteps[createTagIdx]?.run).toContain('repos/${GITHUB_REPOSITORY}/git/refs');
 
         const cleanupRun = releaseWorkflow.jobs.cleanup_tag_caches.steps[0]?.run ?? '';
@@ -1309,13 +1282,11 @@ ${publicationCheck?.run}`,
             EVB_WASM_ARCHIVE_SHA256: '${{ needs.prepare_shared.outputs.sha256 }}',
             EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_shared.outputs.attempt }}',
         });
-        for (const id of ['android_drill', 'android_restore']) {
-            expect(packageAndroid?.steps.find((step) => step.id === id)?.env).toMatchObject({
-                EVB_RELEASE_TARGET_SHA: '${{ needs.gate.outputs.target_sha }}',
-                EVB_WASM_ARCHIVE_SHA256: '${{ needs.prepare_shared.outputs.sha256 }}',
-                EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_shared.outputs.attempt }}',
-            });
-        }
+        expect(packageAndroid?.steps.find((step) => step.id === 'android_restore')?.env).toMatchObject({
+            EVB_RELEASE_TARGET_SHA: '${{ needs.gate.outputs.target_sha }}',
+            EVB_WASM_ARCHIVE_SHA256: '${{ needs.prepare_shared.outputs.sha256 }}',
+            EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_shared.outputs.attempt }}',
+        });
         expect(packageAndroid?.steps.find((step) => step.id === 'android_restore')?.run).toContain(
             'run-wasm-transfer.mjs restore release release-shared-build.tar',
         );

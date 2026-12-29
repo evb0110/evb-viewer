@@ -2,17 +2,6 @@
 set -euo pipefail
 umask 077
 
-# Fail before invoking git, Node, Gradle or keytool if a reusable setup step
-# or a parent environment ever leaks a live signing input into a test run.
-if [[ "${DRILL:-false}" == true ]]; then
-  for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_OTA_SIGNING_KEY EVB_ANDROID_OTA_PRIVATE_KEY_FILE EVB_ANDROID_TRUSTED_OTA_KEYS EVB_ANDROID_OTA_KEY_ID EVB_ANDROID_MIN_SHELL_VERSION_CODE EVB_ANDROID_SIGNING_CERT_SHA256 EXPECTED_ANDROID_CERT; do
-    if [[ -n "${!name:-}" ]]; then
-      echo 'Refusing a drill with inherited Android signing configuration.' >&2
-      exit 1
-    fi
-  done
-fi
-
 : "${TAG:?Missing release tag}"
 : "${EVB_RELEASE_TARGET_SHA:?Missing exact release commit}"
 : "${GITHUB_OUTPUT:?Missing release output path}"
@@ -27,38 +16,18 @@ trap 'rm -rf "$directory"' EXIT
 keystore="$directory/android.p12"
 EVB_ANDROID_OTA_PRIVATE_KEY_FILE="$directory/ota.pem"
 
-if [[ "${DRILL:-false}" == true ]]; then
-  export ANDROID_KEYSTORE_PASSWORD=android ANDROID_KEY_PASSWORD=android ANDROID_KEY_ALIAS=evb-android-drill
-  keytool -genkeypair -alias "$ANDROID_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 1 \
-    -dname CN=EVB-Android-Drill -keystore "$keystore" -storetype PKCS12 \
-    -storepass:env ANDROID_KEYSTORE_PASSWORD -keypass:env ANDROID_KEY_PASSWORD -noprompt
-  keytool -exportcert -alias "$ANDROID_KEY_ALIAS" -keystore "$keystore" \
-    -storepass:env ANDROID_KEYSTORE_PASSWORD -file "$directory/drill.cer"
-  EVB_ANDROID_SIGNING_CERT_SHA256="$(sha256sum "$directory/drill.cer" | cut -d ' ' -f 1)"
-  EVB_ANDROID_TRUSTED_OTA_KEYS="$(node --input-type=module - "$EVB_ANDROID_OTA_PRIVATE_KEY_FILE" <<'NODE'
-import { generateKeyPairSync } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
-const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-writeFileSync(process.argv[2], privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' });
-process.stdout.write('drill:' + publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64'));
-NODE
-)"
-  export EVB_ANDROID_TRUSTED_OTA_KEYS EVB_ANDROID_OTA_KEY_ID=drill
-  export EVB_ANDROID_MIN_SHELL_VERSION_CODE=1
-else
-  : "${ANDROID_KEYSTORE_BASE64:?Missing Android release keystore}"
-  : "${ANDROID_KEYSTORE_PASSWORD:?Missing Android release keystore password}"
-  : "${ANDROID_KEY_ALIAS:?Missing Android release key alias}"
-  : "${ANDROID_KEY_PASSWORD:?Missing Android release key password}"
-  : "${ANDROID_OTA_SIGNING_KEY:?Missing Android release OTA key}"
-  : "${EVB_ANDROID_TRUSTED_OTA_KEYS:?Missing Android release OTA trust pins}"
-  : "${EVB_ANDROID_OTA_KEY_ID:?Missing Android release OTA signing key ID}"
-  : "${EVB_ANDROID_MIN_SHELL_VERSION_CODE:?Missing compatible installed-shell floor}"
-  printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
-  printf '%s\n' "$ANDROID_OTA_SIGNING_KEY" > "$EVB_ANDROID_OTA_PRIVATE_KEY_FILE"
-  # Do not pass the raw keys into the web build or Gradle process tree.
-  unset ANDROID_KEYSTORE_BASE64 ANDROID_OTA_SIGNING_KEY
-fi
+: "${ANDROID_KEYSTORE_BASE64:?Missing Android release keystore}"
+: "${ANDROID_KEYSTORE_PASSWORD:?Missing Android release keystore password}"
+: "${ANDROID_KEY_ALIAS:?Missing Android release key alias}"
+: "${ANDROID_KEY_PASSWORD:?Missing Android release key password}"
+: "${ANDROID_OTA_SIGNING_KEY:?Missing Android release OTA key}"
+: "${EVB_ANDROID_TRUSTED_OTA_KEYS:?Missing Android release OTA trust pins}"
+: "${EVB_ANDROID_OTA_KEY_ID:?Missing Android release OTA signing key ID}"
+: "${EVB_ANDROID_MIN_SHELL_VERSION_CODE:?Missing compatible installed-shell floor}"
+printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+printf '%s\n' "$ANDROID_OTA_SIGNING_KEY" > "$EVB_ANDROID_OTA_PRIVATE_KEY_FILE"
+# Do not pass the raw keys into the web build or Gradle process tree.
+unset ANDROID_KEYSTORE_BASE64 ANDROID_OTA_SIGNING_KEY
 
 export EVB_ANDROID_VERSION_NAME="$version" EVB_APP_VERSION="$version"
 export EVB_ANDROID_WEB_BLOBS="$PWD/.tmp/android-release-blobs"

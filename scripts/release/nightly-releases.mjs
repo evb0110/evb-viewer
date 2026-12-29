@@ -1,4 +1,3 @@
-import { listWorkflowRuns } from './github-workflow-run.mjs';
 import { parseNightlyTag, compareSemverTags } from './releaseTag.mjs';
 import { findLatestMatchingRun, readGatesOkConclusion } from './wait-for-exact-sha-ci.mjs';
 
@@ -48,32 +47,6 @@ export function publishedNightlies(releases) {
 /** @param {string} [text] */
 export function withdrawnTags(text = process.env.NUXT_RELEASE_WITHDRAWN_TAGS ?? '') {
     return new Set(text.split(/[,\s]+/u).filter(Boolean));
-}
-
-// A visible GitHub prerelease does not by itself prove mirror activation.
-/** @param {string} tag @param {TRun} run @param {ReturnType<typeof listWorkflowRuns>} [runs] */
-export function completedNightlyPublication(tag, run, runs = listWorkflowRuns('release.yml', { runCommand: run, limit: 100 })) {
-    const result = runs.find(
-        (item) => item.displayTitle === 'Nightly ' + tag && item.event === 'workflow_dispatch' && item.headBranch === 'main',
-    );
-    if (
-        !parseNightlyTag(tag) ||
-        result?.status !== 'completed' ||
-        result.headSha !== taggedCommit(tag, run) ||
-        result.conclusion !== 'success' ||
-        !Number.isSafeInteger(result.databaseId) ||
-        (result.databaseId ?? 0) < 1
-    ) {
-        return null;
-    }
-    const receipt = run('gh', [
-        'api',
-        '--paginate',
-        'repos/{owner}/{repo}/actions/runs/' + result.databaseId + '/jobs?per_page=100',
-        '--jq',
-        '.jobs[] | select(.run_id == ' + result.databaseId + ' and .name == "Validate assets, checksum, mirror, promote") | .conclusion',
-    ]);
-    return receipt === 'success' ? result : null;
 }
 
 /** @param {string} tag @param {TRun} run */

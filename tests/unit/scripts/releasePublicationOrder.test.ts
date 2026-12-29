@@ -73,43 +73,34 @@ describe.skipIf(process.platform === 'win32')('a release reaches users last', ()
         expect(position(publicCheck)).toBeGreaterThan(position('Verify public release and updater mirror'));
         expect(step?.if).toContain('!cancelled()');
         expect(step?.if).toContain("steps.promote.outcome == 'success' || needs.gate.outputs.public_release == 'true'");
-        expect(step?.if).toContain("needs.gate.outputs.channel == 'stable'");
     });
 
-    it('checks the draft of both channels, and the delivery of a Stable', async () => {
-        const stable = await runStep(lastCheck, { EVB_RELEASE_CHANNEL: 'stable' }, current);
+    it('checks the draft and the delivery of a Stable', async () => {
+        const stable = await runStep(lastCheck, {}, current);
         expect(stable.status, stable.output).toBe(0);
         expect(stable.calls).toEqual([
             'node scripts/release/ensure-github-release-assets.mjs v0.2.0 artifacts/app.exe --verify-only',
             'node scripts/release/verify-update-delivery.mjs before v0.2.0 artifacts',
         ]);
-        const nightly = await runStep(lastCheck, { EVB_RELEASE_CHANNEL: 'nightly' }, current);
-        expect(nightly.calls).toEqual(stable.calls.slice(0, 1));
     });
 
     it.each(['*--verify-only', '*before*'])('does not go on after a failed check (%s)', async (failing) => {
-        expect((await runStep(lastCheck, { EVB_RELEASE_CHANNEL: 'stable' }, current, failing)).status).not.toBe(0);
+        expect((await runStep(lastCheck, {}, current, failing)).status).not.toBe(0);
     });
 
-    it('refuses a Stable candidate without these checks, but still resumes an older Nightly and an older public Stable', async () => {
-        const stable = await runStep(lastCheck, { EVB_RELEASE_CHANNEL: 'stable' }, []);
+    it('refuses a Stable candidate without these checks, but still resumes an older public Stable', async () => {
+        const stable = await runStep(lastCheck, {}, []);
         expect(stable.status).toBe(1);
         expect(stable.output).toContain('Cut the release from a newer commit');
-        expect((await runStep(lastCheck, { EVB_RELEASE_CHANNEL: 'nightly' }, [])).status).toBe(0);
         const recovery = await runStep(publicCheck, {}, []);
         expect(recovery.status).toBe(0);
         expect(recovery.calls).toEqual([]);
     });
 
     it('says what to do when GitHub does not confirm the promotion', async () => {
-        const result = await runStep(promote, { EVB_RELEASE_CHANNEL: 'stable' }, current, '*edit*');
+        const result = await runStep(promote, {}, current, '*edit*');
         expect(result.status).toBe(1);
         expect(result.output).toContain('tag=v0.2.0');
-        expect((await runStep(promote, { EVB_RELEASE_CHANNEL: 'stable' }, current)).calls).toEqual([
-            'gh release edit v0.2.0 --draft=false',
-        ]);
-        expect((await runStep(promote, { EVB_RELEASE_CHANNEL: 'nightly' }, current)).calls).toEqual([
-            'gh release edit v0.2.0 --draft=false --prerelease --latest=false',
-        ]);
+        expect((await runStep(promote, {}, current)).calls).toEqual(['gh release edit v0.2.0 --draft=false']);
     });
 });

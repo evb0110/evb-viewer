@@ -7,7 +7,7 @@ export const ACTIVE_RELEASE_RUN_STATUSES = new Set(['queued', 'in_progress', 'wa
 
 /**
  * Checks whether any live (non-drill) `release.yml` run (Stable `Release v*`,
- * Electron `Nightly v*`, or `Next v*`) is currently active. Kept strictly
+ * `Native Nightly v*`, or `Next v*`) is currently active. Kept strictly
  * inside `scripts/` with no external imports so `publication_policy`'s
  * `scripts`-only sparse checkout can enforce the `.github/` freeze on PRs
  * (GitHub rejects workflow-token `POST git/refs` and `POST /releases` with 403
@@ -48,7 +48,7 @@ export function assertNoLiveReleaseInFlight({ runCommand = run, listWorkflowRuns
         const label = activeLiveRun.displayTitle || `run ${activeLiveRun.databaseId ?? 'unknown'}`;
         throw new Error(
             `Active live release in flight (${label}, status: ${activeLiveRun.status}, ${activeLiveRun.url}). ` +
-                '.github/ changes stay frozen while release.yml is active (until the Next draft is ready or Electron/Stable publishes) because GitHub rejects workflow-token POST git/refs and POST /releases with 403 when .github/ diverges from the release commit. ' +
+                '.github/ changes stay frozen while release.yml is active (until the Next draft is ready or Stable publishes) because GitHub rejects workflow-token POST git/refs and POST /releases with 403 when .github/ diverges from the release commit. ' +
                 'Re-run Publication Policy after the release run finishes.',
         );
     }

@@ -37,10 +37,7 @@ export interface IWorkspacePdfViewerAgentAnnotationCreationPort extends Pick<
 > {}
 
 export interface IWorkspacePdfViewerAgentPageImageCapturePort
-    extends
-        Pick<IDocumentViewerExpose, 'getViewerContainer'>,
-        Pick<IPdfViewerExpose, 'captureVisibleRegionAsPng'>,
-        Partial<Pick<IPdfViewerExpose, 'isCapturingRegion'>> {}
+    extends Pick<IDocumentViewerExpose, 'getViewerContainer'>, Partial<Pick<IPdfViewerExpose, 'isCapturingRegion'>> {}
 
 export interface IWorkspacePdfViewerAgentPort
     extends
