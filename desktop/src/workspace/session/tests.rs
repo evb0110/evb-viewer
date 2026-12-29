@@ -6106,8 +6106,11 @@ fn reopen_sampled_file_reloads_when_bytes_between_samples_change(cx: &mut gpui::
         view.run_until_parked();
     }
     let owner = front_document(handle, &mut view).1;
-    let sample_before =
-        crate::pilot_edit::sample_file(&mut std::fs::File::open(&path).unwrap()).unwrap();
+    // Read the same sample across a filesystem clock tick so the rewrite gets a new change time.
+    let (sample_before, approval) =
+        witness::read_approved(&path, |file, _| crate::pilot_edit::sample_file(file))
+            .unwrap()
+            .unwrap();
     view.update(|_, cx| {
         owner.update(cx, |doc, _| {
             let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
@@ -6117,9 +6120,7 @@ fn reopen_sampled_file_reloads_when_bytes_between_samples_change(cx: &mut gpui::
     });
 
     // Modify one byte between sampled blocks, restore mtime so fact matches while ctime moves.
-    std::thread::sleep(std::time::Duration::from_millis(50));
     let fact = witness::path_fact(&path).unwrap();
-    let approval = witness::approval(&path).unwrap();
     let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
     let mut file = std::fs::File::options().write(true).open(&path).unwrap();
     file.seek(SeekFrom::Start(128 * 1024)).unwrap();
@@ -6128,7 +6129,7 @@ fn reopen_sampled_file_reloads_when_bytes_between_samples_change(cx: &mut gpui::
     drop(file);
 
     assert_eq!(witness::path_fact(&path).unwrap(), fact);
-    assert_ne!(witness::approval(&path).unwrap(), approval);
+    assert_ne!(witness::approval(&path).unwrap().unwrap(), approval);
     assert_eq!(
         crate::pilot_edit::sample_file(&mut std::fs::File::open(&path).unwrap()).unwrap(),
         sample_before
