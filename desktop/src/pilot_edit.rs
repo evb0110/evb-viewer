@@ -525,6 +525,30 @@ impl Slot {
         Ok(Evidence::Unknown)
     }
 
+    fn lasting_approval(&self) -> Option<String> {
+        self.approval
+            .as_ref()
+            .and_then(witness::Seen::lasting_approval)
+            .map(str::to_owned)
+    }
+
+    fn prove_lasting(&self, approval: &str) -> bool {
+        self.approval
+            .as_ref()
+            .is_some_and(|seen| seen.prove_lasting(approval))
+    }
+
+    fn opening_approval_check(
+        &self,
+        path: PathBuf,
+        baseline: String,
+    ) -> Option<store::directory::BaselineApproval> {
+        let opened = self.content.get()?.clone();
+        Some(store::directory::BaselineApproval::for_content(
+            path, baseline, opened,
+        ))
+    }
+
     fn trusted(&self, now: &str) -> bool {
         self.approval.as_ref().is_some_and(|seen| seen.proves(now))
     }
@@ -1827,7 +1851,8 @@ fn ensure_draft_directory(
 
 fn opening_directory(document: &Slot, source: &Path) -> Result<DocumentDirectory, Error> {
     let fact = document.fact.clone().ok_or_else(changed)?;
-    let init = Init::Opened(document.real.as_deref().unwrap_or(source), fact);
+    let destination = document.real.as_deref().unwrap_or(source);
+    let init = Init::Opened(destination, fact.clone());
     let mut dir = DocumentDirectory::create(
         document.store()?,
         Name::File(&file_name(source)),
@@ -1836,6 +1861,9 @@ fn opening_directory(document: &Slot, source: &Path) -> Result<DocumentDirectory
     )
     .map_err(store_error)?;
     document.describe_known(&mut dir);
+    if let Some(stamp) = document.lasting_approval() {
+        let _ = dir.note_baseline_approval(destination, &fact, stamp);
+    }
     Ok(dir)
 }
 
@@ -1990,6 +2018,99 @@ impl PilotEdit {
         }
     }
 
+    /// How long to wait before the opened or last-saved destination can earn a lasting approval.
+    pub(crate) fn destination_approval_wait(&self) -> Option<Duration> {
+        let path = {
+            let guard = self.document.hold();
+            if let Some(directory) = guard.as_ref() {
+                if let Some(wait) = directory.baseline_approval_wait() {
+                    return Some(wait);
+                }
+                let manifest = directory.snapshot();
+                if manifest.baseline_approval().is_some()
+                    || manifest.pending_publish.is_some()
+                    || directory.is_away()
+                    || !witness::same(manifest.baseline.as_deref(), self.document.fact.as_deref())
+                    || self.document.content.get().is_none()
+                {
+                    return None;
+                }
+                PathBuf::from(manifest.destination.as_deref()?)
+            } else {
+                if self.document.lasting_approval().is_some()
+                    || self.document.content.get().is_none()
+                {
+                    return None;
+                }
+                self.document
+                    .real
+                    .as_deref()
+                    .unwrap_or(&self.source)
+                    .to_path_buf()
+            }
+        };
+        witness::Seen::wait_until_lasting(&path).ok().flatten()
+    }
+
+    /// Verifies the opened or last-saved destination outside any directory lock and records its
+    /// lasting approval on both the opening witness and the document directory.
+    pub(crate) fn approve_destination(&self) -> Result<bool, Error> {
+        let opened_path = self.document.real.as_deref().unwrap_or(&self.source);
+        let (check, needs_describe) = {
+            let guard = self.document.hold();
+            if let Some(directory) = guard.as_ref() {
+                if let Some(check) = directory.baseline_approval_check() {
+                    (Some(check), false)
+                } else {
+                    let manifest = directory.snapshot();
+                    let fallback = (manifest.baseline_approval().is_none()
+                        && manifest.pending_publish.is_none()
+                        && !directory.is_away()
+                        && directory.is_destination(opened_path)
+                        && witness::same(
+                            manifest.baseline.as_deref(),
+                            self.document.fact.as_deref(),
+                        ))
+                    .then(|| {
+                        let path = PathBuf::from(manifest.destination.as_deref()?);
+                        let baseline = manifest.baseline.clone()?;
+                        self.document.opening_approval_check(path, baseline)
+                    })
+                    .flatten();
+                    (fallback, true)
+                }
+            } else if self.document.lasting_approval().is_some() {
+                (None, false)
+            } else {
+                let check = self.document.fact.clone().and_then(|fact| {
+                    self.document
+                        .opening_approval_check(opened_path.to_path_buf(), fact)
+                });
+                (check, false)
+            }
+        };
+        let Some(check) = check else {
+            return Ok(false);
+        };
+        let Some((destination, baseline, approval)) =
+            check.verify().map_err(|e| store_error(StoreError::Io(e)))?
+        else {
+            return Ok(false);
+        };
+        let upgraded_open = (lease::lookup_key(&destination) == lease::lookup_key(opened_path))
+            && self.document.prove_lasting(&approval);
+        let mut guard = self.document.hold();
+        let Some(directory) = guard.as_mut() else {
+            return Ok(upgraded_open);
+        };
+        if needs_describe && directory.snapshot().opened_content().is_none() {
+            self.document.describe_known(directory);
+        }
+        let noted = directory
+            .note_baseline_approval(&destination, &baseline, approval)
+            .map_err(store_error)?;
+        Ok(upgraded_open || noted)
+    }
     /// On the opening worker, read the held bytes. A recent local change time
     /// cannot prove the opening later, so even a large book needs a whole witness.
     pub fn remember_opening(&self, limit: u64) {

@@ -2323,6 +2323,59 @@ fn ocr_records_only_a_lasting_baseline_approval() {
 }
 
 #[test]
+fn fresh_opening_earns_lasting_approval_and_refuses_foreign_writes() {
+    use store::drill::testing;
+
+    // 1. A freshly opened file starts unapproved, earns lasting approval once old enough, and
+    // hands that approval to its directory on first edit.
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("fresh.pdf");
+    std::fs::write(&source, ORIGINAL).unwrap();
+    testing::slow_clock();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let edits = PilotEdit::new(source.clone(), Some(store));
+    edits.remember_opening(u64::MAX);
+    let now = witness::approval(&source).unwrap().unwrap();
+    assert!(edits.document.lasting_approval().is_none());
+    assert!(!edits.document.trusted(&now));
+    assert!(edits.destination_approval_wait().is_some());
+    assert!(!edits.approve_destination().unwrap());
+    assert!(edits.document.lasting_approval().is_none());
+
+    testing::let_time_pass();
+    assert!(edits.approve_destination().unwrap());
+    let stamp = edits.document.lasting_approval().expect("lasting approval");
+    let now = witness::approval(&source).unwrap().unwrap();
+    assert!(edits.document.trusted(&now));
+    let dir = opening_directory(&edits.document, &source).unwrap();
+    assert_eq!(dir.snapshot().baseline_approval(), Some(stamp.as_str()));
+    testing::clear();
+
+    // 2. A same-size, same-tick foreign overwrite after opening is caught before approval is given.
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("tampered.pdf");
+    std::fs::write(&source, ORIGINAL).unwrap();
+    testing::slow_clock();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let edits = PilotEdit::new(source.clone(), Some(store));
+    assert!(edits.document.lasting_approval().is_none());
+    edits.remember_opening(u64::MAX);
+    let mut tampered = ORIGINAL.to_vec();
+    tampered[0] ^= 0xff;
+    let mtime = std::fs::metadata(&source).unwrap().modified().unwrap();
+    let mut file = File::options().write(true).open(&source).unwrap();
+    std::io::Write::write_all(&mut file, &tampered).unwrap();
+    file.set_modified(mtime).unwrap();
+    drop(file);
+    testing::let_time_pass();
+    assert!(!edits.approve_destination().unwrap());
+    assert!(edits.document.lasting_approval().is_none());
+    let now = witness::approval(&source).unwrap().unwrap();
+    assert!(!edits.document.trusted(&now));
+    testing::clear();
+}
+
+#[test]
 fn save_reuses_only_a_lasting_read() {
     use store::{drill::testing, witness::first_look};
     let root = tempfile::tempdir().unwrap();

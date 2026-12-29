@@ -848,6 +848,184 @@ fn a_save_nothing_disturbs_does_not_read_the_new_file() {
     }
 }
 
+/// First, second, and third ordinary saves avoid pre-swap reads of the destination once the
+/// previous save's baseline becomes lasting and is verified.
+#[test]
+fn ordinary_saves_skip_pre_swap_reads_once_baseline_is_approved() {
+    let fixture = Fixture::new("approved-saves");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    hooks::let_time_pass();
+    let mut doc = fixture.open_from(&book);
+    if doc.snapshot().baseline_approval().is_none() {
+        hooks::clear();
+        return;
+    }
+
+    // Save 1 uses the opening proof: 0 bytes of destination read before swap.
+    let length1 = append(&mut doc, EDIT_A).length;
+    hooks::on("s4-checked", move || {
+        assert_eq!(hooks::take_read(), length1);
+        Ok(())
+    });
+    hooks::on("installed-compare", || panic!("the new file is read"));
+    hooks::take_read();
+    assert_saved(&save(&mut doc));
+    hooks::clear();
+
+    // Immediately after Save 1, before the swap is lasting, approval is refused.
+    assert!(!doc.approve_baseline().unwrap());
+    assert!(doc.snapshot().baseline_approval().is_none());
+
+    // Once the swap is lasting, approve_baseline reads the destination once and records approval.
+    hooks::let_time_pass();
+    hooks::take_read();
+    assert!(doc.approve_baseline().unwrap());
+    assert_eq!(hooks::take_read(), length1);
+    assert!(doc.snapshot().baseline_approval().is_some());
+
+    // Save 2 and Save 3 each read only their staged bytes before swap (0 bytes of destination).
+    for edit in [EDIT_B, EDIT_A] {
+        let length = append(&mut doc, edit).length;
+        hooks::on("s4-checked", move || {
+            assert_eq!(hooks::take_read(), length);
+            Ok(())
+        });
+        hooks::on("installed-compare", || panic!("the new file is read"));
+        hooks::take_read();
+        assert_saved(&save(&mut doc));
+        hooks::clear();
+
+        hooks::let_time_pass();
+        hooks::take_read();
+        assert!(doc.approve_baseline().unwrap());
+        assert_eq!(hooks::take_read(), length);
+        assert!(doc.snapshot().baseline_approval().is_some());
+    }
+    hooks::clear();
+}
+
+/// Post-save baseline approval still refuses both a same-tick overwrite and a later same-size,
+/// same-date overwrite between saves.
+#[test]
+fn baseline_approval_refuses_same_tick_and_later_same_size_date_writes() {
+    // 1. Outside write in the same clock tick as Save 1's swap is caught during approval.
+    let fixture = Fixture::new("approval-same-tick");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::on("s4-checked", || {
+        hooks::stop_clock();
+        Ok(())
+    });
+    assert_saved(&save(&mut doc));
+    let other = change_in_place(&book).unwrap();
+    hooks::let_time_pass();
+    assert!(!doc.approve_baseline().unwrap());
+    assert!(doc.snapshot().baseline_approval().is_none());
+    append(&mut doc, EDIT_B);
+    let result = save(&mut doc);
+    hooks::clear();
+    assert!(matches!(result, SaveResult::Conflict { .. }), "{result:?}");
+    assert_eq!(fs::read(&book).unwrap(), other);
+    assert_eq!(fixture.beside(), ["Book.pdf"]);
+
+    // 2. Outside write with same size and mtime after approval is refused by Save 2.
+    let fixture = Fixture::new("approval-later-write");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    hooks::let_time_pass();
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    assert!(doc.approve_baseline().unwrap());
+    hooks::clear();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let other = change_in_place(&book).unwrap();
+    append(&mut doc, EDIT_B);
+    let result = save(&mut doc);
+    assert!(matches!(result, SaveResult::Conflict { .. }), "{result:?}");
+    assert_eq!(fs::read(&book).unwrap(), other);
+    assert_eq!(fixture.beside(), ["Book.pdf"]);
+
+    // 3. Outside swap by rename after approval is refused by Save 2.
+    let fixture = Fixture::new("approval-rename-swap");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    hooks::let_time_pass();
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    assert!(doc.approve_baseline().unwrap());
+    hooks::clear();
+    let replacement = fixture.file("Replacement.pdf", EXTERNAL);
+    fs::rename(&replacement, &book).unwrap();
+    append(&mut doc, EDIT_B);
+    let result = save(&mut doc);
+    assert!(matches!(result, SaveResult::Conflict { .. }), "{result:?}");
+    assert_eq!(fs::read(&book).unwrap(), EXTERNAL);
+    assert_eq!(fixture.beside(), ["Book.pdf"]);
+
+    // 4. Save As clears the previous destination's approval and rejects a stale check for the old path.
+    let fixture = Fixture::new("approval-save-as");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let copy = fixture.files.join("Copy.pdf");
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    hooks::let_time_pass();
+    let stale = doc.baseline_approval_check().unwrap();
+    let (old_path, old_baseline, old_approval) = stale.verify().unwrap().unwrap();
+    let saved = doc
+        .save(SaveOptions {
+            expected: doc.state().current.map(|current| current.id),
+            save_as: Some(&copy),
+            save_as_expected: Expected::Missing,
+            ..SaveOptions::default()
+        })
+        .unwrap();
+    assert_saved(&saved);
+    assert!(
+        !doc.note_baseline_approval(&old_path, &old_baseline, old_approval)
+            .unwrap()
+    );
+    hooks::clear();
+}
+
+/// An opened destination with no baseline copy (e.g., > 64 MiB after a page edit) uses its lasting
+/// opening approval to skip the second pre-swap read in `Expected::is_at`.
+#[test]
+fn uncopied_opened_destination_with_lasting_approval_reads_once_before_swap() {
+    let fixture = Fixture::new("uncopied-opened-lasting");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    hooks::let_time_pass();
+    let stamp = witness::Seen::at_path(&book).unwrap().unwrap().lasting();
+    let Some(stamp) = stamp else {
+        hooks::clear();
+        return;
+    };
+    let fact = witness::path_fact(&book).unwrap().unwrap();
+    let mut doc = DocumentDirectory::create(
+        &fixture.store,
+        Name::File("Book.pdf"),
+        None,
+        Init::Opened(&book, fact.clone()),
+    )
+    .unwrap();
+    assert!(doc.note_baseline_approval(&book, &fact, stamp).unwrap());
+    let edited = concat(&[ORIGINAL, EDIT_A]);
+    rewrite(&mut doc, &edited);
+    let length = edited.len() as u64;
+    hooks::on("s4-checked", move || {
+        // One read in `approve`/`with_content` + one in `keep_destination_revision` + the staged
+        // bytes; zero extra destination reads in `Expected::is_at` (without lasting approval,
+        // `Expected::is_at` adds a third full read of `ORIGINAL`).
+        assert_eq!(hooks::take_read(), 2 * ORIGINAL.len() as u64 + length);
+        Ok(())
+    });
+    hooks::on("installed-compare", || panic!("the new file is read"));
+    hooks::take_read();
+    assert_saved(&save(&mut doc));
+    hooks::clear();
+}
+
 /// Where no change time is told, the reader's choice is known by its bytes.
 #[test]
 fn save_as_keeps_a_change_where_no_change_time_is_told() {

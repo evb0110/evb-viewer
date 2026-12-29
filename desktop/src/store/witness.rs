@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const BLOCK_BYTES: usize = 64 * 1024;
@@ -246,14 +247,16 @@ impl Seen {
     }
 }
 
+/// One second in the units `change_time` reports: 100 ns on Windows, 1 ns elsewhere.
+const SECOND: i128 = if cfg!(windows) {
+    10_000_000
+} else {
+    1_000_000_000
+};
+
 /// Longer than a step of the clock that times the last change of the file with this `approval`: up to 15.6 ms on
 /// Windows, 10 on Linux. Some servers and older volumes count whole seconds, which the time itself shows.
 fn clock_step(approval: &str) -> Duration {
-    const SECOND: i128 = if cfg!(windows) {
-        10_000_000
-    } else {
-        1_000_000_000
-    };
     let changed = approval.split_once(CHANGED);
     let changed = changed.and_then(|(_, changed)| changed.parse::<i128>().ok());
     match changed {
@@ -554,23 +557,37 @@ pub fn approval_of_file(file: &File) -> io::Result<String> {
 /// The `approval` of an open file whose `stat` was just read.
 pub(crate) fn open_approval(file: &File, stat: &Stat) -> (String, bool) {
     let seen = Seen::at(file, stat);
-    (seen.approval, seen.is_lasting)
+    let lasting = seen.is_lasting();
+    (seen.approval, lasting)
 }
 
 pub fn approval_of(file: &File, stat: &Stat) -> String {
     open_approval(file, stat).0
 }
 
-/// Longer than a step of any clock that times files: 2 s on the coarsest. No `clock_step`, as nobody waits here.
+/// Longer than a step of any clock that times files: 2 s on whole-second volumes, 200 ms on sub-second ones.
 const LONGEST_STEP: Duration = Duration::from_secs(2);
+const SUBSECOND_STEP: Duration = Duration::from_millis(200);
+
+fn lasting_step(changed: i128) -> Duration {
+    if changed % SECOND == 0 {
+        LONGEST_STEP
+    } else {
+        SUBSECOND_STEP
+    }
+}
 
 /// What the system told of a file at one moment.
 pub struct Seen {
     approval: String,
-    is_lasting: bool,
+    is_lasting: AtomicBool,
 }
 
 impl Seen {
+    fn is_lasting(&self) -> bool {
+        self.is_lasting.load(Ordering::Acquire)
+    }
+
     /// `None` when nothing is at `path`.
     pub fn at_path(path: &Path) -> io::Result<Option<Self>> {
         match open_for_metadata(path) {
@@ -578,6 +595,42 @@ impl Seen {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// How long to wait before `Self::lasting` can succeed for `path`, or `None` when this volume
+    /// cannot prove the file lasting at all.
+    pub(crate) fn wait_until_lasting(path: &Path) -> io::Result<Option<Duration>> {
+        let file = match open_for_metadata(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let stat = stat(&file)?;
+        let seen = Self::at(&file, &stat);
+        if seen.is_lasting() {
+            return Ok(Some(Duration::ZERO));
+        }
+        if !seen.recent_local(&file) {
+            return Ok(None);
+        }
+        let changed = seen
+            .approval
+            .split_once(CHANGED)
+            .and_then(|(_, changed)| changed.parse::<i128>().ok());
+        let step = changed.map_or(LONGEST_STEP, lasting_step);
+        let margin = Duration::from_millis(10);
+        let remaining = changed
+            .and_then(|changed| {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+                #[cfg(test)]
+                let now = now + super::drill::testing::later();
+                let now_ns = i128::try_from(now.as_nanos()).ok()?;
+                let target = since_epoch(changed) + step.as_nanos() as i128;
+                let left_ns = (target - now_ns).max(0) as u64;
+                Some(Duration::from_nanos(left_ns) + margin)
+            })
+            .unwrap_or(step + margin);
+        Ok(Some(remaining.min(step + margin)))
     }
 
     pub(crate) fn at(file: &File, stat: &Stat) -> Self {
@@ -591,14 +644,17 @@ impl Seen {
             let now = SystemTime::now().duration_since(UNIX_EPOCH);
             #[cfg(test)]
             let now = now.map(|now| now + super::drill::testing::later());
+            let step = lasting_step(changed);
             now.ok()
-                .and_then(|now| i128::try_from(now.saturating_sub(LONGEST_STEP).as_nanos()).ok())
+                .and_then(|now| i128::try_from(now.saturating_sub(step).as_nanos()).ok())
                 .is_some_and(|now| since_epoch(changed) < now)
         });
         let changed = changed.map_or_else(|| UNKNOWN.into(), |changed| changed.to_string());
         let fact = stat.fact();
         Self {
-            is_lasting: is_past && file_id(&fact).is_some() && keeps_our_time(file),
+            is_lasting: AtomicBool::new(
+                is_past && file_id(&fact).is_some() && keeps_our_time(file),
+            ),
             approval: format!("{fact}{CHANGED}{changed}"),
         }
     }
@@ -609,14 +665,28 @@ impl Seen {
 
     /// A local change time exists but was too recent at opening to stand for the bytes.
     pub(crate) fn recent_local(&self, file: &File) -> bool {
-        !self.is_lasting
+        !self.is_lasting()
             && tells_last_change(&self.approval)
             && file_id(self.fact()).is_some()
             && keeps_our_time(file)
     }
 
     pub fn proves(&self, now: &str) -> bool {
-        self.is_lasting && self.approval == now
+        self.is_lasting() && self.approval == now
+    }
+
+    /// Marks this opening observation lasting once a later undisturbed read proved the same approval.
+    pub(crate) fn prove_lasting(&self, approval: &str) -> bool {
+        if self.approval == approval {
+            self.is_lasting.store(true, Ordering::Release);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn lasting_approval(&self) -> Option<&str> {
+        self.is_lasting().then_some(self.approval.as_str())
     }
 
     /// Bracket a worker read. Two missing change times leave only the metadata fact
@@ -635,7 +705,7 @@ impl Seen {
         if !self.admits(file) {
             return Ok(false);
         }
-        if self.is_lasting {
+        if self.is_lasting() {
             return Ok(true);
         }
         self.wait_since(started);
@@ -651,7 +721,7 @@ impl Seen {
     /// id, and a last change so long before the look that every later one shows another time. The clock that
     /// times the file must be the one of this computer to tell.
     pub fn lasting(self) -> Option<String> {
-        self.is_lasting.then_some(self.approval)
+        self.is_lasting().then_some(self.approval)
     }
 }
 

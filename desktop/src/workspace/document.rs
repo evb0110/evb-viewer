@@ -195,6 +195,8 @@ pub struct SharedDocument {
     /// The read of the bytes' annotations is running.
     importing: Option<Stop>,
     opening_witness: Option<futures::future::Shared<futures::channel::oneshot::Receiver<()>>>,
+    /// Waits for the opened or last-saved destination to become lasting, then verifies and records its approval.
+    destination_approval: Option<gpui::Task<()>>,
     shaping_previews: bool,
     previews_again: bool,
     /// Page count already available when the reader opens the PDF.
@@ -404,6 +406,7 @@ impl SharedDocument {
             persist: session::persists(cx),
             importing: None,
             opening_witness: None,
+            destination_approval: None,
             shaping_previews: false,
             previews_again: false,
             total_pages: 0,
@@ -679,6 +682,7 @@ impl SharedDocument {
                 edits.remember_opening(CONTENT_AT_OPEN_BYTES);
                 let _ = done.send(());
             });
+            self.schedule_destination_approval(cx);
         }
         if ready {
             self.refresh_previews(cx);
@@ -1088,6 +1092,7 @@ impl SharedDocument {
             return;
         }
         self.cancel_import(cx);
+        self.destination_approval = None;
         self.ocr.cancel();
         self.scan.stop_all();
         self.drafts.reset();
@@ -2008,6 +2013,7 @@ impl SharedDocument {
         record(if ticket.is_ok() { "started" } else { "refused" }, cx);
         self.saving = ticket.is_ok();
         if self.saving {
+            self.destination_approval = None;
             self.saving_since = std::time::Instant::now();
             self.saving_intent = Some(intent.kind());
             self.was_overtaken = false;
@@ -2123,6 +2129,7 @@ impl SharedDocument {
         if matches!(&result, Ok(saved) if !matches!(saved, crate::pilot_edit::Saved::Unadopted)) {
             self.published = receipt.clone();
             self.scan_file_saved(receipt.unwrap_or_default(), cx);
+            self.schedule_destination_approval(cx);
         }
         self.drafts.stored = None;
         self.drafts.queued = None;
@@ -2146,6 +2153,43 @@ impl SharedDocument {
         });
         cx.notify();
         result
+    }
+
+    fn schedule_destination_approval(&mut self, cx: &mut Context<Self>) {
+        self.destination_approval = None;
+        let Some(edits) = self.edits.clone() else {
+            return;
+        };
+        let opening_witness = self.opening_witness.clone();
+        let lane = self.work_lane(false);
+        let executor = cx.background_executor().clone();
+        self.destination_approval = Some(cx.spawn(async move |this, cx| {
+            if let Some(witness) = opening_witness {
+                let _ = witness.await;
+            }
+            let wait = files::run(lane, &executor, {
+                let edits = edits.clone();
+                move || edits.destination_approval_wait()
+            })
+            .await;
+            let Some(wait) = wait else {
+                return;
+            };
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
+            let lane = this
+                .read_with(cx, |doc, _| (!doc.saving).then(|| doc.work_lane(false)))
+                .ok()
+                .flatten();
+            let Some(lane) = lane else {
+                return;
+            };
+            let _ = files::run(lane, &executor, move || {
+                let _ = edits.approve_destination();
+            })
+            .await;
+        }));
     }
 }
 

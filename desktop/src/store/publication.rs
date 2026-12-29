@@ -186,7 +186,11 @@ impl Original {
 
     /// As `compare`, by a single read, which is enough to show a document but not to replace the file. One
     /// of another length is not read. `lasting` takes the `witness::Seen::lasting` of a file that is the same.
-    fn compare_once(&self, path: &Path, lasting: &mut Option<String>) -> io::Result<bool> {
+    pub(super) fn compare_once(
+        &self,
+        path: &Path,
+        lasting: &mut Option<String>,
+    ) -> io::Result<bool> {
         let read = witness::read_once(path, |file, length| match self {
             Self::Copy(copy) => {
                 Ok(length == copy.length && witness::same_as_file(&copy.path, file, length)?)

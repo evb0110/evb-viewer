@@ -290,6 +290,43 @@ fn open_rw(path: &Path) -> io::Result<File> {
     fsio::retry_windows(|| OpenOptions::new().read(true).write(true).open(path))
 }
 
+/// A worker check that earns a reusable `Seen::lasting` approval for the current baseline once the
+/// swap's clock step has passed, without holding the document's directory lock during the read.
+pub struct BaselineApproval {
+    path: PathBuf,
+    baseline: String,
+    original: publication::Original,
+}
+
+impl BaselineApproval {
+    pub(crate) fn for_content(path: PathBuf, baseline: String, content: String) -> Self {
+        Self {
+            path,
+            baseline,
+            original: publication::Original::Content(content),
+        }
+    }
+
+    /// Compares the destination against the baseline once, after the file is lasting, and returns
+    /// `(destination, baseline, approval)` only when the bytes still match and nothing changed the file.
+    pub fn verify(self) -> io::Result<Option<(PathBuf, String, String)>> {
+        let Some(lasting) = witness::Seen::at_path(&self.path)?.and_then(witness::Seen::lasting)
+        else {
+            return Ok(None);
+        };
+        if !witness::same(witness::approved_fact(&lasting), Some(&self.baseline)) {
+            return Ok(None);
+        }
+        let mut verified = None;
+        if !self.original.compare_once(&self.path, &mut verified)? {
+            return Ok(None);
+        }
+        Ok(verified
+            .filter(|stamp| *stamp == lasting)
+            .map(|approval| (self.path, self.baseline, approval)))
+    }
+}
+
 /// What this process knows of the file of a revision.
 #[derive(PartialEq)]
 pub(crate) struct RevisionProof {
@@ -1481,6 +1518,75 @@ impl DocumentDirectory {
         self.baseline_copy().map(Original::Copy)
     }
 
+    /// How long to wait before the current unapproved baseline can become lasting, or `None` if it is
+    /// already approved or this volume cannot prove it lasting.
+    pub fn baseline_approval_wait(&self) -> Option<std::time::Duration> {
+        if self.manifest.baseline_approval().is_some()
+            || self.manifest.pending_publish.is_some()
+            || self.is_away()
+            || self.original().is_none()
+        {
+            return None;
+        }
+        let path = Path::new(self.manifest.destination.as_deref()?);
+        witness::Seen::wait_until_lasting(path).ok().flatten()
+    }
+
+    /// Captures the inputs to verify the current unapproved baseline outside the directory lock.
+    pub fn baseline_approval_check(&self) -> Option<BaselineApproval> {
+        if self.manifest.baseline_approval().is_some()
+            || self.manifest.pending_publish.is_some()
+            || self.is_away()
+        {
+            return None;
+        }
+        let path = PathBuf::from(self.manifest.destination.as_deref()?);
+        let baseline = self.manifest.baseline.clone()?;
+        let original = self.original()?;
+        Some(BaselineApproval {
+            path,
+            baseline,
+            original,
+        })
+    }
+
+    /// Records a lasting approval verified for `destination` and `baseline`, unless the document
+    /// moved on meanwhile.
+    pub fn note_baseline_approval(
+        &mut self,
+        destination: &Path,
+        baseline: &str,
+        approval: String,
+    ) -> Result<bool, StoreError> {
+        self.admit()?;
+        if self.manifest.pending_publish.is_some()
+            || !self.is_destination(destination)
+            || self.manifest.baseline.as_deref() != Some(baseline)
+            || !witness::same(witness::approved_fact(&approval), Some(baseline))
+        {
+            return Ok(false);
+        }
+        if self.manifest.baseline_approval() == Some(approval.as_str()) {
+            return Ok(true);
+        }
+        let mut next = self.manifest.clone();
+        next.note_approval(Some(approval));
+        self.commit(next)?;
+        Ok(true)
+    }
+
+    /// Verifies and records the lasting baseline approval synchronously.
+    #[cfg(test)]
+    pub fn approve_baseline(&mut self) -> Result<bool, StoreError> {
+        let Some(check) = self.baseline_approval_check() else {
+            return Ok(false);
+        };
+        let Some((destination, baseline, approval)) = check.verify()? else {
+            return Ok(false);
+        };
+        self.note_baseline_approval(&destination, &baseline, approval)
+    }
+
     /// The `content-v2` fact of the baseline's bytes, where it was noted.
     fn known_content(&self) -> Option<&str> {
         let baseline = self.manifest.baseline.as_deref();
@@ -1544,18 +1650,28 @@ impl DocumentDirectory {
         target: &Path,
         expected: publication::Expected,
     ) -> io::Result<publication::Expected> {
-        if self.is_destination(target) && self.original().is_some() {
+        if self.is_destination(target) {
             use publication::Expected;
             let Some(version) = expected.version() else {
                 return Ok(expected);
             };
             let fact = witness::approved_fact(version).unwrap_or(version);
-            return Ok(match self.manifest.baseline_approval() {
-                Some(stamp) if witness::same(Some(fact), self.manifest.baseline.as_deref()) => {
-                    Expected::Stamped(fact.into(), stamp.into())
+            let stamp = self
+                .manifest
+                .baseline_approval()
+                .filter(|_| witness::same(Some(fact), self.manifest.baseline.as_deref()));
+            if self.original().is_some() {
+                return Ok(match stamp {
+                    Some(stamp) => Expected::Stamped(fact.into(), stamp.into()),
+                    None => Expected::Version(fact.into()),
+                });
+            }
+            if let Some(stamp) = stamp {
+                let approved = publication::with_content(target, Expected::Version(stamp.into()))?;
+                if matches!(approved, Expected::Stamped(..)) {
+                    return Ok(approved);
                 }
-                _ => Expected::Version(fact.into()),
-            });
+            }
         }
         publication::with_content(target, expected)
     }
