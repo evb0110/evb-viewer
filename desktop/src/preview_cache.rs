@@ -1,4 +1,4 @@
-//! Bounded per-profile background preview cache for huge documents (D44).
+//! Bounded per-profile background preview cache (D44).
 //!
 //! Stores tiny (~3–5 KB) JPEG previews keyed by the file's SHA-256 content hash
 //! strictly under Next's own profile root (`<profile_root>/preview-cache/`, D29), or in
@@ -24,8 +24,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-/// Only huge documents warm a background full-document preview cache.
-pub(crate) const MIN_PAGES_FOR_WARM: usize = 100;
 /// Target preview raster width (~3–5 KB JPEG per page, ~10–11 MB for 2,280 pages).
 pub(crate) const PREVIEW_WIDTH_PX: u32 = 128;
 /// Bounded in-memory cap for preloaded compressed preview JPEGs per open document.

@@ -1,6 +1,6 @@
 //! Calm navigation while pages pass faster than they can be drawn: missing
-//! pages show neutral sheets page by page, complete sharp pages always paint,
-//! and one page-number overlay stands still independently.
+//! pages show the page list's small picture, or a neutral sheet without one,
+//! complete sharp pages always paint, and one page-number overlay stands still.
 use super::{Frame, SHARPEN_FADE, Viewer};
 use crate::{
     shell::{settings::Settings, theme::Theme},
@@ -843,7 +843,7 @@ mod tests {
             viewer.ahead.clear();
             let frame = viewer.prepare(area, 1.0, false, cx);
             assert!(
-                viewer.quiet.on && frame.strip.is_some() && frame.images.is_empty(),
+                viewer.quiet.on && frame.strip.is_some() && frame.waiting,
                 "quiet strip must not drop onto a same-key disk preview"
             );
             // Deliver all sharp visible tiles (loop since in_flight limit may batch).
@@ -993,27 +993,27 @@ mod tests {
     }
 
     #[gpui::test]
-    fn fast_scroll_over_missing_pages_shows_neutral_sheets_without_blur(cx: &mut TestAppContext) {
+    fn fast_scroll_shows_the_small_picture_of_a_missing_page_until_it_is_edited(
+        cx: &mut TestAppContext,
+    ) {
         let (dir, view, cx) = editable_tab("quiet-missing-no-blur", cx);
         let mut generation = 1000;
         view.update(cx, |viewer, cx| {
             book(viewer, 40, &mut generation, cx);
-            // Warm lower-resolution whole-page rasters on pages 8..=14 so they would
-            // produce blurred StandIns at 1.0x if quiet suppression did not hide them.
-            viewer.zoom = super::super::Zoom::Manual(0.4);
-        });
-        warm_pages(&view, &[8, 9, 10, 11, 12, 13, 14], 1, &mut generation, cx);
-        view.update(cx, |viewer, cx| {
-            viewer.zoom = super::super::Zoom::Manual(1.0);
-            viewer.jump(1);
-            next(viewer, cx);
-            deliver_tiles(viewer, &mut generation);
-            next(viewer, cx);
+            let doc = viewer.document.as_mut().unwrap();
+            let cache = crate::preview_cache::DocCache::in_memory();
+            for page in 1..=40 {
+                let jpeg = cache.write_page_bgra(page, 128, 166, &[90; 128 * 166 * 4]);
+                doc.preview_cached_jpegs.insert(page, jpeg.unwrap());
+            }
+            // An unsaved change: the small picture no longer shows this page.
+            doc.changed_pages.insert(6, (serde_json::Value::Null, 7));
             viewer.wheel = Default::default();
             viewer.clear_quiet();
         });
         let mut saw_suppressed = 0usize;
-        for dy in [600.0, 1200.0, 1500.0, 1500.0, 1500.0, 1500.0] {
+        let mut saw_edited = false;
+        for dy in [600.0, 1200.0, 700.0, 700.0, 700.0, 700.0, 1500.0] {
             let frame = tick(&view, dy, cx);
             let quiet_on = cx.read(|cx| view.read(cx).quiet.on);
             if quiet_on {
@@ -1022,10 +1022,14 @@ mod tests {
                     !frame.pages.is_empty(),
                     "neutral sheets still have page bounds"
                 );
-                assert!(
-                    frame.images.is_empty(),
-                    "missing pages must not show blurred stand-ins during fast scroll"
-                );
+                let shown: Vec<_> = frame.images.iter().map(|it| (it.0, &it.2)).collect();
+                for (sheet, page) in frame.pages.iter().zip(&frame.suppressed_pages) {
+                    let small = shown.iter().any(|(bounds, key)| {
+                        bounds == sheet && key.as_ref().is_some_and(|key| key.page == *page as u32)
+                    });
+                    assert_eq!(small, *page != 6, "page {page}");
+                    saw_edited |= *page == 6;
+                }
                 assert!(frame.shell_labels.is_empty());
                 assert!(frame.strip.is_some());
                 assert!(
@@ -1048,7 +1052,7 @@ mod tests {
                 );
             }
         }
-        assert!(saw_suppressed >= 3, "{saw_suppressed}");
+        assert!(saw_suppressed >= 3 && saw_edited, "{saw_suppressed}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
