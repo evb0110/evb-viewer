@@ -2368,7 +2368,8 @@ mod tests {
         // While note #1 is open, tools/menus/page commands stay enabled (not blocked).
         let first_id = cx.update(|window, cx| {
             let viewer = view.read(cx);
-            let focus = viewer.focus_state(window, cx);
+            let mut focus = viewer.focus_state(window, cx);
+            focus.target_pages = 1;
             for action in [
                 Action::Reader(Command::QuickNote),
                 Action::Reader(Command::Save),

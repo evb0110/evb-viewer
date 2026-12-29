@@ -1125,7 +1125,7 @@ impl Viewer {
                 .shared()
                 .is_some_and(|shared| shared.read(cx).save_failed()),
             exporting_docx: self.exporting_docx(),
-            selected_page_count: self.rail.selection.pages.len(),
+            target_pages: self.rail.selection.pages.len(),
             total_pages: self.pages().len(),
         }
     }
@@ -2819,13 +2819,14 @@ impl Viewer {
         {
             focus.editable = shared.edits.as_ref().is_some_and(PilotEdit::editable);
         }
-        if matches!(action, SetOpeningPage | ResetOpeningPage)
-            && let Some(targets) = &pages
-        {
-            let [page] = targets.pages[..] else {
-                return;
-            };
-            focus.here = page;
+        if let Some(targets) = &pages {
+            focus.target_pages = targets.pages.len();
+            if matches!(action, SetOpeningPage | ResetOpeningPage) {
+                let [page] = targets.pages[..] else {
+                    return;
+                };
+                focus.here = page;
+            }
         }
         let state = action.state(focus);
         if !state.enabled || state.target != target {
@@ -3160,9 +3161,7 @@ impl Viewer {
             }
             DeletePages => {
                 let targets = pages.unwrap_or_else(|| self.selected_page_targets());
-                if !targets.pages.is_empty() {
-                    self.delete_pages(targets, None, cx);
-                }
+                self.delete_pages(targets, None, cx);
             }
             ExtractPages => {
                 let targets = pages.unwrap_or_else(|| self.menu_page_targets(source));

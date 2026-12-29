@@ -3272,7 +3272,7 @@ impl Viewer {
         let pages = (panel == Panel::Pages).then(|| {
             self.sync_sidebar_numbering(window, cx);
             (
-                self.rail_element(column, cx),
+                self.rail_element(column, window, cx),
                 self.number_pages_footer(numbering_open, column, cx),
             )
         });

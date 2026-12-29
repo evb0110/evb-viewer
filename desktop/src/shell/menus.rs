@@ -254,9 +254,7 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     );
 
     // Pages menu (`electron/menu.ts::getPagesMenu`).
-    let has_pages = focus.total_pages > 0;
-    let selected = focus.selected_page_count > 0;
-    let can_delete = selected && focus.selected_page_count < focus.total_pages;
+    let selected = focus.target_pages > 0;
     let mut items = vec![
         MenuItem::action(label("menu.insertPages"), commands::InsertPagesAfter)
             .disabled(!enabled(Action::InsertPagesAfter)),
@@ -264,7 +262,7 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             label(page_command_label(Action::RotatePagesClockwise, selected)),
             commands::RotatePagesClockwise,
         )
-        .disabled(!has_pages || !enabled(Action::RotatePagesClockwise)),
+        .disabled(!enabled(Action::RotatePagesClockwise)),
         MenuItem::action(
             label(page_command_label(
                 Action::RotatePagesCounterclockwise,
@@ -272,7 +270,7 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             )),
             commands::RotatePagesCounterclockwise,
         )
-        .disabled(!has_pages || !enabled(Action::RotatePagesCounterclockwise)),
+        .disabled(!enabled(Action::RotatePagesCounterclockwise)),
         MenuItem::action(label("toolbar.crop"), commands::Crop)
             .disabled(!enabled(Action::Reader(Command::Crop))),
         MenuItem::action(label("menu.equalizePageSizes"), commands::EqualizePageSizes)
@@ -284,10 +282,10 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             label(page_command_label(Action::ExtractPages, selected)),
             commands::ExtractPages,
         )
-        .disabled(!has_pages || !enabled(Action::ExtractPages)),
+        .disabled(!enabled(Action::ExtractPages)),
         MenuItem::separator(),
         MenuItem::action(label("menu.deleteSelectedPages"), commands::DeletePages)
-            .disabled(!can_delete || !enabled(Action::DeletePages)),
+            .disabled(!enabled(Action::DeletePages)),
     ];
     if focus.whiteboard {
         items.insert(
@@ -691,7 +689,7 @@ mod tests {
                 can_split: true,
                 tabs: 2,
                 total_pages: 4,
-                selected_page_count: 1,
+                target_pages: 1,
                 assistant_enabled: true,
                 ..Focus::default()
             },
@@ -1046,7 +1044,7 @@ mod tests {
         let strings = Strings::default();
         let disabled_for = |selected: usize, total: usize, action: Action| -> bool {
             let mut ctx = pdf_context(false);
-            ctx.focus.selected_page_count = selected;
+            ctx.focus.target_pages = selected;
             ctx.focus.total_pages = total;
             let menus = build(ctx, &strings);
             let pages = menus
@@ -1111,7 +1109,7 @@ mod tests {
             let strings = Strings::new(index);
             let name_for = |selected: usize, action: Action| -> String {
                 let mut ctx = pdf_context(false);
-                ctx.focus.selected_page_count = selected;
+                ctx.focus.target_pages = selected;
                 let menus = build(ctx, &strings);
                 let mut items = Vec::new();
                 collect_actions(&menus, &mut items);

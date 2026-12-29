@@ -752,12 +752,12 @@ impl Viewer {
             "export.images" => self.agent_export_wait(Action::ExportImages, window, cx),
             "export.multi_page_tiff" => self.agent_export_wait(Action::ExportTiff, window, cx),
             "page_ops.delete_selected" | "page_ops.extract_selected" => {
+                let delete = id == "page_ops.delete_selected";
                 let targets = self.selected_page_targets();
-                if targets.pages.is_empty() {
+                if !delete && targets.pages.is_empty() {
                     return Err("Select pages before running this action.".into());
                 }
                 let payload = json!({"selectedPages": targets.pages.iter().map(|p| p + 1).collect::<Vec<_>>()});
-                let delete = id == "page_ops.delete_selected";
                 let action = if delete {
                     Action::DeletePages
                 } else {
