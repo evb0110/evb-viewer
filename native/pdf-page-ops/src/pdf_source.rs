@@ -580,6 +580,12 @@ fn load_for_mutations<S: ByteSource + ?Sized>(
     }
     if let Some(path) = plan.bookmarks_continuation_path {
         target.load_outlines_continuation_path(path)?;
+    } else if mutations.bookmarks.is_some() {
+        // Save keeps the bookmarks nobody changed; damaged ones it replaces.
+        let outlines = target.document.catalog()?.get(b"Outlines");
+        if let Ok(id) = outlines.and_then(Object::as_reference) {
+            let _ = target.load_subgraph_stopping_at_pages([id]);
+        }
     }
 
     let mut touched_located_ids = BTreeMap::new();

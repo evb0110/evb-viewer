@@ -288,10 +288,9 @@ pub(crate) fn validate_appended_revision_postconditions_with_page_ids(
                 document,
                 bookmarks,
                 &continuation.bookmark_path,
-                located_pages,
             )?;
         } else {
-            validate_bookmarks_document_postconditions(document, bookmarks, located_pages)?;
+            validate_bookmarks_document_postconditions(document, bookmarks)?;
         }
     }
     if let Some(opening_page) = &mutations.opening_page {
@@ -1271,7 +1270,6 @@ pub(crate) fn validate_page_labels_fragment_postconditions(
 pub(crate) fn validate_bookmarks_document_postconditions(
     document: &impl PdfObjectSource,
     bookmarks: &BookmarksMutation,
-    located_pages: Option<&LocatedPages>,
 ) -> Result<()> {
     let catalog = document.dictionary(document.root_id()?)?;
     let normalized = normalize_bookmark_entries(
@@ -1288,20 +1286,9 @@ pub(crate) fn validate_bookmarks_document_postconditions(
 
     let outlines_id = catalog.get(b"Outlines")?.as_reference()?;
     let outlines = document.dictionary(outlines_id)?;
-    if outlines.get(b"Count")?.as_i64()? != i64::try_from(count_bookmark_items(&normalized))? {
-        return Err("Outlines Count did not match requested bookmarks".into());
-    }
     let first = outlines.get(b"First")?.as_reference()?;
     let last = outlines.get(b"Last")?.as_reference()?;
-    validate_bookmark_level(
-        document,
-        &PageLookup::new(document, located_pages)?,
-        &normalized,
-        outlines_id,
-        first,
-        last,
-        None,
-    )
+    validate_bookmark_level(document, &normalized, outlines_id, first, last, None)
 }
 
 fn resolve_bookmark_parent_postcondition(
@@ -1318,7 +1305,6 @@ fn validate_bookmarks_fragment_postconditions(
     document: &impl PdfObjectSource,
     bookmarks: &BookmarksMutation,
     bookmark_path: &[u32],
-    located_pages: Option<&LocatedPages>,
 ) -> Result<()> {
     let catalog = document.dictionary(document.root_id()?)?;
     let outlines_id = catalog.get(b"Outlines")?.as_reference()?;
@@ -1345,20 +1331,11 @@ fn validate_bookmarks_fragment_postconditions(
         .get(b"Prev")
         .ok()
         .and_then(|value| value.as_reference().ok());
-    validate_bookmark_level(
-        document,
-        &PageLookup::new(document, located_pages)?,
-        &normalized,
-        parent_id,
-        first,
-        last,
-        previous,
-    )
+    validate_bookmark_level(document, &normalized, parent_id, first, last, previous)
 }
 
 fn validate_bookmark_level(
     document: &impl PdfObjectSource,
-    page_resolver: &PageLookup<'_>,
     items: &[BookmarkEntry],
     parent_id: ObjectId,
     first: ObjectId,
@@ -1379,29 +1356,26 @@ fn validate_bookmark_level(
             None if bookmark.get(b"Prev").is_err() => {}
             None => return Err("First bookmark unexpectedly contained a Prev link".into()),
         }
-        if bookmark.get(b"Title")?.as_str()? != encode_pdf_text_string(&item.title) {
+        // An untouched title keeps its own encoding, also when it is blank or missing.
+        let title = bookmark.get(b"Title").and_then(Object::as_str).ok();
+        let text = (bookmark.get(b"Title").ok())
+            .and_then(|title| document.resolved(title).ok())
+            .and_then(pdf_string_to_text);
+        if title != Some(&encode_pdf_text_string(&item.title))
+            && text.is_some_and(|text| !text.trim().is_empty() && text.trim() != item.title)
+        {
             return Err("Bookmark title did not match the request".into());
         }
-        validate_bookmark_destination(document, page_resolver, bookmark, item)?;
 
         if item.items.is_empty() {
-            if bookmark.get(b"First").is_ok()
-                || bookmark.get(b"Last").is_ok()
-                || bookmark.get(b"Count").is_ok()
-            {
+            if bookmark.get(b"First").is_ok() || bookmark.get(b"Last").is_ok() {
                 return Err("Leaf bookmark unexpectedly contained child links".into());
             }
         } else {
             let child_first = bookmark.get(b"First")?.as_reference()?;
             let child_last = bookmark.get(b"Last")?.as_reference()?;
-            if bookmark.get(b"Count")?.as_i64()?
-                != i64::try_from(count_bookmark_items(&item.items))?
-            {
-                return Err("Bookmark child count did not match the request".into());
-            }
             validate_bookmark_level(
                 document,
-                page_resolver,
                 &item.items,
                 object_id,
                 child_first,

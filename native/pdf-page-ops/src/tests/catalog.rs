@@ -957,7 +957,7 @@ fn applies_labels_and_bookmarks_to_sparse_million_page_tree() {
     set_bookmarks(&mut document, &bookmarks, None).unwrap();
 
     validate_page_labels_document_postconditions(&document, &page_labels).unwrap();
-    validate_bookmarks_document_postconditions(&document, &bookmarks, None).unwrap();
+    validate_bookmarks_document_postconditions(&document, &bookmarks).unwrap();
 
     let outlines_id = catalog(&document)
         .get(b"Outlines")
@@ -2194,11 +2194,6 @@ fn saved_outline_writes_untouched_actions_and_names_back_unchanged() {
         };
         let mut expected = source;
         expected[0].0 = "Fit renamed".to_string();
-        // The renamed item keeps its target, a name stays a name, and a GoTo
-        // action is written as the destination it names. A name defined only
-        // in catalog /Dests is written as a name object, which resolves there.
-        expected[1].1 = Some(Object::Name(b"chapter".to_vec()));
-        expected[2] = ("GoTo".to_string(), expected[2].2.as_ref().map(|action| action.as_dict().unwrap().get(b"D").unwrap().clone()), None);
         assert_eq!(outline_targets(&saved), expected, "append {append}");
     }
 }
@@ -2837,4 +2832,91 @@ fn reads_opening_page_from_goto_actions_named_dests_and_ignores_non_goto() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("outside valid bounds"));
+}
+
+/// Folded and open branches, a web link, a named target and fields the reader does not know.
+fn create_outline_with_unknown_fields() -> (Document, Vec<ObjectId>) {
+    let (mut document, page_id) = create_test_document();
+    let element = document.add_object(dictionary! {"Type" => "StructElem", "S" => "H1"});
+    let fit = || Object::Array(vec![page_id.into(), Object::Name(b"Fit".to_vec())]);
+    let root = document.new_object_id();
+    let ids = (0..7).map(|_| document.new_object_id()).collect::<Vec<_>>();
+    let link = |uri: &str| dictionary! {"S" => "URI", "URI" => Object::string_literal(uri)};
+    // Title, parent, previous, next, first, last, count, own fields.
+    let items = [
+        ("Folded", root, None, Some(3), Some((1, 2)), Some(-2), dictionary! {"Dest" => fit(), "SE" => element}),
+        ("Same", ids[0], None, Some(2), None, None, dictionary! {"SE" => element}),
+        ("Same", ids[0], Some(1), None, None, None, dictionary! {"XXNote" => 2}),
+        ("Open", root, Some(0), Some(6), Some((4, 5)), Some(2), dictionary! {"A" => dictionary! {"S" => "GoTo", "D" => fit()}, "XXNote" => 7}),
+        ("Web", ids[3], None, Some(5), None, None, dictionary! {"A" => link("https://example.org/")}),
+        ("Named", ids[3], Some(4), None, None, Some(0), dictionary! {"Dest" => Object::string_literal("chapter"), "F" => 6, "C" => vec![0.5.into()]}),
+        ("Last", root, Some(3), None, None, None, dictionary! {"Dest" => fit(), "C" => vec![0.1234.into(), 0.into(), 1.into()], "F" => 5}),
+    ];
+    for (index, (title, parent, previous, next, children, count, mut item)) in items.into_iter().enumerate() {
+        item.set("Title", Object::string_literal(title));
+        item.set("Parent", parent);
+        for (key, target) in [("Prev", previous), ("Next", next), ("First", children.map(|c| c.0)), ("Last", children.map(|c| c.1))] {
+            if let Some(target) = target {
+                item.set(key, ids[target]);
+            }
+        }
+        if let Some(count) = count {
+            item.set("Count", count);
+        }
+        document.set_object(ids[index], item);
+    }
+    document.set_object(root, dictionary! {"Type" => "Outlines", "First" => ids[0], "Last" => ids[6], "Count" => 5});
+    let catalog = document.get_dictionary_mut(document.root_id().unwrap()).unwrap();
+    catalog.set("Outlines", root);
+    catalog.set("Dests", dictionary! {"chapter" => fit()});
+    (document, ids)
+}
+
+#[test]
+fn renaming_one_bookmark_leaves_every_other_as_it_was() {
+    for append in [false, true] {
+        for (path, renamed) in [(vec![0], 0), (vec![0, 0], 1), (vec![1, 1], 5), (vec![2], 6)] {
+            let (mut document, ids) = create_outline_with_unknown_fields();
+            let mut expected = document.objects.clone();
+            let title = Object::String(encode_pdf_text_string("New name"), StringFormat::Hexadecimal);
+            expected.get_mut(&ids[renamed]).unwrap().as_dict_mut().unwrap().set("Title", title);
+            let mut items = serde_json::to_value(read_pdf_outline(&document, true).unwrap()).unwrap();
+            let item = path[1..].iter().fold(&mut items[path[0]], |item, index: &usize| &mut item["items"][*index]);
+            item["title"] = "New name".into();
+            let saved = save_outline_entries(&mut document, items, append);
+            for (id, object) in &expected {
+                assert_eq!(saved.get_object(*id).unwrap(), object, "append {append}, renamed {path:?}, object {id:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn adding_moving_and_removing_bookmarks_keeps_the_others_folded_and_whole() {
+    for append in [false, true] {
+        let (mut document, ids) = create_outline_with_unknown_fields();
+        let before = document.clone();
+        let mut items = serde_json::to_value(read_pdf_outline(&document, true).unwrap()).unwrap();
+        // A new one inside the folded branch, the web link moved to the front, the last one removed.
+        items[0]["items"].as_array_mut().unwrap().push(serde_json::json!({"title": "Added", "pageIndex": 0, "items": []}));
+        let web = items[1]["items"].as_array_mut().unwrap().remove(0);
+        items.as_array_mut().unwrap().pop();
+        items.as_array_mut().unwrap().insert(0, web);
+        let saved = save_outline_entries(&mut document, items, append);
+        let own = |document: &Document, id| {
+            let mut item = document.get_dictionary(id).unwrap().clone();
+            for key in ["Parent", "Prev", "Next", "First", "Last", "Count"] {
+                item.remove(key.as_bytes());
+            }
+            item
+        };
+        for id in &ids[..6] {
+            assert_eq!(own(&saved, *id), own(&before, *id), "append {append}, object {id:?}");
+        }
+        let count = |id| saved.get_dictionary(id).unwrap().get(b"Count").unwrap().as_i64().unwrap();
+        let root = saved.catalog().unwrap().get(b"Outlines").unwrap().as_reference().unwrap();
+        assert_eq!((count(ids[0]), count(ids[3]), count(root)), (-3, 1, 4), "append {append}");
+        let titles = outline_targets(&saved).into_iter().map(|item| item.0).collect::<Vec<_>>();
+        assert_eq!(titles, ["Web", "Folded", "Open"]);
+    }
 }
