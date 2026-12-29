@@ -5,7 +5,7 @@ use super::*;
 pub(super) struct ExportPlan {
     pub(super) choice: Choice,
     pub(super) view_mode: PrintViewMode,
-    direction: Direction,
+    pub(super) direction: Direction,
     pub(super) orientation: PrintOrientation,
     pub(super) target: Target,
     pub(super) preview_page: Option<u32>,
@@ -22,11 +22,14 @@ pub(super) enum Choice {
     Pages(Vec<u32>),
 }
 
-#[derive(Deserialize)]
+/// The order of two pages on one sheet, or of two halves of one page.
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Direction {
+pub(crate) enum Direction {
     Ltr,
     Rtl,
+    /// The first page above the second.
+    Ttb,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -103,7 +106,7 @@ impl ExportPlan {
             .into_iter()
             .map(&mut geometry)
             .collect::<Result<Vec<_>>>()?;
-        let sheet = spread_sheet(&pages, resolved.slots, self.orientation, Some(self.target))?;
+        let sheet = spread_sheet(&pages, resolved.slots, self.orientation, Some(self))?;
         Ok((
             groups.len as u32,
             serde_json::to_vec(&sheet.preview_data(&pages, number, groups.len))?,

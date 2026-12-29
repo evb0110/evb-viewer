@@ -72,11 +72,11 @@ export type ExportReport = { files: Array<ExportFile>, pageSizes?: Array<ExportP
 
 export type ExportSource = "pdf" | "djvu" | { "rgba": Array<RasterSize> };
 
-export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutationsReported" | "ocrTextLayer" | "parseAnnotationsToSink" | "annotationNameIndex" | "readPageSizesSidecar" | "decryptFile" | "recompressImagesFile" | "replacePageImagesFile" | "splitPagesFile" | "overlayTextFile" | "printLayoutFile" | "embeddedShapeIndex" | "placedImageSource" | "cropFile" | "equalizePageSizes" | "repairPageTreeFile" | "renderScanCleanupRasterFile" | "readPageDisplayList" | "decodePageImageFile" | "readViewerData" | "readViewerSlice" | "renderPageTile" | "extractMrcDecodedFile" | "getPageGeometry" | "readCatalog" | "readOpeningCatalog" | "conformance" | "ocrTextVisibility" | "readPageSizes" | "appendAdmission" | "inspectScanCleanupPdfFile" | "inspectPdfOptimize" | "deletePages" | "deletePagesAndPruneBookmarks" | "extractPages" | "reorderPages" | "insertPages" | "mergePages";
+export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutationsReported" | "ocrTextLayer" | "parseAnnotationsToSink" | "annotationNameIndex" | "readPageSizesSidecar" | "decryptFile" | "recompressImagesFile" | "replacePageImagesFile" | "splitPagesFile" | "overlayTextFile" | "printLayoutFile" | "embeddedShapeIndex" | "placedImageSource" | "cropFile" | "equalizePageSizes" | "splitPagesInTwo" | "repairPageTreeFile" | "renderScanCleanupRasterFile" | "readPageDisplayList" | "decodePageImageFile" | "readViewerData" | "readViewerSlice" | "renderPageTile" | "extractMrcDecodedFile" | "getPageGeometry" | "readCatalog" | "readOpeningCatalog" | "conformance" | "ocrTextVisibility" | "readPageSizes" | "appendAdmission" | "inspectScanCleanupPdfFile" | "inspectPdfOptimize" | "deletePages" | "deletePagesAndPruneBookmarks" | "extractPages" | "reorderPages" | "insertPages" | "mergePages";
 
 export type Fingerprint = { bytes: number, sha256: string, };
 
-export type FormAction = "calculation" | "formatting" | "validation" | "submit" | "reset" | "button" | "signature" | "xfa" | "script" | "visibility" | "keystroke" | "import" | "field";
+export type FormAction = "calculation" | "formatting" | "validation" | "submit" | "reset" | "button" | "signature" | "xfa" | "script" | "visibility" | "keystroke" | "import" | "field" | "tags";
 
 export type ImageOptions = { names: Array<string>, imagePageWidthPoints?: number, reportSourceText?: boolean, };
 

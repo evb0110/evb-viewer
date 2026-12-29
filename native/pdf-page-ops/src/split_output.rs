@@ -1,6 +1,9 @@
 //! Builds the output page and annotation graph once for both PDF writers.
 use super::*;
 use crate::annotation_threads::transform_split_annotations;
+use crate::page_structure_edit::{
+    detach_form_catalog, form_detachment, has_signature_value, FormAction, FormDetachment,
+};
 use crate::resource_pruning::{objects_reached_by_pages, prune_removed_page_resources};
 use crate::split_pages::validate_content_transform;
 use lopdf::dictionary;
@@ -124,6 +127,13 @@ pub(crate) struct SplitOutputPage {
     pub(crate) transform: Option<SplitContentTransform>,
 }
 
+impl SplitOutputPage {
+    /// A page that Split Pages in Two leaves whole is the source page itself.
+    pub(crate) fn keeps_page(&self) -> bool {
+        self.id == self.source_id
+    }
+}
+
 pub(crate) type SplitAnnotationMap = HashMap<ObjectId, Vec<(ObjectId, ObjectId)>>;
 
 pub(crate) fn build_split_output(
@@ -134,16 +144,29 @@ pub(crate) fn build_split_output(
     instructions: &SplitPagesFile,
     structural: Option<StructuralSource<'_>>,
     unavailable_base_streams: Option<&HashSet<ObjectId>>,
-) -> Result<(HashMap<ObjectId, ObjectId>, split_forms::FieldWalk)> {
+    progress: &mut dyn FnMut(u32, u32) -> Result<()>,
+) -> Result<(
+    HashMap<ObjectId, ObjectId>,
+    split_forms::FieldWalk,
+    Vec<FormAction>,
+)> {
     let source_view = DocumentWithSpellings::new(source, source_reals);
     let source_pages = source.get_pages();
+    let halves = matches!(instructions.catalog, SplitCatalog::Halves);
+    let detach = if halves {
+        form_detachment(source, source_pages.values().copied(), 0)?
+    } else {
+        FormDetachment::default()
+    };
     let page_index = page_index_by_id(&source_pages);
     let pages_id = target.new_object_id();
     let mut pages = Vec::new();
     let mut page_origins = HashMap::new();
     let mut scanned_balance = HashMap::new();
 
-    for instruction in &instructions.pages {
+    let total = u32::try_from(instructions.pages.len())?;
+    for (index, instruction) in instructions.pages.iter().enumerate() {
+        progress(u32::try_from(index)?, total)?;
         if !(0..=3).contains(&instruction.rotation_quarter_turns) {
             return Err("split-pages rotationQuarterTurns must be between 0 and 3".into());
         }
@@ -185,7 +208,12 @@ pub(crate) fn build_split_output(
                 }
             }
             let mut page = materialized_page_dictionary(&source_view, source_page_id)?;
-            let page_id = target.new_object_id();
+            let keeps_page = halves && instruction.whole_page;
+            let page_id = if keeps_page {
+                source_page_id
+            } else {
+                target.new_object_id()
+            };
             page_origins.insert(page_id, source_page_id);
             apply_content_transform_incremental(
                 source,
@@ -198,23 +226,47 @@ pub(crate) fn build_split_output(
                 unavailable_base_streams,
                 &mut scanned_balance,
             )?;
-            let (media_obj, media_spellings) = exact_box_object_and_spellings(b"MediaBox", crop)?;
-            let (crop_obj, crop_spellings) = exact_box_object_and_spellings(b"CropBox", crop)?;
-            page.set("MediaBox", media_obj);
-            page.set("CropBox", crop_obj);
-            if !media_spellings.is_empty() || !crop_spellings.is_empty() {
-                let entry = target_reals.entry(page_id).or_default();
-                for (path, bits, text) in media_spellings.into_iter().chain(crop_spellings) {
-                    entry.insert(path, (bits, text));
+            let mut boxes = Vec::new();
+            if keeps_page {
+                // An inherited box has its decimal spelling on the old parent, not on this page.
+                for key in [b"MediaBox".as_slice(), b"CropBox"] {
+                    if page.has(key) {
+                        boxes.push((
+                            key,
+                            resolve_inherited_box(&source_view, source_page_id, key)?,
+                        ));
+                    }
+                }
+            } else {
+                boxes.extend([(b"MediaBox".as_slice(), crop), (b"CropBox", crop)]);
+                for key in [b"BleedBox".as_slice(), b"TrimBox", b"ArtBox"] {
+                    if page.remove(key).is_some() && halves {
+                        let whole = resolve_inherited_box(&source_view, source_page_id, key)?;
+                        boxes.extend(intersect_rect(whole, crop).map(|rect| (key, rect)));
+                    }
+                }
+                page.remove(b"Thumb");
+            }
+            for (key, rect) in boxes {
+                let (value, spellings) = exact_box_object_and_spellings(key, rect)?;
+                page.set(key.to_vec(), value);
+                if !spellings.is_empty() {
+                    let entry = target_reals.entry(page_id).or_default();
+                    entry.extend(
+                        spellings
+                            .into_iter()
+                            .map(|(path, bits, text)| (path, (bits, text))),
+                    );
                 }
             }
-            page.remove(b"BleedBox");
-            page.remove(b"TrimBox");
-            page.remove(b"ArtBox");
-            page.set(
-                "Rotate",
-                normalize_page_rotation(source_rotation + instruction.rotation_quarter_turns * 90),
-            );
+            if !keeps_page {
+                page.set(
+                    "Rotate",
+                    normalize_page_rotation(
+                        source_rotation + instruction.rotation_quarter_turns * 90,
+                    ),
+                );
+            }
             page.set("Parent", pages_id);
             pages.push(SplitOutputPage {
                 source_id: source_page_id,
@@ -230,7 +282,7 @@ pub(crate) fn build_split_output(
         }
     }
 
-    let annotations = transform_split_annotations(source, target, &mut pages, &page_index)?;
+    let annotations = transform_split_annotations(source, target, &mut pages, &page_index, halves)?;
     let kids = pages
         .iter()
         .map(|page| Object::Reference(page.id))
@@ -246,7 +298,7 @@ pub(crate) fn build_split_output(
     );
 
     let catalog_id = source.trailer.get(b"Root")?.as_reference()?;
-    let (catalog, mut fields) = split_catalog(
+    let (mut catalog, mut fields) = split_catalog(
         source,
         target,
         catalog_id,
@@ -255,7 +307,15 @@ pub(crate) fn build_split_output(
         &mut pages,
         &annotations,
     )?;
-    if matches!(instructions.catalog, SplitCatalog::Source) {
+    detach_form_catalog(target, &mut catalog, &detach);
+    if detach.signed {
+        for (&original, &copy) in &fields.kept {
+            if has_signature_value(source, source.get_dictionary(original)?) {
+                target.get_dictionary_mut(copy)?.remove(b"V");
+            }
+        }
+    }
+    if !matches!(instructions.catalog, SplitCatalog::Assembly) {
         // /Fields can omit widgets. Match by source slot as direct annotations
         // have no object id, and a spread can keep either or both copies.
         let mut retained = HashSet::new();
@@ -302,6 +362,19 @@ pub(crate) fn build_split_output(
             }
         }
     }
+    let mut lost = Vec::new();
+    if detach.xfa {
+        lost.push(FormAction::Xfa);
+    }
+    if detach.signed {
+        lost.push(FormAction::Signature);
+    }
+    if !matches!(instructions.catalog, SplitCatalog::Assembly)
+        && source.catalog()?.has(b"StructTreeRoot")
+        && !catalog.has(b"StructTreeRoot")
+    {
+        lost.push(FormAction::Tags);
+    }
     for page in pages {
         target.set_object(page.id, page.page);
     }
@@ -317,7 +390,7 @@ pub(crate) fn build_split_output(
         }
     }
     stamp_split_info(source, target, instructions)?;
-    Ok((page_origins, fields))
+    Ok((page_origins, fields, lost))
 }
 
 /// Full-rewrite `split-pages` through the shared indexed writer, preserving
@@ -326,14 +399,8 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
     mut source: SourcePdf<S>,
     instructions: &SplitPagesFile,
     output: W,
-) -> Result<(u32, bool, W)> {
-    let has_tags = |document: &Document| {
-        document
-            .catalog()
-            .is_ok_and(|catalog| catalog.has(b"StructTreeRoot"))
-    };
-    let source_tagged =
-        matches!(instructions.catalog, SplitCatalog::Source) && has_tags(&source.document);
+    progress: &mut dyn FnMut(u32, u32) -> Result<()>,
+) -> Result<(u32, Vec<FormAction>, W)> {
     let mut source_doc = std::mem::take(&mut source.document);
     let source_pages = source_doc.get_pages();
     let packed = packs_objects([&source_doc]);
@@ -384,7 +451,7 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
             .filter(|(number, _)| !kept_pages.contains(number))
             .map(|(_, id)| *id),
     );
-    let (page_origins, fields) = build_split_output(
+    let (page_origins, fields, lost) = build_split_output(
         &source_doc,
         Some(source.reals()),
         &mut target,
@@ -392,8 +459,9 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
         instructions,
         Some(&source as StructuralSource),
         Some(&unread),
+        progress,
     )?;
-    let subset = matches!(instructions.catalog, SplitCatalog::Source)
+    let subset = !matches!(instructions.catalog, SplitCatalog::Assembly)
         && (fields.dropped > 0 || kept_pages.len() < source_pages.len());
     let original = subset
         .then(|| fields.original_answers(&source_doc))
@@ -417,13 +485,14 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
     });
     target.prune_objects();
     verify_omitted_answers(&target, &omitted)?;
-    let accessibility_tags_removed = source_tagged && !has_tags(&target);
     let pages = u32::try_from(target.get_pages().len())?;
-    if matches!(instructions.catalog, SplitCatalog::Source) {
+    if !matches!(instructions.catalog, SplitCatalog::Assembly) {
         target
             .trailer
             .set("ID", file_identifiers(None, &pages.to_le_bytes())?);
     }
+    let total = u32::try_from(instructions.pages.len())?;
+    progress(total, total)?;
     let written = write_like_sources(
         &target,
         packed,
@@ -441,7 +510,7 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
         },
         output,
     )?;
-    Ok((pages, accessibility_tags_removed, written))
+    Ok((pages, lost, written))
 }
 
 pub(crate) fn split_annotation_matrix(transform: Option<SplitContentTransform>) -> [f64; 6] {
@@ -463,6 +532,7 @@ pub(crate) fn allocate_split_annotations(
     source: &Document,
     target: &mut Document,
     pages: &mut [SplitOutputPage],
+    halves: bool,
 ) -> Result<(SplitAnnotationMap, PendingSplitAnnotations)> {
     let mut copies = SplitAnnotationMap::new();
     let mut pending = Vec::new();
@@ -506,6 +576,7 @@ pub(crate) fn allocate_split_annotations(
                 listed,
                 *source_view,
                 *source_rotation,
+                halves,
             )? {
                 continue;
             }
@@ -515,7 +586,12 @@ pub(crate) fn allocate_split_annotations(
                     kept.push(Object::Reference(*id));
                     continue;
                 }
-                let id = target.new_object_id();
+                // The first copy in a cut book stays the annotation its links and history name.
+                let id = if halves && copies.is_empty() {
+                    source_id
+                } else {
+                    target.new_object_id()
+                };
                 copies.push((output.id, id));
                 id
             } else {

@@ -273,10 +273,22 @@ impl Paper {
     }
 }
 
+/// The order of two pages on one sheet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Direction {
+    #[default]
+    Ltr,
+    Rtl,
+    /// The first page above the second.
+    Ttb,
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct PdfLayout {
+    /// Chosen in Combine Two Pages into One.
+    pub combine: bool,
     pub print: Print,
-    pub rtl: bool,
+    pub direction: Direction,
     pub paper: Paper,
     pub marks: bool,
     pub extras: super::ExtractOptions,
@@ -285,7 +297,7 @@ pub struct PdfLayout {
 
 impl PdfLayout {
     pub fn groups(self, count: usize) -> grouping::Groups {
-        grouping::Groups::new(count, self.print.layout, self.rtl)
+        grouping::Groups::new(count, self.print.layout, self.direction == Direction::Rtl)
     }
     pub fn rewrites(self, count: usize, total: u32) -> bool {
         self.imposed() || self.marks || self.extras.requires_extraction(count, total)
@@ -296,7 +308,12 @@ impl PdfLayout {
     fn payload(self) -> Value {
         let (mode, orientation) = self.print.names();
         let target = self.paper.target();
-        json!({"choice":"all","viewMode":mode,"direction":if self.rtl{"rtl"}else{"ltr"},"orientation":orientation,"target":target})
+        let direction = match self.direction {
+            Direction::Ltr => "ltr",
+            Direction::Rtl => "rtl",
+            Direction::Ttb => "ttb",
+        };
+        json!({"choice":"all","viewMode":mode,"direction":direction,"orientation":orientation,"target":target})
     }
 }
 
@@ -794,7 +811,7 @@ mod tests {
         };
         let mut layout = PdfLayout::default();
         layout.print.layout = ViewMode::Facing;
-        layout.rtl = true;
+        layout.direction = Direction::Rtl;
         let (count, pages, _, image) = request()
             .preview_pdf(
                 &source,

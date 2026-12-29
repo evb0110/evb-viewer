@@ -189,6 +189,32 @@ fn invalid_requests_fail_without_writing() {
 }
 
 #[test]
+fn a_pair_from_top_to_bottom_fills_a_natural_sheet() {
+    let mut plan = request();
+    plan["direction"] = "ttb".into();
+    plan["viewMode"] = "facing".into();
+    plan["choice"] = "all".into();
+    plan["target"] = "natural".into();
+    let plan: ExportPlan = serde_json::from_value(plan).unwrap();
+    // The lower page is turned: as wide as the upper one is tall.
+    let doc = page_document(&[(letter(), 0), (letter(), 90), (letter(), 0)]);
+    let pages = doc.get_pages();
+    let view = DocumentWithSpellings::new(&doc, None);
+    let sheet = |number| {
+        let (_, data) = plan
+            .preview(3, number, |n| page_geometry(&view, pages[&n], n))
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&data).unwrap()
+    };
+    let pair = sheet(1);
+    assert_eq!(pair["width"], 792.);
+    assert_eq!(pair["height"], 792. + 612.);
+    assert_eq!(pair["placements"][0]["matrix"][4], 90.);
+    assert_eq!(pair["placements"][0]["matrix"][5], 612.);
+    assert_eq!(sheet(2)["height"], 792.);
+}
+
+#[test]
 fn last_group_of_four_billion_pages() {
     let mut plan = request();
     plan["choice"] = "all".into();

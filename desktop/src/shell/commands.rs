@@ -99,6 +99,7 @@ actions!(
         RotatePagesCounterclockwise,
         Crop,
         EqualizePageSizes,
+        CombinePages,
         NumberPages,
         ExtractPages,
         DeletePages,
@@ -205,6 +206,8 @@ pub enum Action {
     MovePagesDown,
     /// Normalizes page sizes via vector transform only (D49, Next only).
     EqualizePageSizes,
+    /// A new copy with two pages on each sheet.
+    CombinePages,
     /// Printed page labels for the selection, a range or every page (M18).
     NumberPages,
     /// Makes the current page the one the document opens on, or the default again (M18).
@@ -468,6 +471,7 @@ impl Action {
                 "menu.equalizePageSizes",
                 "ph:arrows-out-line-horizontal",
             ),
+            Self::CombinePages => ("combine-pages", "menu.combineTwoPages", "ph:files"),
             Self::NumberPages => ("number-pages", "pageNumbering.numberPages", "ph:hash"),
             Self::SetOpeningPage => ("set-opening-page", "pageOps.setOpeningPage", "ph:book-open"),
             Self::ResetOpeningPage => (
@@ -745,6 +749,7 @@ impl Action {
                 | AddWhiteboardPage
                 | MovePagesUp
                 | MovePagesDown
+                | CombinePages
                 | NumberPages
                 | SetOpeningPage
                 | ResetOpeningPage
@@ -924,6 +929,10 @@ impl Action {
                 !composing && !focus.saving && (!focus.exporting || focus.exporting_docx),
             ),
             ExportPdf => (focus.pdf, !composing && !focus.exporting && !focus.saving),
+            CombinePages => (
+                focus.pdf,
+                ExportPdf.state(focus).enabled && focus.total_pages > 1,
+            ),
             Reader(Print | PrintCurrentPage) | ExportImages | ExportTiff | ConvertDjvu => (
                 open && (self != ConvertDjvu || !focus.pdf),
                 !composing && !focus.exporting && !focus.saving,
@@ -1041,6 +1050,7 @@ impl Action {
             Self::InsertBlankPage => Box::new(InsertBlankPage),
             Self::AddWhiteboardPage => Box::new(AddWhiteboardPage),
             Self::EqualizePageSizes => Box::new(EqualizePageSizes),
+            Self::CombinePages => Box::new(CombinePages),
             Self::NumberPages => Box::new(NumberPages),
             Self::SetOpeningPage => Box::new(SetOpeningPage),
             Self::ResetOpeningPage => Box::new(ResetOpeningPage),
@@ -1232,6 +1242,8 @@ impl Action {
             Some(Self::AddWhiteboardPage)
         } else if any.is::<EqualizePageSizes>() {
             Some(Self::EqualizePageSizes)
+        } else if any.is::<CombinePages>() {
+            Some(Self::CombinePages)
         } else if any.is::<NumberPages>() {
             Some(Self::NumberPages)
         } else if any.is::<SetOpeningPage>() {
@@ -2313,6 +2325,7 @@ mod tests {
             MovePagesUp,
             MovePagesDown,
             EqualizePageSizes,
+            CombinePages,
             NumberPages,
             SetOpeningPage,
             ResetOpeningPage,
@@ -2391,6 +2404,7 @@ mod tests {
                 | MovePagesUp
                 | MovePagesDown
                 | EqualizePageSizes
+                | CombinePages
                 | NumberPages
                 | SetOpeningPage
                 | ResetOpeningPage

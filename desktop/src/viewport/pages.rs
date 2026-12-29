@@ -243,6 +243,7 @@ impl Viewer {
         match action {
             Reader(Command::Print | Command::ExportDocx | Command::Crop)
             | ExportPdf
+            | CombinePages
             | ExportImages
             | ExportTiff
             | ConvertDjvu

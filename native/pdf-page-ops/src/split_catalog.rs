@@ -19,6 +19,9 @@ pub(crate) enum SplitCatalog {
     #[default]
     Source,
     Assembly,
+    /// Split Pages in Two: the source catalog, with every page, link, bookmark, comment and field kept.
+    #[serde(skip)]
+    Halves,
 }
 
 /// The catalog a split page tree writes, with its page tree set to `pages_id`.
@@ -37,7 +40,7 @@ pub(crate) fn split_catalog(
 ) -> Result<(Dictionary, split_forms::FieldWalk)> {
     let source_catalog = source.get_dictionary(catalog_id)?;
     let mut catalog = match kind {
-        SplitCatalog::Source => source_catalog.clone(),
+        SplitCatalog::Source | SplitCatalog::Halves => source_catalog.clone(),
         SplitCatalog::Assembly => dictionary! {"Type" => "Catalog"},
     };
     catalog.remove(b"OCProperties");
@@ -71,8 +74,8 @@ pub(crate) fn split_catalog(
         .map(|(page, instruction)| (page.source_id, page.id, instruction, page.crop))
         .collect::<Vec<_>>();
     remap_split_catalog(source, target, &mut catalog, kind, &navigation)?;
-    if matches!(kind, SplitCatalog::Source) {
-        let remap = split_destination_mapper(source, &navigation);
+    if !matches!(kind, SplitCatalog::Assembly) {
+        let remap = split_destination_mapper(source, &navigation, kind);
         for page in pages.iter() {
             if let Ok(annots) = page.page.get(b"Annots").and_then(Object::as_array) {
                 for annotation in annots {
@@ -110,7 +113,7 @@ pub(crate) fn stamp_split_info(
 ) -> Result<()> {
     if let Some(stamp) = instructions.provenance_stamp_hex.as_deref() {
         let mut info = match instructions.catalog {
-            SplitCatalog::Source => source
+            SplitCatalog::Source | SplitCatalog::Halves => source
                 .trailer
                 .get(b"Info")
                 .ok()

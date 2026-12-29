@@ -3077,9 +3077,12 @@ impl Viewer {
             Reader(ScanCleanup) => self.toggle_scan(window, cx),
             Reader(ExportDocx) if self.exporting_docx() => self.cancel_export(cx),
             Reader(CaptureRegion) => self.arm_capture(window, cx),
-            Reader(Print | ExportDocx) | ExportPdf | ExportImages | ExportTiff | ConvertDjvu => {
-                self.open_output_on(action, targets, window, cx)
-            }
+            Reader(Print | ExportDocx)
+            | ExportPdf
+            | CombinePages
+            | ExportImages
+            | ExportTiff
+            | ConvertDjvu => self.open_output_on(action, targets, window, cx),
             Reader(PrintCurrentPage) => {
                 let pages = targets.pages.into_iter().map(|page| page + 1).collect();
                 self.start_print(Default::default(), pages, targets.generation, window, cx);
