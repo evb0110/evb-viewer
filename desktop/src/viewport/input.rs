@@ -668,9 +668,12 @@ impl Viewer {
             return;
         }
         let position = (doc.text.pressed_link()).unwrap_or_else(|| window.mouse_position());
-        let cursor = shown
-            .filter(|_| doc.text.cursor_pending(position, self.page))
-            .unwrap_or_else(|| self.page_cursor_at(position, cx));
+        let mut cursor = self.page_cursor_at(position, cx);
+        if matches!(cursor, gpui::CursorStyle::Arrow | gpui::CursorStyle::IBeam)
+            && doc.text.cursor_pending(position, self.page)
+        {
+            cursor = shown.unwrap_or(cursor);
+        }
         if self.drag.is_none() {
             window.set_cursor_style(cursor, area);
             self.page_cursor.set(Some(cursor));
