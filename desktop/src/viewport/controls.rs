@@ -3094,7 +3094,12 @@ impl Viewer {
                     cx.emit(super::TabEvent::Workspace(Action::TaskManager));
                 }
             }
-            Reader(OptimizePdfForInteraction) => self.optimize_open(window, cx),
+            Reader(OptimizePdfForInteraction) => {
+                self.optimize_open(window, cx);
+                if let (Some(receipt), Some((_, dialog))) = (receipt, self.optimize_dialog()) {
+                    dialog.receipt.get_or_insert(receipt);
+                }
+            }
             Reader(Crop) => {
                 self.end_tool();
                 let dialog = crop::CropDialog::new(targets, self.page, self.pages());
