@@ -227,6 +227,8 @@ export default {
             }),
             technicalDetails: 'Détails techniques',
             detecting: 'Vérification…',
+            fix: 'Corriger cette page',
+            skip: 'Ignorer cette page',
             includeInOutput: 'Inclure dans la sortie',
             excludedFromOutput: 'Exclus de la sortie',
             includeSelectedInOutput: 'Inclure les {count} pages sélectionnées dans la sortie',
@@ -423,8 +425,7 @@ export default {
                 }),
             },
             cutter: 'Position de la ligne de séparation',
-            cutterHint:
-                'Faites glisser pour la déplacer ; double-cliquez pour la réinitialiser. Utilisez les touches fléchées pour l’ajuster.',
+            cutterHint: 'Faites glisser pour déplacer la ligne. Utilisez les flèches pour l’ajuster.',
             contentBoxFor: 'Zone de contenu modifiable pour {half}',
             placement: 'Placement de la {half} ; faites glisser ou utilisez les touches fléchées pour l’aligner sur un point d’ancrage',
             resizeContent: 'Redimensionnez la zone de contenu de la {half} depuis le {direction}',

@@ -1,31 +1,21 @@
-//! Scan cleanup thumbnail rail: virtualization, filtering, badges, and page selection.
+//! Virtualized scan thumbnails and page selection.
 
 use super::super::{Placed, StretchedImages, Viewer, stretched::StretchedPictures, thumbnails};
-use super::{EditScope, SettingsTab, controls::short_mode_key};
-use crate::shell::status::{Message as _, Voice};
-use crate::ui::ControlStates as _;
+use super::{EditScope, SettingsTab};
 use crate::{
-    ocr::session::fill,
-    scan::{
-        findings,
-        job::{self, Layout},
-        review::PageRunState,
-        settings::{Options, OutputMode, PageLayout, PageOverride},
-    },
     shell::{
         settings::Settings,
         theme::{KeyboardControl as _, Theme},
     },
     tiles::{self, TileKey},
-    ui::{self, TooltipExt as _, tokens},
+    ui::{self, tokens},
 };
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString, canvas, div,
-    fill as fill_quad, font, point, prelude::*, px, rgb, rgba, size, svg,
+    fill as fill_quad, point, prelude::*, px, rgb, size,
 };
 use serde_json::json;
-use std::collections::BTreeSet;
 
 pub(super) const PAGE_LIST_DEFAULT: f32 = 224.;
 pub(super) const PAGE_LIST_MIN: f32 = 128.;
@@ -35,29 +25,19 @@ pub(super) const NARROW_PAGE_LIST: f32 = 128.;
 const SCAN_RAIL_INSET: f32 = thumbnails::SCROLLBAR_WIDTH + 6.;
 const SCAN_RAIL_TOP: f32 = 25.0;
 pub(super) const SCAN_RAIL_GAP: f32 = thumbnails::ROW_GAP + 8.;
-const SCAN_RAIL_LABEL_HEIGHT: f32 = 42.0;
 pub(super) const SCAN_RAIL_SCROLLBAR: f32 = thumbnails::SCROLLBAR_WIDTH;
 
 /// One mounted virtualized row in the scan-cleanup thumbnail rail (PR-S14).
 #[derive(Clone)]
 pub(in crate::viewport) struct ScanRailItem {
     pub(super) page: u32,
-    pub(super) position: usize,
     pub(super) bounds: Bounds<Pixels>,
     pub(in crate::viewport) visible: bool,
     pub(in crate::viewport) key: Option<TileKey>,
 }
 
-/// Card outline colour in the scan thumbnail rail: only the active leader page carries the
-/// primary border; secondary multi-selected cards use the selected card fill alone, and flagged
-/// pages are marked solely by the warning icon.
 pub(super) fn scan_rail_outline_color(theme: &Theme, is_leader: bool) -> Option<gpui::Hsla> {
     is_leader.then_some(theme.primary)
-}
-
-/// Keep the summary readable even when the row is inactive.
-pub(super) fn scan_rail_caption_color(theme: &Theme) -> gpui::Hsla {
-    theme.text
 }
 
 /// Virtualized scan-cleanup thumbnail rail state (PR-S14).
@@ -68,10 +48,7 @@ pub(in crate::viewport) struct ScanRail {
     pub(super) focus: Option<gpui::FocusHandle>,
     pub(super) scroll: f32,
     pub(super) followed_page: u32,
-    pub(super) needs_review_only: bool,
-    pub(super) hovered: Option<u32>,
     pub(super) origin: Point<Pixels>,
-    /// Room under a thumbnail for its number and status, at the interface size of the last layout.
     pub(super) label_height: f32,
     pub(super) shown: Option<Bounds<Pixels>>,
     pub(in crate::viewport) items: Vec<ScanRailItem>,
@@ -87,24 +64,9 @@ pub(in crate::viewport) struct ScanRail {
     pub(super) raster_w: Option<u32>,
     /// Stretched stand-in thumbnails kept across width increases until sharp ones cross-fade in.
     pub(in crate::viewport) stretched: StretchedPictures<TileKey>,
-    /// Displayed page sequence for the last layout, so width-only anchoring only runs when unchanged.
-    pub(super) displayed_pages: Vec<u32>,
 }
 
 impl ScanRail {
-    fn summary_lines(width: f32, scale: f32) -> usize {
-        if width < 136. * scale { 2 } else { 1 }
-    }
-
-    pub(super) fn label_height_at(width: f32, scale: f32) -> f32 {
-        let extra = if Self::summary_lines(width, scale) == 2 {
-            18.
-        } else {
-            0.
-        };
-        ((SCAN_RAIL_LABEL_HEIGHT + extra) * scale.max(1.0)).ceil()
-    }
-
     pub(super) fn row_total_height(&self, thumb_height: f64) -> f64 {
         thumb_height + f64::from(self.label_height)
     }
@@ -127,96 +89,6 @@ impl ScanRail {
     }
 }
 
-/// Computes the ordered 1-based pages shown in the scan-cleanup rail (PR-S14).
-pub(super) fn scan_rail_displayed_pages<'a>(
-    total: u32,
-    pages: impl IntoIterator<Item = &'a u32>,
-    needs_review_only: bool,
-) -> Vec<u32> {
-    if !needs_review_only {
-        return (1..=total).collect();
-    }
-    let mut set = BTreeSet::new();
-    for &page in pages {
-        if page >= 1 && page <= total {
-            set.insert(page);
-        }
-    }
-    set.into_iter().collect()
-}
-
-/// The pages toggled by a row's quick Exclude/Include eye button: acts on the full multi-page
-/// selection when the clicked page is part of it, otherwise only on that page (`eyeTargetsSelection`).
-pub(super) fn scan_rail_exclude_targets(page: u32, selected: &BTreeSet<u32>) -> Vec<u32> {
-    if selected.len() >= 2 && selected.contains(&page) {
-        selected.iter().copied().collect()
-    } else {
-        vec![page]
-    }
-}
-
-/// Resolves the effective output mode displayed for a thumbnail row (`displayedOutputMode`).
-pub(super) fn scan_rail_effective_mode(
-    options: &Options,
-    own: &PageOverride,
-    record: Option<&job::PageRecord>,
-) -> OutputMode {
-    if let Some(mode) = own.output_mode_override {
-        return mode;
-    }
-    if options.output_mode != OutputMode::Auto {
-        return options.output_mode;
-    }
-    record
-        .and_then(|r| r.recommended)
-        .unwrap_or(OutputMode::Auto)
-}
-
-/// Concise status line under one scan-cleanup thumbnail (`statusSummary` in `ScanCleanupThumbnailRail.vue`).
-pub(super) fn scan_rail_row_summary(
-    options: &Options,
-    own: &PageOverride,
-    record: Option<&job::PageRecord>,
-    run_state: PageRunState,
-    customized: bool,
-    strings: &crate::shell::catalog::Strings,
-) -> String {
-    if own.excluded {
-        return strings.text("scanCleanup.pages.excludedBadge").to_owned();
-    }
-    if run_state == PageRunState::Detecting && record.is_none() {
-        return strings.text("scanCleanup.pages.detecting").to_owned();
-    }
-    let mut parts = Vec::new();
-    let layout_key = match own.layout_override {
-        PageLayout::Single => Some("scanCleanup.pages.override.single"),
-        PageLayout::Spread => Some("scanCleanup.pages.override.spread"),
-        PageLayout::KeepLeft => Some("scanCleanup.pages.override.keepLeft"),
-        PageLayout::KeepRight => Some("scanCleanup.pages.override.keepRight"),
-        PageLayout::Auto => record.map(|r| match r.layout {
-            Layout::Single => "scanCleanup.pages.classification.single",
-            Layout::Spread => "scanCleanup.pages.classification.spread",
-            Layout::Offcut => "scanCleanup.pages.classification.offcut",
-        }),
-    };
-    if let Some(key) = layout_key {
-        parts.push(strings.text(key).to_owned());
-    }
-    if !options.preserve_original_quality {
-        let mode = scan_rail_effective_mode(options, own, record);
-        if mode != OutputMode::Auto {
-            parts.push(strings.text(short_mode_key(mode)).to_owned());
-        }
-    }
-    if own.rotation_degrees != 0 {
-        parts.push(format!("{}°", own.rotation_degrees));
-    }
-    if customized {
-        parts.push(strings.text("scanCleanup.pages.changed").to_owned());
-    }
-    parts.join(" · ")
-}
-
 impl Viewer {
     /// Applies a wheel scroll delta to the scan-cleanup thumbnail rail using the
     /// shared reader wheel normalization (`wheel::pixel_delta`).
@@ -229,58 +101,6 @@ impl Viewer {
     /// Whether the scan-cleanup thumbnail rail wants `key` right now (PR-S14).
     pub(in crate::viewport) fn scan_rail_wants(&self, key: &TileKey) -> bool {
         self.scan.open && self.scan.rail.wanted_visible.contains(key)
-    }
-
-    fn scan_rail_findings(&mut self, cx: &App) -> std::sync::Arc<Vec<u32>> {
-        let flagged = self.scan_flagged_pages(cx);
-        if self.scan.rail.needs_review_only
-            && flagged.is_empty()
-            && self.scan_preview_records(cx).is_some()
-            && let Some(shared) = self.shared()
-        {
-            let doc = shared.read(cx);
-            let review = &doc.scan;
-            if review.detecting.is_none()
-                && (!review.options.match_page_size
-                    || review.has_settled_matched_size(doc.generation))
-            {
-                self.scan.rail.needs_review_only = false;
-            }
-        }
-        flagged
-    }
-
-    pub(super) fn scan_rail_displayed(&mut self, cx: &App) -> (Vec<u32>, std::sync::Arc<Vec<u32>>) {
-        let flagged = self.scan_rail_findings(cx);
-        // A resolved page can still receive the next edit until the selection changes.
-        let pages = flagged
-            .iter()
-            .chain(self.scan.selected.iter())
-            .chain([&self.scan.page]);
-        let total = self.scan_page_count();
-        let displayed = scan_rail_displayed_pages(total, pages, self.scan.rail.needs_review_only);
-        (displayed, flagged)
-    }
-
-    pub(super) fn scan_toggle_excluded(&mut self, page: u32, cx: &mut Context<Self>) {
-        let options = self.scan_options(cx);
-        let next_excluded = !options.page(page).excluded;
-        let targets = scan_rail_exclude_targets(page, &self.scan.selected);
-        if !self.scan_edit(
-            |o| {
-                o.edit_pages(targets.iter().copied(), |p| {
-                    p.excluded = next_excluded;
-                })
-            },
-            cx,
-        ) {
-            return;
-        }
-        self.record(json!({
-            "event": "scan-rail-exclude",
-            "pages": targets,
-            "excluded": next_excluded
-        }));
     }
 
     pub(super) fn scan_thumbnail_key_for(
@@ -358,9 +178,8 @@ impl Viewer {
         self.scan.rail.shown = Some(bounds);
         let inner =
             f64::from(f32::from(bounds.size.width) - 2.0 * SCAN_RAIL_INSET).clamp(1.0, 240.0);
-        self.scan.rail.label_height =
-            ScanRail::label_height_at(inner as f32, cx.global::<Settings>().active.scale());
-        let (displayed, _) = self.scan_rail_displayed(cx);
+        self.scan.rail.label_height = 26. * cx.global::<Settings>().active.scale();
+        let total = self.scan_page_count();
 
         let visible = f64::from(f32::from(bounds.size.height));
         let inner_quarter_px = (inner * 4.0).round().max(1.0) as u32;
@@ -368,7 +187,7 @@ impl Viewer {
         // (same anchor rule as the reader's Page List in Q97).
         let scroll_anchor = (self.scan.rail.inner_quarter_px != 0
             && self.scan.rail.inner_quarter_px != inner_quarter_px
-            && self.scan.rail.displayed_pages == displayed
+            && self.scan.rail.tops.len() == total as usize
             && !self.scan.rail.tops.is_empty()
             && self.scan.rail.followed_page == self.scan.page)
             .then(|| {
@@ -401,9 +220,9 @@ impl Viewer {
             .flatten();
 
         let mut y = f64::from(SCAN_RAIL_TOP);
-        let mut tops = Vec::with_capacity(displayed.len());
+        let mut tops = Vec::with_capacity(total as usize);
         let shared = self.shared().cloned();
-        for &page in &displayed {
+        for page in 1..=total {
             let extra_rot = shared.as_ref().map_or(0, |s| {
                 s.read(cx).scan.options.page_ref(page).rotation_degrees
             });
@@ -442,15 +261,6 @@ impl Viewer {
 
         self.scan.rail.tops = tops;
         self.scan.rail.inner_quarter_px = inner_quarter_px;
-        self.scan.rail.displayed_pages = displayed;
-        if self
-            .scan
-            .rail
-            .hovered
-            .is_some_and(|page| !self.scan.rail.displayed_pages.contains(&page))
-        {
-            self.scan.rail.hovered = None;
-        }
 
         if let Some((anchor_page, rel_top, old_row_h)) = scroll_anchor
             && let Some(&(_, new_top, new_thumb_h)) = self
@@ -532,7 +342,6 @@ impl Viewer {
             }
             items.push(ScanRailItem {
                 page,
-                position,
                 bounds: Bounds::new(
                     point(
                         bounds.origin.x + (bounds.size.width - px(inner as f32)) / 2.,
@@ -551,16 +360,14 @@ impl Viewer {
         let wanted_overscan: Vec<TileKey> =
             overscan_demand.into_iter().map(|(_, _, k)| k).collect();
 
-        let changed = self.scan.rail.origin != bounds.origin
-            || self.scan.rail.items.len() != items.len()
-            || self.scan.rail.wanted_visible != wanted_visible
-            || self.scan.rail.wanted_overscan != wanted_overscan
-            || self.scan.rail.items.iter().zip(&items).any(|(a, b)| {
-                a.page != b.page
-                    || a.position != b.position
-                    || a.bounds != b.bounds
-                    || a.visible != b.visible
-            });
+        let changed =
+            self.scan.rail.origin != bounds.origin
+                || self.scan.rail.items.len() != items.len()
+                || self.scan.rail.wanted_visible != wanted_visible
+                || self.scan.rail.wanted_overscan != wanted_overscan
+                || self.scan.rail.items.iter().zip(&items).any(|(a, b)| {
+                    a.page != b.page || a.bounds != b.bounds || a.visible != b.visible
+                });
         self.scan.rail.origin = bounds.origin;
         self.scan.rail.items = items;
         self.scan.rail.wanted_visible = wanted_visible;
@@ -605,16 +412,17 @@ impl Viewer {
             return;
         };
         cx.stop_propagation();
-        let (pages, _) = self.scan_rail_displayed(cx);
         let page = self.scan.page;
-        let Some(i) = pages.iter().position(|&p| p == page) else {
-            return;
+        let total = self.scan_page_count();
+        let at = |delta: isize| {
+            (page as usize)
+                .saturating_add_signed(delta)
+                .clamp(1, total as usize) as u32
         };
-        let at = |delta| pages[i.saturating_add_signed(delta).min(pages.len() - 1)];
         let next = match key {
             Move(delta) => at(delta),
-            First => pages[0],
-            Last => pages[pages.len() - 1],
+            First => 1,
+            Last => total,
             Toggle => page,
             Extend(forward) => {
                 let end = at(if forward { 1 } else { -1 });
@@ -649,29 +457,14 @@ impl Viewer {
         self.scan.rail.checked_revision = None;
         let toggle = modifiers.control || modifiers.platform;
         if modifiers.shift {
-            let (displayed, _) = self.scan_rail_displayed(cx);
-            let raw_anchor = self.scan.anchor.unwrap_or(self.scan.page).clamp(1, total);
-            let anchor = if displayed.contains(&raw_anchor) {
-                raw_anchor
-            } else {
-                self.scan.page.clamp(1, total)
-            };
+            let anchor = self.scan.anchor.unwrap_or(self.scan.page).clamp(1, total);
             if !toggle {
                 self.scan.selected.clear();
             }
-            if let (Some(a), Some(b)) = (
-                displayed.iter().position(|&p| p == anchor),
-                displayed.iter().position(|&p| p == page),
-            ) {
-                let (lo, hi) = (a.min(b), a.max(b));
-                for &p in &displayed[lo..=hi] {
-                    self.scan.selected.insert(p);
-                }
-                self.scan.anchor = Some(anchor);
-            } else {
-                self.scan.selected.insert(page);
-                self.scan.anchor = Some(page);
+            for p in anchor.min(page)..=anchor.max(page) {
+                self.scan.selected.insert(p);
             }
+            self.scan.anchor = Some(anchor);
         } else if toggle {
             if self.scan.selected.is_empty() {
                 self.scan.selected.insert(self.scan.page.clamp(1, total));
@@ -722,173 +515,17 @@ impl Viewer {
         let settings = &cx.global::<Settings>().active;
         let strings = settings.strings.clone();
         let scale = settings.scale();
-        let palette = crate::ui::contrast::palette(settings.dark);
         let s = move |v: f32| px(v * scale);
 
-        let (records, _, _) = self.scan_preview_plan(cx);
-        let flagged = self.scan_rail_findings(cx);
-        let (size_warnings, detecting, running, verifying) = self
-            .shared()
-            .map(|shared| {
-                let document = shared.read(cx);
-                (
-                    document.scan.size_warnings(document.generation),
-                    document.scan.detecting.is_some(),
-                    document.scan.run.is_some() || document.scan.has_queued_run(),
-                    document.scan_verifying(),
-                )
-            })
-            .unwrap_or_default();
         let total = self.scan_page_count();
-        let flagged_count = flagged.len();
-        let filtered = self.scan.rail.needs_review_only;
-        let displayed_len = self.scan.rail.displayed_pages.len();
-        let needs_review_label = fill(
-            strings.text("scanCleanup.pages.needsReview"),
-            &[("count", flagged_count.to_string())],
-        );
-        let can_redetect = !detecting && !running && !verifying;
-        let redetect_label = strings.text("scanCleanup.detectAll.action").to_owned();
         let retry_word = strings.text("common.retry").to_owned();
-        let selected_count = self.scan.selected.len();
-        let busy = running;
         let theme_copy = *theme;
-        let warning_color: gpui::Hsla = rgba(palette.warning_ink).into();
-
-        let redetect_entity = entity.clone();
-        let redetect_btn = ui::IconButton::new(
-            "scan-pages-redetect",
-            "ph:arrows-clockwise",
-            SharedString::from(redetect_label),
-        )
-        .size(s(tokens::CONTROL_HEIGHT_XS))
-        .icon_size(s(tokens::ICON_SIZE_XS))
-        .disabled(!can_redetect)
-        .on_click(move |_, _, cx| {
-            redetect_entity.update(cx, |viewer, cx| {
-                viewer.scan_toggle_detection(cx);
-            });
-        });
-
-        let width = if self.scan_narrow() {
-            NARROW_PAGE_LIST
-        } else {
-            self.scan.page_list_width
-        };
-        let column = ui::panel::Column::new(width, scale);
-        let page = self.scan.page;
-        let mut header = column
-            .toolbar(theme)
-            .id("scan-pages-header")
-            .debug_selector(|| "scan-pages-header".into())
-            .min_h(s(tokens::SCAN_HEADER_HEIGHT))
-            .pt(s(tokens::SPACE_SM))
-            .justify_center();
-        let edge = |first: bool| {
-            let target = if first { 1 } else { total };
-            let viewer = entity.clone();
-            ui::IconButton::new(
-                if first { "scan-first" } else { "scan-last" },
-                if first {
-                    "ph:caret-double-left"
-                } else {
-                    "ph:caret-double-right"
-                },
-                strings
-                    .text(if first {
-                        "pageDropdown.firstPage"
-                    } else {
-                        "pageDropdown.lastPage"
-                    })
-                    .to_owned(),
-            )
-            .size(s(tokens::CONTROL_HEIGHT_XS))
-            .disabled(page == target)
-            .on_click(move |_, _, cx| {
-                viewer.update(cx, |viewer, cx| viewer.scan_page_to(target, cx))
-            })
-        };
-        let field = &self
-            .scan
-            .controls_ui
-            .as_ref()
-            .expect("settings rendered before pages")
-            .page_number;
-        let number = ui::number_field(
-            field,
-            "scan-page-number",
-            strings.text("scanCleanup.pages.title").to_owned(),
-            "",
-            "",
-            cx,
-        )
-        .compact()
-        .steppers(false)
-        .width(s(48.));
-        let entry = ui::panel::title(theme, scale)
-            .flex()
-            .items_center()
-            .gap(s(tokens::SPACE_SM))
-            .whitespace_nowrap()
-            .child(column.number(number))
-            .child(format!("/ {total}"));
-        let roomy = column.inner >= 172. * scale;
-        header = header
-            .when(roomy, |el| el.child(edge(true)))
-            .child(entry)
-            .when(roomy, |el| el.child(edge(false)));
-        let filter_entity = entity.clone();
-        let choices = ui::SegmentedControl::new(
-            "scan-page-filter",
-            strings.text("scanCleanup.pages.title").to_owned(),
-            vec![
-                ui::SegmentOption::new(
-                    false,
-                    format!(
-                        "{} · {total}",
-                        strings.text("scanCleanup.settings.tabs.document")
-                    ),
-                ),
-                ui::SegmentOption::new(true, needs_review_label).disabled(flagged_count == 0),
-            ],
-            filtered,
-        )
-        .disabled(busy)
-        .on_change(move |review, _, cx| {
-            filter_entity.update(cx, |viewer, cx| viewer.scan_filter_pages(review, cx));
-        });
-        let mut filters = column.toolbar(theme).pt(s(tokens::SPACE_SM)).child(choices);
-        if roomy {
-            header = header.child(redetect_btn);
-        } else {
-            filters = filters
-                .justify_center()
-                .child(edge(true))
-                .child(redetect_btn)
-                .child(edge(false));
-        }
-        if selected_count >= 2 {
-            let selected_label = strings.count("pageOps.pagesSelected", selected_count);
-            filters = filters.child(
-                div()
-                    .id("scan-pages-selected")
-                    .message(Voice::Status, selected_label.clone())
-                    .text_size(s(tokens::TEXT_SIZE_CAPTION))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.primary)
-                    .child(selected_label),
-            );
-        }
-
         let title = strings.text("scanCleanup.pages.title").to_owned();
-        let row_entity = entity.clone();
         // Built once the list has its bounds, so the rows are in the frame it changes in.
         let rows = move |viewer: &Viewer, cx: &mut Context<Viewer>| -> Vec<AnyElement> {
-            let (theme, entity) = (&theme_copy, &row_entity);
+            let theme = &theme_copy;
+            let options = viewer.shared().map(|doc| &doc.read(cx).scan.options);
             let label_height = px(viewer.scan.rail.label_height);
-            let shared_doc = viewer.shared().map(|shared| shared.read(cx));
-            let default_options = Options::default();
-            let options = shared_doc.map_or(&default_options, |doc| &doc.scan.options);
             viewer
                 .scan
                 .rail
@@ -896,84 +533,22 @@ impl Viewer {
                 .iter()
                 .map(|item| {
                     let page = item.page;
-                    let record = records.as_ref().and_then(|r| r.page(page));
-                    let size_review = size_warnings.entry_for(page);
-                    let own = options.page_ref(page);
-                    let mut run_state = shared_doc
-                        .map(|doc| doc.scan.page_run_state(page, own.excluded))
-                        .unwrap_or(PageRunState::Idle);
-                    // The rail and the preview say the same of the shown page.
-                    if run_state == PageRunState::Idle
-                        && record.is_none()
-                        && page == viewer.scan.page
-                        && viewer.scan_awaits_detection(cx)
-                    {
-                        run_state = PageRunState::Detecting;
-                    }
-                    let page_findings = findings::for_page(options, page, record, size_review);
-                    let customized = options.page_overrides.contains_key(&page);
+                    let (number, spoken) = match options {
+                        Some(o) if o.page_ref(page).excluded => (
+                            format!("{page} ×"),
+                            format!(
+                                "{page}, {}",
+                                strings.text("scanCleanup.pages.excludedBadge")
+                            ),
+                        ),
+                        Some(o) if o.page_overrides.contains_key(&page) => (
+                            format!("{page} •"),
+                            format!("{page}, {}", strings.text("scanCleanup.pages.changed")),
+                        ),
+                        _ => (page.to_string(), page.to_string()),
+                    };
                     let is_leader = page == viewer.scan.page;
                     let is_selected = viewer.scan.selected.contains(&page);
-                    let summary = scan_rail_row_summary(
-                        options, own, record, run_state, customized, &strings,
-                    );
-                    let attention_text = page_findings.first().map(|&f| {
-                        strings
-                            .text(findings::summary_key(f, size_review))
-                            .to_owned()
-                    });
-                    let run_label = match run_state {
-                        PageRunState::Detecting => Some(fill(
-                            strings.text("scanCleanup.pages.detectionPending"),
-                            &[("page", page.to_string())],
-                        )),
-                        PageRunState::Processing => Some(fill(
-                            strings.text("scanCleanup.pages.processing"),
-                            &[("page", page.to_string())],
-                        )),
-                        PageRunState::Processed => {
-                            Some(strings.text("scanCleanup.pages.processed").to_owned())
-                        }
-                        PageRunState::Idle => None,
-                    };
-                    let mut aria_parts = vec![page.to_string()];
-                    if !summary.is_empty() {
-                        aria_parts.push(summary.clone());
-                    }
-                    if let Some(status) = &run_label {
-                        aria_parts.push(status.clone());
-                    }
-                    if let Some(attention) = &attention_text {
-                        aria_parts.push(attention.clone());
-                    }
-                    if customized {
-                        aria_parts.push(
-                            strings
-                                .text("scanCleanup.settings.scope.pageCustomized")
-                                .to_owned(),
-                        );
-                    }
-
-                    let eye_targets_sel =
-                        selected_count >= 2 && viewer.scan.selected.contains(&page);
-                    let exclude_label = if eye_targets_sel {
-                        fill(
-                            strings.text(if own.excluded {
-                                "scanCleanup.pages.includeSelectedInOutput"
-                            } else {
-                                "scanCleanup.pages.excludeSelectedInOutput"
-                            }),
-                            &[("count", selected_count.to_string())],
-                        )
-                    } else {
-                        strings
-                            .text(if own.excluded {
-                                "scanCleanup.pages.excludedFromOutput"
-                            } else {
-                                "scanCleanup.pages.includeInOutput"
-                            })
-                            .to_owned()
-                    };
                     let failed = item.key.as_ref().is_some_and(|key| {
                         viewer
                             .document
@@ -982,163 +557,12 @@ impl Viewer {
                     });
                     let at = item.bounds.origin - viewer.scan.rail.origin;
 
-                    let mut markers = div().flex().items_center().gap(s(tokens::SPACE_SM));
-                    match run_state {
-                        PageRunState::Detecting | PageRunState::Processing => {
-                            if let Some(active_label) = run_label.clone() {
-                                markers = markers.child(
-                                    div()
-                                        .id(("scan-page-active", page as usize))
-                                        .aria_label(SharedString::from(active_label))
-                                        .flex()
-                                        .items_center()
-                                        .child(crate::ui::motion::icon(
-                                            "ph:circle-notch",
-                                            s(tokens::ICON_SIZE_XS),
-                                            theme.primary,
-                                        )),
-                                );
-                            }
-                        }
-                        PageRunState::Processed => {
-                            markers = markers.child(
-                                div()
-                                    .id(("scan-page-processed", page as usize))
-                                    .aria_label(SharedString::from(
-                                        strings.text("scanCleanup.pages.processed").to_owned(),
-                                    ))
-                                    .flex()
-                                    .items_center()
-                                    .child(
-                                        svg()
-                                            .path("ph:check-circle")
-                                            .size(s(tokens::ICON_SIZE_XS))
-                                            .text_color(theme.success)
-                                            .flex_none(),
-                                    ),
-                            );
-                        }
-                        PageRunState::Idle => {
-                            if let Some(attention) = attention_text.clone() {
-                                let inspect_entity = entity.clone();
-                                markers =
-                                    markers.child(
-                                        div()
-                                            .id(("scan-page-attention-wrap", page as usize))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                |_: &MouseDownEvent, _, cx| cx.stop_propagation(),
-                                            )
-                                            .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
-                                            .child(
-                                                ui::IconButton::new(
-                                                    ("scan-page-attention", page as usize),
-                                                    "ph:warning",
-                                                    SharedString::from(attention),
-                                                )
-                                                .size(s(20.0))
-                                                .icon_size(s(tokens::ICON_SIZE_XS))
-                                                .icon_color(warning_color)
-                                                .states(theme.row)
-                                                .disabled(busy)
-                                                .on_click(move |event, _, cx| {
-                                                    inspect_entity.update(cx, |viewer, cx| {
-                                                        viewer.scan_select_page(
-                                                            page,
-                                                            event.modifiers(),
-                                                            cx,
-                                                        );
-                                                        viewer.scan.settings_tab =
-                                                            SettingsTab::Page;
-                                                        cx.notify();
-                                                    });
-                                                }),
-                                            ),
-                                    );
-                            }
-                        }
-                    }
-
-                    let row_group = SharedString::from(format!("scan-page-{page}"));
-                    let exclude_entity = entity.clone();
-                    let exclude_ink = if own.excluded {
-                        warning_color
-                    } else {
-                        theme.strong
-                    };
-                    let exclude_btn = div()
-                        .id(("scan-page-exclude", page as usize))
-                        .debug_selector(move || format!("scan-page-exclude-{page}"))
-                        .role(Role::Switch)
-                        .aria_label(SharedString::from(exclude_label.clone()))
-                        .aria_toggled(if own.excluded {
-                            gpui::Toggled::False
-                        } else {
-                            gpui::Toggled::True
-                        })
-                        .app_tooltip(exclude_label, "")
-                        .absolute()
-                        .top(px(4.0))
-                        .right(px(4.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(s(24.0))
-                        .rounded(s(tokens::CONTROL_RADIUS))
-                        .border_1()
-                        .border_color(if own.excluded {
-                            warning_color.opacity(0.6)
-                        } else {
-                            theme.border
-                        })
-                        .bg(theme.chrome.opacity(0.92))
-                        .when(!is_selected && !own.excluded, |el| {
-                            el.opacity(0.0)
-                                .group_hover(row_group.clone(), |st| st.opacity(1.0))
-                        })
-                        .when(busy, |el| {
-                            el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                        })
-                        .when(!busy, |el| {
-                            el.focusable()
-                                .tab_stop(true)
-                                .focus_visible(move |st| {
-                                    st.opacity(1.0).border_color(theme_copy.primary)
-                                })
-                                .cursor_default()
-                                .control_states(theme_copy.row, false)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    |_: &MouseDownEvent, window, cx| {
-                                        window.prevent_default();
-                                        cx.stop_propagation();
-                                    },
-                                )
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    exclude_entity.update(cx, |viewer, cx| {
-                                        viewer.scan_toggle_excluded(page, cx);
-                                    });
-                                })
-                        })
-                        .child(
-                            svg()
-                                .path(if own.excluded {
-                                    "ph:eye-slash"
-                                } else {
-                                    "ph:eye"
-                                })
-                                .size(s(tokens::ICON_SIZE_XS))
-                                .text_color(exclude_ink),
-                        );
-
                     div()
                         .id(("scan-page", page as usize))
                         .role(Role::ListItem)
-                        .group(row_group)
-                        .aria_label(SharedString::from(aria_parts.join(" · ")))
+                        .aria_label(SharedString::from(spoken))
                         .aria_selected(is_selected)
-                        .aria_position_in_set(item.position)
+                        .aria_position_in_set(page as usize - 1)
                         .when(is_leader, |el| el.aria_active_descendant())
                         .absolute()
                         .left(at.x)
@@ -1148,15 +572,6 @@ impl Viewer {
                         .flex()
                         .flex_col()
                         .map(crate::ui::navigation_cursor)
-                        .on_hover(cx.listener(move |viewer, entered: &bool, _, cx| {
-                            let hovered = &mut viewer.scan.rail.hovered;
-                            if *entered {
-                                *hovered = Some(page);
-                            } else if *hovered == Some(page) {
-                                *hovered = None;
-                            }
-                            cx.notify();
-                        }))
                         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                             window.prevent_default()
                         })
@@ -1168,8 +583,6 @@ impl Viewer {
                                 .relative()
                                 .w(item.bounds.size.width)
                                 .h(item.bounds.size.height)
-                                .when(own.excluded, |el| el.bg(theme.chrome.opacity(0.55)))
-                                .when(!verifying, |el| el.child(exclude_btn))
                                 .when(failed, |el| {
                                     el.child(
                                         div()
@@ -1217,49 +630,9 @@ impl Viewer {
                                 .flex()
                                 .flex_col()
                                 .items_center()
-                                .justify_start()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .font(font(tokens::FONT_MONO[0]))
-                                                .text_size(s(tokens::TEXT_SIZE_KICKER))
-                                                .text_color(if own.excluded {
-                                                    theme.muted
-                                                } else if is_leader {
-                                                    theme.strong
-                                                } else {
-                                                    theme.text
-                                                })
-                                                .when(is_leader, |el| {
-                                                    el.font_weight(gpui::FontWeight::SEMIBOLD)
-                                                })
-                                                .child(page.to_string()),
-                                        )
-                                        .child(markers),
-                                )
-                                .child(
-                                    div()
-                                        .id(("scan-row-summary", page as usize))
-                                        .w_full()
-                                        .text_center()
-                                        .text_size(s(tokens::TEXT_SIZE_CAPTION))
-                                        .text_color(scan_rail_caption_color(theme))
-                                        .whitespace_normal()
-                                        .line_clamp(ScanRail::summary_lines(
-                                            f32::from(item.bounds.size.width),
-                                            scale,
-                                        ))
-                                        .text_ellipsis()
-                                        .when(customized && !summary.is_empty(), |el| {
-                                            el.app_tooltip(summary.clone(), "")
-                                        })
-                                        .child(summary),
-                                ),
+                                .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                                .text_color(if is_leader { theme.strong } else { theme.text })
+                                .child(number),
                         )
                         .into_any_element()
                 })
@@ -1283,7 +656,7 @@ impl Viewer {
             }))
             .role(Role::List)
             .aria_label(SharedString::from(title))
-            .aria_size_of_set(displayed_len)
+            .aria_size_of_set(total as usize)
             .relative()
             .flex_1()
             .min_h_0()
@@ -1378,7 +751,6 @@ impl Viewer {
                                     }
                                     let is_leader = item.page == viewer.scan.page;
                                     let is_selected = viewer.scan.selected.contains(&item.page);
-                                    let hovered = viewer.scan.rail.hovered == Some(item.page);
                                     let card = Bounds::new(
                                         item.bounds.origin - point(px(6.0), px(6.0)),
                                         size(
@@ -1392,7 +764,7 @@ impl Viewer {
                                             card,
                                             gpui::Corners::all(px(tokens::RADIUS_MD)),
                                             is_selected.into(),
-                                            hovered,
+                                            false,
                                             window,
                                         );
                                     }
@@ -1507,8 +879,6 @@ impl Viewer {
                 el.border_r_1().border_color(theme.border)
             })
             .items_center()
-            .child(header)
-            .child(filters)
             .child(list)
             .into_any_element()
     }

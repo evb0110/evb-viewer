@@ -13697,16 +13697,7 @@ fn r17_1_scan_cleanup_in_one_pane_and_document_in_other_swaps_shared_toolbar(
     view.run_until_parked();
     view.update(|window, cx| window.draw(cx).clear(cx));
 
-    let split = view.debug_bounds("scan-split-view").unwrap();
-    view.simulate_click(split.center(), gpui::Modifiers::none());
-    view.run_until_parked();
-    assert!(
-        handle
-            .update(&mut view, |w, _, cx| w.split_menu_open(cx))
-            .unwrap()
-    );
-    view.simulate_keystrokes("escape");
-    view.run_until_parked();
+    assert!(view.debug_bounds("scan-advanced").is_some());
     assert!(view.read(|cx| viewer_a.read(cx).scan_open_for_test()));
     assert!(!view.read(|cx| viewer_b.read(cx).scan_open_for_test()));
     assert!(

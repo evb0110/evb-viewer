@@ -830,16 +830,6 @@ impl SharedDocument {
         settled
     }
 
-    pub fn stop_scan_detection(&mut self, cx: &mut Context<Self>) {
-        if self.scan.detecting.is_some() {
-            self.scan.stop();
-            self.scan_progress.clear();
-            crate::app_log::job(cx.entity_id(), "scan-detect", "stop-requested");
-            session::log(json!({"event": "scan-detect-stop-requested"}), cx);
-            cx.notify();
-        }
-    }
-
     /// A workspace of `view` shows the review from now on.
     pub fn enter_scan(
         &mut self,
@@ -5011,13 +5001,13 @@ mod tests {
                 assert_eq!(doc.scan.options.margins_mm, Margins::all(15.0));
                 assert!(doc.scan.options.page(2).excluded);
                 doc.stop_scan_run(cx);
-                doc.stop_scan_detection(cx);
+                doc.scan.stop();
 
                 // Detection that measured a cancelled run's settings is followed by the review's own.
                 let serial = doc.scan.begin(basis.clone(), 2).serial;
                 assert!(doc.finish_scan_detection(serial, Ok(frozen_records()), cx));
                 assert!(doc.scan.detecting.is_some());
-                doc.stop_scan_detection(cx);
+                doc.scan.stop();
             });
         });
         cx.run_until_parked();
@@ -5118,7 +5108,7 @@ mod tests {
                 let (basis, _) = doc.scan_basis().unwrap();
                 let first_serial = doc.scan.begin(basis.clone(), 1).serial;
                 // Cancel detection while worker is still exiting (detecting stays Some with stop=true).
-                doc.stop_scan_detection(cx);
+                doc.scan.stop();
                 assert!(doc.scan.detecting.as_ref().unwrap().stop.stopped());
 
                 // Immediately press Clean up -> must start a fresh detection and keep run queued.
@@ -5170,7 +5160,7 @@ mod tests {
                 assert!(doc.finish_scan_detection(second_serial, Ok(records), cx));
                 assert!(doc.scan.run.is_some());
                 doc.stop_scan_run(cx);
-                doc.stop_scan_detection(cx);
+                doc.scan.stop();
             });
         });
         cx.run_until_parked();

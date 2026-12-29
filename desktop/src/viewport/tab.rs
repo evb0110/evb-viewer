@@ -1967,6 +1967,11 @@ impl Viewer {
                     self.ensure_all_search_observed(cx);
                 }
             }
+        } else if self
+            .shared()
+            .is_some_and(|doc| doc.read(cx).scan.made.is_some())
+        {
+            self.zoom = Zoom::FitHeight;
         } else if self.is_whiteboard(cx) {
             // Match Stable's `resolveWholePageFit` (`useWorkspaceViewerDefaults.ts`):
             // a fresh portrait A4 whiteboard opens showing the whole page (`FitHeight`

@@ -72,7 +72,6 @@ fn a_drag_left_by_the_window_keeps_the_committed_choice(cx: &mut gpui::TestAppCo
                     fold_clip: (0.0, 0.0),
                     margin_geometry: None,
                 }],
-                detected: true,
                 layout_known: true,
                 layout: Default::default(),
             }));

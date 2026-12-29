@@ -228,6 +228,8 @@ export default {
             }),
             technicalDetails: 'Technische details',
             detecting: 'Controleren…',
+            fix: 'Deze pagina corrigeren',
+            skip: 'Deze pagina overslaan',
             includeInOutput: 'Opnemen in de uitvoer',
             excludedFromOutput: 'Uitgesloten van uitvoer',
             includeSelectedInOutput: '{count} geselecteerde pagina’s opnemen in de uitvoer',
@@ -425,8 +427,7 @@ export default {
                 }),
             },
             cutter: 'Positie van de scheidingslijn',
-            cutterHint:
-                'Sleep om de lijn te verplaatsen; dubbelklik om deze te herstellen. Gebruik de pijltoetsen voor kleine aanpassingen.',
+            cutterHint: 'Sleep om de lijn te verplaatsen. Gebruik de pijltjestoetsen voor kleine aanpassingen.',
             contentBoxFor: 'Bewerkbare inhoudsbox voor {half}',
             placement: 'Plaatsing van de {half}; sleep of gebruik de pijltoetsen om op een anker uit te lijnen',
             resizeContent: 'Wijzig het formaat van het inhoudsvak voor de {half} vanaf de {direction}',

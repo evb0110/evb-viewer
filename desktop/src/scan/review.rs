@@ -117,8 +117,6 @@ pub struct Running {
     /// Ordered 1-based source pages participating in this cleanup run (PR-S14).
     pub pages: Vec<u32>,
     phase: RunPhase,
-    /// Edits hide the frozen run's receipts until it next reports a conversion.
-    hide_receipts: bool,
     /// Frozen settings snapshot captured when this cleanup run was requested.
     pub options: Options,
 }
@@ -140,15 +138,6 @@ impl Running {
     pub fn converts(&self) -> bool {
         self.phase == RunPhase::Converting && self.total > 0
     }
-}
-
-/// Per-page status shown in the scan-cleanup thumbnail rail (PR-S14).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PageRunState {
-    Idle,
-    Detecting,
-    Processing,
-    Processed,
 }
 
 /// How the last cleanup ended.
@@ -775,10 +764,6 @@ pub struct Review {
     checked_before: u32,
     /// The last workspace showing the review closed, so only a queued cleanup needs detection.
     unwatched: bool,
-    /// Source pages already completed in the current or most recent cleanup run (PR-S14).
-    pub processed_pages: BTreeSet<u32>,
-    #[cfg(test)]
-    mark_attempts: usize,
     /// A cleanup run waiting for detection to finish before starting (PR-S04).
     pub queued_run: Option<QueuedRun>,
     pub ran: Option<RunEnd>,
@@ -914,14 +899,6 @@ impl Review {
         }
     }
 
-    fn invalidate_processed(&mut self) {
-        if let Some(run) = &mut self.run {
-            run.hide_receipts = true;
-        } else {
-            self.processed_pages.clear();
-        }
-    }
-
     /// Changes the choices as one undoable edit. Returns whether anything changed.
     pub fn edit(&mut self, edit: impl FnOnce(&mut Options)) -> bool {
         let before = self.options.clone();
@@ -942,7 +919,6 @@ impl Review {
             self.acknowledged_size_keys.clear();
         }
         self.note_prefs_change(&before);
-        self.invalidate_processed();
         self.undo.push(delta);
         if self.undo.len() > UNDO_LIMIT {
             self.undo.remove(0);
@@ -976,7 +952,6 @@ impl Review {
             }
         }
         self.note_prefs_change(&before);
-        self.invalidate_processed();
         self.revision = self.revision.wrapping_add(1);
         self.rebuild_size_warnings();
         true
@@ -995,7 +970,6 @@ impl Review {
             self.undo.push(delta);
         }
         self.note_prefs_change(&before);
-        self.invalidate_processed();
         self.revision = self.revision.wrapping_add(1);
         self.rebuild_size_warnings();
         true
@@ -1045,7 +1019,6 @@ impl Review {
                 self.forget(&forgotten.into_values().collect());
             }
         }
-        self.invalidate_processed();
         self.matched_size_reviews.clear();
         self.acknowledged_size_keys.clear();
         self.revision = self.revision.wrapping_add(1);
@@ -1208,15 +1181,6 @@ impl Review {
         self.records
             .as_ref()
             .map_or(0, |records| Arc::as_ptr(records) as usize)
-    }
-
-    /// Identity of the active size-warning projection for `generation`, or `0` when stale.
-    pub fn size_warnings_ptr(&self, generation: u64) -> usize {
-        if self.size_review_generation == generation {
-            Arc::as_ptr(&self.size_warnings) as usize
-        } else {
-            0
-        }
     }
 
     /// Starts tracking a detection of `basis` for the target choices; a running one is stopped.
@@ -1429,22 +1393,6 @@ impl Review {
         true
     }
 
-    /// Whether `generation` has a settled matched-size review matching the current options.
-    pub fn has_settled_matched_size(&self, generation: u64) -> bool {
-        self.options.match_page_size
-            && self.size_review_generation == generation
-            && self
-                .size_warnings
-                .review
-                .as_ref()
-                .is_some_and(|review| review.settled)
-    }
-
-    /// Borrowed size warnings for `generation` without allocating when stale.
-    pub fn size_warnings_ref(&self, generation: u64) -> Option<&SizeWarnings> {
-        (self.size_review_generation == generation).then_some(self.size_warnings.as_ref())
-    }
-
     /// Only the dimensions in Settings keep the last measurement while a crop is measured.
     /// Findings and acknowledgements always require the current signature.
     pub fn displayed_size(&self, generation: u64) -> Option<&MatchedSizeReview> {
@@ -1601,7 +1549,6 @@ impl Review {
             self.filled.measuring = MEASURING;
         }
         self.ran = None;
-        self.processed_pages.clear();
         let total = pages.len() as u32;
         self.run.insert(Running {
             serial,
@@ -1615,7 +1562,6 @@ impl Review {
             } else {
                 RunPhase::Converting
             },
-            hide_receipts: false,
             options,
         })
     }
@@ -1654,19 +1600,6 @@ impl Review {
         }
         run.estimate
             .observe(usize::from(converting), run.done, run.total);
-        if converting
-            && let Some(page) = progress.page
-            && run.pages.binary_search(&page).is_ok()
-        {
-            run.hide_receipts = false;
-            if !self.processed_pages.contains(&page) {
-                #[cfg(test)]
-                {
-                    self.mark_attempts += 1;
-                }
-                self.processed_pages.insert(page);
-            }
-        }
         true
     }
 
@@ -1678,37 +1611,9 @@ impl Review {
         self.run = None;
         if matches!(end, RunEnd::Opened(_)) {
             self.filled.finished = 1.0;
-        } else {
-            self.processed_pages.clear();
         }
         self.set_ran(end);
         true
-    }
-
-    /// Honest per-page detection/cleanup progress state for the thumbnail rail (PR-S14).
-    pub fn page_run_state(&self, page: u32, excluded: bool) -> PageRunState {
-        if excluded {
-            return PageRunState::Idle;
-        }
-        if self.run.as_ref().is_none_or(|run| !run.hide_receipts)
-            && self.processed_pages.contains(&page)
-        {
-            return PageRunState::Processed;
-        }
-        if let Some(run) = &self.run {
-            if run.phase == RunPhase::Converting && run.pages.get(run.done as usize) == Some(&page)
-            {
-                return PageRunState::Processing;
-            }
-            return PageRunState::Idle;
-        }
-        if let Some(detecting) = &self.detecting
-            && detecting.done < detecting.total
-            && page == detecting.done + 1
-        {
-            return PageRunState::Detecting;
-        }
-        PageRunState::Idle
     }
 
     pub fn stop_run(&mut self) {
@@ -2221,98 +2126,6 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_progress_marks_only_new_pages_between_edits() {
-        let mut review = Review::default();
-        let pages: Vec<_> = (1..=64).map(|n| n * 2).collect();
-        let serial = review.begin_run(pages.clone(), Options::default()).serial;
-        for done in 1..=64 {
-            assert!(review.run_progress(serial, &converted(done, 64, done * 2)));
-            assert_eq!(
-                review.page_run_state(done * 2, false),
-                PageRunState::Processed
-            );
-        }
-        assert!(review.run_progress(serial, &converted(64, 64, 128)));
-        assert_eq!(review.mark_attempts, 64);
-        assert!(review.edit(|o| o.crop = !o.crop));
-        assert_eq!(review.page_run_state(2, false), PageRunState::Idle);
-        assert!(review.run_progress(serial, &converted(64, 64, 128)));
-        assert_eq!(review.processed_pages, pages.into_iter().collect());
-        assert_eq!(review.mark_attempts, 64);
-        assert!(review.undo());
-        assert_eq!(review.page_run_state(2, false), PageRunState::Idle);
-    }
-
-    #[test]
-    fn old_or_unnamed_receipts_cannot_mark_pages_in_a_new_run() {
-        let mut review = Review::default();
-        let old = review.begin_run(vec![1, 3, 4], Options::default()).serial;
-        assert!(review.run_progress(old, &converted(2, 3, 3)));
-        assert_eq!(review.page_run_state(1, false), PageRunState::Idle);
-        assert_eq!(review.page_run_state(3, false), PageRunState::Processed);
-        review.stop_run();
-        assert!(!review.run_progress(old, &converted(3, 3, 4)));
-        assert!(review.end_run(old, RunEnd::Opened(Summary::default())));
-        assert!(matches!(review.ran, Some(RunEnd::Opened(_))));
-        let new = review.begin_run(vec![1], Options::default()).serial;
-        assert!(!review.run_progress(old, &converted(1, 1, 1)));
-        assert!(review.run_progress(
-            new,
-            &crate::engine::Progress {
-                completed: 1,
-                total: 1,
-                phase: Some("converting".into()),
-                page: None,
-                input: None,
-                pages: None,
-            }
-        ));
-        assert!(review.processed_pages.is_empty());
-        assert!(review.run_progress(new, &converted(1, 1, 1)));
-        assert_eq!(review.page_run_state(1, false), PageRunState::Processed);
-        assert!(review.end_run(new, RunEnd::Failed("scanCleanup.errors.io", None)));
-        assert_eq!(review.page_run_state(1, false), PageRunState::Idle);
-        assert!(!review.run_progress(new, &converted(1, 1, 1)));
-
-        let next = review.begin_run(vec![2, 4], Options::default()).serial;
-        assert!(review.run_progress(next, &converted(1, 2, 2)));
-        assert!(review.end_run(next, RunEnd::Opened(Summary::default())));
-        assert_eq!(review.page_run_state(2, false), PageRunState::Processed);
-        assert_eq!(review.page_run_state(4, false), PageRunState::Idle);
-    }
-
-    #[test]
-    fn page_run_state_tracks_detection_cleanup_and_invalidates_on_edit() {
-        let mut review = Review::default();
-        let d = review.begin(basis(1), 4);
-        let detect_serial = d.serial;
-        assert_eq!(review.page_run_state(1, false), PageRunState::Detecting);
-        assert_eq!(review.page_run_state(2, false), PageRunState::Idle);
-        assert!(review.progress(detect_serial, 2, 4));
-        assert_eq!(review.page_run_state(2, false), PageRunState::Idle);
-        assert_eq!(review.page_run_state(3, false), PageRunState::Detecting);
-        assert_eq!(review.page_run_state(3, true), PageRunState::Idle);
-
-        // Cleanup of a subset of pages [2, 4].
-        let run_serial = review.begin_run(vec![2, 4], Options::default()).serial;
-        assert_eq!(review.page_run_state(2, false), PageRunState::Processing);
-        assert_eq!(review.page_run_state(4, false), PageRunState::Idle);
-        assert!(review.run_progress(run_serial, &converted(1, 2, 2)));
-        assert_eq!(review.page_run_state(2, false), PageRunState::Processed);
-        assert_eq!(review.page_run_state(4, false), PageRunState::Processing);
-        assert!(review.run_progress(run_serial, &converted(2, 2, 4)));
-        assert!(review.end_run(run_serial, RunEnd::Opened(Summary::default())));
-        assert_eq!(review.page_run_state(2, false), PageRunState::Processed);
-        assert_eq!(review.page_run_state(4, false), PageRunState::Processed);
-        assert_eq!(review.page_run_state(1, false), PageRunState::Idle);
-
-        // Editing options clears stale processed markers.
-        assert!(review.edit(|o| o.crop = !o.crop));
-        assert_eq!(review.page_run_state(2, false), PageRunState::Idle);
-        assert_eq!(review.page_run_state(4, false), PageRunState::Idle);
-    }
-
-    #[test]
     fn margin_edit_keeps_detection_but_replaces_the_matched_size_review() {
         use crate::scan::{
             job::{Layout, MatchedSizeEntry, PageRecord, SizeReviewAxes, SizeReviewRole},
@@ -2489,7 +2302,6 @@ mod tests {
             findings::flagged_pages(20, review.current(1).map(Arc::as_ref), &review.options, &w1),
             vec![1, 20]
         );
-        assert_eq!(w1.jump().map(|j| j.page), Some(1));
 
         // R6.2: "Keep this size" acknowledges page 20 for target 111.8 x 133.9 pt.
         assert!(review.acknowledge_size_page(1, 20));
@@ -2528,7 +2340,6 @@ mod tests {
         assert!(review.record_matched_size_review(1, excluded_sig, excluded_review));
         let w_new = review.size_warnings(1);
         assert!(w_new.entry_for(20).is_some());
-        assert_eq!(w_new.jump().map(|j| j.page), Some(20));
         assert_eq!(
             findings::flagged_pages(
                 20,
@@ -2586,7 +2397,6 @@ mod tests {
         assert!(review.record_matched_size_review(1, cropped_sig, cropped_review));
         let w_cropped = review.size_warnings(1);
         assert!(w_cropped.entry_for(20).is_some());
-        assert_eq!(w_cropped.jump().map(|j| j.page), Some(20));
         assert_eq!(
             findings::flagged_pages(
                 20,
@@ -2599,21 +2409,8 @@ mod tests {
     }
 
     #[test]
-    fn page_move_clears_finished_badges_and_delete_undo_restores_page_choices() {
+    fn delete_undo_restores_page_choices() {
         let mut review = Review::default();
-        // Finish a cleanup run of page 1 -> processed_pages = {1}.
-        let serial = review.begin_run(vec![1], Options::default()).serial;
-        assert!(review.run_progress(serial, &converted(1, 1, 1)));
-        assert!(review.end_run(serial, RunEnd::Opened(Summary::default())));
-        assert_eq!(review.page_run_state(1, false), PageRunState::Processed);
-
-        // Moving page 1 to the end clears historical finished badges (R3.4).
-        let move_map = PageMap::move_pages(3, &[0], 3).unwrap();
-        review.moved(&move_map, Some(10));
-        assert!(review.processed_pages.is_empty());
-        assert_eq!(review.page_run_state(1, false), PageRunState::Idle);
-        assert_eq!(review.page_run_state(3, false), PageRunState::Idle);
-
         // Set per-page choices on page 2 (excluded + 90 deg rotation + manual crop), then delete page 2.
         let crop = Rect {
             rotation_degrees: 90,
@@ -3104,17 +2901,15 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(!review.has_settled_matched_size(1));
         assert!(review.record_matched_size_review(1, sig.clone(), measured.clone()));
-        assert!(review.has_settled_matched_size(1));
         let rev_after_first = review.state_revision();
-        let ptr_after_first = review.size_warnings_ptr(1);
+        let first = review.size_warnings.clone();
 
         // Recording the exact same settled measurement again (e.g., on every base preview while
         // paging through a book) must be a no-op with zero revision or Arc churn.
         assert!(!review.record_matched_size_review(1, sig.clone(), measured.clone()));
         assert_eq!(review.state_revision(), rev_after_first);
-        assert_eq!(review.size_warnings_ptr(1), ptr_after_first);
+        assert!(Arc::ptr_eq(&review.size_warnings, &first));
 
         // A genuinely changed measurement bumps revision and refreshes the warnings pointer.
         let changed = MatchedSizeReview {
@@ -3123,7 +2918,7 @@ mod tests {
         };
         assert!(review.record_matched_size_review(1, sig, changed));
         assert_ne!(review.state_revision(), rev_after_first);
-        assert_ne!(review.size_warnings_ptr(1), ptr_after_first);
+        assert!(!Arc::ptr_eq(&review.size_warnings, &first));
 
         // Unsettled reviews are ignored and never claim settlement.
         let unsettled = MatchedSizeReview {

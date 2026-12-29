@@ -265,7 +265,6 @@ pub(super) struct Rendered {
     pub(super) turned: (u32, u32),
     pub(super) rotation: u16,
     pub(super) outputs: Vec<Shown>,
-    pub(super) detected: bool,
     /// Its halves are final: from the records, chosen by hand, or clear from the page alone.
     /// Otherwise only the whole document can tell whether this sheet is a spread.
     pub(super) layout_known: bool,
@@ -504,8 +503,6 @@ pub(super) struct Workspace {
     toolbar_focus: Option<foot::ToolbarFocus>,
     /// Narrow-toolbar popover for active errors (keeps Retry/Dismiss reachable at any width).
     toolbar_error_popover: Option<gpui::Entity<ui::Popover>>,
-    /// Narrow-toolbar popover for Original / Cleaned view switching (never dropped by width).
-    toolbar_view_popover: Option<gpui::Entity<ui::Popover>>,
 }
 
 impl Default for Workspace {
@@ -556,7 +553,6 @@ impl Default for Workspace {
             toolbar_cache: foot::ToolbarCache::default(),
             toolbar_focus: None,
             toolbar_error_popover: None,
-            toolbar_view_popover: None,
         }
     }
 }
@@ -735,6 +731,17 @@ pub(super) fn text(cx: &App, key: &'static str) -> String {
 }
 
 impl Viewer {
+    #[cfg(test)]
+    pub(crate) fn open_multi_page_scan_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = self.document.as_mut().unwrap();
+        doc.pages = vec![doc.pages[0]; 3];
+        self.toggle_scan(window, cx);
+    }
+
     pub(crate) fn scan_open(&self) -> bool {
         self.scan.open
     }
@@ -1126,11 +1133,6 @@ impl Viewer {
 
     fn scan_page_to(&mut self, page: u32, cx: &mut Context<Self>) {
         let page = page.clamp(1, self.scan_page_count());
-        if self.scan.rail.needs_review_only
-            && self.scan_flagged_pages(cx).binary_search(&page).is_err()
-        {
-            self.scan_filter_pages(false, cx);
-        }
         self.scan_select_page(page, gpui::Modifiers::none(), cx);
     }
 
@@ -1423,8 +1425,8 @@ impl Viewer {
         self.scan.settings_width = settings_w;
 
         let crop_focus = self.scan.crop_focus;
-        let rail = self.scan_rail(&theme, cx);
-        let pages = self.scan_page_list(&theme, cx);
+        let rail = self.scan.advanced_open.then(|| self.scan_rail(&theme, cx));
+        let pages = (self.scan_page_count() > 1).then(|| self.scan_page_list(&theme, cx));
         self.scan_sync_handles(window, cx);
         let preview = self.scan_preview(&theme, crop_focus, window, cx);
 
@@ -1471,8 +1473,13 @@ impl Viewer {
                 .flex()
                 .flex_row()
                 .flex_1()
-                .min_h(px(NARROW_PREVIEW_HEIGHT + NARROW_SETTINGS_HEIGHT))
-                .child(pages)
+                .min_h(px(NARROW_PREVIEW_HEIGHT
+                    + if rail.is_some() {
+                        NARROW_SETTINGS_HEIGHT
+                    } else {
+                        0.
+                    }))
+                .children(pages)
                 .child(
                     div()
                         .flex()
@@ -1481,14 +1488,16 @@ impl Viewer {
                         .min_w_0()
                         .min_h_0()
                         .child(preview)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_1()
-                                .flex_grow(3.0)
-                                .min_h(px(NARROW_SETTINGS_HEIGHT))
-                                .child(rail),
-                        ),
+                        .when_some(rail, |el, rail| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .flex_grow(3.0)
+                                    .min_h(px(NARROW_SETTINGS_HEIGHT))
+                                    .child(rail),
+                            )
+                        }),
                 )
         } else {
             // Stable 3-column order: thumbnails | sash | preview | sash | settings.
@@ -1499,13 +1508,17 @@ impl Viewer {
                 .flex_1()
                 .min_h_0()
                 .overflow_hidden()
-                .child(pages)
-                .child(ui::Sash::placeholder(gpui::Axis::Horizontal))
+                .when_some(pages, |el, pages| {
+                    el.child(pages)
+                        .child(ui::Sash::placeholder(gpui::Axis::Horizontal))
+                        .child(page_list_sash)
+                })
                 .child(preview)
-                .child(ui::Sash::placeholder(gpui::Axis::Horizontal))
-                .child(rail)
-                .child(page_list_sash)
-                .child(settings_sash)
+                .when_some(rail, |el, rail| {
+                    el.child(ui::Sash::placeholder(gpui::Axis::Horizontal))
+                        .child(rail)
+                        .child(settings_sash)
+                })
         };
         // A pane too short for the narrow arrangement scrolls as a whole.
         let content = div()
@@ -1646,13 +1659,8 @@ mod tests {
             clamp_preview_zoom, detail_area, detail_request_payload, detail_tile_geometry,
             detail_viewports_needed, fit_with_shared_scale, image_of, placed, zoomed_bounds,
         },
-        rail::{
-            SCAN_RAIL_GAP, scan_rail_displayed_pages, scan_rail_exclude_targets,
-            scan_rail_row_summary,
-        },
         *,
     };
-    use crate::ui::tokens;
     use crate::{
         ocr::{
             chooser::Pages,
@@ -1662,7 +1670,7 @@ mod tests {
         scan::{
             findings,
             job::{self, Layout},
-            review::{OcrOffer, PageRunState},
+            review::OcrOffer,
         },
         workspace::document::SharedDocument,
     };
@@ -1871,7 +1879,6 @@ mod tests {
                 turned: (4, 4),
                 rotation: 0,
                 outputs: Vec::new(),
-                detected: true,
                 layout_known: true,
                 layout: Default::default(),
             })
@@ -2151,139 +2158,6 @@ mod tests {
         assert_eq!(offscreen[0].0, Half::Left);
     }
 
-    #[test]
-    fn scan_rail_displayed_pages_shows_only_outstanding_findings() {
-        assert_eq!(
-            scan_rail_displayed_pages(5, &[2, 4], false),
-            vec![1, 2, 3, 4, 5]
-        );
-        assert_eq!(scan_rail_displayed_pages(5, &[2, 4], true), vec![2, 4]);
-        // Out-of-range flagged pages are ignored.
-        assert_eq!(scan_rail_displayed_pages(3, &[0, 2, 9], true), vec![2]);
-    }
-
-    #[test]
-    fn scan_rail_exclude_targets_selected_pages() {
-        let selected = BTreeSet::from([2u32, 4u32]);
-        assert_eq!(scan_rail_exclude_targets(2, &selected), vec![2, 4]);
-        assert_eq!(scan_rail_exclude_targets(3, &selected), vec![3]);
-        assert_eq!(scan_rail_exclude_targets(2, &BTreeSet::from([2])), vec![2]);
-    }
-
-    #[test]
-    fn scan_rail_row_summary_reflects_excluded_detecting_lossless_and_rotation() {
-        let strings = crate::shell::catalog::Strings::default();
-        let mut options = Options::default();
-        let mut own = PageOverride::default();
-        let record = job::PageRecord {
-            page: 1,
-            layout: Layout::Spread,
-            confidence: 0.95,
-            recommended: Some(OutputMode::Bw),
-            reason: None,
-            rotation: 0,
-            content: Default::default(),
-            cut: Some(0.5),
-            conflict: false,
-            cohort_conflict: None,
-            decision_basis: None,
-            text_axis_sideways: false,
-            suggested_keep_half: None,
-            alternate_view: false,
-        };
-        assert_eq!(
-            scan_rail_row_summary(
-                &options,
-                &own,
-                Some(&record),
-                PageRunState::Idle,
-                false,
-                &strings
-            ),
-            "Spread · B&W"
-        );
-        assert_eq!(
-            scan_rail_row_summary(
-                &options,
-                &own,
-                Some(&record),
-                PageRunState::Idle,
-                true,
-                &strings
-            ),
-            "Spread · B&W · Changed"
-        );
-        assert_eq!(
-            scan_rail_row_summary(
-                &options,
-                &own,
-                None,
-                PageRunState::Detecting,
-                false,
-                &strings
-            ),
-            "Checking…"
-        );
-        own.rotation_degrees = 90;
-        assert_eq!(
-            scan_rail_row_summary(
-                &options,
-                &own,
-                Some(&record),
-                PageRunState::Idle,
-                false,
-                &strings
-            ),
-            "Spread · B&W · 90°"
-        );
-        options.preserve_original_quality = true;
-        assert_eq!(
-            scan_rail_row_summary(
-                &options,
-                &own,
-                Some(&record),
-                PageRunState::Idle,
-                false,
-                &strings
-            ),
-            "Spread · 90°"
-        );
-        own.excluded = true;
-        assert_eq!(
-            scan_rail_row_summary(
-                &options,
-                &own,
-                Some(&record),
-                PageRunState::Idle,
-                true,
-                &strings
-            ),
-            "Excluded"
-        );
-    }
-
-    #[test]
-    fn scan_rail_label_height_fits_two_text_lines_without_clipping() {
-        // Two text_xs lines (~18 px each with Noto Sans descenders) plus top padding need >= 40 px
-        // so the summary line ("Einzelseite · S/W", "Page simple · N&B", "Одна · Ч/Б") is never clipped.
-        for scale in [0.8_f32, 1.0, 1.25, 1.5] {
-            let rail = ScanRail {
-                label_height: ScanRail::label_height_at(184. * scale, scale),
-                ..Default::default()
-            };
-            let label_allowance = rail.row_total_height(100.0) - 100.0;
-            // German “Einzelseite · Grau” needs another line on the compact strip.
-            assert!(ScanRail::label_height_at(88. * scale, scale) >= 60. * scale.max(1.));
-            assert!(
-                label_allowance >= 42.0 * f64::from(scale.max(1.0)),
-                "scan rail label allowance={label_allowance} clips the second label line at {scale}"
-            );
-        }
-        const {
-            assert!(SCAN_RAIL_GAP >= 12.0);
-        }
-    }
-
     #[gpui::test]
     fn document_cleanup_requires_an_included_source_page(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-included", cx);
@@ -2311,7 +2185,7 @@ mod tests {
                     cx,
                 );
                 assert_eq!(viewer.scan_scope(cx).pages, 0);
-                viewer.scan_toggle_excluded(1, cx);
+                viewer.scan_edit(|o| o.edit_page(1, |p| p.excluded = false), cx);
                 assert!(viewer.scan_scope(cx).pages > 0);
             });
         });
@@ -2334,6 +2208,7 @@ mod tests {
             ] {
                 cx.update(|_, cx| {
                     view.update(cx, |viewer, cx| {
+                        viewer.scan.advanced_open = true;
                         viewer.scan.settings_tab = tab;
                         viewer.scan.refused = None;
                         viewer
@@ -2455,7 +2330,12 @@ mod tests {
         use gpui::{Modifiers, ScrollDelta, ScrollEvent, TouchPhase};
         // Detection runs on a real thread, which the test scheduler refuses.
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-narrow", cx);
-        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.toggle_scan(window, cx);
+                v.scan.advanced_open = true;
+            })
+        });
         for locale in ["de", "ru"] {
             cx.update(|window, cx| {
                 cx.global_mut::<Settings>().active.strings =
@@ -2473,7 +2353,7 @@ mod tests {
                 cx.run_until_parked();
                 for id in [
                     "scan-back",
-                    "scan-split-view",
+                    "scan-advanced",
                     "scan-zoomout",
                     "scan-zoomreset",
                     "scan-zoomin",
@@ -2560,7 +2440,12 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-9locales", cx);
-        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.open_multi_page_scan_for_test(window, cx);
+                v.scan.advanced_open = true;
+            })
+        });
         cx.simulate_resize(size(px(1280.), px(800.)));
         cx.run_until_parked();
 
@@ -2615,7 +2500,10 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        // 1. Settings tab switching via click on SegmentedControl::tabs() without panel shift.
+        assert!(cx.debug_bounds("scan-settings").is_none());
+        let advanced = cx.debug_bounds("scan-advanced").unwrap();
+        cx.simulate_click(advanced.center(), Modifiers::none());
+        cx.run_until_parked();
         let settings_before = cx.debug_bounds("scan-settings").unwrap();
         let page_tab = cx.debug_bounds("scan-settings-tabs-1").unwrap();
         let doc_tab = cx.debug_bounds("scan-settings-tabs-0").unwrap();
@@ -2640,7 +2528,7 @@ mod tests {
         // 2. Preview compare toggle (Original | Cleaned) and zoom buttons without header shift.
         let zoom_in = cx.debug_bounds("scan-zoomin").unwrap();
         let zoom_reset = cx.debug_bounds("scan-zoomreset").unwrap();
-        let orig_seg = cx.debug_bounds("scan-preview-view-mode-0").unwrap();
+        let orig_seg = cx.debug_bounds("scan-compare").unwrap();
         cx.simulate_click(orig_seg.center(), Modifiers::none());
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -2661,35 +2549,9 @@ mod tests {
         assert!((view.read_with(cx, |v, _| v.scan.zoom) - 1.0).abs() < 0.01);
         assert_eq!(cx.debug_bounds("scan-zoomreset").unwrap(), zoom_reset);
 
-        // 3. Scroll the settings panel until Advanced is visible, then expand without shifting it.
-        for _ in 0..8 {
-            let adv = cx.debug_bounds("scan-advanced-trigger").unwrap();
-            if adv.bottom() < px(780.) {
-                break;
-            }
-            cx.simulate_event(gpui::ScrollEvent {
-                position: settings_before.center(),
-                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-120.))),
-                modifiers: Modifiers::none(),
-                touch_phase: gpui::TouchPhase::Moved,
-                ..Default::default()
-            });
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-        }
-        let adv_trigger = cx.debug_bounds("scan-advanced-trigger").unwrap();
-        assert!(
-            adv_trigger.bottom() < px(800.),
-            "Advanced trigger did not scroll into view: {adv_trigger:?}"
-        );
-        cx.simulate_click(adv_trigger.center(), Modifiers::none());
+        cx.simulate_click(advanced.center(), Modifiers::none());
         cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(view.read_with(cx, |v, _| v.scan.advanced_open));
-        assert_eq!(
-            cx.debug_bounds("scan-advanced-trigger").unwrap(),
-            adv_trigger
-        );
+        assert!(cx.debug_bounds("scan-settings").is_none());
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2885,7 +2747,6 @@ mod tests {
                             margin_geometry: None,
                         },
                     ],
-                    detected: true,
                     layout_known: true,
                     layout: Default::default(),
                 };
@@ -2932,78 +2793,6 @@ mod tests {
                 assert!(
                     moved_right.x + moved_right.w <= narrowed_right.x + narrowed_right.w + 1e-9
                 );
-            });
-        });
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn shift_click_under_needs_review_uses_current_page_when_anchor_is_hidden(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (dir, view, cx) =
-            crate::viewport::tab::tests::uneditable_tab("scan-shift-filtered", cx);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.toggle_scan(window, cx);
-                // Flag pages 2 and 4 with a conflict so "Needs review" displays [2, 4].
-                let page_record = |page: u32, conflict: bool| job::PageRecord {
-                    page,
-                    layout: Layout::Single,
-                    confidence: if conflict { 0.4 } else { 0.95 },
-                    recommended: Some(OutputMode::Bw),
-                    reason: None,
-                    rotation: 0,
-                    content: Default::default(),
-                    cut: None,
-                    conflict,
-                    cohort_conflict: None,
-                    decision_basis: None,
-                    text_axis_sideways: false,
-                    suggested_keep_half: None,
-                    alternate_view: false,
-                };
-                let pages = vec![
-                    page_record(1, false),
-                    page_record(2, true),
-                    page_record(3, false),
-                    page_record(4, true),
-                ];
-                let shared = viewer.shared().cloned().expect("shared document");
-                shared.update(cx, |document, _| {
-                    let basis = job::Basis {
-                        input: dir.join("sample.pdf"),
-                        generation: document.generation,
-                        file_revision: None,
-                        copy_of: None,
-                    };
-                    let detection = document.scan.options.detection_signature();
-                    let serial = document.scan.begin(basis.clone(), 4).serial;
-                    assert!(document.scan.settle(
-                        serial,
-                        Ok(job::Records::for_test(&dir, basis, detection, pages))
-                    ));
-                });
-
-                // Anchor is on page 1 (hidden under Needs review), current page is 2.
-                viewer.scan.rail.needs_review_only = true;
-                viewer.scan.page = 2;
-                viewer.scan.anchor = Some(1);
-                viewer.scan.selected.replace(BTreeSet::from([2]));
-
-                let (displayed, _) = viewer.scan_rail_displayed(cx);
-                assert_eq!(displayed, vec![2, 4]);
-
-                viewer.scan_select_page(
-                    4,
-                    Modifiers {
-                        shift: true,
-                        ..Modifiers::default()
-                    },
-                    cx,
-                );
-                assert_eq!(viewer.scan.selected, BTreeSet::from([2, 4]));
-                assert_eq!(viewer.scan.anchor, Some(2));
             });
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -3240,7 +3029,6 @@ mod tests {
                         fold_clip: (0.0, 0.0),
                         margin_geometry: None,
                     }],
-                    detected: true,
                     layout_known: true,
                     layout: Default::default(),
                 });
@@ -3352,7 +3140,6 @@ mod tests {
                 fold_clip: (0.0, 0.0),
                 margin_geometry: None,
             }],
-            detected: true,
             layout_known: true,
             layout: Default::default(),
         };
@@ -3656,7 +3443,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn scan_toolbar_and_both_page_filters_are_visible(cx: &mut gpui::TestAppContext) {
+    fn scan_toolbar_and_stage_controls_are_visible(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-header-align", cx);
         cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
         cx.simulate_resize(size(px(1280.), px(800.)));
@@ -3679,17 +3466,13 @@ mod tests {
             crate::viewport::TOOLBAR,
             f32::from(toolbar.size.height)
         );
-        assert!(
-            cx.debug_bounds("scan-pages-header").is_some(),
-            "scan-pages-header bounds"
-        );
+        assert!(cx.debug_bounds("scan-settings").is_none());
         assert!(
             cx.debug_bounds("scan-stage-controls").is_some(),
             "floating scan-stage-controls bounds"
         );
 
-        assert!(cx.debug_bounds("scan-page-filter-0").is_some());
-        assert!(cx.debug_bounds("scan-page-filter-1").is_some());
+        assert!(cx.debug_bounds("scan-fix-page").is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3741,7 +3524,6 @@ mod tests {
                         fold_clip: (0.0, 0.0),
                         margin_geometry: None,
                     }],
-                    detected: true,
                     layout_known: true,
                     layout: Default::default(),
                 }));
@@ -3940,20 +3722,17 @@ mod tests {
                 assert_eq!(v.scan_scope_pages(), vec![2, 4, 7]);
                 assert_eq!(v.scan.page, 7);
                 assert!(!v.scan_options(cx).page(7).excluded);
-                v.scan.rail.needs_review_only = true;
-                assert_eq!(v.scan_rail_displayed(cx).0, vec![2, 4, 7]);
-                cx.notify();
             })
         });
         cx.run_until_parked();
         cx.simulate_keystrokes("up shift-up");
         cx.read(|cx| {
             let v = view.read(cx);
-            assert_eq!(v.scan.page, 2);
-            assert_eq!(v.scan_scope_pages(), vec![2, 4]);
+            assert_eq!(v.scan.page, 5);
+            assert_eq!(v.scan_scope_pages(), vec![5, 6]);
         });
         cx.simulate_keystrokes("space");
-        cx.read(|cx| assert_eq!(view.read(cx).scan.selected, BTreeSet::from([4])));
+        cx.read(|cx| assert_eq!(view.read(cx).scan.selected, BTreeSet::from([6])));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3979,7 +3758,6 @@ mod tests {
                     turned: (200, 300),
                     rotation: 0,
                     outputs: vec![],
-                    detected: true,
                     layout_known: true,
                     layout: (LayoutMode::Auto, PageLayout::Auto, None),
                 }));
@@ -4068,7 +3846,6 @@ mod tests {
                 turned: (200, 300),
                 rotation: 0,
                 outputs: vec![half(Half::Left, 0.0), half(Half::Right, 0.5)],
-                detected: true,
                 layout_known: true,
                 layout: (LayoutMode::Auto, PageLayout::Auto, split),
             }));
@@ -4428,7 +4205,6 @@ mod tests {
                     turned: (200, 300),
                     rotation: 0,
                     outputs: Vec::new(),
-                    detected: true,
                     layout_known: true,
                     layout: Default::default(),
                 }));
@@ -4602,7 +4378,6 @@ mod tests {
                     turned: (400, 300),
                     rotation: 0,
                     outputs,
-                    detected: true,
                     layout_known: true,
                     layout: Default::default(),
                 }));
@@ -4678,311 +4453,6 @@ mod tests {
                 assert!(
                     (split - 0.4).abs() < 1e-3,
                     "dragging Cleaned divider right by 10% in RTL should set split ~0.40, got {split}"
-                );
-            });
-        });
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn flagged_rail_card_uses_muted_caption_and_no_warning_outline() {
-        for dark in [false, true] {
-            let theme = Theme::new(dark);
-            assert_eq!(rail::scan_rail_caption_color(&theme), theme.text);
-            assert_eq!(rail::scan_rail_outline_color(&theme, false), None);
-            assert_eq!(
-                rail::scan_rail_outline_color(&theme, true),
-                Some(theme.primary)
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn scan_rail_tracks_hover_and_reserves_primary_outline_for_leader(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (dir, view, cx) =
-            crate::viewport::tab::tests::uneditable_tab("scan-rail-hover-leader", cx);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                if let Some(doc) = viewer.document.as_mut() {
-                    doc.pages = vec![
-                        crate::layout::PageBox {
-                            view_box: [0., 0., 595., 400.],
-                            rotation: 0,
-                            user_unit: 1.0,
-                        };
-                        3
-                    ];
-                }
-                viewer.toggle_scan(window, cx);
-                viewer.pane = size(px(900.), px(900.));
-                viewer.scan.page_list_width = 128.0;
-                viewer.scan.page = 1;
-                viewer.scan.selected.replace(BTreeSet::from([1, 2]));
-                cx.notify();
-            });
-            window.draw(cx).clear(cx);
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        let (item1, item2, item3, label_h) = cx.read(|cx| {
-            let viewer = view.read(cx);
-            let get = |p| {
-                viewer
-                    .scan
-                    .rail
-                    .items
-                    .iter()
-                    .find(|it| it.page == p && it.visible)
-                    .expect("visible scan rail card")
-                    .bounds
-            };
-            (get(1), get(2), get(3), viewer.scan.rail.label_height)
-        });
-        let card_bounds = |item: Bounds<Pixels>| {
-            Bounds::new(
-                item.origin - point(px(6.0), px(6.0)),
-                size(
-                    item.size.width + px(12.0),
-                    item.size.height + px(label_h + 8.0),
-                ),
-            )
-        };
-        let approx_bounds = |a: Bounds<gpui::ScaledPixels>, b: Bounds<gpui::ScaledPixels>| {
-            (a.origin.x.0 - b.origin.x.0).abs() <= 1.5
-                && (a.origin.y.0 - b.origin.y.0).abs() <= 1.5
-                && (a.size.width.0 - b.size.width.0).abs() <= 1.5
-                && (a.size.height.0 - b.size.height.0).abs() <= 1.5
-        };
-        let theme = cx.read(|cx| Theme::new(cx.global::<Settings>().active.dark));
-
-        // Hover unselected page 3: rail tracks hover and paints theme.bar.hover on the notified frame.
-        cx.simulate_mouse_move(item3.center(), None, gpui::Modifiers::none());
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            assert_eq!(view.read(cx).scan.rail.hovered, Some(3));
-            let scale = window.scale_factor();
-            let quads = window.painted_quads();
-            let card3 = card_bounds(item3).scale(scale);
-            assert!(
-                quads.iter().any(|q| {
-                    approx_bounds(q.bounds, card3)
-                        && q.background.as_solid() == Some(theme.bar.hover)
-                }),
-                "hovering unselected scan rail card must paint theme.bar.hover"
-            );
-            // Leader page 1 carries the 2 px primary outline; multi-selected page 2 has
-            // theme.bar.on fill without the leader outline.
-            let outline1 = card_bounds(item1).scale(scale);
-            let outline2 = card_bounds(item2).scale(scale);
-            let card2 = card_bounds(item2).scale(scale);
-            assert!(
-                quads.iter().any(|q| {
-                    approx_bounds(q.bounds, outline1)
-                        && q.border_widths != gpui::Edges::default()
-                        && q.border_color == theme.primary
-                }),
-                "leader scan rail page must paint primary outline"
-            );
-            assert!(
-                !quads.iter().any(|q| {
-                    approx_bounds(q.bounds, outline2)
-                        && q.border_widths != gpui::Edges::default()
-                        && q.border_color == theme.primary
-                }),
-                "secondary multi-selected scan rail page must not paint leader outline"
-            );
-            assert!(
-                quads.iter().any(|q| {
-                    approx_bounds(q.bounds, card2) && q.background.as_solid() == Some(theme.bar.on)
-                }),
-                "secondary multi-selected scan rail page must keep theme.bar.on fill"
-            );
-        });
-
-        // Hover multi-selected non-leader page 2: card fill upgrades to theme.bar.on_hover.
-        cx.simulate_mouse_move(item2.center(), None, gpui::Modifiers::none());
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            assert_eq!(view.read(cx).scan.rail.hovered, Some(2));
-            let scale = window.scale_factor();
-            let card2 = card_bounds(item2).scale(scale);
-            assert!(
-                window.painted_quads().iter().any(|q| {
-                    approx_bounds(q.bounds, card2)
-                        && q.background.as_solid() == Some(theme.bar.on_hover)
-                }),
-                "hovering selected scan rail card must paint theme.bar.on_hover"
-            );
-        });
-
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn narrow_header_keeps_page_filters_below_the_page_number(cx: &mut gpui::TestAppContext) {
-        use crate::scan::job;
-        let (dir, view, cx) =
-            crate::viewport::tab::tests::uneditable_tab("scan-narrow-rail-hdr", cx);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.toggle_scan(window, cx);
-                viewer.pane = size(px(720.), px(800.));
-                viewer.scan.page_list_width = 128.0;
-                if let Some(shared) = viewer.shared().cloned() {
-                    shared.update(cx, |doc, _| {
-                        let basis = job::Basis {
-                            input: dir.join("sample.pdf"),
-                            generation: doc.generation,
-                            file_revision: None,
-                            copy_of: None,
-                        };
-                        let detection = doc.scan.options.detection_signature();
-                        let serial = doc.scan.begin(basis.clone(), 1).serial;
-                        assert!(doc.scan.settle(
-                            serial,
-                            Ok(job::Records::for_test(
-                                &dir,
-                                basis,
-                                detection,
-                                vec![job::PageRecord {
-                                    page: 1,
-                                    layout: Layout::Single,
-                                    confidence: 0.4,
-                                    recommended: Some(OutputMode::Grayscale),
-                                    reason: None,
-                                    rotation: 0,
-                                    content: Default::default(),
-                                    cut: None,
-                                    conflict: true,
-                                    cohort_conflict: None,
-                                    decision_basis: None,
-                                    text_axis_sideways: false,
-                                    suggested_keep_half: None,
-                                    alternate_view: false,
-                                }],
-                            ))
-                        ));
-                    });
-                }
-                viewer.scan_review_size_page(1, cx);
-                assert!(viewer.scan.rail.needs_review_only);
-                assert!(viewer.scan.advanced_open);
-                assert_eq!(viewer.scan.settings_tab, SettingsTab::Page);
-            });
-        });
-        cx.run_until_parked();
-        let hdr = cx
-            .debug_bounds("scan-pages-header")
-            .expect("pages header bounds");
-        assert!(f32::from(hdr.size.width) <= 130.0);
-        for id in ["scan-page-filter-0", "scan-page-filter-1"] {
-            let choice = cx.debug_bounds(id).unwrap();
-            assert!(choice.top() >= hdr.bottom() && choice.right() <= hdr.right() + px(1.));
-        }
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn a_large_interface_keeps_the_page_status_and_the_header_on_their_lines(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (dir, view, cx) =
-            crate::viewport::tab::tests::uneditable_tab("scan-large-interface", cx);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.toggle_scan(window, cx);
-                viewer.scan.page_list_width = PAGE_LIST_MIN;
-            });
-        });
-        cx.simulate_resize(size(px(1280.), px(800.)));
-        let label = |scale: f32, cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| {
-                cx.global_mut::<Settings>()
-                    .active
-                    .set_scale_override_for_test(Some(scale));
-                view.update(cx, |_, cx| cx.notify());
-                window.refresh();
-                window.draw(cx).clear(cx);
-            });
-            cx.run_until_parked();
-            let header = cx.debug_bounds("scan-pages-header").unwrap();
-            assert!(
-                f32::from(header.size.height) <= tokens::SCAN_HEADER_HEIGHT * scale + 1.0,
-                "the header wraps at {scale}: {header:?}"
-            );
-            f32::from(cx.debug_bounds("scan-row-label-1").unwrap().size.height)
-        };
-        let normal = label(1.0, cx);
-        let large = label(1.5, cx);
-        assert!(large >= normal * 1.5 - 1.0, "{normal} grows to {large}");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn size_warning_banner_hides_on_sole_warned_page_without_shifting_stage(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::scan::job::{
-            MatchedSizeEntry, MatchedSizeReview, SizeReviewAxes, SizeReviewRole,
-        };
-        let (dir, view, cx) =
-            crate::viewport::tab::tests::uneditable_tab("scan-size-banner-hide", cx);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.toggle_scan(window, cx);
-                viewer.pane = size(px(1280.), px(800.));
-                let shared = viewer.shared().cloned().unwrap();
-                shared.update(cx, |doc, _| {
-                    let sig = crate::scan::job::matched_size_signature(&doc.scan.options);
-                    doc.scan.record_matched_size_review(
-                        doc.generation,
-                        sig,
-                        MatchedSizeReview {
-                            settled: true,
-                            target_width_points: Some(400.0),
-                            target_height_points: Some(600.0),
-                            reference_width_points: Some(400.0),
-                            reference_height_points: Some(600.0),
-                            width_driver: None,
-                            height_driver: None,
-                            original_papers: Default::default(),
-                            cropped_margin_scale: None,
-                            total_count: 1,
-                            entries: vec![MatchedSizeEntry {
-                                page: 2,
-                                half: Half::Full,
-                                role: SizeReviewRole::FittedToCanvas,
-                                axes: SizeReviewAxes::Both,
-                                width_points: 500.0,
-                                height_points: 750.0,
-                            }],
-                        },
-                    );
-                });
-                let options = viewer.scan_options(cx);
-                viewer.scan.page = 1;
-                let (reserve_p1, jump_p1) = viewer.scan_size_review_banner_jump(&options, cx);
-                assert!(reserve_p1);
-                assert_eq!(jump_p1.as_ref().map(|j| j.page), Some(2));
-
-                viewer.scan.page = 2;
-                let (reserve_p2, jump_p2) = viewer.scan_size_review_banner_jump(&options, cx);
-                assert!(
-                    reserve_p2,
-                    "top slot must stay reserved while stepping onto the sole warned page"
-                );
-                assert!(
-                    jump_p2.is_none(),
-                    "banner must hide when the sole warned page is already shown"
                 );
             });
         });
@@ -5395,7 +4865,6 @@ mod tests {
                     fold_clip: (0.0, 0.0),
                     margin_geometry: None,
                 }],
-                detected: false,
                 layout_known,
                 layout: Default::default(),
             })
@@ -5508,7 +4977,6 @@ mod tests {
                     turned: (300, 200),
                     rotation: 90,
                     outputs: Vec::new(),
-                    detected: true,
                     layout_known: true,
                     layout: Default::default(),
                 }));
@@ -5679,7 +5147,6 @@ mod tests {
                             fold_clip: (0.0, 0.0),
                             margin_geometry: None,
                         }],
-                        detected: true,
                         layout_known: true,
                         layout: Default::default(),
                     })
@@ -5846,7 +5313,6 @@ mod tests {
                         fold_clip: (0.0, 0.0),
                         margin_geometry: None,
                     }],
-                    detected: true,
                     layout_known: true,
                     layout: Default::default(),
                 });
@@ -5973,12 +5439,6 @@ mod tests {
             let doc = shared.read(cx);
             let run = doc.scan.run.as_ref().expect("run still active");
             assert_eq!((run.done, run.total, run.converts()), (100, 100, true));
-            for p in 50..=100 {
-                assert!(
-                    doc.scan.processed_pages.contains(&p),
-                    "missing receipt for page {p}"
-                );
-            }
         });
 
         // Cancel must take effect immediately (0 ms delay) and cancel any pending flush timer.

@@ -1323,7 +1323,7 @@ mod tests {
 
     #[test]
     fn the_reader_can_stop_cleanup_while_the_book_is_being_copied() {
-        use crate::scan::review::{PageRunState, Review};
+        use crate::scan::review::Review;
 
         let dir = tempfile::tempdir().unwrap();
         let basis = book(dir.path());
@@ -1354,7 +1354,6 @@ mod tests {
                 let run = review.run.as_ref().unwrap();
                 assert!(run.copying());
                 assert!(!run.converts());
-                assert_eq!(review.page_run_state(1, false), PageRunState::Idle);
                 if run.done > 0 && run.done < run.total {
                     review.stop_run();
                 }

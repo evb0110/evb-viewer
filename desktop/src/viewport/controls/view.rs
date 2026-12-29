@@ -730,9 +730,7 @@ impl Viewer {
         cx: &App,
     ) -> Option<gpui::Bounds<gpui::Pixels>> {
         if self.scan_open() {
-            return self
-                .button_bounds("scan-split-view")
-                .or_else(|| self.button_bounds("menu"));
+            return self.button_bounds("menu");
         }
         let toolbar = self.toolbar_state(
             crate::ui::content_size(window).width,
