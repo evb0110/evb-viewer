@@ -2757,14 +2757,7 @@ fn an_export_keeps_backup_when_block_rewritten_in_current_clock_tick_then_change
     let b = Batch::new();
     let path = b.path("book.docx");
     fs::write(&path, b"approved").unwrap();
-    let now_ns = i128::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
-    )
-    .unwrap();
-    testing::hold_clock(now_ns);
+    testing::hold_clock(std::time::SystemTime::now());
     let has_ctime = witness::approval(&path)
         .unwrap()
         .as_deref()
@@ -2787,7 +2780,7 @@ fn an_export_keeps_backup_when_block_rewritten_in_current_clock_tick_then_change
     if !rewrote.replace(true) {
         change_unseen(&path, b"other's!").unwrap();
     }
-    testing::hold_clock(now_ns + 1);
+    testing::step_clock();
     let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
     testing::clear();
 
@@ -2856,14 +2849,7 @@ fn an_export_keeps_backup_when_recent_choice_ages_after_same_tick_rewrite() {
     let b = Batch::new();
     let path = b.path("book.pdf");
     fs::write(&path, b"approved").unwrap();
-    let now_ns = i128::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
-    )
-    .unwrap();
-    testing::hold_clock(now_ns);
+    testing::hold_clock(std::time::SystemTime::now());
     let has_ctime = witness::approval(&path)
         .unwrap()
         .as_deref()
@@ -2880,7 +2866,7 @@ fn an_export_keeps_backup_when_recent_choice_ages_after_same_tick_rewrite() {
         Ok(())
     });
     let chosen = b.select("book.pdf");
-    testing::hold_clock(now_ns + 1);
+    testing::step_clock();
     let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
     testing::clear();
 

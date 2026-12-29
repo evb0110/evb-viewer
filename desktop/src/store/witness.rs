@@ -1141,4 +1141,46 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn held_clock_ages_into_lasting_and_steps_by_one_native_unit() {
+        use crate::store::drill::testing as hooks;
+
+        let dir = crate::store::testing::scratch("held-clock-units");
+        let path = dir.join("sample.pdf");
+        std::fs::write(&path, b"%PDF-1.7\n").unwrap();
+        hooks::let_time_pass();
+        let supports_lasting = Seen::at_path(&path).unwrap().unwrap().lasting().is_some();
+        hooks::clear();
+        if !supports_lasting {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+
+        hooks::hold_clock(SystemTime::now());
+        let recent = Seen::at_path(&path).unwrap().unwrap();
+        assert!(
+            recent.lasting().is_none(),
+            "held now must not be lasting yet"
+        );
+
+        hooks::let_time_pass();
+        let aged = Seen::at_path(&path).unwrap().unwrap();
+        let before = aged
+            .lasting()
+            .expect("held now must become lasting after let_time_pass");
+
+        hooks::step_clock();
+        let stepped = Seen::at_path(&path).unwrap().unwrap();
+        let after = stepped
+            .lasting()
+            .expect("stepped held clock must stay lasting");
+        assert_ne!(
+            after, before,
+            "step_clock must advance the approval by one native tick"
+        );
+
+        hooks::clear();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

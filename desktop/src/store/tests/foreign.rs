@@ -2250,14 +2250,7 @@ fn save_as_conflicts_when_block_rewritten_in_current_clock_tick_then_change_time
     let mut doc = fixture.open_from(&book);
     append(&mut doc, EDIT_A);
 
-    let now_ns = i128::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
-    )
-    .unwrap();
-    hooks::hold_clock(now_ns);
+    hooks::hold_clock(std::time::SystemTime::now());
     let has_ctime = witness::approval(&target)
         .unwrap()
         .as_deref()
@@ -2281,7 +2274,7 @@ fn save_as_conflicts_when_block_rewritten_in_current_clock_tick_then_change_time
     if rewritten.borrow().is_none() {
         *rewritten.borrow_mut() = Some(change_in_place(&target).unwrap());
     }
-    hooks::hold_clock(now_ns + 1);
+    hooks::step_clock();
     let save_as_expected = match steady {
         Some(steady) => Expected::Chosen(initial, steady),
         None => Expected::Version(initial),

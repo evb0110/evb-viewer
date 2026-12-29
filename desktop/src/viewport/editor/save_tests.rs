@@ -6263,20 +6263,11 @@ fn save_as_conflicts_and_reopens_chooser_when_recent_choice_ages_after_same_tick
     let original = crate::whiteboard::build_blank_pdf(2);
     fs::write(&source, &original).unwrap();
     fs::write(&copy, b"approved").unwrap();
-    let now_ns = i128::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
-    )
-    .unwrap();
-    hooks::hold_clock(now_ns);
     let has_ctime = crate::store::witness::approval(&copy)
         .unwrap()
         .as_deref()
         .is_some_and(|v| crate::store::witness::proves_unchanged(v, v));
     if !has_ctime {
-        hooks::clear();
         let _ = fs::remove_dir_all(dir);
         return;
     }
@@ -6320,6 +6311,7 @@ fn save_as_conflicts_and_reopens_chooser_when_recent_choice_ages_after_same_tick
     });
 
     let edits = cx.read(|cx| view.read(cx).shared().unwrap().read(cx).edits.clone());
+    hooks::hold_clock(std::time::SystemTime::now());
     let intent = super::look_at_choice(copy.clone(), None, edits, std::time::SystemTime::now())
         .unwrap()
         .unwrap();
@@ -6327,7 +6319,7 @@ fn save_as_conflicts_and_reopens_chooser_when_recent_choice_ages_after_same_tick
         looked.load(std::sync::atomic::Ordering::SeqCst),
         "save-as-choice-looked must have fired"
     );
-    hooks::hold_clock(now_ns + 1);
+    hooks::step_clock();
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
             viewer.publish_with_receipt(intent, None, cx)

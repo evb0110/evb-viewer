@@ -230,9 +230,23 @@ pub mod testing {
         SYNC_FILE.set(Some((file.dev, file.ino, 1)));
     }
 
-    /// Holds the reported change time at `at` (nanoseconds since epoch), until `clear`.
-    pub fn hold_clock(at: i128) {
-        HELD_CLOCK.set(Some(at));
+    /// Holds the reported change time at `at` (converted to native clock units: 100 ns steps since
+    /// 1601 on Windows, Unix nanoseconds elsewhere), until `clear`.
+    pub fn hold_clock(at: std::time::SystemTime) {
+        let unix_ns =
+            i128::try_from(at.duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()).unwrap();
+        let native = if cfg!(windows) {
+            116_444_736_000_000_000 + unix_ns / 100
+        } else {
+            unix_ns
+        };
+        HELD_CLOCK.set(Some(native));
+    }
+
+    /// Moves the held change time forward by one native clock step.
+    pub fn step_clock() {
+        let at = HELD_CLOCK.get().expect("hold_clock before step_clock");
+        HELD_CLOCK.set(Some(at + 1));
     }
 
     /// The change time a file shows by this clock.
