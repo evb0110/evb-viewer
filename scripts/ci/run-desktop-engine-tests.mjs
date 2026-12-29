@@ -160,7 +160,10 @@ export async function runEngineTests({ program, tools, work, concurrency = DEFAU
     /** @type {string[]} */
     const failed = [];
     let cursor = 0;
-    const workers = Math.max(1, Math.min(concurrency, parallel.length));
+    // Each program runs exactly one test. Limit the process pool itself.
+    const booked = process.env.AGENT_ENV_BOOKED === '1' ? Number(process.env.RUST_TEST_THREADS) : 0;
+    const limit = Number.isSafeInteger(booked) && booked > 0 ? Math.min(concurrency, booked) : concurrency;
+    const workers = Math.max(1, Math.min(limit, parallel.length));
     await Promise.all(
         Array.from({ length: workers }, async () => {
             while (cursor < parallel.length) {
