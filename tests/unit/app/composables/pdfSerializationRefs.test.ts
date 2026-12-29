@@ -1,14 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { PDFObject } from 'pdf-lib';
 import {
     parsePdfAnnotationStableKey,
     parsePdfAnnotationStableKeyRef,
 } from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
-
-interface ILiteralObject {
-    [key: string]: PDFObject | string | number | boolean | null | undefined | ILiteralObject | TLiteralArray;
-}
-type TLiteralArray = Array<PDFObject | string | number | boolean | null | undefined | ILiteralObject | TLiteralArray>;
 
 describe('parsePdfAnnotationStableKey', () => {
     it('parses and normalizes PDF ref annotation stable keys', () => {

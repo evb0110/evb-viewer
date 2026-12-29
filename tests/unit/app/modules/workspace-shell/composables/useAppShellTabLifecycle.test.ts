@@ -507,11 +507,9 @@ describe('useAppShellTabLifecycle', () => {
 
 describe('workspace layout change', () => {
     it('raises no fence for a change that moves no pane, and releases it when a change fails', async () => {
-        const fence = ref(false);
         const fences: boolean[] = [];
         const change = createWorkspaceLayoutChange({
             setWorkspaceLayoutResizing: (value) => {
-                fence.value = value;
                 fences.push(value);
             },
             documentSessionsByTabId: shallowRef({}),

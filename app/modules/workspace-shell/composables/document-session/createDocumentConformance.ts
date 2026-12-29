@@ -14,7 +14,6 @@ interface IConformanceProfileRequest {
 }
 
 interface IPendingConformanceProfileRequest {
-    fileSize: number | null;
     path: TDocumentRef;
     requestId: number;
 }
@@ -130,9 +129,7 @@ export function createDocumentConformance(
             state.pdfConformanceProfile.value = profile;
             state.pdfConformanceAnalysisState.value = 'ready';
             pendingConformanceProfile = null;
-            return true;
         }
-        return false;
     }
 
     function startPdfConformanceAnalysis(request: IPendingConformanceProfileRequest) {
@@ -180,7 +177,6 @@ export function createDocumentConformance(
         saveRestrictionInFlight = null;
         state.pdfConformanceProfile.value = null;
         pendingConformanceProfile = {
-            fileSize: options?.fileSize ?? null,
             path,
             requestId,
         };
@@ -241,7 +237,6 @@ export function createDocumentConformance(
             pending?.path === path && pending.requestId === conformanceProfileRequestId
                 ? pending
                 : {
-                      fileSize: null,
                       path,
                       requestId: ++conformanceProfileRequestId,
                   };

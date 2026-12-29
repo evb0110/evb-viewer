@@ -176,7 +176,6 @@ export function createDocumentThumbnailScheduler(options: IDocumentThumbnailSche
         active.set(pageNumber, activeEntry);
         activeCount += 1;
         let pendingLease: {
-            lease: IDocumentRenderLease;
             releaseOnce: IReleaseOnce;
         } | null = null;
         let renderTimedOut = false;
@@ -207,7 +206,6 @@ export function createDocumentThumbnailScheduler(options: IDocumentThumbnailSche
             });
             const lease = await Promise.race([renderPromise, timeoutPromise]);
             pendingLease = {
-                lease,
                 releaseOnce: createReleaseOnce(lease),
             };
             controller.signal.throwIfAborted();

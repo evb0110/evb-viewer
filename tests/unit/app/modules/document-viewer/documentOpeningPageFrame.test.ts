@@ -30,12 +30,10 @@ function createAuthority(
         width: 1_000,
         height: 800,
     },
-    readLayoutRevision?: () => number,
 ) {
     return createDocumentOpeningPageFrame({
         instanceId: 'chassis-test',
         openSurface: surface,
-        ...(readLayoutRevision ? { readLayoutRevision } : {}),
         readPolicy: () => ({
             fitMode: 'width',
             viewMode: 'single',

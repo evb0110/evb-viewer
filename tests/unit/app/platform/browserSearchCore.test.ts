@@ -138,7 +138,6 @@ async function stubEngineSearchLoader(
         document: 0,
         page: 0,
         text: 0,
-        otherViewerQueries: 0,
     };
     mocks.loadBrowserPdfDocument.mockImplementation(actualLoader.loadBrowserPdfDocument);
     mocks.extractBrowserSearchPageData.mockImplementation(actualExtract.extractBrowserSearchPageData);
@@ -152,8 +151,6 @@ async function stubEngineSearchLoader(
                 const kind = job.options?.payload?.kind;
                 if (kind === 'document' || kind === 'page' || kind === 'text') {
                     counts[kind] += 1;
-                } else {
-                    counts.otherViewerQueries += 1;
                 }
             } else if (op === 'ocrTextVisibility') {
                 counts.ocrTextVisibility += 1;

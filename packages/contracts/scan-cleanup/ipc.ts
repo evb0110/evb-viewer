@@ -114,20 +114,6 @@ export type IScanCleanupRawPreviewResult = Omit<IScanCleanupRawPreviewEvent, 'ow
 
 export type IScanCleanupPreviewCancelRequest = v.InferOutput<typeof SCAN_CLEANUP_PREVIEW_CANCEL_REQUEST_SCHEMA>;
 
-/**
- * The single rectangle and pixel grid every matched output of a document is
- * normalized onto: the same absolute PDF points and the same pixel dimensions
- * for every page, so the run has one output resolution rather than one per
- * page. A page whose paper is smaller than the rectangle is resampled up to it;
- * only the residual aspect-ratio difference is padded.
- */
-export interface IScanCleanupDocumentCanvasPlan {
-    widthPoints: number;
-    heightPoints: number;
-    widthPx: number;
-    heightPx: number;
-}
-
 export type IScanCleanupContentBlockEvidence = ContentBlockEvidence;
 export type IScanCleanupContentAcceptedTrim = ContentAcceptedTrim;
 export type IScanCleanupContentDiagnostics = ContentDiagnostics;
@@ -430,8 +416,6 @@ export const SCAN_CLEANUP_SUMMARY_WARNING_EVENT_SCHEMA = v.object({
     pageNumber: v.optional(summaryPageNumber),
     half: v.optional(v.picklist(['full', 'left', 'right'] as const)),
 });
-
-export type TScanCleanupSummaryWarningEvent = v.InferOutput<typeof SCAN_CLEANUP_SUMMARY_WARNING_EVENT_SCHEMA>;
 
 /** Source pages that lost something in the output. */
 const SCAN_CLEANUP_OMISSION_SCHEMA = v.pipe(

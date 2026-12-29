@@ -67,7 +67,6 @@ function createOpeningView(readerMoved = () => false) {
     };
     const controller = createWorkspaceDocumentController({ tabId: 'tab-a' });
     return {
-        openSurface,
         view,
         controller,
         opening: followOpeningReader(controller, openSurface, workspace)!,

@@ -8,12 +8,6 @@ import { SCAN_CLEANUP_INPUT_MAX_ID_BYTES } from '@contracts/scan-cleanup/inputLi
  */
 export const SCAN_CLEANUP_MATCHED_SIZE_REVIEW_MAX_ENTRIES = 64;
 
-/**
- * An output whose crop exceeds the matched-size reference by this factor on
- * an axis has a material effect on the matched page size.
- */
-export const SCAN_CLEANUP_MATCHED_SIZE_MATERIAL_RATIO = 1.2;
-
 const positivePoints = v.pipe(v.number(), v.finite(), v.minValue(Number.MIN_VALUE), v.maxValue(Number.MAX_SAFE_INTEGER));
 // Each native paper format pairs its signed i32 cohort key with its size in points.
 const cohortIndex = v.pipe(v.number(), v.integer(), v.minValue(-2_147_483_648), v.maxValue(2_147_483_647));
@@ -104,4 +98,3 @@ export const SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA = v.pipe(
 export type IScanCleanupMatchedSizeReview = v.InferOutput<typeof SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA>;
 export type IScanCleanupMatchedSizeDriver = v.InferOutput<typeof SCAN_CLEANUP_MATCHED_SIZE_DRIVER_SCHEMA>;
 export type IScanCleanupMatchedSizeReviewEntry = IScanCleanupMatchedSizeReview['entries'][number];
-export type IScanCleanupMatchedSizeReviewIdentity = IScanCleanupMatchedSizeReview['identity'];

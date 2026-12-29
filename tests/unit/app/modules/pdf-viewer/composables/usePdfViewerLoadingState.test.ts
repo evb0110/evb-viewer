@@ -27,9 +27,7 @@ function createHarness() {
     }
     return {
         scope,
-        src,
         isLoading,
-        pdfDocument,
         holdOverlayVisible,
         openSurface,
         state,

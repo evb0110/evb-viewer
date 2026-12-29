@@ -6,10 +6,3 @@ export interface IPlatformUnsupportedResult {
     readonly reason: TPlatformUnsupportedReason;
     readonly message?: string;
 }
-
-export interface IPlatformOkResult<T> {
-    readonly ok: true;
-    readonly value: T;
-}
-
-export type TPlatformResult<T> = IPlatformOkResult<T> | IPlatformUnsupportedResult;

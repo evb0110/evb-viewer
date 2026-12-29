@@ -1,12 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BROWSER_CAPABILITY_TIER_SUPPORT, resolveBrowserCapabilityTier } from '@app/platform/browser/browserCapabilityTier';
-import type { TBrowserFileAccessTier } from '@app/platform/browser/browserCapabilityTier';
 
 interface IRuntimeShape {
     hasOpenPicker: boolean;
     hasSavePicker: boolean;
     hasIndexedDb: boolean;
-    fileAccessTier: TBrowserFileAccessTier;
 }
 
 const RUNTIME_SHAPES: readonly IRuntimeShape[] = [
@@ -14,49 +12,41 @@ const RUNTIME_SHAPES: readonly IRuntimeShape[] = [
         hasOpenPicker: true,
         hasSavePicker: true,
         hasIndexedDb: true,
-        fileAccessTier: 'file-system-access',
     },
     {
         hasOpenPicker: true,
         hasSavePicker: true,
         hasIndexedDb: false,
-        fileAccessTier: 'file-system-access',
     },
     {
         hasOpenPicker: true,
         hasSavePicker: false,
         hasIndexedDb: true,
-        fileAccessTier: 'open-handle-only',
     },
     {
         hasOpenPicker: true,
         hasSavePicker: false,
         hasIndexedDb: false,
-        fileAccessTier: 'open-handle-only',
     },
     {
         hasOpenPicker: false,
         hasSavePicker: true,
         hasIndexedDb: true,
-        fileAccessTier: 'save-handle-only',
     },
     {
         hasOpenPicker: false,
         hasSavePicker: true,
         hasIndexedDb: false,
-        fileAccessTier: 'save-handle-only',
     },
     {
         hasOpenPicker: false,
         hasSavePicker: false,
         hasIndexedDb: true,
-        fileAccessTier: 'download-only',
     },
     {
         hasOpenPicker: false,
         hasSavePicker: false,
         hasIndexedDb: false,
-        fileAccessTier: 'download-only',
     },
 ];
 

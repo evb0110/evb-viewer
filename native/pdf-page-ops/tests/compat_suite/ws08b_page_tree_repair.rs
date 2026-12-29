@@ -72,7 +72,6 @@ fn build_classic_pdf(objects: &[(u32, u16, &str)], root_id: u32, free_ids: &[u32
 fn build_xref_stream_pdf_with_compressed_page(
     pages_body: &str,
     compressed_page_body: &str,
-    extra_objects: &[(u32, &str)],
 ) -> Vec<u8> {
     let mut pdf = b"%PDF-1.7\n%\xf0\xf1\xf2\xf3\n".to_vec();
     let mut offsets: Vec<(u32, usize)> = Vec::new();
@@ -107,12 +106,6 @@ fn build_xref_stream_pdf_with_compressed_page(
     pdf.extend_from_slice(&objstm_data);
     pdf.extend_from_slice(b"\nendstream\nendobj\n");
     offsets.push((5, o5));
-
-    for &(num, body) in extra_objects {
-        let off = pdf.len();
-        pdf.extend_from_slice(format!("{num} 0 obj\n{body}\nendobj\n").as_bytes());
-        offsets.push((num, off));
-    }
 
     let max_existing = offsets.iter().map(|(n, _)| *n).max().unwrap_or(5);
     let xref_num = max_existing + 1;
@@ -452,7 +445,6 @@ fn repairs_all_five_page_tree_classes_natively_and_preserves_identities_and_real
     let compressed_missing_type = build_xref_stream_pdf_with_compressed_page(
         "<< /Type /Pages /Kids [3 0 R] /Count 2 >>",
         "<< /Parent 2 0 R /MediaBox [0 0 250 150] /Resources << >> /Contents 4 0 R >>",
-        &[],
     );
     assert_repaired_leaves(
         "xref-stream-compressed-page",

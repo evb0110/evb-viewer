@@ -244,7 +244,6 @@ type TSearchVirtualRow =
     | {
           kind: 'match';
           key: string;
-          pageIndex: number;
           match: IDocumentSearchMatch;
           resultIndex: number;
       };
@@ -298,7 +297,6 @@ const flattenedRows = computed<TSearchVirtualRow[]>(() =>
             ...group.matches.map(({ match, resultIndex }): TSearchVirtualRow => ({
                 kind: 'match',
                 key: `match-${resultIndex}`,
-                pageIndex: group.pageIndex,
                 match,
                 resultIndex,
             })),

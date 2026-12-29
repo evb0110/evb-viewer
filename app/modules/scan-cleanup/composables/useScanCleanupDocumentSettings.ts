@@ -607,7 +607,6 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
 
     return {
         alignmentItems,
-        applyLoadedSnapshot,
         editDocumentSettings,
         documentSettingsReady,
         documentSettingsLoadFailure,

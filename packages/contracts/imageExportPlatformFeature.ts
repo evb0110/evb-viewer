@@ -251,7 +251,6 @@ const imageExportProgressSchema = v.pipe(
 
 export type TImageExportProgressFormat = v.InferOutput<typeof imageExportProgressFormatSchema>;
 export type TImageExportProgressPhase = v.InferOutput<typeof imageExportProgressPhaseSchema>;
-export type TImageExportProgressStatus = v.InferOutput<typeof imageExportProgressStatusSchema>;
 export type TDocumentImageExportSourceKind = v.InferOutput<typeof sourceKindSchema>;
 export type IImageExportProgress = v.InferOutput<typeof imageExportProgressSchema>;
 

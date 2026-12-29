@@ -100,7 +100,6 @@ export const PDF_PAGE_IMAGE_REPORT_SCHEMA = v.variant('status', [
     }),
     v.strictObject({ status: v.literal('unsupported'), reason: v.string() }),
 ]);
-export type TPdfPageImageReport = v.InferOutput<typeof PDF_PAGE_IMAGE_REPORT_SCHEMA>;
 
 export const PDF_PAGE_IMAGE_RESULT_SCHEMA = v.strictObject({
     encoding: v.optional(v.literal('rgba-rle')),

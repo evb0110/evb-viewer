@@ -163,12 +163,6 @@ useHead(() => ({
     line-height: 1.75;
 }
 
-.privacy-document a {
-    color: var(--app-primary);
-    text-decoration: underline;
-    text-underline-offset: var(--app-space-xs);
-}
-
 @media (width >= 48rem) {
     .privacy-page {
         padding-top: var(--app-privacy-responsive-padding);

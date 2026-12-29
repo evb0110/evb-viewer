@@ -25,7 +25,6 @@ interface IDirtyTabCloseTarget {
 export const useDirtyTabCloseDialog = (deps: IUseDirtyTabCloseDialogDeps) => {
     const { t } = useTypedI18n();
     const dirtyTabCloseDialogOpen = ref(false);
-    const dirtyTabCloseTargetId = ref<string | null>(null);
     const dirtyTabCloseTarget = shallowRef<IDirtyTabCloseTarget | null>(null);
     const dirtyTabCloseDialogMode = ref<TDirtyCloseDialogMode>('tab');
     let dirtyTabCloseDialogResolver: ((decision: TDirtyCloseDecision) => void) | null = null;
@@ -39,7 +38,6 @@ export const useDirtyTabCloseDialog = (deps: IUseDirtyTabCloseDialogDeps) => {
     function resolveDirtyTabCloseDialog(decision: TDirtyCloseDecision | boolean) {
         const resolver = dirtyTabCloseDialogResolver;
         dirtyTabCloseDialogResolver = null;
-        dirtyTabCloseTargetId.value = null;
         dirtyTabCloseDialogOpen.value = false;
         if (resolver) {
             resolver(typeof decision === 'boolean' ? (decision ? 'discard' : 'cancel') : decision);
@@ -63,7 +61,6 @@ export const useDirtyTabCloseDialog = (deps: IUseDirtyTabCloseDialogDeps) => {
             documentInstanceId: session.snapshot.value.identity.documentInstanceId,
             name: describeTabDocument(session.snapshot.value).fileName,
         };
-        dirtyTabCloseTargetId.value = tabId;
         dirtyTabCloseDialogMode.value = 'tab';
         const confirmation = new Promise<TDirtyCloseDecision>((resolve) => {
             dirtyTabCloseDialogResolver = resolve;
@@ -78,7 +75,6 @@ export const useDirtyTabCloseDialog = (deps: IUseDirtyTabCloseDialogDeps) => {
         }
         dirtyTabCloseDialogMode.value = 'window';
         dirtyTabCloseTarget.value = null;
-        dirtyTabCloseTargetId.value = null;
         const confirmation = new Promise<TDirtyCloseDecision>((resolve) => {
             dirtyTabCloseDialogResolver = resolve;
         });
@@ -115,7 +111,6 @@ export const useDirtyTabCloseDialog = (deps: IUseDirtyTabCloseDialogDeps) => {
     return {
         dirtyTabCloseDialogOpen,
         dirtyTabCloseDialogMode,
-        dirtyTabCloseTargetId,
         dirtyTabCloseTargetName,
         requestDirtyTabCloseConfirmation,
         requestDirtyWindowCloseConfirmation,

@@ -81,6 +81,13 @@ impl Rig {
         self.fake.view.lock().unwrap().tab(tab).unwrap().guard()
     }
 
+    #[track_caller]
+    fn send_text(&mut self, key: &Key, inst: &Instance, text: &str) {
+        self.chats
+            .send(key, inst, 1, self.guard("tab-a"), say(text, None))
+            .unwrap();
+    }
+
     fn key(&self, instance: &str, tab: &str) -> Key {
         Key {
             instance: instance.into(),
@@ -301,16 +308,12 @@ fn codex_resumes_its_thread_and_claude_its_session_after_the_process_ends() {
         let mut rig = rig("");
         let key = rig.key(driver.id(), "tab-a");
         let instance = instance(driver.id(), driver);
-        rig.chats
-            .send(&key, &instance, 1, rig.guard("tab-a"), say("one", None))
-            .unwrap();
+        rig.send_text(&key, &instance, "one");
         rig.settle(&key);
         let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         rig.pump(|c| c.conversations.values().all(|c| c.process_id().is_none()));
-        rig.chats
-            .send(&key, &instance, 1, rig.guard("tab-a"), say("two", None))
-            .unwrap();
+        rig.send_text(&key, &instance, "two");
         rig.settle(&key);
         assert!(
             rig.last(&key).ends_with("you said: two"),
@@ -430,9 +433,7 @@ fn stop_interrupts_each_driver_and_ends_the_turns_grant() {
         let mut rig = rig("slow");
         let key = rig.key(driver.id(), "tab-a");
         let instance = instance(driver.id(), driver);
-        rig.chats
-            .send(&key, &instance, 1, rig.guard("tab-a"), say("long", None))
-            .unwrap();
+        rig.send_text(&key, &instance, "long");
         rig.pump(|c| {
             c.conversations
                 .values()
@@ -457,9 +458,7 @@ fn a_stop_the_provider_does_not_confirm_ends_its_process_and_keeps_the_chat() {
         let key = rig.key(driver.id(), "tab-a");
         let instance = instance(driver.id(), driver);
         let send = |rig: &mut Rig, text: &str| {
-            rig.chats
-                .send(&key, &instance, 1, rig.guard("tab-a"), say(text, None))
-                .unwrap();
+            rig.send_text(&key, &instance, text);
         };
         send(&mut rig, "[slow] first");
         let pid = rig.pid_once_running();
@@ -518,9 +517,7 @@ fn a_lost_claude_session_starts_anew_and_says_so_once() {
         let key = rig.key("claude", "tab-a");
         let claude = instance("claude", Driver::Claude);
         let send = |rig: &mut Rig, text: &str| {
-            rig.chats
-                .send(&key, &claude, 1, rig.guard("tab-a"), say(text, None))
-                .unwrap();
+            rig.send_text(&key, &claude, text);
             rig.settle(&key);
         };
         send(&mut rig, "one");
@@ -587,9 +584,7 @@ fn a_blocked_sender_holds_neither_the_window_nor_the_process() {
         let key = rig.key("claude", "tab-a");
         let claude = instance("claude", Driver::Claude);
         let long = "long ".repeat(200_000);
-        rig.chats
-            .send(&key, &claude, 1, rig.guard("tab-a"), say(&long, None))
-            .unwrap();
+        rig.send_text(&key, &claude, &long);
         let until = |what: &str, done: &dyn Fn() -> bool| {
             let deadline = Instant::now() + Duration::from_secs(20);
             while !done() {
@@ -639,9 +634,7 @@ fn a_session_lost_after_any_output_sends_nothing_twice() {
         let key = rig.key("claude", "tab-a");
         rig.chats.open(&key, Driver::Claude).resumable = Some("session-0".into());
         let claude = instance("claude", Driver::Claude);
-        rig.chats
-            .send(&key, &claude, 1, rig.guard("tab-a"), say("question", None))
-            .unwrap();
+        rig.send_text(&key, &claude, "question");
         // Only the events below are applied, whatever the process itself reports.
         let turn = rig.chats.get(&key).unwrap().active_turn();
         let generation = rig.chats.get(&key).unwrap().generation;
@@ -757,9 +750,7 @@ fn a_start_finishing_after_stop_cannot_reopen_the_retired_process() {
         }
         server()
     });
-    rig.chats
-        .send(&key, &codex, 1, rig.guard("tab-a"), say("cancelled", None))
-        .unwrap();
+    rig.send_text(&key, &codex, "cancelled");
     starting.recv_timeout(Duration::from_secs(20)).unwrap();
     drop(starting);
     let chat = rig.chats.get(&key).unwrap();
@@ -774,9 +765,7 @@ fn a_start_finishing_after_stop_cannot_reopen_the_retired_process() {
     resume.send(()).unwrap();
     rig.drain_late_until(&key, |event| event.event.is_err());
     assert!(rig.chats.scopes.authenticate(&token).is_none());
-    rig.chats
-        .send(&key, &codex, 1, rig.guard("tab-a"), say("kept", None))
-        .unwrap();
+    rig.send_text(&key, &codex, "kept");
     rig.settle(&key);
     assert!(rig.last(&key).ends_with("you said: kept"));
     assert_eq!(noted(&rig.records(), "turn/start").len(), 1);
@@ -816,15 +805,7 @@ fn unexpected_provider_exit_during_an_answer_preserves_partial_text_and_next_tur
         let mut rig = rig("");
         let key = rig.key(driver.id(), "tab-a");
         let inst = instance(driver.id(), driver);
-        rig.chats
-            .send(
-                &key,
-                &inst,
-                1,
-                rig.guard("tab-a"),
-                say("[exit-mid-answer] first", None),
-            )
-            .unwrap();
+        rig.send_text(&key, &inst, "[exit-mid-answer] first");
         // The synthetic child flushes partial text, then exits. Do not depend
         // on how long the transient Streaming presentation lasts.
         rig.pump(|chats| {
@@ -843,9 +824,7 @@ fn unexpected_provider_exit_during_an_answer_preserves_partial_text_and_next_tur
             chat.messages.iter().any(|m| m.role == Role::Notice),
             "{driver:?} no interruption notice"
         );
-        rig.chats
-            .send(&key, &inst, 1, rig.guard("tab-a"), say("next", None))
-            .unwrap();
+        rig.send_text(&key, &inst, "next");
         rig.settle(&key);
         assert!(rig.last(&key).ends_with("you said: next"), "{driver:?}");
         rig.chats.shutdown();
@@ -877,9 +856,7 @@ fn secret_arguments_cannot_be_echoed_by_a_startup_refusal() {
         .secrets
         .set("claude", providers::store::LAUNCH_ARGS, "-private-flag")
         .unwrap();
-    rig.chats
-        .send(&key, &claude, 1, rig.guard("tab-a"), say("hello", None))
-        .unwrap();
+    rig.send_text(&key, &claude, "hello");
     rig.settle(&key);
     assert_eq!(
         rig.last(&key),
@@ -910,15 +887,7 @@ fn only_the_launch_with_a_secret_filters_its_failure() {
                 legacy_blob: false,
             });
         }
-        rig.chats
-            .send(
-                &key,
-                &codex,
-                1,
-                rig.guard("tab-a"),
-                say("[network-failure]", None),
-            )
-            .unwrap();
+        rig.send_text(&key, &codex, "[network-failure]");
         rig.settle(&key);
         assert_eq!(rig.last(&key), expected);
         rig.chats.discard(&key);
@@ -931,9 +900,7 @@ fn a_failed_providers_exit_cannot_end_the_waiting_message() {
     let key = rig.key("codex", "tab-a");
     let codex = instance("codex", Driver::Codex);
     let send = |rig: &mut Rig, text: &str| {
-        rig.chats
-            .send(&key, &codex, 1, rig.guard("tab-a"), say(text, None))
-            .unwrap();
+        rig.send_text(&key, &codex, text);
     };
     send(&mut rig, "[slow] first");
     streaming(&mut rig, &key);
@@ -967,9 +934,7 @@ fn claude_without_a_session_id_restarts_after_failure_and_reports_lost_context()
     let key = rig.key("claude", "tab-a");
     let claude = instance("claude", Driver::Claude);
     let send = |rig: &mut Rig, text: &str| {
-        rig.chats
-            .send(&key, &claude, 1, rig.guard("tab-a"), say(text, None))
-            .unwrap();
+        rig.send_text(&key, &claude, text);
     };
     send(&mut rig, "[slow] first");
     streaming(&mut rig, &key);
@@ -1004,15 +969,7 @@ fn interrupting_claude_without_a_session_retires_the_process_and_its_grant() {
     let mut rig = rig("no-session-id");
     let key = rig.key("claude", "tab-a");
     let claude = instance("claude", Driver::Claude);
-    rig.chats
-        .send(
-            &key,
-            &claude,
-            1,
-            rig.guard("tab-a"),
-            say("[slow] first", None),
-        )
-        .unwrap();
+    rig.send_text(&key, &claude, "[slow] first");
     let pid = rig.pid_once_running();
     let chat = rig.chats.get(&key).unwrap();
     assert!(chat.resumable.is_none());
@@ -1031,9 +988,7 @@ fn pi_keeps_its_conversation_after_a_settled_network_error() {
     let key = rig.key("pi", "tab-a");
     let pi = instance("pi", Driver::Pi);
     let send = |rig: &mut Rig, text: &str| {
-        rig.chats
-            .send(&key, &pi, 1, rig.guard("tab-a"), say(text, None))
-            .unwrap();
+        rig.send_text(&key, &pi, text);
         rig.settle(&key);
     };
     send(&mut rig, "first");
@@ -1061,9 +1016,7 @@ fn codex_network_error_settles_once_and_the_next_turn_answers() {
     let key = rig.key("codex", "tab-a");
     let codex = instance("codex", Driver::Codex);
     let send = |rig: &mut Rig, text: &str| {
-        rig.chats
-            .send(&key, &codex, 1, rig.guard("tab-a"), say(text, None))
-            .unwrap();
+        rig.send_text(&key, &codex, text);
     };
     send(&mut rig, "[network-failure]");
     rig.settle(&key);
@@ -1096,9 +1049,7 @@ fn codex_answers_after(texts: &[&str], steer: bool) -> Vec<String> {
     let key = rig.key("codex", "tab-a");
     let codex = instance("codex", Driver::Codex);
     for text in texts.iter().chain(&["next"]) {
-        rig.chats
-            .send(&key, &codex, 1, rig.guard("tab-a"), say(text, None))
-            .unwrap();
+        rig.send_text(&key, &codex, text);
         if steer {
             // A steer sent earlier would replace the message it follows.
             let deadline = Instant::now() + Duration::from_secs(20);
@@ -1208,9 +1159,7 @@ fn provider_failures_are_reported_and_leave_no_process() {
     let key = rig.key("claude", "tab-a");
     let mut missing = instance("claude", Driver::Claude);
     missing.binary_path = Some(rig.profile.path().join("no-such-claude"));
-    rig.chats
-        .send(&key, &missing, 1, rig.guard("tab-a"), say("go", None))
-        .unwrap();
+    rig.send_text(&key, &missing, "go");
     rig.settle(&key);
     assert!(
         rig.last(&key).contains("Claude Code was not found"),
@@ -1541,9 +1490,7 @@ fn an_interrupt_delayed_until_the_queued_turn_cannot_stop_it() {
     let key = rig.key("codex", "tab-a");
     let codex = instance("codex", Driver::Codex);
     let send = |rig: &mut Rig, text: &str| {
-        rig.chats
-            .send(&key, &codex, 1, rig.guard("tab-a"), say(text, None))
-            .unwrap();
+        rig.send_text(&key, &codex, text);
         streaming(rig, &key);
     };
     send(&mut rig, "[slow] first");
@@ -1571,22 +1518,10 @@ fn a_message_sent_while_a_turn_runs_steers_it_in_order() {
         let mut rig = rig("");
         let key = rig.key(driver.id(), "tab-a");
         let inst = instance(driver.id(), driver);
-        rig.chats
-            .send(
-                &key,
-                &inst,
-                1,
-                rig.guard("tab-a"),
-                say("[slow] first", None),
-            )
-            .unwrap();
+        rig.send_text(&key, &inst, "[slow] first");
         streaming(&mut rig, &key);
-        rig.chats
-            .send(&key, &inst, 1, rig.guard("tab-a"), say("second", None))
-            .unwrap();
-        rig.chats
-            .send(&key, &inst, 1, rig.guard("tab-a"), say("third", None))
-            .unwrap();
+        rig.send_text(&key, &inst, "second");
+        rig.send_text(&key, &inst, "third");
         let chat = rig.chats.get(&key).unwrap();
         assert_eq!(chat.queued(), ["second", "third"], "{driver:?}");
         assert_eq!(chat.status, Status::Stopping);
@@ -1893,19 +1828,9 @@ fn stop_with_a_waiting_steer_shows_it_unsent_and_new_chat_discards_it() {
     let mut rig = rig("");
     let key = rig.key("codex", "tab-a");
     let codex = instance("codex", Driver::Codex);
-    rig.chats
-        .send(
-            &key,
-            &codex,
-            1,
-            rig.guard("tab-a"),
-            say("[slow] first", None),
-        )
-        .unwrap();
+    rig.send_text(&key, &codex, "[slow] first");
     streaming(&mut rig, &key);
-    rig.chats
-        .send(&key, &codex, 1, rig.guard("tab-a"), say("steer", None))
-        .unwrap();
+    rig.send_text(&key, &codex, "steer");
     rig.chats.stop(&key);
     rig.settle(&key);
     let chat = rig.chats.get(&key).unwrap();
@@ -1921,25 +1846,9 @@ fn stop_with_a_waiting_steer_shows_it_unsent_and_new_chat_discards_it() {
         "a stopped steer never runs"
     );
     // New chat while a steer waits: nothing of it survives.
-    rig.chats
-        .send(
-            &key,
-            &codex,
-            1,
-            rig.guard("tab-a"),
-            say("[slow] again", None),
-        )
-        .unwrap();
+    rig.send_text(&key, &codex, "[slow] again");
     streaming(&mut rig, &key);
-    rig.chats
-        .send(
-            &key,
-            &codex,
-            1,
-            rig.guard("tab-a"),
-            say("lost with the chat", None),
-        )
-        .unwrap();
+    rig.send_text(&key, &codex, "lost with the chat");
     let pid = rig.chats.get(&key).unwrap().process_id().unwrap();
     rig.chats.discard(&key);
     assert!(gone(pid));
@@ -2041,13 +1950,9 @@ fn a_steer_before_the_provider_has_started_sends_only_the_steer() {
         let mut rig = rig("");
         let key = rig.key(driver.id(), "tab-a");
         let inst = instance(driver.id(), driver);
-        rig.chats
-            .send(&key, &inst, 1, rig.guard("tab-a"), say("first", None))
-            .unwrap();
+        rig.send_text(&key, &inst, "first");
         assert_eq!(rig.chats.get(&key).unwrap().status, Status::Starting);
-        rig.chats
-            .send(&key, &inst, 1, rig.guard("tab-a"), say("instead", None))
-            .unwrap();
+        rig.send_text(&key, &inst, "instead");
         rig.pump(|c| {
             c.get(&key)
                 .is_some_and(|c| c.queued().is_empty() && !c.busy())
@@ -2220,9 +2125,7 @@ fn desktop_launch_finds_node_for_the_npm_codex_shim() {
     let base = providers::double::npm(home);
     Arc::get_mut(&mut rig.chats.environment).unwrap().shell = Arc::new(ShellEnvironment::new(base));
     let key = rig.key("codex", "tab-a");
-    rig.chats
-        .send(&key, &codex, 1, rig.guard("tab-a"), say("hello", None))
-        .unwrap();
+    rig.send_text(&key, &codex, "hello");
     rig.settle(&key);
     assert_eq!(
         rig.last(&key),
@@ -2248,9 +2151,7 @@ fn missing_node_names_the_dependency_in_the_transcript() {
             ("TERM".into(), "xterm".into()),
         ]));
     let key = rig.key("codex", "tab-a");
-    rig.chats
-        .send(&key, &codex, 1, rig.guard("tab-a"), say("hello", None))
-        .unwrap();
+    rig.send_text(&key, &codex, "hello");
     rig.settle(&key);
     assert_eq!(
         rig.last(&key),
@@ -2535,9 +2436,7 @@ fn stop_save_provider_grant_ends_on_exit() {
     let mut rig = rig("");
     let key = rig.key("codex", "tab-a");
     let instance = instance("codex", Driver::Codex);
-    rig.chats
-        .send(&key, &instance, 1, rig.guard("tab-a"), say("one", None))
-        .unwrap();
+    rig.send_text(&key, &instance, "one");
     rig.settle(&key);
     let chat = rig.chats.get(&key).unwrap();
     let token = rig.chats.scopes.issue(chat.session_key()).unwrap();

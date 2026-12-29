@@ -128,10 +128,6 @@ export type IStagedArtifactValidations = v.InferOutput<typeof stagedArtifactVali
 export type ITypedStagedArtifact = v.InferOutput<typeof TYPED_STAGED_ARTIFACT_SCHEMA>;
 export type TBrowserStoreStagedArtifact = v.InferOutput<typeof browserStoreStagedArtifactSchema>;
 
-export function isBrowserStoreFileIdentity(value: unknown): value is IBrowserStoreFileIdentity {
-    return v.is(browserStoreFileIdentitySchema, value);
-}
-
 export function createBrowserStoreFileIdentity(
     documentRef: TDocumentRef,
     revisionToken: TDocumentRevisionToken,

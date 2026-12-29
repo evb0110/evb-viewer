@@ -35,8 +35,3 @@ export async function yieldToBrowser() {
         setTimeout(resolve, 0);
     });
 }
-
-export function resetBrowserYieldStateForTests() {
-    pendingTaskResolvers.length = 0;
-    taskChannel = undefined;
-}

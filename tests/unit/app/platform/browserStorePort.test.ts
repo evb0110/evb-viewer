@@ -19,18 +19,15 @@ class MockStoreWorker extends EventTarget {
         result?: unknown;
         error?: { name: string; message: string };
     } | null;
-    private readonly onPostMessage: ((request: TOpfsRequest) => void) | undefined;
 
     constructor(
         handler: (request: TOpfsRequest) => {
             result?: unknown;
             error?: { name: string; message: string };
         } | null,
-        onPostMessage?: (request: TOpfsRequest) => void,
     ) {
         super();
         this.handler = handler;
-        this.onPostMessage = onPostMessage;
     }
 
     postMessage(message: unknown) {
@@ -38,7 +35,6 @@ class MockStoreWorker extends EventTarget {
             return;
         }
         const request = message as TOpfsRequest;
-        this.onPostMessage?.(request);
         this.sent.push(request);
         const reply = this.handler(request);
         if (!reply) {

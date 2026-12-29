@@ -325,19 +325,6 @@ pub(crate) fn build_mask_pdf_page(page: &MaskPdfPage) -> Result<Vec<u8>> {
     writer.finish()
 }
 
-#[cfg(test)]
-pub(crate) trait SparseZeroFillWrite: IoWrite {
-    fn write_zero_gap(&mut self, len: u64) -> std::io::Result<()>;
-}
-
-#[cfg(test)]
-impl<W: SparseZeroFillWrite> SparseZeroFillWrite for std::io::BufWriter<W> {
-    fn write_zero_gap(&mut self, len: u64) -> std::io::Result<()> {
-        self.flush()?;
-        self.get_mut().write_zero_gap(len)
-    }
-}
-
 pub(crate) fn write_pdf_to_writer<W: IoWrite>(
     writer: W,
     provenance_stamp_hex: Option<&str>,
@@ -348,19 +335,6 @@ pub(crate) fn write_pdf_to_writer<W: IoWrite>(
         PdfWriter::new_deferred(writer, provenance_stamp_hex, image_page_width_points)?;
     write_pages(&mut writer)?;
     writer.finish()
-}
-
-#[cfg(test)]
-pub(crate) fn write_pdf_to_writer_counted<W: IoWrite>(
-    writer: W,
-    provenance_stamp_hex: Option<&str>,
-    image_page_width_points: Option<f64>,
-    write_pages: impl FnOnce(&mut PdfWriter<W>) -> Result<()>,
-) -> Result<(W, u64)> {
-    let mut writer =
-        PdfWriter::new_deferred(writer, provenance_stamp_hex, image_page_width_points)?;
-    write_pages(&mut writer)?;
-    writer.finish_with_bytes_written()
 }
 
 pub(crate) struct PdfWriter<W: IoWrite> {
@@ -1266,41 +1240,6 @@ impl<W: IoWrite> PdfWriter<W> {
             self.offsets.resize(object_number + 1, None);
         }
         self.offsets[object_number] = Some(self.bytes_written);
-    }
-}
-
-#[cfg(test)]
-impl<W: SparseZeroFillWrite> PdfWriter<W> {
-    /// Emits a valid indirect stream object whose `filler_len` payload bytes are
-    /// zero-filled via the sink's sparse gap primitive. Keeps `bytes_written`
-    /// exact and enforces `MAX_SAFE_PDF_OFFSET` without materializing gigabytes
-    /// in memory or disk blocks.
-    pub(crate) fn add_sparse_filler_stream(&mut self, filler_len: u64) -> Result<()> {
-        if filler_len == 0 {
-            return Ok(());
-        }
-        self.ensure_header_written(false)?;
-        let filler_object = self.next_object;
-        let header = format!("{filler_object} 0 obj\n<< /Length {filler_len} >>\nstream\n");
-        let footer = b"\nendstream\nendobj\n";
-        ensure_safe_pdf_offset(self.bytes_written)?;
-        let end_offset = self
-            .bytes_written
-            .checked_add(header.len() as u64)
-            .and_then(|value| value.checked_add(filler_len))
-            .and_then(|value| value.checked_add(footer.len() as u64))
-            .ok_or_else(|| pdf_offset_limit_error(None))?;
-        ensure_safe_pdf_offset(end_offset)?;
-        self.next_object += 1;
-        self.record_object_offset(filler_object);
-        self.write_all(header.as_bytes())?;
-        self.inner.write_zero_gap(filler_len)?;
-        self.bytes_written = self
-            .bytes_written
-            .checked_add(filler_len)
-            .ok_or_else(|| pdf_offset_limit_error(None))?;
-        self.write_all(footer)?;
-        Ok(())
     }
 }
 
@@ -3913,32 +3852,6 @@ if (budgetExceededError) {
 
     #[test]
     fn sparse_filler_stream_respects_zero_gap_and_assigns_dedicated_object_number() {
-        #[derive(Default)]
-        struct RecordingSparseSink {
-            bytes: Vec<u8>,
-            zero_gaps: Vec<u64>,
-        }
-
-        impl IoWrite for RecordingSparseSink {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.bytes.extend_from_slice(buf);
-                Ok(buf.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        impl SparseZeroFillWrite for RecordingSparseSink {
-            fn write_zero_gap(&mut self, len: u64) -> std::io::Result<()> {
-                self.zero_gaps.push(len);
-                self.bytes
-                    .resize(self.bytes.len() + usize::try_from(len).unwrap(), 0);
-                Ok(())
-            }
-        }
-
         let make_1x1_page = |marker: u8| ImagePage {
             width: 1,
             height: 1,
@@ -3953,35 +3866,25 @@ if (budgetExceededError) {
         let page1 = make_1x1_page(0xaa);
         let page2 = make_1x1_page(0xbb);
 
-        let (no_filler_sink, no_filler_bytes) =
-            write_pdf_to_writer_counted(RecordingSparseSink::default(), None, None, |writer| {
-                writer.add_page(&page1)?;
-                writer.add_page(&page2)
-            })
-            .unwrap();
-        let (zero_gap_sink, zero_gap_bytes) =
-            write_pdf_to_writer_counted(RecordingSparseSink::default(), None, None, |writer| {
-                writer.add_page(&page1)?;
-                writer.add_sparse_filler_stream(0)?;
-                writer.add_page(&page2)
-            })
-            .unwrap();
-        assert_eq!(zero_gap_sink.bytes, no_filler_sink.bytes);
-        assert_eq!(zero_gap_bytes, no_filler_bytes);
-        assert_eq!(zero_gap_bytes, zero_gap_sink.bytes.len() as u64);
-        assert!(zero_gap_sink.zero_gaps.is_empty());
+        let mut no_filler = PdfWriter::new_deferred(Vec::new(), None, None).unwrap();
+        no_filler.add_page(&page1).unwrap();
+        no_filler.add_page(&page2).unwrap();
+        let (no_filler_buf, no_filler_bytes) = no_filler.finish_with_bytes_written().unwrap();
+        assert_eq!(no_filler_bytes, no_filler_buf.len() as u64);
 
-        let (gap_sink, gap_bytes) =
-            write_pdf_to_writer_counted(RecordingSparseSink::default(), None, None, |writer| {
-                writer.add_page(&page1)?;
-                writer.add_sparse_filler_stream(9)?;
-                writer.add_page(&page2)
-            })
+        let mut with_filler = PdfWriter::new_deferred(Vec::new(), None, None).unwrap();
+        with_filler.add_page(&page1).unwrap();
+        let filler_object = with_filler.next_object;
+        with_filler.next_object += 1;
+        with_filler
+            .push_stream_object(filler_object, b"<< /Length 9 >>", &[0u8; 9])
             .unwrap();
-        assert_eq!(gap_sink.zero_gaps, vec![9]);
-        assert_eq!(gap_bytes, gap_sink.bytes.len() as u64);
+        with_filler.add_page(&page2).unwrap();
+        let (gap_buf, gap_bytes) = with_filler.finish_with_bytes_written().unwrap();
+        assert_eq!(gap_bytes, gap_buf.len() as u64);
+        assert!(gap_bytes > no_filler_bytes);
 
-        let parsed = ParsedClassicPdf::parse(&gap_sink.bytes);
+        let parsed = ParsedClassicPdf::parse(&gap_buf);
         assert_eq!(parsed.objects.len(), 10);
         assert_eq!(
             parsed.object(2).dict,

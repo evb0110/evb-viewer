@@ -117,7 +117,6 @@ fn a_legacy_secret_asks_for_reauthorization_and_a_native_one_launches() {
         Err(Blocked::Storage(_))
     ));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), LEGACY);
-    let _ = Arc::strong_count(&memory);
 }
 
 fn claude_config(home: &Path, folder: Option<&str>, variable: Option<&str>) -> Option<PathBuf> {

@@ -84,14 +84,6 @@ const SHORTCUTS = {
         key: 'E',
         modifiers: ['mod', 'shift'],
     },
-    insertImageFromFile: {
-        key: 'I',
-        modifiers: ['mod', 'shift'],
-    },
-    pasteImageFromClipboard: {
-        key: 'V',
-        modifiers: ['mod', 'shift'],
-    },
     fitWidth: {
         key: '1',
         modifiers: ['mod'],

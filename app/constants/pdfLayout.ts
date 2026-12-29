@@ -54,7 +54,6 @@ export interface INoteWindowLayoutConstants {
     readonly ACTIVE_Z_INDEX_SLOTS: number;
     readonly ANCHOR_Z_INDEX_BASE: number;
     readonly ANCHOR_Z_INDEX_SLOTS: number;
-    readonly MARKER_DRAG_TOOLTIP_RELEASE_MS: number;
 }
 
 export const NOTE_WINDOW: INoteWindowLayoutConstants = {
@@ -68,7 +67,6 @@ export const NOTE_WINDOW: INoteWindowLayoutConstants = {
     ACTIVE_Z_INDEX_SLOTS: 8,
     ANCHOR_Z_INDEX_BASE: 25,
     ANCHOR_Z_INDEX_SLOTS: 8,
-    MARKER_DRAG_TOOLTIP_RELEASE_MS: 80,
 };
 
 export function resolveNoteWindowAnchorZIndex(order: number) {

@@ -55,7 +55,6 @@ function setup() {
     store.replaceFromDocument([note], []);
     return {
         ledger,
-        history,
         store,
         note,
     };

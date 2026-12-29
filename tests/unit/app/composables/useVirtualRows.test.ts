@@ -126,9 +126,7 @@ describe('useVirtualRows', () => {
         return {
             api,
             container,
-            host,
             rowHeight,
-            source,
             publications: () => windowPublications,
             async scrollTo(top: number) {
                 container.scrollTop = top;

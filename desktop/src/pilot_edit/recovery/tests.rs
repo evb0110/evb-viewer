@@ -338,24 +338,14 @@ fn an_open_comment_on_a_saved_markup_reads_as_its_change_in_the_predecessor() {
     assert_eq!(payload["drafts"], json!([]));
     assert_eq!(payload["changedFields"], json!({"anno_u1": ["contents"]}));
     assert_eq!(payload["entities"][0]["contents"], "Typed over it");
-    let read = decode(&record, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let read = decode_square(&record, "tab");
     assert!(read.changed_fields.is_empty());
     assert_eq!(read.entities[0].fields["contents"], json!(committed));
     assert!(!read.entities[0].is_dirty());
     assert_eq!(only(&read.notes, "tab").text, "Typed over it");
     assert!(only(&read.notes, "tab").has_local_changes());
     // The predecessor took the comment as accepted, and this app takes it back as such.
-    let back = decode(
-        &rewritten_by_the_predecessor(&record),
-        &directory(),
-        &manifest(),
-        "tab",
-        |_| Some(square_page()),
-    )
-    .unwrap();
+    let back = decode_square(&rewritten_by_the_predecessor(&record), "tab");
     assert!(back.notes.is_empty());
     assert_eq!(back.entities[0].fields["contents"], "Typed over it");
     assert!(back.entities[0].is_dirty());
@@ -759,10 +749,7 @@ fn recover_notes(edits: &PilotEdit, parsed: Vec<Entity>) -> PilotEdit {
     let record = encode(edits, &NoteDrafts::new(), "book", 2)
         .unwrap()
         .unwrap();
-    let read = decode(&record, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let read = decode_square(&record, "tab");
     let mut restored = PilotEdit::new("unused.pdf".into(), None);
     restored.baseline = crate::pilot_edit::Baseline::Recovering;
     Arc::make_mut(&mut restored.history).recover(read.entities, read.changed_fields);
@@ -879,10 +866,7 @@ fn a_change_that_raced_with_a_save_binds_to_the_read_of_the_bytes() {
     for entity in entities.as_array_mut().unwrap() {
         entity["persistedRevision"] = json!(-1);
     }
-    let read = decode(&record, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let read = decode_square(&record, "tab");
     assert!(!read.unread);
     assert_eq!(read.entities.len(), 8);
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
@@ -926,10 +910,7 @@ fn every_note_open_in_the_predecessor_comes_back() {
     {
         draft.as_object_mut().unwrap().remove("ownerTabId");
     }
-    let read = decode(&record, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let read = decode_square(&record, "tab");
     assert!(!read.unread);
     assert!(read.late.is_empty());
     let mut texts: Vec<_> = read
@@ -980,10 +961,7 @@ const NEW: [&str; 4] = ["new-squiggly", "new-note", "new-arrow", "new-ink"];
 /// The real draft, captured over an earlier read than `bytes`, on them.
 fn on_a_later_read(mut record: Value, bytes: Vec<Entity>) -> PilotEdit {
     record["annotationRecovery"]["payload"]["annotationReadRevision"] = json!("1");
-    let read = decode(&record, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let read = decode_square(&record, "tab");
     assert!(read.unread, "a place may be of another page order");
     assert!(read.entities.is_empty() && read.notes.is_empty());
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
@@ -1214,13 +1192,18 @@ fn square_page() -> PageBox {
     }
 }
 
+#[track_caller]
+fn decode_square(record: &Value, tab: &str) -> Recovered {
+    decode(record, &directory(), &manifest(), tab, |_| {
+        Some(square_page())
+    })
+    .unwrap()
+}
+
 #[test]
 fn electron_m17_capture_replays_every_kind_onto_the_read_of_its_bytes() {
     let value = electron_m17();
-    let read = decode(&value, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let read = decode_square(&value, "tab");
     assert_eq!(read.entities.len(), 8);
     assert!(read.notes.is_empty());
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
@@ -1260,10 +1243,7 @@ fn electron_m17_capture_replays_every_kind_onto_the_read_of_its_bytes() {
         output["annotationRecovery"]["payload"]["changedFields"],
         value["annotationRecovery"]["payload"]["changedFields"]
     );
-    let replay = decode(&output, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let replay = decode_square(&output, "tab");
     let expected: Vec<Entity> = edits
         .history
         .annotations()
@@ -1566,10 +1546,7 @@ fn electron_editors_on_saved_annotations_reopen_with_their_text() {
         serde_json::from_str(include_str!("electron-m17-editors.json")).unwrap();
     record["annotationRecovery"]["workingCopyRef"] = json!(directory().join("document.pdf"));
     // The predecessor names no tab: the label and note both open in the claiming tab.
-    let unowned = decode(&record, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let unowned = decode_square(&record, "tab");
     assert!(!unowned.unread);
     assert_eq!(unowned.notes.values().count(), 2);
     assert_eq!(
@@ -1586,10 +1563,7 @@ fn electron_editors_on_saved_annotations_reopen_with_their_text() {
     let drafts = &mut record["annotationRecovery"]["payload"]["drafts"];
     drafts[0]["ownerTabId"] = json!("left");
     drafts[1]["ownerTabId"] = json!("right");
-    let read = decode(&record, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let read = decode_square(&record, "tab");
     assert_eq!(read.entities.len(), 2, "the sticky note and the stroke");
     assert_eq!(only(&read.notes, "left").text, "typing ܫܠܡܐ");
     assert!(only(&read.notes, "left").sticky_note());
@@ -1605,10 +1579,7 @@ fn electron_editors_on_saved_annotations_reopen_with_their_text() {
         record["annotationRecovery"]["payload"]["changedFields"]
     );
     assert_eq!(payload["drafts"].as_array().unwrap().len(), 2);
-    let replay = decode(&output, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let replay = decode_square(&output, "tab");
     assert_eq!(only(&replay.notes, "left").text, "typing ܫܠܡܐ");
     // Committing the reopened editor changes the saved note in place.
     let mut note = only(&replay.notes, "left").clone();
@@ -1635,10 +1606,7 @@ fn label_grips_recover_a_move_separately_from_the_saved_or_pending_box() {
         note.restyle_label("rect", moved.clone());
         let notes = NoteDrafts::from([("tab".into(), note)]);
         let record = encode(&edits, &notes, "book", 2).unwrap().unwrap();
-        let recovered = decode(&record, &directory(), &manifest(), "tab", |_| {
-            Some(square_page())
-        })
-        .unwrap();
+        let recovered = decode_square(&record, "tab");
         let draft = only(&recovered.notes, "tab");
         assert_eq!(draft.label_field("rect"), Some(&moved));
         assert!(draft.style_changed(base));
@@ -1672,10 +1640,7 @@ fn an_open_label_recovers_whether_it_still_grows_with_its_text() {
             note.grow_from(grows);
             let notes = NoteDrafts::from([("tab".into(), note)]);
             let record = encode(&edits, &notes, "book", 2).unwrap().unwrap();
-            let recovered = decode(&record, &directory(), &manifest(), "tab", |_| {
-                Some(square_page())
-            })
-            .unwrap();
+            let recovered = decode_square(&record, "tab");
             assert_eq!(recovered.entities.len(), usize::from(written));
             assert_eq!(
                 only(&recovered.notes, "tab").grows(),
@@ -1697,10 +1662,7 @@ fn an_open_label_keeps_its_style_in_v3_and_bad_paint_cannot_lose_text() {
     let notes = NoteDrafts::from([("tab".into(), note)]);
     let mut record = encode(&edits, &notes, "book", 2).unwrap().unwrap();
     let read = |record: &Value| {
-        let recovered = decode(record, &directory(), &manifest(), "tab", |_| {
-            Some(square_page())
-        })
-        .unwrap();
+        let recovered = decode_square(record, "tab");
         assert!(recovered.entities.is_empty());
         let draft = only(&recovered.notes, "tab");
         assert_eq!(draft.text, "Still typing");
@@ -2207,10 +2169,7 @@ fn reopened_unsaved_label_keeps_its_first_style_when_the_draft_paint_is_invalid(
         .unwrap()
         .unwrap();
     let read = |data: &Value| {
-        let read = decode(data, &directory(), &manifest(), "tab", |_| {
-            Some(square_page())
-        })
-        .unwrap();
+        let read = decode_square(data, "tab");
         assert_eq!(read.entities, [label.clone()]);
         let draft = read
             .notes
@@ -2245,10 +2204,7 @@ fn reopening_a_changed_saved_label_restores_the_unsaved_revision_over_the_pdf() 
     let data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2)
         .unwrap()
         .unwrap();
-    let read = decode(&data, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let read = decode_square(&data, "tab");
     assert_eq!(only(&read.notes, "tab").text, "Second");
     let mut restored = PilotEdit::new("unused.pdf".into(), None);
     Arc::make_mut(&mut restored.history).recover(read.entities, read.changed_fields);
@@ -2274,10 +2230,7 @@ fn a_changed_saved_label_recovers_the_open_editors_colour_and_size() {
     let data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2)
         .unwrap()
         .unwrap();
-    let read = decode(&data, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let read = decode_square(&data, "tab");
     let note = only(&read.notes, "tab");
     assert_eq!(note.text, "Second");
     assert_eq!(note.label_field("fontSize"), Some(&json!(19.)));
@@ -2343,24 +2296,14 @@ fn a_style_only_change_of_a_saved_label_is_named_and_cancels_to_the_file() {
         saved.persisted_revision
     );
     assert_eq!(payload["drafts"][0]["canonicalRevision"], shown);
-    let back = decode(
-        &rewritten_by_the_predecessor(&data),
-        &directory(),
-        &manifest(),
-        "tab",
-        |_| Some(square_page()),
-    )
-    .unwrap();
+    let back = decode_square(&rewritten_by_the_predecessor(&data), "tab");
     assert_eq!(back.entities[0].fields["color"], "#123456");
     assert_eq!(only(&back.notes, "tab").text, saved.fields["text"]);
     assert_eq!(
         only(&back.notes, "tab").label_field("color"),
         Some(&json!("#123456"))
     );
-    let read = decode(&data, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let read = decode_square(&data, "tab");
     assert!(read.entities.is_empty() && read.changed_fields.is_empty());
     assert_eq!(only(&read.notes, "tab").base.revision, saved.revision);
     let note = only(&read.notes, "tab");
@@ -2384,10 +2327,7 @@ fn a_style_only_change_of_a_saved_label_is_named_and_cancels_to_the_file() {
     ] {
         let mut data = data.clone();
         data["annotationRecovery"]["payload"]["entities"][0]["identity"][key] = damaged;
-        let read = decode(&data, &directory(), &manifest(), "tab", |_| {
-            Some(square_page())
-        })
-        .unwrap();
+        let read = decode_square(&data, "tab");
         assert!(read.unread);
         assert_eq!(read.entities[0].fields["color"], "#123456");
         assert_eq!(only(&read.notes, "tab").text, saved.fields["text"]);
@@ -2410,10 +2350,7 @@ fn unopened_style_on_saved_label_does_not_put_font_size_into_recovered_style_pat
     let data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2)
         .unwrap()
         .unwrap();
-    let read = decode(&data, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let read = decode_square(&data, "tab");
     let recovered = only(&read.notes, "tab");
     assert!(recovered.style.is_empty());
     assert!(!recovered.has_local_changes());
@@ -2433,10 +2370,7 @@ fn unopened_style_on_saved_label_does_not_put_font_size_into_recovered_style_pat
         .as_object_mut()
         .unwrap()
         .remove(DRAFT_STYLE);
-    let legacy_read = decode(&legacy_data, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let legacy_read = decode_square(&legacy_data, "tab");
     let mut legacy_draft = only(&legacy_read.notes, "tab").clone();
     file_rounded.reconcile_recovered_note(&mut legacy_draft, square_page());
     assert!(!legacy_draft.style_changed(file_rounded.get("anno_t1").unwrap()));
@@ -2495,10 +2429,7 @@ fn electron_reopened_saved_label_recovers_committed_style_and_open_text() {
     drafts[0]["canonicalRevision"] = json!(1);
     drafts[0]["text"] = json!("box still typing");
 
-    let read = decode(&record, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let read = decode_square(&record, "tab");
     let recovered_label = read
         .entities
         .iter()
@@ -2592,14 +2523,7 @@ fn text_typed_over_a_removed_annotation_outlives_the_way_back_to_electron() {
                 assert_eq!(electron["refused"], json!([]), "{case}");
 
                 // Back in this app the text is in the annotation or in its editor.
-                let read = decode(
-                    &electron["record"],
-                    &directory(),
-                    &manifest(),
-                    "left",
-                    |_| Some(square_page()),
-                )
-                .unwrap();
+                let read = decode_square(&electron["record"], "left");
                 assert!(!read.unread, "{case}");
                 let mut edits = PilotEdit::new("unused.pdf".into(), None);
                 edits.baseline = crate::pilot_edit::Baseline::Recovering;
@@ -2657,10 +2581,7 @@ fn deleted_saved_hosts_keep_their_drafts_in_old_and_new_records() {
                 payload["entities"][0]["deleted"] = json!(true);
                 payload["drafts"][0]["canonicalRevision"] = json!(baseline.revision);
             }
-            let read = decode(&value, &directory(), &manifest(), "left", |_| {
-                Some(square_page())
-            })
-            .unwrap();
+            let read = decode_square(&value, "left");
             assert_eq!(read.entities.len(), 1, "{id}, legacy={legacy}");
             assert!(read.entities[0].deleted);
             assert_eq!(read.entities[0].identity.id, id);
@@ -2714,10 +2635,7 @@ fn deleted_hosts_without_pending_tombstones_are_editor_only() {
     for (edits, draft) in [(&next, saved), (&original, fresh)] {
         let notes = NoteDrafts::from([("left".into(), draft.clone())]);
         let record = encode(edits, &notes, "book", 2).unwrap().unwrap();
-        let read = decode(&record, &directory(), &manifest(), "left", |_| {
-            Some(square_page())
-        })
-        .unwrap();
+        let read = decode_square(&record, "left");
         assert!(
             read.entities.is_empty(),
             "a removed host must not reappear in history"
@@ -2856,12 +2774,7 @@ fn sibling_cards_round_trip_through_one_editor_per_tab() {
         if deleted {
             edits.remove("anno_n1").unwrap();
         }
-        let read = |record: &Value| {
-            decode(record, &directory(), &manifest(), "tab", |_| {
-                Some(square_page())
-            })
-            .unwrap()
-        };
+        let read = |record: &Value| decode_square(record, "tab");
         let record = encode(&edits, &notes, "book", 2).unwrap().unwrap();
         let recovered = read(&record);
         assert!(!recovered.unread);
@@ -2915,10 +2828,7 @@ fn editor_only_recovery_never_overwrites_another_sticky_note() {
         if !matched {
             file.identity.pdf_ref = Some("7 0 R".into());
         }
-        let mut read = decode(&record, &directory(), &manifest(), "tab", |_| {
-            Some(square_page())
-        })
-        .unwrap();
+        let mut read = decode_square(&record, "tab");
         let mut restored = PilotEdit::new("unused.pdf".into(), None);
         restored.baseline = crate::pilot_edit::Baseline::Recovering;
         Arc::make_mut(&mut restored.history).recover(read.entities, read.changed_fields);
@@ -2962,10 +2872,7 @@ fn a_second_recovered_editor_copies_its_words_instead_of_changing_a_namesake() {
     let mut record: Value =
         serde_json::from_str(include_str!("electron-m17-editors.json")).unwrap();
     record["annotationRecovery"]["workingCopyRef"] = json!(directory().join("document.pdf"));
-    let mut read = decode(&record, &directory(), &manifest(), "tab", |_| {
-        Some(square_page())
-    })
-    .unwrap();
+    let mut read = decode_square(&record, "tab");
     defer_card(&mut read.notes, &mut read.late, "anno_n1");
     assert_eq!(only(&read.notes, "tab").text, "box edited");
     assert_eq!(read.late.len(), 1);
@@ -3018,10 +2925,7 @@ fn a_second_recovered_editor_updates_its_unsaved_or_displaced_note_once() {
         first.text = "first".into();
         let notes = NoteDrafts::from([("gone".into(), first), ("lost".into(), reopened)]);
         let record = encode(&edits, &notes, "book", 2).unwrap().unwrap();
-        let mut read = decode(&record, &directory(), &manifest(), "tab", |_| {
-            Some(square_page())
-        })
-        .unwrap();
+        let mut read = decode_square(&record, "tab");
         assert_eq!(read.notes.values().count(), 2);
         let mut restored = PilotEdit::new("unused.pdf".into(), None);
         restored.baseline = crate::pilot_edit::Baseline::Recovering;

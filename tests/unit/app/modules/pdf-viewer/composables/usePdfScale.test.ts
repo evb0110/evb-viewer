@@ -52,9 +52,6 @@ function createScaleComposable(options: {
     const currentPage = ref(options.currentPage ?? 1);
 
     return {
-        baseWidth,
-        baseHeight,
-        pageMetrics,
         currentPage,
         continuousScroll,
         equalizePageWidths,

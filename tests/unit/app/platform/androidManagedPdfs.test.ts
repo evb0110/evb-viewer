@@ -218,19 +218,11 @@ describe('Android managed PDF publication', () => {
             'content://media/external_primary/downloads/92',
             'content://media/external_primary/downloads/93',
         ];
-        const storedBytes = new Map<string, Uint8Array>();
         const port = Object.assign(new EventTarget(), {
             postMessage(data: ArrayBuffer) {
                 const frame = new Uint8Array(data);
                 const sep = frame.indexOf(10);
                 const key = new TextDecoder().decode(frame.subarray(0, sep));
-                const id = key.split(':')[0]!;
-                const prev = storedBytes.get(id) ?? new Uint8Array(0);
-                const chunk = frame.subarray(sep + 1);
-                const next = new Uint8Array(prev.length + chunk.length);
-                next.set(prev);
-                next.set(chunk, prev.length);
-                storedBytes.set(id, next);
                 port.dispatchEvent(new MessageEvent('message', { data: key }));
             },
         });

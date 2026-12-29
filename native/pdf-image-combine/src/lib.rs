@@ -1173,11 +1173,6 @@ fn open_single_page_spec_files(
     })
 }
 
-#[cfg(not(target_family = "wasm"))]
-#[cfg(test)]
-type PathLoadBudget<'a, 'b> = (&'a PipelineBudget, usize, &'b mut PageBytesReservation<'a>);
-
-#[cfg(target_family = "wasm")]
 #[cfg(test)]
 type PathLoadBudget<'a, 'b> = (&'a PipelineBudget, usize, &'b mut PageBytesReservation<'a>);
 
@@ -1693,7 +1688,6 @@ impl Error for PipelineCancelled {}
 struct BudgetState {
     open_fds: usize,
     active_bytes: u64,
-    #[cfg(not(target_family = "wasm"))]
     next_admit_seq: usize,
     exclusive_seq: Option<usize>,
     min_failed_seq: Option<usize>,
@@ -1702,7 +1696,6 @@ struct BudgetState {
     peak_in_flight_bytes: u64,
     active_reservations: usize,
     peak_concurrent_decodes: usize,
-    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     active_prepares: usize,
     peak_concurrent_prepares: usize,
     exclusive_admissions: usize,
@@ -1747,7 +1740,6 @@ pub(crate) struct PipelineBudget {
 
 #[cfg(not(target_family = "wasm"))]
 impl PipelineBudget {
-    #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pub(crate) fn new(max_open_fds: usize, max_in_flight_bytes: u64) -> Self {
         Self::new_with_exclusive_ceiling(max_open_fds, max_in_flight_bytes, None)
     }
@@ -1764,7 +1756,6 @@ impl PipelineBudget {
             state: Mutex::new(BudgetState {
                 open_fds: 0,
                 active_bytes: 0,
-                #[cfg(not(target_family = "wasm"))]
                 next_admit_seq: 0,
                 exclusive_seq: None,
                 min_failed_seq: None,
@@ -1787,7 +1778,6 @@ impl PipelineBudget {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn acquire_admit_turn(&self, seq: usize) -> Result<AdmitTurnGuard<'_>> {
         let mut state = self
             .state
@@ -1811,7 +1801,6 @@ impl PipelineBudget {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn release_admit_turn(&self, seq: usize) {
         let mut state = self
             .state

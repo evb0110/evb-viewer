@@ -278,7 +278,5 @@ export const usePdfSearchHighlight = (options: IUsePdfSearchHighlightOptions = {
         clearHighlights,
         highlightPage,
         getCurrentMatchRanges: (textLayerDiv: HTMLElement) => paintedLayers.get(textLayerDiv)?.result.currentMatchRanges ?? [],
-        HIGHLIGHT_CLASS,
-        HIGHLIGHT_CURRENT_CLASS,
     };
 };

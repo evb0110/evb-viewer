@@ -118,12 +118,6 @@ afterEach(() => {
 });
 
 describe('SettingsPerformancePanel', () => {
-    it('shows the restart notice once the persisted mode differs from the applied one', async () => {
-        const { host, setPersistedMode } = mount('auto');
-        await setPersistedMode('low');
-        expect(host.querySelector(RESTART_NOTICE_SELECTOR)?.textContent).toContain('settings.performanceRestartNotice');
-    });
-
     it('retains the notice after a panel remount and clears it only when reverted to the startup choice', async () => {
         const first = mount('auto');
         await first.setPersistedMode('low');

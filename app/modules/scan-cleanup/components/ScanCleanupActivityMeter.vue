@@ -34,11 +34,7 @@
                         class="scan-cleanup-activity-line"
                         :class="{ 'is-beside-notice': notice }"
                     >
-                        <span
-                            class="scan-cleanup-activity-detail"
-                            :class="{ 'is-notice': notice }"
-                            >{{ notice || detailText }}</span
-                        >
+                        <span class="scan-cleanup-activity-detail">{{ notice || detailText }}</span>
                         <!-- The dot travels with what it introduces, so a part that
                          wraps out of the line leaves nothing behind. -->
                         <span

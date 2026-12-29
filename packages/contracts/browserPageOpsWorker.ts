@@ -7,7 +7,6 @@ import { PDF_DECRYPT_PASSWORD_SCHEMA } from '@contracts/pdfDecryptSchemas';
 import { PDF_DECRYPT_OUTCOME_FORMAT, PDF_DECRYPT_OUTCOME_SCHEMA_VERSION } from '@contracts/pdfPageOpsWire.generated';
 import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
 import { PDF_APPEND_ADMISSION_SCHEMA } from '@contracts/pdfAppendAdmission';
-import type { ICropMargins } from '@contracts/shared';
 import { PAGE_GEOMETRY_SCHEMA } from '@contracts/decodePageGeometry';
 import { PDF_NATIVE_PAGE_GEOMETRY_PAGE_SCHEMA } from '@contracts/documentsPlatformFeatureNativePageSchemas';
 import { PDF_PRINT_LAYOUT_REPORT_SCHEMA } from '@contracts/documentsPlatformFeatureSchemas';
@@ -231,8 +230,6 @@ export { workerResultSchemas as BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS };
 export type {
     IBrowserPageOpsWorkerRequestMap,
     IBrowserPageOpsWorkerResultMap,
-    IBrowserPdfCatalog as IBrowserPdfCombineCatalog,
     IBrowserPdfConformanceFacts,
     TBrowserPageOpsWorkerRequestType,
-    ICropMargins,
 };

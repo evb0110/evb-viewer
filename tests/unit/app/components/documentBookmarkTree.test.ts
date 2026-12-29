@@ -111,7 +111,6 @@ async function mountTree(state: IBookmarkTreeHarnessState) {
     return {
         host,
         events,
-        unmount,
     };
 }
 

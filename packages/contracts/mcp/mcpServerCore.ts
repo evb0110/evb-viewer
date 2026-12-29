@@ -266,7 +266,6 @@ async function getTargetTabFromParams(params: unknown, options: IProcessMcpReque
     const snapshot = await options.getWorkspaceSnapshot(windowId);
     return {
         windowId,
-        snapshot,
         tab: getTargetTab(snapshot, getOptionalTabId(params), options.getDefaultTabId?.()),
     };
 }

@@ -232,12 +232,10 @@ async function installFolderFailureAcceptance(mode: string) {
     Reflect.set(window, 'showDirectoryPicker', async () => directory);
     const createWritable = FileSystemFileHandle.prototype.createWritable;
     const getFile = FileSystemFileHandle.prototype.getFile;
-    let failedHandleName: string | null = null;
     FileSystemFileHandle.prototype.createWritable = async function (options) {
         if (this.name !== 'document-pages-002.jpg') {
             return createWritable.call(this, options);
         }
-        failedHandleName = this.name;
         // Replace the claimed empty entry before refusing the writer. Removing
         // it inside abort() can race Chromium releasing the writer's lock.
         if (mode === 'replaced') {
@@ -335,7 +333,6 @@ async function installFolderFailureAcceptance(mode: string) {
                 failed,
                 retried: retry ? await readDirectoryImages(directory) : [],
                 retainedOutputs,
-                failedHandle: failedHandleName,
             };
             document.querySelector('#folder-failure-result')!.textContent = JSON.stringify(result);
             await browserDocumentStore.remove(source);

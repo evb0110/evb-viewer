@@ -1,5 +1,3 @@
-import { requirePageNumber } from '@contracts/pageNumbers';
-
 // IPC payloads are renderer-controlled. These ceilings are intentionally far
 // above legitimate document/UI sizes while keeping validation work and native
 // allocations bounded before any scan-cleanup operation starts.
@@ -49,13 +47,6 @@ export function decodeBoundedScanCleanupString(value: unknown, label: string, ma
         throw new Error(`invalid scan-cleanup ${label}`);
     }
     return value;
-}
-
-export function decodeScanCleanupPageNumber(value: unknown, label: string) {
-    if (!Number.isSafeInteger(value) || Number(value) < 1 || Number(value) > SCAN_CLEANUP_INPUT_MAX_PAGE_NUMBER) {
-        throw new Error(`invalid scan-cleanup ${label}`);
-    }
-    return requirePageNumber(Number(value));
 }
 
 export function consumeScanCleanupPages(budget: IScanCleanupInputBudget, count: number, label: string) {

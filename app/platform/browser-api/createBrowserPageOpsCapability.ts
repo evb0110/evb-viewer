@@ -223,7 +223,6 @@ async function runPageStructure(edit: TPageStructureEdit, sources: Blob[], outpu
     const data = output === null && result.output ? await blobToUint8Array(result.output) : undefined;
     return {
         pageCount: result.report.pageCount,
-        length: result.report.bytes,
         ...(data ? { data } : {}),
     };
 }

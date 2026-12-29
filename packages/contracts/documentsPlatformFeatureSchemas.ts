@@ -41,7 +41,6 @@ import { PDF_PAGE_LABEL_STYLE_VALUES } from '@contracts/pdfPageLabels';
 import { OPEN_FILE_RESULT_SCHEMA } from '@contracts/pdfOpenFileSchemas';
 import { PDF_VALIDATION_RESULT_SCHEMA } from '@contracts/pdfConformance';
 import { PDF_DATA_PRINT_OPTIONS_SCHEMA, PDF_PATH_PRINT_OPTIONS_SCHEMA } from '@contracts/pdfPathPrintOptions';
-import { PDF_VALIDATION_PATH_ARGS_SCHEMA } from '@contracts/pdfValidationPathArgs';
 import {
     PDF_REVISION_OPTIONS_SCHEMA,
     PDF_SAVE_AS_OPTIONS_SCHEMA,
@@ -626,7 +625,6 @@ const optimizeProgress = PDF_OPTIMIZE_PROGRESS_SCHEMA;
 const openBatchProgress = OPEN_BATCH_PROGRESS_SCHEMA;
 const nonNegativeIntegerSchema = nonNegativeInteger;
 
-const readPdfPageLabelRangesArgs = pdfPathSchema;
 const pdfOpeningPageResult = v.nullable(v.pipe(v.number(), v.safeInteger(), v.minValue(1)));
 
 export {
@@ -683,7 +681,6 @@ export {
     pdfOpeningPageResult,
     pdfPageLabelRangesResult,
     pdfPathArgs,
-    PDF_VALIDATION_PATH_ARGS_SCHEMA as pdfValidationPathArgs,
     pinDocumentRevisionArgs,
     prepareOptimizedCandidateArgs,
     printResultSchema as printResult,
@@ -691,7 +688,6 @@ export {
     printPdfPathArgs,
     readFileArgs,
     readFileRangeArgs,
-    readPdfPageLabelRangesArgs,
     recentFilesResult,
     releaseManagedHandleArgs,
     releasePinnedDocumentRevisionArgs,

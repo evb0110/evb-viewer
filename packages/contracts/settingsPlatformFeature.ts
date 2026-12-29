@@ -98,8 +98,6 @@ const voidResult = v.pipe(
     v.transform((): void => undefined),
 );
 
-export type TSettingsSavePatchSchema = v.InferOutput<typeof settingsPatchSchema>;
-
 export const SETTINGS_PLATFORM_FEATURE = definePlatformFeature({
     key: 'settings',
     required: {

@@ -471,7 +471,6 @@ interface ISearchConformanceGeometryCase {
 }
 
 interface ISearchConformanceCorpus {
-    spec: { offsetEncoding: string };
     cases: ISearchConformanceCase[];
     geometryCase: ISearchConformanceGeometryCase;
 }

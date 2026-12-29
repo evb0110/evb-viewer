@@ -399,11 +399,6 @@ async function buildSimdOracle(spec, { env = process.env, root = projectRoot } =
     };
 }
 
-/** @param {string} [root] @param {NodeJS.ProcessEnv} [env] */
-export async function computeScanPrimitivesSimdOracleIdentity(root = projectRoot, env = process.env) {
-    return computeSimdOracleIdentity(SCAN_PRIMITIVES_ORACLE_SPEC, root, env);
-}
-
 /** @param {string} [root] @param {{env?: NodeJS.ProcessEnv}} [options] */
 export async function readValidScanPrimitivesSimdOracleStage(root = projectRoot, options = {}) {
     return readValidSimdOracleStage(SCAN_PRIMITIVES_ORACLE_SPEC, root, options);

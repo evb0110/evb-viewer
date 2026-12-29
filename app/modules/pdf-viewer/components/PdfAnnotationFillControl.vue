@@ -2,10 +2,6 @@
     <div class="style-fill-control">
         <span
             class="style-fill-well"
-            :class="{
-                'is-empty': fillState === 'empty',
-                'is-mixed': fillState === 'mixed',
-            }"
             :data-fill-state="fillState"
         >
             <span

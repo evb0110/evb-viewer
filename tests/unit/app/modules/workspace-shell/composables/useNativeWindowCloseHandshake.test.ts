@@ -70,12 +70,10 @@ function createDocument(
     const slot = createPdfDocumentSessionSlot({ src: pdfSrc });
     const jobs: Array<{
         job: IPdfSourceJob;
-        source: TPdfSource | null;
     }> = [];
     let holdsRead = (_job: IPdfSourceJob) => false;
     // The PDF the view can plan a Save from: the last source it finished loading, gone once a newer one starts.
     let loaded: {
-        job: IPdfSourceJob;
         source: TPdfSource | null;
     } | null = null;
     const publish = (source: TPdfSource | null, intent: TPdfSourceJobIntent) => {
@@ -83,7 +81,6 @@ function createDocument(
         const job = slot.admit(intent);
         jobs.push({
             job,
-            source,
         });
         loaded = null;
         if (!holdsRead(job)) {
@@ -91,7 +88,6 @@ function createDocument(
                 if (!job.abort.signal.aborted) {
                     settlePdfSourceJob(job, { status: 'presented' });
                     loaded = {
-                        job,
                         source,
                     };
                 }
@@ -151,9 +147,6 @@ function createDocument(
     return {
         tabId,
         controller,
-        pdfSrc,
-        slot,
-        jobReleaser,
         jobs,
         publish,
         saves,
@@ -161,7 +154,6 @@ function createDocument(
             holdsRead = holds;
         },
         isLoaded: () => loaded !== null,
-        loadedSource: () => loaded?.source ?? null,
     };
 }
 

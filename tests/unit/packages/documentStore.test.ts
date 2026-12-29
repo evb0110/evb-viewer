@@ -618,7 +618,6 @@ describe('recovery after a crash', () => {
         setup: () => Promise<{
             base: IMemoryStore;
             id: string;
-            initial: IJourneyExpectation;
             publishedDestination: { path: string; text: string };
             originalDestination?: { path: string; text: string };
         }>;
@@ -720,7 +719,6 @@ describe('recovery after a crash', () => {
                 return {
                     base,
                     id,
-                    initial: { bytes: 'v1', drafts: { note: 'draft-1' }, dirty: true },
                     publishedDestination: { path: '/doc/paper.pdf', text: 'v1+edit+save' },
                 };
             },
@@ -758,7 +756,6 @@ describe('recovery after a crash', () => {
                 return {
                     base,
                     id,
-                    initial: { bytes: 'v1', drafts: undefined, dirty: false },
                     publishedDestination: { path: '/doc/paper.pdf', text: 'v2-rewritten' },
                 };
             },
@@ -824,7 +821,6 @@ describe('recovery after a crash', () => {
                 return {
                     base,
                     id,
-                    initial: { bytes: 'v1', drafts: { note: 'unsaved' }, dirty: true },
                     publishedDestination: { path: '/doc/copy.pdf', text: 'v1+save-as' },
                     originalDestination: { path: '/doc/original.pdf', text: 'v1' },
                 };
@@ -858,7 +854,6 @@ describe('recovery after a crash', () => {
                 return {
                     base,
                     id,
-                    initial: { bytes: 'v1', drafts: undefined, dirty: false },
                     publishedDestination: { path: '/doc/paper.pdf', text: 'v2-moved' },
                 };
             },

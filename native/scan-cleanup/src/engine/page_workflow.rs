@@ -1608,11 +1608,6 @@ mod moved_tests {
                 read_image_calls: std::sync::atomic::AtomicUsize::new(0),
             }
         }
-
-        fn reset_counts(&self) {
-            self.read_gray_calls.store(0, Ordering::SeqCst);
-            self.read_image_calls.store(0, Ordering::SeqCst);
-        }
     }
 
     impl PageRasterSource for CountingBytesSource {
@@ -1839,7 +1834,6 @@ mod moved_tests {
                 "{label} unexpected RGB decode count (expect_fast_return={expect_fast_return})"
             );
 
-            source.reset_counts();
             let incumbent =
                 render_page_with_fast_path(&source, make_request(), &AtomicBool::new(false), false)
                     .unwrap_or_else(|error| panic!("incumbent path failed for {label}: {error}"));

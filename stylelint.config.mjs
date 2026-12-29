@@ -311,8 +311,6 @@ export default {
                 'declaration-empty-line-before': null,
                 'custom-property-pattern': null,
                 'rule-empty-line-before': null,
-                'no-duplicate-selectors': null,
-                'no-descending-specificity': null,
             },
         },
         {

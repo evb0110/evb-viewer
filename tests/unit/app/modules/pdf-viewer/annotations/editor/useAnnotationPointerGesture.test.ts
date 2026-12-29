@@ -88,10 +88,8 @@ function createHarness(scopes: Set<ReturnType<typeof effectScope>>) {
         }),
     )!;
     return {
-        scope,
         surface,
         interaction,
-        selectedIds,
     };
 }
 

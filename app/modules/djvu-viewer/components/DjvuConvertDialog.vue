@@ -249,8 +249,6 @@ interface IDjvuConvertDialogEmits {
 
 interface IResolvedPreset {
     value: TDjvuConvertDialogPresetValue;
-    subsample: number;
-    pdfStrategy: TDjvuConvertDialogPdfStrategy;
     label: string;
     description: string;
     note?: string;
@@ -288,16 +286,12 @@ const presetSelection = computed({
 const recommendedPresets = computed<IResolvedPreset[]>(() => [
     {
         value: DJVU_COMPACT_SMALL_PRESET_VALUE,
-        subsample: 4,
-        pdfStrategy: 'compact-djvu-aware',
         label: t('djvu.convertDialog.compact'),
         description: t('djvu.convertDialog.quarterResolution'),
         note: t('djvu.convertDialog.sourceDetailCompactSizeNote'),
     },
     {
         value: DJVU_COMPACT_BALANCED_PRESET_VALUE,
-        subsample: 2,
-        pdfStrategy: 'compact-djvu-aware',
         label: t('djvu.convertDialog.sourceDetailCompact'),
         description: t('djvu.convertDialog.sourceDetailCompactDescription'),
         note: t('djvu.convertDialog.sourceDetailCompactSizeNote'),
@@ -305,8 +299,6 @@ const recommendedPresets = computed<IResolvedPreset[]>(() => [
     },
     {
         value: DJVU_COMPACT_ARCHIVAL_PRESET_VALUE,
-        subsample: 1,
-        pdfStrategy: 'compact-djvu-aware',
         label: t('djvu.convertDialog.fullQuality'),
         description: t('djvu.convertDialog.original'),
         note: t('djvu.convertDialog.sourceDetailCompactSizeNote'),
@@ -335,8 +327,6 @@ const advancedDirectPresets = computed<IResolvedPreset[]>(() => {
         const resultingDpi = estimate?.resultingDpi ?? resolveResultingDpi(subsample);
         return {
             value,
-            subsample,
-            pdfStrategy: 'direct' as const,
             label: estimate?.label ?? resolveEstimateLabel(subsample),
             description: estimate?.description ?? resolveEstimateDescription(subsample),
             isEstimateLoading: estimatesLoading.value && !estimate,

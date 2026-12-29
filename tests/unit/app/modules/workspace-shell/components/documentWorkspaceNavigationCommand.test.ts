@@ -217,7 +217,6 @@ function readToolbarNavigationTicket() {
 
 async function mountDocumentWorkspace(
     options: {
-        initialSurfaceMode?: 'reader' | 'scan-cleanup';
         pendingDocumentPath?: TDocumentRef;
         openSurfaceDocument?: TDocumentRef;
         /** Another tab views the document without a mounted workspace, as a hidden tab does. */
@@ -246,12 +245,6 @@ async function mountDocumentWorkspace(
     const documentView = documentSession.getView('tab-1')!;
     if (options.hiddenSecondView || options.linkedSecondView) {
         documentSession.addView('tab-2');
-    }
-    if (options.initialSurfaceMode) {
-        documentView.applyViewState({
-            ...documentView.viewState.value,
-            surfaceMode: options.initialSurfaceMode,
-        });
     }
     // An open whose views have not presented its document keeps the tab opening.
     const pendingPresentation = Promise.withResolvers<{ status: 'presented' }>();

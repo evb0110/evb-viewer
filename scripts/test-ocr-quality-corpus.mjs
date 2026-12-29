@@ -287,7 +287,6 @@ async function runEngineSinglePageCase({
 
 function aggregateQuality(samples) {
     const result = {
-        sampleCount: samples.length,
         faithful: {
             cerNumerator: 0,
             cerDenominator: 0,
@@ -527,12 +526,10 @@ function emittedRegions(words) {
                 text: word.text,
                 polygon,
                 centerY,
-                words: [word],
             });
             continue;
         }
         previous.text = `${previous.text} ${word.text}`;
-        previous.words.push(word);
         const right = Math.max(previous.polygon.x + previous.polygon.width, polygon.x + polygon.width);
         const bottom = Math.max(previous.polygon.y + previous.polygon.height, polygon.y + polygon.height);
         previous.polygon = {
@@ -577,7 +574,6 @@ function evaluatePageOutput(page, result, viewerText, searchablePdfText, transfo
         if (best && (best.geometry >= 0.05 || best.text >= 0.25)) {
             usedReferences.add(best.index);
             matches.push({
-                predicted,
                 referenceIndex: best.index,
                 geometry: best.geometry,
             });
@@ -1342,7 +1338,6 @@ async function probeNativeOcrExecutables() {
     } else {
         try {
             const info = await probeEvbEngineBinary(engineResolution.binaryPath);
-            executables['evb-engine'] = info;
             engineBinaryPath = engineResolution.binaryPath;
             engineProof = info;
             process.stdout.write(`OCR executable identity: ${JSON.stringify(info)}\n`);

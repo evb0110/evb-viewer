@@ -4,8 +4,6 @@ export interface IBoundedRasterDimensions {
     readonly width: number;
     readonly height: number;
     readonly pixels: number;
-    readonly requestedWidth: number;
-    readonly requestedHeight: number;
     readonly requestedPixels: number;
     readonly scale: number;
     readonly wasClamped: boolean;
@@ -48,8 +46,6 @@ export function resolveBoundedRasterDimensions(options: {
         width,
         height,
         pixels,
-        requestedWidth,
-        requestedHeight,
         requestedPixels,
         scale,
         wasClamped,

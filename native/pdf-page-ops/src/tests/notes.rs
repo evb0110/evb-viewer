@@ -1070,8 +1070,6 @@ fn appends_annotation_delete_as_incremental_revision() {
         &input_path,
         &output_path,
         &NativeMutationsFile {
-            updates: Vec::new(),
-            free_text_notes: Vec::new(),
             deletes: vec![AnnotationDelete {
                 page_index: 0,
                 object_number: Some(target_id.0),
@@ -1741,7 +1739,6 @@ fn appends_free_text_note_delete_by_stable_key_as_incremental_revision() {
         &pdf_path,
         &pdf_path,
         &NativeMutationsFile {
-            updates: Vec::new(),
             free_text_notes: vec![FreeTextNote {
                 create_only: false,
                 written_name: Default::default(),
@@ -1760,7 +1757,6 @@ fn appends_free_text_note_delete_by_stable_key_as_incremental_revision() {
                 created_at: Some(1781009077000),
                 open: false,
             }],
-            deletes: Vec::new(),
             ..NativeMutationsFile::default()
         },
         "D:20260609123456+03'00'",
@@ -1771,8 +1767,6 @@ fn appends_free_text_note_delete_by_stable_key_as_incremental_revision() {
         &pdf_path,
         &pdf_path,
         &NativeMutationsFile {
-            updates: Vec::new(),
-            free_text_notes: Vec::new(),
             deletes: vec![AnnotationDelete {
                 page_index: 0,
                 object_number: None,
@@ -1824,7 +1818,6 @@ fn appends_free_text_note_as_text_annotation_for_legacy_callers() {
         &input_path,
         &output_path,
         &NativeMutationsFile {
-            updates: Vec::new(),
             free_text_notes: vec![FreeTextNote {
                 create_only: false,
                 written_name: Default::default(),
@@ -1843,7 +1836,6 @@ fn appends_free_text_note_as_text_annotation_for_legacy_callers() {
                 created_at: Some(1781009077000),
                 open: false,
             }],
-            deletes: Vec::new(),
             ..NativeMutationsFile::default()
         },
         "D:20260609123456+03'00'",
@@ -3316,7 +3308,6 @@ fn repeated_free_text_note_append_updates_existing_named_note() {
         &pdf_path,
         &pdf_path,
         &NativeMutationsFile {
-            updates: Vec::new(),
             free_text_notes: vec![FreeTextNote {
                 create_only: false,
                 written_name: Default::default(),
@@ -3335,7 +3326,6 @@ fn repeated_free_text_note_append_updates_existing_named_note() {
                 created_at: None,
                 open: false,
             }],
-            deletes: Vec::new(),
             ..NativeMutationsFile::default()
         },
         "D:20260609123456+03'00'",

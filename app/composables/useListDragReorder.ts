@@ -27,7 +27,6 @@ export const useListDragReorder = (
     containerRef: Ref<HTMLElement | null>,
     rowSelector: string,
     onReorder: (fromIndex: number, toIndex: number) => void,
-    onDragStart?: (index: number) => void,
 ) => {
     const isDragging = ref(false);
     const dragIndex = ref(-1);
@@ -145,7 +144,6 @@ export const useListDragReorder = (
                 return;
             }
             isDragging.value = true;
-            onDragStart?.(dragIndex.value);
             document.body.style.cursor = 'grabbing';
         }
 

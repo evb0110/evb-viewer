@@ -16,19 +16,8 @@ function getSelectionRange<T extends string | number>(id: T, allIds: T[], anchor
     return allIds.slice(start, end + 1);
 }
 
-function toggleIdInSelection<T extends string | number>(selectedIds: Set<T>, id: T) {
-    const next = new Set(selectedIds);
-    if (next.has(id)) {
-        next.delete(id);
-    } else {
-        next.add(id);
-    }
-    return next;
-}
-
 interface IMultiSelectionToggleOptions<T> {
     shift?: boolean;
-    meta?: boolean;
     fallbackAnchor?: T | null;
 }
 
@@ -46,12 +35,6 @@ export const useMultiSelection = <T extends string | number>() => {
             return;
         }
 
-        if (opts.meta) {
-            selected.value = toggleIdInSelection(selected.value, id);
-            anchor.value = id;
-            return;
-        }
-
         selected.value = new Set<T>([id]);
         anchor.value = id;
     }
@@ -61,15 +44,10 @@ export const useMultiSelection = <T extends string | number>() => {
         anchor.value = null;
     }
 
-    function isSelected(id: T) {
-        return selected.value.has(id);
-    }
-
     return {
         selected,
         anchor,
         toggle,
         clear,
-        isSelected,
     };
 };

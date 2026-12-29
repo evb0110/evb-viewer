@@ -266,10 +266,8 @@ export async function seedClosedWindowDraft(port: IStorePort, options: ISeedClos
 }
 
 export interface IBrowserRecoveryWindow {
-    readonly windowId: string;
     claimWorkspaceCheckpoint: () => Promise<IWorkspaceCheckpoint | null>;
     claimDirect: (windowId?: string, inheritedWindowId?: string | null) => Promise<IWorkspaceCheckpoint | null>;
-    acknowledge: () => Promise<void>;
     close: () => Promise<void>;
 }
 
@@ -384,16 +382,8 @@ export function createBrowserRecoveryCluster(): IBrowserRecoveryCluster {
             tabsApi.getBrowserWindowId();
         }
         const win: IBrowserRecoveryWindow = {
-            windowId,
             claimWorkspaceCheckpoint: async () => (await tabsApi?.browserWindowTabsCapability.claimWorkspaceCheckpoint?.()) ?? null,
             claimDirect: (id = windowId, inheritedWindowId = null) => recoveryApi.claimBrowserWorkspaceCheckpoint(id, inheritedWindowId),
-            acknowledge: async () => {
-                if (tabsApi?.browserWindowTabsCapability.acknowledgeWorkspaceCheckpoint) {
-                    await tabsApi.browserWindowTabsCapability.acknowledgeWorkspaceCheckpoint();
-                } else {
-                    await recoveryApi.acknowledgeBrowserWorkspaceCheckpoint(windowId);
-                }
-            },
             close: async () => {
                 await Promise.all(browserDocumentStore.openEntries().map((entry) => entry.doc?.close()));
                 await recoveryApi.acknowledgeBrowserWorkspaceCheckpoint(windowId);

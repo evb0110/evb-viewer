@@ -2244,10 +2244,6 @@ def ownership_artifact_masks(
     ink_path = stem.with_name(f"{stem.name}-mask.pbm")
     bilevel_path = stem.with_suffix(".pbm")
     picture_path = stem.with_name(f"{stem.name}-picture-mask.pbm")
-    background_paths = [
-        stem.with_name(f"{stem.name}-background.png"),
-        stem.with_name(f"{stem.name}-background.ppm"),
-    ]
 
     if tone_path.is_file():
         with Image.open(tone_path) as image:

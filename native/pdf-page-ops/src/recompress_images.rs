@@ -1751,7 +1751,6 @@ mod tests {
         let other_image = add_jpeg_image(&mut document);
         // Build a 6-Form chain ending at hidden_image inside a Stamp annotation.
         let mut current = hidden_image;
-        let mut chain = Vec::new();
         for _ in 0..6 {
             let form = document.add_object(Stream::new(
                 dictionary! {
@@ -1762,7 +1761,6 @@ mod tests {
                 },
                 b"/Next Do\n".to_vec(),
             ));
-            chain.push(form);
             current = form;
         }
         let annot = document.add_object(dictionary! {

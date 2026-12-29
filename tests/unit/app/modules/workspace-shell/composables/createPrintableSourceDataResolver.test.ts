@@ -155,8 +155,6 @@ function createResolverHarness(
         createPrintableSourcePath,
         createPrintableSourceBlob,
         hasPendingUnsavedChanges,
-        pdfViewerRef,
-        getSourcePdfData,
     };
 }
 

@@ -13,7 +13,6 @@ Run from this directory, then encode with jbig2enc and OpenJPEG:
 The masks draw desktop's ink-prior parity pages (scanCleanupPipeline.test.ts):
 thick 8x6 glyph blocks, and thin 12x2 strokes for the outlier pages.
 """
-import sys
 W = H = 300
 BW = BH = 150
 

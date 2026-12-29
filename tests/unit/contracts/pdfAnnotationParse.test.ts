@@ -59,10 +59,6 @@ describe('PDF annotation parse IPC contracts', () => {
         };
         const decode = (entry: typeof textBox) =>
             decodeEntries({
-                offset: 0,
-                nextOffset: null,
-                byteLength: 0,
-                done: true,
                 entries: [entry],
             });
         expect(decode(textBox).entries[0]).toMatchObject({
@@ -233,10 +229,6 @@ describe('PDF annotation parse IPC contracts', () => {
         expect(() => workingCopyParseCodec.decodeArgs(['/tmp/document.pdf', {}])).toThrow(/invalid document revision options/iu);
         expect(() =>
             decodeEntries({
-                offset: 0,
-                nextOffset: null,
-                byteLength: 0,
-                done: true,
                 entries: [
                     {
                         kind: 'text-box',
@@ -263,10 +255,6 @@ describe('PDF annotation parse IPC contracts', () => {
         ).toThrow(/normalized page bounds/iu);
         expect(() =>
             decodeEntries({
-                offset: 0,
-                nextOffset: null,
-                byteLength: 0,
-                done: true,
                 entries: [
                     {
                         kind: 'foreign',

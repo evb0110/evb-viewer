@@ -2530,7 +2530,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         getCommittedAnnotationInput: (pageNumber: TPageNumber) => pageResources.get(pageNumber).shown?.render.annotationInput,
         isNativeTextBoxAppearance: pageResources.isNativeTextBoxAppearance,
         isPageRenderFailed,
-        handlePageRenderStall,
     };
 };
 export type TPdfRenderingSession = ReturnType<typeof createPdfRenderingSession>;

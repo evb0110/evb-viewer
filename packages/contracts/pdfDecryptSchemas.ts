@@ -34,6 +34,5 @@ export type TPdfDecryptOutcome = v.InferOutput<typeof PDF_DECRYPT_OUTCOME_SCHEMA
 export type TPdfDecryptFailureOutcome = Extract<TPdfDecryptOutcome, 'needs-password' | 'unsupported-encryption'>;
 
 export const isPdfDecryptPassword = (value: unknown): value is string => v.is(PDF_DECRYPT_PASSWORD_SCHEMA, value);
-export const isPdfDecryptOutcome = (value: unknown): value is TPdfDecryptOutcome => v.is(PDF_DECRYPT_OUTCOME_SCHEMA, value);
 export const isPdfDecryptRequest = (value: unknown): value is IPdfDecryptRequest => v.is(PDF_DECRYPT_REQUEST_SCHEMA, value);
 export const isPdfDecryptResult = (value: unknown): value is IPdfDecryptResult => v.is(PDF_DECRYPT_RESULT_SCHEMA, value);

@@ -9,22 +9,22 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const MODIFIED_AT: &str = "D:20261202000000Z";
+pub(super) const MODIFIED_AT: &str = "D:20261202000000Z";
 
 static NEXT_TEMP_ID: AtomicUsize = AtomicUsize::new(1);
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new(prefix: &str) -> Self {
+    pub(super) fn new(prefix: &str) -> Self {
         let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
         let dir =
-            std::env::temp_dir().join(format!("evb-ws13a-{prefix}-{}-{id}", std::process::id()));
+            std::env::temp_dir().join(format!("evb-ws13-{prefix}-{}-{id}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         Self(dir)
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(super) fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 }
@@ -35,7 +35,7 @@ impl Drop for TempDir {
     }
 }
 
-fn parse_annotations(pdf: &Path, sidecar: &Path) -> Vec<Value> {
+pub(super) fn parse_annotations(pdf: &Path, sidecar: &Path) -> Vec<Value> {
     assert!(requests::run(
         Op::ParseAnnotationsToSink,
         &[pdf],
@@ -58,7 +58,7 @@ fn parse_annotations(pdf: &Path, sidecar: &Path) -> Vec<Value> {
         .collect()
 }
 
-fn print_layout(input: &Path, output: &Path, orientation: &str) {
+pub(super) fn print_layout(input: &Path, output: &Path, orientation: &str) {
     assert!(requests::run(
         Op::PrintLayoutFile,
         &[input],
@@ -100,7 +100,7 @@ fn pdffonts(pdf: &Path) -> Vec<String> {
         .collect()
 }
 
-fn pdftotext(pdf: &Path) -> String {
+pub(super) fn pdftotext(pdf: &Path) -> String {
     let output = Command::new(external_tool::tool_path(
         "PDFTOTEXT_PATH",
         "poppler",
@@ -118,12 +118,12 @@ fn pdftotext(pdf: &Path) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-struct PpmStats {
-    bbox: (usize, usize, usize, usize),
-    colors: BTreeSet<(u8, u8, u8)>,
+pub(super) struct PpmStats {
+    pub(super) bbox: (usize, usize, usize, usize),
+    pub(super) colors: BTreeSet<(u8, u8, u8)>,
 }
 
-fn render_ppm_stats(pdf: &Path) -> PpmStats {
+pub(super) fn render_ppm_stats(pdf: &Path) -> PpmStats {
     let output = Command::new(external_tool::tool_path(
         "PDFTOPPM_PATH",
         "poppler",

@@ -27,7 +27,6 @@ export const SCAN_CLEANUP_STAMP_SCHEMA_VERSION_V1 = 1 as const;
 export const SCAN_CLEANUP_STAMP_SCHEMA_ID_V1 = 'urn:evb:scan-cleanup:stamp:v1';
 export const SCAN_CLEANUP_STAMP_SCHEMA_VERSION = 2 as const;
 export const SCAN_CLEANUP_STAMP_SCHEMA_ID = 'urn:evb:scan-cleanup:stamp:v2';
-export const SCAN_CLEANUP_CORE_BUILD_ID = 'evb-viewer-scan-cleanup-core-v1';
 export const SCAN_CLEANUP_GIT_SHA_HEX_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
 export type TScanCleanupQualityPath = 'raster' | 'preserved-source';
@@ -155,11 +154,9 @@ const stampShapeSchema = v.variant('schemaVersion', [
 ]);
 
 export type TScanCleanupProvenanceStamp = v.InferOutput<typeof stampShapeSchema>;
-export type IScanCleanupProvenanceStamp = TScanCleanupProvenanceStamp;
 export type TScanCleanupStampBuildIds = TScanCleanupProvenanceStamp['buildIds'];
 type IScanCleanupStampBuildIdsV1 = Extract<TScanCleanupStampBuildIds, { coreSchemaId: typeof SCAN_CLEANUP_STAMP_SCHEMA_ID_V1 }>;
 export type IScanCleanupStampEffectiveOptionsRecord = TScanCleanupProvenanceStamp['effectiveOptions']['perSourcePage'][number];
-export type IScanCleanupStampPagePlanDigest = TScanCleanupProvenanceStamp['pagePlanDigests'][number];
 
 export const SCAN_CLEANUP_PROVENANCE_STAMP_SCHEMA = v.pipe(
     stampShapeSchema,

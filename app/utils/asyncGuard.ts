@@ -9,7 +9,6 @@ export interface IGuardAsyncOptions {
     scope: string;
     message: string;
     signal?: AbortSignal;
-    onError?: (error: unknown) => void;
 }
 
 function isErrorWithName(error: unknown, name: string) {
@@ -31,18 +30,6 @@ function isExpectedCancellation(error: unknown, options: IGuardAsyncOptions) {
     }
 
     return false;
-}
-
-function runGuardAsyncErrorHandler(error: unknown, options: IGuardAsyncOptions) {
-    if (!options.onError) {
-        return;
-    }
-
-    try {
-        options.onError(error);
-    } catch (onErrorError) {
-        BrowserLogger.debug(options.scope, 'Async guard onError handler failed', onErrorError);
-    }
 }
 
 function logGuardAsyncError(error: unknown, options: IGuardAsyncOptions) {
@@ -79,7 +66,6 @@ function logGuardAsyncError(error: unknown, options: IGuardAsyncOptions) {
 
 export function guardAsync(promise: Promise<unknown>, options: IGuardAsyncOptions) {
     void promise.catch((error) => {
-        runGuardAsyncErrorHandler(error, options);
         logGuardAsyncError(error, options);
     });
 }
@@ -88,7 +74,6 @@ export function runGuardedTask(task: () => Promise<unknown>, options: IGuardAsyn
     try {
         guardAsync(task(), options);
     } catch (error) {
-        runGuardAsyncErrorHandler(error, options);
         logGuardAsyncError(error, options);
     }
 }
@@ -99,7 +84,6 @@ export function runDetached(task: () => Promise<unknown>, options: IGuardAsyncOp
     try {
         pending = task();
     } catch (error) {
-        runGuardAsyncErrorHandler(error, options);
         logGuardAsyncError(error, options);
         return Promise.resolve();
     }
@@ -107,7 +91,6 @@ export function runDetached(task: () => Promise<unknown>, options: IGuardAsyncOp
     return pending.then(
         () => undefined,
         (error) => {
-            runGuardAsyncErrorHandler(error, options);
             logGuardAsyncError(error, options);
         },
     );

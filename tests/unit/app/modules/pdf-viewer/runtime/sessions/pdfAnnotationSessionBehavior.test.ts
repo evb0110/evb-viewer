@@ -53,10 +53,7 @@ function writerParseResult(): IPdfAnnotationParseResult {
     };
 }
 
-function commitOptions(
-    store: AnnotationStore,
-    overrides: Partial<ICommitPdfAnnotationParseToStoreOptions> = {},
-): ICommitPdfAnnotationParseToStoreOptions {
+function commitOptions(store: AnnotationStore): ICommitPdfAnnotationParseToStoreOptions {
     return {
         result: writerParseResult(),
         isTransitionCurrent: () => true,
@@ -64,7 +61,6 @@ function commitOptions(
         currentStore: store,
         expectedRevisionToken: revisionToken,
         currentRevisionToken: revisionToken,
-        ...overrides,
     };
 }
 

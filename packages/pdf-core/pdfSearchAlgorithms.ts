@@ -42,7 +42,6 @@ export interface ISearchablePageTextSerializer {
     appendItem(item: Pick<ISearchablePageTextItem, 'text' | 'separatorAfter'>): {
         rawStart: number;
         leadingSpace: 0 | 1;
-        rawEnd: number;
     };
     readonly rawLength: number;
     finishRaw(): string;
@@ -104,7 +103,6 @@ export function createSearchablePageTextSerializer(): ISearchablePageTextSeriali
             return {
                 rawStart,
                 leadingSpace,
-                rawEnd: rawLength,
             };
         },
         get rawLength() {

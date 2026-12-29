@@ -489,8 +489,6 @@ pub(crate) fn verify_decode(
             ltp ^= coder.decode_u16(contexts, TPGD_CONTEXT) != 0;
         }
         let cur_slot = y % 3;
-        let above1_slot = (y + 2) % 3;
-        let above0_slot = (y + 1) % 3;
         let (r0, rest) = ring.split_at_mut(1);
         let (r1, r2) = rest.split_at_mut(1);
         let (current, above0, above1): (&mut [u8], &[u8], &[u8]) = match cur_slot {
@@ -498,7 +496,6 @@ pub(crate) fn verify_decode(
             1 => (&mut r1[0], &r2[0], &r0[0]),
             _ => (&mut r2[0], &r0[0], &r1[0]),
         };
-        let _ = (above0_slot, above1_slot);
         if ltp {
             if y > 0 {
                 current.copy_from_slice(above1);

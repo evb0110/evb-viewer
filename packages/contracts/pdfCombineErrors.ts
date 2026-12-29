@@ -23,7 +23,3 @@ export class PdfCombineCapabilityError extends Error {
         this.operation = options.operation;
     }
 }
-
-export function isPdfCombineCapabilityError(error: unknown): error is PdfCombineCapabilityError {
-    return error instanceof PdfCombineCapabilityError;
-}

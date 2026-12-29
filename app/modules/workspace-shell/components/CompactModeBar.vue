@@ -138,10 +138,6 @@ function selectReviewPane(value: string) {
     color: var(--app-text-muted);
 }
 
-.compact-mode-bar button[aria-pressed='true'] {
-    background: var(--app-choice-selected-bg);
-}
-
 .compact-mode-exit {
     color: var(--app-primary);
     font-weight: var(--app-font-weight-semibold);

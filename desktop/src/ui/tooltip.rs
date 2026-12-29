@@ -40,19 +40,16 @@ struct TooltipState {
 impl Global for TooltipState {}
 
 /// Hides active tooltips in `cx` (called on Escape, press, or scroll).
-#[allow(dead_code)]
 pub fn dismiss_active_tooltips(cx: &mut App) {
     cx.default_global::<TooltipState>().dismissed = true;
 }
 
 /// Re-arms tooltips in `cx` when pointer hover or keyboard focus moves to a new target.
-#[allow(dead_code)]
 pub fn arm_tooltips(cx: &mut App) {
     cx.default_global::<TooltipState>().dismissed = false;
 }
 
 /// Whether tooltips are currently suppressed by Escape/press dismissal in `cx`.
-#[allow(dead_code)]
 pub fn is_dismissed(cx: &App) -> bool {
     cx.try_global::<TooltipState>()
         .is_some_and(|state| state.dismissed)
@@ -354,7 +351,6 @@ impl<E: StatefulInteractiveElement + ParentElement + Sized> TooltipExt for E {}
 
 /// Renders a keyboard-focus tooltip anchored cleanly beneath `bounds`, clamped
 /// inside the window, suppressed while any menu is open or dismissed.
-#[allow(dead_code)]
 pub fn focus_tooltip_overlay(
     label: SharedString,
     shortcut: SharedString,

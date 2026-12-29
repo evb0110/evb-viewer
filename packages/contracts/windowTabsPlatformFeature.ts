@@ -194,7 +194,6 @@ export type TRendererStartupPhase =
           reason: 'load-failed' | 'renderer-gone' | 'timed-out';
       };
 export type TRendererStartupFailure = Extract<TRendererStartupPhase, { phase: 'failed' }>;
-export type TRendererStartupFailureReason = TRendererStartupFailure['reason'];
 
 export function decodeRendererStartupPhase(value: unknown): TRendererReportedStartupPhase | null {
     const result = v.safeParse(rendererStartupPhaseSchema, value);
@@ -206,10 +205,6 @@ interface IWindowTabsLifecycleCapability {
     browserRecovery?: IBrowserWorkspaceRecoveryCapability;
 }
 
-export type IWindowTabsApi = Pick<
-    TFeatureCapability<typeof WINDOW_TABS_PLATFORM_FEATURE>,
-    'transfer' | 'transferAck' | 'listTargetWindows' | 'onIncomingTransfer' | 'onWindowAction'
->;
 export type IWindowTabsCapability = TFeatureCapability<typeof WINDOW_TABS_PLATFORM_FEATURE> & IWindowTabsLifecycleCapability;
 export type IWindowTabsInvokeMap = TFeatureInvokeMap<typeof WINDOW_TABS_PLATFORM_FEATURE>;
 export type IWindowTabsEventMap = TFeatureEventMap<typeof WINDOW_TABS_PLATFORM_FEATURE>;

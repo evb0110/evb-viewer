@@ -11,7 +11,6 @@ export interface IRuntimeErrorReport {
     technicalDetails?: string | undefined;
     source: string;
     count: number;
-    occurredAt: number;
     failure: IFailureReceipt | null;
     pendingDiagnostic?: ILiveDiagnosticLease | undefined;
 }
@@ -55,7 +54,6 @@ export const useRuntimeErrorReports = () => {
                     ...existing,
                     ...retainedReport,
                     count: existing.count + 1,
-                    occurredAt: Date.now(),
                 },
                 ...reports.value.filter((candidate) => candidate.id !== report.id),
             ].slice(0, 6);
@@ -135,7 +133,6 @@ export const useRuntimeErrorReports = () => {
             technicalDetails: presentation.technicalDetails,
             source: presentation.failure.code,
             count: 1,
-            occurredAt: Date.now(),
             failure: presentation.failure,
             pendingDiagnostic: presentation.pendingDiagnostic,
         });

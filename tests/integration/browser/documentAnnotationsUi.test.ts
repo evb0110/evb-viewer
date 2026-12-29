@@ -117,14 +117,12 @@ describe('browser document lifecycle UI', () => {
             await page.addInitScript((message: string) => {
                 const held: Array<() => void> = [];
                 const responses: Array<{
-                    id: unknown;
                     type: unknown;
                     ok: unknown;
                 }> = [];
                 const state = {
                     armed: false,
                     appearances: 0,
-                    failures: 0,
                     held,
                     responses,
                 };
@@ -149,7 +147,6 @@ describe('browser document lifecycle UI', () => {
                                 return;
                             }
                             responses.push({
-                                id: appearanceId,
                                 type: 'textBoxAppearance',
                                 ok: responseType === 'result',
                             });
@@ -171,7 +168,6 @@ describe('browser document lifecycle UI', () => {
                                 if (state.armed) {
                                     state.armed = false;
                                     held.push(() => {
-                                        state.failures += 1;
                                         worker.dispatchEvent(
                                             new MessageEvent('message', {
                                                 data: {

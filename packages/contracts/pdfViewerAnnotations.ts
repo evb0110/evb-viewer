@@ -139,6 +139,4 @@ export const PDF_VIEWER_ANNOTATIONS_SCHEMA = v.strictObject({
     nextIndex: v.exactOptional(PDF_VIEWER_ANNOTATION_INDEX_SCHEMA),
 });
 
-export type TPdfViewerAnnotationIntent = v.InferOutput<typeof PDF_VIEWER_ANNOTATION_INTENT_SCHEMA>;
 export type TPdfViewerAnnotation = v.InferOutput<typeof PDF_VIEWER_ANNOTATION_SCHEMA>;
-export type TPdfViewerAnnotations = v.InferOutput<typeof PDF_VIEWER_ANNOTATIONS_SCHEMA>;

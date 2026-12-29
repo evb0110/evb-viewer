@@ -222,7 +222,6 @@ impl Dialog {
     }
 
     /// Show or hide the hairline border below the header (default on).
-    #[allow(dead_code)]
     pub fn header_border(mut self, show: bool) -> Self {
         self.header_border = show;
         self
@@ -230,7 +229,6 @@ impl Dialog {
 
     /// Reserve a balanced scrollbar gutter on the dialog's inline edges (default on).
     /// Set to `false` for dialogs matching Stable's `scrollbar-gutter: auto` (`OcrPopup.vue`).
-    #[allow(dead_code)]
     pub fn scrollbar_gutter(mut self, show: bool) -> Self {
         self.scrollbar_gutter = show;
         self
@@ -238,28 +236,24 @@ impl Dialog {
 
     /// Override the body's top and bottom padding before UI scale (e.g. `(0.0, SPACE_3XL)`
     /// for dialogs whose first child draws its own top hairline).
-    #[allow(dead_code)]
     pub fn body_vertical_padding(mut self, top: f32, bottom: f32) -> Self {
         self.body_vertical_padding = Some((top, bottom));
         self
     }
 
     /// Override the header description font size before UI scale (default `FONT_SIZE_SM`).
-    #[allow(dead_code)]
     pub fn description_size(mut self, size: f32) -> Self {
         self.description_size = Some(size);
         self
     }
 
     /// Fill the covered view edge-to-edge, as Stable's modals do in its compact shell.
-    #[allow(dead_code)]
     pub fn fullscreen(mut self, fullscreen: bool) -> Self {
         self.fullscreen = fullscreen;
         self
     }
 
     /// Optional status or accessory element placed on the leading edge of the footer.
-    #[allow(dead_code)]
     pub fn footer_leading(mut self, element: impl IntoElement) -> Self {
         self.footer_leading = Some(element.into_any_element());
         self
@@ -313,7 +307,6 @@ impl Dialog {
     }
 
     /// The keys moved the selection to a button.
-    #[allow(dead_code)]
     pub fn on_select(mut self, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(on_select));
         self
@@ -1309,11 +1302,6 @@ mod tests {
             top_bar: f32,
             surface_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
         }
-        impl gpui::Focusable for InsetHost {
-            fn focus_handle(&self, _: &App) -> FocusHandle {
-                self.focus.clone()
-            }
-        }
         impl Render for InsetHost {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let surface_bounds = self.surface_bounds.clone();
@@ -1492,11 +1480,6 @@ mod tests {
             focus: FocusHandle,
             fullscreen: bool,
             surface_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-        }
-        impl gpui::Focusable for FlexHost {
-            fn focus_handle(&self, _: &App) -> FocusHandle {
-                self.focus.clone()
-            }
         }
         impl Render for FlexHost {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {

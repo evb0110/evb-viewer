@@ -158,9 +158,7 @@ export const usePositionedMenu = <TMenuState extends IPositionedMenuState>(
         menu,
         menuElement,
         menuStyle,
-        positionMenu,
         showPositionedMenu,
         resetMenu,
-        dismissMenu,
     };
 };

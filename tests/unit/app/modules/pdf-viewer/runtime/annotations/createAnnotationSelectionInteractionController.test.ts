@@ -58,11 +58,8 @@ function harness(initialTool: TAnnotationTool = 'highlight') {
     return {
         text,
         outside,
-        tool,
         active,
         apply,
-        invalidate,
-        dispose,
         select,
         pointer,
     };

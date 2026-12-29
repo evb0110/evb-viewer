@@ -668,7 +668,6 @@ impl Field {
     /// A single-line search or input field styled for `ui::SearchField` /
     /// `ui::text_field` (14 px text, 20 px line height, frameless so the
     /// wrapper owns the border, leading icon, placeholder and clear button).
-    #[allow(dead_code)]
     pub fn inline_search(text: &str, label: String, cx: &mut Context<Self>) -> Self {
         let mut field = Self::search(text, cx).with_inline_style();
         field.label = Some(label);
@@ -683,7 +682,6 @@ impl Field {
 
     /// A frameless single-line numeric input for `ui::NumberField`, using the
     /// monospace face so stepping digits never shifts surrounding layout.
-    #[allow(dead_code)]
     pub(crate) fn inline_number(
         text: &str,
         label: String,
@@ -824,7 +822,6 @@ impl Field {
     /// Switches an existing single-line field (such as `Field::range` or
     /// `Field::search`) to the frameless 14 px / 20 px inline style used by
     /// `ui::SearchField` and `ui::text_field`.
-    #[allow(dead_code)]
     pub fn with_inline_style(mut self) -> Self {
         self.bare = true;
         self.font_size = tokens::FONT_SIZE_SM;
@@ -873,7 +870,6 @@ impl Field {
     }
 
     /// Whether an IME composition preedit is currently active.
-    #[allow(dead_code)]
     pub fn is_composing(&self) -> bool {
         self.composition.is_some()
     }

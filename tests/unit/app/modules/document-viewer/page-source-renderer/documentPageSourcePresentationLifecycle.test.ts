@@ -172,7 +172,6 @@ function createPresentationHarness() {
         page,
         renderMountedPages,
         resolveReplacement,
-        scheduleRender,
         setAvailableSurfaceBytes: (value: number) => {
             availableSurfaceBytes = value;
         },
@@ -180,7 +179,6 @@ function createPresentationHarness() {
             pageScale = value;
         },
         source,
-        viewport,
     };
 }
 

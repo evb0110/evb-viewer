@@ -59,8 +59,6 @@ export interface IPdfStructTreeNode {
     readonly summary?: string | undefined;
 }
 
-export type TPdfStructTreeChild = IPdfStructTreeNode | IPdfStructTreeContent;
-
 const MAX_STRUCT_TREE_DEPTH = 128;
 const MAX_STRUCT_TREE_NODES = 100_000;
 const MAX_TABLE_SPAN = 10_000;
@@ -141,7 +139,6 @@ interface IBuildFrame {
     readonly node: Record<string, unknown>;
     readonly depth: number;
     readonly parentFrame: IBuildFrame | null;
-    readonly role: string;
     readonly ariaRole: string | null;
     readonly headingLevel: number | null;
     readonly alt: string | null;
@@ -391,7 +388,6 @@ function createBuildFrame(node: Record<string, unknown>, depth: number, parentFr
         node,
         depth,
         parentFrame,
-        role: rawRole,
         ariaRole,
         headingLevel,
         alt,

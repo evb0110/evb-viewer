@@ -2,8 +2,6 @@ import { addComponent, addTemplate, defineNuxtModule } from 'nuxt/kit';
 import { fileURLToPath } from 'node:url';
 import { buildIconBundle, type IIconBundleOptions } from './iconBundle';
 
-export type { ICustomIconCollection, IIconBundleOptions } from './iconBundle';
-
 const ICON_BUNDLE_ALIAS = '#evb-icons';
 
 /**

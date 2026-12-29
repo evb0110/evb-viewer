@@ -50,7 +50,6 @@ interface IMountedDocumentThumbnailList {
     navigationEvents: MouseEvent[];
     setCurrentPage: (page: number) => void;
     setDeferSlotShapeSampling: (defer: boolean) => void;
-    setItemMetricsKey: (key: unknown) => void;
     setActive: (active: boolean) => void;
     setResizing: (resizing: boolean) => void;
     setSource: (source: IDocumentPageSource | null) => void;
@@ -352,7 +351,6 @@ export function mountDocumentThumbnailList(
     const resizing = ref(false);
     const currentPage = ref(1);
     const deferSlotShapeSampling = ref(deferSlotShapeSamplingInitial);
-    const itemMetricsKey = ref<unknown>();
     const navigations: number[] = [];
     const navigationEvents: MouseEvent[] = [];
     const host = document.createElement('div');
@@ -365,7 +363,6 @@ export function mountDocumentThumbnailList(
                 deferSlotShapeSampling: deferSlotShapeSampling.value,
                 isActive: active.value,
                 isResizing: resizing.value,
-                itemMetricsKey: itemMetricsKey.value,
                 ...(pageRevision === undefined ? {} : { pageRevision }),
                 ...(documentPage === undefined ? {} : { documentPage }),
                 onGoToPage: (pageNumber: number, event: MouseEvent) => {
@@ -391,9 +388,6 @@ export function mountDocumentThumbnailList(
         },
         setDeferSlotShapeSampling: (defer: boolean) => {
             deferSlotShapeSampling.value = defer;
-        },
-        setItemMetricsKey: (key: unknown) => {
-            itemMetricsKey.value = key;
         },
         setActive: (nextActive: boolean) => {
             active.value = nextActive;

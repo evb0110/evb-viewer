@@ -526,7 +526,6 @@ describe('useDocumentViewportLayoutLifecycle reading point', () => {
         return {
             lifecycle,
             pageLayouts,
-            setClientHeight,
             state,
             viewport,
             writes,

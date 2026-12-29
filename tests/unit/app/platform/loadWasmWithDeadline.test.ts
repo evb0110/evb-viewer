@@ -42,11 +42,6 @@ function stubWebAssembly() {
         instantiate,
         instantiateStreaming,
     });
-    return {
-        compiled,
-        instantiate,
-        instantiateStreaming,
-    };
 }
 
 describe('loadWasmWithDeadline', () => {
@@ -507,7 +502,6 @@ function stubThreadedBuild({
         free,
         initialize,
         faultPointer,
-        readAllocationAbiVersion,
     };
 }
 

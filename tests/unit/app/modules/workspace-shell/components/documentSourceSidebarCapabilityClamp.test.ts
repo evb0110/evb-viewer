@@ -162,7 +162,6 @@ async function mountSidebar(source: IDocumentPageSource | null, tab: TDocumentSi
         pageSource,
         sidebarTabs,
         host: mountedHost.host,
-        unmount: mountedHost.unmount,
     };
 }
 

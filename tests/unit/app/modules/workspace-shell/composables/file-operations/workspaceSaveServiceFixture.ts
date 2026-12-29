@@ -331,10 +331,6 @@ export function createDeps(overrides: Partial<Parameters<typeof useWorkspaceSave
         captureCanonicalPendingAnnotationDeletes: vi.fn(() => null),
         annotationNoteWindowsCount: ref(0),
         loadRecentFiles: vi.fn(),
-        // Priming succeeds by default: the production call returns a save
-        // preparation token, and only that token lets a save mark shapes clean.
-        adoptPersistedShapeStateForNextReload: vi.fn(),
-        clearPendingPersistedShapeStateForNextReload: vi.fn(),
         ...overrides,
     });
     if (!overrides.runSaveTransaction) {

@@ -2330,19 +2330,7 @@ watch(
 );
 </script>
 
-<style scoped src="./PreviewShell.css">
-@keyframes preview-skeleton-pulse {
-    50% {
-        opacity: 0.5;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .preview-skeleton-page .preview-skeleton-fill {
-        animation: none;
-    }
-}
-</style>
+<style scoped src="./PreviewShell.css"></style>
 <style scoped>
 .preview-pane {
     --app-color-white: #fff;

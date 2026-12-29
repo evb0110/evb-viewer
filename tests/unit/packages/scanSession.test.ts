@@ -375,7 +375,6 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
     it('refuses start with unavailable detection store, publishes completed output, and cancels active jobs', async () => {
         const published: Array<{ output: Uint8Array; path: string }> = [];
         const outputPdf = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55]);
-        const gate = Promise.withResolvers<void>();
         let callIndex = 0;
 
         const session = createScanSession<Uint8Array>({
@@ -388,7 +387,6 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
                     onProgress(0, 2);
                     await new Promise<void>((_resolve, reject) => {
                         signal.addEventListener('abort', () => reject(new DOMException('Canceled', 'AbortError')), { once: true });
-                        void gate.promise;
                     });
                 }
                 onProgress(1, 1);
@@ -455,7 +453,6 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
         await vi.waitFor(() => expect(states.some((s) => s.jobId === second.jobId && s.status === 'running')).toBe(true));
         await expect(session.api.cancel(second.jobId, { ownerId: 'owner-1', documentRevision: 'rev-1' })).resolves.toBe(true);
         await vi.waitFor(() => expect(states.findLast((s) => s.jobId === second.jobId)?.status).toBe('canceled'));
-        gate.resolve();
     });
 
     it('emits onPreviewRaw before cleaned rendering completes and drops canceled cleaned output', async () => {

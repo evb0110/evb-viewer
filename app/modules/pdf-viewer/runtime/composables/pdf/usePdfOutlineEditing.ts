@@ -298,10 +298,6 @@ export const usePdfOutlineEditing = (
         return flattenBookmarks(bookmarks.value).filter((item) => ids.has(item.id));
     }
 
-    function resolveBookmarkStyleTargetIds(id: string) {
-        return resolveBookmarkStyleTargets(id).map((item) => item.id);
-    }
-
     function resolveBookmarkStyleSummary(id: string) {
         return summarizeBookmarkStyles(resolveBookmarkStyleTargets(id));
     }
@@ -464,7 +460,6 @@ export const usePdfOutlineEditing = (
 
     return {
         editingItemId,
-        createDraftBookmark,
         startEditingBookmark,
         cancelEditingBookmark,
         renameBookmark,
@@ -474,14 +469,12 @@ export const usePdfOutlineEditing = (
         addChildBookmark,
         resolveRootBookmarkIds,
         resolveBookmarkRemovalTargetIds,
-        resolveBookmarkStyleTargetIds,
         resolveBookmarkStyleSummary,
         removeBookmark,
         removeSelectedBookmarks,
         toggleBookmarkBold,
         toggleBookmarkItalic,
         setBookmarkColor,
-        updateBookmarkStyle,
         pruneStaleState,
         mapBookmarksForPersistence,
     };

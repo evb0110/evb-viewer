@@ -8,7 +8,6 @@ import {
 } from '@app/modules/pdf-viewer/runtime/composables/useTextLayerSelection';
 
 interface ITextLayerHarness {
-    cleanup: () => void;
     layer: HTMLElement;
     sentinel: HTMLElement;
     text: Text;
@@ -30,8 +29,6 @@ interface IPageSelectionHarness {
     pageContainer: HTMLElement;
     selectionLayer: HTMLElement;
     textLayer: HTMLElement;
-    sentinel: HTMLElement;
-    spans: HTMLSpanElement[];
     texts: Text[];
     setOverlayRect: (rect: { left: number; top: number; width: number; height: number }) => void;
 }
@@ -91,7 +88,6 @@ function createTextLayer(content: string): ITextLayerHarness {
     }
 
     return {
-        cleanup,
         layer,
         sentinel,
         text,
@@ -131,7 +127,6 @@ function createPageSelectionHarness(
         textLayer.setAttribute('data-main-rotation', String(options.mainRotation));
     }
 
-    const spans: HTMLSpanElement[] = [];
     const texts: Text[] = [];
     for (const spec of spanSpecs) {
         const span = document.createElement('span');
@@ -142,7 +137,6 @@ function createPageSelectionHarness(
         textNodeRects.set(text, spec.rect);
         span.append(text);
         textLayer.append(span);
-        spans.push(span);
         texts.push(text);
     }
 
@@ -163,8 +157,6 @@ function createPageSelectionHarness(
         pageContainer,
         selectionLayer,
         textLayer,
-        sentinel,
-        spans,
         texts,
         setOverlayRect(nextRect) {
             overlayRect = nextRect;
@@ -188,7 +180,6 @@ function mockSelection(startNode: Node, startOffset: number, endNode: Node, endO
     };
     vi.spyOn(document, 'getSelection').mockReturnValue(selection as Selection);
     document.dispatchEvent(new Event('selectionchange'));
-    return range;
 }
 
 function dispatchSelection(anchor: Text, focus: Text) {

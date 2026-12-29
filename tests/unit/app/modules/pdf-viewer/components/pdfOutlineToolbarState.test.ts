@@ -77,7 +77,6 @@ async function mountOutline(readDocumentOutline: () => Promise<IPdfBookmarkEntry
     readOutline = readDocumentOutline;
     const host = document.createElement('div');
     document.body.append(host);
-    const editModeUpdates: boolean[] = [];
     const bookmarkChanges: unknown[] = [];
     const viewProps = reactive({
         // The document has not read its bookmarks yet: the outline reads its own.
@@ -93,7 +92,6 @@ async function mountOutline(readDocumentOutline: () => Promise<IPdfBookmarkEntry
             setup: () => () =>
                 h(PdfOutline, {
                     ...viewProps,
-                    'onUpdate:isEditMode': (value: boolean) => editModeUpdates.push(value),
                     'onBookmarks-change': (value: unknown) => bookmarkChanges.push(value),
                 }),
         }),
@@ -120,14 +118,9 @@ async function mountOutline(readDocumentOutline: () => Promise<IPdfBookmarkEntry
             viewProps.bookmarkItems = items;
             viewProps.bookmarksDirty = true;
         },
-        editModeUpdates,
         bookmarkChanges,
         host,
-        setEditMode(value: boolean) {
-            viewProps.isEditMode = value;
-        },
         settle,
-        unmount,
     };
 }
 

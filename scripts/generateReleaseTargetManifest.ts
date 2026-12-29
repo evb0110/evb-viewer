@@ -11,8 +11,6 @@ import { writeGeneratedFileIfChanged } from '@scripts/writeGeneratedFileIfChange
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const generatedRelativePath = 'scripts/release/generated-release-targets.cjs';
 
-export const PACKAGED_ENTRY_FIELD_SEPARATOR = '\u001f';
-
 function createReleaseTargetManifest() {
     const families = getPackagedNativeToolFamilies();
     return {
