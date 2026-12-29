@@ -1525,16 +1525,15 @@ impl Layer {
         if selected.utf16.len() > 4 * MAX_PHRASE {
             return None;
         }
-        let text = one_line(selected.text);
+        let (words, at) = page.searchable_span(&selected);
+        let text = one_line(words);
         if text.is_empty() || text.chars().count() > MAX_PHRASE {
             return None;
         }
-        let blank = selected.text.len() - selected.text.trim_start().len();
-        let start = selected.utf16.start + selected.text[..blank].encode_utf16().count();
         Some(Phrase {
             text,
             page: first.page as u32,
-            at: page.searchable_offset(start),
+            at,
         })
     }
 
