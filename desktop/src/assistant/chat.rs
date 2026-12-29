@@ -1164,9 +1164,36 @@ impl Chats {
 
     pub(super) fn take_ready_queued(&mut self, key: &Key) -> Option<Queued> {
         let conversation = self.conversations.get_mut(key)?;
-        (!conversation.busy())
-            .then(|| conversation.queued.pop_front())
-            .flatten()
+        if conversation.busy() {
+            return None;
+        }
+        let mut first = conversation.queued.pop_front()?;
+        while conversation
+            .queued
+            .front()
+            .is_some_and(|next| Self::can_combine_queued(&first, next))
+        {
+            let next = conversation.queued.pop_front().expect("checked front");
+            first.outgoing.text.push_str("\n\n");
+            first.outgoing.text.push_str(&next.outgoing.text);
+            first.shown.extend(next.shown);
+        }
+        Some(first)
+    }
+
+    fn can_combine_queued(first: &Queued, next: &Queued) -> bool {
+        let ordinary_text = |q: &Queued| {
+            !q.shown.is_empty()
+                && !q.outgoing.leave_unsaved
+                && q.outgoing.images.is_empty()
+                && !q.outgoing.text.trim().is_empty()
+        };
+        ordinary_text(first)
+            && ordinary_text(next)
+            && first.guard == next.guard
+            && first.instance == next.instance
+            && first.window == next.window
+            && first.outgoing.settings == next.outgoing.settings
     }
 
     pub(super) fn dispatch_queued(&mut self, key: &Key, window: u64, queued: Queued) {
