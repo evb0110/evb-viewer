@@ -5826,8 +5826,23 @@ fn opening_a_retimestamped_file_preserves_the_editing_owner(cx: &mut gpui::TestA
     file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
         .unwrap();
     drop(file);
-    present_path(&path, None, &mut view);
+    let readers = view.read(|cx| cx.global::<Session>().readers.clone());
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let opened = readers.inert_pdf(path.clone(), page);
+    #[cfg(target_os = "linux")]
+    crate::store::testing::mark_used(&path);
+    crate::store::drill::testing::take_read();
+    gpui::TestAppContext::update(&view, |cx| present(opened, false, cx));
+    view.run_until_parked();
     assert_eq!(front_document(handle, &mut view).1, owner);
+    assert_eq!(
+        crate::store::drill::testing::take_read(),
+        path.metadata().unwrap().len()
+    );
     let grant = crate::application::grant::Grant::acquire(path).unwrap();
     assert!(view.read(|cx| crate::store::witness::same_version(
         owner.read(cx).version(),

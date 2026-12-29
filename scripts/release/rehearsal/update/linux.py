@@ -54,6 +54,9 @@ def action(window, pid, verb, label):
             button = verb == 'press' and role == 'push button' and name == label
             if not (tab or button):
                 continue
+            # Opening the second PDF takes focus even if the first tab was already clicked.
+            if tab and element.get_parent().get_child_count() < 2:
+                return 0
             rect = element.get_extents(Atspi.CoordType.SCREEN)
             # The GPUI AT-SPI provider returns client coordinates on X11.
             x = rect.x + (min(rect.width // 2, 30) if tab else rect.width // 2)
@@ -62,6 +65,8 @@ def action(window, pid, verb, label):
                 raise RuntimeError('Reader control disappeared')
             output('xdotool', 'mousemove', '--window', window, str(x), str(y), 'click', '1')
             time.sleep(.3)
+            if tab and not element.get_state_set().contains(Atspi.StateType.SELECTED):
+                raise RuntimeError('Reader did not select ' + label)
             return pid
     return 0
 

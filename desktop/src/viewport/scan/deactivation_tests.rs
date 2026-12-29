@@ -32,7 +32,8 @@ fn a_drag_left_by_the_window_keeps_the_committed_choice(cx: &mut gpui::TestAppCo
         window.activate_window();
         view.update(cx, |viewer, cx| {
             viewer.toggle_scan(window, cx);
-            // The original shows its boxes in this mode.
+            viewer.scan_fix_page(1, cx);
+            viewer.scan.fix_tool = FixTool::Crop;
             viewer.scan_edit(
                 |o| {
                     o.preserve_original_quality = true;
@@ -105,7 +106,6 @@ fn a_drag_left_by_the_window_keeps_the_committed_choice(cx: &mut gpui::TestAppCo
         view.update(cx, |viewer, _| {
             viewer.scan.cutter_drag = Some(CutterDrag {
                 source: None,
-                original: true,
                 split: None,
                 span: f32::from(page.size.width),
                 start_x: 0.5,

@@ -248,7 +248,6 @@ pub fn select<T: Clone + PartialEq + 'static>(
         id: id.into(),
         label: label.into(),
         aria_description: None,
-        placeholder: None,
         disabled: false,
         compact: false,
         fit_content: false,
@@ -265,7 +264,6 @@ pub struct SelectElement<T: Clone + PartialEq + 'static> {
     id: ElementId,
     label: SharedString,
     aria_description: Option<SharedString>,
-    placeholder: Option<SharedString>,
     disabled: bool,
     compact: bool,
     fit_content: bool,
@@ -313,11 +311,6 @@ impl<T: Clone + PartialEq + 'static> SelectElement<T> {
         self
     }
 
-    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
-        self.placeholder = Some(placeholder.into());
-        self
-    }
-
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -354,12 +347,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
 
         let (display_text, is_placeholder) = match &selected_opt {
             Some(opt) => (opt.label.clone(), false),
-            None => (
-                self.placeholder
-                    .clone()
-                    .unwrap_or_else(|| SharedString::from("\u{00a0}")),
-                true,
-            ),
+            None => (SharedString::from("\u{00a0}"), true),
         };
 
         let borderless = self.borderless;
@@ -1089,11 +1077,10 @@ mod tests {
 
     impl Render for SelectHarness {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div().p(px(16.)).w(px(300.)).child(
-                select(&self.select, "lang-select", "Language", cx)
-                    .placeholder("Choose language")
-                    .disabled(self.disabled),
-            )
+            div()
+                .p(px(16.))
+                .w(px(300.))
+                .child(select(&self.select, "lang-select", "Language", cx).disabled(self.disabled))
         }
     }
 

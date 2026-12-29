@@ -27,8 +27,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, EntityId, FocusHandle, Focusable as _, FontWeight, Hsla,
-    Modifiers, MouseButton, Pixels, Role, SharedString, TextStyle, Window, div, prelude::*, px,
-    relative, rgba, svg,
+    MouseButton, Pixels, Role, SharedString, TextStyle, Window, div, prelude::*, px, relative,
+    rgba, svg,
 };
 
 use std::sync::Arc;
@@ -935,13 +935,6 @@ impl Viewer {
         }
     }
 
-    pub(super) fn scan_fix_page(&mut self, page: u32, cx: &mut Context<Self>) {
-        self.scan_select_page(page, Modifiers::none(), cx);
-        self.scan.settings_tab = super::SettingsTab::Page;
-        self.scan.advanced_open = true;
-        cx.notify();
-    }
-
     #[cfg(test)]
     pub(super) fn scan_displayed_run_scope_for_test(&mut self, cx: &App) -> DisplayedRunScope {
         self.scan_toolbar_summary(cx).2
@@ -1614,12 +1607,14 @@ impl Viewer {
             .line_height(relative(tokens::LINE_HEIGHT_TEXT))
             .children(middle_content);
 
+        let advanced_open =
+            self.scan.advanced_open && self.scan.settings_tab == super::SettingsTab::Document;
         let advanced = div()
             .id("scan-advanced")
             .debug_selector(|| "scan-advanced".into())
             .role(Role::Button)
             .aria_label(advanced_label.clone())
-            .aria_expanded(self.scan.advanced_open)
+            .aria_expanded(advanced_open)
             .flex()
             .flex_none()
             .items_center()
@@ -1632,15 +1627,14 @@ impl Viewer {
             .whitespace_nowrap()
             .map(ui::navigation_cursor)
             .keyboard_control(*theme)
-            .control_states(theme.bar, self.scan.advanced_open)
+            .control_states(theme.bar, advanced_open)
             .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                viewer.scan_commit_active_numbers(cx);
-                viewer.scan.advanced_open = !viewer.scan.advanced_open;
-                if !viewer.scan.advanced_open {
-                    viewer.scan.crop_focus = None;
-                    viewer.scan_close_zones();
-                    viewer.scan_cancel_drag();
+                if viewer.scan.settings_tab == super::SettingsTab::Page {
+                    viewer.scan_done(cx);
+                } else {
+                    viewer.scan_commit_active_numbers(cx);
                 }
+                viewer.scan.advanced_open = !viewer.scan.advanced_open;
                 cx.notify();
             }))
             .child(advanced_label);
