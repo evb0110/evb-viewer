@@ -769,8 +769,18 @@ impl Checkpoints {
         }
         // A retired clean copy leaves plain source tabs. Reporting it as lost work
         // would prevent RestoreLinks from attaching sleeping views to their owner.
+        // Picture views still use that identity to share a single conversion.
         for window in windows {
-            window.directories.retain(|_, id| !retired.contains(id));
+            for tab in &window.workspace.tabs {
+                if !tab.picture
+                    && window
+                        .directories
+                        .get(&tab.tab_id)
+                        .is_some_and(|id| retired.contains(id))
+                {
+                    window.directories.remove(&tab.tab_id);
+                }
+            }
         }
     }
 
