@@ -852,7 +852,9 @@ impl Chats {
             conversation.dispatch_count += 1;
         }
         scopes.bind(Binding {
-            leave_unsaved: outgoing.leave_unsaved || outgoing.text.trim().is_empty(),
+            leave_unsaved: outgoing.leave_unsaved
+                || outgoing.text.trim().is_empty()
+                || !conversation.queued.is_empty(),
             session: conversation.session_key.clone(),
             turn,
             window,
@@ -1174,22 +1176,21 @@ impl Chats {
             .is_some_and(|next| Self::can_combine_queued(&first, next))
         {
             let next = conversation.queued.pop_front().expect("checked front");
-            first.outgoing.text.push_str("\n\n");
-            first.outgoing.text.push_str(&next.outgoing.text);
+            first.outgoing.text = [first.outgoing.text.as_str(), next.outgoing.text.as_str()]
+                .into_iter()
+                .filter(|t| !t.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            first.outgoing.images.extend(next.outgoing.images);
             first.shown.extend(next.shown);
         }
         Some(first)
     }
 
     fn can_combine_queued(first: &Queued, next: &Queued) -> bool {
-        let ordinary_text = |q: &Queued| {
-            !q.shown.is_empty()
-                && !q.outgoing.leave_unsaved
-                && q.outgoing.images.is_empty()
-                && !q.outgoing.text.trim().is_empty()
-        };
-        ordinary_text(first)
-            && ordinary_text(next)
+        let ordinary = |q: &Queued| !q.shown.is_empty() && !q.outgoing.leave_unsaved;
+        ordinary(first)
+            && ordinary(next)
             && first.guard == next.guard
             && first.instance == next.instance
             && first.window == next.window

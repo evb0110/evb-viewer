@@ -657,20 +657,26 @@ impl Viewer {
         let mut total = 0usize;
         let mut rows: Vec<Row> = edits
             .live()
-            .filter(|entity| !drafts.contains_key(&entity.identity.id))
             .map(|entity| {
                 let mut row = row(entity, strings);
                 if let Some(words) = words.and_then(|words| words.get_for(entity, base)) {
                     words.clone_into(&mut row.words);
                 }
+                if let Some(d) = drafts.get(&entity.identity.id) {
+                    row.text = d.text.trim().to_owned();
+                }
                 row
             })
-            .chain(drafts.values().map(|d| {
-                let entity = edits.get(d.id()).unwrap_or_else(|| d.annotation());
-                let mut item = row(entity, strings);
-                item.text = d.text.trim().to_owned();
-                item
-            }))
+            .chain(
+                drafts
+                    .values()
+                    .filter(|d| edits.get(d.id()).is_none())
+                    .map(|d| {
+                        let mut item = row(d.annotation(), strings);
+                        item.text = d.text.trim().to_owned();
+                        item
+                    }),
+            )
             .inspect(|_| total += 1)
             .filter(|row| matches(row, query, strings.text(row.kind), strings))
             .collect();
@@ -2422,6 +2428,66 @@ mod tests {
             window.draw(cx).clear(cx);
             let tree = window.debug_a11y_tree_json().unwrap();
             assert!(tree.contains("Page 1 · Highlight · Check · A😀"), "{tree}");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn open_highlight_comment_keeps_its_quoted_words_and_filter_match(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("open-highlight-quote", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let quad = json!({"left": 0.15, "top": 0.08, "width": 0.1, "height": 0.05});
+                let mut mark = entity(
+                    "noted",
+                    0,
+                    Kind::TextMarkup,
+                    json!({"subtype": "Highlight", "contents": "Check", "color": "#ffd400",
+                        "opacity": 0.5, "quadPoints": [quad]}),
+                );
+                mark.identity.pdf_ref = Some("5 0 R".into());
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.import(vec![mark], "rev-1").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.document.as_mut().unwrap().text =
+                    crate::selection::tests::linked_page(json!([]));
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.read_marked_words(cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.activate_note_row("noted".into(), true, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" unrelated");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let rows = |viewer: &mut Viewer, query: &str, cx: &gpui::App| {
+                    viewer
+                        .note_rows(query, cx)
+                        .unwrap()
+                        .0
+                        .iter()
+                        .map(|r| (r.id.clone(), r.text.clone(), r.words.clone()))
+                        .collect::<Vec<_>>()
+                };
+                let expected = vec![(
+                    "noted".to_owned(),
+                    "Check unrelated".to_owned(),
+                    "A😀".to_owned(),
+                )];
+                assert_eq!(rows(viewer, "", cx), expected);
+                assert_eq!(rows(viewer, "a😀", cx), expected);
+                assert_eq!(rows(viewer, "unrelated", cx), expected);
+            });
         });
         let _ = std::fs::remove_dir_all(dir);
     }
