@@ -28,10 +28,7 @@ use crate::{
         theme::Theme,
     },
     store::witness::{self, file_witness, is_approved},
-    workspace::{
-        close::Job,
-        document::{SaveFailure, SaveIntent, SaveKind},
-    },
+    workspace::document::{SaveFailure, SaveIntent, SaveKind},
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
 use label::Label;

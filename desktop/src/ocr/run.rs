@@ -402,6 +402,21 @@ fn engine_outline(error: Option<engine::Error>) -> Outline {
     }
 }
 
+fn pinned<'a>(
+    basis: &'a crate::pilot_edit::OcrBasis,
+    handle: &Handle,
+) -> Result<&'a PathBuf, Box<Finish>> {
+    basis.pin(|| !handle.cancelled()).map_err(|error| {
+        Box::new(if handle.cancelled() {
+            Finish::Cancelled
+        } else if error.code == "temporary-disk-full" {
+            failed("temporary-disk-full", engine_outline(Some(error)))
+        } else {
+            failed("start", engine_outline(Some(error)))
+        })
+    })
+}
+
 fn failed(code: &str, outline: Outline) -> Finish {
     Finish::Failed {
         code: code.to_owned(),
@@ -433,13 +448,9 @@ fn recognize(
         owner,
     } = request;
     events(Event::Phase(Phase::Preparing));
-    let input = match basis.pin(|| !handle.cancelled()) {
+    let input = match pinned(basis, handle) {
         Ok(input) => input,
-        Err(_) if handle.cancelled() => return Finish::Cancelled,
-        Err(error) if error.code == "temporary-disk-full" => {
-            return failed("temporary-disk-full", engine_outline(Some(error)));
-        }
-        Err(error) => return failed("start", engine_outline(Some(error))),
+        Err(finish) => return *finish,
     };
     let preflight = engine_run(
         supervisor,
@@ -661,8 +672,8 @@ fn write(
 }
 
 /// Writes the finished pages of `candidate` again, onto the bytes `request` names now. `moved` tells
-/// where their pages went. Text of
-/// a deleted page is dropped, and a page drawn anew is left out. `Err(None)` when no page is left.
+/// where their pages went. Text of a deleted page is dropped, and a page drawn anew is left out.
+/// `Err(None)` when no page is left.
 pub fn follow(
     candidate: &mut Candidate,
     outline: &Outline,
@@ -670,12 +681,12 @@ pub fn follow(
     moved: &PageMap,
     supervisor: &Supervisor,
     handle: &Handle,
-) -> Result<Outline, Option<Finish>> {
-    let input = &request.basis.input;
+) -> Result<Outline, Option<Box<Finish>>> {
+    let input = pinned(&request.basis, handle)?;
     let outline = outline.clone();
     let folder = candidate.pages.as_ref().ok_or(None)?;
     let mut read = finished_pages(&folder.path)
-        .map_err(|error| Some(failed("engine", engine_outline(Some(error.into())))))?;
+        .map_err(|error| Box::new(failed("engine", engine_outline(Some(error.into())))))?;
     let mut finished = BTreeMap::new();
     let mut now = BTreeMap::new();
     let mut changed = Vec::new();
@@ -701,19 +712,22 @@ pub fn follow(
         finished,
     ) {
         Ok(written) => written,
-        Err(_) if handle.cancelled() => return Err(Some(Finish::Cancelled)),
+        Err(_) if handle.cancelled() => return Err(Some(Box::new(Finish::Cancelled))),
         Err(Some(error)) if crate::pilot_edit::is_full_disk(&error.message) => {
-            return Err(Some(failed("disk-full", engine_outline(Some(error)))));
+            return Err(Some(Box::new(failed(
+                "disk-full",
+                engine_outline(Some(error)),
+            ))));
         }
-        Err(error) => return Err(Some(failed("engine", engine_outline(error)))),
+        Err(error) => return Err(Some(Box::new(failed("engine", engine_outline(error))))),
     };
     let output = output.ok_or(None)?;
     if validate(input, &output.path, &report, handle).is_none() {
-        return Err(Some(if handle.cancelled() {
+        return Err(Some(Box::new(if handle.cancelled() {
             Finish::Cancelled
         } else {
             failed("invalid-result", outline)
-        }));
+        })));
     }
     candidate.output = output;
     let count = |key: &str| report[key].as_u64().unwrap_or(0) as u32;

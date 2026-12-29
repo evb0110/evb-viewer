@@ -44,10 +44,10 @@ mod tests {
         pilot_edit::{NoteDrafts, PageOp},
         store::Store,
         viewport::tab::tests::editable_tab,
-        viewport::{PilotEdit, controls::protected::Saving},
+        viewport::{PilotEdit, TabEvent, controls::protected::Saving},
         workspace::close::{Confirmations, Decision, Scope},
     };
-    use gpui::{Entity, VisualTestContext};
+    use gpui::{Entity, Modifiers, MouseButton, VisualTestContext};
     use std::{cell::Cell, rc::Rc};
 
     fn admitted(
@@ -156,6 +156,14 @@ mod tests {
         })
     }
 
+    fn click(button: &'static str, cx: &mut VisualTestContext) {
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let at = cx.debug_bounds(button).unwrap().center();
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    }
+
     fn finish(view: &Entity<Viewer>, result: crate::ocr::run::Finish, cx: &mut VisualTestContext) {
         let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
         shared.update(cx, |doc, cx| {
@@ -228,7 +236,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The Assistant is refused before the question, so no step of its waits behind it as the reader's.
+    /// The reader may take back a page change now, the Assistant may not.
     #[gpui::test]
     fn an_agents_undo_during_ocr_is_refused(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("ocr-agent-undo", cx);
@@ -516,7 +524,7 @@ mod tests {
                 viewer.save_guarded(Saving::Save, window, cx)
             });
         }
-        assert!(untouched(&view, cx) && !asking(&view, cx));
+        assert!(untouched(&view, cx));
         let changed = [original.as_slice(), b"\n% later edit\n"].concat();
         let candidate = dir.join("changed.pdf");
         std::fs::write(&candidate, &changed).unwrap();
@@ -593,7 +601,7 @@ mod tests {
             assert!(cx.did_prompt_for_new_path());
             cx.simulate_new_path_selection(|_| Some(target.clone()));
             cx.run_until_parked();
-            assert!(untouched(&view, cx) && !asking(&view, cx));
+            assert!(untouched(&view, cx));
             assert!(!first.exists());
             assert_eq!(std::fs::read(&last).unwrap(), original);
         }
@@ -671,7 +679,6 @@ mod tests {
         assert!(matches!(close(false, cx), Decision::Prompted));
         assert!(cx.debug_bounds("dialog-button-2").is_some());
         click("dialog-button-1", cx);
-        assert!(!asking(&view, cx), "that question named the run");
         finish(&view, crate::ocr::run::Finish::Cancelled, cx);
         cx.read(|cx| assert!(view.read(cx).editor.last_publish_target.is_some()));
         cx.run_until_parked();

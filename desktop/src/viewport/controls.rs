@@ -188,7 +188,6 @@ enum Panel {
     },
     /// A12 (M20): OCR of the document.
     Ocr(Box<ocr::OcrDialog>),
-    /// A page change would waste the OCR that runs.
     /// A03 (M18): crop margins and the pages they apply to.
     Crop(crop::CropDialog),
     /// Extract Pages options when document-wide attachments or metadata are present (#3578).

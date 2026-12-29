@@ -305,14 +305,14 @@ impl SharedDocument {
                 loop {
                     Self::settled_for_ocr(&this, &handle, cx).await;
                     let next = this.update(cx, |document, cx| {
-                        let next = document.moved_basis(&basis, started)?;
+                        let (next, moved) = document.moved_basis(&basis, started)?;
                         if document.ocr.status == Status::Running(run::Phase::FinishPicture) {
                             document.ocr.status = Status::Running(run::Phase::Validating);
                             cx.notify();
                         }
-                        Some((next, document.key)).filter(|_| !handle.cancelled())
+                        (!handle.cancelled()).then_some((next, moved, document.key))
                     });
-                    let Ok(Some(((next, moved), owner))) = next else {
+                    let Ok(Some((next, moved, owner))) = next else {
                         break;
                     };
                     basis = Arc::new(next);
@@ -334,7 +334,7 @@ impl SharedDocument {
                         Ok(outline) => placed = outline,
                         Err(end) => {
                             let _ = this.update(cx, |document, cx| match end {
-                                Some(finish) => document.end_ocr(&run, finish, basis.revision(), cx),
+                                Some(finish) => document.end_ocr(&run, *finish, basis.revision(), cx),
                                 None => document.finish_ocr(&run, Outcome::Changed, cx),
                             });
                             return;
@@ -448,16 +448,15 @@ impl SharedDocument {
     }
 
     /// The bytes that replaced those of `basis`, and where the pages of generation `started` went.
-    /// The text is written again onto them. Only a private revision cannot change under the run.
+    /// The text is written again onto them.
     fn moved_basis(&self, basis: &OcrBasis, started: u64) -> Option<(OcrBasis, PageMap)> {
         let edits = self.edits.as_ref()?;
         if edits.file_revision() == basis.revision() {
             return None;
         }
-        let moved = self.moves_since(started).ok()?;
-        let next = edits.ocr_basis().ok().filter(|next| next.lease.is_some())?;
-        let moved = moved.unwrap_or_else(|| PageMap::identity(self.total_pages as u32));
-        Some((next, moved))
+        let moved = self.kept_since(started).ok()?;
+        let next = edits.ocr_basis().ok()?;
+        (next.revision() == edits.file_revision()).then_some((next, moved))
     }
 
     /// Answer only the worker that still owns this adoption.

@@ -95,7 +95,7 @@ impl SharedDocument {
                     by_agent: false,
                 });
             }
-            self.moves.push((self.generation, map, carried));
+            self.moves.push((self.generation, map, carried, checkpoint));
             // A running recognition still has to learn where every page went.
             while self.moves.len() > KEPT_MOVES && !self.ocr.active() {
                 self.forgotten = self.moves.remove(0).0;
@@ -186,6 +186,28 @@ impl SharedDocument {
             }))
     }
 
+    /// As `moves_since`, but a change that was undone took no page away: its pages are the same ones.
+    pub(super) fn kept_since(&self, from: u64) -> Result<PageMap, Forgotten> {
+        if from < self.forgotten {
+            return Err(Forgotten);
+        }
+        let changes = self.moves.iter().filter(|(made, ..)| *made > from);
+        let count = changes.clone().next();
+        let count = count.map_or(self.total_pages as u32, |(_, map, ..)| map.previous_count());
+        let mut kept: Vec<(&PageMap, Option<u64>)> = Vec::new();
+        for (_, map, _, step) in changes {
+            // The next change of the same history entry takes it back.
+            if step.is_some() && kept.last().is_some_and(|(_, last)| last == step) {
+                kept.pop();
+            } else {
+                kept.push((&**map, *step));
+            }
+        }
+        Ok(kept
+            .into_iter()
+            .fold(PageMap::identity(count), |all, (map, _)| all.then(map)))
+    }
+
     /// The changes that `moves_since` composes, in order.
     pub(super) fn changes_since(
         &self,
@@ -198,7 +220,7 @@ impl SharedDocument {
             .moves
             .iter()
             .filter(move |(made, ..)| *made > from && *made <= self.generation)
-            .map(|(_, map, carried)| (&**map, carried)))
+            .map(|(_, map, carried, _)| (&**map, carried)))
     }
 
     /// Another view's page operation, or its Undo or Redo, committed bytes whose pages `map` gives, as
@@ -2357,6 +2379,30 @@ mod tests {
             // Moving pages takes none out.
             step(document, PageMap::reorder(&[1, 0]).unwrap(), 3, true, cx);
             assert_eq!(document.agent_removals().len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn only_an_undone_change_gives_a_page_its_place_back(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::workspace::session::tests::test_session(cx);
+        });
+        let document = cx.new(|cx| SharedDocument::new("book.pdf".into(), String::new(), None, cx));
+        document.update(cx, |document, cx| {
+            let (first, second) = (
+                PageMap::delete(5, &[0]).unwrap(),
+                PageMap::delete(4, &[2]).unwrap(),
+            );
+            step(document, first.clone(), 1, false, cx);
+            step(document, second.clone(), 2, false, cx);
+            step(document, second.invert(), 2, false, cx);
+            assert_eq!(document.kept_since(0).unwrap(), first);
+            step(document, first.invert(), 1, false, cx);
+            assert_eq!(document.kept_since(0).unwrap(), PageMap::identity(5));
+            // Another page inserted at the place of the deleted one is not that page.
+            step(document, first.clone(), 3, false, cx);
+            step(document, PageMap::insert(4, 0, 1).unwrap(), 4, false, cx);
+            assert_eq!(document.kept_since(0).unwrap().map(0), None);
         });
     }
 }
