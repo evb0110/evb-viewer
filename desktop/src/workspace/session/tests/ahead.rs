@@ -335,7 +335,7 @@ fn a_deleted_recent_file_in_an_empty_readable_folder_leaves_the_list_while_missi
     let notice = handle
         .update(&mut start.view, |w, _, cx| {
             let tab = w.agent_tabs().1[0].3.clone();
-            tab.read(cx).notice(cx).map(|t| t.title.to_string())
+            tab.update(cx, |v, cx| v.notice(cx).map(|t| t.title.to_string()))
         })
         .unwrap();
     assert_eq!(
@@ -358,7 +358,7 @@ fn a_deleted_recent_file_in_an_empty_readable_folder_leaves_the_list_while_missi
     start.until("open queue finishes", |start| {
         start.view.read(|cx| crate::application::pending(cx) == 0)
     });
-    drain_recent_for_test(cx);
+    crate::workspace::session::history::drain_recent_for_test(cx);
     assert_eq!(start.recent(), [in_offline]);
 }
 

@@ -2899,9 +2899,11 @@ impl Viewer {
         let lossless = options.preserve_original_quality;
         let palette = crate::ui::contrast::palette(dark);
 
-        let blank_page_count = self.scan_preview_records(cx).map_or(0, |records| {
-            records.pages.iter().filter(|page| page.blank()).count()
-        });
+        let preview_records = self.scan_preview_records(cx);
+        let pages = preview_records
+            .as_deref()
+            .map_or(&[][..], |records| records.pages.as_slice());
+        let blank_page_count = pages.iter().filter(|page| page.blank()).count();
 
         let preview_output_mode =
             self.scan_preview_output_mode(options, &options.page(self.scan.page), cx);
@@ -3050,8 +3052,8 @@ impl Viewer {
         let wait = self.scan_geometry_wait(cx);
         let doc_rotation = options.page_override_defaults.rotation_degrees;
         let viewer_doc_rot = cx.entity();
-        let direction = self
-            .scan_preview_records(cx)
+        let direction = preview_records
+            .as_deref()
             .filter(|_| options.reading_order == ReadingOrder::Auto)
             .map(|r| t(order_label(r.book_order.unwrap_or(ReadingOrder::Ltr))));
         let orders = ReadingOrder::ALL

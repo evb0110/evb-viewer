@@ -4172,10 +4172,10 @@ fn loading_page_redraws_build_no_detection_signature(cx: &mut TestAppContext) {
     for step in 0..20u32 {
         cx.update(|_, cx| {
             view.update(cx, |v, cx| {
-                v.scan.scope = if step % 2 == 0 {
-                    EditScope::Document
+                v.scan.settings_tab = if step % 2 == 0 {
+                    SettingsTab::Document
                 } else {
-                    EditScope::Page
+                    SettingsTab::Page
                 };
                 cx.notify();
             });
@@ -4208,10 +4208,10 @@ fn loading_page_redraws_build_no_detection_signature(cx: &mut TestAppContext) {
     for step in 0..20u32 {
         cx.update(|_, cx| {
             view.update(cx, |v, cx| {
-                v.scan.scope = if step % 2 == 0 {
-                    EditScope::Document
+                v.scan.settings_tab = if step % 2 == 0 {
+                    SettingsTab::Document
                 } else {
-                    EditScope::Page
+                    SettingsTab::Page
                 };
                 cx.notify();
             });
