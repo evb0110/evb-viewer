@@ -643,9 +643,6 @@ fn check_detail_bars(view: &Entity<Viewer>, cx: &mut VisualTestContext, failures
                         &[
                             "review-title",
                             "review-draft-info-trigger",
-                            "review-page-caption",
-                            "icon-button:review-previous",
-                            "icon-button:review-next",
                             "icon-button:review-close",
                             "review-direction",
                             "icon-button:review-undo",

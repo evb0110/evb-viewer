@@ -49,8 +49,6 @@ const REVIEW_TABLE_COL_MIN_WIDTH: f32 = 96.0; // Stable's 6rem
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tool {
-    Previous,
-    Next,
     Direction,
     Undo,
     Redo,
@@ -1210,11 +1208,7 @@ impl Viewer {
     }
 
     fn review_tools_with(&self, ready: Option<(&Draft, bool)>, cx: &App) -> Vec<(Tool, bool)> {
-        let total = self.pages().len();
-        let mut tools = vec![
-            (Tool::Previous, self.page > 1),
-            (Tool::Next, self.page < total),
-        ];
+        let mut tools = Vec::with_capacity(8);
         if let Some((draft, has_correction)) = ready
             && !draft.paragraphs.is_empty()
         {
@@ -1329,30 +1323,9 @@ impl Viewer {
             return;
         }
         self.input("review", serde_json::json!({"tool": format!("{tool:?}")}));
-        match tool {
-            Tool::Previous if self.page > 1 => {
-                if let Some(popover) = self.review.draft_popover.as_ref() {
-                    popover.update(cx, |popover, cx| popover.close(false, window, cx));
-                }
-                self.jump(self.page - 1);
-                self.refresh_review(cx);
-                cx.notify();
-                return;
-            }
-            Tool::Next if self.page < self.pages().len() => {
-                if let Some(popover) = self.review.draft_popover.as_ref() {
-                    popover.update(cx, |popover, cx| popover.close(false, window, cx));
-                }
-                self.jump(self.page + 1);
-                self.refresh_review(cx);
-                cx.notify();
-                return;
-            }
-            Tool::Close => {
-                self.toggle_review(window, cx);
-                return;
-            }
-            _ => {}
+        if tool == Tool::Close {
+            self.toggle_review(window, cx);
+            return;
         }
         let Some((
             key,
@@ -1413,7 +1386,7 @@ impl Viewer {
                 window,
                 cx,
             ),
-            _ => {}
+            Tool::Close => {}
         }
         cx.notify();
     }
@@ -1856,23 +1829,6 @@ impl Viewer {
             })
             .flatten();
 
-        let total = self.pages().len();
-        let caption = {
-            let label = self.page_text();
-            let physical = crate::ocr::session::fill(
-                cx.global::<Settings>()
-                    .active
-                    .strings
-                    .text("common.pdfPage"),
-                &[("page", self.page.to_string())],
-            );
-            if label != self.page.to_string() {
-                format!("{label} · {physical}")
-            } else {
-                physical
-            }
-        };
-
         let has_paragraphs = draft
             .as_ref()
             .is_some_and(|(_, draft)| !draft.paragraphs.is_empty());
@@ -1952,74 +1908,6 @@ impl Viewer {
                     .child(text(cx, "textReview.title")),
             )
             .child(draft_info_button);
-
-        let prev_enabled = self.page > 1;
-        let next_enabled = self.page < total;
-        let page_cluster = div()
-            .flex()
-            .items_center()
-            .gap(px(tokens::SPACE_SM))
-            .min_w_0()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(highlight_tool(
-                div().flex_none().child(
-                    ui::IconButton::new(
-                        "review-previous",
-                        "ph:caret-left",
-                        text(cx, "pageDropdown.previousPage"),
-                    )
-                    .size(xs_btn)
-                    .icon_size(icon_sm)
-                    .disabled(!prev_enabled)
-                    .on_click(cx.listener(
-                        |viewer, _: &ClickEvent, window, cx| {
-                            viewer.review_activate(Tool::Previous, window, cx);
-                        },
-                    )),
-                ),
-                Tool::Previous,
-            ))
-            .child(
-                div()
-                    .id("review-page-caption")
-                    .debug_selector(|| "review-page-caption".into())
-                    .min_w_0()
-                    .truncate()
-                    .whitespace_nowrap()
-                    .text_size(px(tokens::FONT_SIZE_XS))
-                    .text_color(theme.muted)
-                    .child(caption),
-            )
-            .child(highlight_tool(
-                div().flex_none().child(
-                    ui::IconButton::new(
-                        "review-next",
-                        "ph:caret-right",
-                        text(cx, "pageDropdown.nextPage"),
-                    )
-                    .size(xs_btn)
-                    .icon_size(icon_sm)
-                    .disabled(!next_enabled)
-                    .on_click(cx.listener(
-                        |viewer, _: &ClickEvent, window, cx| {
-                            viewer.review_activate(Tool::Next, window, cx);
-                        },
-                    )),
-                ),
-                Tool::Next,
-            ));
-
-        let title_group = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .when(medium, |el| el.justify_between())
-            .gap_x(px(tokens::SPACE_3XL))
-            .gap_y(px(tokens::SPACE_SM))
-            .min_w_0()
-            .when(medium, |el| el.flex_1())
-            .child(title_cluster)
-            .child(page_cluster);
 
         let close_button = highlight_tool(
             div()
@@ -2317,7 +2205,7 @@ impl Viewer {
                         .gap(px(tokens::SPACE_3XL))
                         .w_full()
                         .min_w_0()
-                        .child(title_group)
+                        .child(title_cluster)
                         .child(close_button),
                 )
                 .children(tools_row)
@@ -2337,7 +2225,7 @@ impl Viewer {
                         .gap_x(px(tokens::SPACE_9XL))
                         .gap_y(px(tokens::SPACE_3XL))
                         .min_w_0()
-                        .child(title_group)
+                        .child(title_cluster)
                         .children(tools_row),
                 )
                 .child(close_button)
@@ -2932,15 +2820,12 @@ pub(super) mod tests {
             "textReview.failed",
             "textReview.exportOnly",
             "textReview.unavailable",
-            "pageDropdown.previousPage",
-            "pageDropdown.nextPage",
             "toolbar.undo",
             "toolbar.redo",
             "toolbar.exportDocx",
             "menu.copy",
             "common.close",
             "common.loading",
-            "common.pdfPage",
             "errors.ocr.noText",
             "errors.runtime.copied",
         ];
@@ -2956,10 +2841,6 @@ pub(super) mod tests {
             assert!(
                 strings.text("textReview.paragraph").contains("{number}"),
                 "locale {code} textReview.paragraph must keep {{number}}"
-            );
-            assert!(
-                strings.text("common.pdfPage").contains("{page}"),
-                "locale {code} common.pdfPage must keep {{page}}"
             );
         }
     }
@@ -4036,9 +3917,10 @@ pub(super) mod tests {
             viewer.apply_review_direction(Choice::Rtl, cx)
         });
         cx.run_until_parked();
-        right.update_in(cx, |viewer, window, cx| {
+        right.update(cx, |viewer, cx| {
             assert!(viewer.review.content.is_waiting());
-            viewer.review_activate(Tool::Previous, window, cx);
+            viewer.jump(1);
+            viewer.refresh_review(cx);
             assert_eq!(paragraph_fields(viewer)[0], retained);
             let field = retained.read(cx);
             assert!(!field.is_read_only());
@@ -4566,9 +4448,7 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn review_previous_and_next_stay_functional_on_empty_unavailable_and_loading_pages(
-        cx: &mut TestAppContext,
-    ) {
+    fn review_tools_stay_in_place_on_empty_unavailable_and_loading_pages(cx: &mut TestAppContext) {
         let (dir, view, cx) = tab::tests::editable_tab("review-prev-next-blank", cx);
         let page_count = view.read_with(cx, |viewer, _| viewer.pages().len());
         assert!(
@@ -4576,8 +4456,8 @@ pub(super) mod tests {
             "editable_tab fixture must have at least 2 pages"
         );
 
-        // Open Text Review on page 1 and put it in Empty state: Next is enabled,
-        // Prev disabled, and all header tools stay present in place (dimmed).
+        // Open Text Review on page 1 and put it in Empty state: all header tools stay
+        // present in place (dimmed), and Close remains enabled.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_review(window, cx);
@@ -4586,8 +4466,6 @@ pub(super) mod tests {
                 assert_eq!(
                     viewer.review_tools(cx),
                     vec![
-                        (Tool::Previous, false),
-                        (Tool::Next, true),
                         (Tool::Direction, false),
                         (Tool::Undo, false),
                         (Tool::Redo, false),
@@ -4615,19 +4493,18 @@ pub(super) mod tests {
             );
         }
 
-        // Stepping Next from an Empty page moves to page 2 without closing Text Review.
+        // Turning to page 2 keeps Text Review open, keeps tools in place while loading
+        // and when Unavailable, and leaves Close enabled.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.review_activate(Tool::Next, window, cx);
+                viewer.jump(2);
+                viewer.refresh_review(cx);
                 assert!(viewer.review_open());
                 assert_eq!(viewer.page, 2);
-                // While waiting for page 2, Previous and Close stay enabled and shown content stays kept.
                 assert!(viewer.review.content.is_waiting());
                 assert_eq!(
                     viewer.review_tools(cx),
                     vec![
-                        (Tool::Previous, true),
-                        (Tool::Next, 2 < page_count),
                         (Tool::Direction, false),
                         (Tool::Undo, false),
                         (Tool::Redo, false),
@@ -4637,14 +4514,11 @@ pub(super) mod tests {
                         (Tool::Close, true),
                     ]
                 );
-                // Unavailable state also keeps Previous/Next functional and tools in place.
                 viewer.review.content.cancel_pending();
                 viewer.review_read(Ok(Read::Unavailable), cx);
                 assert_eq!(
                     viewer.review_tools(cx),
                     vec![
-                        (Tool::Previous, true),
-                        (Tool::Next, 2 < page_count),
                         (Tool::Direction, false),
                         (Tool::Undo, false),
                         (Tool::Redo, false),
@@ -4654,32 +4528,6 @@ pub(super) mod tests {
                         (Tool::Close, true),
                     ]
                 );
-            });
-            window.draw(cx).clear(cx);
-        });
-
-        // Stepping Previous via keyboard from Unavailable page returns to page 1.
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                let focus = viewer.review.focus.clone().unwrap();
-                window.focus(&focus, cx);
-                viewer.review.tool = 9; // Simulate shrinking from a Ready page's tool index.
-                let right = KeyDownEvent {
-                    keystroke: Keystroke::parse("right").unwrap(),
-                    is_held: false,
-                    prefer_character_input: false,
-                };
-                // Clamped at Close (index 2) -> right wraps cleanly to Previous (index 0).
-                assert!(viewer.review_key(&right, window, cx));
-                assert_eq!(viewer.review.tool, 0);
-                let enter = KeyDownEvent {
-                    keystroke: Keystroke::parse("enter").unwrap(),
-                    is_held: false,
-                    prefer_character_input: false,
-                };
-                assert!(viewer.review_key(&enter, window, cx));
-                assert!(viewer.review_open());
-                assert_eq!(viewer.page, 1);
             });
             window.draw(cx).clear(cx);
         });
@@ -4871,7 +4719,8 @@ pub(super) mod tests {
                 viewer.review.active = Some(0);
                 window.focus(&fields[0].focus_handle(cx), cx);
                 assert_eq!(viewer.review_highlight_rects(window, cx).len(), 1);
-                viewer.review_activate(Tool::Next, window, cx);
+                viewer.jump(2);
+                viewer.refresh_review(cx);
                 assert!(
                     viewer.review_highlight_rects(window, cx).is_empty(),
                     "changing page must clear the PDF highlight"
@@ -5027,11 +4876,13 @@ pub(super) mod tests {
         let locked = |cx: &App| fields.iter().all(|field| field.read(cx).is_read_only());
 
         // Turning away and back before the other page is read keeps the same paragraphs.
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.review_activate(Tool::Next, window, cx);
+                viewer.jump(2);
+                viewer.refresh_review(cx);
                 assert!(viewer.review.content.is_waiting() && locked(cx));
-                viewer.review_activate(Tool::Previous, window, cx);
+                viewer.jump(1);
+                viewer.refresh_review(cx);
                 assert!(!viewer.review.content.is_waiting() && !locked(cx));
             });
         });
@@ -5091,9 +4942,10 @@ pub(super) mod tests {
         // present on EVERY single frame from the immediate post-action frame through
         // every executor step until settled (catching the 1-frame flash from .5).
         let frames = crate::ui::kept::assert_stable_across_frames(cx, &tool_selectors, |cx| {
-            cx.update(|window, cx| {
+            cx.update(|_, cx| {
                 view.update(cx, |viewer, cx| {
-                    viewer.review_activate(Tool::Next, window, cx);
+                    viewer.jump(2);
+                    viewer.refresh_review(cx);
                     assert_eq!(viewer.page, 2);
                     // While page 2 is still loading, shown() keeps page 1's text painted
                     // and current() is None so commands cannot act on page 1.
