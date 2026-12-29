@@ -1,4 +1,3 @@
-#![allow(dead_code)] // Shared UI primitive for Tracks D, H, J, and K.
 //! Collapsible disclosure section: Stable's `.app-disclosure` + `AppCollapsible`.
 //!
 //! Stateless `RenderOnce` control: the caller owns `open: bool`, supplies the

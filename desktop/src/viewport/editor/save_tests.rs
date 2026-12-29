@@ -1134,9 +1134,7 @@ fn sticky(text: &str) -> NoteDraft {
 }
 
 #[gpui::test]
-fn draft_commands_use_the_owning_tabs_dot_and_submit_one_shared_edit(
-    cx: &mut gpui::TestAppContext,
-) {
+fn both_tabs_mark_the_draft_and_only_its_owner_can_save_it(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "linked-draft-save");
     let (a, b, dir) = cx.read(|cx| {
         let views = views.read(cx);
@@ -1150,8 +1148,8 @@ fn draft_commands_use_the_owning_tabs_dot_and_submit_one_shared_edit(
         for (tab, dirty) in [(&a, false), (&b, true)] {
             let viewer = tab.read(cx);
             let focus = viewer.focus_state(window, cx);
-            assert_eq!(viewer.unsaved(cx), dirty);
-            assert_eq!(focus.dirty, dirty, "status and tab dot disagree");
+            assert!(viewer.shows_unsaved(cx));
+            assert_eq!(focus.dirty, dirty);
             assert_eq!(save.state(focus).enabled, dirty);
         }
         a.update(cx, |viewer, cx| {

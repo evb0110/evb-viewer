@@ -1215,7 +1215,8 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
         app.preservation_finished(retry.clone(), Err("busy")),
         InstallStep::Held
     ));
-    let fresh = app.retry_preservation().unwrap();
+    assert!(app.cancel_install());
+    let fresh = app.begin_install().unwrap();
     assert!(matches!(
         app.preservation_finished(retry, Ok(())),
         InstallStep::Stale

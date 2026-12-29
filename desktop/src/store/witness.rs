@@ -246,14 +246,15 @@ impl Seen {
     }
 }
 
+const SECOND: i128 = if cfg!(windows) {
+    10_000_000
+} else {
+    1_000_000_000
+};
+
 /// Longer than a step of the clock that times the last change of the file with this `approval`: up to 15.6 ms on
 /// Windows, 10 on Linux. Some servers and older volumes count whole seconds, which the time itself shows.
 fn clock_step(approval: &str) -> Duration {
-    const SECOND: i128 = if cfg!(windows) {
-        10_000_000
-    } else {
-        1_000_000_000
-    };
     let changed = approval.split_once(CHANGED);
     let changed = changed.and_then(|(_, changed)| changed.parse::<i128>().ok());
     match changed {
@@ -270,7 +271,7 @@ fn look<T>(
     let mut file = File::open(path)?;
     let before = stat(&file)?;
     let at = Instant::now();
-    let seen = Seen::at(&file, &before);
+    let seen = Seen::at(&file, &before, false);
     let approval = &seen.approval;
     let found = read(&mut file, before.size)?;
     super::drill::point("content-read")?;
@@ -557,7 +558,7 @@ pub fn approval_of_file(file: &File) -> io::Result<String> {
 
 /// The `approval` of an open file whose `stat` was just read.
 pub(crate) fn open_approval(file: &File, stat: &Stat) -> (String, bool) {
-    let seen = Seen::at(file, stat);
+    let seen = Seen::at(file, stat, false);
     (seen.approval, seen.is_lasting)
 }
 
@@ -569,6 +570,7 @@ pub fn approval_of(file: &File, stat: &Stat) -> String {
 const LONGEST_STEP: Duration = Duration::from_secs(2);
 
 /// What the system told of a file at one moment.
+#[derive(Clone)]
 pub struct Seen {
     approval: String,
     is_lasting: bool,
@@ -576,33 +578,33 @@ pub struct Seen {
 
 impl Seen {
     /// `None` when nothing is at `path`.
-    pub fn at_path(path: &Path) -> io::Result<Option<Self>> {
+    pub fn at_path(path: &Path, for_save: bool) -> io::Result<Option<Self>> {
         match open_for_metadata(path) {
-            Ok(file) => Ok(Some(Self::at(&file, &stat(&file)?))),
+            Ok(file) => Ok(Some(Self::at(&file, &stat(&file)?, for_save))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
     }
 
-    pub(crate) fn at(file: &File, stat: &Stat) -> Self {
+    pub(crate) fn at(file: &File, stat: &Stat, for_save: bool) -> Self {
         let changed = super::drill::point("change-time")
             .and_then(|()| change_time(file, stat))
             .ok()
             .flatten();
         #[cfg(test)]
         let changed = changed.map(|time| super::drill::testing::clock(time, stat));
-        let is_past = changed.is_some_and(|changed| {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH);
-            #[cfg(test)]
-            let now = now.map(|now| now + super::drill::testing::later());
-            now.ok()
-                .and_then(|now| i128::try_from(now.saturating_sub(LONGEST_STEP).as_nanos()).ok())
-                .is_some_and(|now| since_epoch(changed) < now)
+        let reliable = changed.is_some_and(|changed| {
+            // Live Save accepts the risk of a same-tick rewrite. Whole seconds cannot
+            // distinguish even ordinary edits. Other readers still require an old stamp.
+            if for_save {
+                return changed % SECOND != 0;
+            }
+            old_change(changed)
         });
         let changed = changed.map_or_else(|| UNKNOWN.into(), |changed| changed.to_string());
         let fact = stat.fact();
         Self {
-            is_lasting: is_past && file_id(&fact).is_some() && keeps_our_time(file),
+            is_lasting: reliable && file_id(&fact).is_some() && keeps_our_time(file),
             approval: format!("{fact}{CHANGED}{changed}"),
         }
     }
@@ -611,10 +613,12 @@ impl Seen {
         &self.approval
     }
 
-    /// A local change time exists but was too recent at opening to stand for the bytes.
+    /// Keep whole opening evidence for fresh local files if the stamp changes later.
     pub(crate) fn recent_local(&self, file: &File) -> bool {
-        !self.is_lasting
-            && tells_last_change(&self.approval)
+        self.approval
+            .split_once(CHANGED)
+            .and_then(|(_, changed)| changed.parse().ok())
+            .is_some_and(|changed| !old_change(changed))
             && file_id(self.fact()).is_some()
             && keeps_our_time(file)
     }
@@ -651,12 +655,19 @@ impl Seen {
         approved_fact(&self.approval).unwrap_or(&self.approval)
     }
 
-    /// The approval, if a file that still has it later has not changed since this look. That takes a real file
-    /// id, and a last change so long before the look that every later one shows another time. The clock that
-    /// times the file must be the one of this computer to tell.
+    /// The approval when this observation can stand for the bytes on the local volume.
     pub fn lasting(self) -> Option<String> {
         self.is_lasting.then_some(self.approval)
     }
+}
+
+fn old_change(changed: i128) -> bool {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    #[cfg(test)]
+    let now = now.map(|now| now + super::drill::testing::later());
+    now.ok()
+        .and_then(|now| i128::try_from(now.saturating_sub(LONGEST_STEP).as_nanos()).ok())
+        .is_some_and(|now| since_epoch(changed) < now)
 }
 
 /// The nanoseconds from 1970 to a `change_time`, which Windows counts in 100 ns from 1601.
@@ -737,7 +748,7 @@ pub fn choice(path: &Path) -> io::Result<Option<String>> {
 /// chooser asked again. Require two matching reads under stable file
 /// numbers in that case. This never supplies a reusable stamp.
 pub(super) fn holds_choice(path: &Path, content: &str) -> io::Result<bool> {
-    let Some(seen) = Seen::at_path(path)? else {
+    let Some(seen) = Seen::at_path(path, false)? else {
         return Ok(false);
     };
     if approval(path)?.as_ref() == Some(&seen.approval) {

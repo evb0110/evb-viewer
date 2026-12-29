@@ -1,4 +1,3 @@
-#![allow(dead_code)] // Track D wires ui::SegmentedControl into settings_page.rs.
 //! Segmented control: Stable's `AppRadioGroup variant="table" indicator="hidden"`
 //! / `.app-segmented` (Theme with icon + label segments; Interface Size with
 //! equal-width text segments).
@@ -51,25 +50,14 @@ impl<T> SegmentOption<T> {
 
 type ChangeHandler<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
 
-/// Presentation matching Stable's `AppSegmentedControl` (`group` or `tabs`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SegmentedVariant {
-    /// Framed pill/segmented value group (`AppSegmentedControl` default).
-    #[default]
-    Group,
-    /// Borderless tab strip with a raised pill on the active tab (`.app-segmented--tabs`).
-    Tabs,
-}
-
 /// Continuous horizontal segmented choice bar matching Stable's `.app-segmented`
-/// / `.app-choice--table.app-choice--segment` (and `.app-segmented--tabs`).
+/// / `.app-choice--table.app-choice--segment`.
 #[derive(IntoElement)]
 pub struct SegmentedControl<T: Clone + PartialEq + 'static> {
     id: ElementId,
     label: SharedString,
     options: Vec<SegmentOption<T>>,
     selected: T,
-    variant: SegmentedVariant,
     equal_widths: bool,
     single_row: bool,
     stacked: bool,
@@ -90,7 +78,6 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
             label: label.into(),
             options,
             selected,
-            variant: SegmentedVariant::Group,
             equal_widths: false,
             single_row: false,
             stacked: false,
@@ -98,17 +85,6 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
             focus_handles: None,
             on_change: None,
         }
-    }
-
-    pub fn variant(mut self, variant: SegmentedVariant) -> Self {
-        self.variant = variant;
-        self
-    }
-
-    /// Convenience for `.variant(SegmentedVariant::Tabs)` (Stable's `.app-segmented--tabs`).
-    pub fn tabs(mut self) -> Self {
-        self.variant = SegmentedVariant::Tabs;
-        self
     }
 
     /// Forces equal-width non-wrapping segments (`flex: 1 1 0%`, matching
@@ -217,25 +193,18 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             .collect();
 
         let equal_widths = self.equal_widths;
-        let is_tabs = self.variant == SegmentedVariant::Tabs;
-        let stacked = self.stacked && !is_tabs;
-        let single_row = self.single_row && !is_tabs && !stacked && !equal_widths;
+        let stacked = self.stacked;
+        let single_row = self.single_row && !stacked && !equal_widths;
         let mut row = div()
             .id(self.id.clone())
-            .role(if is_tabs {
-                Role::TabList
-            } else {
-                Role::RadioGroup
-            })
+            .role(Role::RadioGroup)
             .aria_label(self.label)
             .flex()
-            .when(!equal_widths && !is_tabs && !single_row, |el| {
-                el.flex_wrap()
-            })
+            .when(!equal_widths && !single_row, |el| el.flex_wrap())
             .w_full()
             .min_h(px(CONTROL_HEIGHT_SM * scale))
             .overflow_hidden()
-            .when(!is_tabs && !stacked, |el| {
+            .when(!stacked, |el| {
                 el.border_1()
                     .border_color(field_border)
                     .rounded(px(CONTROL_RADIUS))
@@ -268,7 +237,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
 
             let fg = if is_selected {
                 theme.primary
-            } else if is_tabs || item_disabled {
+            } else if item_disabled {
                 theme.muted
             } else {
                 theme.text
@@ -277,11 +246,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             let mut segment = div()
                 .id((self.id.clone(), SharedString::from(ix.to_string())))
                 .debug_selector(|| format!("{}-{ix}", self.id))
-                .role(if is_tabs {
-                    Role::Tab
-                } else {
-                    Role::RadioButton
-                })
+                .role(Role::RadioButton)
                 .aria_label(option.label.clone())
                 .aria_selected(is_selected)
                 .aria_toggled(if is_selected {
@@ -295,13 +260,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .track_focus(&handle)
                 .relative()
                 .flex()
-                .when(is_tabs, |el| {
-                    el.flex_1()
-                        .min_w_0()
-                        .px(px(SPACE_SM * scale))
-                        .rounded(px(CONTROL_RADIUS))
-                })
-                .when(!is_tabs && equal_widths, |el| {
+                .when(equal_widths, |el| {
                     el.flex_1().min_w_0().px(px(SPACE_LG * scale))
                 })
                 .when(single_row, |el| {
@@ -311,7 +270,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                         .px(px(SPACE_3XL * scale))
                         .when(ix > 0, |el| el.border_l_1().border_color(field_border))
                 })
-                .when(!is_tabs && !equal_widths && !single_row, |el| {
+                .when(!equal_widths && !single_row, |el| {
                     el.max_w_full()
                         .flex_grow(1.0)
                         .flex_shrink_0()
@@ -330,15 +289,13 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .text_color(fg)
                 .text_size(px(TEXT_SIZE_BODY_SM * scale))
                 .line_height(relative(LINE_HEIGHT_TEXT))
-                .font_weight(segment_label_weight(self.variant, is_selected))
-                .when(equal_widths || is_tabs, |el| {
-                    el.whitespace_normal().text_center()
-                })
+                .font_weight(FontWeight::MEDIUM)
+                .when(equal_widths, |el| el.whitespace_normal().text_center())
                 .when(single_row || stacked, |el| el.whitespace_nowrap())
-                .when(!single_row && !stacked && !is_tabs && !equal_widths, |el| {
+                .when(!single_row && !stacked && !equal_widths, |el| {
                     el.whitespace_normal().text_center()
                 })
-                .when(!is_tabs && equal_widths && ix > 0, |el| {
+                .when(equal_widths && ix > 0, |el| {
                     el.border_l_1().border_color(field_border)
                 })
                 .when(stacked, |el| {
@@ -359,10 +316,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .when(!item_disabled, |el| {
                     el.control_states(theme.raised.lifting(theme.text), is_selected)
                 })
-                .when(!is_tabs && equal_widths && ix == 0, |el| {
+                .when(equal_widths && ix == 0, |el| {
                     el.rounded_l(px((CONTROL_RADIUS - 1.).max(0.)))
                 })
-                .when(!is_tabs && equal_widths && ix + 1 == option_count, |el| {
+                .when(equal_widths && ix + 1 == option_count, |el| {
                     el.rounded_r(px((CONTROL_RADIUS - 1.).max(0.)))
                 })
                 .on_click(move |_, window, cx| {
@@ -416,7 +373,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             // drawn as an overlay on keyboard focus only so mouse clicks stay clean and
             // keyboard focus never shifts the segment's inner content.
             if focused && !item_disabled && window.last_input_was_keyboard() {
-                let (ring, inset) = if is_selected && !is_tabs {
+                let (ring, inset) = if is_selected {
                     (theme.raised.on_ink, px(DROP_INDICATOR_HEIGHT))
                 } else {
                     (theme.primary, px(0.))
@@ -427,10 +384,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                         .inset(inset)
                         .border(px(DROP_INDICATOR_HEIGHT))
                         .border_color(ring)
-                        .when(!is_tabs && ix == 0, |el| {
+                        .when(ix == 0, |el| {
                             el.rounded_l(px((CONTROL_RADIUS - 2.).max(0.)))
                         })
-                        .when(!is_tabs && ix + 1 == option_count, |el| {
+                        .when(ix + 1 == option_count, |el| {
                             el.rounded_r(px((CONTROL_RADIUS - 2.).max(0.)))
                         }),
                 );
@@ -439,14 +396,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         }
 
         row
-    }
-}
-
-fn segment_label_weight(variant: SegmentedVariant, is_selected: bool) -> FontWeight {
-    if variant == SegmentedVariant::Tabs && is_selected {
-        FontWeight::SEMIBOLD
-    } else {
-        FontWeight::MEDIUM
     }
 }
 
@@ -630,95 +579,5 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(view.read_with(&cx, |h, _| h.selected), "auto");
         assert_eq!(changes.get(), 2);
-    }
-
-    #[gpui::test]
-    fn segmented_tabs_variant_switches_without_layout_shift(cx: &mut TestAppContext) {
-        use gpui::Modifiers;
-
-        assert_eq!(
-            segment_label_weight(SegmentedVariant::Tabs, true),
-            FontWeight::SEMIBOLD
-        );
-        assert_eq!(
-            segment_label_weight(SegmentedVariant::Tabs, false),
-            FontWeight::MEDIUM
-        );
-        assert_eq!(
-            segment_label_weight(SegmentedVariant::Group, true),
-            FontWeight::MEDIUM
-        );
-        assert_eq!(
-            segment_label_weight(SegmentedVariant::Group, false),
-            FontWeight::MEDIUM
-        );
-
-        struct TabHarness {
-            tab: &'static str,
-            first: &'static str,
-            second: &'static str,
-            width: f32,
-        }
-
-        impl Render for TabHarness {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let view = cx.entity();
-                div().p(px(12.)).w(px(self.width)).child(
-                    SegmentedControl::new(
-                        "scan-tabs",
-                        "Settings",
-                        vec![
-                            SegmentOption::new("document", self.first),
-                            SegmentOption::new("page", self.second),
-                        ],
-                        self.tab,
-                    )
-                    .tabs()
-                    .on_change(move |next, _, cx| {
-                        view.update(cx, |this, cx| {
-                            this.tab = next;
-                            cx.notify();
-                        });
-                    }),
-                )
-            }
-        }
-
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-        });
-        let handle = cx.open_window(size(px(340.), px(100.)), |_, _| TabHarness {
-            tab: "document",
-            first: "Document",
-            second: "Page 1",
-            width: 300.,
-        });
-        let view = handle.entity(cx).unwrap();
-        let mut cx = VisualTestContext::from_window(handle.into(), cx);
-        cx.refresh().unwrap();
-        cx.run_until_parked();
-
-        for (first, second, width) in [
-            ("Document", "Page 1", 300.),
-            ("Dokument", "Aktuelle Seite", 240.),
-        ] {
-            view.update(&mut cx, |h, cx| {
-                h.tab = "document";
-                h.first = first;
-                h.second = second;
-                h.width = width;
-                cx.notify();
-            });
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            let tab0 = cx.debug_bounds("scan-tabs-0").unwrap();
-            let tab1 = cx.debug_bounds("scan-tabs-1").unwrap();
-            cx.simulate_click(tab1.center(), Modifiers::none());
-            cx.run_until_parked();
-            assert_eq!(view.read_with(&cx, |h, _| h.tab), "page");
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            assert_eq!(cx.debug_bounds("scan-tabs-0").unwrap(), tab0);
-            assert_eq!(cx.debug_bounds("scan-tabs-1").unwrap(), tab1);
-        }
     }
 }

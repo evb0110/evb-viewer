@@ -2365,14 +2365,6 @@ impl Viewer {
         cx.defer(move |cx| crate::workspace::session::add_lasting_notice(notice, cx));
     }
 
-    /// Whether this document has work, in this view or another one, that its file lacks.
-    fn has_open_edits(&self, cx: &gpui::App) -> bool {
-        self.unsaved(cx)
-            || self
-                .shared()
-                .is_some_and(|shared| shared.read(cx).unsaved())
-    }
-
     /// The bytes a Save wrote could not be read again.
     pub(super) fn reopen_failed(&mut self, detail: String, cx: &gpui::App) {
         let notice = NoticeText::Key("errors.save.reopenFailed").for_save(self.has_open_edits(cx));

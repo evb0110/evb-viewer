@@ -1100,7 +1100,6 @@ mod tests {
         step: Duration::from_millis(80),
         cleanup: Duration::from_millis(200),
         force_margin: Duration::from_millis(30),
-        preservation: Duration::from_millis(900),
         system: Duration::from_millis(45),
     };
 
@@ -1109,7 +1108,6 @@ mod tests {
         step: Duration::from_secs(60),
         cleanup: Duration::from_secs(60),
         force_margin: Duration::from_secs(60),
-        preservation: Duration::from_secs(60),
         system: Duration::from_secs(60),
     };
 
@@ -1348,7 +1346,7 @@ mod tests {
             h.owner.shared.reason()
         };
         type Way = fn(&Owner);
-        let ways: [(Way, Reason); 6] = [
+        let ways: [(Way, Reason); 5] = [
             (|owner| owner.quit_session(1, false), Reason::Graceful),
             (Owner::quit_without_windows, Reason::Graceful),
             (Owner::relaunch, Reason::RecoveryRelaunch),
@@ -1361,7 +1359,6 @@ mod tests {
                 },
                 Reason::SystemShutdown,
             ),
-            (|owner| owner.coordinator.request_fatal(3), Reason::Fatal),
         ];
         for (index, (leave, reason)) in ways.into_iter().enumerate() {
             let mut h = harness_on(UNHURRIED, true);
@@ -1440,7 +1437,7 @@ mod tests {
             || Some("Saving recovery copy".into()),
             |reason| block_reasons.push(reason.to_owned()),
             || destroyed += 1,
-            || shared.preserve_for_query(UNHURRIED.preservation),
+            || shared.preserve_for_query(UNHURRIED.system),
             || unreachable!("non-critical query must not start system shutdown"),
         );
         assert!(
@@ -1472,7 +1469,7 @@ mod tests {
             || Some("Saving recovery copy".into()),
             |reason| block_reasons.push(reason.to_owned()),
             || destroyed += 1,
-            || shared.preserve_for_query(UNHURRIED.preservation),
+            || shared.preserve_for_query(UNHURRIED.system),
             || unreachable!(),
         );
         assert!(allow, "written preservation must allow log-off");
@@ -1484,7 +1481,7 @@ mod tests {
             || Some("Saving recovery copy".into()),
             |reason| block_reasons.push(reason.to_owned()),
             || destroyed += 1,
-            || shared.preserve_for_query(UNHURRIED.preservation),
+            || shared.preserve_for_query(UNHURRIED.system),
             || unreachable!(),
         );
         assert!(!allow);
@@ -1563,7 +1560,7 @@ mod tests {
                 critical
                     .owner
                     .shared
-                    .wait_preservation_settled(UNHURRIED.preservation)
+                    .wait_preservation_settled(UNHURRIED.system)
             },
         );
         assert!(allow, "critical shutdown cannot be refused");

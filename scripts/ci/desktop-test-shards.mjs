@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Deterministic sharding, single-build staging, exact-SHA execution, and fail-closed union check for Linux desktop CI. */
+/** Deterministic sharding, single-build staging, exact-SHA execution, and fail-closed union check for desktop CI. */
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -13,6 +13,7 @@ export const LAYOUT_LANE = 'layout';
 export const TEST_LANES = Object.freeze([...NORMAL_SHARDS, LAYOUT_LANE]);
 export const ROUNDTRIP_LANE = 'roundtrip';
 export const MAIN_BIN_ID = 'evb-desktop:bin:evb-viewer-next';
+/** @type {readonly [string, string]} */
 export const LAYOUT_TESTS = Object.freeze([
     'workspace::window::first_frame::the_first_frame_after_a_change_is_the_settled_one',
     'workspace::window::first_frame::the_toolbar_knows_the_exact_page_area',
@@ -26,6 +27,8 @@ export const EARLY_START_TESTS = Object.freeze([
 const DEFAULT_TEST_MS = 150;
 /** @type {Readonly<Record<string, number>>} */
 const WEIGHTS_MS = Object.freeze({
+    [LAYOUT_TESTS[0]]: 126_000,
+    [LAYOUT_TESTS[1]]: 79_000,
     [EARLY_START_TESTS[0]]: 60_800,
     [EARLY_START_TESTS[1]]: 55_100,
     'viewport::controls::view::chrome_layout_tests::settled_chrome_controls_fit': 44_800,
@@ -99,18 +102,22 @@ const cpTree = (/** @type {string} */ s, /** @type {string} */ d) => {
     }
 };
 
-/** @param {Readonly<Record<string, readonly string[]>>} testsByBinary */
-export function planShards(testsByBinary) {
+/** @param {Readonly<Record<string, readonly string[]>>} testsByBinary @param {{partCount?: number, roundtripWeightMs?: number}} [options] */
+export function planShards(testsByBinary, options = {}) {
     const main = new Set(testsByBinary[MAIN_BIN_ID] ?? []);
     ok(
         LAYOUT_TESTS.every((n) => main.has(n)),
         'Missing required layout matrix test',
     );
+    const partCount = options.partCount ?? 0;
+    const roundtripWeightMs = options.roundtripWeightMs ?? 200_000;
+    const shardIds = partCount > 0 ? Array.from({ length: partCount }, (_, i) => `part-${i + 1}`) : [...NORMAL_SHARDS];
+    ok(partCount === 0 || (Number.isInteger(partCount) && partCount >= 2), `Invalid part count: ${partCount}`);
     /** @type {string[]} */
     const allTests = [];
     /** @type {Array<{id: string, ms: number}>} */
     const mainTests = [];
-    const shards = NORMAL_SHARDS.map((id) => ({ id, ms: 0, items: /** @type {string[]} */ ([]) }));
+    const shards = shardIds.map((id) => ({ id, ms: 0, items: /** @type {string[]} */ ([]) }));
     const s1 = /** @type {(typeof shards)[number]} */ (shards[0]);
     const weight = (/** @type {string} */ name) => WEIGHTS_MS[name] ?? DEFAULT_TEST_MS;
     for (const binId of Object.keys(testsByBinary).sort()) {
@@ -124,10 +131,14 @@ export function planShards(testsByBinary) {
             continue;
         }
         for (const name of list) {
-            if (!LAYOUT_TESTS.includes(name)) {
+            if (partCount > 0 || !LAYOUT_TESTS.includes(name)) {
                 mainTests.push({ id: `${binId}::${name}`, ms: weight(name) });
             }
         }
+    }
+    if (partCount > 0) {
+        const totalMainMs = mainTests.reduce((sum, test) => sum + test.ms, 0);
+        s1.ms += Math.min(roundtripWeightMs, Math.floor(totalMainMs / (partCount + 1)));
     }
     mainTests.sort((a, b) => b.ms - a.ms || a.id.localeCompare(b.id));
     for (const test of mainTests) {
@@ -136,27 +147,28 @@ export function planShards(testsByBinary) {
         target.items.push(test.id);
     }
     /** @type {Record<string, string[]>} */
-    const lanes = { [LAYOUT_LANE]: LAYOUT_TESTS.map((n) => `${MAIN_BIN_ID}::${n}`).sort() };
+    const lanes = partCount > 0 ? {} : { [LAYOUT_LANE]: LAYOUT_TESTS.map((n) => `${MAIN_BIN_ID}::${n}`).sort() };
     for (const s of shards) {
         ok(s.items.length > 0, `Planned lane ${s.id} is empty`);
         lanes[s.id] = s.items.sort();
     }
-    return { allTests: allTests.sort(), lanes };
+    const testLanes = partCount > 0 ? shardIds : [...TEST_LANES];
+    return { allTests: allTests.sort(), lanes, testLanes };
 }
 
-/** @param {{allTests: readonly string[], mainSha256: string, receipts: ReadonlyArray<{lane: string, mainSha256: string, passed?: readonly string[], failed?: readonly string[], scenarios?: number, failedCount?: number, timing?: Record<string, number>}>, expectedMainSha256?: string}} input */
-export function verifyReceipts({ allTests, mainSha256, receipts, expectedMainSha256 }) {
+/** @param {{allTests: readonly string[], mainSha256: string, receipts: ReadonlyArray<{lane: string, mainSha256: string, passed?: readonly string[], failed?: readonly string[], scenarios?: number, failedCount?: number, timing?: Record<string, number>}>, expectedMainSha256?: string, testLanes?: readonly string[]}} input */
+export function verifyReceipts({ allTests, mainSha256, receipts, expectedMainSha256, testLanes = TEST_LANES }) {
     ok(!expectedMainSha256 || mainSha256 === expectedMainSha256, 'Main binary SHA mismatch');
     const byLane = new Map(receipts.map((r) => [r.lane, r]));
     ok(byLane.size === receipts.length, 'Duplicate receipt for lane');
-    const allowed = new Set([...TEST_LANES, ROUNDTRIP_LANE]);
+    const allowed = new Set([...testLanes, ROUNDTRIP_LANE]);
     allowed.forEach((l) => ok(byLane.has(l), `Missing receipt for lane: ${l}`));
     byLane.forEach((_, l) => ok(allowed.has(l), `Unexpected receipt lane: ${l}`));
     /** @type {Map<string, string>} */
     const seen = new Map();
     /** @type {Record<string, number>} */
     const perLaneCounts = {};
-    for (const lane of TEST_LANES) {
+    for (const lane of testLanes) {
         const r = /** @type {(typeof receipts)[number]} */ (byLane.get(lane));
         ok(r.mainSha256 === mainSha256, `Lane ${lane} SHA mismatch`);
         ok(Array.isArray(r.failed) && r.failed.length === 0 && (r.passed?.length ?? 0) > 0, `Lane ${lane} failed or ran zero tests`);
@@ -180,8 +192,14 @@ export function verifyReceipts({ allTests, mainSha256, receipts, expectedMainSha
 }
 
 /** @param {string} exe @param {readonly string[]} names @param {string} cwd @param {number | undefined} th @returns {Promise<string[]>} */
-const runLibtest = (exe, names, cwd, th) =>
-    new Promise((resolve, reject) => {
+async function runLibtest(exe, names, cwd, th) {
+    // CreateProcess limits the entire command line to 32,767 UTF-16 units.
+    if (process.platform === 'win32' && names.join(' ').length > 24_000) {
+        ok(names.length > 1, 'Test name exceeds the Windows command line limit');
+        const mid = Math.floor(names.length / 2);
+        return [...(await runLibtest(exe, names.slice(0, mid), cwd, th)), ...(await runLibtest(exe, names.slice(mid), cwd, th))].sort();
+    }
+    return new Promise((resolve, reject) => {
         const c = spawn(exe, ['--exact', ...(th ? [`--test-threads=${th}`] : []), ...names], {
             cwd,
             env: process.env,
@@ -201,6 +219,45 @@ const runLibtest = (exe, names, cwd, th) =>
                 : resolve([...names].sort());
         });
     });
+}
+
+// Cargo still selects and runs every other target, including integration and
+// doc tests. Only the large application test binary moves to separate runners.
+/** @param {string[]} args */
+function cargoRunner([exe = '', ...args]) {
+    if (!/^evb_viewer_next-[a-f0-9]+(?:\.exe)?$/u.test(path.basename(exe))) {
+        const result = spawnSync(exe, args, { stdio: 'inherit' });
+        if (result.error) {
+            throw result.error;
+        }
+        process.exitCode = result.status ?? 1;
+        return;
+    }
+    ok(args.length === 0, 'Cannot shard a filtered application test run');
+    const stage = path.join(process.env.RUNNER_TEMP ?? os.tmpdir(), 'desktop-parts');
+    fs.mkdirSync(stage);
+    fs.writeFileSync(path.join(stage, 'main'), path.resolve(exe));
+}
+
+/** @param {string[]} args */
+function planMain([stage = '', target = '', partCountArg = '']) {
+    const desktop = process.cwd();
+    const exe = fs.readFileSync(path.join(stage, 'main'), 'utf8').trim();
+    const partCount = partCountArg ? Number(partCountArg) : 0;
+    const helper = path.join(
+        desktop,
+        'target',
+        target,
+        'debug',
+        'examples',
+        process.platform === 'win32' ? 'fake-provider.exe' : 'fake-provider',
+    );
+    const bins = [
+        { id: MAIN_BIN_ID, kind: 'bin', name: 'evb-viewer-next', abs: exe, test: true },
+        { id: 'evb-desktop:example:fake-provider', kind: 'example', name: 'fake-provider', abs: helper, test: false },
+    ].map((b) => ({ ...b, rel: path.relative(desktop, b.abs).replaceAll('\\', '/') }));
+    stageTests(desktop, stage, '', bins, partCount > 0 ? { partCount } : {});
+}
 
 /** @param {string[]} args */
 function cmdPlan(args) {
@@ -218,6 +275,13 @@ function cmdPlan(args) {
             bins.set(`${test}:${pkg}:${kind}:${name}`, { id: `${pkg}:${kind}:${name}`, kind, name, abs, rel, test });
         }
     }
+    stageTests(desktopDir, stageDir, ghOut, [...bins.values()]);
+}
+
+/** @param {string} desktopDir @param {string} stageDir @param {string} ghOut
+ * @param {Array<{id: string, kind: string, name: string, abs: string, rel: string, test: boolean}>} bins
+ * @param {{partCount?: number, roundtripWeightMs?: number}} [options] */
+function stageTests(desktopDir, stageDir, ghOut, bins, options = {}) {
     /** @type {Record<string, string[]>} */
     const testsByBinary = {};
     let totalIgnored = 0;
@@ -226,7 +290,7 @@ function cmdPlan(args) {
         ok(r.status === 0, `Failed to list ${exe}`);
         return parseTestList(r.stdout);
     };
-    const vals = [...bins.values()].sort((x, y) => x.id.localeCompare(y.id));
+    const vals = bins.sort((x, y) => x.id.localeCompare(y.id));
     const binaries = vals
         .filter((b) => b.test)
         .map((b) => {
@@ -238,7 +302,7 @@ function cmdPlan(args) {
     const mainBin = binaries.find((b) => b.id === MAIN_BIN_ID);
     const fp = vals.find((h) => !h.test && h.kind === 'example' && h.name === 'fake-provider');
     ok(mainBin && fp, `Missing ${MAIN_BIN_ID} or fake-provider`);
-    const { allTests, lanes } = planShards(testsByBinary);
+    const { allTests, lanes, testLanes } = planShards(testsByBinary, options);
     const active = binaries.filter((b) => (testsByBinary[b.id]?.length ?? 0) > 0);
     const extras = [
         ...active.filter((b) => b.id !== MAIN_BIN_ID).map((b) => b.relPath),
@@ -248,16 +312,18 @@ function cmdPlan(args) {
     wr(path.join(planDir, 'all.txt'), `${allTests.join('\n')}\n`);
     wr(
         path.join(planDir, 'meta.json'),
-        `${JSON.stringify({ mainRelPath: mainBin?.relPath, mainSha256: mainBin?.sha256, totalIgnored, binaries: active })}\n`,
+        `${JSON.stringify({ mainRelPath: mainBin?.relPath, mainSha256: mainBin?.sha256, totalIgnored, lanes: testLanes, binaries: active })}\n`,
     );
-    TEST_LANES.forEach((l) => wr(path.join(planDir, 'lanes', `${l}.txt`), `${(lanes[l] ?? []).join('\n')}\n`));
+    testLanes.forEach((l) => wr(path.join(planDir, 'lanes', `${l}.txt`), `${(lanes[l] ?? []).join('\n')}\n`));
     cpExec(path.join(desktopDir, String(mainBin?.relPath)), path.join(stageDir, 'program', 'desktop-tests'));
     cpExec(path.join(desktopDir, String(fp?.rel)), path.join(planDir, 'helpers', String(fp?.rel)));
     extras.forEach((rel) => cpExec(path.join(desktopDir, rel), path.join(stageDir, 'extras', rel)));
     if (ghOut) {
         fs.appendFileSync(ghOut, `test_binary_sha256=${mainBin?.sha256}\nhas_extras=${extras.length > 0}\n`);
     }
-    process.stdout.write(`Planned ${allTests.length} (${totalIgnored} ignored) sha256=${mainBin?.sha256.slice(0, 12)}\n`);
+    process.stdout.write(
+        `Planned ${allTests.length} across ${testLanes.length} lanes (${totalIgnored} ignored) sha256=${mainBin?.sha256.slice(0, 12)}\n`,
+    );
 }
 
 /** @param {string[]} args */
@@ -292,11 +358,16 @@ async function cmdRun(args) {
         const exe = path.join(desktopDir, String(bin?.relPath));
         fs.chmodSync(exe, 0o755);
         ok(sha256File(exe) === bin?.sha256, `SHA mismatch for ${binId}`);
-        const early = binId === MAIN_BIN_ID ? names.filter((n) => EARLY_START_TESTS.includes(n)) : [];
+        const earlySet = lane.startsWith('part-') ? [...LAYOUT_TESTS, ...EARLY_START_TESTS] : EARLY_START_TESTS;
+        const early = binId === MAIN_BIN_ID ? names.filter((n) => earlySet.includes(n)) : [];
         const rest = names.filter((n) => !early.includes(n));
-        const th = early.length > 0 ? Math.max(1, cpus - early.length) : undefined;
+        const th = early.length > 0 ? Math.max(1, cpus - (lane.startsWith('part-') ? 1 : early.length)) : undefined;
         const runs = [
-            ...early.map((n) => runLibtest(exe, [n], desktopDir, 1)),
+            ...(early.length > 0
+                ? lane.startsWith('part-')
+                    ? [runLibtest(exe, early, desktopDir, 1)]
+                    : early.map((n) => runLibtest(exe, [n], desktopDir, 1))
+                : []),
             ...(rest.length > 0 ? [runLibtest(exe, rest, desktopDir, th)] : []),
         ];
         (await Promise.all(runs)).flat().forEach((n) => passed.push(`${binId}::${n}`));
@@ -324,18 +395,20 @@ function cmdVerify(args) {
         .map((r) => path.join(rDir, String(r)))
         .filter((f) => f.endsWith('.json'))
         .map(readJson);
+    const testLanes = Array.isArray(meta.lanes) && meta.lanes.length > 0 ? meta.lanes : TEST_LANES;
     const s = verifyReceipts({
         allTests: lines(path.join(planDir, 'all.txt')),
         mainSha256: meta.mainSha256,
         receipts,
+        testLanes,
         ...(expectedMainSha256 ? { expectedMainSha256 } : {}),
     });
-    const rows = [...TEST_LANES, ROUNDTRIP_LANE].map((l) => {
+    const rows = [...testLanes, ROUNDTRIP_LANE].map((l) => {
         const t = receipts.find((x) => x.lane === l)?.timing ?? {};
         return `| ${l} | ${l === ROUNDTRIP_LANE ? s.roundtripScenarios : s.perLaneCounts[l]} | ${t.setupSeconds ?? 0}s | ${t.downloadSeconds ?? 0}s | ${t.compileSeconds ?? 0}s | ${t.runSeconds ?? 0}s |`;
     });
     const out = [
-        `## Desktop Linux Gate (${s.uniquePassed}/${s.total} tests exact-once, ${meta.totalIgnored} ignored, ${s.roundtripScenarios} roundtrip, sha256=${s.mainSha256.slice(0, 12)})`,
+        `## Desktop ${process.env.DESKTOP_PLATFORM ?? 'Linux'} Gate (${s.uniquePassed}/${s.total} tests exact-once, ${meta.totalIgnored} ignored, ${s.roundtripScenarios} roundtrip, sha256=${s.mainSha256.slice(0, 12)})`,
         '| Lane | Count | Setup | Transfer | Compile | Run |',
         '|---|---:|---:|---:|---:|---:|',
         ...rows,
@@ -349,9 +422,11 @@ function cmdVerify(args) {
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     const [cmd, ...rest] = process.argv.slice(2);
     /** @type {Record<string, (a: string[]) => unknown>} */
-    const fns = { plan: cmdPlan, run: cmdRun, verify: cmdVerify };
-    Promise.resolve(fns[cmd ?? ''] ? fns[cmd ?? '']?.(rest) : ok(false, 'Usage: plan | run | verify')).catch((e) => {
-        process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`);
-        process.exitCode = 1;
-    });
+    const fns = { plan: cmdPlan, run: cmdRun, verify: cmdVerify, 'cargo-runner': cargoRunner, 'plan-main': planMain };
+    Promise.resolve(fns[cmd ?? ''] ? fns[cmd ?? '']?.(rest) : ok(false, 'Usage: plan | run | verify | cargo-runner | plan-main')).catch(
+        (e) => {
+            process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`);
+            process.exitCode = 1;
+        },
+    );
 }

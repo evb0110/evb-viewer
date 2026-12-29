@@ -816,20 +816,8 @@ impl Preferences {
         self.scale_override = scale;
     }
 
-    #[allow(
-        dead_code,
-        reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
-    )]
     pub fn scale_id(&self) -> &'static str {
         SCALES[self.scale].0
-    }
-
-    #[allow(
-        dead_code,
-        reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
-    )]
-    pub fn default_zoom_preset(&self) -> &'static str {
-        ZOOMS[self.zoom]
     }
 
     #[cfg(test)]
@@ -3069,7 +3057,7 @@ mod tests {
             assert_eq!(store.error, None);
             assert!(store.active.dark);
             assert_eq!(store.active.author_name, "Ada");
-            assert_eq!(store.active.default_zoom_preset(), "125");
+            assert_eq!(ZOOMS[store.active.zoom], "125");
             assert_eq!(LANGUAGES[store.active.strings.language].0, "fr");
             // Nothing was sent while the file could not be read. That was not the user's answer.
             assert_eq!(store.active.error_reports, Consent::Unknown);

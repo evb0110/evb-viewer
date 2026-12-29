@@ -4633,21 +4633,13 @@ impl WorkspaceWindow {
     pub(super) fn work_snapshot(
         &self,
         cx: &App,
-        documents: &mut std::collections::BTreeMap<u64, (bool, u64, u64, Option<u64>)>,
+        record: &mut impl FnMut(&super::document::SharedDocument),
         tabs: &mut std::collections::BTreeMap<String, Vec<crate::pilot_edit::NoteDraft>>,
     ) {
         for (id, viewer) in &self.tabs {
             let viewer = viewer.read(cx);
             if let Some(shared) = viewer.shared() {
-                let doc = shared.read(cx);
-                let edit_gen = doc
-                    .edits
-                    .as_ref()
-                    .map_or(0, crate::pilot_edit::PilotEdit::generation);
-                documents.insert(
-                    doc.key,
-                    (doc.dirty(), edit_gen, doc.generation, doc.review.pending()),
-                );
+                record(shared.read(cx));
             }
             tabs.insert(id.clone(), viewer.unsaved_notes(cx));
         }

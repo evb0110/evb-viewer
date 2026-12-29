@@ -1504,14 +1504,6 @@ impl Updates {
         Some(PreservationTicket(self.new_attempt()))
     }
 
-    pub fn retry_preservation(&mut self) -> Option<PreservationTicket> {
-        let State::Held { tag, .. } = &self.state else {
-            return None;
-        };
-        self.state = State::Ready(tag.clone());
-        self.begin_install()
-    }
-
     /// Whether an install that has begun can still be cancelled.
     pub fn can_cancel(&self) -> bool {
         match self.state {

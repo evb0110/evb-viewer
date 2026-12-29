@@ -6,7 +6,7 @@
 //! Keyboard focus walks the visible controls directly via Tab, Space and Enter; Control or Command
 //! with Z and Shift+Z undo and redo the review's edits, PageUp and PageDown step pages, and Escape
 //! goes back to the reader. A content box can also be dragged by an edge, a corner or its inside.
-//! Content boxes, the spread cutter, zones and the placement on the page are Tab stops too
+//! Content boxes, the spread cutter, and zones are Tab stops too
 //! (`handles`): arrows move the focused one, and Escape goes back to the workspace.
 //!
 //! A preview shows the choices it was rendered with; while a newer one renders the older stays,
@@ -17,8 +17,8 @@ use crate::{
     scan::{
         job::Summary,
         settings::{
-            Alignment, Half, LayoutMode, Options, OutputMode, PageLayout, PageOverride,
-            PictureZoneLayer, ReadingOrder, Rect,
+            Half, LayoutMode, Options, OutputMode, PageLayout, PageOverride, PictureZoneLayer,
+            ReadingOrder, Rect,
         },
     },
     shell::{settings::Settings, theme::Theme},
@@ -44,7 +44,6 @@ mod rail;
 mod deactivation_tests;
 
 use controls::NARROW_SETTINGS_HEIGHT;
-use overlays::nudge_alignment;
 use preview::{NARROW_PREVIEW_HEIGHT, PREVIEW_ZOOM_FIT, step_preview_zoom};
 use rail::{PAGE_LIST_DEFAULT, PAGE_LIST_MAX, PAGE_LIST_MIN, ScanRail};
 
@@ -346,16 +345,6 @@ pub(super) struct Drag {
     pub(super) now: Area,
 }
 
-/// An in-progress placement drag on a cleaned output canvas (PR-S11).
-pub(super) struct PlacementDrag {
-    pub(super) half: Half,
-    pub(super) bounds: Bounds<Pixels>,
-    pub(super) start: Point<Pixels>,
-    pub(super) from: Option<Alignment>,
-    pub(super) hover: Alignment,
-    pub(super) moved: bool,
-}
-
 /// An in-progress spread cutter drag on the Original or Cleaned view (PR-S07).
 pub(super) struct CutterDrag {
     pub(super) source: Option<Arc<Rendered>>,
@@ -416,11 +405,10 @@ pub(super) struct ZoneDrag {
 }
 
 /// Which preview stage view is active (`PreviewShell.vue` `viewMode`).
-/// Opens on Original so the user sees the scan immediately without a placeholder or jump.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) enum PreviewViewMode {
-    Cleaned,
     #[default]
+    Cleaned,
     Original,
 }
 
@@ -443,8 +431,6 @@ pub(super) struct Workspace {
     page: u32,
     /// Active preview mode (`Cleaned` vs `Original`) and temporary Hold-C original peek.
     preview_view_mode: PreviewViewMode,
-    /// One-shot auto-switch from Original to Cleaned once the opened page settles.
-    auto_switch_to_cleaned: bool,
     compare_original_held: bool,
     /// Whether the manual zone editor bar/overlay is toggled on.
     zone_editing: bool,
@@ -495,13 +481,9 @@ pub(super) struct Workspace {
     zone_layer: PictureZoneLayer,
     selected_zone: Option<SelectedZone>,
     zone_drag: Option<ZoneDrag>,
-    /// In-progress drag on a cleaned output canvas to snap its placement anchor (PR-S11).
-    placement_drag: Option<PlacementDrag>,
-    /// Output half focused on the cleaned preview for arrow-key placement nudging (PR-S11).
-    active_placement: Option<Half>,
     /// The keyboard's handles over the shown preview.
     handles: Vec<handles::Handle>,
-    /// Painted bounds of each cleaned output canvas, for placement hit-testing and dragging.
+    /// Painted bounds of each cleaned output canvas, for detail tiles and the spread divider.
     output_bounds: Vec<(Half, Bounds<Pixels>)>,
     /// Where the original was painted last.
     image: Option<Bounds<Pixels>>,
@@ -535,8 +517,7 @@ impl Default for Workspace {
             settings_width: SETTINGS_WIDTH_DEFAULT,
             crop_focus: None,
             page: 0,
-            preview_view_mode: PreviewViewMode::Original,
-            auto_switch_to_cleaned: true,
+            preview_view_mode: PreviewViewMode::default(),
             compare_original_held: false,
             zone_editing: false,
             margin_boundary_visible: false,
@@ -564,8 +545,6 @@ impl Default for Workspace {
             zone_layer: PictureZoneLayer::Painter2,
             selected_zone: None,
             zone_drag: None,
-            placement_drag: None,
-            active_placement: None,
             handles: Vec::new(),
             output_bounds: Vec::new(),
             image: None,
@@ -933,43 +912,16 @@ impl Viewer {
         self.scan.refused_serial = self.scan.refused_serial.wrapping_add(1);
     }
 
-    /// Consumes the open-time Original -> Cleaned auto-switch once the reader takes any
-    /// deliberate workspace action.
-    pub(super) fn scan_consume_auto_switch(&mut self) {
-        self.scan.auto_switch_to_cleaned = false;
-    }
-
-    /// Whether a pointer gesture, rail scrollbar or sash drag, open comparison popover,
-    /// or temporary original hold is active in Scan Cleanup.
-    pub(super) fn scan_gesture_active(&self, cx: &App) -> bool {
-        self.scan.drag.is_some()
-            || self.scan.cutter_drag.is_some()
-            || self.scan.zone_drag.is_some()
-            || self.scan.placement_drag.is_some()
-            || self.scan.preview_ui.pan_drag.is_some()
-            || self.scan.rail.thumb_drag.is_some()
-            || ui::Sash::is_dragging(self.scan_page_list_sash_id(), cx)
-            || ui::Sash::is_dragging(self.scan_settings_sash_id(), cx)
-            || self
-                .scan
-                .toolbar_view_popover
-                .as_ref()
-                .is_some_and(|pop| pop.read(cx).is_open())
-            || self.scan.compare_original_held
-    }
-
-    /// Switches the preview between Original and Cleaned, consuming open-time auto-switch.
     pub(super) fn scan_set_preview_view_mode(
         &mut self,
         mode: PreviewViewMode,
         cx: &mut Context<Self>,
     ) {
-        self.scan_consume_auto_switch();
         self.scan_cancel_drag();
         self.scan.preview_view_mode = mode;
         self.scan.crop_focus = None;
-        if mode == PreviewViewMode::Original {
-            self.scan.compare_original_held = false;
+        if mode == PreviewViewMode::Cleaned && self.scan.zone_editing {
+            self.scan_close_zones();
         }
         cx.notify();
     }
@@ -978,7 +930,6 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return false;
         };
-        self.scan_consume_auto_switch();
         let pages = self.pages().len() as u32;
         let edited = shared.update(cx, |document, cx| document.edit_scan(pages, edit, cx));
         if self.scan_options(cx).preserve_original_quality {
@@ -1067,8 +1018,6 @@ impl Viewer {
         self.scan.cutter_drag = None;
         self.scan.zone_drag = None;
         self.scan.selected_zone = None;
-        self.scan.placement_drag = None;
-        self.scan.active_placement = None;
         self.scan.crop_focus = None;
         self.scan.output_bounds.clear();
         self.scan.image = None;
@@ -1079,10 +1028,7 @@ impl Viewer {
 
     /// Whether a Scan Cleanup drag that edits document options is under way.
     pub(super) fn scan_dragging(&self) -> bool {
-        self.scan.drag.is_some()
-            || self.scan.cutter_drag.is_some()
-            || self.scan.zone_drag.is_some()
-            || self.scan.placement_drag.is_some()
+        self.scan.drag.is_some() || self.scan.cutter_drag.is_some() || self.scan.zone_drag.is_some()
     }
 
     /// Ends every held gesture of the workspace: drags keep the last committed choice.
@@ -1104,7 +1050,6 @@ impl Viewer {
             | self.scan.drag.take().is_some()
             | self.scan.cutter_drag.take().is_some()
             | self.scan.zone_drag.take().is_some()
-            | self.scan.placement_drag.take().is_some()
     }
 
     /// Follows a page move or deletion for the open Scan Cleanup workspace using the
@@ -1190,7 +1135,6 @@ impl Viewer {
     }
 
     pub(super) fn scan_step(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.scan_consume_auto_switch();
         if let Some(shared) = self.shared().cloned() {
             let pages = self.scan_page_count();
             let selected = self.scan_selected_zone(cx);
@@ -1245,7 +1189,6 @@ impl Viewer {
             return true;
         }
         if key == "c" && !m.shift && !self.scan_options(cx).preserve_original_quality {
-            self.scan_consume_auto_switch();
             if !self.scan.compare_original_held {
                 self.scan.compare_original_held = true;
                 cx.notify();
@@ -1253,56 +1196,7 @@ impl Viewer {
             return true;
         }
         if self.scan_handle_key(key, m.shift, window, cx) {
-            self.scan_consume_auto_switch();
             return true;
-        }
-        if let Some(half) = self.scan.active_placement
-            && !self.scan_run_in_progress(cx)
-        {
-            let page = self.scan.page;
-            match key {
-                "left" | "right" | "up" | "down" => {
-                    let (dx, dy) = match key {
-                        "left" => (-1, 0),
-                        "right" => (1, 0),
-                        "up" => (0, -1),
-                        _ => (0, 1),
-                    };
-                    let options = self.scan_options(cx);
-                    let current = options
-                        .page(page)
-                        .placement_overrides
-                        .get(half)
-                        .copied()
-                        .unwrap_or(options.page_alignment);
-                    let next = nudge_alignment(current, dx, dy);
-                    self.scan_edit(
-                        |o| o.edit_page(page, |p| p.placement_overrides.set(half, Some(next))),
-                        cx,
-                    );
-                    self.record(json!({"event": "scan-placement-nudge", "page": page, "half": half.id(), "alignment": next}));
-                    cx.notify();
-                    return true;
-                }
-                "backspace" | "delete" => {
-                    self.scan_edit(
-                        |o| o.edit_page(page, |p| p.placement_overrides.set(half, None)),
-                        cx,
-                    );
-                    self.record(
-                        json!({"event": "scan-placement-reset", "page": page, "half": half.id()}),
-                    );
-                    cx.notify();
-                    return true;
-                }
-                "escape" => {
-                    self.scan.active_placement = None;
-                    self.scan.placement_drag = None;
-                    cx.notify();
-                    return true;
-                }
-                _ => {}
-            }
         }
         match key {
             "home" => self.scan_page_to(1, cx),
@@ -1508,7 +1402,6 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.scan_maybe_auto_switch_to_cleaned(cx);
         let theme = Theme::new(cx.global::<Settings>().active.dark);
         self.scan_toolbar(width, &theme, window, cx)
     }
@@ -1524,7 +1417,6 @@ impl Viewer {
         self.shared()?;
         self.scan_refresh_preview(cx);
         self.scan_sync_loading_original(cx);
-        self.scan_maybe_auto_switch_to_cleaned(cx);
         let theme = Theme::new(cx.global::<Settings>().active.dark);
         let (page_list_w, settings_w) = self.scan_effective_panel_widths();
         self.scan.page_list_width = page_list_w;
@@ -1551,7 +1443,6 @@ impl Viewer {
             PAGE_LIST_DEFAULT.clamp(PAGE_LIST_MIN, page_list_max),
             move |next, _, _, cx| {
                 page_list_entity.update(cx, |viewer, cx| {
-                    viewer.scan_consume_auto_switch();
                     viewer.scan.page_list_width = next;
                     cx.notify();
                 });
@@ -1569,7 +1460,6 @@ impl Viewer {
             SETTINGS_WIDTH_DEFAULT.clamp(SETTINGS_WIDTH_MIN, settings_max),
             move |next, _, _, cx| {
                 entity.update(cx, |viewer, cx| {
-                    viewer.scan_consume_auto_switch();
                     viewer.scan.settings_width = next;
                     cx.notify();
                 });
@@ -1750,7 +1640,7 @@ fn summary_text(
 mod tests {
     use super::{
         controls::{ScopeValue, resolve_mixed},
-        overlays::{MIN_BOX, alignment_from_normalized, clamp_split_x, zone_bounds_from_drag},
+        overlays::{MIN_BOX, clamp_split_x, zone_bounds_from_drag},
         preview::{
             PREVIEW_ZOOM_FIT, PREVIEW_ZOOM_MAX, PREVIEW_ZOOM_MIN, clamp_preview_pan,
             clamp_preview_zoom, detail_area, detail_request_payload, detail_tile_geometry,
@@ -1935,30 +1825,6 @@ mod tests {
         );
         assert_eq!(resolve_mixed([90u16, 90, 90]), ScopeValue::Uniform(90));
         assert_eq!(resolve_mixed([0u16, 90]), ScopeValue::Mixed);
-    }
-
-    #[test]
-    fn placement_drag_and_arrow_nudge_snap_across_the_3x3_anchor_grid() {
-        assert_eq!(alignment_from_normalized(0.1, 0.1), Alignment::TopLeft);
-        assert_eq!(alignment_from_normalized(0.5, 0.1), Alignment::TopCenter);
-        assert_eq!(alignment_from_normalized(0.9, 0.1), Alignment::TopRight);
-        assert_eq!(alignment_from_normalized(0.5, 0.5), Alignment::Center);
-        assert_eq!(alignment_from_normalized(0.9, 0.9), Alignment::BottomRight);
-
-        assert_eq!(
-            nudge_alignment(Alignment::Ink, -1, 0),
-            Alignment::CenterLeft
-        );
-        assert_eq!(nudge_alignment(Alignment::Ink, 0, -1), Alignment::TopCenter);
-        assert_eq!(
-            nudge_alignment(Alignment::TopLeft, -1, -1),
-            Alignment::TopLeft
-        );
-        assert_eq!(nudge_alignment(Alignment::TopLeft, 1, 1), Alignment::Center);
-        assert_eq!(
-            nudge_alignment(Alignment::BottomRight, 1, 1),
-            Alignment::BottomRight
-        );
     }
 
     #[test]
@@ -2770,6 +2636,7 @@ mod tests {
             SettingsTab::Document
         );
 
+        super::foot_tests::preview(&view, cx);
         // 2. Preview compare toggle (Original | Cleaned) and zoom buttons without header shift.
         let zoom_in = cx.debug_bounds("scan-zoomin").unwrap();
         let zoom_reset = cx.debug_bounds("scan-zoomreset").unwrap();
@@ -3137,81 +3004,6 @@ mod tests {
                 );
                 assert_eq!(viewer.scan.selected, BTreeSet::from([2, 4]));
                 assert_eq!(viewer.scan.anchor, Some(2));
-            });
-        });
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn plain_click_on_cleaned_page_does_not_commit_placement_until_dragged(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (dir, view, cx) =
-            crate::viewport::tab::tests::uneditable_tab("scan-placement-click", cx);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.toggle_scan(window, cx);
-                viewer.scan_output_painted(
-                    Half::Full,
-                    Bounds::new(point(px(100.), px(100.)), size(px(300.), px(400.))),
-                );
-
-                // Plain click at the top-left corner must not commit TopLeft.
-                let press = MouseDownEvent {
-                    position: point(px(110.), px(110.)),
-                    button: MouseButton::Left,
-                    ..Default::default()
-                };
-                viewer.scan_placement_press(Half::Full, &press, cx);
-                viewer.scan_placement_release(&MouseUpEvent::default(), window, cx);
-                assert_eq!(
-                    viewer
-                        .scan_options(cx)
-                        .page(1)
-                        .placement_overrides
-                        .get(Half::Full),
-                    None
-                );
-
-                // Tiny sub-threshold jitter must also leave placement untouched.
-                viewer.scan_placement_press(Half::Full, &press, cx);
-                viewer.scan_placement_move(
-                    &MouseMoveEvent {
-                        position: point(px(112.), px(111.)),
-                        pressed_button: Some(MouseButton::Left),
-                        ..Default::default()
-                    },
-                    cx,
-                );
-                viewer.scan_placement_release(&MouseUpEvent::default(), window, cx);
-                assert_eq!(
-                    viewer
-                        .scan_options(cx)
-                        .page(1)
-                        .placement_overrides
-                        .get(Half::Full),
-                    None
-                );
-
-                // A real drag past the threshold commits the target alignment on release.
-                viewer.scan_placement_press(Half::Full, &press, cx);
-                viewer.scan_placement_move(
-                    &MouseMoveEvent {
-                        position: point(px(380.), px(480.)),
-                        pressed_button: Some(MouseButton::Left),
-                        ..Default::default()
-                    },
-                    cx,
-                );
-                viewer.scan_placement_release(&MouseUpEvent::default(), window, cx);
-                assert_eq!(
-                    viewer
-                        .scan_options(cx)
-                        .page(1)
-                        .placement_overrides
-                        .get(Half::Full),
-                    Some(&Alignment::BottomRight)
-                );
             });
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -4231,9 +4023,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn zones_the_cut_the_content_box_and_the_placement_follow_the_arrow_keys(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn zones_the_cut_and_the_content_box_follow_the_arrow_keys(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-keys", cx);
         cx.simulate_accessibility_activation();
@@ -4377,7 +4167,7 @@ mod tests {
         // The content box belongs to the source page, in the default output mode too.
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.scan.zone_editing = false;
+                viewer.scan_close_zones();
                 show_spread(viewer, cx);
             })
         });
@@ -4417,11 +4207,6 @@ mod tests {
             handles.iter().filter(|handle| handle.is_box()).count()
         });
         assert_eq!(offered, 0, "the result has no crop handles");
-
-        let placement = name("scanCleanup.preview.placement", &[("half", left)], cx);
-        tab_to(&placement, cx);
-        cx.simulate_keystrokes("up");
-        assert!(page(cx).placement_overrides.get(Half::Left).is_some());
 
         // A zoomed preview scrolls to the handle that gets the keyboard.
         cx.update(|_, cx| {
@@ -4490,49 +4275,6 @@ mod tests {
                 });
             }
         }
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
-                viewer.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        // Pages keep their own size: there is no place to choose, by pointer or by key.
-        let press = MouseDownEvent {
-            button: MouseButton::Left,
-            ..Default::default()
-        };
-        let placed = |cx: &gpui::VisualTestContext| {
-            cx.read(|cx| {
-                let scan = &view.read(cx).scan;
-                let offered = |handle: &handles::Handle| handle.is_placement();
-                (
-                    scan.handles.iter().any(offered),
-                    scan.active_placement.is_some(),
-                    scan.placement_drag.is_some(),
-                )
-            })
-        };
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.scan_placement_press(Half::Left, &press, cx);
-            });
-        });
-        assert_eq!(placed(cx), (true, true, true));
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.scan_edit(|o| o.match_page_size = false, cx);
-            });
-        });
-        cx.run_until_parked();
-        assert_eq!(placed(cx), (false, false, false));
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.scan_placement_press(Half::Left, &press, cx);
-            });
-        });
-        assert_eq!(placed(cx), (false, false, false));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4904,12 +4646,6 @@ mod tests {
                     right_rect.right() < left_rect.left(),
                     "RTL Cleaned view must place Right sheet left of Left sheet: right={right_rect:?} left={left_rect:?}"
                 );
-                assert_eq!(
-                    viewer.scan_cleaned_half_at(right_rect.center()),
-                    Some(Half::Right),
-                    "hit testing left slot in RTL must still resolve Half::Right"
-                );
-
                 // Dragging the Cleaned divider rightward in RTL widens the Right sheet (on the
                 // left side of screen), so physical `manual_split` must decrease below 0.5.
                 let cutter = overlays::CutterLine::for_cleaned_spread(rects[0], rects[1], None).unwrap();
@@ -5677,7 +5413,7 @@ mod tests {
             });
         };
         let stage = |cx: &mut gpui::VisualTestContext| {
-            let detecting = cx.debug_bounds("scan-detecting").is_some();
+            let detecting = cx.debug_bounds("scan-original").is_some();
             let cleaned = cx.debug_bounds("scan-cleaned").is_some();
             let handles = cx.read(|cx| view.read(cx).scan.handles.len());
             (detecting, cleaned, handles)
@@ -5686,7 +5422,6 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
                 viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
-                viewer.scan.auto_switch_to_cleaned = false;
                 let shared = viewer.shared().cloned().unwrap();
                 shared.update(cx, |document, _| {
                     let basis = job::Basis {
@@ -5787,57 +5522,6 @@ mod tests {
                     !viewer.scan_geometry_matches(&page_after_undo, cx),
                     "stale 90° preview must suppress crop handles after undo back to 0°"
                 );
-            });
-        });
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn nothing_is_drawn_on_the_picture_of_the_page_before(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-other-page", cx);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.toggle_scan(window, cx);
-                let generation = viewer.shared().map(|s| s.read(cx).generation).unwrap_or(0);
-                viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                    source: None,
-                    key: Key {
-                        page: 1,
-                        settings: String::new(),
-                        records: 0,
-                        generation,
-                    },
-                    original: preview::image_of(image::RgbaImage::new(200, 300), 0),
-                    turned: (200, 300),
-                    rotation: 0,
-                    outputs: Vec::new(),
-                    detected: true,
-                    layout_known: true,
-                    layout: Default::default(),
-                }));
-                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(300.)));
-                viewer.scan_edit(|o| o.match_page_size = true, cx);
-                viewer.scan.output_bounds = vec![(Half::Full, bounds)];
-                let press = MouseDownEvent {
-                    position: point(px(100.), px(100.)),
-                    click_count: 1,
-                    ..Default::default()
-                };
-                let drags_on = |page: u32, viewer: &mut Viewer, cx: &mut Context<Viewer>| {
-                    viewer.scan.page = page;
-                    viewer.scan.placement_drag = None;
-                    viewer.scan_placement_press(Half::Full, &press, cx);
-                    let own = viewer.scan_options(cx).page(page);
-                    let editable = viewer.scan_geometry_matches(&own, cx);
-                    (editable, viewer.scan.placement_drag.take().is_some())
-                };
-                assert_eq!(drags_on(1, viewer, cx), (true, true));
-                assert_eq!(drags_on(2, viewer, cx), (false, false));
-                viewer.shared().unwrap().clone().update(cx, |document, _| {
-                    let scan = &mut document.scan;
-                    scan.begin_run(vec![1], scan.options.clone());
-                });
-                assert_eq!(drags_on(1, viewer, cx), (true, false));
             });
         });
         let _ = std::fs::remove_dir_all(dir);

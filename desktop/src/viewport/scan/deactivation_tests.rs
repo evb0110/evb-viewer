@@ -129,14 +129,6 @@ fn a_drag_left_by_the_window_keeps_the_committed_choice(cx: &mut gpui::TestAppCo
                 now: (0.4, 0.4),
                 rotation: 0,
             });
-            viewer.scan.placement_drag = Some(PlacementDrag {
-                half: Half::Full,
-                bounds: page,
-                start: grip,
-                from: None,
-                hover: Alignment::BottomRight,
-                moved: true,
-            });
             viewer.scan.rail.thumb_drag = Some(1.0);
         })
     });
@@ -145,12 +137,10 @@ fn a_drag_left_by_the_window_keeps_the_committed_choice(cx: &mut gpui::TestAppCo
     view.read_with(cx, |viewer, cx| {
         assert!(viewer.scan.cutter_drag.is_none());
         assert!(viewer.scan.zone_drag.is_none());
-        assert!(viewer.scan.placement_drag.is_none());
         assert!(viewer.scan.rail.thumb_drag.is_none());
         let page = viewer.scan_options(cx).page(1);
         assert_eq!(page.manual_split, None);
         assert!(page.manual_zones.fill.is_empty());
-        assert_eq!(page.placement_overrides.get(Half::Full), None);
     });
     let _ = std::fs::remove_dir_all(dir);
 }
