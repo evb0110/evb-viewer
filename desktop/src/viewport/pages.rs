@@ -221,13 +221,47 @@ impl Viewer {
         targets
     }
 
-    /// What Rotate and Extract act on when no page was named: the page list's selection, else the
-    /// current page. The assistant's commands are for selected pages, so they get no other page.
-    pub(super) fn menu_page_targets(&self, source: Origin) -> Targets {
-        if source == Origin::Agent {
-            self.selected_page_targets()
-        } else {
-            self.page_targets()
+    /// The one owner of which pages `action` acts on from `source` (`pages`: captured by a page menu).
+    pub(super) fn command_targets(
+        &self,
+        action: Action,
+        source: Origin,
+        pages: Option<Targets>,
+    ) -> Targets {
+        use Action::*;
+        if let Some(pages) = pages {
+            return pages;
+        }
+        let count = self.pages().len();
+        let one = |page: usize| Targets {
+            pages: (count > 0)
+                .then(|| page.clamp(1, count) as u32 - 1)
+                .into_iter()
+                .collect(),
+            generation: self.shown_generation(),
+        };
+        match action {
+            Reader(Command::Print | Command::ExportDocx | Command::Crop)
+            | ExportPdf
+            | ExportImages
+            | ExportTiff
+            | ConvertDjvu
+            | DeletePages => self.selected_page_targets(),
+            Reader(Command::PrintCurrentPage) | SetOpeningPage => one(self.page),
+            InsertPagesAfter if source == Origin::Platform => one(count),
+            RotatePagesClockwise | RotatePagesCounterclockwise | ExtractPages => {
+                if source == Origin::Agent {
+                    self.selected_page_targets()
+                } else {
+                    self.page_targets()
+                }
+            }
+            EqualizePageSizes | InsertBlankPage | InsertPagesBefore | InsertPagesAfter
+            | MovePagesUp | MovePagesDown => self.page_targets(),
+            _ => Targets {
+                pages: Vec::new(),
+                generation: 0,
+            },
         }
     }
 
@@ -274,6 +308,7 @@ impl Viewer {
                 Choice::Command {
                     action,
                     target: state.target,
+                    origin: Origin::Menu,
                     pages: Some(targets.clone()),
                 },
                 strings.text(action.descriptor().1),
@@ -295,6 +330,7 @@ impl Viewer {
                 Choice::Command {
                     action: ExportImages,
                     target: export.target,
+                    origin: Origin::Menu,
                     pages: Some(targets.clone()),
                 },
                 strings.text("pageOps.exportPages"),
@@ -1779,6 +1815,7 @@ mod tests {
                         action,
                         target,
                         pages,
+                        ..
                     } if action == want => Some((!item.disabled, action, target, pages)),
                     _ => None,
                 },
