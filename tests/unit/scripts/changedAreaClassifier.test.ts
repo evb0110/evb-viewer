@@ -397,7 +397,6 @@ describe('changed-area classifier', () => {
         const pr = COMPLETE_PR;
         for (const nonAndroidFile of [
             'app/app.vue',
-            'app/platform/browser-api/rangePdf.worker.ts',
             'packages/document-store/documentDirectory.ts',
             'packages/wasm-runtime/verified.ts',
             'native/evb-engine/src/android.rs',
@@ -828,7 +827,6 @@ describe('changed-area classifier', () => {
         'electron-builder.yml',
         'electron/pdf/pdfPageSizes.ts',
         'electron/features/search/pdfTextExtraction.ts',
-        'app/platform/browser-api/rangePdf.worker.ts',
         'app/platform/browser-api/engine.worker.ts',
         'scripts/run-build-strict.mjs',
         'scripts/build-electron.mjs',

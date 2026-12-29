@@ -164,7 +164,6 @@ export {
     normalizePdfUserUnit,
     resolvePdfPhysicalPageSize,
     resolvePdfRasterDimensions,
-    resolvePopplerPageRenderPlan,
     scalePdfDpiForPoppler,
     scalePdfSourceDpiForUserUnit,
 } from '@pdf-core/popplerPageGeometry';
@@ -172,10 +171,6 @@ export type {
     IPdfPageBoxGeometry,
     IPdfPhysicalPageSize,
     IPdfRasterDimensions,
-    IPdfRawCropMargins,
-    IPopplerPageRenderPlan,
-    IPopplerPixelSlice,
     TPdfPageQuarterRotation,
-    TPopplerPageRenderKind,
 } from '@pdf-core/popplerPageGeometry';
 export { normalizePrintPageNumbers, shouldPrintPageMetricsDirectly } from '@pdf-core/printPageSelection';
