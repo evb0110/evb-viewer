@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { hashCargoArtifact } from '../cargo-artifacts.mjs';
+import { hashCargoArtifact } from '../lib/hash-cargo-artifact.mjs';
 
 export const NORMAL_SHARDS = Object.freeze(['shard-1', 'shard-2', 'shard-3', 'shard-4']);
 export const LAYOUT_LANE = 'layout';

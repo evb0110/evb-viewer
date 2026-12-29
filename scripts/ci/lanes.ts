@@ -71,6 +71,7 @@ export const DESKTOP_NATIVE_EXTERNAL_INPUTS = [
     ...shellInputs,
     'packages/contracts/t3ModelManifest.json',
     'scripts/ci/desktop-test-shards.mjs',
+    'scripts/lib/hash-cargo-artifact.mjs',
     '.github/actions/setup-desktop-linux-libs/**',
     'scripts/win-system-dll-pattern.sh',
     'scripts/release/windows-pe-dependencies.mjs',

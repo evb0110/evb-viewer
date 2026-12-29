@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { chmod, copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { hashCargoArtifact } from './lib/hash-cargo-artifact.mjs';
 
 export function parseCargoToolBuildRequest(argv, usage) {
     if (argv.includes('--help') || argv.includes('-h')) {
@@ -200,28 +201,6 @@ export function discardCargoBuildFromOtherWrapperFlags({ env, projectRoot, rustT
     writeStampAtomic(stampPath, identity);
     if (mirrorStampPath) {
         writeStampAtomic(mirrorStampPath, identity);
-    }
-}
-
-/** @param {string} filePath */
-export async function hashCargoArtifact(filePath) {
-    // A desktop test executable can be hundreds of MiB. Reuse one buffer
-    // per file regardless of its size.
-    const hash = createHash('sha256');
-    const buffer = Buffer.allocUnsafe(1024 * 1024);
-    let byteLength = 0;
-    const file = await open(filePath, 'r');
-    try {
-        for (;;) {
-            const { bytesRead } = await file.read(buffer);
-            if (bytesRead === 0) {
-                return { byteLength, sha256: hash.digest('hex') };
-            }
-            hash.update(buffer.subarray(0, bytesRead));
-            byteLength += bytesRead;
-        }
-    } finally {
-        await file.close();
     }
 }
 
