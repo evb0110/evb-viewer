@@ -691,7 +691,13 @@ pub fn follow(
     let mut now = BTreeMap::new();
     let mut changed = Vec::new();
     for (page, slot) in (1..).zip(moved.slots()) {
-        let Slot::From(before) = slot else { continue };
+        let Slot::From(before) = slot else {
+            // The other half of a page split in two.
+            if moved.redrawn(page - 1) && changed.last() == Some(&(page - 1)) {
+                changed.push(page);
+            }
+            continue;
+        };
         now.insert(before + 1, page);
         match read.remove(&(before + 1)) {
             Some(_) if moved.redrawn(page - 1) => changed.push(page),

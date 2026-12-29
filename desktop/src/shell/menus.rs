@@ -275,6 +275,8 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             .disabled(!enabled(Action::Reader(Command::Crop))),
         MenuItem::action(label("menu.equalizePageSizes"), commands::EqualizePageSizes)
             .disabled(!enabled(Action::EqualizePageSizes)),
+        MenuItem::action(label("menu.splitPages"), commands::SplitPages)
+            .disabled(!enabled(Action::SplitPages)),
         MenuItem::action(label("menu.combineTwoPages"), commands::CombinePages)
             .disabled(!enabled(Action::CombinePages)),
         MenuItem::action(label("pageNumbering.numberPages"), commands::NumberPages)

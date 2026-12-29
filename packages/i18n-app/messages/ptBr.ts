@@ -1662,6 +1662,10 @@ export default {
         marks: 'Anotações e campos',
         printable: 'Aparências imprimíveis',
         topToBottom: 'De cima para baixo',
+        split: 'Dividir',
+        splitSummary: '{count} de {total} páginas serão divididas em duas.',
+        splitNone: 'Nenhuma página dupla encontrada. Para dividir páginas mesmo assim, escolha-as acima.',
+        missingCombined: 'Não é possível mostrar um campo ou uma marca na página {page}. Escolha outras páginas.',
         firstPageSingle: 'Manter a primeira página única',
         composedNote:
             'Marcas não imprimíveis, comentários e respostas, links, marcadores, anexos, campos interativos, assinaturas e marcações de acessibilidade são omitidos. Camadas ocultas podem permanecer.',
@@ -1796,6 +1800,7 @@ export default {
         navigateForward: 'Avançar',
         insertPages: 'Inserir páginas...',
         equalizePageSizes: 'Igualar o tamanho das páginas...',
+        splitPages: 'Dividir páginas em duas...',
         combineTwoPages: 'Juntar duas páginas em uma...',
         view: 'Exibir',
         zoomIn: 'Ampliar',
@@ -2567,6 +2572,10 @@ export default {
             one: '{count} página girada',
             other: '{count} páginas giradas',
         }),
+        splitDone: plural({
+            one: '{count} página dividida',
+            other: '{count} páginas divididas',
+        }),
     },
     activity: {
         regionLabel: 'Tarefas em andamento',
@@ -3181,6 +3190,7 @@ export default {
             reorder: 'Não foi possível mover as páginas',
             crop: 'Não foi possível recortar as páginas',
             removeCrop: 'Não foi possível remover o recorte',
+            split: 'Não foi possível dividir as páginas',
             equalizeSizes: 'Não foi possível redimensionar as páginas',
         },
         annotation: {

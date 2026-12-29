@@ -1668,6 +1668,10 @@ export default {
         marks: 'Annotations et champs',
         printable: 'Aspects imprimables',
         topToBottom: 'De haut en bas',
+        split: 'Diviser',
+        splitSummary: '{count} pages sur {total} seront divisées en deux.',
+        splitNone: 'Aucune double page trouvée. Pour diviser quand même des pages, choisissez-les ci-dessus.',
+        missingCombined: 'Impossible d’afficher un champ ou une marque de la page {page}. Choisissez d’autres pages.',
         firstPageSingle: 'Garder la première page seule',
         composedNote:
             'Les marques non imprimables, commentaires et réponses, liens, signets, pièces jointes, champs interactifs, signatures et balises d’accessibilité sont omis. Des calques masqués peuvent subsister.',
@@ -1802,6 +1806,7 @@ export default {
         navigateForward: 'Suivant',
         insertPages: 'Insérer des pages...',
         equalizePageSizes: 'Uniformiser la taille des pages...',
+        splitPages: 'Diviser les pages en deux...',
         combineTwoPages: 'Réunir deux pages en une...',
         view: 'Affichage',
         zoomIn: 'Zoom avant',
@@ -2582,6 +2587,10 @@ export default {
             one: '{count} page pivotée',
             other: '{count} pages pivotées',
         }),
+        splitDone: plural({
+            one: '{count} page divisée',
+            other: '{count} pages divisées',
+        }),
     },
     activity: {
         regionLabel: 'Tâches en cours',
@@ -3208,6 +3217,7 @@ export default {
             reorder: 'Impossible de déplacer les pages',
             crop: 'Impossible de recadrer les pages',
             removeCrop: 'Impossible de supprimer le recadrage',
+            split: 'Impossible de diviser les pages',
             equalizeSizes: 'Impossible de redimensionner les pages',
         },
         annotation: {

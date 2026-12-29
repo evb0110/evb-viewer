@@ -8132,16 +8132,24 @@ fn an_undone_page_change_gives_the_opened_file_its_text() {
     let ocr::Finish::Written(mut candidate, outline) = finish else {
         panic!("nothing was written");
     };
-    run(&mut doc, PageOp::Delete { pages: vec![1] }).unwrap();
-    undo(&mut doc);
-    let request = ocr::Request {
+    let request = |doc: &Check| ocr::Request {
         basis: Arc::new(doc.edits.ocr_basis().unwrap()),
         pages: crate::ocr::chooser::Pages::All { count: 6 },
         settings: Default::default(),
         owner: 1,
     };
-    let (jobs, same) = (&recognizer.supervisor, PageMap::identity(6));
-    let stop = Default::default();
+    let (jobs, stop) = (&recognizer.supervisor, Default::default());
+    // Neither half of a split page gets the text of the whole, and both are named.
+    let (pages, direction) = (vec![1], crate::output::Direction::Ltr);
+    run(&mut doc, PageOp::Split { pages, direction }).unwrap();
+    let halves = PageMap::split(6, &[1]).unwrap();
+    let split = request(&doc);
+    let now = ocr::follow(&mut candidate, &outline, &split, &halves, jobs, &stop);
+    assert_eq!(now.unwrap_or_else(|_| panic!("no text")).changed, [2, 3]);
+    let text = ["word1", "", "", "word3", "word4", "word5", "word6"];
+    assert_eq!(words(candidate.path()), text);
+    undo(&mut doc);
+    let (request, same) = (request(&doc), PageMap::identity(6));
     assert!(ocr::follow(&mut candidate, &outline, &request, &same, jobs, &stop).is_ok());
     adopt(&mut doc, &request.basis, &candidate);
     let all = ["word1", "word2", "word3", "word4", "word5", "word6"];

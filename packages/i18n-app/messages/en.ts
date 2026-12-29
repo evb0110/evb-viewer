@@ -1643,6 +1643,10 @@ export default {
         marks: 'Marks and fields',
         printable: 'Printable appearances',
         topToBottom: 'Top to bottom',
+        split: 'Split',
+        splitSummary: '{count} of {total} pages will be split in two.',
+        splitNone: 'No double pages found. To split pages anyway, choose them above.',
+        missingCombined: 'Page {page} has a field or mark we can’t show. Choose different pages.',
         firstPageSingle: 'Keep first page single',
         composedNote:
             'Nonprinting marks, comments and replies, links, bookmarks, attachments, interactive form fields, signatures and accessibility tags are omitted. Hidden layers may remain.',
@@ -1776,6 +1780,7 @@ export default {
         navigateForward: 'Forward',
         insertPages: 'Insert Pages...',
         equalizePageSizes: 'Make Pages the Same Size...',
+        splitPages: 'Split Pages in Two...',
         combineTwoPages: 'Combine Two Pages into One...',
         view: 'View',
         zoomIn: 'Zoom In',
@@ -2540,6 +2545,10 @@ export default {
             one: 'Rotated {count} page',
             other: 'Rotated {count} pages',
         }),
+        splitDone: plural({
+            one: 'Split {count} page',
+            other: 'Split {count} pages',
+        }),
     },
     activity: {
         regionLabel: 'Running tasks',
@@ -3132,6 +3141,7 @@ export default {
             reorder: 'Could not move the pages',
             crop: 'Could not crop the pages',
             removeCrop: 'Could not remove the crop',
+            split: 'Could not split the pages',
             equalizeSizes: 'Could not resize the pages',
         },
         annotation: {

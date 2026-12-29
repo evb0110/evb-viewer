@@ -99,6 +99,7 @@ actions!(
         RotatePagesCounterclockwise,
         Crop,
         EqualizePageSizes,
+        SplitPages,
         CombinePages,
         NumberPages,
         ExtractPages,
@@ -206,6 +207,8 @@ pub enum Action {
     MovePagesDown,
     /// Normalizes page sizes via vector transform only (D49, Next only).
     EqualizePageSizes,
+    /// Each double page becomes two pages.
+    SplitPages,
     /// A new copy with two pages on each sheet.
     CombinePages,
     /// Printed page labels for the selection, a range or every page (M18).
@@ -470,6 +473,11 @@ impl Action {
                 "equalize-page-sizes",
                 "menu.equalizePageSizes",
                 "ph:arrows-out-line-horizontal",
+            ),
+            Self::SplitPages => (
+                "split-pages",
+                "menu.splitPages",
+                "ph:square-split-horizontal",
             ),
             Self::CombinePages => ("combine-pages", "menu.combineTwoPages", "ph:files"),
             Self::NumberPages => ("number-pages", "pageNumbering.numberPages", "ph:hash"),
@@ -749,6 +757,7 @@ impl Action {
                 | AddWhiteboardPage
                 | MovePagesUp
                 | MovePagesDown
+                | SplitPages
                 | CombinePages
                 | NumberPages
                 | SetOpeningPage
@@ -883,9 +892,8 @@ impl Action {
                     && !focus.saving,
             ),
             // M18: a page operation joins the history and waits for a Save, OCR or another one.
-            Reader(Crop) | EqualizePageSizes | InsertPagesBefore | InsertPagesAfter => {
-                (focus.pdf, editing && !focus.saving)
-            }
+            Reader(Crop) | EqualizePageSizes | SplitPages | InsertPagesBefore
+            | InsertPagesAfter => (focus.pdf, editing && !focus.saving),
             RotatePagesClockwise | RotatePagesCounterclockwise => {
                 (focus.pdf, editing && !focus.saving && focus.total_pages > 0)
             }
@@ -1050,6 +1058,7 @@ impl Action {
             Self::InsertBlankPage => Box::new(InsertBlankPage),
             Self::AddWhiteboardPage => Box::new(AddWhiteboardPage),
             Self::EqualizePageSizes => Box::new(EqualizePageSizes),
+            Self::SplitPages => Box::new(SplitPages),
             Self::CombinePages => Box::new(CombinePages),
             Self::NumberPages => Box::new(NumberPages),
             Self::SetOpeningPage => Box::new(SetOpeningPage),
@@ -1242,6 +1251,8 @@ impl Action {
             Some(Self::AddWhiteboardPage)
         } else if any.is::<EqualizePageSizes>() {
             Some(Self::EqualizePageSizes)
+        } else if any.is::<SplitPages>() {
+            Some(Self::SplitPages)
         } else if any.is::<CombinePages>() {
             Some(Self::CombinePages)
         } else if any.is::<NumberPages>() {
@@ -2325,6 +2336,7 @@ mod tests {
             MovePagesUp,
             MovePagesDown,
             EqualizePageSizes,
+            SplitPages,
             CombinePages,
             NumberPages,
             SetOpeningPage,
@@ -2404,6 +2416,7 @@ mod tests {
                 | MovePagesUp
                 | MovePagesDown
                 | EqualizePageSizes
+                | SplitPages
                 | CombinePages
                 | NumberPages
                 | SetOpeningPage

@@ -1661,6 +1661,10 @@ export default {
         marks: 'Markeringen en velden',
         printable: 'Afdrukbare weergaven',
         topToBottom: 'Van boven naar beneden',
+        split: 'Splitsen',
+        splitSummary: '{count} van {total} pagina’s worden in tweeën gesplitst.',
+        splitNone: 'Geen dubbele pagina’s gevonden. Kies hierboven pagina’s om ze toch te splitsen.',
+        missingCombined: 'Een veld of markering op pagina {page} kan niet worden weergegeven. Kies andere pagina’s.',
         firstPageSingle: 'Eerste pagina los houden',
         composedNote:
             'Niet-afdrukbare markeringen, opmerkingen en antwoorden, links, bladwijzers, bijlagen, interactieve velden, handtekeningen en toegankelijkheidstags vervallen. Verborgen lagen kunnen blijven bestaan.',
@@ -1796,6 +1800,7 @@ export default {
         navigateForward: 'Vooruit',
         insertPages: 'Pagina’s invoegen...',
         equalizePageSizes: 'Pagina’s even groot maken...',
+        splitPages: 'Pagina’s in tweeën splitsen...',
         combineTwoPages: 'Twee pagina’s samenvoegen tot één...',
         view: 'Weergave',
         zoomIn: 'Inzoomen',
@@ -2573,6 +2578,10 @@ export default {
             one: '{count} pagina gedraaid',
             other: '{count} pagina’s gedraaid',
         }),
+        splitDone: plural({
+            one: '{count} pagina gesplitst',
+            other: '{count} pagina’s gesplitst',
+        }),
     },
     activity: {
         regionLabel: 'Lopende taken',
@@ -3193,6 +3202,7 @@ export default {
             reorder: 'Kan pagina’s niet verplaatsen',
             crop: 'Kan pagina’s niet bijsnijden',
             removeCrop: 'Kan bijsnijden niet verwijderen',
+            split: 'Kan pagina’s niet splitsen',
             equalizeSizes: 'Kan formaat van pagina’s niet aanpassen',
         },
         annotation: {

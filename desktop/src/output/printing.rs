@@ -283,6 +283,17 @@ pub enum Direction {
     Ttb,
 }
 
+impl Direction {
+    /// The engine's name for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ltr => "ltr",
+            Self::Rtl => "rtl",
+            Self::Ttb => "ttb",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct PdfLayout {
     /// Chosen in Combine Two Pages into One.
@@ -308,11 +319,7 @@ impl PdfLayout {
     fn payload(self) -> Value {
         let (mode, orientation) = self.print.names();
         let target = self.paper.target();
-        let direction = match self.direction {
-            Direction::Ltr => "ltr",
-            Direction::Rtl => "rtl",
-            Direction::Ttb => "ttb",
-        };
+        let direction = self.direction.name();
         json!({"choice":"all","viewMode":mode,"direction":direction,"orientation":orientation,"target":target})
     }
 }
@@ -483,7 +490,13 @@ impl Export {
             ),
             Err(e) if stop.stopped() || e.code == "cancelled" => super::Outcome::Cancelled,
             Err(e) => super::Outcome::Warning(super::OutputNotice::plain(if e.code == "omitted" {
-                strings.text("print.missing").replace("{page}", &e.message)
+                strings
+                    .text(if layout.combine {
+                        "print.missingCombined"
+                    } else {
+                        "print.missing"
+                    })
+                    .replace("{page}", &e.message)
             } else {
                 e.message
             })),

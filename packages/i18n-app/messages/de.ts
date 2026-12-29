@@ -1670,6 +1670,10 @@ export default {
         marks: 'Markierungen und Felder',
         printable: 'Druckbare Darstellungen',
         topToBottom: 'Von oben nach unten',
+        split: 'Teilen',
+        splitSummary: '{count} von {total} Seiten werden in zwei geteilt.',
+        splitNone: 'Keine Doppelseiten gefunden. Um Seiten trotzdem zu teilen, wählen Sie sie oben aus.',
+        missingCombined: 'Auf Seite {page} kann ein Feld oder eine Markierung nicht angezeigt werden. Wählen Sie andere Seiten.',
         firstPageSingle: 'Erste Seite einzeln lassen',
         composedNote:
             'Nicht druckbare Markierungen, Kommentare und Antworten, Links, Lesezeichen, Anhänge, interaktive Formularfelder, Signaturen und Tags für Screenreader entfallen. Ausgeblendete Ebenen können erhalten bleiben.',
@@ -1805,6 +1809,7 @@ export default {
         navigateForward: 'Vorwärts',
         insertPages: 'Seiten einfügen...',
         equalizePageSizes: 'Seiten auf gleiche Größe bringen...',
+        splitPages: 'Seiten in zwei teilen...',
         combineTwoPages: 'Zwei Seiten zu einer zusammenfügen...',
         view: 'Ansicht',
         zoomIn: 'Vergrößern',
@@ -2591,6 +2596,10 @@ export default {
             one: '{count} Seite gedreht',
             other: '{count} Seiten gedreht',
         }),
+        splitDone: plural({
+            one: '{count} Seite geteilt',
+            other: '{count} Seiten geteilt',
+        }),
     },
     activity: {
         regionLabel: 'Laufende Aufgaben',
@@ -3234,6 +3243,7 @@ export default {
             reorder: 'Seiten konnten nicht verschoben werden',
             crop: 'Seiten konnten nicht zugeschnitten werden',
             removeCrop: 'Zuschnitt konnte nicht entfernt werden',
+            split: 'Seiten konnten nicht geteilt werden',
             equalizeSizes: 'Seitengröße konnte nicht angepasst werden',
         },
         annotation: {

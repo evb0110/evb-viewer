@@ -20,6 +20,7 @@ pub struct PageMap {
     previous: u32,
     pages: Vec<Slot>,
     /// Zero-based result pages whose geometry changed in place (rotation, crop): the same page, drawn anew.
+    /// Of a page split in two, both halves.
     touched: Vec<u32>,
     /// Result positions of the pages the reader picked up, distinct from those shifted aside.
     moved: Vec<u32>,
@@ -151,6 +152,22 @@ impl PageMap {
             touched: Vec::new(),
             moved: Vec::new(),
         })
+    }
+
+    /// Each of `pages` becomes two: the page itself, cut to its first half, and an added page after it.
+    pub fn split(count: u32, pages: &[u32]) -> Result<Self, MapError> {
+        let split = sorted(count, pages)?;
+        let mut map = Self::identity(count);
+        map.pages.clear();
+        for page in 0..count {
+            let at = map.pages.len() as u32;
+            map.pages.push(Slot::From(page));
+            if split.binary_search(&page).is_ok() {
+                map.pages.push(Slot::Inserted);
+                map.touched.extend([at, at + 1]);
+            }
+        }
+        Ok(map)
     }
 
     pub fn previous_count(&self) -> u32 {
