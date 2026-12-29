@@ -5,7 +5,7 @@
 use super::annotations::{Binding, Entity, Identity, Kind, RecoveryFile};
 use super::document::{DocumentHistory, PendingSave, Settled};
 use super::ledger::{Direction, Ledger, Outcome, Registration, Source, Ticket};
-use super::plan::{self, Scope};
+use super::plan;
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -672,55 +672,6 @@ fn object_references_normalize_as_the_typescript_patterns_find_them() {
             "{input:?}"
         );
     }
-}
-
-#[test]
-fn identity_reports_are_validated_at_the_engine_boundary() {
-    let ok = json!([{ "annotationId": " a ", "pdfRef": "12 0 R" }, { "annotationId": "b", "pdfRef": " 13 1 R" }]);
-    assert_eq!(
-        plan::normalize_bindings(Some(&ok), Scope::Save).unwrap(),
-        vec![
-            Binding {
-                annotation_id: "a".into(),
-                pdf_ref: "12 0 R".into()
-            },
-            Binding {
-                annotation_id: "b".into(),
-                pdf_ref: "13 1 R".into()
-            },
-        ]
-    );
-    assert_eq!(plan::normalize_bindings(None, Scope::Chunk), Ok(vec![]));
-    let refused = [
-        json!({}),
-        json!([1]),
-        json!([{ "annotationId": "a" }]),
-        json!([{ "annotationId": "a", "pdfRef": "12 0 R", "extra": 1 }]),
-        json!([{ "annotationId": " ", "pdfRef": "12 0 R" }]),
-        json!([{ "annotationId": "a", "pdfRef": "12R" }]),
-        json!([{ "annotationId": "a", "pdfRef": "012 0 R" }]),
-        json!([{ "annotationId": "a", "pdfRef": 12 }]),
-        json!([{ "annotationId": "a", "pdfRef": "12 0 R" }, { "annotationId": "a", "pdfRef": "13 0 R" }]),
-        json!([{ "annotationId": "a", "pdfRef": "12 0 R" }, { "annotationId": "b", "pdfRef": "12 0 R" }]),
-        json!([{ "annotationId": "x".repeat(plan::ANNOTATION_ID_BYTES + 1), "pdfRef": "12 0 R" }]),
-    ];
-    for value in refused {
-        assert!(
-            plan::normalize_bindings(Some(&value), Scope::Save).is_err(),
-            "{value}"
-        );
-    }
-    let many: Vec<Value> = (1..=plan::CHUNK_ITEMS + 1)
-        .map(|n| json!({ "annotationId": format!("a{n}"), "pdfRef": format!("{n} 0 R") }))
-        .collect();
-    let many = Value::Array(many);
-    assert!(plan::normalize_bindings(Some(&many), Scope::Chunk).is_err());
-    assert_eq!(
-        plan::normalize_bindings(Some(&many), Scope::Save)
-            .unwrap()
-            .len(),
-        plan::CHUNK_ITEMS + 1
-    );
 }
 
 #[test]

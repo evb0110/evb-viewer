@@ -6,9 +6,9 @@
 //! run in one canonical order whatever the backend. Page operations, metadata and OCR join the plan with
 //! M18 and M20.
 
-use super::annotations::{Binding, Entity, Kind};
+use super::annotations::{Entity, Kind};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Operation {
@@ -21,6 +21,7 @@ pub enum Operation {
 }
 
 impl Operation {
+    #[cfg(test)]
     pub fn name(self) -> &'static str {
         match self {
             Self::PrepareFreeTextAppearance => "prepare-free-text-appearance",
@@ -38,15 +39,19 @@ pub struct Step {
     pub id: String,
     pub annotation_id: String,
     pub operation: Operation,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub depends_on: Vec<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fields: Map<String, Value>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Plan {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub steps: Vec<Step>,
     /// What the read-back must find, as the store held it at the frontier.
     pub expected: Vec<Entity>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub changed_object_refs: Vec<String>,
 }
 
@@ -350,101 +355,4 @@ pub fn build(dirty: &[&Entity], entities: &[&Entity]) -> Plan {
         expected,
         changed_object_refs: refs,
     }
-}
-
-pub use crate::pilot_edit::kinds::limits::{
-    ANNOTATION_ID_BYTES, IDENTITY_CHUNK_BYTES as CHUNK_BYTES, IDENTITY_CHUNK_ITEMS as CHUNK_ITEMS,
-    IDENTITY_SAVE_ITEMS as SAVE_ITEMS,
-};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Scope {
-    /// One bounded native call's report.
-    Chunk,
-    /// A complete save's report.
-    Save,
-}
-
-/// Validates the writer's identity report at the engine boundary.
-pub fn normalize_bindings(value: Option<&Value>, scope: Scope) -> Result<Vec<Binding>, String> {
-    let label = "identityBindings";
-    let Some(value) = value else {
-        return Ok(Vec::new());
-    };
-    let max = if scope == Scope::Chunk {
-        CHUNK_ITEMS
-    } else {
-        SAVE_ITEMS
-    };
-    let entries = value
-        .as_array()
-        .filter(|entries| entries.len() <= max)
-        .ok_or_else(|| format!("{label} must be an array with at most {max} items"))?;
-    let mut ids = BTreeSet::new();
-    let mut refs = BTreeSet::new();
-    let mut bindings = Vec::with_capacity(entries.len());
-    for (index, entry) in entries.iter().enumerate() {
-        let entry = entry
-            .as_object()
-            .ok_or_else(|| format!("{label}[{index}] must be an object"))?;
-        if entry.len() != 2 || !entry.contains_key("annotationId") || !entry.contains_key("pdfRef")
-        {
-            return Err(format!(
-                "{label}[{index}] must contain only annotationId and pdfRef"
-            ));
-        }
-        let annotation_id = entry["annotationId"]
-            .as_str()
-            .filter(|id| !id.trim().is_empty() && id.len() <= ANNOTATION_ID_BYTES)
-            .ok_or_else(|| {
-                format!(
-                    "{label}[{index}].annotationId must be a non-empty string with at most {ANNOTATION_ID_BYTES} UTF-8 bytes"
-                )
-            })?
-            .trim();
-        if !ids.insert(annotation_id.to_owned()) {
-            return Err(format!("{label} contains a duplicate annotation identity"));
-        }
-        let pdf_ref = entry["pdfRef"]
-            .as_str()
-            .ok_or_else(|| {
-                format!("{label}[{index}].pdfRef must be a canonical PDF object reference")
-            })?
-            .trim();
-        let canonical = pdf_ref
-            .strip_suffix(" R")
-            .and_then(|numbers| numbers.split_once(' '))
-            .filter(|(object, generation)| {
-                !object.is_empty()
-                    && !generation.is_empty()
-                    && !object.starts_with('0')
-                    && object
-                        .bytes()
-                        .chain(generation.bytes())
-                        .all(|b| b.is_ascii_digit())
-            })
-            .ok_or_else(|| format!("{label}[{index}].pdfRef must use the canonical N G R form"))?;
-        if number(canonical.0).is_none() || number(canonical.1).is_none() {
-            return Err(format!(
-                "{label}[{index}].pdfRef must contain safe integer object numbers"
-            ));
-        }
-        if !refs.insert(pdf_ref.to_owned()) {
-            return Err(format!("{label} contains a duplicate PDF object reference"));
-        }
-        bindings.push(Binding {
-            annotation_id: annotation_id.to_owned(),
-            pdf_ref: pdf_ref.to_owned(),
-        });
-    }
-    if scope == Scope::Chunk {
-        let report: Vec<Value> = bindings
-            .iter()
-            .map(|binding| json!({ "annotationId": binding.annotation_id, "pdfRef": binding.pdf_ref }))
-            .collect();
-        if serde_json::to_string(&report).unwrap().len() > CHUNK_BYTES {
-            return Err(format!("{label} exceeds the native report byte budget"));
-        }
-    }
-    Ok(bindings)
 }

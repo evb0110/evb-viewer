@@ -77,12 +77,6 @@ pub enum Change<'a> {
         open_only: bool,
         destination: Option<String>,
     },
-    /// What the caller appended to the current file in place after `own_current_file`.
-    #[allow(
-        dead_code,
-        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
-    )]
-    Extend { ocr_applied: bool },
 }
 
 pub struct Mutation<'a> {
@@ -930,15 +924,6 @@ impl DocumentDirectory {
         )
     }
 
-    /// The store path the next revision's file will have, for a caller that prepares it itself.
-    #[allow(
-        dead_code,
-        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
-    )]
-    pub fn next_revision_path(&self) -> PathBuf {
-        self.path(&format!("r{}.{}", self.manifest.next, self.manifest.ext))
-    }
-
     fn stale(&self, expected: Option<u64>) -> Option<Option<Revision>> {
         let current = self.manifest.current.clone();
         (current.as_ref().map(|current| current.id) != expected).then_some(current)
@@ -1038,23 +1023,6 @@ impl DocumentDirectory {
                         ..Revision::new(id, extended.file, extended.length + bytes.len() as u64)
                     }
                 }
-                (Change::Extend { ocr_applied }, Some(extended)) => {
-                    let path = self.dir.join(&extended.file);
-                    let file = open_rw(&path)?;
-                    fsio::sync_file(&file)?;
-                    self.see_file(extended.file.clone());
-                    Revision {
-                        text_identity: Some(text_identity),
-                        ocr_applied: ocr_applied || extended.ocr_applied,
-                        ..Revision::new(id, extended.file, file.metadata()?.len())
-                    }
-                }
-                (Change::Extend { .. }, None) => {
-                    return Err(StoreError::Invalid(format!(
-                        "document {} cannot extend a file another revision extends",
-                        self.id
-                    )));
-                }
                 (change, _) => {
                     let name = format!("r{id}.{}", manifest.ext);
                     let (created, open_only) = match change {
@@ -1083,7 +1051,6 @@ impl DocumentDirectory {
                                 false,
                             )
                         }
-                        Change::Extend { .. } => unreachable!("handled above"),
                     };
                     let can_mark_open_only = open_only
                         && !is_imported
@@ -1321,31 +1288,6 @@ impl DocumentDirectory {
     pub fn materialize(&mut self, as_it_is: bool) -> Result<Option<Revision>, StoreError> {
         self.admit()?;
         self.ensure_current(as_it_is)
-    }
-
-    /// Makes the current revision's file hold exactly its bytes, for a caller that appends in place and
-    /// commits with `Change::Extend`. Revisions that name more of the file move to a copy of it.
-    #[allow(
-        dead_code,
-        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
-    )]
-    pub fn own_current_file(&mut self) -> Result<Option<Revision>, StoreError> {
-        self.admit()?;
-        let Some(current) = self.manifest.current.clone() else {
-            return Ok(None);
-        };
-        let longer = self.longer_than_current();
-        if !longer.is_empty() {
-            self.move_to_copy(longer)?;
-        }
-        let current = self.manifest.current.clone().unwrap_or(current);
-        let path = self.dir.join(&current.file);
-        if file_len(&path)? > current.length {
-            let _write = gate::write()?;
-            open_rw(&path)?.set_len(current.length)?;
-            self.see_file(current.file.clone());
-        }
-        Ok(Some(current))
     }
 
     /// The destination holds the baseline's bytes under other metadata, `fact`. The revisions that hold
@@ -2824,61 +2766,6 @@ impl DocumentDirectory {
             .cloned()
             .chain(replaced)
             .collect()
-    }
-
-    /// Moves `moved`, revisions in one file, to a copy of it cut to the most they name.
-    #[allow(
-        dead_code,
-        reason = "store API for the callers after M13 (claims, page operations, in-place OCR)"
-    )]
-    fn move_to_copy(&mut self, moved: Vec<Revision>) -> Result<(), StoreError> {
-        let manifest = self.manifest.clone();
-        let name = format!("r{}.{}", manifest.next, manifest.ext);
-        let length = moved
-            .iter()
-            .map(|revision| revision.length)
-            .max()
-            .unwrap_or(0);
-        let target = self.dir.join(&name);
-        fsio::copy_new_working(&self.dir.join(&moved[0].file), &target)?;
-        let copied = (|| {
-            drill::point("copy-before-cut")?;
-            // The next start removes this unnamed copy and can give its name to a file of its own.
-            let _write = gate::write()?;
-            let file = open_rw(&target)?;
-            if file.metadata()?.len() > length {
-                file.set_len(length)?;
-            }
-            fsio::sync_file(&file)?;
-            fsio::sync_dir(&self.dir)
-        })();
-        if let Err(error) = copied {
-            let _ = fsio::remove(&target);
-            return Err(error.into());
-        }
-        let rename = |revision: &Revision| {
-            if moved.contains(revision) {
-                Revision {
-                    file: name.clone(),
-                    ..revision.clone()
-                }
-            } else {
-                revision.clone()
-            }
-        };
-        self.commit(Manifest {
-            next: manifest.next + 1,
-            current: manifest.current.as_ref().map(rename),
-            history: manifest
-                .history
-                .iter()
-                .map(|revision| match revision {
-                    HistoryRevision::File(file) => HistoryRevision::File(rename(file)),
-                    other => other.clone(),
-                })
-                .collect(),
-            ..manifest.clone()
-        })
     }
 
     fn commit(&mut self, next: Manifest) -> Result<(), StoreError> {

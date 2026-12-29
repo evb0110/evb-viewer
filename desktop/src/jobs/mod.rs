@@ -184,7 +184,9 @@ pub enum Report {
 }
 
 pub struct Update {
+    #[cfg(test)]
     pub job: JobId,
+    #[cfg(test)]
     pub attempt: AttemptId,
     pub report: Report,
 }
@@ -688,20 +690,6 @@ impl Supervisor {
         self.shared.stop(&mut state, id, false)
     }
 
-    /// Cancels every job of a closing window.
-    pub fn cancel_owner(&self, owner: OwnerId) {
-        let mut state = self.shared.lock();
-        let ids: Vec<_> = state
-            .jobs
-            .iter()
-            .filter(|(_, job)| job.spec.owner == owner)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in ids {
-            self.shared.stop(&mut state, id, false);
-        }
-    }
-
     /// Starts a new attempt of an ended job. A checkpoint its earlier
     /// attempt kept is resumed. Returns the new attempt.
     pub fn retry(&self, id: JobId) -> Result<AttemptId, Error> {
@@ -728,20 +716,8 @@ impl Supervisor {
         Ok(attempt)
     }
 
-    /// Drops an ended job's record. False while it has not ended.
-    pub fn forget(&self, id: JobId) -> bool {
-        let mut state = self.shared.lock();
-        let ended = state
-            .jobs
-            .get(&id)
-            .is_some_and(|job| job.phase == Phase::Ended);
-        if ended {
-            state.jobs.remove(&id);
-        }
-        ended
-    }
-
     /// Admits jobs again after a quit was held.
+    #[cfg(test)]
     pub fn reopen(&self) {
         self.shared.lock().closed = false;
     }
@@ -781,6 +757,7 @@ impl Supervisor {
     }
 
     /// How many engines run now.
+    #[cfg(test)]
     pub fn running(&self) -> usize {
         self.shared.lock().running
     }
@@ -1006,9 +983,12 @@ impl Shared {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
+    #[cfg_attr(not(test), allow(unused_variables))]
     fn send_to(id: JobId, job: &Job, report: Report) {
         let _ = job.updates.send(Update {
+            #[cfg(test)]
             job: id,
+            #[cfg(test)]
             attempt: job.attempt,
             report,
         });
