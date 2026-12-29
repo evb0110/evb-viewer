@@ -572,6 +572,9 @@ fn row_interior_x_range(
     while hi > lo && !is_interior(hi - 1) {
         hi -= 1;
     }
+    if lo >= hi {
+        return (0, 0);
+    }
     (lo, hi)
 }
 
@@ -1365,6 +1368,32 @@ mod tests {
                     );
                 }
             }
+        }
+
+        // At either sign the first and last rows have no whole interior pixel.
+        let (width, height) = (578, 800);
+        let mut src = GrayImage::new(width, height, 0);
+        for (i, pixel) in src.data_mut().iter_mut().enumerate() {
+            *pixel = i as u8;
+        }
+        for angle_degrees in [0.2, -0.2] {
+            let deskew = DeskewResult {
+                angle_degrees,
+                confidence: 1.0,
+                accepted: true,
+            };
+            let sampler = CubicSampler {
+                width,
+                height,
+                inverse: deskew_transform(width, height, deskew).inverse().unwrap(),
+                leaf: Rect::new(0.0, 0.0, width as f64, height as f64),
+                sampling: CubicSampling::Continuous,
+            };
+            assert_eq!(
+                sampler.gray(&src).data(),
+                scalar_reference_gray(&sampler, &src).data(),
+                "deskew {angle_degrees}°"
+            );
         }
     }
 }

@@ -5826,8 +5826,23 @@ fn opening_a_retimestamped_file_preserves_the_editing_owner(cx: &mut gpui::TestA
     file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
         .unwrap();
     drop(file);
-    present_path(&path, None, &mut view);
+    let readers = view.read(|cx| cx.global::<Session>().readers.clone());
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let opened = readers.inert_pdf(path.clone(), page);
+    #[cfg(target_os = "linux")]
+    crate::store::testing::mark_used(&path);
+    crate::store::drill::testing::take_read();
+    gpui::TestAppContext::update(&view, |cx| present(opened, false, cx));
+    view.run_until_parked();
     assert_eq!(front_document(handle, &mut view).1, owner);
+    assert_eq!(
+        crate::store::drill::testing::take_read(),
+        path.metadata().unwrap().len()
+    );
     let grant = crate::application::grant::Grant::acquire(path).unwrap();
     assert!(view.read(|cx| crate::store::witness::same_version(
         owner.read(cx).version(),
@@ -9516,13 +9531,13 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
         shared.update(cx, |doc, cx| {
             let mut clean = doc.edits.as_ref().unwrap().clone();
             clean.undo();
-            let first = doc.begin_save(document::FailedSave::Save, &revision, pages.clone(), cx);
+            let first = doc.begin_save(document::SaveIntent::Save, &revision, pages.clone(), cx);
             assert!(
                 matches!(first, Some(Ok(_))),
                 "first Save on shared document starts"
             );
             assert!(
-                doc.begin_save(document::FailedSave::Save, &revision, pages.clone(), cx)
+                doc.begin_save(document::SaveIntent::Save, &revision, pages.clone(), cx)
                     .is_none(),
                 "second view cannot start a concurrent Save on the same SharedDocument"
             );
@@ -9978,7 +9993,7 @@ fn saved_as(
         let ticket = shared
             .update(cx, |doc, cx| {
                 doc.begin_save(
-                    document::FailedSave::SaveAs {
+                    document::SaveIntent::SaveAs {
                         path: b.clone(),
                         fact: None,
                     },
@@ -13682,16 +13697,7 @@ fn r17_1_scan_cleanup_in_one_pane_and_document_in_other_swaps_shared_toolbar(
     view.run_until_parked();
     view.update(|window, cx| window.draw(cx).clear(cx));
 
-    let split = view.debug_bounds("scan-split-view").unwrap();
-    view.simulate_click(split.center(), gpui::Modifiers::none());
-    view.run_until_parked();
-    assert!(
-        handle
-            .update(&mut view, |w, _, cx| w.split_menu_open(cx))
-            .unwrap()
-    );
-    view.simulate_keystrokes("escape");
-    view.run_until_parked();
+    assert!(view.debug_bounds("scan-advanced").is_some());
     assert!(view.read(|cx| viewer_a.read(cx).scan_open_for_test()));
     assert!(!view.read(|cx| viewer_b.read(cx).scan_open_for_test()));
     assert!(
@@ -14632,7 +14638,7 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
 ) {
     use crate::store::directory::{Change, Init, Mutation, MutationResult, Name};
     use crate::store::drill::{Forced, testing as hooks};
-    use crate::workspace::document::FailedSave;
+    use crate::workspace::document::SaveIntent;
 
     cx.executor().allow_parking();
     const ORIG: &[u8] = b"%PDF-1.7\n% original\n%%EOF\n";
@@ -14688,7 +14694,7 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
         .update(|cx| {
             doc_a.update(cx, |doc, cx| {
                 doc.begin_save(
-                    FailedSave::SaveAs {
+                    SaveIntent::SaveAs {
                         path: copy_b.clone(),
                         fact: None,
                     },
@@ -14797,7 +14803,7 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
         .update(|cx| {
             doc_c.update(cx, |doc, cx| {
                 doc.begin_save(
-                    FailedSave::SaveAs {
+                    SaveIntent::SaveAs {
                         path: copy_b2.clone(),
                         fact: None,
                     },
@@ -14833,7 +14839,7 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
         .update(|cx| {
             doc_d.update(cx, |doc, cx| {
                 doc.begin_save(
-                    FailedSave::SaveAs {
+                    SaveIntent::SaveAs {
                         path: copy_b3.clone(),
                         fact: None,
                     },
@@ -15500,7 +15506,8 @@ fn quit_is_blocked_during_text_review_apply_ocr_adoption_and_page_operations(
         let options = test_session(cx);
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
         let revision = crate::engine::file_revision(&path).unwrap();
-        let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, None, cx));
+        let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared.clone());
         window::open(options, vec![seed], None, cx);
@@ -15518,12 +15525,12 @@ fn quit_is_blocked_during_text_review_apply_ocr_adoption_and_page_operations(
     cx.update(|cx| shared.update(cx, |doc, _| doc.correcting = false));
 
     // 2. Page operation (`paging`) blocks Quit.
-    cx.update(|cx| shared.update(cx, |doc, _| doc.paging = true));
+    cx.update(|cx| shared.update(cx, |doc, _| doc.edits.as_mut().unwrap().set_paging(true)));
     cx.update(quit);
     cx.run_until_parked();
     assert_eq!(cx.read(workspaces).len(), 1, "paging must block Quit");
     assert!(!cx.read(is_quitting));
-    cx.update(|cx| shared.update(cx, |doc, _| doc.paging = false));
+    cx.update(|cx| shared.update(cx, |doc, _| doc.edits.as_mut().unwrap().set_paging(false)));
 
     // 3. OCR adoption (`ocr.applying()`) blocks Quit.
     cx.update(|cx| {
@@ -15952,12 +15959,12 @@ fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_fol
             .unwrap()
         })
     });
-    assert!(cx.read(|cx| shared.read(cx).paging));
+    assert!(cx.read(|cx| shared.read(cx).paging()));
     assert_eq!(guard.waiting_count(), 1);
     cx.update(quit);
     cx.run_until_parked();
     assert!(
-        !cx.read(|cx| shared.read(cx).paging),
+        !cx.read(|cx| shared.read(cx).paging()),
         "confirmed Quit must cancel queued page operation immediately"
     );
     assert_eq!(
@@ -16024,7 +16031,7 @@ fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_fol
             doc.run_step(ticket, None, cx).unwrap()
         })
     });
-    assert!(cx.read(|cx| shared2.read(cx).paging));
+    assert!(cx.read(|cx| shared2.read(cx).paging()));
     assert_eq!(guard2.waiting_count(), 1);
 
     // Document is dirty (unwritten OCR revision), so Quit prompts first, then Discard confirms.
@@ -16035,7 +16042,7 @@ fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_fol
     cx.simulate_keystrokes(win2.window(), "down down enter");
     cx.run_until_parked();
     assert!(
-        !cx.read(|cx| shared2.read(cx).paging),
+        !cx.read(|cx| shared2.read(cx).paging()),
         "confirmed Quit must cancel queued Undo immediately"
     );
     assert_eq!(
@@ -16999,7 +17006,7 @@ fn combined_suggestion_never_matches_a_disk_grant_and_save_as_establishes_the_de
     let ticket = cx.update(|cx| {
         shared.update(cx, |doc, cx| {
             doc.begin_save(
-                document::FailedSave::SaveAs {
+                document::SaveIntent::SaveAs {
                     path: target.clone(),
                     fact: None,
                 },
@@ -17099,9 +17106,9 @@ fn a_recovered_incomplete_copy_says_so_and_never_replaces_its_file(cx: &mut gpui
         );
     });
     for (intent, code) in [
-        (document::FailedSave::Save, "save-as"),
+        (document::SaveIntent::Save, "save-as"),
         (
-            document::FailedSave::SaveAs {
+            document::SaveIntent::SaveAs {
                 path: source.clone(),
                 fact: crate::store::witness::approval(&source).unwrap(),
             },

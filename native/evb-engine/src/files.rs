@@ -1,11 +1,34 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fs::{self, File},
     io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     path::PathBuf,
 };
 
+// Charge before the bytes reach disk, including join and overlay temporaries.
+// Never refund a removed file. An early refusal just leaves conversion to the button.
+struct Limited<'a> {
+    writer: BufWriter<File>,
+    remaining: &'a Cell<usize>,
+}
+
+impl Write for Limited<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let left = self
+            .remaining
+            .get()
+            .checked_sub(buf.len())
+            .ok_or(io::ErrorKind::QuotaExceeded)?;
+        self.remaining.set(left);
+        self.writer.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
+}
+
 pub(super) struct Files<'a> {
+    remaining: Option<Cell<usize>>,
     inputs: &'a [String],
     root: PathBuf,
     // Keep the active decoder's handle open without retaining every file in a book.
@@ -21,6 +44,7 @@ impl<'a> Files<'a> {
         Self {
             inputs,
             root: scratch.into(),
+            remaining: None,
             current: RefCell::new(None),
             output_read: RefCell::new(None),
             scratch_read: RefCell::new(None),
@@ -94,11 +118,30 @@ impl<'a> Files<'a> {
         }
     }
 
+    pub fn limit_writes(&mut self, mut limit: usize) -> io::Result<()> {
+        for entry in fs::read_dir(&self.root)? {
+            let bytes = entry?.metadata()?.len();
+            limit = limit.saturating_sub(usize::try_from(bytes).unwrap_or(usize::MAX));
+        }
+        self.remaining = Some(Cell::new(limit));
+        Ok(())
+    }
+
     pub fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>> {
         self.invalidate_scratch_handle(name);
-        Ok(Box::new(BufWriter::new(File::create(
-            self.root.join(name),
-        )?)))
+        let writer = BufWriter::new(File::create(self.root.join(name))?);
+        match &self.remaining {
+            Some(remaining) => {
+                remaining.set(
+                    remaining
+                        .get()
+                        .checked_sub(4096)
+                        .ok_or(io::ErrorKind::QuotaExceeded)?,
+                );
+                Ok(Box::new(Limited { writer, remaining }))
+            }
+            None => Ok(Box::new(writer)),
+        }
     }
 
     pub fn append_input(&self) -> io::Result<Box<dyn Write + '_>> {

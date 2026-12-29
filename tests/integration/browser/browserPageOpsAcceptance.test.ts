@@ -178,7 +178,7 @@ describe('browser page-ops capability acceptance in Chromium', () => {
         }
     });
 
-    it('saves, reopens, and remaps outlines and page labels for delete, reorder, and insert', async () => {
+    it('undoes, redoes, reopens, and remaps outlines and page labels for a picked file whose first edit is delete, reorder, or insert', async () => {
         const browser = await connectOrLaunchChromium();
         try {
             const page = await browser.newPage();
@@ -194,6 +194,7 @@ describe('browser page-ops capability acceptance in Chromium', () => {
                 {
                     operation: 'delete',
                     resurrectionRegression: false,
+                    undonePageCount: 3,
                     pageCount: 2,
                     labels: ['1', 'II'],
                     outlineDestinationPage: 2,
@@ -202,6 +203,7 @@ describe('browser page-ops capability acceptance in Chromium', () => {
                 {
                     operation: 'reorder',
                     resurrectionRegression: false,
+                    undonePageCount: 3,
                     pageCount: 3,
                     labels: ['II', '1', 'I'],
                     outlineDestinationPage: 1,
@@ -211,6 +213,7 @@ describe('browser page-ops capability acceptance in Chromium', () => {
                     // Unlabelled source pages join the destination numbering range.
                     operation: 'insert',
                     resurrectionRegression: false,
+                    undonePageCount: 3,
                     pageCount: 4,
                     labels: ['1', '2', 'I', 'II'],
                     outlineDestinationPage: 4,
@@ -219,6 +222,7 @@ describe('browser page-ops capability acceptance in Chromium', () => {
                 {
                     operation: 'delete',
                     resurrectionRegression: true,
+                    undonePageCount: 3,
                     pageCount: 2,
                     labels: ['1', 'II'],
                     outlineDestinationPage: 0,

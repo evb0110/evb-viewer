@@ -1,5 +1,4 @@
 import { contentOf, sameWitness } from './contentWitness';
-import { hasNoUserEdits } from './manifest';
 import type {
     DocumentDirectory,
     IDraftRevisionGuard,
@@ -283,63 +282,33 @@ export class OpenDocument {
                 if (!isStillCurrent()) {
                     return { status: 'stale-revision', current: manifest.current ?? null };
                 }
-                const { current, next, ext } = manifest;
-                const name = `r${current ? next : next + 1}.${ext}`;
+                const name = `r${manifest.next}.${manifest.ext}`;
                 const output = this.doc.path(name);
                 let committed = false;
                 try {
                     await writeOutput(output);
-                    const afterWrite = this.doc.snapshot();
-                    if (
-                        !isStillCurrent() ||
-                        Boolean(afterWrite.current) !== Boolean(current) ||
-                        afterWrite.next !== next ||
-                        afterWrite.ext !== ext
-                    ) {
-                        return { status: 'stale-revision', current: afterWrite.current ?? null };
+                    if (!isStillCurrent()) {
+                        return { status: 'stale-revision', current: this.doc.snapshot().current ?? null };
                     }
-                    // A first copy of the file made meanwhile is revision `next`, and `name` is its next revision.
-                    if (afterWrite.current) {
-                        const outcome = await this.doc.applyMutation(afterWrite.current.id, {
-                            kind: 'rewrite',
-                            source: () => Promise.resolve(),
-                            drafts: 'clear',
-                            ...(options.imported ? { imported: true } : {}),
-                            ...(options.openOnly ? { openOnly: true } : {}),
-                        });
-                        committed = outcome.status === 'committed';
-                        return outcome;
+                    if (!manifest.current) {
+                        if (!(await this.doc.prepareBaselineInQueue())) {
+                            return { status: 'conflict' };
+                        }
+                        const { destination, baseline } = this.doc.snapshot();
+                        const witness = await this.doc.store.publication.witness(destination!, contentOf(baseline) !== undefined);
+                        if (!sameWitness(witness, baseline)) {
+                            return { status: 'conflict' };
+                        }
                     }
-                    if (!(await this.doc.prepareBaselineInQueue())) {
-                        return { status: 'conflict' };
-                    }
-                    const prepared = this.doc.snapshot();
-                    if (
-                        !sameWitness(
-                            await this.doc.store.publication.witness(prepared.destination!, contentOf(prepared.baseline) !== undefined),
-                            prepared.baseline,
-                        )
-                    ) {
-                        return { status: 'conflict' };
-                    }
-                    const file = await this.doc.store.port.open(output);
-                    let revision: IRevision;
-                    try {
-                        const openOnly = options.openOnly === true && hasNoUserEdits(prepared);
-                        revision = {
-                            id: next + 1,
-                            file: name,
-                            length: await file.size(),
-                            ...(openOnly ? { openOnly: true as const } : {}),
-                        };
-                        await file.flush();
-                    } catch (error) {
-                        await file.close().catch(() => undefined);
-                        throw error;
-                    }
-                    await this.doc.commit({ ...prepared, next: revision.id + 1, current: revision, drafts: undefined }, file);
-                    committed = true;
-                    return { status: 'committed', revision };
+                    const outcome = await this.doc.applyMutation(manifest.current?.id ?? null, {
+                        kind: 'rewrite',
+                        source: () => Promise.resolve(),
+                        drafts: 'clear',
+                        ...(options.imported ? { imported: true } : {}),
+                        ...(options.openOnly ? { openOnly: true } : {}),
+                    });
+                    committed = outcome.status === 'committed';
+                    return outcome;
                 } finally {
                     if (!committed) {
                         const latest = this.doc.snapshot();

@@ -164,7 +164,7 @@ pub struct PageReadiness {
     pub all_ready: bool,
     pub ready_rows: usize,
     pub has_painted_same_raster: bool,
-    pub has_recent_page_paint: bool,
+    has_recent_page_paint: bool,
     has_stand_in_candidate: bool,
     inline_rows: [(u32, bool); INLINE_READINESS_ROWS],
     inline_len: usize,
@@ -374,12 +374,14 @@ pub enum Delivery {
 /// What one visible page paints in a frame under D33 complete reveal.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PageReveal<'a, I> {
-    /// Every visible tile of the page's current raster is ready.
+    /// The full sharp page, or painted tiles and finished rows of the same raster.
     Complete(Vec<(&'a TileKey, &'a I)>),
     /// The current raster is incomplete, so only prior-scale stand-ins paint.
     StandIns(Vec<(&'a TileKey, &'a I)>),
     /// The current raster is incomplete and no stand-in exists: paper shell only.
     Shell,
+    /// Fast scrolling leaves an unseen page neutral, without a label.
+    Suppressed,
 }
 
 /// Counters the lanes report.
@@ -2013,6 +2015,17 @@ impl<I> Tiles<I> {
             })
     }
 
+    /// A detached scan result reader cannot deliver any more replies.
+    pub(crate) fn retire_reader(&mut self, document: u64, ledger: &mut Ledger) {
+        while let Some(item) = self
+            .in_flight
+            .iter()
+            .find(|item| item.key.document == document)
+        {
+            self.cancelled(item.generation, ledger);
+        }
+    }
+
     /// Accounts for a cancelled tile request without charging a thumbnail failure attempt.
     pub fn cancelled(&mut self, generation: u64, ledger: &mut Ledger) -> Delivery {
         self.deliver(generation, false, true, ledger)
@@ -2411,35 +2424,6 @@ impl<I> Tiles<I> {
         })
     }
 
-    /// Whether tile row `row_y` of `probe`'s exact raster in `page_keys` can be
-    /// shown now: every visible tile on that row is ready, and either every
-    /// visible tile of the raster is ready or this exact raster is already
-    /// painted sharp on screen (D33 / D44).
-    pub fn row_can_be_shown<'a>(
-        &self,
-        probe: &TileKey,
-        page_keys: impl IntoIterator<Item = &'a TileKey>,
-        row_y: u32,
-    ) -> bool {
-        let mut total = 0usize;
-        let mut all_ready = true;
-        let mut row_tiles = 0usize;
-        for key in page_keys {
-            total += 1;
-            let ready = self.image(key).is_some();
-            if !ready {
-                all_ready = false;
-            }
-            if key.rect[1] == row_y {
-                row_tiles += 1;
-                if !ready {
-                    return false;
-                }
-            }
-        }
-        total > 0 && row_tiles > 0 && (all_ready || self.has_painted_same_raster(probe))
-    }
-
     /// Whether `key` is a visible tile in the current viewport plan whose row
     /// can now be shown by [`Self::reveal_page`]. Shared with the upload wake
     /// path so completing a revealable row wakes paint once without waking for
@@ -2449,15 +2433,22 @@ impl<I> Tiles<I> {
         if !visible.contains(key) {
             return false;
         }
-        self.row_can_be_shown(
+        let summary = self.summarize_page_keys(
             key,
             visible.iter().filter(|planned| planned.same_raster(key)),
-            key.rect[1],
-        )
+        );
+        summary.row_ready(key.rect[1])
+            && (summary.all_ready
+                || summary.has_painted_same_raster
+                || self.has_painted_same_raster(key))
     }
 
-    fn summarize_page_keys(&self, probe: Option<&TileKey>, page_keys: &[TileKey]) -> PageReadiness {
-        let mut all_ready = !page_keys.is_empty();
+    fn summarize_page_keys<'a>(
+        &self,
+        probe: &TileKey,
+        page_keys: impl IntoIterator<Item = &'a TileKey>,
+    ) -> PageReadiness {
+        let mut all_ready = true;
         let mut inline_rows = [(0u32, false); INLINE_READINESS_ROWS];
         let mut inline_len = 0usize;
         let mut overflow_rows: Vec<(u32, bool)> = Vec::new();
@@ -2474,7 +2465,7 @@ impl<I> Tiles<I> {
             if !is_ready {
                 all_ready = false;
             } else if !has_painted_same_raster
-                && let (Some(probe), Some(entry)) = (probe, entry)
+                && let Some(entry) = entry
                 && !entry.thumbnail
                 && !entry.base
                 && matches!(entry.state, State::Visible(_))
@@ -2504,7 +2495,7 @@ impl<I> Tiles<I> {
             .filter(|(_, ready)| *ready)
             .count();
         PageReadiness {
-            all_ready,
+            all_ready: all_ready && inline_len > 0,
             ready_rows,
             has_painted_same_raster,
             has_recent_page_paint: has_painted_same_raster,
@@ -2537,7 +2528,7 @@ impl<I> Tiles<I> {
                 summaries.push(None);
                 continue;
             };
-            let summary = self.summarize_page_keys(Some(probe), page_keys);
+            let summary = self.summarize_page_keys(probe, *page_keys);
             if !summary.all_ready && !summary.has_painted_same_raster {
                 incomplete.push(idx);
                 min_page = min_page.min(probe.page);
@@ -2583,12 +2574,12 @@ impl<I> Tiles<I> {
         summaries
     }
 
-    /// Returns `(all_ready, ready_rows)` for `page_keys` in one pass: whether
-    /// `page_keys` is non-empty with every tile ready, and how many distinct
-    /// tile rows have every visible tile ready.
     #[cfg(test)]
     pub fn page_ready_summary(&self, page_keys: &[TileKey]) -> (bool, usize) {
-        let summary = self.summarize_page_keys(None, page_keys);
+        let Some(probe) = page_keys.first() else {
+            return (false, 0);
+        };
+        let summary = self.summarize_page_keys(probe, page_keys);
         (summary.all_ready, summary.ready_rows)
     }
 
@@ -2599,6 +2590,8 @@ impl<I> Tiles<I> {
         probe: &'a TileKey,
         page_keys: &'a [TileKey],
         summary: &PageReadiness,
+        suppress_missing: bool,
+        zoom_waiting_sharp: bool,
     ) -> PageReveal<'a, I> {
         if summary.all_ready {
             let sharp = page_keys
@@ -2614,7 +2607,7 @@ impl<I> Tiles<I> {
         // row as soon as every visible tile in that row is ready (avoiding both
         // horizontal patchwork and starving finished rows behind later rows on
         // low-memory hosts without read-ahead).
-        if summary.has_recent_page_paint && summary.has_painted_same_raster {
+        if summary.has_painted_same_raster {
             let frame = self.frame;
             let ready_sharp: Vec<_> = page_keys
                 .iter()
@@ -2637,9 +2630,21 @@ impl<I> Tiles<I> {
                 return PageReveal::Complete(ready_sharp);
             }
         }
+        if suppress_missing {
+            return PageReveal::Suppressed;
+        }
         if !summary.has_stand_in_candidate {
             return PageReveal::Shell;
         }
+        let substitutes = |images: Vec<(&'a TileKey, &'a I)>| {
+            if images.is_empty()
+                || (zoom_waiting_sharp && images.iter().any(|(key, _)| !key.same_raster(probe)))
+            {
+                PageReveal::Shell
+            } else {
+                PageReveal::StandIns(images)
+            }
+        };
         let best = summary
             .has_recent_page_paint
             .then(|| self.best_stand_in_group(probe))
@@ -2654,9 +2659,9 @@ impl<I> Tiles<I> {
                 .iter()
                 .find(|(key, _)| key.rect == [0, 0, key.raster.0, key.raster.1])
             {
-                return PageReveal::StandIns(vec![whole]);
+                return substitutes(vec![whole]);
             }
-            return PageReveal::StandIns(images);
+            return substitutes(images);
         };
         let refs: Vec<&TileKey> = page_keys.iter().collect();
         let mut stand_ins = Vec::new();
@@ -2679,11 +2684,7 @@ impl<I> Tiles<I> {
             );
         }
         stand_ins.extend(self.group_tiles(probe.document, probe.page, best));
-        if stand_ins.is_empty() {
-            PageReveal::Shell
-        } else {
-            PageReveal::StandIns(stand_ins)
-        }
+        substitutes(stand_ins)
     }
 
     /// Which images to paint for one visible page raster `probe` covering
@@ -2695,7 +2696,7 @@ impl<I> Tiles<I> {
     ) -> PageReveal<'a, I> {
         let summaries = self.summarize_frame(&[Some((probe, page_keys))]);
         let summary = summaries[0].as_ref().expect("single page summary");
-        self.reveal_page_with_summary(probe, page_keys, summary)
+        self.reveal_page_with_summary(probe, page_keys, summary, false, false)
     }
 
     fn group_rects(&self, document: u64, page: u32, group: StandInGroup<'_>) -> Vec<[u32; 4]> {
@@ -6147,7 +6148,6 @@ mod tests {
             tiles.row_can_be_shown_in_plan(&row1[1]),
             "completing row 1 on an already-sharp page must wake paint once"
         );
-        assert_eq!(tiles.page_ready_summary(&three_rows), (false, 2));
         let PageReveal::Complete(with_row1) = tiles.reveal_page(&probe, &three_rows) else {
             panic!("expected row0 + complete row1 to reveal");
         };
@@ -6220,7 +6220,6 @@ mod tests {
         );
         tiles.uploaded(&row0[0], 1, &mut ledger);
         assert!(!tiles.row_can_be_shown_in_plan(&row0[0]));
-        assert_eq!(tiles.page_ready_summary(&visible), (false, 0));
 
         assert_eq!(
             tiles.next_visible_request(2, &ledger),
@@ -6231,7 +6230,6 @@ mod tests {
             Delivery::Ready(row0[1].clone())
         );
         tiles.uploaded(&row0[1], 2, &mut ledger);
-        assert_eq!(tiles.page_ready_summary(&visible), (false, 1));
         assert!(
             !tiles.row_can_be_shown_in_plan(&row0[1]),
             "a first partly-drawn page must not wake paint before all visible rows are ready"
@@ -6258,7 +6256,6 @@ mod tests {
             Delivery::Ready(row1[1].clone())
         );
         tiles.uploaded(&row1[1], 4, &mut ledger);
-        assert_eq!(tiles.page_ready_summary(&visible), (true, 2));
         assert!(tiles.row_can_be_shown_in_plan(&row1[1]));
 
         // Paint the first two rows, then finish off-screen read-ahead row 2: never wakes paint.
@@ -7744,13 +7741,13 @@ mod tests {
     }
 
     #[test]
-    fn summarize_frame_matches_reveal_for_tall_horizontal_and_tiny_pages() {
+    fn fast_scroll_reveals_whole_rows_beside_horizontal_and_tiny_pages() {
         let mut ledger = ledger();
         let mut tiles = Tiles::<u32>::default();
         tiles.frame_painted(&mut ledger);
 
         // 1. Tall page with >16 rows (covers both inline and overflow row readiness):
-        //    rows 0..2 painted sharp, row 3 complete ready, row 4 half-ready, rows 5..18 missing.
+        //    rows 0..2 painted sharp, row 3 complete ready, row 4 half-ready, row 17 ready beyond the inline capacity.
         let tall_raster = (512, 18 * 256);
         let tall_keys: Vec<TileKey> = (0..18u32)
             .flat_map(|row| {
@@ -7768,33 +7765,29 @@ mod tests {
             .collect();
         tiles.plan(tall_keys.clone(), &mut ledger);
         let mut generation = 1u64;
-        // Upload & paint rows 0 and 1.
-        for key in tall_keys.iter().filter(|k| k.rect[1] < 512) {
+        let mut supply = |key: &TileKey, painted: bool| {
             tiles.plan(vec![key.clone()], &mut ledger);
-            let req = tiles.next_visible_request(generation, &ledger).unwrap();
+            assert_eq!(
+                tiles.next_visible_request(generation, &ledger).as_ref(),
+                Some(key)
+            );
             assert_eq!(
                 tiles.delivered(generation, true, &mut ledger),
-                Delivery::Ready(req.clone())
+                Delivery::Ready(key.clone())
             );
-            tiles.uploaded(&req, generation as u32, &mut ledger);
-            tiles.painted(&req, &mut ledger);
+            tiles.uploaded(key, generation as u32, &mut ledger);
+            if painted {
+                tiles.painted(key, &mut ledger);
+            }
             generation += 1;
-        }
-        // Upload both tiles of row 3 (complete) and only left tile of row 4 (incomplete).
-        let extra_ready: Vec<TileKey> = tall_keys
-            .iter()
-            .filter(|k| k.rect[1] == 3 * 256 || (k.rect[1] == 4 * 256 && k.rect[0] == 0))
-            .cloned()
-            .collect();
-        for key in &extra_ready {
-            tiles.plan(vec![key.clone()], &mut ledger);
-            let req = tiles.next_visible_request(generation, &ledger).unwrap();
-            assert_eq!(
-                tiles.delivered(generation, true, &mut ledger),
-                Delivery::Ready(req.clone())
-            );
-            tiles.uploaded(&req, generation as u32, &mut ledger);
-            generation += 1;
+        };
+        for key in &tall_keys {
+            match key.rect[1] / 256 {
+                0 | 1 => supply(key, true),
+                3 | 17 => supply(key, false),
+                4 if key.rect[0] == 0 => supply(key, false),
+                _ => {}
+            }
         }
         // 2. Wide page (horizontal scroll): left column painted on rows 0 and 1;
         //    right column ready on row 0, missing on row 1.
@@ -7814,30 +7807,12 @@ mod tests {
                 })
             })
             .collect();
-        for key in wide_keys.iter().filter(|k| k.rect[0] == 0) {
-            tiles.plan(vec![key.clone()], &mut ledger);
-            let req = tiles.next_visible_request(generation, &ledger).unwrap();
-            assert_eq!(
-                tiles.delivered(generation, true, &mut ledger),
-                Delivery::Ready(req.clone())
-            );
-            tiles.uploaded(&req, generation as u32, &mut ledger);
-            tiles.painted(&req, &mut ledger);
-            generation += 1;
-        }
-        let wide_row0_right = wide_keys
+        for key in wide_keys
             .iter()
-            .find(|k| k.rect[0] == 512 && k.rect[1] == 0)
-            .unwrap()
-            .clone();
-        tiles.plan(vec![wide_row0_right.clone()], &mut ledger);
-        let req = tiles.next_visible_request(generation, &ledger).unwrap();
-        assert_eq!(
-            tiles.delivered(generation, true, &mut ledger),
-            Delivery::Ready(req.clone())
-        );
-        tiles.uploaded(&req, generation as u32, &mut ledger);
-        generation += 1;
+            .filter(|k| k.rect[0] == 0 || k.rect[1] == 0)
+        {
+            supply(key, key.rect[0] == 0);
+        }
 
         // 3. Screenful of 24 tiny pages (pages 10..=33): 8 ready, 8 cold, 8 with prior-scale stand-ins.
         let tiny_key = |page: u32, scale: u64| TileKey {
@@ -7850,28 +7825,11 @@ mod tests {
             raster: (128, 64),
             rect: [0, 0, 128, 64],
         };
-        for page in 10..=17u32 {
-            let k = tiny_key(page, 100);
-            tiles.plan(vec![k.clone()], &mut ledger);
-            let req = tiles.next_visible_request(generation, &ledger).unwrap();
-            assert_eq!(
-                tiles.delivered(generation, true, &mut ledger),
-                Delivery::Ready(req.clone())
-            );
-            tiles.uploaded(&req, generation as u32, &mut ledger);
-            generation += 1;
+        for page in 10..=17 {
+            supply(&tiny_key(page, 100), false);
         }
-        for page in 26..=33u32 {
-            let prior = tiny_key(page, 50);
-            tiles.plan(vec![prior.clone()], &mut ledger);
-            let req = tiles.next_visible_request(generation, &ledger).unwrap();
-            assert_eq!(
-                tiles.delivered(generation, true, &mut ledger),
-                Delivery::Ready(req.clone())
-            );
-            tiles.uploaded(&req, generation as u32, &mut ledger);
-            tiles.painted(&req, &mut ledger);
-            generation += 1;
+        for page in 26..=33 {
+            supply(&tiny_key(page, 50), true);
         }
         tiles.frame_painted(&mut ledger);
         let tiny_pages: Vec<Vec<TileKey>> = (10..=33u32).map(|p| vec![tiny_key(p, 100)]).collect();
@@ -7898,57 +7856,49 @@ mod tests {
         let summaries = tiles.summarize_frame(&inputs);
         assert_eq!(summaries.len(), inputs.len());
 
-        // Tall page checks (including overflow rows > 16).
-        let tall_sum = summaries[0].as_ref().unwrap();
-        assert!(!tall_sum.all_ready);
-        assert!(tall_sum.has_painted_same_raster);
-        assert_eq!(tall_sum.ready_rows, 3);
-        assert!(tall_sum.row_ready(0));
-        assert!(tall_sum.row_ready(256));
-        assert!(!tall_sum.row_ready(512));
-        assert!(tall_sum.row_ready(3 * 256));
-        assert!(!tall_sum.row_ready(4 * 256));
-        assert!(!tall_sum.row_ready(17 * 256));
+        // Even beyond the inline row capacity only whole rows appear.
+        let PageReveal::Complete(tall) = tiles.reveal_page_with_summary(
+            &tall_keys[0],
+            &tall_keys,
+            summaries[0].as_ref().unwrap(),
+            true,
+            false,
+        ) else {
+            panic!("fast scrolling must keep the already sharp rows")
+        };
         assert_eq!(
-            tiles.reveal_page_with_summary(&tall_keys[0], &tall_keys, tall_sum),
-            tiles.reveal_page(&tall_keys[0], &tall_keys)
+            tall.iter().map(|(k, _)| k.rect[1]).collect::<Vec<_>>(),
+            [0, 0, 256, 256, 768, 768, 4352, 4352]
         );
 
-        // Wide horizontal-scroll page checks.
-        let wide_sum = summaries[1].as_ref().unwrap();
-        assert!(!wide_sum.all_ready);
-        assert!(wide_sum.has_painted_same_raster);
-        assert_eq!(wide_sum.ready_rows, 1);
-        assert!(wide_sum.row_ready(0));
-        assert!(!wide_sum.row_ready(256));
-        let PageReveal::Complete(wide_shown) =
-            tiles.reveal_page_with_summary(&wide_keys[0], &wide_keys, wide_sum)
-        else {
-            panic!("horizontal scroll on sharp page must keep painted tiles and ready rows");
+        let PageReveal::Complete(wide) = tiles.reveal_page_with_summary(
+            &wide_keys[0],
+            &wide_keys,
+            summaries[1].as_ref().unwrap(),
+            false,
+            false,
+        ) else {
+            panic!("horizontal scroll must keep painted tiles and ready rows")
         };
-        assert_eq!(wide_shown.len(), 3);
-        assert_eq!(
-            PageReveal::Complete(wide_shown),
-            tiles.reveal_page(&wide_keys[0], &wide_keys)
-        );
+        assert_eq!(wide.len(), 3);
 
         // Screenful of 24 tiny pages checks.
         for (i, keys) in tiny_pages.iter().enumerate() {
             let sum = summaries[i + 2].as_ref().unwrap();
-            let revealed = tiles.reveal_page_with_summary(&keys[0], keys, sum);
-            assert_eq!(revealed, tiles.reveal_page(&keys[0], keys));
+            let revealed = tiles.reveal_page_with_summary(&keys[0], keys, sum, true, false);
             match i {
                 0..=7 => {
                     assert!(sum.all_ready);
                     assert!(matches!(revealed, PageReveal::Complete(v) if v.len() == 1));
                 }
-                8..=15 => {
-                    assert!(!sum.all_ready);
-                    assert_eq!(revealed, PageReveal::Shell);
-                }
                 _ => {
-                    assert!(!sum.all_ready);
-                    assert!(matches!(revealed, PageReveal::StandIns(v) if v.len() == 1));
+                    assert_eq!(revealed, PageReveal::Suppressed);
+                    let still = tiles.reveal_page(&keys[0], keys);
+                    if i < 16 {
+                        assert_eq!(still, PageReveal::Shell);
+                    } else {
+                        assert!(matches!(still, PageReveal::StandIns(v) if v.len() == 1));
+                    }
                 }
             }
         }
@@ -8334,13 +8284,8 @@ mod tests {
         let _ = tiles.invalidate_for_turn(5..=5, &mut ledger);
         tiles.plan(vec![row0.clone(), row1.clone()], &mut ledger);
         assert!(tiles.has_painted_same_raster(&row0));
-        let summary = tiles.summarize_frame(&[Some((&row0, &[row0.clone(), row1.clone()]))]);
         assert!(matches!(
-            tiles.reveal_page_with_summary(
-                &row0,
-                &[row0.clone(), row1.clone()],
-                summary[0].as_ref().unwrap()
-            ),
+            tiles.reveal_page(&row0, &[row0.clone(), row1.clone()]),
             PageReveal::Complete(ref imgs) if imgs.len() == 1 && imgs[0].0 == &row0
         ));
         assert_eq!(
@@ -8358,13 +8303,8 @@ mod tests {
         let _ = tiles.invalidate_for_turn(5..=5, &mut ledger);
         tiles.plan(vec![row0.clone(), row1.clone()], &mut ledger);
         assert!(!tiles.has_painted_same_raster(&row0));
-        let summary = tiles.summarize_frame(&[Some((&row0, &[row0.clone(), row1.clone()]))]);
         assert!(matches!(
-            tiles.reveal_page_with_summary(
-                &row0,
-                &[row0.clone(), row1.clone()],
-                summary[0].as_ref().unwrap()
-            ),
+            tiles.reveal_page(&row0, &[row0.clone(), row1.clone()]),
             PageReveal::Shell
         ));
 

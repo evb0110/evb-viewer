@@ -136,7 +136,6 @@ export const usePageOperations = (deps: {
     ensureHistoryBaselineForMutation: () => Promise<boolean>;
     saveAnnotationsForPageMutation?: () => Promise<boolean>;
     reloadWorkingCopyIntoHistory: (opts?: { pageIdentityDelta?: IPageIdentityDelta }) => Promise<boolean>;
-    clearOcrCache: (path: TDocumentRef) => void;
     resetSearchCache: () => void;
     ensureWorkingCopyFreshForRead?: () => Promise<boolean>;
     runWithDocumentOperationLease?: <T>(kind: TDocumentOperationKind, operation: () => Promise<T>) => Promise<T>;
@@ -156,7 +155,6 @@ export const usePageOperations = (deps: {
         ensureHistoryBaselineForMutation,
         saveAnnotationsForPageMutation,
         reloadWorkingCopyIntoHistory,
-        clearOcrCache,
         resetSearchCache,
         ensureWorkingCopyFreshForRead,
         runWithDocumentOperationLease = runWithoutDocumentOperationLease,
@@ -208,11 +206,6 @@ export const usePageOperations = (deps: {
 
     function isCanceledResult(result: TPageOpsAnyResult) {
         return 'canceled' in result && result.canceled === true;
-    }
-
-    function invalidateCaches(path: TDocumentRef) {
-        clearOcrCache(path);
-        resetSearchCache();
     }
 
     function capturePageMutationOptions(): IPageOpsMutationOptions | undefined {
@@ -510,7 +503,7 @@ export const usePageOperations = (deps: {
                     if (documentRevisionInfo) {
                         documentRevisionInfo.value = committed.documentRevision;
                     }
-                    invalidateCaches(path);
+                    resetSearchCache();
                     const didReload = await reloadWorkingCopyIntoHistory({
                         ...(committed.pageIdentityDelta ? { pageIdentityDelta: committed.pageIdentityDelta } : {}),
                     });

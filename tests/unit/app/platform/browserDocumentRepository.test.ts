@@ -2,7 +2,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { BrowserDocumentSourceChangedError, BrowserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
+import {
+    BrowserDocumentSourceChangedError,
+    BrowserDocumentStore,
+    browserDocumentLockName,
+} from '@app/platform/browser/browserDocumentRepository';
+import { holdBrowserLock } from '@app/platform/browser/runBrowserLock';
 import { browserPublication, fileFact, rememberFileHandle } from '@app/platform/browser/browserPublication';
 import { openDocument } from '@document-store/documentDirectory';
 import { createNodeStorePort } from '@document-store/nodeStorePort';
@@ -633,6 +638,63 @@ it('builds a Save As of a document reopened from its copy on the file as it is n
     );
     expect(permission.asks).toBe(1);
     expect(base).toBe(encode('changed bytes').byteLength);
+
+    // Without a local copy, a denied restore must leave nothing registered so another owner can take the lock
+    // and a retry cannot write drafts until that owner releases.
+    vi.unstubAllGlobals();
+    const { repo: setup, store } = await repository();
+    const first = new BrowserDocumentStore();
+    const second = new BrowserDocumentStore();
+    repositories.push(first, second);
+    vi.spyOn(first, 'stores').mockResolvedValue({ durable: store, memory: store });
+    vi.spyOn(second, 'stores').mockResolvedValue({ durable: store, memory: store });
+
+    let allowed = true;
+    const denied = pickedFile('denied-restore.pdf', 'base bytes');
+    Object.assign(denied.handle, {
+        queryPermission: async () => (allowed ? 'granted' : 'prompt'),
+        requestPermission: async () => (allowed ? 'granted' : 'denied'),
+        getFile: async () => {
+            if (!allowed) {
+                throw new DOMException('Open the file again to restore read permission.', 'NotAllowedError');
+            }
+            return denied.file();
+        },
+    });
+    const deniedSource = await setup.registerFile(denied.file(), { saveHandle: denied.handle });
+    const deniedWorking = await setup.cloneAsWorkingCopy(deniedSource);
+    const setupEntry = await setup.requireEntry(deniedWorking);
+    expect(await setupEntry.doc!.setDrafts(null, { note: 'initial' })).toMatchObject({ status: 'stored' });
+    await setup.release(deniedWorking);
+    await setup.release(deniedSource);
+
+    allowed = false;
+    await expect(first.requireEntry(deniedWorking)).rejects.toMatchObject({ name: 'NotAllowedError' });
+    expect(first.openEntries()).toEqual([]);
+
+    const lockName = browserDocumentLockName(browserDocumentRefId(deniedWorking));
+    const freeLock = await holdBrowserLock(lockName, 0);
+    expect(freeLock).not.toBeNull();
+    freeLock?.();
+
+    allowed = true;
+    const owner = await second.requireEntry(deniedWorking);
+    expect(await holdBrowserLock(lockName, 0)).toBeNull();
+    expect(await owner.doc!.setDrafts(null, { note: 'owner draft' })).toMatchObject({ status: 'stored' });
+
+    let retryWrote = false;
+    const retry = first.requireEntry(deniedWorking).then(async (entry) => {
+        const beforeWrite = entry.doc!.state().drafts;
+        const result = await entry.doc!.setDrafts(null, { note: 'after release' });
+        retryWrote = true;
+        return { beforeWrite, result };
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(retryWrote).toBe(false);
+    expect(owner.doc!.state().drafts).toEqual({ note: 'owner draft' });
+
+    await second.release(deniedWorking);
+    await expect(retry).resolves.toMatchObject({ beforeWrite: { note: 'owner draft' }, result: { status: 'stored' } });
 });
 
 it('releases a memory-only source and its stored bytes on last close while keeping shared, opening, durable and adopted sources alive', async () => {

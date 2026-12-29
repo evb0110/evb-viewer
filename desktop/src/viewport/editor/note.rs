@@ -1213,7 +1213,6 @@ mod tests {
                 cx.update(|_, cx| {
                     let shared = view.read(cx).shared().unwrap().clone();
                     shared.update(cx, |document, cx| {
-                        document.paging = paging;
                         document.edits.as_mut().unwrap().set_paging(paging);
                         cx.notify();
                     });

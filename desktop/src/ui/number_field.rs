@@ -1,4 +1,3 @@
-#![allow(dead_code)] // Shared UI primitive for Tracks D, H, J, and K.
 //! Numeric stepper input: Stable's `AppInputNumber` built on Next's native
 //! [`Field`] (no `gpui_component::input`, keeping `gdiplus.dll` out of the
 //! Windows executable).
@@ -641,8 +640,6 @@ pub fn number_field(
         density: NumberDensity::Default,
         steppers: true,
         tight_steppers: false,
-        decrement_disabled: false,
-        increment_disabled: false,
         disabled: false,
         invalid: false,
         width: None,
@@ -662,8 +659,6 @@ pub struct NumberFieldElement {
     density: NumberDensity,
     steppers: bool,
     tight_steppers: bool,
-    decrement_disabled: bool,
-    increment_disabled: bool,
     disabled: bool,
     invalid: bool,
     width: Option<Pixels>,
@@ -700,16 +695,6 @@ impl NumberFieldElement {
 
     pub fn steppers(mut self, show: bool) -> Self {
         self.steppers = show;
-        self
-    }
-
-    pub fn decrement_disabled(mut self, disabled: bool) -> Self {
-        self.decrement_disabled = disabled;
-        self
-    }
-
-    pub fn increment_disabled(mut self, disabled: bool) -> Self {
-        self.increment_disabled = disabled;
         self
     }
 
@@ -792,8 +777,8 @@ impl RenderOnce for NumberFieldElement {
             .max
             .zip(current_val)
             .is_some_and(|(max, val)| val >= max - 1e-9);
-        let dec_disabled = self.disabled || self.decrement_disabled || at_min;
-        let inc_disabled = self.disabled || self.increment_disabled || at_max;
+        let dec_disabled = self.disabled || at_min;
+        let inc_disabled = self.disabled || at_max;
 
         let border_color = if self.invalid {
             theme.error

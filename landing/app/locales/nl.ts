@@ -542,7 +542,7 @@ export default {
             li2: 'Bewerkmodus maakt bladwijzers maken, hernoemen, naburig/onderliggend invoegen en verwijderen mogelijk.',
             li3: 'Bladwijzercontextacties omvatten vet, cursief en aangepaste tekstkleur.',
             li4: 'Met stijlbereik kun je stijl instellen bij een startbladwijzer en toepassen op een aaneengesloten bereik.',
-            li5: 'Slepen en neerzetten ondersteunt het herschikken van de bladwijzerboom.',
+            li5: 'Kies in de desktop-app Bladwijzers bewerken. Sleep een bladwijzer aan de greep om de volgorde te wijzigen of hem onder een andere bladwijzer te plaatsen.',
         },
         search: {
             heading: 'Zoeken en navigeren',
@@ -571,15 +571,16 @@ export default {
             shortcutCol: 'Sneltoets',
             menuFile: 'Bestand',
             menuFileActions:
-                'Bestand openen, Recent openen, Bestanden combineren tot PDF, Opslaan, Opslaan als, Afdrukken, Word-document/Afbeeldingen/TIFF exporteren, PDF-onderhoud, Nieuw tabblad, Gesloten tabblad opnieuw openen, Tabblad sluiten',
+                'Bestand openen, Recent openen, Bestanden combineren tot PDF, Opslaan, Opslaan als, Afdrukken, PDF exporteren… (desktop), Word-document/Afbeeldingen/TIFF exporteren, PDF-onderhoud, Nieuw tabblad, Gesloten tabblad opnieuw openen, Tabblad sluiten',
             menuActions: 'Bewerken',
             menuActionsActions:
                 'Ongedaan maken, Opnieuw, Knippen, Kopiëren, Kopiëren als alinea’s, Plakken, Alles selecteren, Zoeken / Volgende zoeken / Vorige zoeken',
             menuPages: 'Pagina’s',
-            menuPagesActions: 'Pagina’s verwijderen, extraheren, roteren, invoegen, bijsnijden, paginaformaten gelijk maken en nummeren',
+            menuPagesActions:
+                'Pagina’s verwijderen, extraheren, roteren, invoegen, bijsnijden, paginaformaten gelijk maken, nummeren en Lege pagina invoegen (desktop)',
             menuView: 'Weergave',
             menuViewActions:
-                'Zoom, pagina-indeling, weergave roteren, paginanavigatie, Hand-/Tekstselectie, Gebied vastleggen, Zijbalk, Volledig scherm, panelen splitsen en maximaliseren, Tekentabletmodus, Nieuw whiteboard',
+                'Zoom, pagina-indeling, Pagina’s van rechts naar links (desktop), weergave roteren, paginanavigatie, Hand-/Tekstselectie, Gebied vastleggen, Zijbalk, Volledig scherm, panelen splitsen en maximaliseren, Tekentabletmodus, Nieuw whiteboard',
             menuAnnotate: 'Annoteren',
             menuAnnotateActions:
                 'Paneel Annotaties (markeren, onderstrepen, doorstrepen, golflijn, tekst, tekenen, vormen), Notitie toevoegen, Afbeelding uit bestand invoegen, Afbeelding van klembord plakken',
@@ -614,7 +615,7 @@ export default {
             heading: 'Schermlezers en toetsenbordtoegang',
             intro: 'De desktop-app stelt menu’s, werkbalk, zijbalk, Instellingen, dialoogvensters en zichtbare PDF-pagina’s beschikbaar aan schermlezers van het besturingssysteem (VoiceOver op macOS, Verteller en NVDA op Windows, Orca op Linux).',
             li1: 'PDF’s met tags bieden koppen, links, afbeeldingen met alt-tekst en tekstblokken; PDF’s zonder tags bieden tekst in leesvolgorde, en pagina-annotaties zijn zowel na de paginatekst als in het paneel Annotaties beschikbaar.',
-            li2: 'Bekende beperkingen: tekstbereikselectie via een schermlezer wordt op PDF-pagina’s nog niet ondersteund (gebruik Alles selecteren en Kopiëren of selectie met de muis), puur gescande afbeeldingen vereisen eerst OCR en de grepen voor Scan opschonen zijn nog niet met het toetsenbord te bedienen.',
+            li2: 'Met een schermlezer kun je tekst in PDF- en DjVu-documenten selecteren. Scans die alleen uit afbeeldingen bestaan, vereisen eerst OCR. Ga met het toetsenbord naar een greep in Scanopschoning en verplaats die met de pijltjestoetsen. Houd Shift ingedrukt om de greep verder te verplaatsen.',
             li3: 'Geautomatiseerde controles van de toegankelijkheidsboom slagen; praktijktests met spraakuitvoer in VoiceOver, Verteller, NVDA en Orca lopen nog.',
         },
         license: {

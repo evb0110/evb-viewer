@@ -737,18 +737,16 @@ mod tests {
     #[test]
     fn a_dense_black_and_white_scan_fits_the_queue_at_600_dpi() {
         let (width, height) = (4960, 7016);
-        let mut rows = vec![0; width * height];
         // Both outer edges carry ink, so no blank margins can save this page.
-        for row in rows.chunks_exact_mut(width) {
-            for x in (1..width - 1).step_by(2) {
-                row[x] = 255;
-            }
+        let mut row = vec![0; width];
+        for x in (1..width - 1).step_by(2) {
+            row[x] = 255;
         }
         let page = Bitmap {
             width: width as u32,
             height: height as u32,
             grey: true,
-            rows,
+            rows: row.repeat(height),
         };
         let areas = page.areas(&unscaled(&page));
         assert!(page.rows.len() > QUEUE);
@@ -972,23 +970,31 @@ mod tests {
         let page = |dpi: u32, paper: u8, colour: bool| {
             let (width, height) = (dpi * 827 / 100, dpi * 1169 / 100);
             let line = dpi / 6;
-            let rows = (0..width * height).flat_map(|at| {
-                let (x, y) = (at % width, at / width);
-                let text = (dpi..width - dpi).contains(&x)
-                    && (dpi..height - dpi).contains(&y)
-                    && y % line < line * 6 / 10;
-                let level = if text { 0 } else { paper };
-                // Black or grey strips of a coloured page would be sent as grey.
-                let blue = if colour && level != 255 { 200 } else { level };
-                std::iter::once(blue).chain(std::iter::repeat_n(level, if colour { 2 } else { 0 }))
-            });
-            let stride = (width as usize * if colour { 3 } else { 1 }).next_multiple_of(4);
-            let mut padded = Vec::with_capacity(stride * height as usize);
-            for level in rows {
-                padded.push(level);
-                if padded.len() % stride == width as usize * if colour { 3 } else { 1 } {
-                    padded.resize(padded.len().next_multiple_of(stride), 0);
+            // The sheet has only two different rows, including the padding.
+            let depth = if colour { 3 } else { 1 };
+            let stride = (width as usize * depth).next_multiple_of(4);
+            let row = |text: bool| {
+                let mut bytes = vec![0; stride];
+                for x in 0..width {
+                    let level = if text && (dpi..width - dpi).contains(&x) {
+                        0
+                    } else {
+                        paper
+                    };
+                    let start = x as usize * depth;
+                    bytes[start..start + depth].fill(level);
+                    // Black or grey strips of a coloured page would be sent as grey.
+                    if colour && level != 255 {
+                        bytes[start] = 200;
+                    }
                 }
+                bytes
+            };
+            let (blank, ink) = (row(false), row(true));
+            let mut padded = Vec::with_capacity(stride * height as usize);
+            for y in 0..height {
+                let text = (dpi..height - dpi).contains(&y) && y % line < line * 6 / 10;
+                padded.extend_from_slice(if text { &ink } else { &blank });
             }
             let page = Bitmap {
                 width,
@@ -1010,18 +1016,27 @@ mod tests {
     #[test]
     fn a_marked_line_makes_only_its_own_strips_coloured() {
         let (width, height) = (4960, 7016);
-        let marked = 3000..3060;
-        let mut page = image::RgbImage::from_pixel(width, height, image::Rgb([255; 3]));
-        for y in 500..6500 {
+        let row = |background: [u8; 3]| {
+            let mut pixels = vec![255; width * 3];
             for x in 500..4400 {
-                let ink = y % 100 < 60 && x % 7 < 3;
-                if ink || marked.contains(&y) {
-                    let mark = image::Rgb([255, 235, 60]);
-                    page.put_pixel(x, y, if ink { image::Rgb([90; 3]) } else { mark });
-                }
+                let pixel = if x % 7 < 3 { [90; 3] } else { background };
+                pixels[3 * x..3 * x + 3].copy_from_slice(&pixel);
             }
+            pixels
+        };
+        let blank = vec![255; width * 3];
+        let ink = row([255; 3]);
+        let marked = row([255, 235, 60]);
+        let mut rows = Vec::with_capacity(width * height * 3);
+        for y in 0..height {
+            rows.extend_from_slice(match y {
+                3000..3060 => &marked,
+                500..6500 if y % 100 < 60 => &ink,
+                _ => &blank,
+            });
         }
-        let page = bitmap(&encoded(&page), false).unwrap();
+        let png = encoded(&image::RgbImage::from_raw(width as u32, height as u32, rows).unwrap());
+        let page = bitmap(&png, false).unwrap();
         assert!(!page.grey);
         let areas = page.areas(&unscaled(&page));
         let coloured: Vec<_> = areas

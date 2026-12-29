@@ -631,21 +631,19 @@ describe('R05 mounted page identity scope for annotations and marked content', (
             { id: 'widget-1', annotationType: 20, fieldType: 'Tx', fieldName: 'email', rect: [40, 140, 180, 160] },
         ];
 
-        // 1. Mount with renderForms: true -> widget and first multipart link rect are owned.
+        // 1. Mount annotations -> first multipart link rect is owned while non-navigable widget stays unmounted.
         await renderPdfAnnotationLayer({
             div: annotationLayerDiv,
             page: page1,
             viewport,
             linkService,
             annotations: baseAnnotations,
-            renderForms: true,
         });
         textRenderer.syncStructTreeAnnotationLinks(textLayerDiv, annotationLayerDiv);
         await vi.waitFor(() => {
             expect(annotationLayerDiv.querySelector('a[data-element-id="link-a"]')?.getAttribute('aria-owns')).toBeTruthy();
         });
-        const widgetInput = annotationLayerDiv.querySelector<HTMLInputElement>('input[data-element-id="widget-1"]')!;
-        expect(renderLayer.querySelector(`.structTree [aria-owns="${widgetInput.id}"]`)).not.toBeNull();
+        expect(annotationLayerDiv.querySelector('[data-element-id="widget-1"]')).toBeNull();
         expect(auditScopedIdRefs([pane]).danglingRefs).toEqual([]);
 
         // 2. OCG / hidden toggle: hide link-a -> ownership fails over cleanly to link-b with zero dangling refs.
@@ -655,7 +653,6 @@ describe('R05 mounted page identity scope for annotations and marked content', (
             viewport,
             linkService,
             annotations: [{ ...baseAnnotations[0]!, hidden: true }, baseAnnotations[1]!, baseAnnotations[2]!],
-            renderForms: false,
         });
         textRenderer.syncStructTreeAnnotationLinks(textLayerDiv, annotationLayerDiv);
         await vi.waitFor(() => {
@@ -712,7 +709,6 @@ describe('R05 mounted page identity scope for annotations and marked content', (
             viewport,
             linkService,
             annotations: [baseAnnotations[1]!],
-            renderForms: false,
         });
         textRenderer.syncStructTreeAnnotationLinks(textLayerDiv, annotationLayerDiv);
         const liveAnchor = annotationLayerDiv.querySelector<HTMLAnchorElement>('a[data-element-id="link-b"]')!;

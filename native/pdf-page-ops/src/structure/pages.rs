@@ -48,22 +48,6 @@ fn range(spec: &str, count: usize) -> Result<Vec<usize>> {
     Ok(indices)
 }
 
-pub(super) fn rotate(doc: &mut Document, pages: &[ObjectId], rotations: &[Rotation]) -> Result<()> {
-    if rotations.is_empty() {
-        return Err("Expected a page rotation".into());
-    }
-    for rotation in rotations {
-        if !matches!(rotation.degrees, 0 | 90 | 180 | 270) {
-            return Err("Invalid absolute page rotation".into());
-        }
-        for index in range(&rotation.range, pages.len())? {
-            doc.get_dictionary_mut(pages[index])?
-                .set("Rotate", i64::from(rotation.degrees));
-        }
-    }
-    Ok(())
-}
-
 pub(super) type StreamOrigins = HashMap<ObjectId, (usize, u64, u64)>;
 
 pub(super) fn assemble<S: ByteSource>(

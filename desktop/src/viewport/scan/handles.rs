@@ -1,5 +1,5 @@
 //! Keyboard handles over the scan preview (`ContentBoxOverlay.vue`, `CutterOverlay.vue`,
-//! `ZoneEditorOverlay.vue`, `PlacementOverlay.vue`): one focusable, named button for each thing the
+//! `ZoneEditorOverlay.vue`): one focusable, named button for each thing the
 //! pointer can drag. Arrow keys move the focused one by 1%, with Shift by 5%, through the same
 //! commit the pointer uses. The painted handles stay the only picture of them.
 
@@ -8,7 +8,6 @@ use super::{
     Area, Grip, Rendered, Side, ZoneCorner, ZoneKind,
     controls::half_key,
     overlays::{clamp_split_x, cleaned_content_bounds},
-    preview::ordered_cleaned_outputs,
 };
 use crate::{
     ocr::session::fill,
@@ -74,7 +73,6 @@ pub(super) enum Target {
     ZoneCorner(ZoneCorner),
     Cutter,
     ContentBox(Half, Grip),
-    Placement(Half),
 }
 
 /// Where a handle stands: on which painted sheet, and where on it.
@@ -86,8 +84,6 @@ enum Place {
     At(usize, Area, Grip),
     /// Halfway down the line at this share of the sheet's width.
     Line(f64),
-    /// Halfway down the gap between the two sheets of a spread, which moves with their widths.
-    Gap([f32; 2]),
 }
 
 impl Place {
@@ -102,15 +98,6 @@ impl Place {
             Self::Line(x) => {
                 let sheet = sheets.first()?;
                 point(sheet.left() + sheet.size.width * x as f32, sheet.center().y)
-            }
-            Self::Gap(_) => {
-                let [left, right] = sheets else {
-                    return None;
-                };
-                point(
-                    (left.right() + right.left()) * 0.5,
-                    left.union(right).center().y,
-                )
             }
         };
         Some(ui::handle::catch_bounds(center))
@@ -146,10 +133,6 @@ pub(super) struct Handle {
 
 #[cfg(test)]
 impl Handle {
-    pub(super) fn is_placement(&self) -> bool {
-        matches!(self.target, Target::Placement(_))
-    }
-
     pub(super) fn is_box(&self) -> bool {
         matches!(self.target, Target::ContentBox(..))
     }
@@ -196,15 +179,11 @@ fn label(target: Target, strings: &Strings) -> String {
                 ],
             )
         }
-        Target::Placement(half) => fill(
-            strings.text("scanCleanup.preview.placement"),
-            &[("half", strings.text(half_key(half)).to_owned())],
-        ),
     }
 }
 
 /// The rectangle of a zone drawn at the page's current turn.
-fn zone_area(page: &PageOverride, kind: ZoneKind, index: usize) -> Option<Area> {
+pub(super) fn zone_area(page: &PageOverride, kind: ZoneKind, index: usize) -> Option<Area> {
     let polygon = match kind {
         ZoneKind::Picture => &page.manual_zones.picture.get(index)?.polygon,
         ZoneKind::Fill => page.manual_zones.fill.get(index)?,
@@ -230,25 +209,8 @@ impl Viewer {
         else {
             return places;
         };
-        if self.scan_showing_original(&options) {
+        if self.scan_showing_original(cx) {
             self.scan_original_places(shown, &options, &page, cx, &mut places);
-        } else if !page.excluded {
-            let outputs = ordered_cleaned_outputs(
-                &shown.outputs,
-                self.scan_display_order(options.reading_order, cx),
-            );
-            for (sheet, output) in outputs.iter().enumerate() {
-                if options.match_page_size {
-                    places.push((
-                        Target::Placement(output.half),
-                        Place::Over(sheet, Area::PAGE),
-                    ));
-                }
-            }
-            if let [left, right] = outputs[..] {
-                let widths = [left, right].map(|output| output.canvas_size.0);
-                places.push((Target::Cutter, Place::Gap(widths)));
-            }
         }
         places
     }
@@ -261,7 +223,7 @@ impl Viewer {
         cx: &App,
         places: &mut Vec<(Target, Place)>,
     ) {
-        if self.scan_original_boxes_shown(options) {
+        if self.scan_original_boxes_shown(options, cx) {
             for output in &shown.outputs {
                 if let Some(area) = self.scan_box(shown, output, page) {
                     places.extend(BOX_GRIPS.map(|(grip, _)| {
@@ -276,14 +238,14 @@ impl Viewer {
         if let Some(x) = self.scan_cutter_x(options.layout_mode, Some(shown), page, cx) {
             places.push((Target::Cutter, Place::Line(x)));
         }
-        if !self.scan.zone_editing || options.preserve_original_quality {
+        if options.preserve_original_quality {
             return;
         }
         let zones = (0..page.manual_zones.picture.len())
             .map(|index| (ZoneKind::Picture, index))
             .chain((0..page.manual_zones.fill.len()).map(|index| (ZoneKind::Fill, index)));
         let selected = self.scan_selected_zone(cx);
-        for (kind, index) in zones {
+        for (kind, index) in zones.filter(|(kind, _)| Some(*kind) == self.scan.fix_tool.zone()) {
             let Some(area) = zone_area(page, kind, index) else {
                 continue;
             };
@@ -302,10 +264,6 @@ impl Viewer {
     /// Brings the handles in line with the shown preview. The keyboard goes to the workspace when
     /// the handle that had it is gone.
     pub(super) fn scan_sync_handles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.scan_options(cx).match_page_size {
-            self.scan.active_placement = None;
-            self.scan.placement_drag = None;
-        }
         if self.scan.selected_zone.is_some() && self.scan_selected_zone(cx).is_none() {
             self.scan.selected_zone = None;
             self.scan.zone_drag = None;
@@ -369,20 +327,14 @@ impl Viewer {
     }
 
     fn scan_focus_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.scan.active_placement = None;
         if let Some(focus) = self.scan.focus.clone() {
             window.focus(&focus, cx);
         }
         cx.notify();
     }
 
-    /// Reaching a zone selects it, and reaching a page shows its placement anchors. A zoomed
-    /// preview scrolls to the handle.
+    /// Reaching a zone selects it. A zoomed preview scrolls to the handle.
     fn scan_pick_handle(&mut self, target: Target, cx: &mut Context<Self>) {
-        self.scan.active_placement = match target {
-            Target::Placement(half) => Some(half),
-            _ => None,
-        };
         if let Target::Zone(kind, index) = target {
             self.scan_select_zone(kind, index, cx);
         }
@@ -392,7 +344,7 @@ impl Viewer {
 
     /// Scrolls a zoomed preview to a handle, where the last frame painted its sheet.
     fn scan_show_handle(&mut self, target: Target, cx: &mut Context<Self>) {
-        let sheets: Vec<_> = if self.scan_showing_original(&self.scan_options(cx)) {
+        let sheets: Vec<_> = if self.scan_showing_original(cx) {
             self.scan.image.into_iter().collect()
         } else {
             let painted = &self.scan.output_bounds;
@@ -423,10 +375,8 @@ impl Viewer {
     }
 
     pub(super) fn scan_new_zone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = match self.scan.zone_mode {
-            super::ZoneToolMode::Picture => ZoneKind::Picture,
-            super::ZoneToolMode::Fill => ZoneKind::Fill,
-            super::ZoneToolMode::Off => return,
+        let Some(kind) = self.scan.fix_tool.zone() else {
+            return;
         };
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
@@ -517,8 +467,6 @@ impl Viewer {
             _ => return false,
         };
         match target {
-            // The workspace's own placement keys move it, by the anchors.
-            Target::Placement(_) => return false,
             Target::Zone(kind, index) => self.scan_nudge_zone(kind, index, Grip::Move, dx, dy, cx),
             Target::ZoneCorner(corner) => {
                 if let Some((kind, index)) = self.scan_selected_zone(cx) {
@@ -561,12 +509,7 @@ impl Viewer {
         ) else {
             return;
         };
-        let sign = if self.scan_showing_original(&options) {
-            1.0
-        } else {
-            self.scan_cleaned_cutter_sign(cx)
-        };
-        let to = clamp_split_x(from + sign * dx);
+        let to = clamp_split_x(from + dx);
         if to != from {
             self.scan_commit_cutter(to, page.rotation_degrees, cx);
         }
