@@ -11,7 +11,8 @@ import {
     TEARDOWN_WARMUP_MAX_BYTES,
 } from '@scripts/diagnostics/desktopBaselineCycles';
 import { parseKwinGeometryLog, resolveKwinCaptureOrigin } from '@scripts/diagnostics/desktopBaselineNativeCapture';
-import { electronAppUnderTest, type IAppSession } from '@scripts/diagnostics/desktopBaselineElectronApp';
+import { electronAppUnderTest } from '@scripts/diagnostics/desktopBaselineElectronApp';
+import type { IAppSession } from '@scripts/diagnostics/desktopBaselineTypes';
 import * as memory from '@scripts/diagnostics/processTreeMemory';
 import * as captures from '@scripts/diagnostics/pageCaptureMatch';
 

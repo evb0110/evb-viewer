@@ -4,14 +4,14 @@ import puppeteer from 'puppeteer-core';
 import type { Browser, Page } from 'puppeteer-core';
 import { delay } from 'es-toolkit/promise';
 import { sendCommand } from '@scripts/electron-run/sendCommand';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { projectRoot } from '@scripts/lib/projectRoot';
 import {
     buildElectronE2EAutomationEnv,
     buildVisibleWindowElectronE2EAutomationEnv,
     resolveAutomationDeviceScaleFactor,
 } from '@scripts/electron-run/electronRunLaunchConfig';
 import { assertE2ESessionName } from '@scripts/electron-run/electronRunE2ESessionPrune';
-import { isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
+import { isProcessAlive } from '@scripts/lib/processTree';
 import { formatElectronStartupDiagnostics } from '@scripts/electron-run/electronRunStartupDiagnostics';
 import {
     getSessionInfo,

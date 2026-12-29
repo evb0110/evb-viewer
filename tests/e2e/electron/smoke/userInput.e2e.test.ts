@@ -2,7 +2,7 @@ import type * as electronRunLaunchConfig from '@scripts/electron-run/electronRun
 import { join } from 'node:path';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { findFreePort } from '@scripts/electron-run/electronRunProcessTree';
+import { findFreePort } from '@scripts/lib/processTree';
 import { createMultiPageTextFixturePdf } from '@tests/e2e/electron/helpers/fixtures';
 import { openDocumentSidebarTab, openPdfInApp, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
 import { readToolbarPageIndicator } from '@tests/e2e/electron/helpers/toolbarPageIndicator';

@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import path, { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { killProcessTree } from '@scripts/electron-run/electronRunProcessTree';
+import { killProcessTree } from '@scripts/lib/processTree';
 import { isOutsideRoot, resolvePackagedSourceRoot } from '@scripts/release/runPackagedAutomation';
 
 describe('packaged automation source root', () => {

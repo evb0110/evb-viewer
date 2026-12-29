@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import puppeteer, { type Browser, type Page } from 'puppeteer-core';
 import * as v from 'valibot';
 import { appUpdateStatusSchema, updateChannelStateSchema } from '@contracts/updatesPlatformFeature';
-import { findFreePort } from '@scripts/electron-run/electronRunProcessTree';
+import { findFreePort } from '@scripts/lib/processTree';
 import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
 import { installPageEvaluationShims } from '@tests/e2e/electron/helpers/pageRuntime';
 import { startCanonicalTextBoxWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';

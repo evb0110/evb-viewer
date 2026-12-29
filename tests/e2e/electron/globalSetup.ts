@@ -2,7 +2,7 @@ import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pruneStaleE2ESessions } from '@scripts/electron-run/electronRunE2ESessionPrune';
 import { buildE2ERunEnv } from '@scripts/electron-run/electronRunRunId';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { projectRoot } from '@scripts/lib/projectRoot';
 import { assertNativeToolsStaged } from '@scripts/stagedNativeTools';
 
 const RENDERER_ENTRY = join(projectRoot, 'nuxt-output', 'public', 'electron', 'index.html');

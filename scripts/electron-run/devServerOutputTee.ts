@@ -2,7 +2,7 @@ import { appendFileSync, closeSync, fstatSync, ftruncateSync, mkdirSync, openSyn
 import { isAbsolute, join, relative } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import * as v from 'valibot';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { projectRoot } from '@scripts/lib/projectRoot';
 import { getCurrentSessionName, sessionDir, sessionLogFilePath, validateSessionName } from '@scripts/electron-run/electronRunSessionPaths';
 import {
     type IDevServerOutputRetentionPolicy,

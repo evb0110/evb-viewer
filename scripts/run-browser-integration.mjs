@@ -473,8 +473,8 @@ export function parseBrowserRunnerArgs(rawArgs, env = process.env) {
 export async function startBrowserIntegrationHarness({ abortSignal, launchChromiumServer, onPhase }) {
     const { tsImport } = await import('tsx/esm/api');
     const [processTree, { buildNuxtDevServerEnv }, playwrightModule] = await Promise.all([
-        tsImport('./electron-run/electronRunProcessTree.ts', import.meta.url),
-        tsImport('./electron-run/electronRunLaunchConfig.ts', import.meta.url),
+        tsImport('./lib/processTree.ts', import.meta.url),
+        tsImport('./lib/nuxtDevServerEnv.ts', import.meta.url),
         launchChromiumServer ? import('playwright') : Promise.resolve(null),
     ]);
     const { findFreePort } = processTree;
@@ -766,7 +766,7 @@ async function runSupervisedCli() {
     const launchChromiumServer = !skipAppServer && shouldLaunchSharedChromiumServer(args);
 
     const { tsImport } = await import('tsx/esm/api');
-    const processTree = await tsImport('./electron-run/electronRunProcessTree.ts', import.meta.url);
+    const processTree = await tsImport('./lib/processTree.ts', import.meta.url);
 
     const abortController = new AbortController();
     let currentPhase = 'initializing';

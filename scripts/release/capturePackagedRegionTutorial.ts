@@ -1,6 +1,6 @@
 import { startOwnedPackagedProcess } from './runPackagedAutomation';
 import { waitForPackagedCdpEndpoint, waitForPackagedRendererPage } from './waitForPackagedCdpEndpoint';
-import { findFreePort } from '../electron-run/electronRunProcessTree';
+import { findFreePort } from '../lib/processTree';
 import { openPdfInApp, waitForPdfLoaded, waitForViewerInteractive } from '../../tests/e2e/electron/helpers/viewerCore';
 import { installPageEvaluationShims } from '../../tests/e2e/electron/helpers/pageRuntime';
 import { mkdtemp, writeFile } from 'node:fs/promises';

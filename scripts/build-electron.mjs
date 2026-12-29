@@ -142,7 +142,7 @@ const ephemeralSessionEntryPlugins = [
         name: 'ephemeral-entry-project-root',
         setup(build) {
             build.onResolve({ filter: /^@scripts\/electron-run\/projectRoot$|[/\\]projectRoot(?:\.ts)?$/ }, () => ({
-                path: '@scripts/electron-run/projectRoot',
+                path: '@scripts/lib/projectRoot',
                 namespace: 'evb-ephemeral-project-root',
             }));
             build.onLoad({ filter: /.*/, namespace: 'evb-ephemeral-project-root' }, () => ({

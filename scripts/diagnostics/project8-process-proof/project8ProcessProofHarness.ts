@@ -5,7 +5,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import * as v from 'valibot';
-import { isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
+import { isProcessAlive } from '@scripts/lib/processTree';
 
 type TProject8ProcessProofRole = 'worker' | 'native-parent' | 'native-descendant';
 

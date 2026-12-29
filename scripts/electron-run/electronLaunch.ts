@@ -20,10 +20,10 @@ import {
 import { getNuxtPort } from '@scripts/electron-run/electronRunPortConfig';
 import { getActiveDevServerOutputTee } from '@scripts/electron-run/devServerOutputTee';
 import { ELECTRON_SERVER_PATH, startNuxtServer } from '@scripts/electron-run/electronRunNuxtServer';
-import { findFreePort, isProcessAlive, killProcessTrees, killSpawnedProcessTree } from '@scripts/electron-run/electronRunProcessTree';
+import { findFreePort, isProcessAlive, killProcessTrees, killSpawnedProcessTree } from '@scripts/lib/processTree';
 import { findSessionOwnedElectronPids } from '@scripts/electron-run/electronRunProcessIdentity';
 import { formatElectronStartupDiagnostics } from '@scripts/electron-run/electronRunStartupDiagnostics';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { projectRoot } from '@scripts/lib/projectRoot';
 import {
     createElectronOutputRecordStream,
     logLauncher,

@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { matchesSessionProcessIdentity, type IProcessIdentitySnapshot } from '@scripts/electron-run/electronRunProcessIdentity';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { projectRoot } from '@scripts/lib/projectRoot';
 import { electronUserDataPath, sessionDir } from '@scripts/electron-run/electronRunSessionPaths';
 
 function snapshot(overrides: Partial<IProcessIdentitySnapshot> = {}): IProcessIdentitySnapshot {

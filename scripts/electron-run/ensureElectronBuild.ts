@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { projectRoot } from '@scripts/lib/projectRoot';
 import { findMissingNativeTools } from '@scripts/stagedNativeTools';
 
 const ELECTRON_SOURCE_DIRS = ['electron', 'packages'] as const;

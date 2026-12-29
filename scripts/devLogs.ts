@@ -3,7 +3,7 @@ import { isRecord } from '@contracts/runtimeGuards';
 import { existsSync, readFileSync, watchFile } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { projectRoot } from '@scripts/lib/projectRoot';
 import { electronFileLogDir, validateSessionName } from '@scripts/electron-run/electronRunSessionPaths';
 import {
     APP_LOG_FILE_NAME,

@@ -14,8 +14,8 @@ import {
     listAllSessionNames,
 } from '@scripts/electron-run/electronRunSessionArtifacts';
 import { getCurrentSessionName, sessionFilePath, sessionDir, setCurrentSessionName } from '@scripts/electron-run/electronRunSessionPaths';
-import { isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { isProcessAlive } from '@scripts/lib/processTree';
+import { projectRoot } from '@scripts/lib/projectRoot';
 import { devSupervisor } from '@scripts/electron-run/devSupervisor';
 import { runDevLogs } from '@scripts/devLogs';
 import { startSessionDetached } from '@scripts/electron-run/startSessionDetached';

@@ -8,7 +8,7 @@ import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
 import { waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
 import { readWorkspaceRecoveryRecords } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
 import { getSessionInfo } from '@scripts/electron-run/electronRunSessionArtifacts';
-import { collectDescendantPidsUnix, isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
+import { collectDescendantPidsUnix, isProcessAlive } from '@scripts/lib/processTree';
 import { readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
 import { checkPdfWithEngineAndExternalQpdf, readExternalQpdfObject } from '@tests/e2e/electron/helpers/externalQpdf';
 

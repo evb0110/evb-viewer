@@ -7,7 +7,7 @@ import {
     readNuxtOwnerCheck,
     readNuxtSessionShareMetadata,
 } from '@scripts/electron-run/electronRunNuxtServer';
-import { isProcessAlive, waitForProcessExit } from '@scripts/electron-run/electronRunProcessTree';
+import { isProcessAlive, waitForProcessExit } from '@scripts/lib/processTree';
 import {
     findSessionOwnedElectronPids,
     isVerifiedSessionProcess,
