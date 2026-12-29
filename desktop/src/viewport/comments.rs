@@ -2531,7 +2531,7 @@ mod tests {
                     [InventoryOmission::Cancelled]
                 );
                 let save = doc.begin_save(
-                    crate::workspace::document::FailedSave::Save,
+                    crate::workspace::document::SaveIntent::Save,
                     "rev-1",
                     std::sync::Arc::from([]),
                     cx,

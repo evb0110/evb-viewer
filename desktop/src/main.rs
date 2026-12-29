@@ -14,8 +14,7 @@
 //! M10: `--reader-teardown N --log LOG FILE_A FILE_B` keeps A open while
 //! opening, painting and closing a second reader N times.
 //! M09: `--print FILE [--printer NAME] [--save-to PDF]` prints through the
-//! platform path of D17, and `--inspect-profile DIR` lists what a profile
-//! holds without changing it (U1). M19: `--job-check FILE LOG` runs the
+//! platform path of D17. M19: `--job-check FILE LOG` runs the
 //! job supervisor's lifecycle checks against the real engine. M11 queues
 //! file activations before opening the workspace and uses the M12 store's
 //! witnesses to track which revision the user granted. M13: `history` is the
@@ -46,14 +45,9 @@ mod djvu;
 mod djvu_check;
 mod engine;
 pub mod field;
-// The goldens drive the whole model; the editor calls the pilot's subset until
-// the annotation tools (M17) and page operations (M18) arrive.
-#[cfg_attr(not(test), allow(dead_code))]
 mod history;
 mod job_check;
-// The windows start submitting jobs with M20 to M22; `--job-check` drives
-// the supervisor until then, and its lifecycle tests run on Unix.
-#[cfg_attr(any(not(test), not(unix)), allow(dead_code))]
+#[cfg_attr(not(unix), allow(dead_code))]
 mod jobs;
 mod layout;
 mod ledger;
@@ -69,7 +63,6 @@ mod pilot_process;
 mod preview_cache;
 mod print;
 mod probe;
-mod profile_inspect;
 #[cfg(test)]
 #[path = "../tests/roundtrip/adapter.rs"]
 mod roundtrip;
@@ -212,9 +205,6 @@ fn main() {
     }
     if first.as_deref() == Some("--draw-svg".as_ref()) {
         std::process::exit(svg::main());
-    }
-    if first.as_deref() == Some("--inspect-profile".as_ref()) {
-        std::process::exit(profile_inspect::main(args));
     }
     #[allow(clippy::print_stderr)]
     if first.as_deref() == Some("--view-check".as_ref()) {

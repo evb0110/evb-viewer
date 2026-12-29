@@ -644,6 +644,7 @@ impl Viewer {
         &self,
         window: &mut Window,
         entity: &gpui::Entity<Self>,
+        held: bool,
         cx: &gpui::App,
     ) {
         let Some(area) = &self.page_hitbox else {
@@ -652,16 +653,30 @@ impl Viewer {
         if let Some(cursor) = self.gesture_cursor() {
             window.set_window_cursor_style(cursor);
         }
-        if self.document.is_none()
-            || self.capture.active()
-            || self.area_armed
-            || (self.drag.is_some() && self.form_press.is_none())
-        {
+        let Some(doc) = &self.document else { return };
+        if self.capture.active() || self.area_armed {
             return;
         }
-        let cursor = self.page_cursor_at(window.mouse_position(), cx);
+        let shown = self.page_cursor.get();
+        if held || matches!(self.drag, Some(Drag::HeldPage(_))) {
+            if let Some(cursor) = shown {
+                window.set_cursor_style(cursor, area);
+            }
+            return;
+        }
+        if self.drag.is_some() && self.form_press.is_none() {
+            return;
+        }
+        let position = (doc.text.pressed_link()).unwrap_or_else(|| window.mouse_position());
+        let mut cursor = self.page_cursor_at(position, cx);
+        if matches!(cursor, gpui::CursorStyle::Arrow | gpui::CursorStyle::IBeam)
+            && doc.text.cursor_pending(position, self.page)
+        {
+            cursor = shown.unwrap_or(cursor);
+        }
         if self.drag.is_none() {
             window.set_cursor_style(cursor, area);
+            self.page_cursor.set(Some(cursor));
         }
         let bounds = area.bounds;
         let viewer = entity.clone();
@@ -707,6 +722,7 @@ impl Viewer {
                     }
                     cx.notify();
                 } else if inside && viewer.page_cursor_at(event.position, cx) != cursor {
+                    viewer.page_cursor.set(None);
                     cx.notify();
                 }
             });
@@ -756,6 +772,129 @@ mod pointer_tests {
                 [110., 130.].map(|u| point(px((a * u + x) as f32), px((d * 700. + y) as f32)))
             })
         })
+    }
+
+    /// The cursor on screen after a paint. No request means the arrow.
+    fn shown(cx: &mut VisualTestContext) -> String {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let state = cx.debug_state();
+            let cursor = state["windows"][0]["cursor_style"].as_str();
+            cursor.unwrap_or("Arrow").to_owned()
+        })
+    }
+
+    #[gpui::test]
+    fn a_link_click_keeps_the_hand_until_the_new_page_has_its_cursor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::selection::{layer::Layer, layer::PageData, tests::inventory_partial};
+        use crate::viewport::{Zoom, layout::ViewMode, tests::deliver_tiles};
+        let left = MouseButton::Left;
+        let mut wrong = Vec::new();
+        // Whether the old page is held first, whether the pointer is on the link's text or on its
+        // padding, and whether it moves away before the new page is read.
+        for (held, on_text, moves) in [
+            (true, true, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, false),
+            (false, true, true),
+        ] {
+            let case = format!("held {held}, on text {on_text}, moves {moves}");
+            let (dir, view, cx) = editable_tab("link-cursor", cx);
+            let mut generation = 1000;
+            let pages: &[usize] = if held { &[1] } else { &[2, 1] };
+            view.update(cx, |viewer, _| {
+                viewer.view_mode = ViewMode::Single;
+                viewer.continuous = false;
+                viewer.zoom = Zoom::FitHeight;
+            });
+            for &page in pages {
+                view.update(cx, |viewer, _| viewer.jump(page));
+                shown(cx);
+                view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+                shown(cx);
+            }
+            let [text, _] = mount(&view, cx, true);
+            let place = view.read_with(cx, |viewer, _| {
+                viewer.document.as_ref().unwrap().text.placement(1).unwrap()
+            });
+            let at = |u: f64, v: f64| {
+                let [a, _, _, d, x, y] = place.matrix;
+                point(px((a * u + x) as f32), px((d * v + y) as f32))
+            };
+            let (padding, blank) = (at(110., 682.), at(300., 300.));
+            let spot = if on_text { text } else { padding };
+
+            cx.simulate_mouse_move(spot, None, Modifiers::none());
+            let mut seen = vec![shown(cx)];
+            cx.simulate_mouse_down(spot, left, Modifiers::none());
+            seen.push(shown(cx));
+            cx.simulate_mouse_up(spot, left, Modifiers::none());
+            seen.push(shown(cx));
+            view.update(cx, |viewer, _| {
+                assert_eq!(viewer.page, 2, "{case}");
+                assert_eq!(viewer.page_turn_hold.is_some(), held, "{case}");
+                deliver_tiles(viewer, &mut generation);
+                let text = &mut viewer.document.as_mut().unwrap().text;
+                *text = Layer::default();
+                text.place(std::iter::once(crate::selection::layer::Placement {
+                    number: 2,
+                    ..place
+                }));
+            });
+            seen.push(shown(cx));
+            if moves {
+                cx.simulate_mouse_move(blank, None, Modifiers::none());
+                seen.push(shown(cx));
+            }
+            for read in 1..=3 {
+                view.update(cx, |viewer, cx| {
+                    assert!(viewer.page_turn_hold.is_none(), "{case}");
+                    let text = &mut viewer.document.as_mut().unwrap().text;
+                    assert!(text.request(read, 2).is_some(), "{case}: read {read}");
+                    let data = match read {
+                        1 => Some(PageData::Text(inventory_partial())),
+                        2 => Some(PageData::Structure(None)),
+                        _ => PageData::decode(json!({"kind":"annotations","annotations":[]})),
+                    };
+                    text.receive(read, data);
+                    cx.notify();
+                });
+                seen.push(shown(cx));
+            }
+            seen.dedup();
+            let last = if on_text && !moves { "IBeam" } else { "Arrow" };
+            if seen != ["PointingHand", last] {
+                wrong.push((case, seen));
+            }
+            // `shown` reads the first window.
+            cx.update(|window, _| window.remove_window());
+            cx.run_until_parked();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        // A drag that starts on the link selects, and only then shows the text cursor.
+        let (dir, view, cx) = editable_tab("link-drag-cursor", cx);
+        let [start, end] = mount(&view, cx, true);
+        cx.simulate_mouse_move(start, None, Modifiers::none());
+        let mut seen = vec![shown(cx)];
+        cx.simulate_mouse_down(start, left, Modifiers::none());
+        for to in [start, start + point(px(3.), px(0.)), end] {
+            cx.simulate_mouse_move(to, left, Modifiers::none());
+            seen.push(shown(cx));
+        }
+        cx.simulate_mouse_up(end, left, Modifiers::none());
+        if seen != ["PointingHand", "PointingHand", "PointingHand", "IBeam"] {
+            wrong.push(("drag".to_owned(), seen));
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        view.read_with(cx, |viewer, _| {
+            assert_eq!(viewer.page, 1);
+            assert!(viewer.document.as_ref().unwrap().text.has_selection());
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

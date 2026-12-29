@@ -373,7 +373,6 @@ fn settled_chrome_controls_fit() {
                     let viewer = view.read(cx);
                     (viewer.buttons.clone(), viewer.sidebar_bounds.clone())
                 });
-                buttons.retain(|(id, _)| *id != "scan-split-view");
                 buttons.extend(
                     cx.debug_bounds("icon-button:save-options")
                         .map(|bounds| ("save-options", bounds)),
@@ -505,9 +504,8 @@ fn settled_chrome_controls_fit() {
                             "scan-back",
                             "scan-title",
                             "scan-status",
-                            "scan-preview-comparison",
+                            "scan-advanced",
                             "scan-cleanup",
-                            "scan-split-view",
                         ],
                         &case,
                         &mut failures,
@@ -643,9 +641,6 @@ fn check_detail_bars(view: &Entity<Viewer>, cx: &mut VisualTestContext, failures
                         &[
                             "review-title",
                             "review-draft-info-trigger",
-                            "review-page-caption",
-                            "icon-button:review-previous",
-                            "icon-button:review-next",
                             "icon-button:review-close",
                             "review-direction",
                             "icon-button:review-undo",

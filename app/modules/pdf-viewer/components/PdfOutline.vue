@@ -717,23 +717,15 @@ function isStaleOutlineRun(runId: number, expectedPdfDocument: IPdfDocument) {
     return runId !== outlineRunId || pdfDocument !== expectedPdfDocument || expectedPdfDocument.destroyed === true;
 }
 
-// The native catalog reader owns the outline: it keeps a source name as the
-// target and an action other than GoTo as it is, so Save writes an untouched
-// entry back unchanged after other entries are edited.
-async function resolveBookmarksFromDocument(documentRef: TDocumentRef) {
-    const entries = await getPageOpsCapability().readOutline(documentRef);
-    resetBookmarkIdentity();
-    return buildOutlineFromBookmarkEntries(entries, createBookmarkId);
-}
-
-async function applyLoadedBookmarks(resolved: IBookmarkItem[]) {
+async function applyLoadedBookmarks(entries: IPdfBookmarkEntry[]) {
     if (applyDocumentBookmarkItems()) {
         return;
     }
 
+    resetBookmarkIdentity();
     outlineError.value = false;
     invalidateOutlinePageIndex();
-    bookmarks.value = resolved;
+    bookmarks.value = buildOutlineFromBookmarkEntries(entries, createBookmarkId);
     activeItemId.value = null;
     const initialSelection = updateActiveItemFromCurrentPage().catch((error: unknown) => {
         // Passive selection is a convenience; its failure must not hide the outline.
@@ -778,13 +770,16 @@ async function loadUsableOutline(pdfDocument: IPdfDocument, documentRef: TDocume
     beginOutlineLoading();
     outlineError.value = false;
     try {
-        const resolved = await resolveBookmarksFromDocument(documentRef);
+        // The native catalog reader owns the outline: it keeps a source name as the
+        // target and an action other than GoTo as it is, so Save writes an untouched
+        // entry back unchanged after other entries are edited.
+        const entries = await getPageOpsCapability().readOutline(documentRef);
         if (!isStaleOutlineRun(runId, pdfDocument)) {
             // Rows stay behind the loading state until the passive selection
             // for the current page is known. In the current-expanded mode that
             // selection expands its section; publishing the rows first moved
             // them under the reader's first click.
-            await applyLoadedBookmarks(resolved);
+            await applyLoadedBookmarks(entries);
         }
     } catch (error) {
         handleOutlineLoadError(error, runId, pdfDocument);

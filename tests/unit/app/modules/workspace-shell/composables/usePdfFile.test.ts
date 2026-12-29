@@ -86,10 +86,6 @@ vi.mock('@app/utils/platform', () => ({
     shouldPreferDesktopPlatform: () => mocks.hasElectronApi(),
 }));
 
-vi.mock('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent', () => ({
-    useOcrTextContent: () => ({ clearCache: vi.fn() }),
-}));
-
 vi.stubGlobal('window', {
     ...globalThis,
     electronAPI: electronApi,

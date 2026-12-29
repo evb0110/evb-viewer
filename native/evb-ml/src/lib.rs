@@ -1142,142 +1142,6 @@ fn gemm_4x16_packed_triples(
             v128_store(p3.add(12).cast(), a3_3);
         }
     }
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        use core::arch::aarch64::{
-            vaddq_f32, vdupq_n_f32, vld1q_f32, vmaxq_f32, vmulq_laneq_f32, vst1q_f32,
-        };
-        assert!(
-            w_packed.len() >= k_len * 4
-                && col.len() >= nz_bases.len() * 48
-                && o0.len() >= 16
-                && o1.len() >= 16
-                && o2.len() >= 16
-                && o3.len() >= 16
-        );
-        // SAFETY: `target_feature = "neon"` is enabled; slice lengths were asserted above
-        // and caller guarantees every `k_base` in `nz_bases` satisfies `k_base + 3 <= k_len`.
-        unsafe {
-            let (mut a0_0, mut a0_1, mut a0_2, mut a0_3);
-            let (mut a1_0, mut a1_1, mut a1_2, mut a1_3);
-            let (mut a2_0, mut a2_1, mut a2_2, mut a2_3);
-            let (mut a3_0, mut a3_1, mut a3_2, mut a3_3);
-            if init_from_bias {
-                a0_0 = vdupq_n_f32(bias[0]);
-                a0_1 = a0_0;
-                a0_2 = a0_0;
-                a0_3 = a0_0;
-                a1_0 = vdupq_n_f32(bias[1]);
-                a1_1 = a1_0;
-                a1_2 = a1_0;
-                a1_3 = a1_0;
-                a2_0 = vdupq_n_f32(bias[2]);
-                a2_1 = a2_0;
-                a2_2 = a2_0;
-                a2_3 = a2_0;
-                a3_0 = vdupq_n_f32(bias[3]);
-                a3_1 = a3_0;
-                a3_2 = a3_0;
-                a3_3 = a3_0;
-            } else {
-                let p0 = o0.as_ptr();
-                a0_0 = vld1q_f32(p0);
-                a0_1 = vld1q_f32(p0.add(4));
-                a0_2 = vld1q_f32(p0.add(8));
-                a0_3 = vld1q_f32(p0.add(12));
-                let p1 = o1.as_ptr();
-                a1_0 = vld1q_f32(p1);
-                a1_1 = vld1q_f32(p1.add(4));
-                a1_2 = vld1q_f32(p1.add(8));
-                a1_3 = vld1q_f32(p1.add(12));
-                let p2 = o2.as_ptr();
-                a2_0 = vld1q_f32(p2);
-                a2_1 = vld1q_f32(p2.add(4));
-                a2_2 = vld1q_f32(p2.add(8));
-                a2_3 = vld1q_f32(p2.add(12));
-                let p3 = o3.as_ptr();
-                a3_0 = vld1q_f32(p3);
-                a3_1 = vld1q_f32(p3.add(4));
-                a3_2 = vld1q_f32(p3.add(8));
-                a3_3 = vld1q_f32(p3.add(12));
-            }
-            let mut cp = col.as_ptr();
-            let wp = w_packed.as_ptr();
-            macro_rules! step_k_neon {
-                ($c_ptr:expr, $w_ptr:expr) => {{
-                    let v0 = vld1q_f32($c_ptr);
-                    let v1 = vld1q_f32($c_ptr.add(4));
-                    let v2 = vld1q_f32($c_ptr.add(8));
-                    let v3 = vld1q_f32($c_ptr.add(12));
-                    let ww = vld1q_f32($w_ptr);
-                    a0_0 = vaddq_f32(a0_0, vmulq_laneq_f32::<0>(v0, ww));
-                    a0_1 = vaddq_f32(a0_1, vmulq_laneq_f32::<0>(v1, ww));
-                    a0_2 = vaddq_f32(a0_2, vmulq_laneq_f32::<0>(v2, ww));
-                    a0_3 = vaddq_f32(a0_3, vmulq_laneq_f32::<0>(v3, ww));
-                    a1_0 = vaddq_f32(a1_0, vmulq_laneq_f32::<1>(v0, ww));
-                    a1_1 = vaddq_f32(a1_1, vmulq_laneq_f32::<1>(v1, ww));
-                    a1_2 = vaddq_f32(a1_2, vmulq_laneq_f32::<1>(v2, ww));
-                    a1_3 = vaddq_f32(a1_3, vmulq_laneq_f32::<1>(v3, ww));
-                    a2_0 = vaddq_f32(a2_0, vmulq_laneq_f32::<2>(v0, ww));
-                    a2_1 = vaddq_f32(a2_1, vmulq_laneq_f32::<2>(v1, ww));
-                    a2_2 = vaddq_f32(a2_2, vmulq_laneq_f32::<2>(v2, ww));
-                    a2_3 = vaddq_f32(a2_3, vmulq_laneq_f32::<2>(v3, ww));
-                    a3_0 = vaddq_f32(a3_0, vmulq_laneq_f32::<3>(v0, ww));
-                    a3_1 = vaddq_f32(a3_1, vmulq_laneq_f32::<3>(v1, ww));
-                    a3_2 = vaddq_f32(a3_2, vmulq_laneq_f32::<3>(v2, ww));
-                    a3_3 = vaddq_f32(a3_3, vmulq_laneq_f32::<3>(v3, ww));
-                }};
-            }
-            for &k_base in nz_bases {
-                let k = k_base as usize;
-                debug_assert!(k + 3 <= k_len);
-                let w_base = wp.add(k.wrapping_mul(4));
-                step_k_neon!(cp, w_base);
-                step_k_neon!(cp.add(16), w_base.add(4));
-                step_k_neon!(cp.add(32), w_base.add(8));
-                cp = cp.add(48);
-            }
-            if relu {
-                let z = vdupq_n_f32(0.0);
-                a0_0 = vmaxq_f32(a0_0, z);
-                a0_1 = vmaxq_f32(a0_1, z);
-                a0_2 = vmaxq_f32(a0_2, z);
-                a0_3 = vmaxq_f32(a0_3, z);
-                a1_0 = vmaxq_f32(a1_0, z);
-                a1_1 = vmaxq_f32(a1_1, z);
-                a1_2 = vmaxq_f32(a1_2, z);
-                a1_3 = vmaxq_f32(a1_3, z);
-                a2_0 = vmaxq_f32(a2_0, z);
-                a2_1 = vmaxq_f32(a2_1, z);
-                a2_2 = vmaxq_f32(a2_2, z);
-                a2_3 = vmaxq_f32(a2_3, z);
-                a3_0 = vmaxq_f32(a3_0, z);
-                a3_1 = vmaxq_f32(a3_1, z);
-                a3_2 = vmaxq_f32(a3_2, z);
-                a3_3 = vmaxq_f32(a3_3, z);
-            }
-            let p0 = o0.as_mut_ptr();
-            vst1q_f32(p0, a0_0);
-            vst1q_f32(p0.add(4), a0_1);
-            vst1q_f32(p0.add(8), a0_2);
-            vst1q_f32(p0.add(12), a0_3);
-            let p1 = o1.as_mut_ptr();
-            vst1q_f32(p1, a1_0);
-            vst1q_f32(p1.add(4), a1_1);
-            vst1q_f32(p1.add(8), a1_2);
-            vst1q_f32(p1.add(12), a1_3);
-            let p2 = o2.as_mut_ptr();
-            vst1q_f32(p2, a2_0);
-            vst1q_f32(p2.add(4), a2_1);
-            vst1q_f32(p2.add(8), a2_2);
-            vst1q_f32(p2.add(12), a2_3);
-            let p3 = o3.as_mut_ptr();
-            vst1q_f32(p3, a3_0);
-            vst1q_f32(p3.add(4), a3_1);
-            vst1q_f32(p3.add(8), a3_2);
-            vst1q_f32(p3.add(12), a3_3);
-        }
-    }
     #[cfg(not(any(
         all(target_arch = "wasm32", target_feature = "simd128"),
         all(target_arch = "aarch64", target_feature = "neon")
@@ -1418,537 +1282,39 @@ fn gemm_1x16_triples(
     relu: bool,
     o: &mut [f32],
 ) {
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        use core::arch::aarch64::{
-            vaddq_f32, vdupq_n_f32, vld1q_f32, vmaxq_f32, vmulq_f32, vst1q_f32,
-        };
-        assert!(col.len() >= nz_bases.len() * 48 && o.len() >= 16);
-        // SAFETY: `target_feature = "neon"` is enabled; `col` and `o` lengths were asserted
-        // above and `w[kb..kb + 3]` is bounds-checked per triple.
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: `is_x86_feature_detected!("avx2")` verified AVX2 support.
         unsafe {
-            let (mut a0, mut a1, mut a2, mut a3) = if init_from_bias {
-                let b = vdupq_n_f32(bias);
-                (b, b, b, b)
-            } else {
-                let op = o.as_ptr();
-                (
-                    vld1q_f32(op),
-                    vld1q_f32(op.add(4)),
-                    vld1q_f32(op.add(8)),
-                    vld1q_f32(op.add(12)),
-                )
-            };
-            let mut cp = col.as_ptr();
-            for &k_base in nz_bases {
-                let kb = k_base as usize;
-                let w3 = &w[kb..kb + 3];
-                for (step, &wk) in w3.iter().enumerate() {
-                    let vw = vdupq_n_f32(wk);
-                    let s_ptr = cp.add(step * 16);
-                    a0 = vaddq_f32(a0, vmulq_f32(vw, vld1q_f32(s_ptr)));
-                    a1 = vaddq_f32(a1, vmulq_f32(vw, vld1q_f32(s_ptr.add(4))));
-                    a2 = vaddq_f32(a2, vmulq_f32(vw, vld1q_f32(s_ptr.add(8))));
-                    a3 = vaddq_f32(a3, vmulq_f32(vw, vld1q_f32(s_ptr.add(12))));
-                }
-                cp = cp.add(48);
-            }
-            if relu {
-                let z = vdupq_n_f32(0.0);
-                a0 = vmaxq_f32(a0, z);
-                a1 = vmaxq_f32(a1, z);
-                a2 = vmaxq_f32(a2, z);
-                a3 = vmaxq_f32(a3, z);
-            }
-            let op = o.as_mut_ptr();
-            vst1q_f32(op, a0);
-            vst1q_f32(op.add(4), a1);
-            vst1q_f32(op.add(8), a2);
-            vst1q_f32(op.add(12), a3);
-        }
-    }
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-    {
-        #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: `is_x86_feature_detected!("avx2")` verified AVX2 support.
-            unsafe {
-                gemm_1x16_triples_avx2(w, col, nz_bases, bias, init_from_bias, relu, o);
-            }
-            return;
-        }
-        let mut a = [0.0f32; 16];
-        if init_from_bias {
-            a.fill(bias);
-        } else {
-            a.copy_from_slice(&o[..16]);
-        }
-        for (idx, &k_base) in nz_bases.iter().enumerate() {
-            let c_base = idx * 48;
-            let kb = k_base as usize;
-            for step in 0..3 {
-                let c = &col[c_base + step * 16..c_base + (step + 1) * 16];
-                let wk = w[kb + step];
-                for j in 0..16 {
-                    a[j] += wk * c[j];
-                }
-            }
-        }
-        if relu {
-            for v in &mut a {
-                if *v <= 0.0 {
-                    *v = 0.0;
-                }
-            }
-        }
-        o[..16].copy_from_slice(&a);
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[allow(clippy::too_many_arguments)]
-#[target_feature(enable = "avx2")]
-/// # Safety
-/// Caller must verify AVX2 support at runtime and guarantee every `k_base` in
-/// `nz_bases` satisfies `(k_base as usize) + 3 <= k_len`.
-unsafe fn gemm_8x8_packed_triples_avx2(
-    w_packed: &[f32],
-    col: &[f32],
-    nz_bases: &[u32],
-    k_len: usize,
-    bias: [f32; 8],
-    init_from_bias: bool,
-    relu: bool,
-    outs: [&mut [f32]; 8],
-) {
-    use core::arch::x86_64::{
-        _mm256_add_ps, _mm256_loadu_ps, _mm256_max_ps, _mm256_mul_ps, _mm256_set1_ps,
-        _mm256_setzero_ps, _mm256_storeu_ps,
-    };
-    assert!(
-        w_packed.len() >= k_len * 8
-            && col.len() >= nz_bases.len() * 24
-            && outs.iter().all(|o| o.len() >= 8)
-    );
-    let (mut a0, mut a1, mut a2, mut a3, mut a4, mut a5, mut a6, mut a7);
-    if init_from_bias {
-        a0 = _mm256_set1_ps(bias[0]);
-        a1 = _mm256_set1_ps(bias[1]);
-        a2 = _mm256_set1_ps(bias[2]);
-        a3 = _mm256_set1_ps(bias[3]);
-        a4 = _mm256_set1_ps(bias[4]);
-        a5 = _mm256_set1_ps(bias[5]);
-        a6 = _mm256_set1_ps(bias[6]);
-        a7 = _mm256_set1_ps(bias[7]);
-    } else {
-        a0 = _mm256_loadu_ps(outs[0].as_ptr());
-        a1 = _mm256_loadu_ps(outs[1].as_ptr());
-        a2 = _mm256_loadu_ps(outs[2].as_ptr());
-        a3 = _mm256_loadu_ps(outs[3].as_ptr());
-        a4 = _mm256_loadu_ps(outs[4].as_ptr());
-        a5 = _mm256_loadu_ps(outs[5].as_ptr());
-        a6 = _mm256_loadu_ps(outs[6].as_ptr());
-        a7 = _mm256_loadu_ps(outs[7].as_ptr());
-    }
-    let mut cp = col.as_ptr();
-    let wp = w_packed.as_ptr();
-    macro_rules! step_k8x8 {
-        ($c_ptr:expr, $w_ptr:expr) => {{
-            let v = _mm256_loadu_ps($c_ptr);
-            a0 = _mm256_add_ps(a0, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr), v));
-            a1 = _mm256_add_ps(a1, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(1)), v));
-            a2 = _mm256_add_ps(a2, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(2)), v));
-            a3 = _mm256_add_ps(a3, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(3)), v));
-            a4 = _mm256_add_ps(a4, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(4)), v));
-            a5 = _mm256_add_ps(a5, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(5)), v));
-            a6 = _mm256_add_ps(a6, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(6)), v));
-            a7 = _mm256_add_ps(a7, _mm256_mul_ps(_mm256_set1_ps(*$w_ptr.add(7)), v));
-        }};
-    }
-    for &k_base in nz_bases {
-        let k = k_base as usize;
-        debug_assert!(k + 3 <= k_len);
-        let w_base = wp.add(k.wrapping_mul(8));
-        step_k8x8!(cp, w_base);
-        step_k8x8!(cp.add(8), w_base.add(8));
-        step_k8x8!(cp.add(16), w_base.add(16));
-        cp = cp.add(24);
-    }
-    if relu {
-        let z = _mm256_setzero_ps();
-        a0 = _mm256_max_ps(a0, z);
-        a1 = _mm256_max_ps(a1, z);
-        a2 = _mm256_max_ps(a2, z);
-        a3 = _mm256_max_ps(a3, z);
-        a4 = _mm256_max_ps(a4, z);
-        a5 = _mm256_max_ps(a5, z);
-        a6 = _mm256_max_ps(a6, z);
-        a7 = _mm256_max_ps(a7, z);
-    }
-    _mm256_storeu_ps(outs[0].as_mut_ptr(), a0);
-    _mm256_storeu_ps(outs[1].as_mut_ptr(), a1);
-    _mm256_storeu_ps(outs[2].as_mut_ptr(), a2);
-    _mm256_storeu_ps(outs[3].as_mut_ptr(), a3);
-    _mm256_storeu_ps(outs[4].as_mut_ptr(), a4);
-    _mm256_storeu_ps(outs[5].as_mut_ptr(), a5);
-    _mm256_storeu_ps(outs[6].as_mut_ptr(), a6);
-    _mm256_storeu_ps(outs[7].as_mut_ptr(), a7);
-}
-
-/// 8-output-channel x 8-column register-blocked GEMM microkernel with optional bias init and ReLU.
-#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-#[allow(clippy::too_many_arguments, dead_code)]
-#[inline(always)]
-fn gemm_8x8_packed_triples(
-    w_packed: &[f32],
-    col: &[f32],
-    nz_bases: &[u32],
-    k_len: usize,
-    bias: [f32; 8],
-    init_from_bias: bool,
-    relu: bool,
-    mut outs: [&mut [f32]; 8],
-) {
-    if nz_bases.is_empty() {
-        if init_from_bias {
-            for r in 0..8 {
-                let b = if relu && bias[r] <= 0.0 { 0.0 } else { bias[r] };
-                outs[r][..8].fill(b);
-            }
-        } else if relu {
-            for o in &mut outs {
-                relu_slice(&mut o[..8]);
-            }
+            gemm_1x16_triples_avx2(w, col, nz_bases, bias, init_from_bias, relu, o);
         }
         return;
     }
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    {
-        use core::arch::wasm32::{
-            f32x4_add, f32x4_max, f32x4_mul, f32x4_splat, i32x4_shuffle, v128_load, v128_store,
-        };
-        assert!(
-            w_packed.len() >= k_len * 8
-                && col.len() >= nz_bases.len() * 24
-                && outs.iter().all(|o| o.len() >= 8)
-        );
-        let (mut a0_l, mut a0_h);
-        let (mut a1_l, mut a1_h);
-        let (mut a2_l, mut a2_h);
-        let (mut a3_l, mut a3_h);
-        let (mut a4_l, mut a4_h);
-        let (mut a5_l, mut a5_h);
-        let (mut a6_l, mut a6_h);
-        let (mut a7_l, mut a7_h);
-        if init_from_bias {
-            a0_l = f32x4_splat(bias[0]);
-            a0_h = a0_l;
-            a1_l = f32x4_splat(bias[1]);
-            a1_h = a1_l;
-            a2_l = f32x4_splat(bias[2]);
-            a2_h = a2_l;
-            a3_l = f32x4_splat(bias[3]);
-            a3_h = a3_l;
-            a4_l = f32x4_splat(bias[4]);
-            a4_h = a4_l;
-            a5_l = f32x4_splat(bias[5]);
-            a5_h = a5_l;
-            a6_l = f32x4_splat(bias[6]);
-            a6_h = a6_l;
-            a7_l = f32x4_splat(bias[7]);
-            a7_h = a7_l;
-        } else {
-            unsafe {
-                a0_l = v128_load(outs[0].as_ptr().cast());
-                a0_h = v128_load(outs[0].as_ptr().add(4).cast());
-                a1_l = v128_load(outs[1].as_ptr().cast());
-                a1_h = v128_load(outs[1].as_ptr().add(4).cast());
-                a2_l = v128_load(outs[2].as_ptr().cast());
-                a2_h = v128_load(outs[2].as_ptr().add(4).cast());
-                a3_l = v128_load(outs[3].as_ptr().cast());
-                a3_h = v128_load(outs[3].as_ptr().add(4).cast());
-                a4_l = v128_load(outs[4].as_ptr().cast());
-                a4_h = v128_load(outs[4].as_ptr().add(4).cast());
-                a5_l = v128_load(outs[5].as_ptr().cast());
-                a5_h = v128_load(outs[5].as_ptr().add(4).cast());
-                a6_l = v128_load(outs[6].as_ptr().cast());
-                a6_h = v128_load(outs[6].as_ptr().add(4).cast());
-                a7_l = v128_load(outs[7].as_ptr().cast());
-                a7_h = v128_load(outs[7].as_ptr().add(4).cast());
+    let mut a = [0.0f32; 16];
+    if init_from_bias {
+        a.fill(bias);
+    } else {
+        a.copy_from_slice(&o[..16]);
+    }
+    for (idx, &k_base) in nz_bases.iter().enumerate() {
+        let c_base = idx * 48;
+        let kb = k_base as usize;
+        for step in 0..3 {
+            let c = &col[c_base + step * 16..c_base + (step + 1) * 16];
+            let wk = w[kb + step];
+            for j in 0..16 {
+                a[j] += wk * c[j];
             }
-        }
-        let mut cp = col.as_ptr();
-        let wp = w_packed.as_ptr();
-        macro_rules! step_k8x8 {
-            ($c_ptr:expr, $w_ptr:expr) => {{
-                let vl = v128_load($c_ptr.cast());
-                let vh = v128_load($c_ptr.add(4).cast());
-                let ww0 = v128_load($w_ptr.cast());
-                let vw0 = i32x4_shuffle::<0, 0, 0, 0>(ww0, ww0);
-                a0_l = f32x4_add(a0_l, f32x4_mul(vw0, vl));
-                a0_h = f32x4_add(a0_h, f32x4_mul(vw0, vh));
-                let vw1 = i32x4_shuffle::<1, 1, 1, 1>(ww0, ww0);
-                a1_l = f32x4_add(a1_l, f32x4_mul(vw1, vl));
-                a1_h = f32x4_add(a1_h, f32x4_mul(vw1, vh));
-                let vw2 = i32x4_shuffle::<2, 2, 2, 2>(ww0, ww0);
-                a2_l = f32x4_add(a2_l, f32x4_mul(vw2, vl));
-                a2_h = f32x4_add(a2_h, f32x4_mul(vw2, vh));
-                let vw3 = i32x4_shuffle::<3, 3, 3, 3>(ww0, ww0);
-                a3_l = f32x4_add(a3_l, f32x4_mul(vw3, vl));
-                a3_h = f32x4_add(a3_h, f32x4_mul(vw3, vh));
-                let ww1 = v128_load($w_ptr.add(4).cast());
-                let vw4 = i32x4_shuffle::<0, 0, 0, 0>(ww1, ww1);
-                a4_l = f32x4_add(a4_l, f32x4_mul(vw4, vl));
-                a4_h = f32x4_add(a4_h, f32x4_mul(vw4, vh));
-                let vw5 = i32x4_shuffle::<1, 1, 1, 1>(ww1, ww1);
-                a5_l = f32x4_add(a5_l, f32x4_mul(vw5, vl));
-                a5_h = f32x4_add(a5_h, f32x4_mul(vw5, vh));
-                let vw6 = i32x4_shuffle::<2, 2, 2, 2>(ww1, ww1);
-                a6_l = f32x4_add(a6_l, f32x4_mul(vw6, vl));
-                a6_h = f32x4_add(a6_h, f32x4_mul(vw6, vh));
-                let vw7 = i32x4_shuffle::<3, 3, 3, 3>(ww1, ww1);
-                a7_l = f32x4_add(a7_l, f32x4_mul(vw7, vl));
-                a7_h = f32x4_add(a7_h, f32x4_mul(vw7, vh));
-            }};
-        }
-        for &k_base in nz_bases {
-            let k = k_base as usize;
-            debug_assert!(k + 3 <= k_len);
-            unsafe {
-                let w_base = wp.add(k * 8);
-                step_k8x8!(cp, w_base);
-                step_k8x8!(cp.add(8), w_base.add(8));
-                step_k8x8!(cp.add(16), w_base.add(16));
-                cp = cp.add(24);
-            }
-        }
-        if relu {
-            let z = f32x4_splat(0.0);
-            a0_l = f32x4_max(a0_l, z);
-            a0_h = f32x4_max(a0_h, z);
-            a1_l = f32x4_max(a1_l, z);
-            a1_h = f32x4_max(a1_h, z);
-            a2_l = f32x4_max(a2_l, z);
-            a2_h = f32x4_max(a2_h, z);
-            a3_l = f32x4_max(a3_l, z);
-            a3_h = f32x4_max(a3_h, z);
-            a4_l = f32x4_max(a4_l, z);
-            a4_h = f32x4_max(a4_h, z);
-            a5_l = f32x4_max(a5_l, z);
-            a5_h = f32x4_max(a5_h, z);
-            a6_l = f32x4_max(a6_l, z);
-            a6_h = f32x4_max(a6_h, z);
-            a7_l = f32x4_max(a7_l, z);
-            a7_h = f32x4_max(a7_h, z);
-        }
-        unsafe {
-            v128_store(outs[0].as_mut_ptr().cast(), a0_l);
-            v128_store(outs[0].as_mut_ptr().add(4).cast(), a0_h);
-            v128_store(outs[1].as_mut_ptr().cast(), a1_l);
-            v128_store(outs[1].as_mut_ptr().add(4).cast(), a1_h);
-            v128_store(outs[2].as_mut_ptr().cast(), a2_l);
-            v128_store(outs[2].as_mut_ptr().add(4).cast(), a2_h);
-            v128_store(outs[3].as_mut_ptr().cast(), a3_l);
-            v128_store(outs[3].as_mut_ptr().add(4).cast(), a3_h);
-            v128_store(outs[4].as_mut_ptr().cast(), a4_l);
-            v128_store(outs[4].as_mut_ptr().add(4).cast(), a4_h);
-            v128_store(outs[5].as_mut_ptr().cast(), a5_l);
-            v128_store(outs[5].as_mut_ptr().add(4).cast(), a5_h);
-            v128_store(outs[6].as_mut_ptr().cast(), a6_l);
-            v128_store(outs[6].as_mut_ptr().add(4).cast(), a6_h);
-            v128_store(outs[7].as_mut_ptr().cast(), a7_l);
-            v128_store(outs[7].as_mut_ptr().add(4).cast(), a7_h);
         }
     }
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        use core::arch::aarch64::{
-            vaddq_f32, vdupq_n_f32, vld1q_f32, vmaxq_f32, vmulq_laneq_f32, vst1q_f32,
-        };
-        assert!(
-            w_packed.len() >= k_len * 8
-                && col.len() >= nz_bases.len() * 24
-                && outs.iter().all(|o| o.len() >= 8)
-        );
-        // SAFETY: `target_feature = "neon"` is enabled; slice lengths were asserted above
-        // and caller guarantees every `k_base` in `nz_bases` satisfies `k_base + 3 <= k_len`.
-        unsafe {
-            let (mut a0_l, mut a0_h);
-            let (mut a1_l, mut a1_h);
-            let (mut a2_l, mut a2_h);
-            let (mut a3_l, mut a3_h);
-            let (mut a4_l, mut a4_h);
-            let (mut a5_l, mut a5_h);
-            let (mut a6_l, mut a6_h);
-            let (mut a7_l, mut a7_h);
-            if init_from_bias {
-                a0_l = vdupq_n_f32(bias[0]);
-                a0_h = a0_l;
-                a1_l = vdupq_n_f32(bias[1]);
-                a1_h = a1_l;
-                a2_l = vdupq_n_f32(bias[2]);
-                a2_h = a2_l;
-                a3_l = vdupq_n_f32(bias[3]);
-                a3_h = a3_l;
-                a4_l = vdupq_n_f32(bias[4]);
-                a4_h = a4_l;
-                a5_l = vdupq_n_f32(bias[5]);
-                a5_h = a5_l;
-                a6_l = vdupq_n_f32(bias[6]);
-                a6_h = a6_l;
-                a7_l = vdupq_n_f32(bias[7]);
-                a7_h = a7_l;
-            } else {
-                a0_l = vld1q_f32(outs[0].as_ptr());
-                a0_h = vld1q_f32(outs[0].as_ptr().add(4));
-                a1_l = vld1q_f32(outs[1].as_ptr());
-                a1_h = vld1q_f32(outs[1].as_ptr().add(4));
-                a2_l = vld1q_f32(outs[2].as_ptr());
-                a2_h = vld1q_f32(outs[2].as_ptr().add(4));
-                a3_l = vld1q_f32(outs[3].as_ptr());
-                a3_h = vld1q_f32(outs[3].as_ptr().add(4));
-                a4_l = vld1q_f32(outs[4].as_ptr());
-                a4_h = vld1q_f32(outs[4].as_ptr().add(4));
-                a5_l = vld1q_f32(outs[5].as_ptr());
-                a5_h = vld1q_f32(outs[5].as_ptr().add(4));
-                a6_l = vld1q_f32(outs[6].as_ptr());
-                a6_h = vld1q_f32(outs[6].as_ptr().add(4));
-                a7_l = vld1q_f32(outs[7].as_ptr());
-                a7_h = vld1q_f32(outs[7].as_ptr().add(4));
+    if relu {
+        for v in &mut a {
+            if *v <= 0.0 {
+                *v = 0.0;
             }
-            let mut cp = col.as_ptr();
-            let wp = w_packed.as_ptr();
-            macro_rules! step_k8x8_neon {
-                ($c_ptr:expr, $w_ptr:expr) => {{
-                    let vl = vld1q_f32($c_ptr);
-                    let vh = vld1q_f32($c_ptr.add(4));
-                    let ww0 = vld1q_f32($w_ptr);
-                    a0_l = vaddq_f32(a0_l, vmulq_laneq_f32::<0>(vl, ww0));
-                    a0_h = vaddq_f32(a0_h, vmulq_laneq_f32::<0>(vh, ww0));
-                    a1_l = vaddq_f32(a1_l, vmulq_laneq_f32::<1>(vl, ww0));
-                    a1_h = vaddq_f32(a1_h, vmulq_laneq_f32::<1>(vh, ww0));
-                    a2_l = vaddq_f32(a2_l, vmulq_laneq_f32::<2>(vl, ww0));
-                    a2_h = vaddq_f32(a2_h, vmulq_laneq_f32::<2>(vh, ww0));
-                    a3_l = vaddq_f32(a3_l, vmulq_laneq_f32::<3>(vl, ww0));
-                    a3_h = vaddq_f32(a3_h, vmulq_laneq_f32::<3>(vh, ww0));
-                    let ww1 = vld1q_f32($w_ptr.add(4));
-                    a4_l = vaddq_f32(a4_l, vmulq_laneq_f32::<0>(vl, ww1));
-                    a4_h = vaddq_f32(a4_h, vmulq_laneq_f32::<0>(vh, ww1));
-                    a5_l = vaddq_f32(a5_l, vmulq_laneq_f32::<1>(vl, ww1));
-                    a5_h = vaddq_f32(a5_h, vmulq_laneq_f32::<1>(vh, ww1));
-                    a6_l = vaddq_f32(a6_l, vmulq_laneq_f32::<2>(vl, ww1));
-                    a6_h = vaddq_f32(a6_h, vmulq_laneq_f32::<2>(vh, ww1));
-                    a7_l = vaddq_f32(a7_l, vmulq_laneq_f32::<3>(vl, ww1));
-                    a7_h = vaddq_f32(a7_h, vmulq_laneq_f32::<3>(vh, ww1));
-                }};
-            }
-            for &k_base in nz_bases {
-                let k = k_base as usize;
-                debug_assert!(k + 3 <= k_len);
-                let w_base = wp.add(k.wrapping_mul(8));
-                step_k8x8_neon!(cp, w_base);
-                step_k8x8_neon!(cp.add(8), w_base.add(8));
-                step_k8x8_neon!(cp.add(16), w_base.add(16));
-                cp = cp.add(24);
-            }
-            if relu {
-                let z = vdupq_n_f32(0.0);
-                a0_l = vmaxq_f32(a0_l, z);
-                a0_h = vmaxq_f32(a0_h, z);
-                a1_l = vmaxq_f32(a1_l, z);
-                a1_h = vmaxq_f32(a1_h, z);
-                a2_l = vmaxq_f32(a2_l, z);
-                a2_h = vmaxq_f32(a2_h, z);
-                a3_l = vmaxq_f32(a3_l, z);
-                a3_h = vmaxq_f32(a3_h, z);
-                a4_l = vmaxq_f32(a4_l, z);
-                a4_h = vmaxq_f32(a4_h, z);
-                a5_l = vmaxq_f32(a5_l, z);
-                a5_h = vmaxq_f32(a5_h, z);
-                a6_l = vmaxq_f32(a6_l, z);
-                a6_h = vmaxq_f32(a6_h, z);
-                a7_l = vmaxq_f32(a7_l, z);
-                a7_h = vmaxq_f32(a7_h, z);
-            }
-            vst1q_f32(outs[0].as_mut_ptr(), a0_l);
-            vst1q_f32(outs[0].as_mut_ptr().add(4), a0_h);
-            vst1q_f32(outs[1].as_mut_ptr(), a1_l);
-            vst1q_f32(outs[1].as_mut_ptr().add(4), a1_h);
-            vst1q_f32(outs[2].as_mut_ptr(), a2_l);
-            vst1q_f32(outs[2].as_mut_ptr().add(4), a2_h);
-            vst1q_f32(outs[3].as_mut_ptr(), a3_l);
-            vst1q_f32(outs[3].as_mut_ptr().add(4), a3_h);
-            vst1q_f32(outs[4].as_mut_ptr(), a4_l);
-            vst1q_f32(outs[4].as_mut_ptr().add(4), a4_h);
-            vst1q_f32(outs[5].as_mut_ptr(), a5_l);
-            vst1q_f32(outs[5].as_mut_ptr().add(4), a5_h);
-            vst1q_f32(outs[6].as_mut_ptr(), a6_l);
-            vst1q_f32(outs[6].as_mut_ptr().add(4), a6_h);
-            vst1q_f32(outs[7].as_mut_ptr(), a7_l);
-            vst1q_f32(outs[7].as_mut_ptr().add(4), a7_h);
         }
     }
-    #[cfg(not(any(
-        all(target_arch = "wasm32", target_feature = "simd128"),
-        all(target_arch = "aarch64", target_feature = "neon")
-    )))]
-    {
-        #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: `is_x86_feature_detected!("avx2")` verified AVX2 support and caller
-            // guarantees every `k_base` satisfies `k_base + 3 <= k_len`.
-            unsafe {
-                gemm_8x8_packed_triples_avx2(
-                    w_packed,
-                    col,
-                    nz_bases,
-                    k_len,
-                    bias,
-                    init_from_bias,
-                    relu,
-                    outs,
-                );
-            }
-            return;
-        }
-        let _ = k_len;
-        let mut a = [[0.0f32; 8]; 8];
-        if init_from_bias {
-            for r in 0..8 {
-                a[r].fill(bias[r]);
-            }
-        } else {
-            for r in 0..8 {
-                a[r].copy_from_slice(&outs[r][..8]);
-            }
-        }
-        for (idx, &k_base) in nz_bases.iter().enumerate() {
-            let c_base = idx * 24;
-            let w_base = (k_base as usize) * 8;
-            for step in 0..3 {
-                let c = &col[c_base + step * 8..c_base + (step + 1) * 8];
-                let w8 = &w_packed[w_base + step * 8..w_base + (step + 1) * 8];
-                for r in 0..8 {
-                    let vr = w8[r];
-                    for j in 0..8 {
-                        a[r][j] += vr * c[j];
-                    }
-                }
-            }
-        }
-        if relu {
-            for row in &mut a {
-                for v in row {
-                    if *v <= 0.0 {
-                        *v = 0.0;
-                    }
-                }
-            }
-        }
-        for r in 0..8 {
-            outs[r][..8].copy_from_slice(&a[r]);
-        }
-    }
+    o[..16].copy_from_slice(&a);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2161,92 +1527,6 @@ fn gemm_4x8_packed_triples(
             v128_store(o3.as_mut_ptr().add(4) as *mut _, a3_h);
         }
     }
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        use core::arch::aarch64::{
-            vaddq_f32, vdupq_n_f32, vld1q_f32, vmaxq_f32, vmulq_laneq_f32, vst1q_f32,
-        };
-        assert!(
-            w_packed.len() >= k_len * 4
-                && col.len() >= nz_bases.len() * 24
-                && o0.len() >= 8
-                && o1.len() >= 8
-                && o2.len() >= 8
-                && o3.len() >= 8
-        );
-        // SAFETY: `target_feature = "neon"` is enabled; slice lengths were asserted above
-        // and caller guarantees every `k_base` in `nz_bases` satisfies `k_base + 3 <= k_len`.
-        unsafe {
-            let (mut a0_l, mut a0_h);
-            let (mut a1_l, mut a1_h);
-            let (mut a2_l, mut a2_h);
-            let (mut a3_l, mut a3_h);
-            if init_from_bias {
-                a0_l = vdupq_n_f32(bias[0]);
-                a0_h = a0_l;
-                a1_l = vdupq_n_f32(bias[1]);
-                a1_h = a1_l;
-                a2_l = vdupq_n_f32(bias[2]);
-                a2_h = a2_l;
-                a3_l = vdupq_n_f32(bias[3]);
-                a3_h = a3_l;
-            } else {
-                a0_l = vld1q_f32(o0.as_ptr());
-                a0_h = vld1q_f32(o0.as_ptr().add(4));
-                a1_l = vld1q_f32(o1.as_ptr());
-                a1_h = vld1q_f32(o1.as_ptr().add(4));
-                a2_l = vld1q_f32(o2.as_ptr());
-                a2_h = vld1q_f32(o2.as_ptr().add(4));
-                a3_l = vld1q_f32(o3.as_ptr());
-                a3_h = vld1q_f32(o3.as_ptr().add(4));
-            }
-            let mut cp = col.as_ptr();
-            let wp = w_packed.as_ptr();
-            macro_rules! step_k8_neon {
-                ($c_ptr:expr, $w_ptr:expr) => {{
-                    let vl = vld1q_f32($c_ptr);
-                    let vh = vld1q_f32($c_ptr.add(4));
-                    let ww = vld1q_f32($w_ptr);
-                    a0_l = vaddq_f32(a0_l, vmulq_laneq_f32::<0>(vl, ww));
-                    a0_h = vaddq_f32(a0_h, vmulq_laneq_f32::<0>(vh, ww));
-                    a1_l = vaddq_f32(a1_l, vmulq_laneq_f32::<1>(vl, ww));
-                    a1_h = vaddq_f32(a1_h, vmulq_laneq_f32::<1>(vh, ww));
-                    a2_l = vaddq_f32(a2_l, vmulq_laneq_f32::<2>(vl, ww));
-                    a2_h = vaddq_f32(a2_h, vmulq_laneq_f32::<2>(vh, ww));
-                    a3_l = vaddq_f32(a3_l, vmulq_laneq_f32::<3>(vl, ww));
-                    a3_h = vaddq_f32(a3_h, vmulq_laneq_f32::<3>(vh, ww));
-                }};
-            }
-            for &k_base in nz_bases {
-                let k = k_base as usize;
-                debug_assert!(k + 3 <= k_len);
-                let w_base = wp.add(k.wrapping_mul(4));
-                step_k8_neon!(cp, w_base);
-                step_k8_neon!(cp.add(8), w_base.add(4));
-                step_k8_neon!(cp.add(16), w_base.add(8));
-                cp = cp.add(24);
-            }
-            if relu {
-                let z = vdupq_n_f32(0.0);
-                a0_l = vmaxq_f32(a0_l, z);
-                a0_h = vmaxq_f32(a0_h, z);
-                a1_l = vmaxq_f32(a1_l, z);
-                a1_h = vmaxq_f32(a1_h, z);
-                a2_l = vmaxq_f32(a2_l, z);
-                a2_h = vmaxq_f32(a2_h, z);
-                a3_l = vmaxq_f32(a3_l, z);
-                a3_h = vmaxq_f32(a3_h, z);
-            }
-            vst1q_f32(o0.as_mut_ptr(), a0_l);
-            vst1q_f32(o0.as_mut_ptr().add(4), a0_h);
-            vst1q_f32(o1.as_mut_ptr(), a1_l);
-            vst1q_f32(o1.as_mut_ptr().add(4), a1_h);
-            vst1q_f32(o2.as_mut_ptr(), a2_l);
-            vst1q_f32(o2.as_mut_ptr().add(4), a2_h);
-            vst1q_f32(o3.as_mut_ptr(), a3_l);
-            vst1q_f32(o3.as_mut_ptr().add(4), a3_h);
-        }
-    }
     #[cfg(not(any(
         all(target_arch = "wasm32", target_feature = "simd128"),
         all(target_arch = "aarch64", target_feature = "neon")
@@ -2382,80 +1662,39 @@ fn gemm_1x8_triples(
     relu: bool,
     o: &mut [f32],
 ) {
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        use core::arch::aarch64::{
-            vaddq_f32, vdupq_n_f32, vld1q_f32, vmaxq_f32, vmulq_f32, vst1q_f32,
-        };
-        assert!(col.len() >= nz_bases.len() * 24 && o.len() >= 8);
-        // SAFETY: `target_feature = "neon"` is enabled; `col` and `o` lengths were asserted
-        // above and `w[kb..kb + 3]` is bounds-checked per triple.
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: `is_x86_feature_detected!("avx2")` verified AVX2 support.
         unsafe {
-            let (mut al, mut ah) = if init_from_bias {
-                let b = vdupq_n_f32(bias);
-                (b, b)
-            } else {
-                let op = o.as_ptr();
-                (vld1q_f32(op), vld1q_f32(op.add(4)))
-            };
-            let mut cp = col.as_ptr();
-            for &k_base in nz_bases {
-                let kb = k_base as usize;
-                let w3 = &w[kb..kb + 3];
-                for (step, &wk) in w3.iter().enumerate() {
-                    let vw = vdupq_n_f32(wk);
-                    let s_ptr = cp.add(step * 8);
-                    al = vaddq_f32(al, vmulq_f32(vw, vld1q_f32(s_ptr)));
-                    ah = vaddq_f32(ah, vmulq_f32(vw, vld1q_f32(s_ptr.add(4))));
-                }
-                cp = cp.add(24);
+            gemm_1x8_triples_avx2(w, col, nz_bases, bias, init_from_bias, relu, o);
+        }
+        return;
+    }
+    let mut a = [0.0f32; 8];
+    if init_from_bias {
+        a.fill(bias);
+    } else {
+        a.copy_from_slice(&o[..8]);
+    }
+    for (idx, &k_base) in nz_bases.iter().enumerate() {
+        let c_base = idx * 24;
+        let kb = k_base as usize;
+        for step in 0..3 {
+            let c = &col[c_base + step * 8..c_base + (step + 1) * 8];
+            let wk = w[kb + step];
+            for j in 0..8 {
+                a[j] += wk * c[j];
             }
-            if relu {
-                let z = vdupq_n_f32(0.0);
-                al = vmaxq_f32(al, z);
-                ah = vmaxq_f32(ah, z);
-            }
-            let op = o.as_mut_ptr();
-            vst1q_f32(op, al);
-            vst1q_f32(op.add(4), ah);
         }
     }
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-    {
-        #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: `is_x86_feature_detected!("avx2")` verified AVX2 support.
-            unsafe {
-                gemm_1x8_triples_avx2(w, col, nz_bases, bias, init_from_bias, relu, o);
-            }
-            return;
-        }
-        let mut a = [0.0f32; 8];
-        if init_from_bias {
-            a.fill(bias);
-        } else {
-            a.copy_from_slice(&o[..8]);
-        }
-        for (idx, &k_base) in nz_bases.iter().enumerate() {
-            let c_base = idx * 24;
-            let kb = k_base as usize;
-            for step in 0..3 {
-                let c = &col[c_base + step * 8..c_base + (step + 1) * 8];
-                let wk = w[kb + step];
-                for j in 0..8 {
-                    a[j] += wk * c[j];
-                }
+    if relu {
+        for v in &mut a {
+            if *v <= 0.0 {
+                *v = 0.0;
             }
         }
-        if relu {
-            for v in &mut a {
-                if *v <= 0.0 {
-                    *v = 0.0;
-                }
-            }
-        }
-        o[..8].copy_from_slice(&a);
     }
+    o[..8].copy_from_slice(&a);
 }
 
 pub fn conv2d_3x3_s1_relu(input: &[f32], h: usize, w: usize, p: &ConvParams) -> Vec<f32> {

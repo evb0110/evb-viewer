@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { getCliErrorMessage } from './lib/cli-error.mjs';
-import { resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
+import { bookedWorkers, resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
@@ -132,10 +132,20 @@ function pruneBuildInfoCache(protectedPaths) {
  */
 export function resolveTs7ExecutionConfig({ env = process.env, projectCount, budget = resolveHostResourceBudget({ env }) }) {
     const requestedWorkers = Number.parseInt(env.EVB_TYPECHECK_WORKERS ?? String(budget.ts7Workers), 10);
-    const boundedProjects = Math.max(1, projectCount);
+    const slots = bookedWorkers(env, 'GOMAXPROCS');
+    const boundedProjects = Math.max(1, Math.min(projectCount, slots ?? projectCount));
     const workerCount = Number.isFinite(requestedWorkers) && requestedWorkers > 0 ? Math.min(requestedWorkers, boundedProjects) : 1;
-    const checkersArgs = budget.ts7Checkers !== null ? ['--checkers', String(budget.ts7Checkers)] : [];
-    const childEnv = budget.ts7GoGc !== null && !env.GOGC ? { ...env, GOGC: budget.ts7GoGc } : { ...env };
+    const perProject = slots === null ? null : Math.floor(slots / workerCount);
+    const checkers = perProject === 1 ? 1 : budget.ts7Checkers;
+    const checkersArgs = checkers !== null ? ['--checkers', String(checkers)] : [];
+    /** @type {NodeJS.ProcessEnv} */
+    const childEnv = { ...env };
+    if (budget.ts7GoGc !== null && !env.GOGC) {
+        childEnv.GOGC = budget.ts7GoGc;
+    }
+    if (perProject !== null) {
+        childEnv.GOMAXPROCS = String(perProject);
+    }
     return {
         checkersArgs,
         childEnv,

@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { cloneProfile } from '@scripts/release/roundtrip/cloneProfile';
 import { bytesOf, DRAFT, jsonDigest, payloadDigest } from '@scripts/release/roundtrip/payloads';
-import { writeFixture } from '@scripts/release/roundtrip/runChild';
+import { prepareLegacy, writeFixture } from '@scripts/release/roundtrip/runChild';
 import { checkTakenBack, dropCopiedNotes, readStored, runRoundtrip, runScenario } from '@scripts/release/roundtrip/roundtrip';
 import { createSandbox, createWorkDir, REPO_ROOT, STORE } from '@scripts/release/roundtrip/sandbox';
 import type { TFault } from '../../fixtures/release/roundtrip/faultyApp';
@@ -158,8 +158,11 @@ describe('private legacy recovery', () => {
             const env = `RT_FAULT=${fault} TSX_TSCONFIG_PATH='${join(REPO_ROOT, 'tsconfig.base.json')}'`;
             await writeFile(command, `#!/bin/sh\nexec env ${env} ${quoted} "$@"\n`, { mode: 0o700 });
             // One label that was accepted, then opened again and typed into.
+            const legacy = await prepareLegacy(root);
             return runScenario(join(root, 'exchange'), 'draft-text-box-reopened-crash', {
                 label: fault,
+                writer: legacy,
+                reader: legacy,
                 [side]: { command: '/bin/sh', args: [command] },
             });
         }

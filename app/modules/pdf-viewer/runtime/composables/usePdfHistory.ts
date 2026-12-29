@@ -2,7 +2,6 @@ import type { TDocumentCommitReceipt, TDocumentRevisionToken } from '@contracts/
 import type { TDocumentOperationKind } from '@app/types/documentOperationKind';
 import { runWithoutDocumentOperationLease } from '@app/utils/runWithoutDocumentOperationLease';
 import type { Ref } from 'vue';
-import type { TDocumentRef } from '@contracts/documentRef';
 import type { TWorkspaceUndoSource } from '@app/types/workspaceUndoSource';
 import { BrowserLogger } from '@app/utils/browserLogger';
 
@@ -30,8 +29,6 @@ export const usePdfHistory = (deps: {
     canRedo: Ref<boolean>;
     nextUndoSource: Ref<TWorkspaceUndoSource | null>;
     nextRedoSource: Ref<TWorkspaceUndoSource | null>;
-    workingCopyPath: Ref<TDocumentRef | null>;
-    clearOcrCache: (path: TDocumentRef) => void;
     undoHistory: () => Promise<boolean>;
     redoHistory: () => Promise<boolean>;
     /** A job owns the document: Undo and Redo are refused when asked, before they queue for the lease. */
@@ -46,8 +43,6 @@ export const usePdfHistory = (deps: {
         canRedo,
         nextUndoSource,
         nextRedoSource,
-        workingCopyPath,
-        clearOcrCache,
         undoHistory,
         redoHistory,
     } = deps;
@@ -82,9 +77,6 @@ export const usePdfHistory = (deps: {
         if (!historySource) {
             reportMissingTimelineSource(route);
             return false;
-        }
-        if (historySource === 'file' && workingCopyPath.value) {
-            clearOcrCache(workingCopyPath.value);
         }
         const reloadWaiter = historySource === 'file' ? prepareReload((page) => mapHistoryPage?.(direction, page) ?? page) : null;
         const didRun = await runHistory();

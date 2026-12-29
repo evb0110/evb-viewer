@@ -1,13 +1,9 @@
-//! Scan cleanup page findings, attention hints, and one-click answers (PR-S05), ported from
-//! Stable's `describeScanCleanupPage.ts`, `scanCleanupPageReviewEvidence.ts`, and
-//! `ScanCleanupPageFindings.vue`.
+//! Scan cleanup page findings and size warnings.
 use super::{
-    job::{
-        Layout, MatchedSizeEntry, MatchedSizeReview, PageRecord, SizeReviewAxes, SizeReviewRole,
-    },
-    settings::{Half, LayoutMode, Options, PageLayout, PageOverride, Split},
+    job::{Layout, MatchedSizeEntry, MatchedSizeReview, PageRecord},
+    settings::{Half, LayoutMode, Options, PageLayout, PageOverride},
 };
-use crate::{ocr::session::fill, shell::catalog::Strings};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `SCAN_CLEANUP_LOW_LAYOUT_CONFIDENCE`.
@@ -26,19 +22,6 @@ pub enum Finding {
     LayoutSize,
     MatchedSize,
     SidewaysText,
-}
-
-/// Action that directly answers a finding on the current page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FindingAnswer {
-    Spread,
-    Single,
-    KeepLeft,
-    KeepRight,
-    RotateLeft,
-    RotateRight,
-    CheckCrop(Half),
-    KeepThisSize,
 }
 
 fn finding_classification(
@@ -119,29 +102,6 @@ impl SizeWarnings {
 
     pub fn entry_for(&self, page: u32) -> Option<&MatchedSizeEntry> {
         self.by_page.get(&page)
-    }
-
-    /// Resolves the preview banner's size-review jump target from this projection.
-    pub fn jump(&self) -> Option<SizeReviewJump> {
-        if self.by_page.is_empty() {
-            return None;
-        }
-        let drivers: Vec<u32> = self
-            .by_page
-            .iter()
-            .filter_map(|(&page, entry)| (entry.role == SizeReviewRole::SetsSize).then_some(page))
-            .collect();
-        let page = drivers
-            .first()
-            .copied()
-            .or_else(|| self.by_page.keys().next().copied())?;
-        let entry = self.by_page.get(&page)?.clone();
-        Some(SizeReviewJump {
-            page,
-            entry,
-            count: self.by_page.len(),
-            unique_driver: drivers.len() == 1,
-        })
     }
 }
 
@@ -265,314 +225,11 @@ pub fn flagged_pages(
         .collect()
 }
 
-pub fn summary_key(finding: Finding, size_review: Option<&MatchedSizeEntry>) -> &'static str {
-    match finding {
-        Finding::CohortConflict
-        | Finding::LayoutFallback
-        | Finding::LowConfidenceLayout
-        | Finding::LayoutSize => "scanCleanup.pages.findingSummary.checkLayout",
-        Finding::ParkedCrop(_) => "scanCleanup.pages.findingSummary.checkCrop",
-        Finding::MatchedSize => match size_review.map(|entry| entry.role) {
-            Some(SizeReviewRole::FittedToCanvas) => "scanCleanup.pages.findingSummary.pageReduced",
-            _ => "scanCleanup.pages.findingSummary.checkCrop",
-        },
-        Finding::SidewaysText => "scanCleanup.pages.findingSummary.checkRotation",
-    }
-}
-
-fn size_sentence_key(entry: &MatchedSizeEntry) -> &'static str {
-    match (entry.role, entry.axes) {
-        (SizeReviewRole::SetsSize, SizeReviewAxes::Width) => "scanCleanup.pages.size.setsWidth",
-        (SizeReviewRole::SetsSize, SizeReviewAxes::Height) => "scanCleanup.pages.size.setsHeight",
-        (SizeReviewRole::SetsSize, SizeReviewAxes::Both) => "scanCleanup.pages.size.setsBoth",
-        (SizeReviewRole::OversizedPeer, SizeReviewAxes::Width) => {
-            "scanCleanup.pages.size.widerThanPeers"
-        }
-        (SizeReviewRole::OversizedPeer, SizeReviewAxes::Height) => {
-            "scanCleanup.pages.size.tallerThanPeers"
-        }
-        (SizeReviewRole::OversizedPeer, SizeReviewAxes::Both) => {
-            "scanCleanup.pages.size.largerThanPeers"
-        }
-        (SizeReviewRole::FittedToCanvas, SizeReviewAxes::Width) => {
-            "scanCleanup.pages.size.fittedWidth"
-        }
-        (SizeReviewRole::FittedToCanvas, SizeReviewAxes::Height) => {
-            "scanCleanup.pages.size.fittedHeight"
-        }
-        (SizeReviewRole::FittedToCanvas, SizeReviewAxes::Both) => {
-            "scanCleanup.pages.size.fittedBoth"
-        }
-    }
-}
-
-fn classification_label(layout: Option<Layout>, strings: &Strings) -> String {
-    match layout {
-        Some(Layout::Spread) => strings
-            .text("scanCleanup.pages.classification.spread")
-            .to_owned(),
-        Some(Layout::Offcut) => strings
-            .text("scanCleanup.pages.classification.offcut")
-            .to_owned(),
-        Some(Layout::Single) => strings
-            .text("scanCleanup.pages.classification.single")
-            .to_owned(),
-        None => "—".to_owned(),
-    }
-}
-
-fn detected_layout_sentence(layout: Option<Layout>, strings: &Strings) -> String {
-    strings
-        .text(match layout {
-            Some(Layout::Spread) => "scanCleanup.pages.detectedSpread",
-            Some(Layout::Offcut) => "scanCleanup.pages.detectedOffcut",
-            _ => "scanCleanup.pages.detectedSingle",
-        })
-        .to_owned()
-}
-
-pub fn hint_text(
-    finding: Finding,
-    record: Option<&PageRecord>,
-    size_review: Option<&MatchedSizeEntry>,
-    strings: &Strings,
-) -> String {
-    match finding {
-        Finding::ParkedCrop(_) => String::new(),
-        Finding::SidewaysText => strings.text("scanCleanup.pages.textAxisHint").to_owned(),
-        Finding::MatchedSize => size_review
-            .map(|entry| strings.text(size_sentence_key(entry)).to_owned())
-            .unwrap_or_default(),
-        Finding::CohortConflict
-        | Finding::LayoutFallback
-        | Finding::LowConfidenceLayout
-        | Finding::LayoutSize => {
-            let lead = match finding {
-                Finding::CohortConflict => {
-                    if record
-                        .and_then(|r| r.cohort_conflict)
-                        .is_some_and(|c| c.expected_single)
-                    {
-                        strings
-                            .text("scanCleanup.pages.cohortConflictSingleHint")
-                            .to_owned()
-                    } else {
-                        strings
-                            .text("scanCleanup.pages.cohortConflictSpreadHint")
-                            .to_owned()
-                    }
-                }
-                Finding::LayoutFallback => strings
-                    .text("scanCleanup.pages.layoutFallbackHint")
-                    .to_owned(),
-                Finding::LayoutSize => {
-                    detected_layout_sentence(finding_classification(record, size_review), strings)
-                }
-                Finding::LowConfidenceLayout => {
-                    if size_review.is_some() {
-                        detected_layout_sentence(
-                            finding_classification(record, size_review),
-                            strings,
-                        )
-                    } else {
-                        let confidence = record.map_or_else(
-                            || {
-                                strings
-                                    .text("scanCleanup.pages.diagnostics.unavailable")
-                                    .to_owned()
-                            },
-                            |r| strings.format_percent((r.confidence * 100.0).round() as i64),
-                        );
-                        let classification = format!(
-                            "{} · {confidence}",
-                            classification_label(record.map(|r| r.layout), strings)
-                        );
-                        fill(
-                            strings.text("scanCleanup.pages.lowConfidenceHint"),
-                            &[("classification", classification)],
-                        )
-                    }
-                }
-                Finding::ParkedCrop(_) | Finding::MatchedSize | Finding::SidewaysText => {
-                    unreachable!()
-                }
-            };
-            match size_review {
-                Some(entry) => format!("{lead} {}", strings.text(size_sentence_key(entry))),
-                None => lead,
-            }
-        }
-    }
-}
-
-/// Answer buttons offered for `finding` (`scanCleanupLayoutFindingAnswers` + `findingActions`).
-pub fn answers(
-    finding: Finding,
-    record: Option<&PageRecord>,
-    size_review: Option<&MatchedSizeEntry>,
-) -> Vec<FindingAnswer> {
-    match finding {
-        Finding::CohortConflict
-        | Finding::LayoutFallback
-        | Finding::LowConfidenceLayout
-        | Finding::LayoutSize => {
-            if is_automatic_spread(record, size_review) {
-                vec![FindingAnswer::Spread, FindingAnswer::Single]
-            } else {
-                let mut list = vec![FindingAnswer::Spread];
-                if let Some(keep) = record.and_then(|r| r.suggested_keep_half) {
-                    match keep.side {
-                        Half::Left => list.push(FindingAnswer::KeepLeft),
-                        Half::Right => list.push(FindingAnswer::KeepRight),
-                        Half::Full => {}
-                    }
-                }
-                list.push(FindingAnswer::Single);
-                list
-            }
-        }
-        Finding::ParkedCrop(half) => vec![FindingAnswer::CheckCrop(half)],
-        Finding::MatchedSize => vec![
-            FindingAnswer::CheckCrop(size_review.map_or(Half::Full, |entry| entry.half)),
-            FindingAnswer::KeepThisSize,
-        ],
-        Finding::SidewaysText => vec![FindingAnswer::RotateLeft, FindingAnswer::RotateRight],
-    }
-}
-
-pub fn answer_label_key(
-    answer: FindingAnswer,
-    record: Option<&PageRecord>,
-    size_review: Option<&MatchedSizeEntry>,
-) -> &'static str {
-    let classification = finding_classification(record, size_review);
-    let automatic_spread = classification == Some(Layout::Spread);
-    let automatic_single = matches!(classification, Some(Layout::Single | Layout::Offcut));
-    match answer {
-        FindingAnswer::Spread => {
-            if automatic_spread {
-                "scanCleanup.pages.keepAsSpread"
-            } else {
-                "scanCleanup.pages.override.spread"
-            }
-        }
-        FindingAnswer::Single => {
-            if automatic_single {
-                "scanCleanup.pages.keepAsSingle"
-            } else {
-                "scanCleanup.pages.override.single"
-            }
-        }
-        FindingAnswer::KeepLeft => "scanCleanup.pages.override.keepLeft",
-        FindingAnswer::KeepRight => "scanCleanup.pages.override.keepRight",
-        FindingAnswer::RotateLeft => "scanCleanup.pages.rotateLeft",
-        FindingAnswer::RotateRight => "scanCleanup.pages.rotateRight",
-        FindingAnswer::CheckCrop(_) => "scanCleanup.pages.checkCrop",
-        FindingAnswer::KeepThisSize => "scanCleanup.pages.keepThisSize",
-    }
-}
-
-/// Applies a layout or rotation finding answer to `page_override`.
-pub fn apply_override_answer(
-    answer: FindingAnswer,
-    record: Option<&PageRecord>,
-    page_override: &mut PageOverride,
-) -> bool {
-    match answer {
-        FindingAnswer::Spread => {
-            page_override.choose_layout(PageLayout::Spread);
-            true
-        }
-        FindingAnswer::Single => {
-            page_override.choose_layout(PageLayout::Single);
-            true
-        }
-        FindingAnswer::KeepLeft | FindingAnswer::KeepRight => {
-            page_override.choose_layout(if answer == FindingAnswer::KeepLeft {
-                PageLayout::KeepLeft
-            } else {
-                PageLayout::KeepRight
-            });
-            if let Some(suggestion) = record.and_then(|r| r.suggested_keep_half) {
-                page_override.manual_split = Some(Split {
-                    x_normalized: suggestion
-                        .cutter_ratio
-                        .clamp(MANUAL_SPLIT_MIN, MANUAL_SPLIT_MAX),
-                    rotation_degrees: page_override.rotation_degrees,
-                });
-            }
-            true
-        }
-        FindingAnswer::RotateLeft => {
-            page_override.rotate_to(270);
-            true
-        }
-        FindingAnswer::RotateRight => {
-            page_override.rotate_to(90);
-            true
-        }
-        FindingAnswer::CheckCrop(_) | FindingAnswer::KeepThisSize => false,
-    }
-}
-
-/// The source page the matched size most depends on, and how many pages affect it
-/// (`IScanCleanupSizeReviewJump` in `describeScanCleanupPage.ts`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct SizeReviewJump {
-    pub page: u32,
-    pub entry: MatchedSizeEntry,
-    pub count: usize,
-    /// `page` is the one output that sets the matched size.
-    pub unique_driver: bool,
-}
-
-/// The preview's one-line explanation of the matched size and its review action
-/// (`scanCleanupSizeReviewJumpText` in `describeScanCleanupPage.ts`).
-pub fn size_review_jump_text(jump: &SizeReviewJump, strings: &Strings) -> (String, String) {
-    let named =
-        jump.count == 1 || (jump.unique_driver && jump.entry.role == SizeReviewRole::SetsSize);
-    let message = if !named {
-        strings.count("scanCleanup.preview.sizeReview.multiple", jump.count)
-    } else {
-        let key = match (jump.entry.role, jump.entry.axes) {
-            (SizeReviewRole::SetsSize, SizeReviewAxes::Width) => {
-                "scanCleanup.preview.sizeReview.setsWidth"
-            }
-            (SizeReviewRole::SetsSize, SizeReviewAxes::Height) => {
-                "scanCleanup.preview.sizeReview.setsHeight"
-            }
-            (SizeReviewRole::SetsSize, SizeReviewAxes::Both) => {
-                "scanCleanup.preview.sizeReview.setsBoth"
-            }
-            (SizeReviewRole::FittedToCanvas, SizeReviewAxes::Width) => {
-                "scanCleanup.preview.sizeReview.fittedWidth"
-            }
-            (SizeReviewRole::FittedToCanvas, SizeReviewAxes::Height) => {
-                "scanCleanup.preview.sizeReview.fittedHeight"
-            }
-            (SizeReviewRole::FittedToCanvas, SizeReviewAxes::Both) => {
-                "scanCleanup.preview.sizeReview.fittedBoth"
-            }
-            (SizeReviewRole::OversizedPeer, _) => "scanCleanup.preview.sizeReview.affects",
-        };
-        fill(strings.text(key), &[("page", jump.page.to_string())])
-    };
-    let action = if jump.count == 1 {
-        fill(
-            strings.text("scanCleanup.preview.sizeReview.reviewPage"),
-            &[("page", jump.page.to_string())],
-        )
-    } else {
-        strings.count("scanCleanup.preview.sizeReview.reviewPages", jump.count)
-    };
-    (message, action)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scan::{
-        job::{CohortConflict, SuggestedKeepHalf},
+        job::{SizeReviewAxes, SizeReviewRole},
         settings::PerHalf,
     };
 
@@ -591,47 +248,8 @@ mod tests {
             decision_basis: None,
             text_axis_sideways: false,
             suggested_keep_half: None,
-            alternate_view: false,
+            alternate_view: None,
         }
-    }
-
-    #[test]
-    fn cohort_conflict_and_suggested_keep_half_offer_expected_answers_and_clear_on_answer() {
-        let mut record = sample_record(3);
-        record.cohort_conflict = Some(CohortConflict {
-            expected_single: false,
-        });
-        record.suggested_keep_half = Some(SuggestedKeepHalf {
-            side: Half::Left,
-            cutter_ratio: 0.48,
-        });
-        let mut page = PageOverride::default();
-
-        let findings = page_findings(Some(&record), &page, None);
-        assert_eq!(findings, vec![Finding::CohortConflict]);
-        let offered = answers(Finding::CohortConflict, Some(&record), None);
-        assert_eq!(
-            offered,
-            vec![
-                FindingAnswer::Spread,
-                FindingAnswer::KeepLeft,
-                FindingAnswer::Single
-            ]
-        );
-        assert!(apply_override_answer(
-            FindingAnswer::KeepLeft,
-            Some(&record),
-            &mut page
-        ));
-        assert_eq!(page.layout_override, PageLayout::KeepLeft);
-        assert_eq!(
-            page.manual_split,
-            Some(Split {
-                x_normalized: 0.48,
-                rotation_degrees: 0
-            })
-        );
-        assert!(page_findings(Some(&record), &page, None).is_empty());
     }
 
     #[test]
@@ -653,18 +271,11 @@ mod tests {
         );
 
         // Rotating clears sideways text; choosing single turns LayoutSize into MatchedSize.
-        apply_override_answer(FindingAnswer::RotateRight, Some(&record), &mut page);
-        apply_override_answer(FindingAnswer::Single, Some(&record), &mut page);
+        page.rotate_to(90);
+        page.choose_layout(PageLayout::Single);
         assert_eq!(
             page_findings(Some(&record), &page, Some(&size)),
             vec![Finding::MatchedSize]
-        );
-        assert_eq!(
-            answers(Finding::MatchedSize, Some(&record), Some(&size)),
-            vec![
-                FindingAnswer::CheckCrop(Half::Full),
-                FindingAnswer::KeepThisSize
-            ]
         );
         // Once acknowledged, `SizeWarnings` omits the entry so `page_findings` clears.
         let review = MatchedSizeReview {
@@ -682,8 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn low_confidence_and_layout_fallback_produce_localized_hints() {
-        let strings = Strings::new(0);
+    fn low_confidence_and_layout_fallback_are_distinct() {
         let mut record = sample_record(4);
         record.confidence = 0.42;
         let page = PageOverride::default();
@@ -691,17 +301,11 @@ mod tests {
             page_findings(Some(&record), &page, None),
             vec![Finding::LowConfidenceLayout]
         );
-        let text = hint_text(Finding::LowConfidenceLayout, Some(&record), None, &strings);
-        assert!(text.contains("42%"), "expected confidence in hint: {text}");
 
         record.decision_basis = Some("abstention-fallback".to_owned());
         assert_eq!(
             page_findings(Some(&record), &page, None),
             vec![Finding::LayoutFallback]
-        );
-        assert_eq!(
-            hint_text(Finding::LayoutFallback, Some(&record), None, &strings),
-            strings.text("scanCleanup.pages.layoutFallbackHint")
         );
     }
 

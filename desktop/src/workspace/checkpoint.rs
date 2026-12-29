@@ -702,7 +702,7 @@ impl Checkpoints {
 
     #[cfg(test)]
     pub fn remove_leftovers(&self) {
-        self.remove_leftovers_but(&Waiting::default());
+        self.remove_leftovers_but(&Waiting::default(), &mut []);
     }
 
     /// The document directories a crash left behind that hold nothing to restore: private copies whose
@@ -710,7 +710,7 @@ impl Checkpoints {
     /// not outlive their session. They go before a start restores anything, while no view holds a
     /// document. A directory without a manifest goes only when it holds no work, every checkpoint was read
     /// and none names it. Nothing that waits for a place of its own goes.
-    pub fn remove_leftovers_but(&self, waiting: &Waiting) {
+    pub fn remove_leftovers_but(&self, waiting: &Waiting, windows: &mut [Stored]) {
         let root = self.store.root();
         let found = self.read_all().ok();
         // Keep a Save As receipt until every checkpoint has actually replaced the old
@@ -738,6 +738,7 @@ impl Checkpoints {
             }
             Some(named)
         });
+        let mut retired = BTreeSet::new();
         for id in fsio::list(&root.join(DOCUMENTS_DIR)).unwrap_or_default() {
             if !manifest::is_store_id(&id)
                 || self.store.leaves_alone(&id)
@@ -760,8 +761,25 @@ impl Checkpoints {
             {
                 continue;
             }
-            if path.exists() || named.as_ref().is_some_and(|named| !named.contains(&id)) {
-                let _ = DocumentDirectory::remove_leftover(&self.store, &id);
+            if (path.exists() || named.as_ref().is_some_and(|named| !named.contains(&id)))
+                && let Ok(true) = DocumentDirectory::remove_leftover(&self.store, &id)
+            {
+                retired.insert(id);
+            }
+        }
+        // A retired clean copy leaves plain source tabs. Reporting it as lost work
+        // would prevent RestoreLinks from attaching sleeping views to their owner.
+        // Picture views still use that identity to share a single conversion.
+        for window in windows {
+            for tab in &window.workspace.tabs {
+                if !tab.picture
+                    && window
+                        .directories
+                        .get(&tab.tab_id)
+                        .is_some_and(|id| retired.contains(id))
+                {
+                    window.directories.remove(&tab.tab_id);
+                }
             }
         }
     }

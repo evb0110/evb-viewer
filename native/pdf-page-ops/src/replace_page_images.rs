@@ -59,6 +59,7 @@ pub(crate) enum ReplacePageOutcome {
     OptionalContent,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum ClassifyPageOutcome {
@@ -72,6 +73,7 @@ pub(crate) enum ClassifyPageOutcome {
     OptionalContent,
 }
 
+#[cfg(test)]
 impl ClassifyPageOutcome {
     fn from_source_outcome(outcome: Option<ReplacePageOutcome>) -> Result<Self> {
         Ok(match outcome {
@@ -92,6 +94,7 @@ impl ClassifyPageOutcome {
     }
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClassifyPageEntry {
@@ -107,6 +110,7 @@ struct ClassifyPageEntry {
     direct_recompress_eligible: bool,
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClassifyPageImagesReport {
@@ -115,6 +119,7 @@ struct ClassifyPageImagesReport {
     pages: Vec<ClassifyPageEntry>,
 }
 
+#[cfg(test)]
 const CLASSIFY_PAGE_IMAGES_FORMAT: &str = "evb-pdf-classify-page-images";
 
 fn validate_replace_page_images<R>(
@@ -155,6 +160,7 @@ struct LoadedReplacement<R> {
 /// page (or every page `1..=page_count` when `page_numbers` is empty) using the
 /// exact source-only checks that `replace_page_images` runs before reading any
 /// replacement raster.
+#[cfg(test)]
 pub(crate) fn classify_page_images_from_source<S: ByteSource>(
     source: S,
     len: u64,
@@ -227,6 +233,7 @@ pub(crate) fn painted_image_facts(
     Ok((source_dpi, direct))
 }
 
+#[cfg(test)]
 fn validate_classify_page_numbers(page_numbers: &[u32]) -> Result<()> {
     let mut seen = HashSet::with_capacity(page_numbers.len());
     for &page_number in page_numbers {
@@ -246,6 +253,7 @@ fn validate_classify_page_numbers(page_numbers: &[u32]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn classify_page_images_in(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,

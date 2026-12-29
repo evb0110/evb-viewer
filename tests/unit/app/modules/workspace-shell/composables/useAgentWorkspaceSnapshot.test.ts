@@ -769,7 +769,6 @@ describe('agent page-edit revision successors', () => {
                 recommitIdentity(holder.session!, '/tmp/document.pdf', identity.value!);
                 return true;
             },
-            clearOcrCache: () => {},
             resetSearchCache: () => {},
         });
         const agent = createDocumentWorkspaceAgent(

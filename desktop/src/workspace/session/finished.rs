@@ -17,7 +17,7 @@ pub(super) struct Results {
 }
 
 pub(super) fn reserve(profile: &Path, store: &Store, waiting: &mut Waiting) -> Vec<Choice> {
-    Output::list(profile, store, &mut waiting.adoptions)
+    Output::list(profile, store, Some(&mut waiting.adoptions))
         .into_iter()
         .filter_map(|(dir, r)| {
             let r = r.ok()?;

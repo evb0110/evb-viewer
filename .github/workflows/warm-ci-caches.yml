@@ -279,7 +279,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
 
     steps:
-      - name: Checkout
+      - &warm_desktop_checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -287,8 +288,10 @@ jobs:
           sparse-checkout: |
             /*
             !/*/
+            /.github/actions/setup-desktop-linux-libs/
             /.github/actions/setup-desktop-cargo-cache/
             /.github/actions/save-desktop-cargo-cache/
+            /.github/actions/setup-windows-runner/
             /desktop/
             /build/shipped-names.nsh
             /public/fonts/annotation/
@@ -298,7 +301,8 @@ jobs:
             /scripts/ci/desktop-cargo-cache.mjs
           sparse-checkout-cone-mode: false
 
-      - name: Check preinstalled Node for desktop scripts
+      - &warm_desktop_node
+        name: Check preinstalled Node for desktop scripts
         id: node_check
         working-directory: .
         run: |
@@ -308,51 +312,33 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Install Node for the native locale export
+      - &warm_desktop_install_node
+        name: Install Node for the native locale export
         if: ${{ steps.node_check.outputs.ready != 'true' }}
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
-      - name: Install Linux build libraries and lld
+      - name: Setup desktop Linux build libraries
         if: ${{ runner.os == 'Linux' }}
-        run: |
-          sudo apt-get update -q
-          sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev lld
-          if [ -f /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc ] && [ -d /usr/lib/x86_64-linux-gnu ]; then
-            sudo touch -r /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc /usr/lib/x86_64-linux-gnu
-          fi
+        uses: ./.github/actions/setup-desktop-linux-libs
+        with: { save-on-main: 'true' }
 
-      - name: Disable Windows Defender real-time scanning on ephemeral runner
+      - &warm_windows_runner
+        name: Setup Windows runner
         if: ${{ runner.os == 'Windows' }}
-        shell: pwsh
-        run: |
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true
-            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
-          } catch {
-            Write-Host "::warning::Windows Defender tuning skipped: $_"
-          }
+        uses: ./.github/actions/setup-windows-runner
 
-      - name: Install the desktop toolchain
+      - &warm_desktop_toolchain
+        name: Install the desktop toolchain
         run: rustup toolchain install --profile minimal
 
-      - name: Enable fast linker (lld)
-        if: ${{ runner.os == 'Linux' || runner.os == 'Windows' }}
+      - name: Enable fast linker on Linux
+        if: ${{ runner.os == 'Linux' }}
         run: |
-          if [ "${RUNNER_OS:-}" = "Linux" ]; then
-            if command -v ld.lld >/dev/null 2>&1; then
-              echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
-            fi
-          else
-            if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
-              echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
-            fi
-            if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
-              echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
-            fi
+          if command -v ld.lld >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
           fi
 
       - name: Restore desktop Cargo dependency cache
@@ -414,64 +400,11 @@ jobs:
       EVB_DESKTOP_RELEASE_OPT_LEVEL: '1'
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout: |
-            /*
-            !/*/
-            /.github/actions/setup-desktop-cargo-cache/
-            /.github/actions/save-desktop-cargo-cache/
-            /desktop/
-            /build/shipped-names.nsh
-            /public/fonts/annotation/
-            /packages/i18n-app/
-            /packages/i18n-core/
-            /packages/contracts/
-            /scripts/ci/desktop-cargo-cache.mjs
-          sparse-checkout-cone-mode: false
-
-      - name: Check preinstalled Node for desktop scripts
-        id: node_check
-        working-directory: .
-        run: |
-          if command -v node >/dev/null 2>&1 && node -e 'import("node:module").then((m) => process.exit(typeof m.registerHooks === "function" && Boolean(process.features?.typescript) ? 0 : 1))' 2>/dev/null; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install Node for the native locale export
-        if: ${{ steps.node_check.outputs.ready != 'true' }}
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          package-manager-cache: false
-
-      - name: Disable Windows Defender real-time scanning on ephemeral runner
-        if: ${{ runner.os == 'Windows' }}
-        shell: pwsh
-        run: |
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true
-            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
-          } catch {
-            Write-Host "::warning::Windows Defender tuning skipped: $_"
-          }
-
-      - name: Install the desktop toolchain
-        run: rustup toolchain install --profile minimal
-
-      - name: Enable lld-link on Windows
-        run: |
-          if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
-            echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
-          fi
-          if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
-            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
-          fi
+      - *warm_desktop_checkout
+      - *warm_desktop_node
+      - *warm_desktop_install_node
+      - *warm_windows_runner
+      - *warm_desktop_toolchain
 
       - name: Restore desktop Cargo release dependency cache
         id: desktop_cache

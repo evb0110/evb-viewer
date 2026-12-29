@@ -1175,14 +1175,15 @@ fn run_action(params: &Value, cx: &Context, read_only: bool) -> Result<Value, St
     if let Some(reason) = unavailable(id) {
         return Err(format!("Capability {id} is unavailable: {reason}"));
     }
-    if dry_run && matches!(id, "view.activate_tab" | "view.go_to_page") {
+    if dry_run && id == "view.go_to_page" {
         let (_, tab) = cx.target(&action)?;
-        let mut result =
-            json!({"actionId": id, "dryRun": true, "wouldRun": true, "targetTabId": tab.tab_id});
-        if id == "view.go_to_page" {
-            result["page"] = page_param(&action)?.into();
-        }
-        return Ok(result);
+        return Ok(json!({
+            "actionId": id,
+            "dryRun": true,
+            "wouldRun": true,
+            "targetTabId": tab.tab_id,
+            "page": page_param(&action)?,
+        }));
     }
     match id {
         "workspace.snapshot" => Ok(cx.view(window_of(&action))?.to_json()),
@@ -1194,7 +1195,16 @@ fn run_action(params: &Value, cx: &Context, read_only: bool) -> Result<Value, St
         "page_labels.read" => cx.page_labels(&action),
         "view.activate_tab" => {
             let tab_id = tab_of(&action).ok_or("tabId is required.")?;
-            cx.run(cx.target(&action)?, Command::ActivateTab { tab_id })
+            let target = cx.target(&action)?;
+            if dry_run {
+                return Ok(json!({
+                    "actionId": id,
+                    "dryRun": true,
+                    "wouldRun": true,
+                    "targetTabId": target.1.tab_id,
+                }));
+            }
+            cx.run(target, Command::ActivateTab { tab_id })
         }
         "view.go_to_page" => {
             let page = page_param(&action)?;
@@ -1273,13 +1283,19 @@ fn read_resource(params: &Value, cx: &Context) -> Result<Value, String> {
                     }
                     target["pages"] = json!([page]);
                     let result = cx.read_pages(&target)?;
-                    if result["pages"][0]["textUnavailable"] == true {
+                    let page_data = &result["pages"][0];
+                    if page_data["textUnavailable"] == true {
                         return Err(format!("Page {page} text could not be read."));
                     }
-                    let body = result["pages"][0]["text"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned();
+                    let mut body = page_data["text"].as_str().unwrap_or_default().to_owned();
+                    if page_data["truncated"] == true
+                        && let Some(next) = page_data["nextCharOffset"].as_u64()
+                    {
+                        let total = page_data["textLength"].as_u64().unwrap_or(next);
+                        body.push_str(&format!(
+                            "\n\n[Truncated at {next} of {total} characters. Call document.read_pages with pages: [{page}] and charOffset: {next} to continue.]"
+                        ));
+                    }
                     Ok(text("text/plain", body))
                 }
                 ("text-status" | "ocr-status", []) => Ok(text(

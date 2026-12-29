@@ -1,11 +1,10 @@
-//! A change of the pages or of the file on disk makes the result of a running OCR unusable, so the
-//! reader decides first: wait, or stop OCR and go on.
-use super::{Dialog, Panel, protected::Saving, text};
+//! A page change can invalidate recognition. Only the run in the question may be stopped.
+use super::{Dialog, Panel, text};
 use crate::{
     ocr::session::Status,
     pilot_edit::{PageOp, StepTicket},
-    viewport::{TabEvent, Viewer, agent::PageReceipt, editor::SaveReceipt},
-    workspace::{close::Job, document::FailedSave},
+    viewport::{TabEvent, Viewer, agent::PageReceipt},
+    workspace::close::Job,
 };
 use gpui::{Context, Window};
 
@@ -20,10 +19,6 @@ pub(in crate::viewport) enum AfterOcr {
         ticket: Box<StepTicket>,
     },
     Equalize,
-    Optimize,
-    Save(Saving, Option<SaveReceipt>),
-    /// A save whose destination is chosen already.
-    Publish(FailedSave, Option<SaveReceipt>),
 }
 
 pub(in crate::viewport) struct StopOcrDialog {
@@ -36,11 +31,13 @@ pub(in crate::viewport) struct StopOcrDialog {
 
 impl StopOcrDialog {
     fn obsolete(&self, viewer: &Viewer, cx: &gpui::App) -> bool {
+        if self.run != viewer.ocr_now(cx) || !viewer.ocr_reading(cx) {
+            return true;
+        }
         match &self.after {
             AfterOcr::Pages(_, generation, Some(r)) => {
                 r.stale(viewer, cx) || viewer.shown_generation() != *generation
             }
-            AfterOcr::Save(_, Some(r)) | AfterOcr::Publish(_, Some(r)) => r.stale(viewer, cx),
             AfterOcr::Step {
                 turn: Some(turn),
                 ticket,
@@ -58,18 +55,6 @@ impl StopOcrDialog {
             _ => false,
         }
     }
-
-    /// The catalog key of what the waiting action does to the result.
-    pub(super) fn reason(&self) -> &'static str {
-        match self.after {
-            AfterOcr::Save(..) | AfterOcr::Publish(..) | AfterOcr::Optimize => {
-                "ocr.stillRunning.save"
-            }
-            AfterOcr::Pages(..) | AfterOcr::Step { .. } | AfterOcr::Equalize => {
-                "ocr.stillRunning.pages"
-            }
-        }
-    }
 }
 
 impl Viewer {
@@ -78,9 +63,17 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(Panel::StopOcr(q)) = self.controls.dialog.as_ref().map(|d| &d.panel)
-            && q.obsolete(self, cx)
-        {
+        if match self.controls.dialog.as_ref().map(|d| &d.panel) {
+            Some(Panel::StopOcr(q)) => q.obsolete(self, cx),
+            Some(Panel::ConfirmClose {
+                save: super::CloseSave::Recognition,
+                changes,
+                ..
+            }) => self
+                .ocr_now(cx)
+                .is_none_or(|job| !changes.jobs.contains(&job)),
+            _ => false,
+        } {
             self.dismiss(window, cx);
         }
     }
@@ -98,14 +91,6 @@ impl Viewer {
         self.shared()?.read(cx).ocr_job()
     }
 
-    /// OCR reads this document, and the question of the close under way did not name that run: it
-    /// began later, or the document stays open in another pane.
-    pub(in crate::viewport) fn save_stops_unnamed_ocr(&self, cx: &gpui::App) -> bool {
-        let closing = self.controls.closing.as_ref();
-        let named = |run| closing.is_some_and(|(_, changes)| changes.jobs.contains(&run));
-        self.ocr_reading(cx) && !self.ocr_now(cx).is_some_and(named)
-    }
-
     /// Asks through the window, which an action started without one cannot reach.
     pub(in crate::viewport) fn ask_after_ocr(&mut self, after: AfterOcr, cx: &mut Context<Self>) {
         self.controls.after_ocr = Some(after);
@@ -119,7 +104,7 @@ impl Viewer {
         let under = self
             .controls
             .dialog
-            .take_if(|dialog| matches!(dialog.panel, Panel::Equalize(_) | Panel::Optimize(_)))
+            .take_if(|dialog| matches!(dialog.panel, Panel::Equalize(_)))
             .map(Box::new);
         let run = self.ocr_now(cx);
         self.show_panel(
@@ -129,16 +114,10 @@ impl Viewer {
         );
     }
 
-    /// OCR goes on. A close that waited for the Save ends as a cancelled one.
-    pub(super) fn stop_ocr_cancelled(&mut self, question: StopOcrDialog, cx: &mut Context<Self>) {
+    pub(super) fn stop_ocr_cancelled(&mut self, question: StopOcrDialog) {
         self.controls.dialog = question.under.map(|dialog| *dialog);
-        if matches!(question.after, AfterOcr::Save(..) | AfterOcr::Publish(..)) {
-            self.settle_close(false, cx);
-        }
     }
 
-    /// Stop OCR and continue. The action checks for a running OCR again, so a run that began after
-    /// the question asks anew.
     pub(super) fn stop_ocr_and_go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.controls.dialog.take() else {
             return;
@@ -148,19 +127,7 @@ impl Viewer {
             return;
         };
         if question.obsolete(self, cx) {
-            return self.stop_ocr_cancelled(question, cx);
-        }
-        let document = self.shared().map(|shared| shared.read(cx).key);
-        if question
-            .run
-            .is_some_and(|run| Some(run.document) != document)
-        {
-            return self.stop_ocr_cancelled(question, cx);
-        }
-        if let AfterOcr::Save(saving, _) = &question.after
-            && !saving.current(self, cx)
-        {
-            return self.stop_ocr_cancelled(question, cx);
+            return self.stop_ocr_cancelled(question);
         }
         // OCR added its result, or an edit in another view came first: the next step is another one.
         if let AfterOcr::Step { ticket, .. } = &question.after
@@ -169,13 +136,11 @@ impl Viewer {
                 edits.as_ref().is_some_and(|edits| ticket.belongs_to(edits))
             })
         {
-            return self.stop_ocr_cancelled(question, cx);
+            return self.stop_ocr_cancelled(question);
         }
         self.controls.dialog = question.under.map(|dialog| *dialog);
         // A step stops OCR itself, once it has started.
         if !matches!(question.after, AfterOcr::Step { .. })
-            && question.run.is_some()
-            && question.run == self.ocr_now(cx)
             && let Some(shared) = self.shared().cloned()
         {
             shared.update(cx, |shared, cx| shared.cancel_ocr(cx));
@@ -186,18 +151,13 @@ impl Viewer {
             }
             AfterOcr::Step { redo, turn, .. } => self.step_history(redo, turn, question.run, cx),
             AfterOcr::Equalize => self.equalize_apply(window, cx),
-            AfterOcr::Optimize => self.optimize_start(cx),
-            AfterOcr::Save(saving, receipt) => {
-                self.save_guarded_with_receipt(saving, receipt, window, cx)
-            }
-            AfterOcr::Publish(intent, receipt) => self.publish_with_receipt(intent, receipt, cx),
         }
         cx.notify();
     }
 
     /// The question's title and text.
-    pub(super) fn stop_ocr_copy(&self, dialog: &StopOcrDialog, cx: &gpui::App) -> (String, String) {
-        let reason = text(cx, dialog.reason());
+    pub(super) fn stop_ocr_copy(&self, cx: &gpui::App) -> (String, String) {
+        let reason = text(cx, "ocr.stillRunning.pages");
         let body = match self.ocr_pages_done(cx) {
             Some(done) => format!("{reason} {done}"),
             None => reason,
@@ -213,9 +173,9 @@ mod tests {
         ocr::run::Phase,
         pilot_edit::NoteDrafts,
         store::Store,
-        viewport::PilotEdit,
         viewport::tab::tests::editable_tab,
-        workspace::close::{Changes, Confirmations, Decision, Scope},
+        viewport::{PilotEdit, controls::protected::Saving},
+        workspace::close::{Confirmations, Decision, Scope},
     };
     use gpui::{Entity, Modifiers, MouseButton, VisualTestContext};
     use std::{cell::Cell, rc::Rc};
@@ -373,7 +333,7 @@ mod tests {
     fn untouched(view: &Entity<Viewer>, cx: &mut VisualTestContext) -> bool {
         cx.read(|cx| {
             let viewer = view.read(cx);
-            viewer.ocr_reading(cx) && !viewer.shared().unwrap().read(cx).paging
+            viewer.ocr_reading(cx) && !viewer.shared().unwrap().read(cx).paging()
         })
     }
 
@@ -385,15 +345,13 @@ mod tests {
         cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     }
 
-    /// The run ended and another pane started the next one.
-    fn next_run(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
-        cx.update(|_, cx| {
-            let shared = view.read(cx).shared().unwrap().clone();
-            shared.update(cx, |shared, cx| {
-                shared.ocr.generation += 1;
-                cx.notify();
-            });
+    fn finish(view: &Entity<Viewer>, result: crate::ocr::run::Finish, cx: &mut VisualTestContext) {
+        let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+        shared.update(cx, |doc, cx| {
+            let run = doc.ocr.run.clone().unwrap();
+            doc.end_ocr(&run, result, 1, cx);
         });
+        cx.refresh().unwrap();
         cx.run_until_parked();
     }
 
@@ -414,10 +372,10 @@ mod tests {
         assert!(asking(&view, cx));
         cx.read(|cx| {
             let viewer = view.read(cx);
-            let Panel::StopOcr(question) = &viewer.controls.dialog.as_ref().unwrap().panel else {
+            let Panel::StopOcr(_) = &viewer.controls.dialog.as_ref().unwrap().panel else {
                 panic!("the question is open");
             };
-            let (title, body) = viewer.stop_ocr_copy(question, cx);
+            let (title, body) = viewer.stop_ocr_copy(cx);
             assert_eq!(title, "OCR is still running");
             assert_eq!(
                 body,
@@ -752,7 +710,7 @@ mod tests {
         answer(cx);
         cx.read(|cx| {
             let shared = shared.read(cx);
-            assert!(shared.ocr.applying() && !shared.ocr.stopping && !shared.paging);
+            assert!(shared.ocr.applying() && !shared.ocr.stopping && !shared.paging());
         });
 
         // OCR ends and adds its result.
@@ -765,24 +723,27 @@ mod tests {
             viewer.commit_edits(edits, cx);
         });
         cx.run_until_parked();
-        answer(cx);
+        assert!(!asking(&view, cx));
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
-    fn an_answer_about_one_run_leaves_a_newer_one_alone(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = editable_tab("ocr-newer-run", cx);
+    fn the_page_question_expires_without_deleting_when_recognition_ends(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("ocr-page-expiry", cx);
         read_text(&view, cx);
         delete_first_page(&view, cx);
         assert!(asking(&view, cx));
-        next_run(&view, cx);
-        click("dialog-button-1", cx);
-        assert!(untouched(&view, cx), "the newer run goes on");
-        view.update_in(cx, |viewer, window, cx| viewer.show_stop_ocr(window, cx));
-        assert!(asking(&view, cx), "it has its own question");
-        click("dialog-button-1", cx);
-        cx.read(|cx| assert!(!view.read(cx).ocr_reading(cx)));
-        cx.run_until_parked();
+        finish(
+            &view,
+            crate::ocr::run::Finish::NothingToDo(Default::default()),
+            cx,
+        );
+        assert!(!asking(&view, cx));
+        read_text(&view, cx);
+        assert!(untouched(&view, cx));
+        assert_eq!(cx.read(|cx| view.read(cx).pages().len()), 4);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -909,183 +870,142 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// OCR began in another pane while the file picker was open: the chosen destination waits for
-    /// the answer.
+    fn install_pdf(
+        dir: &std::path::Path,
+        view: &Entity<Viewer>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<u8> {
+        let source = dir.join("sample.pdf");
+        let original = crate::whiteboard::build_blank_pdf(4);
+        std::fs::write(&source, &original).unwrap();
+        let mut edits = PilotEdit::new(
+            source.clone(),
+            Some(Store::open(&dir.join("store")).unwrap()),
+        );
+        let revision = crate::engine::file_revision(&source).unwrap();
+        edits.import(Vec::new(), &revision).unwrap();
+        view.update_in(cx, |viewer, _, cx| {
+            viewer.document.as_mut().unwrap().revision = revision.into();
+            viewer.commit_edits(edits, cx);
+        });
+        original
+    }
+
     #[gpui::test]
-    fn ocr_begun_during_the_file_picker_is_asked_about(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = editable_tab("ocr-during-picker", cx);
-        let copy = dir.join("copy.pdf");
-        let choose = |cx: &mut VisualTestContext| {
+    fn save_once_after_failed_recognition_includes_later_edits(cx: &mut gpui::TestAppContext) {
+        save_after_recognition(false, cx);
+    }
+
+    #[gpui::test]
+    fn a_refused_label_does_not_strand_a_save_after_recognition(cx: &mut gpui::TestAppContext) {
+        save_after_recognition(true, cx);
+    }
+
+    fn save_after_recognition(shaping: bool, cx: &mut gpui::TestAppContext) {
+        use crate::{pilot_edit::NoteDraft, store::drill::testing, viewport::tab::tests::PAGE};
+        let (dir, view, cx) = editable_tab(if shaping { "ocr-note" } else { "ocr-save" }, cx);
+        let source = dir.join("sample.pdf");
+        let original = install_pdf(&dir, &view, cx);
+        read_text(&view, cx);
+        for _ in 0..2 {
+            view.update_in(cx, |viewer, window, cx| {
+                viewer.save_guarded(Saving::Save, window, cx)
+            });
+        }
+        assert!(untouched(&view, cx) && !asking(&view, cx));
+        let changed = [original.as_slice(), b"\n% later edit\n"].concat();
+        let candidate = dir.join("changed.pdf");
+        std::fs::write(&candidate, &changed).unwrap();
+        view.update_in(cx, |viewer, window, cx| {
+            if shaping {
+                let mut label = NoteDraft::new(0, PAGE, [45., 200., 320., 260.], 22.).unwrap();
+                label.text = "Temporary".into();
+                viewer.edit_draft(label, window, cx);
+                viewer.keep_note_open_then(window, cx, |_, _, _| panic!("stale command ran"));
+                // The reader clears the box while its old text is shaped. The file edit
+                // below invalidates that submission even with an engine available.
+                viewer.type_note_for_test("", cx);
+                assert!(viewer.editor.busy());
+            }
+            let (doc, mut edits) = viewer.edit_snapshot().unwrap();
+            let basis = edits.ocr_basis().unwrap();
+            let adopted = edits
+                .adopt_ocr(
+                    &basis,
+                    &doc.revision,
+                    &candidate,
+                    &NoteDrafts::new(),
+                    &|| false,
+                )
+                .unwrap();
+            edits.ocr_adopted(adopted);
+            viewer.commit_edits(edits, cx);
+        });
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        let writes = Rc::new(Cell::new(0));
+        let count = writes.clone();
+        testing::on("s4-replaced", move || {
+            count.set(count.get() + 1);
+            Ok(())
+        });
+        let gate = cx.update(|_, cx| {
+            cx.global::<crate::workspace::session::Session>()
+                .readers
+                .push_open_gate()
+        });
+        finish(
+            &view,
+            crate::ocr::run::Finish::Failed {
+                code: "engine".into(),
+                outline: Default::default(),
+            },
+            cx,
+        );
+        testing::clear();
+        assert!(
+            std::fs::read(&source).unwrap() == changed,
+            "{}",
+            cx.read(|cx| view.read(cx).editor_notice_for_test())
+        );
+        assert_eq!(writes.get(), 1);
+        let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn replacing_the_ocr_save_keeps_the_new_files_witness(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-save-as", cx);
+        let original = install_pdf(&dir, &view, cx);
+        let first = dir.join("first.pdf");
+        let last = dir.join("last.pdf");
+        std::fs::write(&last, &original).unwrap();
+        read_text(&view, cx);
+        for target in [&first, &last] {
             view.update_in(cx, |viewer, window, cx| {
                 viewer.save_guarded(Saving::SaveAs, window, cx)
             });
             cx.run_until_parked();
-            assert!(cx.did_prompt_for_new_path(), "no OCR runs yet");
-            read_text(&view, cx);
-            cx.simulate_new_path_selection(|_| Some(copy.clone()));
-            cx.run_until_parked();
-            view.update_in(cx, |viewer, window, cx| viewer.show_stop_ocr(window, cx));
-            assert!(asking(&view, cx));
-            cx.read(|cx| assert_eq!(view.read(cx).editor.last_publish_target, None));
-        };
-        choose(cx);
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert!(untouched(&view, cx));
-        cx.read(|cx| assert_eq!(view.read(cx).editor.last_publish_target, None));
-
-        // The run ends by itself.
-        cx.update(|_, cx| {
-            let shared = view.read(cx).shared().unwrap().clone();
-            shared.update(cx, |shared, _| shared.ocr.status = Status::Idle);
-        });
-        choose(cx);
-        next_run(&view, cx);
-        click("dialog-button-1", cx);
-        assert!(untouched(&view, cx), "the newer run goes on");
-        view.update_in(cx, |viewer, window, cx| viewer.show_stop_ocr(window, cx));
-        assert!(asking(&view, cx), "it has its own question");
-        click("dialog-button-1", cx);
-        cx.read(|cx| {
-            let viewer = view.read(cx);
-            assert!(!viewer.ocr_reading(cx));
-            assert_eq!(viewer.editor.last_publish_target, Some(Some(copy.clone())));
-        });
-        cx.run_until_parked();
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn save_as_during_ocr_asks_only_when_the_file_is_chosen(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = editable_tab("ocr-save-as", cx);
-        read_text(&view, cx);
-        // A plain Save without a place of its own picks a file as well.
-        cx.update(|_, cx| {
-            let shared = view.read(cx).shared().unwrap().clone();
-            shared.update(cx, |shared, _| {
-                shared.edits.as_ref().unwrap().set_unplaced();
-            });
-        });
-        for (saving, choice) in [
-            (Saving::Save, None),
-            (Saving::SaveAs, None),
-            (Saving::SaveAs, Some(dir.join("copy.pdf"))),
-        ] {
-            view.update_in(cx, |viewer, window, cx| {
-                viewer.save_guarded(saving, window, cx)
-            });
-            cx.run_until_parked();
             assert!(cx.did_prompt_for_new_path());
-            assert!(untouched(&view, cx));
-            cx.simulate_new_path_selection(|_| choice.clone());
+            cx.simulate_new_path_selection(|_| Some(target.clone()));
             cx.run_until_parked();
-            view.update_in(cx, |viewer, window, cx| viewer.show_stop_ocr(window, cx));
-            assert_eq!(asking(&view, cx), choice.is_some());
-            assert!(untouched(&view, cx), "{choice:?}");
+            assert!(untouched(&view, cx) && !asking(&view, cx));
+            assert!(!first.exists());
+            assert_eq!(std::fs::read(&last).unwrap(), original);
         }
-        click("dialog-button-1", cx);
-        cx.read(|cx| assert!(!view.read(cx).ocr_reading(cx)));
+        std::fs::write(&last, b"someone else's file").unwrap();
+        finish(&view, crate::ocr::run::Finish::Cancelled, cx);
+        assert!(!first.exists());
+        assert_eq!(std::fs::read(&last).unwrap(), b"someone else's file");
+        assert!(
+            cx.did_prompt_for_new_path(),
+            "{}",
+            cx.read(|cx| view.read(cx).editor_notice_for_test())
+        );
+        cx.simulate_new_path_selection(|_| None);
         cx.run_until_parked();
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn ocr_begun_during_the_unprotected_warning_is_asked_about(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = editable_tab("ocr-during-warning", cx);
-        highlight(&view, cx);
-        view.update_in(cx, |viewer, window, cx| {
-            let shared = viewer.shared().unwrap().clone();
-            shared.update(cx, |shared, _| shared.protected = true);
-            viewer.save_guarded(Saving::Save, window, cx);
-            assert_eq!(viewer.unprotected_rows()[3], "continue");
-        });
-        read_text(&view, cx);
-        view.update_in(cx, |viewer, window, cx| {
-            viewer.unprotected_row(3, window, cx);
-        });
-        assert!(asking(&view, cx));
-        assert!(untouched(&view, cx));
-        cx.read(|cx| assert_eq!(view.read(cx).editor.last_publish_target, None));
-        click("dialog-button-1", cx);
-        cx.read(|cx| {
-            let viewer = view.read(cx);
-            assert!(!viewer.ocr_reading(cx));
-            assert_eq!(viewer.editor.last_publish_target, Some(None));
-        });
-        cx.run_until_parked();
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn a_save_on_close_asks_about_a_run_the_close_did_not_name(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = editable_tab("ocr-save-on-close", cx);
-        let answer = Rc::new(Cell::new(None));
-        let _events = cx.update(|_, cx| {
-            let answer = answer.clone();
-            cx.subscribe(&view, move |_, event: &TabEvent, _| match event {
-                TabEvent::Cancelled(_) => answer.set(Some(false)),
-                TabEvent::Discarded { .. } => answer.set(Some(true)),
-                _ => {}
-            })
-        });
-        highlight(&view, cx);
-        read_text(&view, cx);
-        let earlier = cx.read(|cx| view.read(cx).ocr_now(cx));
-        next_run(&view, cx);
-        // Another pane keeps the document, so the close named no run. Or it named an earlier one.
-        for named in [None, earlier] {
-            view.update_in(cx, |viewer, window, cx| {
-                let changes = Changes {
-                    jobs: named.into_iter().collect(),
-                    ..Default::default()
-                };
-                viewer.save_and_close(Scope::Tab, changes, Saving::Save, window, cx);
-            });
-            cx.run_until_parked();
-            assert!(asking(&view, cx));
-            assert_eq!(answer.take(), None, "the close waits for the answer");
-            cx.simulate_keystrokes("escape");
-            cx.run_until_parked();
-            assert_eq!(answer.take(), Some(false), "nothing closes");
-            assert!(untouched(&view, cx));
-            cx.read(|cx| assert_eq!(view.read(cx).editor.last_publish_target, None));
-        }
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn only_a_save_that_writes_asks_during_ocr(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = editable_tab("ocr-save", cx);
-        read_text(&view, cx);
-        let save = |cx: &mut VisualTestContext| {
-            view.update_in(cx, |viewer, window, cx| {
-                viewer.save_guarded(Saving::Save, window, cx)
-            });
-            cx.run_until_parked();
-        };
-        save(cx);
-        assert!(!asking(&view, cx), "a clean Save writes nothing");
-
-        highlight(&view, cx);
-        save(cx);
-        assert!(asking(&view, cx));
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert!(untouched(&view, cx));
-        cx.read(|cx| {
-            let viewer = view.read(cx);
-            assert_eq!(viewer.editor.last_publish_target, None);
-            assert!(viewer.shared().unwrap().read(cx).dirty());
-        });
-
-        save(cx);
-        click("dialog-button-1", cx);
-        cx.read(|cx| {
-            let viewer = view.read(cx);
-            assert!(viewer.editor.last_publish_target.is_some(), "it saves");
-            assert!(!viewer.ocr_reading(cx));
-        });
-        cx.run_until_parked();
+        assert_eq!(std::fs::read(dir.join("sample.pdf")).unwrap(), original);
+        assert!(cx.read(|cx| view.read(cx).shared().unwrap().read(cx).save_failed()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1148,6 +1068,7 @@ mod tests {
         assert!(cx.debug_bounds("dialog-button-2").is_some());
         click("dialog-button-1", cx);
         assert!(!asking(&view, cx), "that question named the run");
+        finish(&view, crate::ocr::run::Finish::Cancelled, cx);
         cx.read(|cx| assert!(view.read(cx).editor.last_publish_target.is_some()));
         cx.run_until_parked();
         let _ = std::fs::remove_dir_all(dir);

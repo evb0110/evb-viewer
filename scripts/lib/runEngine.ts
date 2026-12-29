@@ -4,6 +4,7 @@ import { constants, copyFile, mkdtemp, rename, rm } from 'node:fs/promises';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import * as v from 'valibot';
 import { engineError, readEngineEvent, type IEngineOptions, type IEngineResult } from '@contracts/engine';
 import type { Job, JobResult, Request } from '@contracts/engine.generated';
 import { isErrnoException } from '@contracts/runtimeGuards';
@@ -13,6 +14,16 @@ const REPOSITORY_ROOT = resolve(import.meta.dirname, '../..');
 
 interface IRunEngineOptions extends IEngineOptions {
     outputPath?: string | undefined;
+}
+
+// Rayon limits its global pool. The engine also sizes private pools and decoded page batches from the request.
+export function engineParallelism() {
+    const host = availableParallelism();
+    if (process.env.AGENT_ENV_BOOKED !== '1') {
+        return host;
+    }
+    const slots = v.parse(v.fallback(v.pipe(v.number(), v.safeInteger(), v.minValue(1)), host), Number(process.env.RAYON_NUM_THREADS));
+    return Math.min(host, slots);
 }
 
 /** One `evb-engine run` child: one request line in, events out, then it exits. */
@@ -100,7 +111,7 @@ export async function runEngine(job: Job, inputs: readonly string[], options: IR
                 job,
                 inputs: [...inputs],
                 scratch,
-                cores: availableParallelism(),
+                cores: engineParallelism(),
                 memoryMb: Math.floor(process.availableMemory() / (1024 * 1024)),
             },
             options,

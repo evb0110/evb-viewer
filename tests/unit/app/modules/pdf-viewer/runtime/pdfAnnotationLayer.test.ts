@@ -142,7 +142,6 @@ describe('renderPdfAnnotationLayer', () => {
             viewport: createViewport({ scale: 1.5, rotation: 0 }),
             linkService,
             annotations,
-            renderForms: false,
         });
 
         expect(div.getAttribute('data-main-rotation')).toBe('0');
@@ -242,7 +241,6 @@ describe('renderPdfAnnotationLayer', () => {
             viewport: createViewport(),
             linkService: hostileLinkService,
             annotations,
-            renderForms: false,
         });
 
         for (const blockedId of ['js-url', 'file-url', 'data-url', 'unsafe-action', 'launch-action']) {
@@ -277,7 +275,6 @@ describe('renderPdfAnnotationLayer', () => {
                     dest: ['target-page'],
                 },
             ],
-            renderForms: false,
         });
 
         const anchor = div.querySelector<HTMLAnchorElement>('a[data-element-id="drag-link"]')!;
@@ -358,7 +355,6 @@ describe('renderPdfAnnotationLayer', () => {
             viewport: createViewport(),
             linkService,
             annotations,
-            renderForms: false,
         });
         await renderPdfAnnotationLayer({
             div: paneB.div,
@@ -366,7 +362,6 @@ describe('renderPdfAnnotationLayer', () => {
             viewport: createViewport(),
             linkService,
             annotations: [annotations[0]!],
-            renderForms: false,
         });
 
         // Pane A and Pane B render the same annotation ID without colliding clipPath IDs.
@@ -434,7 +429,6 @@ describe('renderPdfAnnotationLayer', () => {
                     rect: [250, 350, 274, 374],
                 },
             ],
-            renderForms: false,
         });
 
         expect(div.getAttribute('data-main-rotation')).toBe('90');
@@ -463,7 +457,7 @@ describe('renderPdfAnnotationLayer', () => {
         expect(div.querySelector('[data-annotation-id="inside-crop"]')).toBe(inside);
     });
 
-    it('ignores hasOwnCanvas wire flags while rendering static and interactive form widget DOM', async () => {
+    it('ignores hasOwnCanvas wire flags while rendering static annotations and omits non-navigable widgets', async () => {
         const { div } = createLayerHost();
         const linkService = createLinkService();
 
@@ -485,29 +479,22 @@ describe('renderPdfAnnotationLayer', () => {
                     annotationType: 20,
                     subtype: 'Widget',
                     fieldType: 'Btn',
-                    checkBox: true,
                     fieldName: 'agree',
-                    fieldValue: 'Yes',
                     hasOwnCanvas: false,
                     rect: [220, 100, 240, 120],
                 },
             ],
-            renderForms: true,
         });
 
         const stampSection = div.querySelector<HTMLElement>('section.stampAnnotation[data-annotation-id="stamp-1"]')!;
         expect(stampSection.classList.contains('hasOwnCanvas')).toBe(false);
         expect(stampSection.querySelector('canvas')).toBeNull();
 
-        const checkSection = div.querySelector<HTMLElement>('section.buttonWidgetAnnotation.checkBox[data-annotation-id="check-1"]')!;
-        expect(checkSection.querySelector('canvas')).toBeNull();
-        const children = Array.from(checkSection.children);
-        expect(children).toHaveLength(1);
-        expect(children[0]).toBeInstanceOf(HTMLInputElement);
-        expect((children[0] as HTMLInputElement).checked).toBe(true);
+        expect(div.querySelector('[data-annotation-id="check-1"]')).toBeNull();
+        expect(div.querySelectorAll('input, textarea, select')).toHaveLength(0);
     });
 
-    it('respects renderForms=false (EVB default) vs renderForms=true without hidden storage or popup overlays', async () => {
+    it('omits non-navigable form widgets and popup overlays while keeping navigable push buttons', async () => {
         const { div } = createLayerHost();
         const linkService = createLinkService();
 
@@ -518,11 +505,7 @@ describe('renderPdfAnnotationLayer', () => {
                 subtype: 'Widget',
                 fieldType: 'Tx',
                 fieldName: 'fullName',
-                fieldValue: 'Ada Lovelace',
                 alternativeText: 'Full Name',
-                maxLen: 40,
-                textAlignment: 1,
-                defaultAppearanceData: { fontSize: 12, fontColor: [10, 20, 30] },
                 rect: [50, 700, 250, 725],
             },
             {
@@ -531,8 +514,6 @@ describe('renderPdfAnnotationLayer', () => {
                 subtype: 'Widget',
                 fieldType: 'Tx',
                 fieldName: 'bio',
-                fieldValue: 'Line 1\nLine 2',
-                multiLine: true,
                 readOnly: true,
                 rect: [50, 620, 250, 680],
             },
@@ -542,12 +523,6 @@ describe('renderPdfAnnotationLayer', () => {
                 subtype: 'Widget',
                 fieldType: 'Ch',
                 fieldName: 'country',
-                combo: true,
-                fieldValue: 'GB',
-                options: [
-                    { exportValue: 'US', displayValue: 'United States' },
-                    { exportValue: 'GB', displayValue: '<script>United Kingdom</script>' },
-                ],
                 rect: [50, 560, 200, 585],
             },
             {
@@ -578,58 +553,31 @@ describe('renderPdfAnnotationLayer', () => {
             },
         ];
 
-        // 1) EVB default: renderForms=false
         await renderPdfAnnotationLayer({
             div,
             page: createMockPage(),
             viewport: createViewport(),
             linkService,
             annotations,
-            renderForms: false,
         });
 
         expect(div.querySelectorAll('input, textarea, select')).toHaveLength(0);
         expect(div.querySelector('.popupAnnotation, .commentPopup, .annotationCommentButton, .editToolbar')).toBeNull();
-        // Non-navigable widgets are omitted when forms are disabled because their appearances paint on the page raster.
+        // Non-navigable widgets are omitted because their appearances paint on the page raster.
         expect(div.querySelector('[data-annotation-id="tx-1"]')).toBeNull();
         expect(div.querySelector('[data-annotation-id="tx-multi"]')).toBeNull();
         expect(div.querySelector('[data-annotation-id="ch-1"]')).toBeNull();
+        expect(div.querySelector('[data-annotation-id="sig-1"]')).toBeNull();
 
-        // Push button with destination stays navigable even when renderForms=false.
-        const pushButtonAnchor = div.querySelector<HTMLAnchorElement>('[data-annotation-id="btn-nav"] a')!;
+        // Push button with destination stays navigable.
+        const pushButtonSection = div.querySelector<HTMLElement>(
+            'section.buttonWidgetAnnotation.pushButton[data-annotation-id="btn-nav"]',
+        )!;
+        expect(pushButtonSection).not.toBeNull();
+        const pushButtonAnchor = pushButtonSection.querySelector<HTMLAnchorElement>('a')!;
         expect(pushButtonAnchor.getAttribute('aria-label')).toBe('Go to cover');
         pushButtonAnchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
         expect(linkService.goToDestination).toHaveBeenCalledWith(['cover']);
-
-        // 2) Interactive forms mode: renderForms=true
-        await renderPdfAnnotationLayer({
-            div,
-            page: createMockPage(),
-            viewport: createViewport(),
-            linkService,
-            annotations,
-            renderForms: true,
-        });
-
-        const txInput = div.querySelector<HTMLInputElement>('[data-annotation-id="tx-1"] input')!;
-        expect(txInput.value).toBe('Ada Lovelace');
-        expect(txInput.maxLength).toBe(40);
-        expect(txInput.style.textAlign).toBe('center');
-        expect(txInput.getAttribute('aria-label')).toBe('Full Name');
-
-        const txArea = div.querySelector<HTMLTextAreaElement>('[data-annotation-id="tx-multi"] textarea')!;
-        expect(txArea.value).toBe('Line 1\nLine 2');
-        expect(txArea.disabled).toBe(true);
-
-        const select = div.querySelector<HTMLSelectElement>('[data-annotation-id="ch-1"] select')!;
-        expect(select.options).toHaveLength(2);
-        expect(select.options[1]!.selected).toBe(true);
-        expect(select.options[1]!.textContent).toBe('<script>United Kingdom</script>');
-        expect(select.querySelector('script')).toBeNull();
-
-        // Signature widget remains read-only with no editable input.
-        expect(div.querySelector('[data-annotation-id="sig-1"] input')).toBeNull();
-        expect(div.querySelector('.popupAnnotation')).toBeNull();
     });
 
     it('renders icons, border styles, hidden/noHTML rules, and cleans up callbacks on re-render and destroy', async () => {
@@ -687,7 +635,6 @@ describe('renderPdfAnnotationLayer', () => {
                     rect: [100, 500, 124, 524],
                 },
             ],
-            renderForms: false,
             // Unsafe imageResourcesPath must be rejected and fall back to inline SVG data URI.
             imageResourcesPath: 'javascript:alert(1)',
         });
@@ -730,7 +677,6 @@ describe('renderPdfAnnotationLayer', () => {
                     dest: ['fresh'],
                 },
             ],
-            renderForms: false,
         });
 
         staleAnchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
@@ -761,7 +707,6 @@ describe('renderPdfAnnotationLayer', () => {
             viewport: createViewport(),
             linkService: createLinkService(),
             annotations: [],
-            renderForms: false,
         });
 
         expect(computedStyleSpy).not.toHaveBeenCalled();
