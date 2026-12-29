@@ -6933,18 +6933,17 @@ pub(super) mod tests {
             });
         });
         draw(cx);
+        // Page 2 is selected, but placing its 20% mark 85% down the window
+        // leaves the top edge on the preceding sheet.
+        let wanted = cx.read(|cx| viewer.read(cx).live_anchor());
+        assert_eq!(wanted.page, 1);
+        assert!(wanted.page_y_fraction > 0.65);
         let (jump_closed, jump_cp, jump_seed) = cx.update(|_, cx| {
             viewer.update(cx, |v, cx| {
                 assert!(matches!(
                     v.page_turn_hold.as_ref().map(|h| &h.kind),
                     Some(HoldKind::Turn(true))
                 ));
-                // live_anchor() itself must stay on the live target for layout/rendering.
-                assert!(
-                    v.live_anchor().page_y_fraction > 0.65,
-                    "live_anchor must keep target scroll, got {:?}",
-                    v.live_anchor()
-                );
                 let closed = v.closed_tab_record(cx).expect("closed tab record");
                 let cp = v.checkpoint_tab("vm-1", "pane-1", cx);
                 let seed = v.snapshot(cx).expect("tab transfer seed");
@@ -6956,14 +6955,14 @@ pub(super) mod tests {
         let jump_kept = cx
             .update(|_, cx| kept_view(&path, cx))
             .expect("remembered view");
-        for (label, anchor) in [
-            ("closed", jump_closed.view.anchor.unwrap()),
-            ("checkpoint", jump_cp.anchor.unwrap()),
-            ("remember", jump_kept.anchor.unwrap()),
-            ("snapshot", jump_seed.view.unwrap().anchor.unwrap()),
+        for view in [
+            jump_closed.view,
+            ViewState::from_checkpoint(&jump_cp),
+            ViewState::from_reading(jump_kept),
+            jump_seed.view.unwrap(),
         ] {
-            assert_eq!(anchor.page, 2, "{label}");
-            assert!(anchor.page_y_fraction > 0.65, "{label} stored {anchor:?}");
+            assert_eq!(view.page, 2);
+            assert_eq!(view.anchor, Some(wanted));
         }
 
         // 3. Non-interactive holds (page turn, rotation, layout switch) must store the accepted target.
