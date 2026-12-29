@@ -27,7 +27,7 @@ use crate::{
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, RenderImage, Role, ScrollEvent, SharedString, canvas, div, font,
-    point, prelude::*, px, relative, rgba, size, svg,
+    point, prelude::*, px, relative, rgba, size,
 };
 use serde_json::json;
 use std::sync::Arc;
