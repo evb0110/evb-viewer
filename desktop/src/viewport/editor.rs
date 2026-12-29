@@ -1595,6 +1595,7 @@ impl Viewer {
             self.editor.busy = None;
             self.sync_loading_delays(cx);
             self.settle_close(false, cx);
+            self.resume_ocr_save(cx);
         }
     }
 
@@ -2182,6 +2183,7 @@ impl Viewer {
                     Ok((edits, next_key))
                 });
                 finish(viewer, result, window, cx);
+                viewer.resume_ocr_save(cx);
             });
         })
         .detach();

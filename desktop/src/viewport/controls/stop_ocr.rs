@@ -893,8 +893,17 @@ mod tests {
 
     #[gpui::test]
     fn save_once_after_failed_recognition_includes_later_edits(cx: &mut gpui::TestAppContext) {
-        use crate::store::drill::testing;
-        let (dir, view, cx) = editable_tab("ocr-save", cx);
+        save_after_recognition(false, cx);
+    }
+
+    #[gpui::test]
+    fn a_refused_label_does_not_strand_a_save_after_recognition(cx: &mut gpui::TestAppContext) {
+        save_after_recognition(true, cx);
+    }
+
+    fn save_after_recognition(shaping: bool, cx: &mut gpui::TestAppContext) {
+        use crate::{pilot_edit::NoteDraft, store::drill::testing, viewport::tab::tests::PAGE};
+        let (dir, view, cx) = editable_tab(if shaping { "ocr-note" } else { "ocr-save" }, cx);
         let source = dir.join("sample.pdf");
         let original = install_pdf(&dir, &view, cx);
         read_text(&view, cx);
@@ -907,7 +916,17 @@ mod tests {
         let changed = [original.as_slice(), b"\n% later edit\n"].concat();
         let candidate = dir.join("changed.pdf");
         std::fs::write(&candidate, &changed).unwrap();
-        view.update_in(cx, |viewer, _, cx| {
+        view.update_in(cx, |viewer, window, cx| {
+            if shaping {
+                let mut label = NoteDraft::new(0, PAGE, [45., 200., 320., 260.], 22.).unwrap();
+                label.text = "Temporary".into();
+                viewer.edit_draft(label, window, cx);
+                viewer.keep_note_open_then(window, cx, |_, _, _| panic!("stale command ran"));
+                // The reader clears the box while its old text is shaped. The file edit
+                // below invalidates that submission even with an engine available.
+                viewer.type_note_for_test("", cx);
+                assert!(viewer.editor.busy());
+            }
             let (doc, mut edits) = viewer.edit_snapshot().unwrap();
             let basis = edits.ocr_basis().unwrap();
             let adopted = edits

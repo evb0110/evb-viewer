@@ -714,7 +714,7 @@ impl Viewer {
             return self.settle_close(false, cx);
         };
         if matches!(saving, Saving::Save) && receipt.is_none() && shared.ocr_save.is_some() {
-            return;
+            return self.resume_ocr_save(cx);
         }
         let copy = match &saving {
             Saving::SaveAs | Saving::NewCopy(_) => true,
