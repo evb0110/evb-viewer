@@ -2013,6 +2013,17 @@ impl<I> Tiles<I> {
             })
     }
 
+    /// A detached scan result reader cannot deliver any more replies.
+    pub(crate) fn retire_reader(&mut self, document: u64, ledger: &mut Ledger) {
+        while let Some(item) = self
+            .in_flight
+            .iter()
+            .find(|item| item.key.document == document)
+        {
+            self.cancelled(item.generation, ledger);
+        }
+    }
+
     /// Accounts for a cancelled tile request without charging a thumbnail failure attempt.
     pub fn cancelled(&mut self, generation: u64, ledger: &mut Ledger) -> Delivery {
         self.deliver(generation, false, true, ledger)

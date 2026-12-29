@@ -4,11 +4,8 @@
 //! - **Detection** (`scan-detect`, resumable) measures every page and leaves a records file: a table of
 //!   little-endian offsets, then one JSON record per page. The records belong to the bytes and the
 //!   detection signature they were measured under ([`Records::fits`]); nothing else may use them.
-//! - **Preview** (`scan-convert` with `preview`) renders one page twice, the original and then the
-//!   cleaned outputs, with the records when they fit and without them otherwise.
-//!
-//! A stop ends a job with nothing: no records, no preview. The caller leases working revisions.
-//! Conversion takes a private copy when the input is still the file the reader opened.
+//! - **Conversion** makes the PDF viewed in the workspace and adopted on request.
+//!   Conversion takes a private copy when the input is still the file the reader opened.
 mod cache;
 
 use super::settings::{Half, Options, OutputMode, PageOverride, PerHalf, ReadingOrder, Rect};
@@ -22,7 +19,6 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
 };
 
 /// `IScanCleanupDetectionResult['classification']`.
@@ -250,7 +246,7 @@ pub struct PageRecord {
     pub text_axis_sideways: bool,
     pub suggested_keep_half: Option<SuggestedKeepHalf>,
     /// True when detection selected MediaBox over CropBox (`alternateView`).
-    pub alternate_view: bool,
+    pub alternate_view: Option<[f64; 4]>,
 }
 
 impl PageRecord {
@@ -308,7 +304,22 @@ impl PageRecord {
             decision_basis: value["layoutDecisionBasis"].as_str().map(str::to_owned),
             text_axis_sideways: value["textAxis"]["sideways"].as_bool().unwrap_or(false),
             suggested_keep_half,
-            alternate_view: value["alternateView"] == true,
+            alternate_view: if value["alternateView"] == true {
+                let view = &value["sourcePageMetadata"];
+                let x = view["xPoints"].as_f64().ok_or_else(invalid)?;
+                let y = view["yPoints"].as_f64().ok_or_else(invalid)?;
+                let width = view["widthPoints"]
+                    .as_f64()
+                    .filter(|w| *w > 0.)
+                    .ok_or_else(invalid)?;
+                let height = view["heightPoints"]
+                    .as_f64()
+                    .filter(|h| *h > 0.)
+                    .ok_or_else(invalid)?;
+                Some([x, y, x + width, y + height])
+            } else {
+                None
+            },
         })
     }
 
@@ -469,8 +480,8 @@ pub struct Records {
     /// `placementAnchorSummary`, the document's ink placement calibration.
     pub summary: Value,
     /// The last settled `matchedSizeReview` of these records, under its matched-size signature:
-    /// detection's, then that of a preview which measured other settings.
-    matched_size: Mutex<Option<(String, MatchedSizeReview)>>,
+    /// detection's measurement under its original choices.
+    matched_size: Option<(String, MatchedSizeReview)>,
     pub book_order: Option<ReadingOrder>,
     pub pages: Vec<PageRecord>,
 }
@@ -527,25 +538,20 @@ impl Records {
             calibration: String::new(),
             summary: Value::Null,
             book_order: None,
-            matched_size: Mutex::default(),
+            matched_size: None,
             pages,
         }
     }
 
-    fn size_from_report(
-        report: &Value,
-        signature: String,
-    ) -> Mutex<Option<(String, MatchedSizeReview)>> {
-        Mutex::new(
-            MatchedSizeReview::from_value(&report["matchedSizeReview"])
-                .filter(|review| review.settled)
-                .map(|review| (signature, review)),
-        )
+    fn size_from_report(report: &Value, signature: String) -> Option<(String, MatchedSizeReview)> {
+        MatchedSizeReview::from_value(&report["matchedSizeReview"])
+            .filter(|review| review.settled)
+            .map(|review| (signature, review))
     }
 
     /// The settled matched-size review of these records and its signature.
     pub fn matched_size(&self) -> Option<(String, MatchedSizeReview)> {
-        self.matched_size.lock().unwrap().clone()
+        self.matched_size.clone()
     }
 
     /// The matched-size review measured on these records under the settings `signature` names.
@@ -555,15 +561,15 @@ impl Records {
             .map(|(_, review)| review)
     }
 
-    fn keep_matched_size(&self, signature: String, review: &MatchedSizeReview) {
-        if review.settled {
-            *self.matched_size.lock().unwrap() = Some((signature, review.clone()));
-        }
-    }
-
     #[cfg(test)]
-    pub fn with_matched_size_review(self, options: &Options, review: MatchedSizeReview) -> Self {
-        self.keep_matched_size(matched_size_signature(options), &review);
+    pub fn with_matched_size_review(
+        mut self,
+        options: &Options,
+        review: MatchedSizeReview,
+    ) -> Self {
+        self.matched_size = review
+            .settled
+            .then(|| (matched_size_signature(options), review));
         self
     }
 }
@@ -672,8 +678,7 @@ pub fn detect(
     if stop.stopped() {
         return Err(None);
     }
-    // The report belongs to detection's settings. A later preview can replace
-    // the live size, but the saved report must keep its original signature.
+    // Keep detection's original signature when conversion measures a new paper size.
     let size_signature = matched_size_signature(options);
     let records = Records {
         book_order,
@@ -693,397 +698,6 @@ pub fn detect(
     } else {
         Ok(records)
     }
-}
-
-/// How a preview's intrinsic cleaned raster maps onto its output canvas
-/// (`resolvePreviewMetadataPlacement` + `toPreviewSourceCropStyle` in `placement.ts`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PreviewPlacement {
-    pub canvas_width: f64,
-    pub canvas_height: f64,
-    /// Size the intrinsic raster occupies on the canvas after matched-canvas normalization.
-    pub content_width: f64,
-    pub content_height: f64,
-    /// Displayed rectangle of `output.image` on the canvas, in canvas pixels.
-    pub drawn_width: f64,
-    pub drawn_height: f64,
-    pub left: f64,
-    pub top: f64,
-    /// Canvas-grid columns excluded from the left and right edges of the placed image at the fold.
-    pub fold_clip_left: f64,
-    pub fold_clip_right: f64,
-}
-
-impl PreviewPlacement {
-    /// Resolves `metadata` against `image_size` (`(width, height)` in pixels).
-    pub fn from_metadata(metadata: &Value, image_size: (u32, u32)) -> Self {
-        let positive = |key: &str, fallback: f64| {
-            metadata[key]
-                .as_f64()
-                .filter(|v| v.is_finite() && *v >= 1.0)
-                .unwrap_or(fallback)
-        };
-        let nonneg = |key: &str| {
-            metadata[key]
-                .as_f64()
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .unwrap_or(0.0)
-        };
-        let img_w = f64::from(image_size.0.max(1));
-        let img_h = f64::from(image_size.1.max(1));
-        let canvas_width = positive("canvasWidthPx", img_w);
-        let canvas_height = positive("canvasHeightPx", img_h);
-        let output_width = positive("outputWidthPx", img_w);
-        let output_height = positive("outputHeightPx", img_h);
-        let content_width = positive("matchedCanvasContentWidthPx", output_width);
-        let content_height = positive("matchedCanvasContentHeightPx", output_height);
-        let intrinsic_width = positive("intrinsicRasterWidthPx", output_width);
-        let intrinsic_height = positive("intrinsicRasterHeightPx", output_height);
-        let scale_x = content_width / intrinsic_width.max(1.0);
-        let scale_y = content_height / intrinsic_height.max(1.0);
-        let drawn_width = (output_width * scale_x).max(1.0);
-        let drawn_height = (output_height * scale_y).max(1.0);
-        let offset_x = metadata["placementOffsetXPx"]
-            .as_f64()
-            .filter(|v| v.is_finite())
-            .unwrap_or(0.0);
-        let offset_y = metadata["placementOffsetYPx"]
-            .as_f64()
-            .filter(|v| v.is_finite())
-            .unwrap_or(0.0);
-        let left = offset_x - nonneg("matchedCanvasIntrinsicOverflowLeftPx");
-        let top = offset_y - nonneg("matchedCanvasIntrinsicOverflowTopPx");
-        let fold_clip_left = nonneg("foldClipLeftPx");
-        let fold_clip_right = nonneg("foldClipRightPx");
-        Self {
-            canvas_width,
-            canvas_height,
-            content_width,
-            content_height,
-            drawn_width,
-            drawn_height,
-            left,
-            top,
-            fold_clip_left,
-            fold_clip_right,
-        }
-    }
-
-    /// `(x, y, w, h)` of the placed raster in normalized canvas coordinates (`0..1`, `x`/`y` may
-    /// be negative when intrinsic overflow extends beyond the canvas edge).
-    pub fn normalized_content_rect(&self) -> (f64, f64, f64, f64) {
-        let cw = self.canvas_width.max(1.0);
-        let ch = self.canvas_height.max(1.0);
-        (
-            self.left / cw,
-            self.top / ch,
-            self.drawn_width / cw,
-            self.drawn_height / ch,
-        )
-    }
-
-    /// `(left_fraction, right_fraction)` of the placed raster width excluded by fold clipping.
-    pub fn fold_clip_fractions(&self) -> (f64, f64) {
-        let cw = self.content_width.max(1.0);
-        let left = (self.fold_clip_left / cw).clamp(0.0, 1.0);
-        let right = (self.fold_clip_right / cw).clamp(0.0, 1.0 - left);
-        (left, right)
-    }
-}
-
-/// One cleaned output of a previewed page: the engine's metadata and its image.
-pub struct PreviewOutput {
-    pub metadata: Value,
-    pub image: image::RgbaImage,
-}
-
-impl PreviewOutput {
-    /// How this output's intrinsic raster maps onto its output canvas.
-    pub fn placement(&self) -> PreviewPlacement {
-        PreviewPlacement::from_metadata(&self.metadata, self.image.dimensions())
-    }
-
-    /// Test helper: software-composes the cleaned raster onto its matched canvas for pixel
-    /// comparison against written PDF output. Production painting keeps `self.image` at full
-    /// intrinsic resolution and applies `self.placement()` directly on the GPU.
-    #[cfg(test)]
-    pub fn composed(&self) -> image::RgbaImage {
-        let placement = self.placement();
-        let canvas_w = placement.canvas_width.round().max(1.0) as u32;
-        let canvas_h = placement.canvas_height.round().max(1.0) as u32;
-        let target_w = placement.drawn_width.round().max(1.0) as u32;
-        let target_h = placement.drawn_height.round().max(1.0) as u32;
-        let mut canvas =
-            image::RgbaImage::from_pixel(canvas_w, canvas_h, image::Rgba([255, 255, 255, 255]));
-        let resized;
-        let source = if self.image.dimensions() == (target_w, target_h) {
-            &self.image
-        } else {
-            resized = image::imageops::resize(
-                &self.image,
-                target_w,
-                target_h,
-                image::imageops::FilterType::Triangle,
-            );
-            &resized
-        };
-        let (clip_l_frac, clip_r_frac) = placement.fold_clip_fractions();
-        let clip_l = (clip_l_frac * f64::from(target_w)).round() as u32;
-        let clip_r = (clip_r_frac * f64::from(target_w))
-            .round()
-            .min(f64::from(target_w.saturating_sub(clip_l))) as u32;
-        let visible_w = target_w.saturating_sub(clip_l + clip_r);
-        if visible_w > 0 && target_h > 0 {
-            let sub = image::GenericImageView::view(source, clip_l, 0, visible_w, target_h);
-            image::imageops::overlay(
-                &mut canvas,
-                &*sub,
-                placement.left.round() as i64 + i64::from(clip_l),
-                placement.top.round() as i64,
-            );
-        }
-        canvas
-    }
-
-    pub fn half(&self) -> Half {
-        self.metadata["half"]
-            .as_str()
-            .and_then(Half::parse)
-            .unwrap_or(Half::Full)
-    }
-}
-
-/// The cleaned half of a previewed page (`previewStage = "cleaned"`), reusable with a cached raw original.
-pub struct CleanedPreview {
-    pub page_metadata: Value,
-    pub outputs: Vec<PreviewOutput>,
-    /// The detection records it used were current: its geometry is the review's, not provisional.
-    pub detected: bool,
-    /// Fresh matched-size review returned by a base preview (omitted for zoomed detail tiles).
-    pub matched_size_review: Option<MatchedSizeReview>,
-}
-
-/// A previewed page: the original as the engine reads it and the cleaned outputs.
-#[cfg(test)]
-#[allow(dead_code)]
-pub struct Preview {
-    /// The original, unturned, at the engine's analysis resolution.
-    pub original: image::RgbaImage,
-    pub page_metadata: Value,
-    pub outputs: Vec<PreviewOutput>,
-    /// The detection records it used were current: its geometry is the review's, not provisional.
-    pub detected: bool,
-}
-
-/// Confidence from which the engine keeps the layout a page has by itself. Below it the other
-/// pages of the document can still turn a sheet into a spread
-/// (`MANIFEST_RECONCILIATION_POLICY.minimum_confidence`).
-const PROVEN_LAYOUT_CONFIDENCE: f64 = 0.60;
-
-/// Whether the page alone, without the records of its document, settled its layout.
-pub fn layout_proven(page_metadata: &Value) -> bool {
-    page_metadata["layoutConfidence"]
-        .as_f64()
-        .is_some_and(|confidence| confidence >= PROVEN_LAYOUT_CONFIDENCE)
-}
-
-fn decode(bytes: &[u8]) -> Result<image::RgbaImage, engine::Error> {
-    image::load_from_memory(bytes)
-        .map(|image| image.into_rgba8())
-        .map_err(|_| engine::Error::new("protocol", "a scan preview image does not decode"))
-}
-
-fn read_range(path: &Path, start: u64, len: u64) -> Result<Vec<u8>, engine::Error> {
-    let io = |error: std::io::Error| engine::Error::new("io", error.to_string());
-    let mut file = File::open(path).map_err(io)?;
-    file.seek(SeekFrom::Start(start)).map_err(io)?;
-    let mut data = vec![0u8; len as usize];
-    file.read_exact(&mut data).map_err(io)?;
-    Ok(data)
-}
-
-/// The engine job of one preview stage, as `scanSession.ts` `preview` sends it.
-pub fn preview_job(options: &Options, records: Option<&Records>, page: u32, stage: &str) -> Value {
-    preview_job_with_detail(options, records, page, stage, None)
-}
-
-/// The engine job of one preview stage, with an optional zoomed detail viewport request (`review.detail`).
-pub fn preview_job_with_detail(
-    options: &Options,
-    records: Option<&Records>,
-    page: u32,
-    stage: &str,
-    detail: Option<&Value>,
-) -> Value {
-    let mut review = records.map_or_else(
-        || json!({"layoutDetectionComplete": false}),
-        |records| records.review(options),
-    );
-    if let Some(detail) = detail {
-        review["detail"] = detail.clone();
-    }
-    json!({"kind": "scan-convert", "options": {
-        "settings": options.engine_settings(),
-        "preview": page,
-        "previewStage": stage,
-        "detection": records.is_some(),
-        "review": review,
-    }})
-}
-
-/// Parameters for a single-page preview request (`preview_raw` / `preview_cleaned`).
-pub struct PreviewRequest<'a> {
-    pub basis: &'a Basis,
-    pub options: &'a Options,
-    pub records: Option<&'a Records>,
-    pub page: u32,
-    pub detail: Option<&'a Value>,
-}
-
-/// Renders only the raw unturned original of `page` (`previewStage = "raw"`, PR-S13).
-pub fn preview_raw(
-    supervisor: &Supervisor,
-    owner: OwnerId,
-    request: &PreviewRequest<'_>,
-    stop: &Stop,
-) -> Result<image::RgbaImage, Option<engine::Error>> {
-    let records = request
-        .records
-        .filter(|records| records.fits(request.basis, request.options));
-    let mut inputs = vec![request.basis.input.clone()];
-    inputs.extend(records.map(|records| records.path().to_path_buf()));
-    let protocol = |what: &str| {
-        Some(engine::Error::new(
-            "protocol",
-            format!("scan preview: {what}"),
-        ))
-    };
-    let (raw, report) = supervisor.run_short(
-        Spec {
-            owner,
-            job: preview_job(request.options, records, request.page, "raw"),
-            inputs,
-            storage: crate::jobs::Storage::Scratch,
-        },
-        stop,
-    )?;
-    let raw = raw.ok_or_else(|| protocol("no original"))?;
-    let length = report["preview"]["rawLength"]
-        .as_u64()
-        .ok_or_else(|| protocol("original length"))?;
-    let original = decode(&read_range(&raw.path, 0, length).map_err(Some)?).map_err(Some)?;
-    if stop.stopped() {
-        return Err(None);
-    }
-    Ok(original)
-}
-
-/// Renders only the cleaned outputs of `page` (`previewStage = "cleaned"`, PR-S12/S13), optionally
-/// requesting high-DPI detail tiles for `request.detail`.
-pub fn preview_cleaned(
-    supervisor: &Supervisor,
-    owner: OwnerId,
-    request: &PreviewRequest<'_>,
-    stop: &Stop,
-) -> Result<CleanedPreview, Option<engine::Error>> {
-    let records = request
-        .records
-        .filter(|records| records.fits(request.basis, request.options));
-    let mut inputs = vec![request.basis.input.clone()];
-    inputs.extend(records.map(|records| records.path().to_path_buf()));
-    let protocol = |what: &str| {
-        Some(engine::Error::new(
-            "protocol",
-            format!("scan preview: {what}"),
-        ))
-    };
-    let (cleaned, report) = supervisor.run_short(
-        Spec {
-            owner,
-            job: preview_job_with_detail(
-                request.options,
-                records,
-                request.page,
-                "cleaned",
-                request.detail,
-            ),
-            inputs,
-            storage: crate::jobs::Storage::Scratch,
-        },
-        stop,
-    )?;
-    let cleaned = cleaned.ok_or_else(|| protocol("no cleaned page"))?;
-    let preview = &report["preview"];
-    let mut start = preview["rawLength"].as_u64().unwrap_or(0);
-    let mut outputs = Vec::new();
-    for output in preview["outputs"].as_array().into_iter().flatten() {
-        let length = output["length"]
-            .as_u64()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| protocol("output length"))?;
-        if output["metadata"]["outputMode"] == "auto" {
-            return Err(protocol("unresolved output mode"));
-        }
-        let image =
-            decode(&read_range(&cleaned.path, start, length).map_err(Some)?).map_err(Some)?;
-        start += length;
-        outputs.push(PreviewOutput {
-            metadata: output["metadata"].clone(),
-            image,
-        });
-    }
-    if stop.stopped() {
-        return Err(None);
-    }
-    let matched_size_review = if request.detail.is_none() {
-        let signature = matched_size_signature(request.options);
-        match MatchedSizeReview::from_value(&report["matchedSizeReview"]) {
-            Some(review) => {
-                if let Some(records) = records {
-                    records.keep_matched_size(signature, &review);
-                }
-                Some(review)
-            }
-            // The engine was told the size and measured nothing.
-            None => records.and_then(|records| records.matched_size_for(&signature)),
-        }
-    } else {
-        None
-    };
-    Ok(CleanedPreview {
-        page_metadata: preview["pageMetadata"].clone(),
-        outputs,
-        detected: records.is_some(),
-        matched_size_review,
-    })
-}
-
-/// Previews `page`: the original, then the cleaned outputs. `records` must fit `basis` and `options`.
-#[cfg(test)]
-pub fn preview(
-    supervisor: &Supervisor,
-    owner: OwnerId,
-    basis: &Basis,
-    options: &Options,
-    records: Option<&Records>,
-    page: u32,
-    stop: &Stop,
-) -> Result<Preview, Option<engine::Error>> {
-    let request = PreviewRequest {
-        basis,
-        options,
-        records,
-        page,
-        detail: None,
-    };
-    let original = preview_raw(supervisor, owner, &request, stop)?;
-    let cleaned = preview_cleaned(supervisor, owner, &request, stop)?;
-    Ok(Preview {
-        original,
-        page_metadata: cleaned.page_metadata,
-        outputs: cleaned.outputs,
-        detected: cleaned.detected,
-    })
 }
 
 /// `SCAN_CLEANUP_SUMMARY_SCHEMA`: what a run reports about its output.
@@ -1134,10 +748,15 @@ pub struct Omission {
     pub pages: Vec<u32>,
 }
 
+pub(crate) type OutputPages = std::collections::BTreeMap<u32, Vec<(Half, u32)>>;
+
 /// A cleaned document the engine wrote and the run checked. Its file lives in job scratch until dropped.
 pub struct Cleaned {
     pub output: jobs::Output,
     pub summary: Summary,
+    /// Output pages in file order, by input scan. A skipped scan has none.
+    pub pages: OutputPages,
+    pub size_review: Option<MatchedSizeReview>,
 }
 
 /// The engine job of a run, as `scanSession.ts` `start` sends it: every page, or the chosen ones.
@@ -1156,7 +775,7 @@ pub fn convert_job(options: &Options, records: &Records, pages: Option<&[u32]>) 
 /// What a cleanup reads: the bytes, the choices, the detection records that fit them, and the pages
 /// (every page when none).
 pub struct Cleanup<'a> {
-    pub profile: Option<(PathBuf, Value)>,
+    pub storage: jobs::Storage,
     pub basis: &'a Basis,
     pub output_edits: Option<&'a crate::pilot_edit::OutputEdits>,
     pub options: &'a Options,
@@ -1174,7 +793,7 @@ pub fn convert(
     progress: &mut dyn FnMut(engine::Progress),
 ) -> Result<Cleaned, Option<engine::Error>> {
     let Cleanup {
-        profile,
+        mut storage,
         basis,
         output_edits,
         options,
@@ -1197,6 +816,23 @@ pub fn convert(
         return Err(None);
     }
     let unless_stopped = |error| (!stop.stopped()).then_some(error);
+    if let jobs::Storage::Browsing(_, left) = &mut storage {
+        let deferred = || {
+            Some(engine::Error::new(
+                "deferred",
+                "Private copy exceeds scan budget",
+            ))
+        };
+        // Only speculate when staging has a definite bound. Unsaved PDF edits
+        // can embed arbitrary pictures and require an uncapped private rewrite.
+        if output_edits.is_some_and(|edits| edits.needs_write()) {
+            return Err(deferred());
+        }
+        if basis.file_revision.is_some() {
+            let len = basis.input.metadata().map_err(|_| deferred())?.len();
+            *left = left.checked_sub(len).ok_or_else(deferred)?;
+        }
+    }
     let (_source, input) = basis
         .conversion_input(stop, progress)
         .map_err(unless_stopped)?;
@@ -1211,9 +847,7 @@ pub fn convert(
             owner,
             job: convert_job(options, records, pages),
             inputs: vec![input, records.path().to_path_buf()],
-            storage: profile.map_or(jobs::Storage::Resume, |(root, action)| {
-                jobs::Storage::Result(root, action)
-            }),
+            storage,
         },
         stop,
         progress,
@@ -1229,7 +863,32 @@ pub fn convert(
         Ok(summary)
     };
     let summary = validate().inspect_err(|_| output.release_waiting())?;
-    Ok(Cleaned { output, summary })
+    let mut pages = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for row in report["outputMappings"].as_array().into_iter().flatten() {
+        let Some(source) = row["sourcePage"]
+            .as_u64()
+            .filter(|p| (1..=records.pages.len() as u64).contains(p))
+        else {
+            continue;
+        };
+        // A skipped scan has an empty entry. An absent entry means a
+        // different scan was converted (the one-page correction).
+        let leaves = pages.entry(source as u32).or_default();
+        if let (Some(ordinal), Some(half)) = (
+            row["outputOrdinal"]
+                .as_u64()
+                .filter(|n| (1..=u64::from(summary.output_pages)).contains(n)),
+            row["half"].as_str().and_then(Half::parse),
+        ) {
+            leaves.push((half, ordinal as u32));
+        }
+    }
+    Ok(Cleaned {
+        size_review: MatchedSizeReview::from_value(&report["matchedSizeReview"]),
+        output,
+        summary,
+        pages,
+    })
 }
 
 #[cfg(test)]
@@ -1341,7 +1000,7 @@ mod tests {
             &jobs::app().unwrap(),
             1,
             Cleanup {
-                profile: None,
+                storage: jobs::Storage::Resume,
                 basis: &basis,
                 output_edits: None,
                 options: &options,
@@ -1361,27 +1020,6 @@ mod tests {
         );
         assert!(stop.stopped(), "no progress while copying");
         assert!(matches!(result, Err(None)));
-    }
-
-    #[test]
-    fn a_page_proves_its_layout_only_with_enough_confidence() {
-        let proven = |confidence| layout_proven(&json!({ "layoutConfidence": confidence }));
-        assert!(proven(json!(0.60)) && proven(json!(1)));
-        // The engine caps an undecided layout at 0.50, and a whole sheet scores near 0.
-        assert!(!proven(json!(0.50)) && !proven(json!(0.0002)) && !proven(json!(null)));
-        assert!(!layout_proven(&json!({})));
-    }
-
-    #[test]
-    fn a_preview_without_records_says_detection_is_open() {
-        let job = preview_job(&Options::default(), None, 3, "raw");
-        assert_eq!(
-            job,
-            json!({"kind": "scan-convert", "options": {
-                "settings": Options::default().engine_settings(), "preview": 3, "previewStage": "raw",
-                "detection": false, "review": {"layoutDetectionComplete": false},
-            }})
-        );
     }
 
     #[test]
@@ -1496,8 +1134,13 @@ mod tests {
 
         let mut alt = value.clone();
         alt["alternateView"] = json!(true);
-        assert!(!record.alternate_view);
-        assert!(PageRecord::read(&alt, 3).unwrap().alternate_view);
+        alt["sourcePageMetadata"] =
+            json!({"xPoints":-1,"yPoints":-2,"widthPoints":120,"heightPoints":200});
+        assert_eq!(record.alternate_view, None);
+        assert_eq!(
+            PageRecord::read(&alt, 3).unwrap().alternate_view,
+            Some([-1., -2., 119., 198.])
+        );
 
         let review_json = json!({
             "settled": true,
@@ -1518,129 +1161,6 @@ mod tests {
         assert_eq!(entry.role, SizeReviewRole::SetsSize);
         assert_eq!(entry.axes, SizeReviewAxes::Both);
         assert_eq!(entry.half, Half::Full);
-    }
-
-    fn ink_bounds(img: &image::RgbaImage) -> Option<(u32, u32, u32, u32)> {
-        let (mut min_x, mut min_y, mut max_x, mut max_y) = (u32::MAX, u32::MAX, 0, 0);
-        for (x, y, px) in img.enumerate_pixels() {
-            if px[0] < 200 || px[1] < 200 || px[2] < 200 {
-                min_x = min_x.min(x);
-                min_y = min_y.min(y);
-                max_x = max_x.max(x);
-                max_y = max_y.max(y);
-            }
-        }
-        (min_x <= max_x).then_some((min_x, min_y, max_x, max_y))
-    }
-
-    #[test]
-    fn composed_scales_matched_canvas_without_clipping_right_or_bottom_edge() {
-        // Intrinsic raster 800x1000 scaled onto a 600x800 matched canvas with 50px margins
-        // (matchedCanvasContentWidthPx = 500, matchedCanvasContentHeightPx = 700).
-        let mut raw = image::RgbaImage::from_pixel(800, 1000, image::Rgba([255, 255, 255, 255]));
-        // Draw dark ink markers near all four edges, including x = 760..792 near the right edge.
-        for y in 20..980 {
-            for x in 16..40 {
-                raw.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
-            }
-            for x in 760..792 {
-                raw.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
-            }
-        }
-        let output = PreviewOutput {
-            metadata: json!({
-                "half": "right",
-                "outputMode": "bw",
-                "outputWidthPx": 800,
-                "outputHeightPx": 1000,
-                "intrinsicRasterWidthPx": 800,
-                "intrinsicRasterHeightPx": 1000,
-                "canvasWidthPx": 600,
-                "canvasHeightPx": 800,
-                "matchedCanvasContentWidthPx": 500,
-                "matchedCanvasContentHeightPx": 700,
-                "placementOffsetXPx": 50,
-                "placementOffsetYPx": 50,
-            }),
-            image: raw,
-        };
-        let composed = output.composed();
-        assert_eq!(composed.dimensions(), (600, 800));
-        let (min_x, min_y, max_x, max_y) = ink_bounds(&composed).expect("ink visible");
-        // Expected on canvas: x in [50 + 16*0.625, 50 + 792*0.625] = [60, 545],
-        // y in [50 + 20*0.7, 50 + 980*0.7] = [64, 736].
-        assert!((min_x as i32 - 60).abs() <= 2, "min_x={min_x}");
-        assert!((max_x as i32 - 545).abs() <= 2, "max_x={max_x}");
-        assert!((min_y as i32 - 64).abs() <= 2, "min_y={min_y}");
-        assert!((max_y as i32 - 736).abs() <= 2, "max_y={max_y}");
-        // Right margin [555..600) must remain white, and right-edge marker must not be clipped.
-        for x in 555..600 {
-            assert_eq!(composed.get_pixel(x, 400)[0], 255, "margin polluted at {x}");
-        }
-        // Matches written PDF normalized placement (50/600, 50/800, 500/600, 700/800).
-        let (nx, ny, nw, nh) = output.placement().normalized_content_rect();
-        assert!((nx - 50.0 / 600.0).abs() < 1e-6);
-        assert!((ny - 50.0 / 800.0).abs() < 1e-6);
-        assert!((nw - 500.0 / 600.0).abs() < 1e-6);
-        assert!((nh - 700.0 / 800.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn composed_applies_intrinsic_overflow_and_fold_clip() {
-        // 400x400 intrinsic raster scaled to 200x200 on a 180x180 canvas, with intrinsic overflow
-        // shifting origin negative (-30, -25) and fold clipping 20px on the left and 30px on right.
-        let mut raw = image::RgbaImage::from_pixel(400, 400, image::Rgba([255, 255, 255, 255]));
-        // Fill entire intrinsic raster with dark ink so we can verify exact visible canvas bounds.
-        for y in 0..400 {
-            for x in 0..400 {
-                raw.put_pixel(x, y, image::Rgba([20, 20, 20, 255]));
-            }
-        }
-        let output = PreviewOutput {
-            metadata: json!({
-                "half": "left",
-                "outputMode": "bw",
-                "outputWidthPx": 400,
-                "outputHeightPx": 400,
-                "intrinsicRasterWidthPx": 400,
-                "intrinsicRasterHeightPx": 400,
-                "canvasWidthPx": 180,
-                "canvasHeightPx": 180,
-                "matchedCanvasContentWidthPx": 200,
-                "matchedCanvasContentHeightPx": 200,
-                "placementOffsetXPx": 10,
-                "placementOffsetYPx": 5,
-                "matchedCanvasIntrinsicOverflowLeftPx": 40,
-                "matchedCanvasIntrinsicOverflowTopPx": 30,
-                "foldClipLeftPx": 20,
-                "foldClipRightPx": 30,
-            }),
-            image: raw,
-        };
-        let composed = output.composed();
-        assert_eq!(composed.dimensions(), (180, 180));
-        // Left edge of placed image is 10 - 40 = -30, plus 20px fold clip => starts at -10 (clamped to 0).
-        // Right edge is -30 + 200 - 30 = 140 => ink ends at x = 139, columns [140..180) are white.
-        // Top edge is 5 - 30 = -25 (clamped to 0); bottom edge is -25 + 200 = 175 => rows [175..180) are white.
-        let (min_x, min_y, max_x, max_y) = ink_bounds(&composed).expect("ink visible");
-        assert_eq!(min_x, 0);
-        assert_eq!(min_y, 0);
-        assert!((max_x as i32 - 139).abs() <= 1, "max_x={max_x}");
-        assert!((max_y as i32 - 174).abs() <= 1, "max_y={max_y}");
-        // Also check fold-clip on left when visible inside canvas (no negative overflow).
-        let mut right_meta = output.metadata.clone();
-        right_meta["placementOffsetXPx"] = json!(15);
-        right_meta["matchedCanvasIntrinsicOverflowLeftPx"] = json!(0);
-        right_meta["foldClipLeftPx"] = json!(25);
-        right_meta["foldClipRightPx"] = json!(0);
-        let right_out = PreviewOutput {
-            metadata: right_meta,
-            image: output.image,
-        };
-        let right_composed = right_out.composed();
-        let (rmin_x, _, _, _) = ink_bounds(&right_composed).expect("ink visible");
-        // Starts at 15 + 25 = 40.
-        assert!((rmin_x as i32 - 40).abs() <= 1, "rmin_x={rmin_x}");
     }
 
     #[test]
@@ -1764,7 +1284,7 @@ mod tests {
     }
 
     #[test]
-    fn a_preview_sends_the_matched_size_only_under_the_settings_it_was_measured_with() {
+    fn conversion_sends_the_matched_size_only_under_the_settings_it_was_measured_with() {
         let dir = tempfile::tempdir().unwrap();
         let basis = Basis {
             input: "book.pdf".into(),
@@ -1787,9 +1307,7 @@ mod tests {
             Records::for_test(dir.path(), basis, options.detection_signature(), Vec::new())
                 .with_matched_size_review(&options, measured(400.3, None));
         let sent = |options: &Options| {
-            preview_job(options, Some(&records), 2, "cleaned")["options"]["review"]
-                ["matchedPageSize"]
-                .clone()
+            convert_job(options, &records, None)["options"]["review"]["matchedPageSize"].clone()
         };
         assert_eq!(
             sent(&options),
@@ -1802,27 +1320,5 @@ mod tests {
         };
         assert_eq!(gray.detection_signature(), options.detection_signature());
         assert_eq!(sent(&gray), Value::Null);
-        // What that preview measured serves the next one. A provisional size never does.
-        records.keep_matched_size(
-            matched_size_signature(&gray),
-            &MatchedSizeReview {
-                settled: false,
-                ..measured(1., Some(300.0 / 72.0))
-            },
-        );
-        assert_eq!(sent(&gray), Value::Null);
-        records.keep_matched_size(
-            matched_size_signature(&gray),
-            &measured(410., Some(300.0 / 72.0)),
-        );
-        assert_eq!(
-            sent(&gray),
-            json!({
-                "widthPoints": 410.,
-                "heightPoints": 600.1,
-                "croppedMarginScale": 300.0 / 72.0,
-            })
-        );
-        assert_eq!(sent(&options), Value::Null);
     }
 }

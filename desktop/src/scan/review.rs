@@ -166,6 +166,46 @@ pub struct QueuedRun {
     pub edits: crate::pilot_edit::PilotEdit,
 }
 
+/// The input edition and choices are fixed for both the corrected scan
+/// and the subsequent book. Only the complete book can reach adoption.
+pub(crate) struct Preparation {
+    pub stop: Stop,
+    pub generation: u64,
+    pub content: u64,
+    pub records: Arc<Records>,
+    pub options: Options,
+    pub shown: Option<Proof>,
+    pub book: Option<std::sync::mpsc::Receiver<super::job::Cleaned>>,
+}
+
+pub(crate) struct Proof {
+    pub opened: crate::viewport::Opened,
+    pub pages: super::job::OutputPages,
+    pub corrected: Option<super::job::Cleaned>,
+    pub size_review: Option<MatchedSizeReview>,
+}
+
+impl Preparation {
+    pub(crate) fn matches(
+        &self,
+        generation: u64,
+        content: u64,
+        records: &Arc<Records>,
+        options: &Options,
+    ) -> bool {
+        self.generation == generation
+            && self.content == content
+            && Arc::ptr_eq(&self.records, records)
+            && &self.options == options
+    }
+}
+
+impl Drop for Preparation {
+    fn drop(&mut self) {
+        self.stop.stop();
+    }
+}
+
 /// Sparse diff recorded for one undoable edit (PR-S06): replaying it touches only the document
 /// fields and exact page entries that edit changed, leaving later edits on other pages intact.
 #[derive(Clone, Debug, PartialEq)]
@@ -759,6 +799,8 @@ pub struct Review {
     ended: Option<(Basis, String, Ended)>,
     serial: u64,
     pub run: Option<Running>,
+    pub(crate) preparation: Option<Preparation>,
+    pub(crate) correction: Option<u32>,
     filled: Filled,
     /// Pages the detection had checked when the queued cleanup was asked for.
     checked_before: u32,
@@ -887,7 +929,12 @@ impl Review {
         pages.to_string()
     }
 
-    fn note_prefs_change(&mut self, before: &Options) {
+    fn note_prefs_change(&mut self, before: &Options, delta: Option<&EditDelta>) {
+        self.preparation = None;
+        self.correction = delta.and_then(|edit| match edit.pages.as_slice() {
+            [(page, _, _)] if edit.document.is_none() => Some(*page),
+            _ => None,
+        });
         self.checkpoint.take();
         let patch = preferences::GeneralPatch::diff(before, &self.options);
         let own = preferences::document_choices_differ(before, &self.options);
@@ -918,7 +965,7 @@ impl Review {
         {
             self.acknowledged_size_keys.clear();
         }
-        self.note_prefs_change(&before);
+        self.note_prefs_change(&before, Some(&delta));
         self.undo.push(delta);
         if self.undo.len() > UNDO_LIMIT {
             self.undo.remove(0);
@@ -951,7 +998,10 @@ impl Review {
                 break;
             }
         }
-        self.note_prefs_change(&before);
+        self.note_prefs_change(
+            &before,
+            EditDelta::from_pair(&before, &self.options).as_ref(),
+        );
         self.revision = self.revision.wrapping_add(1);
         self.rebuild_size_warnings();
         true
@@ -969,7 +1019,10 @@ impl Review {
             done |= delta.is_seen();
             self.undo.push(delta);
         }
-        self.note_prefs_change(&before);
+        self.note_prefs_change(
+            &before,
+            EditDelta::from_pair(&before, &self.options).as_ref(),
+        );
         self.revision = self.revision.wrapping_add(1);
         self.rebuild_size_warnings();
         true
@@ -1239,6 +1292,7 @@ impl Review {
     /// is forgotten, so the next workspace starts one again. Returns whether it stopped one.
     pub fn leave(&mut self) -> bool {
         self.unwatched = true;
+        self.preparation = None;
         if self.queued_run.is_some() {
             return false;
         }
@@ -1365,7 +1419,7 @@ impl Review {
         true
     }
 
-    /// Records a settled matched-size review from a fresh base preview for `generation` and
+    /// Records a settled matched-size review from a conversion for `generation` and
     /// `signature`, refreshing the shared warning projection only when the measurement changed.
     pub fn record_matched_size_review(
         &mut self,
@@ -1519,6 +1573,7 @@ impl Review {
 
     /// Stops detection and any cleanup: the document's last view closed.
     pub fn stop_all(&mut self) {
+        self.preparation = None;
         self.stop();
         self.stop_run();
     }
@@ -1666,7 +1721,7 @@ mod tests {
                     decision_basis: None,
                     text_axis_sideways: false,
                     suggested_keep_half: None,
-                    alternate_view: false,
+                    alternate_view: None,
                 };
                 let records = Records::for_test(
                     dir.path(),
@@ -2150,7 +2205,7 @@ mod tests {
             decision_basis: None,
             text_axis_sideways: false,
             suggested_keep_half: None,
-            alternate_view: false,
+            alternate_view: None,
         };
         let size_review = |target: f64| MatchedSizeReview {
             settled: true,
@@ -2251,7 +2306,7 @@ mod tests {
             decision_basis: None,
             text_axis_sideways: false,
             suggested_keep_half: None,
-            alternate_view: false,
+            alternate_view: None,
         };
         let make_entry = |page: u32, role: SizeReviewRole, w: f64, h: f64| MatchedSizeEntry {
             page,

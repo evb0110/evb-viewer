@@ -317,35 +317,9 @@ pub(super) struct ToolbarCache {
 }
 
 impl ToolbarCache {
-    pub(super) fn clear(&mut self) {
-        self.preview_plan = None;
-        self.summary = None;
-        self.scope = None;
-        self.text = None;
-    }
-
     #[cfg(test)]
     pub(super) fn shape_calls(&self) -> usize {
         self.shape_calls.count
-    }
-
-    pub(super) fn cached_engine_settings(
-        &self,
-        document_id: EntityId,
-        generation: u64,
-        review_revision: u64,
-        records_ptr: usize,
-    ) -> Option<SharedString> {
-        let key = PreviewPlanKey {
-            document_id,
-            generation,
-            review_revision,
-            records_ptr,
-        };
-        self.preview_plan
-            .as_ref()
-            .filter(|cached| cached.key == key)
-            .map(|cached| cached.engine_settings.clone())
     }
 }
 
@@ -413,15 +387,7 @@ impl Viewer {
         } else {
             document.scan.current(key.generation)
         };
-        let basis = self
-            .scan
-            .preview_ui
-            .latest_raw_basis
-            .as_ref()
-            .filter(|b| b.generation == key.generation);
-        records
-            .filter(|r| basis.is_none_or(|b| r.basis.same_bytes(b)))
-            .cloned()
+        records.cloned()
     }
 
     /// Cached `(current_records, engine_settings_json, check_failed)` keyed by document
@@ -460,19 +426,6 @@ impl Viewer {
             check_failed,
         });
         (records, engine_settings, check_failed)
-    }
-
-    /// Reads cached `engine_settings` without mutating caches when `scan_refresh_preview` already
-    /// populated the plan for the current frame.
-    pub(super) fn scan_cached_engine_settings(&self, cx: &App) -> Option<SharedString> {
-        let shared = self.shared()?;
-        let document = shared.read(cx);
-        self.scan.toolbar_cache.cached_engine_settings(
-            shared.entity_id(),
-            document.generation,
-            document.scan.state_revision(),
-            document.scan.records_ptr(),
-        )
     }
 
     fn scan_doc_summary(&mut self, cx: &App) -> (DocSummaryKey, DocSummary) {
