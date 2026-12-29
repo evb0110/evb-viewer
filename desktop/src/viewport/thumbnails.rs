@@ -1044,28 +1044,50 @@ impl Viewer {
 
         // Hydrate visible thumbnails from the #2926 preview cache on Frame 1 so a
         // sidebar opened at rest paints the pre-warmed first screen immediately.
+        let bare = items.iter().filter(|item| {
+            item.visible
+                && item.key.as_ref().is_some_and(|key| {
+                    (self.document.as_ref())
+                        .is_some_and(|doc| doc.tiles.thumbnail_image(key).is_none())
+                })
+        });
+        let bare: Vec<usize> = bare.map(|item| item.page).collect();
+        let hydrated = self.hydrate_previews(bare, cx);
+
+        let changed = hydrated
+            || self.rail.origin != bounds.origin
+            || self.rail.items.len() != items.len()
+            || self.rail.wanted_visible != wanted_visible
+            || self.rail.wanted_overscan != wanted_overscan
+            || self.rail.items.iter().zip(&items).any(|(a, b)| {
+                a.page != b.page
+                    || a.row_bounds != b.row_bounds
+                    || a.bounds != b.bounds
+                    || a.visible != b.visible
+            });
+        self.rail.origin = bounds.origin;
+        self.rail.items = items;
+        self.rail.wanted_visible = wanted_visible;
+        self.rail.wanted_overscan = wanted_overscan;
+        changed
+    }
+
+    /// Brings the small pictures of `pages` from the preview cache into the tiles, for the page
+    /// list and for a sheet that would be white. Returns whether one is there now.
+    pub(super) fn hydrate_previews(&mut self, pages: Vec<usize>, cx: &mut Context<Self>) -> bool {
         let mut ram_decodes: Vec<(u32, TileKey, Arc<[u8]>)> = Vec::new();
         let mut disk_loads: Vec<(u64, u32, TileKey, Arc<crate::preview_cache::DocCache>)> =
             Vec::new();
         if let Some(document) = self.document.as_ref()
             && self.rotation == 0
         {
-            for item in &items {
-                if !item.visible {
-                    continue;
-                }
-                let Some(key) = item.key.as_ref() else {
-                    continue;
-                };
-                if document.tiles.thumbnail_image(key).is_some() {
-                    continue;
-                }
-                let page_num = item.page as u32;
+            for page in pages {
+                let page_num = page as u32;
                 if document.changed_pages.contains_key(&page_num) {
                     continue;
                 }
                 let Some(disk_key) =
-                    self.thumbnail_key_for(item.page - 1, crate::preview_cache::PREVIEW_WIDTH_PX)
+                    self.thumbnail_key_for(page - 1, crate::preview_cache::PREVIEW_WIDTH_PX)
                 else {
                     continue;
                 };
@@ -1081,7 +1103,7 @@ impl Viewer {
                         .or_else(|| {
                             document
                                 .pages
-                                .get(item.page - 1)
+                                .get(page - 1)
                                 .copied()
                                 .and_then(super::idle_preview_bytes)
                         })
@@ -1151,23 +1173,7 @@ impl Viewer {
         for (doc_id, page_num, disk_key, cache) in disk_loads {
             self.load_cached_disk_preview(doc_id, page_num, disk_key, cache, cx);
         }
-
-        let changed = hydrated
-            || self.rail.origin != bounds.origin
-            || self.rail.items.len() != items.len()
-            || self.rail.wanted_visible != wanted_visible
-            || self.rail.wanted_overscan != wanted_overscan
-            || self.rail.items.iter().zip(&items).any(|(a, b)| {
-                a.page != b.page
-                    || a.row_bounds != b.row_bounds
-                    || a.bounds != b.bounds
-                    || a.visible != b.visible
-            });
-        self.rail.origin = bounds.origin;
-        self.rail.items = items;
-        self.rail.wanted_visible = wanted_visible;
-        self.rail.wanted_overscan = wanted_overscan;
-        changed
+        hydrated
     }
 
     /// The stretched pictures to paint over the sharp ones that replaced them, with opacity.

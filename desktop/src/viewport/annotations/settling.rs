@@ -150,6 +150,7 @@ pub(super) mod tests {
                 bounds,
                 viewer.scale_factor,
                 cx.background_executor().now(),
+                cx,
             );
             let picture = frame
                 .images
