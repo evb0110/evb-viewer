@@ -39,7 +39,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -247,13 +247,9 @@ struct Slot {
     /// The file is a result in the old app's own folder that the store could not take over. The reader
     /// never chose that place, so it is unsaved and only Save As writes it.
     unplaced: AtomicBool,
-    /// Signature state of this document and its opened bytes: 0 unknown, 1 unsigned, 2 signed.
-    signed: AtomicU8,
+    /// Revision checked together with its destination. Zero means neither is known to be unsigned.
+    unsigned: AtomicU64,
 }
-
-const SIGNATURE_UNKNOWN: u8 = 0;
-const SIGNATURE_UNSIGNED: u8 = 1;
-const SIGNATURE_SIGNED: u8 = 2;
 
 /// What a view needs of a document's directory.
 struct Shown {
@@ -375,34 +371,15 @@ enum Evidence {
 }
 
 impl Slot {
-    fn signature(&self) -> Option<bool> {
-        match self.signed.load(Ordering::Relaxed) {
-            SIGNATURE_UNSIGNED => Some(false),
-            SIGNATURE_SIGNED => Some(true),
-            _ => None,
-        }
+    pub(super) fn advance_unsigned(&self, previous: u64, next: u64, output_signed: Option<bool>) {
+        let proven =
+            self.unsigned.load(Ordering::Relaxed) == previous && output_signed == Some(false);
+        self.unsigned
+            .store(if proven { next } else { 0 }, Ordering::Relaxed);
     }
 
-    pub(super) fn set_signature(&self, signed: Option<bool>) {
-        let state = match signed {
-            Some(false) => SIGNATURE_UNSIGNED,
-            Some(true) => SIGNATURE_SIGNED,
-            None => SIGNATURE_UNKNOWN,
-        };
-        self.signed.store(state, Ordering::Relaxed);
-    }
-
-    /// Foreign pages entered the working copy: an earlier unsigned proof no longer holds
-    /// unless the resulting bytes are also proven unsigned.
-    pub(super) fn note_inserted_signature(&self, output_signed: Option<bool>) {
-        if output_signed != Some(false) {
-            let _ = self.signed.compare_exchange(
-                SIGNATURE_UNSIGNED,
-                SIGNATURE_UNKNOWN,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            );
-        }
+    pub(super) fn clear_unsigned(&self) {
+        self.unsigned.store(0, Ordering::Relaxed);
     }
 
     fn store(&self) -> Result<&Store, Error> {
@@ -1905,6 +1882,7 @@ fn create_directory(
             .transpose()?
             .map(|path| path.to_string_lossy().into_owned());
         document.replaced.store(true, Ordering::Relaxed);
+        document.clear_unsigned();
         let mut copy = |out: &mut File| {
             std::io::copy(&mut *opened, out)?;
             document.check_copy(out)
@@ -1994,7 +1972,7 @@ impl PilotEdit {
                 disproved: Default::default(),
                 uncertain: Default::default(),
                 unplaced: Default::default(),
-                signed: Default::default(),
+                unsigned: Default::default(),
                 opened,
                 originals: Default::default(),
                 store,
@@ -2024,9 +2002,11 @@ impl PilotEdit {
         }
     }
 
-    /// Records the signature answer read from the opened bytes' catalog.
+    /// Records an unsigned proof from the opened bytes' catalog for initial revision 1.
     pub(crate) fn note_opened_signature(&self, signed: Option<bool>) {
-        self.document.set_signature(signed);
+        self.document
+            .unsigned
+            .store(u64::from(signed == Some(false)), Ordering::Relaxed);
     }
 
     /// On the opening worker, read the held bytes. A recent local change time
@@ -4592,13 +4572,15 @@ fn signature_for_save(
     {
         return None;
     }
-    if let Some(known) = slot.signature() {
-        return Some(known);
+    let checked = slot.unsigned.load(Ordering::Relaxed);
+    if save_as.is_none() && checked == history_revision(document) {
+        return Some(false);
     }
     let working = protected::form_signature(input);
     let original = save_as.unwrap_or(destination);
     let current = state.current.as_ref().and_then(|r| r.witness.as_deref());
     if working == Some(true)
+        || (save_as.is_none() && checked != 0)
         || input == original
         || document.snapshot().opened_decrypted()
         || (save_as.is_none()
@@ -4810,14 +4792,11 @@ fn publish(
             acknowledgment_error,
             ..
         }) => {
-            // Our own edits add no signature; Save As to a new copy leaves an earlier signed original behind.
-            if save_as.is_none() {
-                if signature == Some(false) {
-                    slot.set_signature(Some(false));
-                }
-            } else if slot.signature() == Some(true) {
-                slot.set_signature(None);
-            }
+            // An annotation Save adds no signature. A page operation gets a new revision.
+            let revision_id = history_revision(document);
+            let checked = save_as.is_none() && signature == Some(false);
+            slot.unsigned
+                .store(if checked { revision_id } else { 0 }, Ordering::Relaxed);
             slot.replaced.store(false, Ordering::Relaxed);
             slot.disproved.store(false, Ordering::Relaxed);
             let kept_path = kept_original.as_ref().map(|kept| kept.kept.clone());
@@ -4846,7 +4825,7 @@ fn publish(
         }
         Ok(SaveResult::Conflict { kept_original, .. }) => {
             if save_as.is_none_or(|path| document.is_destination(path)) {
-                slot.set_signature(None);
+                slot.clear_unsigned();
                 slot.replaced.store(true, Ordering::Relaxed);
                 slot.disproved.store(true, Ordering::Relaxed);
             }

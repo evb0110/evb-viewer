@@ -844,13 +844,22 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             }
             ReadCatalog | ReadOpeningCatalog => {
                 let include_bookmarks = operation == ReadCatalog;
+                let check_signature = tail.is_empty();
                 let (source, is_signed) = if include_bookmarks {
-                    let (pdf, is_signed) =
-                        SourcePdf::open_catalog_projection(self.source(0), len, true)?;
+                    let (pdf, is_signed) = SourcePdf::open_catalog_projection(
+                        self.source(0),
+                        len,
+                        true,
+                        check_signature,
+                    )?;
                     (pdf.document, is_signed)
                 } else {
-                    let (pdf, is_signed) =
-                        SourcePdf::open_catalog_projection(opening_source(), len, false)?;
+                    let (pdf, is_signed) = SourcePdf::open_catalog_projection(
+                        opening_source(),
+                        len,
+                        false,
+                        check_signature,
+                    )?;
                     (pdf.document, is_signed)
                 };
                 let source = &source;

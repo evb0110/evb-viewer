@@ -1675,9 +1675,10 @@ fn catalog_reads_report_signature_state_for_signed_unsigned_and_inconclusive_pdf
             "Contents" => Object::String(vec![1], StringFormat::Hexadecimal),
         });
         let field = doc.add_object(dictionary! {"FT" => "Sig", "V" => sig});
-        doc.catalog_mut()
-            .unwrap()
-            .set("AcroForm", dictionary! {"Fields" => vec![Object::Reference(field)]});
+        doc.catalog_mut().unwrap().set(
+            "AcroForm",
+            dictionary! {"Fields" => vec![Object::Reference(field)]},
+        );
         let mut bytes = Vec::new();
         doc.save_to(&mut bytes).unwrap();
         bytes
@@ -1696,7 +1697,10 @@ fn catalog_reads_report_signature_state_for_signed_unsigned_and_inconclusive_pdf
         (signed, Some(true)),
         (inconclusive, None),
     ] {
-        for operation in [FileOperation::ReadOpeningCatalog, FileOperation::ReadCatalog] {
+        for operation in [
+            FileOperation::ReadOpeningCatalog,
+            FileOperation::ReadCatalog,
+        ] {
             let report = FileRequestRunner::new(MemoryHost::new(vec![bytes.clone()]))
                 .execute(FileRequest {
                     operation,

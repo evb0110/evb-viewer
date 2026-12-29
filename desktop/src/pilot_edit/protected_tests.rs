@@ -472,21 +472,39 @@ fn a_secret_holds_at_most_the_engine_ceiling_and_moves_out_whole() {
 }
 
 #[test]
-fn inserted_pages_only_clear_an_unsigned_proof_when_the_output_is_not_proven_unsigned() {
+fn unsigned_proof_follows_exact_revisions_and_clears_when_unproven() {
+    use std::sync::atomic::Ordering;
+
     let edits = PilotEdit::new("book.pdf".into(), None);
     let slot = &edits.document;
-    assert_eq!(slot.signature(), None);
+    assert_eq!(slot.unsigned.load(Ordering::Relaxed), 0);
+
     edits.note_opened_signature(Some(false));
-    assert_eq!(slot.signature(), Some(false));
-    slot.note_inserted_signature(Some(false));
-    assert_eq!(slot.signature(), Some(false));
-    slot.note_inserted_signature(Some(true));
-    assert_eq!(slot.signature(), None);
+    assert_eq!(slot.unsigned.load(Ordering::Relaxed), 1);
+
+    // An unproven output (signed or unknown) clears the proof.
+    slot.advance_unsigned(1, 2, Some(false));
+    assert_eq!(slot.unsigned.load(Ordering::Relaxed), 2);
+    slot.advance_unsigned(2, 3, Some(true));
+    assert_eq!(slot.unsigned.load(Ordering::Relaxed), 0);
+
+    // Once cleared, a later unsigned output does not restore the proof without checking the original.
+    slot.advance_unsigned(3, 4, Some(false));
+    assert_eq!(slot.unsigned.load(Ordering::Relaxed), 0);
+
+    // An unknown output also clears an existing proof.
     edits.note_opened_signature(Some(false));
-    slot.note_inserted_signature(None);
-    assert_eq!(slot.signature(), None);
-    // A known signed original stays signed even if an insertion strips signatures from the copy.
+    slot.advance_unsigned(1, 2, None);
+    assert_eq!(slot.unsigned.load(Ordering::Relaxed), 0);
+
+    // Opening a signed or unknown file never sets an unsigned proof.
     edits.note_opened_signature(Some(true));
-    slot.note_inserted_signature(Some(false));
-    assert_eq!(slot.signature(), Some(true));
+    assert_eq!(slot.unsigned.load(Ordering::Relaxed), 0);
+    slot.advance_unsigned(1, 2, Some(false));
+    assert_eq!(slot.unsigned.load(Ordering::Relaxed), 0);
+
+    // Restoring another revision clears the proof.
+    edits.note_opened_signature(Some(false));
+    slot.clear_unsigned();
+    assert_eq!(slot.unsigned.load(Ordering::Relaxed), 0);
 }

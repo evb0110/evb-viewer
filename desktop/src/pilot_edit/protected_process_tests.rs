@@ -471,11 +471,14 @@ fn ordinary_save_after_page_edit_starts_no_extra_engine_process() {
     let jobs = watch_jobs(&mut || {
         edits.save(None, &revision, &pages).unwrap();
     });
-    assert!(jobs.is_empty(), "unexpected engine jobs after insert: {jobs:?}");
+    assert!(
+        jobs.is_empty(),
+        "unexpected engine jobs after insert: {jobs:?}"
+    );
     edits.retire(false).unwrap();
 
-    // A signed PDF opened through the catalog refuses Save and renamed Save As without spawning
-    // extra checks, and once saved to a new copy without the signature page, that copy saves in place.
+    // A signed PDF opened through the catalog refuses Save and renamed Save As,
+    // and once saved to a new copy without the signature page, that copy saves in place.
     let (docs, store) = root("signed-from-catalog");
     let source = docs.join("signed.pdf");
     let moved = docs.join("signed-moved.pdf");
@@ -487,22 +490,18 @@ fn ordinary_save_after_page_edit_starts_no_extra_engine_process() {
     let mut edits = PilotEdit::new(source.clone(), Some(store));
     edits.note_opened_signature(catalog.is_signed);
     let (revision, pages) = marked(&source, &mut edits, true);
-    let jobs = watch_jobs(&mut || {
-        assert_eq!(edits.save(None, &revision, &pages).unwrap_err().code, "save-as");
-    });
-    assert!(jobs.is_empty(), "unexpected engine jobs on signed refusal: {jobs:?}");
+    assert_eq!(
+        edits.save(None, &revision, &pages).unwrap_err().code,
+        "save-as"
+    );
     assert_eq!(fs::read(&source).unwrap(), original);
     fs::rename(&source, &moved).unwrap();
-    let jobs = watch_jobs(&mut || {
-        assert_eq!(
-            edits.save(Some(&moved), &revision, &pages).unwrap_err().code,
-            "signed-original"
-        );
-    });
     assert_eq!(
-        jobs,
-        vec!["pdf-operation saveMutations"],
-        "unexpected engine jobs on moved refusal: {jobs:?}"
+        edits
+            .save(Some(&moved), &revision, &pages)
+            .unwrap_err()
+            .code,
+        "signed-original"
     );
     assert_eq!(fs::read(&moved).unwrap(), original);
     edits.save(Some(&copy), &revision, &pages).unwrap();
@@ -516,6 +515,202 @@ fn ordinary_save_after_page_edit_starts_no_extra_engine_process() {
     edits.save(None, &revision, &pages).unwrap();
     assert!(!edits.dirty());
     assert_eq!(fs::read(&moved).unwrap(), original);
+    edits.retire(false).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn undo_and_redo_across_file_revisions_clear_cached_unsigned_proof() {
+    use engine::watch::{self, Seen};
+    use std::{cell::RefCell, rc::Rc};
+
+    let watch_jobs = |run: &mut dyn FnMut()| -> Vec<String> {
+        let started: Rc<RefCell<Vec<String>>> = Rc::default();
+        let log = started.clone();
+        watch::set(Some(Box::new(move |seen| {
+            if let Seen::Started(name) = seen {
+                log.borrow_mut().push(name);
+            }
+        })));
+        run();
+        watch::set(None);
+        started.borrow().clone()
+    };
+
+    // Undo direction (R1): open a two-page signed PDF, delete the signature page, Save As to a
+    // new copy, edit and Save in place (caches unsigned for the copy's revision), confirm an
+    // annotation-only Undo keeps the cache, then Undo the deletion back to the signed revision.
+    // Saving must refuse instead of silently overwriting the copy.
+    let (docs, store) = root("r1-undo-signed");
+    let source = docs.join("signed.pdf");
+    let copy = docs.join("copy.pdf");
+    signature_field(&source, true);
+    let original = fs::read(&source).unwrap();
+    let catalog = engine::read_pdf_catalog(&source).unwrap();
+    assert_eq!(catalog.is_signed, Some(true));
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    edits.note_opened_signature(catalog.is_signed);
+    let (revision, pages) = marked(&source, &mut edits, true);
+    edits.save(Some(&copy), &revision, &pages).unwrap();
+    assert!(!edits.dirty());
+
+    let copy_rev = engine::file_revision(&copy).unwrap();
+    let copy_pages = boxes(&copy);
+    edits
+        .highlight(
+            0,
+            copy_pages[0],
+            &[[30., 80., 200., 80., 30., 50., 200., 50.]],
+        )
+        .unwrap();
+    edits.save(None, &copy_rev, &copy_pages).unwrap();
+    assert!(!edits.dirty());
+
+    // Annotation-only Undo leaves the cached unsigned revision intact.
+    let copy_rev = engine::file_revision(&copy).unwrap();
+    let copy_pages = boxes(&copy);
+    edits
+        .highlight(
+            0,
+            copy_pages[0],
+            &[[30., 60., 200., 60., 30., 40., 200., 40.]],
+        )
+        .unwrap();
+    edits
+        .highlight(
+            0,
+            copy_pages[0],
+            &[[30., 40., 200., 40., 30., 20., 200., 20.]],
+        )
+        .unwrap();
+    assert!(edits.undo());
+    let jobs = watch_jobs(&mut || {
+        edits.save(None, &copy_rev, &copy_pages).unwrap();
+    });
+    assert_eq!(
+        jobs,
+        vec!["pdf-operation saveMutations"],
+        "annotation-only undo must keep the unsigned cache: {jobs:?}"
+    );
+
+    // Undo the remaining highlights, then Undo the page deletion back to the signed revision.
+    let copy_before = fs::read(&copy).unwrap();
+    let current_path = |edits: &PilotEdit| {
+        edits
+            .working()
+            .map_or_else(|| copy.clone(), |lease| lease.path.clone())
+    };
+    while boxes(&current_path(&edits)).len() != 2 {
+        assert!(edits.undo());
+    }
+    let restored = current_path(&edits);
+    let restored_rev = engine::file_revision(&restored).unwrap();
+    let restored_pages = boxes(&restored);
+    assert_eq!(restored_pages.len(), 2);
+    assert_eq!(
+        edits
+            .save(None, &restored_rev, &restored_pages)
+            .unwrap_err()
+            .code,
+        "save-as"
+    );
+    assert_eq!(fs::read(&copy).unwrap(), copy_before);
+    assert_eq!(fs::read(&source).unwrap(), original);
+    edits.retire(false).unwrap();
+
+    // Redo direction (R1): highlight on r1, Rotate to r2, Undo back to r1 (still dirty with the
+    // highlight so Save caches unsigned for r1 without clearing the Redo stack), then Redo back to
+    // r2. Redo must clear the cached proof so Save checks r2 again instead of skipping the check.
+    let (docs, store) = root("r1-redo-clears-cache");
+    let source = docs.join("plain.pdf");
+    plain(&source, false);
+    let catalog = engine::read_pdf_catalog(&source).unwrap();
+    assert_eq!(catalog.is_signed, Some(false));
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    edits.note_opened_signature(catalog.is_signed);
+    let rev = engine::file_revision(&source).unwrap();
+    let pages = boxes(&source);
+    edits
+        .import(PilotEdit::read_annotations(&source).unwrap(), &rev)
+        .unwrap();
+    edits.highlight(0, pages[0], &MARK).unwrap();
+    let op = super::PageOp::Rotate {
+        pages: vec![0],
+        angle: 90,
+    };
+    let ticket = edits.begin_pages(op, &rev, pages).unwrap();
+    edits.finish_pages(ticket.run()).unwrap();
+    assert!(edits.undo());
+    let base_path = edits
+        .working()
+        .map_or_else(|| source.clone(), |lease| lease.path.clone());
+    let base_rev = engine::file_revision(&base_path).unwrap();
+    let base_pages = boxes(&base_path);
+    edits.save(None, &base_rev, &base_pages).unwrap();
+    assert!(edits.redo());
+    let redone = working(&edits);
+    let redone_rev = engine::file_revision(&redone).unwrap();
+    let redone_pages = boxes(&redone);
+    let jobs = watch_jobs(&mut || {
+        edits.save(None, &redone_rev, &redone_pages).unwrap();
+    });
+    assert!(
+        jobs.iter().any(|job| job == "pdf-operation conformance"),
+        "redo across file revisions must clear cached unsigned proof and re-check: {jobs:?}"
+    );
+    edits.retire(false).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn save_as_onto_externally_signed_renamed_original_ignores_cached_unsigned_proof() {
+    use std::io::Write;
+
+    let (docs, store) = root("r2-save-as-renamed-signed");
+    let source = docs.join("book.pdf");
+    let moved = docs.join("book-renamed.pdf");
+    plain(&source, false);
+    let catalog = engine::read_pdf_catalog(&source).unwrap();
+    assert_eq!(catalog.is_signed, Some(false));
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    edits.note_opened_signature(catalog.is_signed);
+    let rev = engine::file_revision(&source).unwrap();
+    let pages = boxes(&source);
+    edits
+        .import(PilotEdit::read_annotations(&source).unwrap(), &rev)
+        .unwrap();
+
+    // A page edit advances the cached unsigned proof to the new revision.
+    let op = super::PageOp::Rotate {
+        pages: vec![0],
+        angle: 90,
+    };
+    let ticket = edits.begin_pages(op, &rev, pages).unwrap();
+    edits.finish_pages(ticket.run()).unwrap();
+    let current = working(&edits);
+    let current_rev = engine::file_revision(&current).unwrap();
+    let current_pages = boxes(&current);
+
+    // Another program signs the original file in place (same file identity) and renames it.
+    let signed_bytes = signed_sample();
+    {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&source)
+            .unwrap();
+        file.write_all(&signed_bytes).unwrap();
+        file.sync_all().unwrap();
+    }
+    fs::rename(&source, &moved).unwrap();
+
+    // Save As over the renamed original must check the target itself and refuse.
+    let error = edits
+        .save(Some(&moved), &current_rev, &current_pages)
+        .unwrap_err();
+    assert_eq!(error.code, "signed-original");
+    assert_eq!(fs::read(&moved).unwrap(), signed_bytes);
+    assert!(edits.dirty());
     edits.retire(false).unwrap();
 }
 

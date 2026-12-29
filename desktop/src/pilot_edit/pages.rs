@@ -932,9 +932,7 @@ impl PageTicket {
             .map_err(store_error)?
         {
             MutationResult::Committed(committed) => {
-                if matches!(op, PageOp::Insert { .. }) {
-                    document.note_inserted_signature(output_signed);
-                }
+                document.advance_unsigned(expected.unwrap_or(1), committed.id, output_signed);
                 kept.extend([expected.unwrap_or(1), committed.id]);
                 document.keep_revisions(directory, kept);
                 let target = match op.pages() {

@@ -48,6 +48,7 @@ pub(crate) trait SourcePdfPageOpsExt<S: ByteSource>: Sized {
         bytes: S,
         len: u64,
         include_bookmarks: bool,
+        check_signature: bool,
     ) -> Result<(Self, Option<bool>)>;
 
     fn open_for_annotations_tolerant(
@@ -447,6 +448,7 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
         bytes: S,
         len: u64,
         include_bookmarks: bool,
+        check_signature: bool,
     ) -> Result<(Self, Option<bool>)> {
         let (parts, is_signed) = {
             let (reader, index) = open_append_base_index(&bytes, len)?;
@@ -498,8 +500,14 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
                 }
             }
             target.load_subgraph_stopping_at_pages(seeds)?;
-            let is_signed = crate::conformance::signature_only_in(&mut target).ok();
-            (target.into_parts(), is_signed)
+            let parts = target.into_parts();
+            let is_signed = if check_signature {
+                let mut signature_target = TargetedLoader::new(&reader, &index);
+                crate::conformance::signature_only_in(&mut signature_target).ok()
+            } else {
+                None
+            };
+            (parts, is_signed)
         };
         Ok((
             SourcePdf::from_targeted_parts_pub(parts, bytes, len),

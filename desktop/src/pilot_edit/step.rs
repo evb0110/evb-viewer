@@ -271,7 +271,9 @@ impl StepTicket {
                 StoreError::Damaged(_) => unavailable(),
                 error => store_error(error),
             })? {
-            RestoreResult::Committed(_) => {}
+            RestoreResult::Committed(_) => {
+                shared.clear_unsigned();
+            }
             RestoreResult::Stale { .. } | RestoreResult::Conflict => return Err(unavailable()),
         }
         // The side left outlives the store's change of current revision.

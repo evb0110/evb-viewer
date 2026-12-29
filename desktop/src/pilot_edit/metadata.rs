@@ -24,7 +24,10 @@ pub(super) fn read_cancellable(
     let stopped = || stop.stopped();
     let report =
         engine::run_cancellable(&[path], &scratch, catalog_job(), &stopped, |_, _| {})?.report;
-    Ok((from_report(&report, total)?, report["data"]["isSigned"].as_bool()))
+    Ok((
+        from_report(&report, total)?,
+        report["data"]["isSigned"].as_bool(),
+    ))
 }
 
 pub(super) fn catalog_job() -> Value {
