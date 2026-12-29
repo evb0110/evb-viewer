@@ -160,14 +160,18 @@ impl Destination {
                 "This app is still writing the file",
             ));
         }
+        // Reject an already-known source before reading its bytes.
+        let would_replace = |input: &&Path| {
+            lease::lookup_key(input) == lease::lookup_key(&path)
+                || (path.symlink_metadata().is_ok() && is_source(input, &path))
+        };
+        if inputs.iter().any(would_replace) {
+            return Err(fsio::invalid("The output cannot replace its source"));
+        }
         // A file that appears after this look is not approved, so nobody checks it.
         let before = witness::choice(&path)?;
         drill::point("export-chosen")?;
-        let would_replace = |input: &&Path| {
-            lease::lookup_key(input) == lease::lookup_key(&path)
-                || (before.is_some() && is_source(input, &path))
-        };
-        if inputs.iter().any(would_replace) {
+        if before.is_some() && inputs.iter().any(|input| is_source(input, &path)) {
             return Err(fsio::invalid("The output cannot replace its source"));
         }
         Ok(Self { path, before })
@@ -464,7 +468,13 @@ impl Entry {
             before: chosen
                 .and_then(|chosen| chosen.split(' ').next())
                 .map(str::to_owned),
-            approved: chosen.and_then(witness::content_fact).map(str::to_owned),
+            // Read here where the choice did not, before the export is made, as it can take long.
+            approved: chosen.and_then(|chosen| match witness::content_fact(chosen) {
+                Some(content) => Some(content.to_owned()),
+                None => witness::approved_content(&target.path, chosen)
+                    .ok()
+                    .flatten(),
+            }),
             target: target.path,
             temp,
             backup,

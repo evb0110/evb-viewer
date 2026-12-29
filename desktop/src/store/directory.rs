@@ -1537,6 +1537,10 @@ impl DocumentDirectory {
             .is_some_and(|own| lease::lookup_key(Path::new(own)) == lease::lookup_key(path))
     }
 
+    pub(crate) fn knows_original(&self, target: &Path) -> bool {
+        self.is_destination(target) && self.original().is_some()
+    }
+
     /// Completes the version a Save As may replace with its content, unless `target` is the document's own
     /// file, whose bytes it knows whenever they changed. Reads the whole file.
     pub fn approve(
@@ -1544,7 +1548,7 @@ impl DocumentDirectory {
         target: &Path,
         expected: publication::Expected,
     ) -> io::Result<publication::Expected> {
-        if self.is_destination(target) && self.original().is_some() {
+        if self.knows_original(target) {
             use publication::Expected;
             let Some(version) = expected.version() else {
                 return Ok(expected);

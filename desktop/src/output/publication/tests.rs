@@ -2663,6 +2663,73 @@ fn a_chosen_file_whose_change_time_alone_moved_is_replaced() {
     assert!(!b.path("book (original).pdf").exists());
 }
 
+/// R1: A block rewritten during the first read with size and mtime restored must not be approved;
+/// Export keeps the rewritten file as a backup beside the export.
+#[test]
+fn an_export_keeps_backup_when_block_rewritten_during_first_read_with_restored_mtime() {
+    let b = Batch::new();
+    let path = b.path("book.docx");
+    fs::write(&path, b"approved").unwrap();
+    let target = path.clone();
+    let mut done = false;
+    testing::on("whole-read", move || {
+        if !std::mem::replace(&mut done, true) {
+            change_unseen(&target, b"other's!")?;
+            testing::sync_file(witness::path_stat(&target)?.unwrap());
+        }
+        Ok(())
+    });
+    let chosen = b.select("book.docx");
+    let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+    testing::clear();
+    assert!(
+        matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported),
+        "expected Kept, got {result:?}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"complete");
+    assert_eq!(
+        fs::read(b.path("book (original).docx")).unwrap(),
+        b"other's!"
+    );
+}
+
+/// R3: A transient read failure at choice falls back to metadata approval; a later good read in
+/// Entry::reserve still completes Export cleanly without keeping a backup.
+#[test]
+fn an_export_succeeds_after_failed_first_read_when_later_read_succeeds() {
+    let b = Batch::new();
+    let path = b.path("book.docx");
+    fs::write(&path, b"approved").unwrap();
+    let mut failed = false;
+    testing::on("whole-read", move || {
+        if !std::mem::replace(&mut failed, true) {
+            return Err(io::Error::other(drill::Forced));
+        }
+        Ok(())
+    });
+    let chosen = b.select("book.docx");
+    let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+    testing::clear();
+    assert!(result.is_ok(), "unexpected failure: {result:?}");
+    assert_eq!(fs::read(&path).unwrap(), b"complete");
+    assert!(!b.path("book (original).docx").exists());
+}
+
+/// R2: Selecting an export target that equals its source refuses without reading the target bytes.
+#[test]
+fn selecting_source_as_export_target_reads_zero_bytes() {
+    let b = Batch::new();
+    let path = b.path("book.pdf");
+    fs::write(&path, b"approved").unwrap();
+    testing::take_read();
+    let Err(err) = Destination::select(&path, &[path.as_path()], &b.store) else {
+        panic!("expected InvalidInput refusal");
+    };
+    let read = testing::take_read();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(read, 0);
+}
+
 /// Another program writes to the new name before the export is done: that is no success, and its file stays.
 #[test]
 fn an_export_replaced_before_it_is_done_is_no_success() {

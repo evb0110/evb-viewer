@@ -1987,11 +1987,15 @@ fn a_change_after_the_comparison_is_not_taken_for_the_compared_file() {
 }
 
 /// Save As over an existing file keeps the lasting change-time shortcut (one read before
-/// replacement, same as main); when only the change time moved after choice, it falls back
-/// to comparing bytes (+2 target reads) instead of refusing.
+/// replacement, same as main); when only the change time moved after choice or is unavailable,
+/// it falls back to comparing bytes instead of refusing.
 #[test]
 fn save_as_over_existing_keeps_lasting_shortcut_and_allows_moved_change_time() {
-    for moved_ctime in [false, true] {
+    for (case, moved_ctime, missing_ctime) in [
+        ("unmoved", false, false),
+        ("moved-ctime", true, false),
+        ("missing-ctime", false, true),
+    ] {
         hooks::let_time_pass();
         let fixture = Fixture::new("save-as-read-count");
         let book = fixture.file("Book.pdf", ORIGINAL);
@@ -1999,6 +2003,9 @@ fn save_as_over_existing_keeps_lasting_shortcut_and_allows_moved_change_time() {
         let mut doc = fixture.open_from(&book);
         let staged_len = append(&mut doc, EDIT_A).length;
         let target_len = EXTERNAL.len() as u64;
+        if missing_ctime {
+            hooks::on("change-time", || Err(io::Error::other(drill::Forced)));
+        }
         let has_lasting = witness::Seen::at_path(&target)
             .unwrap()
             .and_then(witness::Seen::lasting)
@@ -2007,16 +2014,8 @@ fn save_as_over_existing_keeps_lasting_shortcut_and_allows_moved_change_time() {
         hooks::take_read();
         let chosen = witness::choice(&target).unwrap().unwrap();
         if moved_ctime {
-            let mtime = fs::metadata(&target).unwrap().modified().unwrap();
-            let before = witness::approval(&target).unwrap();
-            while witness::approval(&target).unwrap() == before {
-                fs::OpenOptions::new()
-                    .write(true)
-                    .open(&target)
-                    .unwrap()
-                    .set_modified(mtime)
-                    .unwrap();
-            }
+            // Moves the reported change time once away from the stamp while keeping it steady for later reads.
+            hooks::stop_clock();
         }
         let result = doc.save(SaveOptions {
             expected: doc.state().current.map(|current| current.id),
@@ -2032,16 +2031,109 @@ fn save_as_over_existing_keeps_lasting_shortcut_and_allows_moved_change_time() {
             ..
         }) = result
         else {
-            panic!("moved_ctime={moved_ctime}: {result:?}");
+            panic!("{case}: {result:?}");
         };
         assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
-        let expected_reads = if has_lasting && !moved_ctime {
+        if missing_ctime {
+            // Without change time (same as main): target read 5x (1x choice + 2x holds_choice + 2x settle_displaced);
+            // the newly written staged file is also verified without a change-time stamp (7x staged_len).
+            assert_eq!(read, 7 * staged_len + 5 * target_len, "{case}");
+        } else if has_lasting && !moved_ctime {
             // 1x choice + 0x with_content + 0x is_at (Stamped shortcut) + 1x check_staged + 2x settle_displaced.
-            staged_len + 3 * target_len
+            assert_eq!(read, staged_len + 3 * target_len, "{case}");
         } else {
-            // Shortcut missed or unavailable: +2x target_len in holds_choice before replacement.
-            staged_len + 5 * target_len
-        };
-        assert_eq!(read, expected_reads, "moved_ctime={moved_ctime}");
+            // Shortcut missed (moved ctime): 1x choice + 2x holds_choice + 1x check_staged + 2x settle_displaced.
+            assert_eq!(read, staged_len + 5 * target_len, "{case}");
+        }
     }
+}
+
+/// R1: Another writer rewrites a block in place during the first read at choice, preserving size
+/// and restoring mtime (advancing ctime). Save As must conflict and keep the rewritten target intact.
+#[test]
+fn save_as_conflicts_when_block_rewritten_during_first_read_with_restored_mtime() {
+    hooks::let_time_pass();
+    let fixture = Fixture::new("save-as-r1-rewritten-during-choice");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let target = fixture.file("Copy.pdf", EXTERNAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+
+    let rewritten = std::rc::Rc::new(std::cell::RefCell::new(None::<Vec<u8>>));
+    let written_out = rewritten.clone();
+    let target_hook = target.clone();
+    hooks::on("whole-read", move || {
+        if written_out.borrow().is_none() {
+            let bytes = change_in_place(&target_hook)?;
+            hooks::sync_file(witness::path_stat(&target_hook)?.unwrap());
+            *written_out.borrow_mut() = Some(bytes);
+        }
+        Ok(())
+    });
+    let chosen = witness::choice(&target).unwrap().unwrap();
+    assert!(
+        witness::content_fact(&chosen).is_none(),
+        "disturbed first read must not bind content: {chosen}"
+    );
+    let result = doc.save(SaveOptions {
+        expected: doc.state().current.map(|current| current.id),
+        save_as: Some(&target),
+        save_as_expected: Expected::Version(chosen),
+        ..SaveOptions::default()
+    });
+    hooks::clear();
+
+    assert!(
+        matches!(result, Ok(SaveResult::Conflict { .. })),
+        "expected Conflict, got {result:?}"
+    );
+    assert_eq!(
+        fs::read(&target).unwrap(),
+        rewritten.borrow().clone().unwrap()
+    );
+    assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+}
+
+/// R3: A transient read failure during choice falls back to the metadata approval, so a later good
+/// read under the unchanged trustworthy stamp still completes Save As.
+#[test]
+fn save_as_succeeds_after_failed_first_read_when_later_read_succeeds() {
+    hooks::let_time_pass();
+    let fixture = Fixture::new("save-as-r3-failed-first-read");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let target = fixture.file("Copy.pdf", EXTERNAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+
+    let mut failed = false;
+    hooks::on("whole-read", move || {
+        if !std::mem::replace(&mut failed, true) {
+            return Err(io::Error::other(drill::Forced));
+        }
+        Ok(())
+    });
+    let chosen = witness::choice(&target).unwrap().unwrap();
+    assert!(
+        witness::content_fact(&chosen).is_none(),
+        "failed first read must fall back to approval alone: {chosen}"
+    );
+    let result = doc.save(SaveOptions {
+        expected: doc.state().current.map(|current| current.id),
+        save_as: Some(&target),
+        save_as_expected: Expected::Version(chosen),
+        ..SaveOptions::default()
+    });
+    hooks::clear();
+
+    assert!(
+        matches!(
+            result,
+            Ok(SaveResult::Saved {
+                kept_original: None,
+                ..
+            })
+        ),
+        "expected Saved, got {result:?}"
+    );
+    assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
 }

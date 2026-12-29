@@ -2037,6 +2037,19 @@ impl PilotEdit {
         }
     }
 
+    /// Whether `path` is this document's own destination whose original bytes are already known.
+    pub fn knows_original(&self, path: &Path) -> bool {
+        let hold = self.document.hold();
+        match hold.as_ref() {
+            Some(doc) => doc.knows_original(path),
+            None => {
+                !self.document.unplaced.load(Ordering::Relaxed)
+                    && self.document.content.get().is_some()
+                    && store::lease::lookup_key(&self.source) == store::lease::lookup_key(path)
+            }
+        }
+    }
+
     /// What was read of the file as it opened, if that was `version`.
     pub fn opened_content(&self, version: &str) -> Option<OpenedContent> {
         // The metadata fact leads each kind of version.

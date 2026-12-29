@@ -720,23 +720,28 @@ fn tells_last_change(approval: &str) -> bool {
         .is_some_and(|(_, changed)| changed != UNKNOWN)
 }
 
-/// The version of `path` as a reader just chose it: its metadata and content, plus a lasting
-/// approval shortcut when the file stayed undisturbed and lasting. Can read the whole file.
+/// The version of `path` as a reader just chose it: its metadata and content when the read stayed
+/// steady (plus the lasting approval shortcut), or its approval alone when the read was disturbed
+/// or failed. Where the approval tells no change time, content decides as before. Can read the whole file.
 pub fn choice(path: &Path) -> io::Result<Option<String>> {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(before) = approval(path)? else {
+        return Ok(None);
     };
-    let before = stat(&file)?;
-    let seen = Seen::at(&file, &before);
-    let content = content_of_file(&mut file, before.size)?;
-    let steady = seen.admits(&file) && approval(path)?.as_deref() == Some(seen.approval());
-    let head = seen
-        .lasting()
-        .filter(|_| steady)
-        .unwrap_or_else(|| before.fact());
-    Ok(Some(format!("{head} {content}")))
+    if !tells_last_change(&before) {
+        return file_witness(path, true);
+    }
+    let steady = (|| -> io::Result<Option<String>> {
+        let mut file = File::open(path)?;
+        let st = stat(&file)?;
+        let seen = Seen::at(&file, &st);
+        if seen.approval() != before {
+            return Ok(None);
+        }
+        let content = content_of_file(&mut file, st.size)?;
+        let ok = seen.admits(&file) && approval(path)?.as_deref() == Some(before.as_str());
+        Ok(ok.then(|| format!("{} {content}", seen.lasting().unwrap_or_else(|| st.fact()))))
+    })();
+    Ok(Some(steady.ok().flatten().unwrap_or(before)))
 }
 
 /// A sync client can move the change time on every probe, even after the
@@ -781,6 +786,19 @@ pub fn came_since(path: &Path, closed: std::time::SystemTime) -> bool {
         .into_iter()
         .flatten()
         .any(|time| time > closed && time <= now)
+}
+
+/// The content of the file a reader approved by `approval`; `None` where it is another one by now, or changes
+/// while it is read. Reads the whole file.
+pub fn approved_content(path: &Path, approved: &str) -> io::Result<Option<String>> {
+    let mut file = File::open(path)?;
+    let found = approval_of_file(&file)?;
+    if !proves_unchanged(&found, approved) {
+        return Ok(None);
+    }
+    let length = file.metadata()?.len();
+    let content = content_of_file(&mut file, length)?;
+    Ok((approval_of_file(&file)? == found).then_some(content))
 }
 
 #[cfg(not(windows))]
