@@ -43,7 +43,7 @@ pub struct Installed {
     /// The metadata fact of the staged copy.
     staged: String,
     stamp: replace::Stamp,
-    /// Only an observation already lasting before a successful content comparison can survive this Save.
+    /// The local swap stamp or the stamp checked against the revision.
     pub(super) verified: Option<String>,
     /// The approval of the file when its content was last compared and equal. Where it tells no last change, it
     /// proves nothing later, and the content is compared each time.
@@ -54,21 +54,27 @@ impl Installed {
     /// The witness of the file while it holds what the Save approved. Reads it where the time of its last change
     /// moved or is not told, and where the move into place gave it another time or id.
     pub fn witness(&mut self) -> Option<String> {
-        let found = witness::approval(&self.destination).ok().flatten()?;
-        let fact = witness::approved_fact(&found)?;
+        let seen = witness::Seen::at_path(&self.destination, true)
+            .ok()
+            .flatten()?;
+        let found = seen.approval();
+        let fact = seen.fact();
         let is_compared = self
             .compared
             .as_deref()
-            .is_some_and(|compared| witness::proves_unchanged(compared, &found));
-        if is_compared || (fact == self.staged && self.stamp.proves(&found)) {
-            return Some(fact.into());
+            .is_some_and(|compared| witness::proves_unchanged(compared, found));
+        if is_compared || (fact == self.staged && self.stamp.proves(found)) {
+            let fact = fact.to_owned();
+            self.verified = seen.lasting();
+            return Some(fact);
         }
         self.compare().ok().flatten()
     }
 
     /// The fact of the file if it holds the bytes of the revision and nothing changes it meanwhile.
     fn compare(&mut self) -> io::Result<Option<String>> {
-        let lasting = witness::Seen::at_path(&self.destination)?.and_then(witness::Seen::lasting);
+        let lasting =
+            witness::Seen::at_path(&self.destination, true)?.and_then(witness::Seen::lasting);
         let compared = witness::read_approved(&self.destination, |file, length| {
             drill::point("installed-compare")?;
             let is_same =
@@ -121,7 +127,7 @@ impl Expected {
         }
     }
 
-    /// At replacement, even matching file numbers cannot overrule known bytes.
+    /// At replacement an exact local stamp can stand for the bytes. File numbers alone cannot.
     fn is_at(
         &self,
         destination: &Path,
@@ -129,7 +135,7 @@ impl Expected {
         verified: &mut Option<String>,
     ) -> io::Result<bool> {
         if let Some(stamp) = verified.as_deref()
-            && witness::is_approved(destination, Some(stamp))?
+            && witness::Seen::at_path(destination, true)?.is_some_and(|now| now.proves(stamp))
         {
             return Ok(true);
         }
@@ -149,7 +155,7 @@ impl Expected {
             return Ok(false);
         }
         // One read proves the bytes if the file was already lasting when that read began.
-        if witness::Seen::at_path(destination)?
+        if witness::Seen::at_path(destination, false)?
             .and_then(witness::Seen::lasting)
             .is_some()
         {
@@ -298,7 +304,7 @@ pub fn with_content(destination: &Path, expected: Expected) -> io::Result<Expect
         if !is_approved()? {
             return Ok(expected);
         }
-        let stamp = witness::Seen::at_path(destination)?.and_then(witness::Seen::lasting);
+        let stamp = witness::Seen::at_path(destination, false)?.and_then(witness::Seen::lasting);
         let length = fs::metadata(destination)?.len();
         let content = witness::content_of_path(destination, length)?;
         // The bytes just read are the approved ones only if nothing changed the file meanwhile.

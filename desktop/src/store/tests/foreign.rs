@@ -4,7 +4,7 @@
 use super::super::publication::{Destination, Expected};
 use super::*;
 
-/// Changes `path` in place and puts its time back. No metadata the store compares tells.
+/// Changes `path` in place and puts its time back. Only the change time can tell.
 fn change_in_place(path: &Path) -> io::Result<Vec<u8>> {
     use std::io::Write;
     let fact = witness::path_fact(path)?;
@@ -71,6 +71,7 @@ fn a_save_keeps_a_change_no_metadata_shows() {
             let book = fixture.file("Book.pdf", ORIGINAL);
             let mut doc = fixture.open_from(&book);
             append(&mut doc, EDIT_A);
+            hooks::stop_clock(); // A different change time even on a coarse test clock.
             match point {
                 None => drop(change_in_place(&book).unwrap()),
                 Some(point) => change_at(point, &book),
@@ -184,7 +185,7 @@ fn a_described_version_is_judged_by_its_bytes() {
 
 #[test]
 fn a_later_save_compares_with_the_last_saved_version() {
-    for foreign in [true, false] {
+    for (foreign, restart) in [(true, false), (true, true), (false, true)] {
         let fixture = Fixture::new("unseen-later");
         let book = fixture.file("Book.pdf", ORIGINAL);
         let mut doc = fixture.open_from(&book);
@@ -195,10 +196,14 @@ fn a_later_save_compares_with_the_last_saved_version() {
         doc.retain(&[]).unwrap();
         if foreign {
             change_in_place(&book).unwrap();
+            hooks::stop_clock();
         }
-        drop(doc);
-        let mut doc = fixture.reopen();
+        if restart {
+            drop(doc);
+            doc = fixture.reopen();
+        }
         let result = save(&mut doc);
+        hooks::clear();
         if foreign {
             // The saved revision still proves the previous content.
             assert!(matches!(result, SaveResult::Conflict { .. }), "{result:?}");
@@ -334,9 +339,8 @@ fn save_as_refuses_a_file_changed_right_after_the_dialog() {
         let mut doc = fixture.open_from(&book);
         append(&mut doc, EDIT_A);
         let approved = witness::approval(&target).unwrap();
-        // Systems stamp the change with a clock that ticks every few milliseconds.
-        std::thread::sleep(Duration::from_millis(50));
         if foreign {
+            hooks::stop_clock();
             change_in_place(&target).unwrap();
         }
         let result = doc.save(SaveOptions {
@@ -346,6 +350,7 @@ fn save_as_refuses_a_file_changed_right_after_the_dialog() {
             ..SaveOptions::default()
         });
         assert_ne!(witness::approval(&target).unwrap(), approved);
+        hooks::clear();
         if foreign {
             assert!(matches!(
                 result,
@@ -790,9 +795,9 @@ fn a_change_while_a_start_reads_the_new_file_is_no_save() {
     }
 }
 
-/// An outside write in the same clock tick as our swap shares its stamp even much later.
+/// A rewrite in the tick of our swap shares its stamp. Only the displaced bytes tell.
 #[test]
-fn a_second_save_refuses_an_outside_write_in_the_tick_of_the_first_swap() {
+fn a_second_save_keeps_an_outside_write_in_the_tick_of_the_first_swap() {
     let fixture = Fixture::new("same-tick");
     let book = fixture.file("Book.pdf", ORIGINAL);
     let mut doc = fixture.open_from(&book);
@@ -803,48 +808,42 @@ fn a_second_save_refuses_an_outside_write_in_the_tick_of_the_first_swap() {
     });
     assert_saved(&save(&mut doc));
     let other = change_in_place(&book).unwrap();
-    hooks::let_time_pass();
     append(&mut doc, EDIT_B);
     let result = save(&mut doc);
     hooks::clear();
-    assert!(matches!(result, SaveResult::Conflict { .. }), "{result:?}");
-    assert_eq!(fs::read(&book).unwrap(), other);
-    assert_eq!(fixture.beside(), ["Book.pdf"]);
+    assert_kept(&result, "Book (original).pdf", &other);
+    assert_eq!(
+        fs::read(&book).unwrap(),
+        concat(&[ORIGINAL, EDIT_A, EDIT_B])
+    );
 }
 
 #[test]
-fn a_save_nothing_disturbs_does_not_read_the_new_file() {
+fn unchanged_saves_read_only_the_staged_bytes_before_replacement() {
     for exchange in [true, false] {
-        hooks::let_time_pass();
-        let fixture = Fixture::new("no-extra-read");
-        let book = fixture.file("Book.pdf", ORIGINAL);
-        let mut doc = fixture.open_from(&book);
-        let local = doc.snapshot().baseline_approval().is_some();
-        for edit in [EDIT_A, EDIT_B] {
-            let previous = doc.state().current.map_or(0, |revision| revision.length);
-            let length = append(&mut doc, edit).length;
-            if !exchange {
-                no_exchange();
+        for aged in [true, false] {
+            let fixture = Fixture::new("no-extra-read");
+            let book = fixture.file("Book.pdf", ORIGINAL);
+            if aged {
+                hooks::let_time_pass();
             }
-            if local {
-                hooks::on("s3-staged", || {
-                    eprintln!("Before check: {}", hooks::take_read());
-                    Ok(())
-                });
+            hooks::slow_clock();
+            let mut doc = fixture.open_from(&book);
+            for edit in [EDIT_A, EDIT_B, EDIT_A] {
+                let length = append(&mut doc, edit).length;
+                if !exchange {
+                    no_exchange();
+                }
                 hooks::on("s4-checked", move || {
-                    // Opening proof covers the first Save. The next compares the previous revision once.
-                    let read = hooks::take_read();
-                    eprintln!("Save compared {read} bytes for {length} staged bytes");
-                    assert_eq!(read, length + previous);
+                    assert_eq!(hooks::take_read(), length);
                     Ok(())
                 });
+                hooks::on("installed-compare", || panic!("the new file is read"));
+                hooks::take_read();
+                assert_saved(&save(&mut doc));
             }
-            hooks::on("installed-compare", || panic!("the new file is read"));
-            hooks::take_read();
-            assert_saved(&save(&mut doc));
-            eprintln!("After check: {}", hooks::take_read());
+            hooks::clear();
         }
-        hooks::clear();
     }
 }
 
@@ -914,6 +913,7 @@ fn save_as_over_the_open_file_keeps_a_change_no_metadata_shows() {
     let mut doc = fixture.open_from(&book);
     append(&mut doc, EDIT_A);
     change_in_place(&book).unwrap();
+    hooks::stop_clock();
     let expected = Expected::Version(witness::approval(&book).unwrap().unwrap());
     let result = doc.save(SaveOptions {
         expected: doc.state().current.map(|current| current.id),
@@ -921,6 +921,7 @@ fn save_as_over_the_open_file_keeps_a_change_no_metadata_shows() {
         save_as_expected: expected,
         ..SaveOptions::default()
     });
+    hooks::clear();
     // Choosing the same name cannot approve a change to the opened bytes.
     assert!(matches!(result.unwrap(), SaveResult::Conflict { .. }));
     assert_eq!(fs::read(&book).unwrap(), changed(ORIGINAL));
@@ -1478,8 +1479,7 @@ fn a_save_names_the_bytes_it_published() {
 }
 
 /// A start after a crash goes without a read only where the look that approved the file proves that nothing
-/// changed it since. A volume without file ids, a file changed just before that look, and one changed between
-/// it and the commit prove nothing.
+/// changed it since. A missing id or a change before the commit still requires reading the file.
 #[test]
 fn a_look_that_proves_nothing_costs_a_start_one_read() {
     let mut outcomes = Vec::new();
@@ -1504,8 +1504,7 @@ fn a_look_that_proves_nothing_costs_a_start_one_read() {
             let mut is_done = false;
             hooks::on("commit", move || {
                 if !std::mem::replace(&mut is_done, true) {
-                    // Into another step of the clock.
-                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    hooks::stop_clock();
                     change_in_place(&path)?;
                 }
                 Ok(())
@@ -1527,7 +1526,7 @@ fn a_look_that_proves_nothing_costs_a_start_one_read() {
         [
             ("proven", 0, true),
             ("no id", 1, true),
-            ("just changed", 1, true),
+            ("just changed", 0, true),
             ("changed before the commit", 1, false),
         ]
     );
@@ -1968,11 +1967,10 @@ fn a_change_after_the_comparison_is_not_taken_for_the_compared_file() {
         let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
         file.set_modified(later).unwrap();
         drop(file);
-        let look = witness::Seen::at_path(&path).unwrap().unwrap();
+        let look = witness::Seen::at_path(&path, false).unwrap().unwrap();
         let fact = look.fact().to_owned();
         let lasting = look.lasting().filter(|_| has_look);
-        // Into another step of the clock.
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        hooks::stop_clock();
         change_in_place(&path).unwrap();
         doc.rebaseline_seen(fact, lasting).unwrap();
         drop(doc);

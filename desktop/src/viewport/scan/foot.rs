@@ -1090,7 +1090,6 @@ impl Viewer {
         if self.scan.rail.needs_review_only == review {
             return;
         }
-        self.scan_consume_auto_switch();
         self.scan.rail.needs_review_only = review;
         self.scan.rail.followed_page = 0;
         self.record(json!({"event": "scan-rail-filter", "needsReviewOnly": review}));
@@ -1160,7 +1159,6 @@ impl Viewer {
         displayed: &DisplayedRunScope,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.scan_consume_auto_switch();
         self.scan_commit_active_numbers(cx);
         if self.scan_run_in_progress(cx) || self.scan_loading(cx) {
             return false;
@@ -1216,10 +1214,6 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // Keep the switch in the toolbar and the stage in the workspace in lockstep on the frame
-        // the initial preview settles.
-        self.scan_maybe_auto_switch_to_cleaned(cx);
-
         let settings = &cx.global::<Settings>().active;
         let (strings, scale, dark) = (settings.strings.clone(), settings.scale(), settings.dark);
         let palette = ui::contrast::palette(dark);
@@ -1281,10 +1275,10 @@ impl Viewer {
             .toolbar_focus
             .get_or_insert_with(|| ToolbarFocus::new(cx))
             .clone();
-        let effective_view_mode = if self.scan_showing_original_with(preserve_original_quality) {
+        let effective_view_mode = if self.scan_showing_original(cx) {
             PreviewViewMode::Original
         } else {
-            self.scan.preview_view_mode
+            PreviewViewMode::Cleaned
         };
         let selected_view_ix = usize::from(effective_view_mode == PreviewViewMode::Cleaned);
 
@@ -1878,8 +1872,6 @@ impl Viewer {
                     SharedString::from(format!("{comparison_label}: {current_label}"));
                 let toggle_popover = view_popover.clone();
                 let key_toggle_popover = view_popover.clone();
-                let consume_viewer = cx.entity();
-                let key_consume_viewer = cx.entity();
                 let trigger = div()
                     .id("scan-preview-view-compact")
                     .debug_selector(|| "scan-preview-view-compact".into())
@@ -1904,11 +1896,6 @@ impl Viewer {
                     .control_states(theme.bar, is_open)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |_, window, cx| {
-                        let opening = !toggle_popover.read(cx).is_open();
-                        if opening {
-                            consume_viewer
-                                .update(cx, |viewer, _| viewer.scan_consume_auto_switch());
-                        }
                         toggle_popover.update(cx, |pop, cx| pop.toggle(window, cx));
                     })
                     .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -1921,8 +1908,6 @@ impl Viewer {
                         {
                             cx.stop_propagation();
                             window.prevent_default();
-                            key_consume_viewer
-                                .update(cx, |viewer, _| viewer.scan_consume_auto_switch());
                             key_toggle_popover.update(cx, |pop, cx| pop.open(window, cx));
                         }
                     })

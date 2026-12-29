@@ -351,15 +351,22 @@ fn a_deleted_recent_file_in_an_empty_readable_folder_leaves_the_list_while_missi
         start.recent() == [in_offline.clone()]
     });
 
-    // File under a missing subfolder of an empty folder (absent mount): stays in Recent.
+    // File under a missing subfolder of an empty folder: treated as an absent mount on Unix
+    // (stays in Recent), while Windows `is_gone` intentionally skips the empty-folder check.
     start
         .view
         .update(|_, cx| open_recent(in_offline.clone(), cx));
-    start.until("open queue finishes", |start| {
-        start.view.read(|cx| crate::application::pending(cx) == 0)
-    });
-    crate::workspace::session::history::drain_recent_for_test(cx);
-    assert_eq!(start.recent(), [in_offline]);
+    if cfg!(windows) {
+        start.until("missing-subfolder file leaves recent on Windows", |start| {
+            start.recent().is_empty()
+        });
+    } else {
+        start.until("open queue finishes", |start| {
+            start.view.read(|cx| crate::application::pending(cx) == 0)
+        });
+        crate::workspace::session::history::drain_recent_for_test(cx);
+        assert_eq!(start.recent(), [in_offline]);
+    }
 }
 
 #[gpui::test]

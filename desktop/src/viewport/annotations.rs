@@ -1159,6 +1159,8 @@ impl Viewer {
         #[cfg(test)]
         PLACEMENTS.set(0);
         #[cfg(test)]
+        INK_MASKS.with(|masks| masks.borrow_mut().clear());
+        #[cfg(test)]
         self.painted_resize_handles.borrow_mut().clear();
         let Some(doc) = &self.document else {
             return Vec::new();
@@ -1307,16 +1309,14 @@ impl Viewer {
                 .ink_thickness as f32
                 * placed.scale();
             if let Some(ink) = color(Some(&Value::String(ink.into())), opacity as f32) {
-                let clips = doc.text.painted_bounds(stroke.page_index as usize + 1);
-                for &bounds in clips {
-                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                        for path in &stroke.paths {
-                            let points: Vec<Point<Pixels>> =
-                                path.iter().map(|p| placed.window(*p)).collect();
-                            ink_path(window, &points, width, ink)
-                        }
-                    });
-                }
+                let bounds = placement.bounds;
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    for path in &stroke.paths {
+                        let points: Vec<Point<Pixels>> =
+                            path.iter().map(|p| placed.window(*p)).collect();
+                        ink_path(window, &points, width, ink)
+                    }
+                });
             }
         }
         if let Some([surround, ring]) = self.pen_ring(cx) {
@@ -1346,6 +1346,8 @@ pub(super) fn color(value: Option<&Value>, alpha: f32) -> Option<Hsla> {
 #[cfg(test)]
 thread_local! {
     pub(super) static PLACEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static INK_MASKS: std::cell::RefCell<Vec<Bounds<Pixels>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 struct Placed {
@@ -1497,6 +1499,8 @@ fn polygon(points: &[Point<Pixels>], width: Option<f32>, closed: bool) -> Option
 /// Freehand ink, with the round ends and joins its saved PDF appearance has.
 fn ink_path(window: &mut Window, points: &[Point<Pixels>], width: f32, color: Hsla) {
     if let Some(path) = ink_outline(points, width) {
+        #[cfg(test)]
+        INK_MASKS.with(|masks| masks.borrow_mut().push(window.content_mask().bounds));
         window.paint_path(path, color);
     }
 }
@@ -1685,10 +1689,15 @@ fn paint_entity(
         let mut paint = |path: Option<gpui::Path>, ink: Hsla, extent| {
             if let Some(path) = path {
                 if bands.is_none() {
+                    #[cfg(test)]
+                    INK_MASKS.with(|masks| masks.borrow_mut().push(window.content_mask().bounds));
                     window.paint_path(path, ink);
                     painted = true;
                 } else {
                     painted |= paint_bands(window, bands, extent, |window| {
+                        #[cfg(test)]
+                        INK_MASKS
+                            .with(|masks| masks.borrow_mut().push(window.content_mask().bounds));
                         window.paint_path(path.clone(), ink)
                     });
                 }

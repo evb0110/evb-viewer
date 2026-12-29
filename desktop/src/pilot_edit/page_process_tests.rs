@@ -7447,7 +7447,7 @@ fn recover_with_metadata_only(exchanged: bool, delete: bool) {
         &store,
         Name::File("book.pdf"),
         None,
-        Init::Opened(&doc.source, fact.clone()),
+        Init::Opened(&doc.source, fact.clone(), None),
     )
     .unwrap();
     *doc.edits.document.hold() = Some(directory);
