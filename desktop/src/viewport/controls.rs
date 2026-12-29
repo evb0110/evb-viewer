@@ -1125,6 +1125,7 @@ impl Viewer {
             save_failed: self
                 .shared()
                 .is_some_and(|shared| shared.read(cx).save_failed()),
+            save_needs_name: !kept && self.save_picks_a_file(cx),
             exporting_docx: self.exporting_docx(),
             target_pages: self.rail.selection.pages.len(),
             total_pages: self.pages().len(),

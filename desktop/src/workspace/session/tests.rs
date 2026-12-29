@@ -21197,3 +21197,105 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
     cx.update(runtime::shutdown);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn edited_picture_close_prompt_save_opens_save_dialog_and_keeps_tab_on_cancel(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::history::pages::PageMap;
+    use crate::pilot_edit::PilotEdit;
+
+    let root = crate::store::testing::scratch("picture-close-prompt-save");
+    let root = crate::store::fsio::resolve_destination(&root).unwrap();
+    let store = Store::open(&root.join("store")).unwrap();
+    let tiff = b"II*\x00tiff-picture-bytes";
+    let picture = root.join("scan.tiff");
+    std::fs::write(&picture, tiff).unwrap();
+    let blank = crate::whiteboard::build_blank_pdf(1);
+    let converted = root.join("converted.pdf");
+    std::fs::write(&converted, &blank).unwrap();
+
+    let mut edits = PilotEdit::viewed_picture(&store, &picture, &converted).unwrap();
+    let working = edits.working().unwrap().path.clone();
+    let revision = crate::engine::file_revision(&working).unwrap();
+    edits.import(Vec::new(), &revision).unwrap();
+    edits.apply_pages_for_test(PageMap::touch(1, &[0]).unwrap(), Vec::new());
+    let name = root.join("scan.pdf");
+
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Settings>().active.optimize_pdf_on_save_as = false;
+        cx.global_mut::<Session>().profile = Some(root.clone());
+        let doc = document::recovered(name.clone(), edits, Default::default(), cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(working, page);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(doc.clone());
+        window::open(options, vec![seed], None, cx);
+        doc
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| *workspaces(cx).last().unwrap());
+    let (tab_id, viewer) = handle
+        .update(cx, |w, _, _| {
+            let tab = &w.agent_tabs().1[0];
+            (tab.0.clone(), tab.3.clone())
+        })
+        .unwrap();
+
+    // Closing an edited picture prompts; choosing Save opens the Save dialog, and Cancel keeps the tab and edits without a red error.
+    handle
+        .update(cx, |w, window, cx| w.close_tab(&tab_id, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    cx.simulate_keystrokes(handle.window(), "down enter");
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|proposed| {
+        assert_eq!(proposed, root);
+        None
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(workspaces(cx).len(), 1);
+        assert!(shared.read(cx).dirty() && shared.read(cx).requires_save_as);
+        assert!(!shared.read(cx).save_failed());
+        assert!(!viewer.read(cx).has_editor_feedback_for_test());
+    });
+    assert!(!name.exists());
+    assert_eq!(std::fs::read(&picture).unwrap(), tiff);
+
+    // Choosing Save in the close prompt and picking scan.pdf writes the PDF and closes the tab.
+    handle
+        .update(cx, |w, window, cx| w.close_tab(&tab_id, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    cx.simulate_keystrokes(handle.window(), "down enter");
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(name.clone()));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&name).unwrap(), blank);
+    assert_eq!(std::fs::read(&picture).unwrap(), tiff);
+    handle
+        .update(cx, |w, _, cx| {
+            let tabs = w.agent_tabs().1;
+            assert!(!tabs.iter().any(|t| *t.0 == tab_id));
+            assert!(tabs.iter().all(|t| t.3.read(cx).shared().is_none()));
+        })
+        .unwrap();
+
+    std::fs::remove_dir_all(root).unwrap();
+}

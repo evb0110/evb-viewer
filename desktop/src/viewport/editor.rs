@@ -2247,14 +2247,13 @@ impl Viewer {
     /// Whether `save` can open the file picker, as far as that is known before the store is asked.
     pub(super) fn save_picks_a_file(&self, cx: &gpui::App) -> bool {
         self.retained_output()
-            || self.shared().is_some_and(|shared| {
-                let shared = shared.read(cx);
-                shared.edits.as_ref().is_some_and(PilotEdit::unplaced)
-            })
+            || self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).save_needs_name())
     }
 
     /// The `save` command: the edits into the current destination through the store. A document with no
-    /// destination a plain Save may write (a protected signed original) goes to Save As.
+    /// destination a plain Save may write (a protected signed original or an opened picture) goes to Save As.
     pub(super) fn save(&mut self, cx: &mut Context<Self>) {
         self.save_with_receipt(None, cx);
     }
@@ -2265,21 +2264,13 @@ impl Viewer {
         receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
-        if self.retained_output() {
-            self.save_as_with_receipt(receipt, cx);
-            return;
-        }
-        let (repair, unplaced) = self.shared().map_or((false, false), |shared| {
-            let shared = shared.read(cx);
-            let edits = shared.edits.as_ref();
-            (
-                shared
-                    .failed_save
-                    .is_some_and(|failure| failure.kind == SaveKind::Repair),
-                edits.is_some_and(PilotEdit::unplaced),
-            )
+        let repair = self.shared().is_some_and(|shared| {
+            shared
+                .read(cx)
+                .failed_save
+                .is_some_and(|failure| failure.kind == SaveKind::Repair)
         });
-        if unplaced {
+        if self.save_picks_a_file(cx) {
             // It has no place of its own that a Save could write to.
             self.save_as_with_receipt(receipt, cx);
         } else if repair {

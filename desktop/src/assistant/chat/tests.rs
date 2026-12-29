@@ -1616,16 +1616,16 @@ fn a_message_sent_while_a_turn_runs_steers_it_in_order() {
                 (Role::Assistant, "…"),
                 (Role::Notice, "Interrupted"),
                 (Role::User, "second"),
-                (Role::Assistant, "…"),
                 (Role::User, "third"),
                 (Role::Assistant, "…"),
             ],
             "{driver:?}"
         );
-        // Each steer reaches the provider as its own turn, after the interrupt.
+        // Ordinary waiting steers with the same context reach the provider
+        // together in order as one turn, while staying separate chat bubbles.
         assert_eq!(
             rig.last(&key),
-            "Bound to alpha.pdf (1 tab); you said: third",
+            "Bound to alpha.pdf (1 tab); you said: second\n\nthird",
             "{driver:?}"
         );
         let records = rig.records();
@@ -1634,7 +1634,7 @@ fn a_message_sent_while_a_turn_runs_steers_it_in_order() {
             Driver::Claude => noted(&records, "user"),
             Driver::Pi => noted(&records, "prompt"),
         };
-        assert_eq!(sends.len(), 3, "{driver:?}");
+        assert_eq!(sends.len(), 2, "{driver:?}");
         if driver == Driver::Codex {
             let order: Vec<&str> = records
                 .iter()
@@ -1649,12 +1649,140 @@ fn a_message_sent_while_a_turn_runs_steers_it_in_order() {
                     "turn/interrupt",
                     "turn/start",
                     "turn/start",
-                    "turn/start",
-                    "turn/start"
                 ]
             );
         }
     }
+}
+
+#[test]
+fn waiting_save_and_correction_combine_into_one_turn_for_all_drivers() {
+    for driver in Driver::ALL {
+        let mut rig = rig("");
+        let key = rig.key(driver.id(), "tab-a");
+        let inst = instance(driver.id(), driver);
+        let guard = rig.guard("tab-a");
+        rig.chats
+            .send(&key, &inst, 1, guard.clone(), say("[slow] first", None))
+            .unwrap();
+        streaming(&mut rig, &key);
+        rig.chats
+            .send(&key, &inst, 1, guard.clone(), say("Save this PDF", None))
+            .unwrap();
+        rig.chats
+            .send(
+                &key,
+                &inst,
+                1,
+                guard.clone(),
+                say("Wait, do not save", None),
+            )
+            .unwrap();
+        rig.chats
+            .send(&key, &inst, 1, guard, say("Drop this one", None))
+            .unwrap();
+
+        let entries = rig.chats.get(&key).unwrap().queued_entries();
+        assert_eq!(entries.len(), 3, "{driver:?}");
+        let drop_id = entries[2].0;
+        let cancelled = rig.chats.cancel_queued(&key, drop_id).unwrap();
+        assert_eq!(cancelled.text, "Drop this one", "{driver:?}");
+        assert_eq!(
+            rig.chats.get(&key).unwrap().queued(),
+            ["Save this PDF", "Wait, do not save"],
+            "{driver:?}"
+        );
+
+        rig.pump(|c| {
+            c.get(&key)
+                .is_some_and(|c| c.queued().is_empty() && !c.busy())
+        });
+        let chat = rig.chats.get(&key).unwrap();
+        let roles: Vec<(Role, &str)> = chat
+            .messages
+            .iter()
+            .map(|m| {
+                (
+                    m.role.clone(),
+                    if m.role == Role::Assistant {
+                        "…"
+                    } else {
+                        m.text.as_str()
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                (Role::User, "[slow] first"),
+                (Role::Assistant, "…"),
+                (Role::Notice, "Interrupted"),
+                (Role::User, "Save this PDF"),
+                (Role::User, "Wait, do not save"),
+                (Role::Assistant, "…"),
+            ],
+            "{driver:?}"
+        );
+        assert_eq!(
+            rig.last(&key),
+            "Bound to alpha.pdf (1 tab); you said: Save this PDF\n\nWait, do not save",
+            "{driver:?}"
+        );
+        let records = rig.records();
+        let sends = match driver {
+            Driver::Codex => noted(&records, "turn/start"),
+            Driver::Claude => noted(&records, "user"),
+            Driver::Pi => noted(&records, "prompt"),
+        };
+        assert_eq!(sends.len(), 2, "{driver:?}");
+        rig.chats.shutdown();
+    }
+
+    // Neighbouring steers stay separate when images, model settings, window,
+    // provider instance, or save permission differ.
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let inst = instance("codex", Driver::Codex);
+    let mut alt_inst = inst.clone();
+    alt_inst.launch_args = Some("--extra".into());
+    let guard = rig.guard("tab-a");
+    let mut with_image = say("with image", Some("model-b".into()));
+    with_image.images.push(png());
+    let mut preset = say("Preset workflow", Some("model-b".into()));
+    preset.shown = "Preset".into();
+    preset.leave_unsaved = true;
+    let convo = rig.chats.open(&key, Driver::Codex);
+    convo.status = Status::Stopping;
+    for (i, w, out) in [
+        (&inst, 1, say("plain one", None)),
+        (&inst, 1, say("plain two", None)),
+        (&inst, 1, say("other model", Some("model-b".into()))),
+        (&inst, 2, say("other window", Some("model-b".into()))),
+        (&alt_inst, 2, say("other instance", Some("model-b".into()))),
+        (&alt_inst, 2, with_image),
+        (&alt_inst, 2, say("after image", Some("model-b".into()))),
+        (&alt_inst, 2, preset),
+    ] {
+        rig.chats.send(&key, i, w, guard.clone(), out).unwrap();
+    }
+    rig.chats.open(&key, Driver::Codex).status = Status::Idle;
+    let mut batches = Vec::new();
+    while let Some(q) = rig.chats.take_ready_queued(&key) {
+        batches.push((q.outgoing.text, q.shown.len()));
+    }
+    assert_eq!(
+        batches,
+        vec![
+            ("plain one\n\nplain two".into(), 2),
+            ("other model".into(), 1),
+            ("other window".into(), 1),
+            ("other instance".into(), 1),
+            ("with image".into(), 1),
+            ("after image".into(), 1),
+            ("Preset workflow".into(), 1),
+        ]
+    );
 }
 
 #[test]

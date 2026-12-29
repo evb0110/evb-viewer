@@ -310,6 +310,8 @@ pub struct Focus {
     /// A Save of this document runs, perhaps from a linked view; editing goes on.
     pub saving: bool,
     pub save_failed: bool,
+    /// Plain Save opens Save As even when clean (unplaced document or opened picture).
+    pub save_needs_name: bool,
     /// The text review is open (A25).
     pub review: bool,
     /// The scan cleanup workspace stands in for the pages (A22): reader commands wait.
@@ -867,7 +869,9 @@ impl Action {
             Reader(SaveAs) => (focus.pdf, editing && !focus.saving),
             Reader(Save) => (
                 focus.pdf,
-                editing && (focus.dirty || focus.save_failed) && !focus.saving,
+                editing
+                    && (focus.dirty || focus.save_failed || focus.save_needs_name)
+                    && !focus.saving,
             ),
             // M18: a page operation joins the history and waits for a Save, OCR or another one.
             Reader(Crop) | EqualizePageSizes | InsertPagesBefore | InsertPagesAfter => {
