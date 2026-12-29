@@ -239,6 +239,14 @@ pub struct SharedDocument {
     unprotected_copy_ok: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReopenAction {
+    Same,
+    Reload,
+    Busy { saving: bool },
+    Conflict,
+}
+
 /// A picture a view is placing. The view owns the lease; the document keeps the picture as it is
 /// placed now, so that the recovery record holds it.
 struct Picture {
@@ -815,6 +823,30 @@ impl SharedDocument {
             Some(own) => own.same_document(grant),
             None => self.joins(grant),
         }
+    }
+
+    /// Decides what reopening a file that already belongs to this document should do.
+    pub(crate) fn reopen_action(
+        &self,
+        grant: &Grant,
+        digests: Option<&session::Digests>,
+        view_unsaved: bool,
+        view_busy: bool,
+    ) -> ReopenAction {
+        if !self.changed_on_disk(grant) || self.matches_content(digests) {
+            return ReopenAction::Same;
+        }
+        // The document's own running Save stays silent; it checks the file itself.
+        if self.saving {
+            return ReopenAction::Busy { saving: true };
+        }
+        if self.unsaved() || view_unsaved {
+            return ReopenAction::Conflict;
+        }
+        if self.runs_a_job() || view_busy {
+            return ReopenAction::Busy { saving: false };
+        }
+        ReopenAction::Reload
     }
 
     // Save retires the old grant and installs the published version instead.

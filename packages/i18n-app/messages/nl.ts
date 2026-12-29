@@ -2970,6 +2970,7 @@ export default {
             djvuComponentsRequired:
                 'Deze DjVu-index bewaart zijn pagina’s in aparte bestanden. Open hem opnieuw en selecteer de index samen met de bestanden ernaast.',
             changedWhileOpening: 'Het bestand is gewijzigd terwijl het werd geopend. Open het opnieuw.',
+            changedWhileBusy: 'Het bestand op schijf is nieuwer. Dit tabblad toont nog de oudere pagina’s terwijl de taak loopt.',
             replacedAfterExtract: 'Een ander bestand heeft nu de naam van de geëxtraheerde PDF. Het is niet geopend.',
             extractedUnchecked: 'De geëxtraheerde PDF is geschreven, maar kon niet worden gecontroleerd. Het bestand is niet geopend.',
             invalid: 'Het bestand is beschadigd of geen ondersteund document.',

@@ -2966,6 +2966,8 @@ export default {
             djvuComponentsRequired:
                 'Questo indice DjVu conserva le pagine in file separati. Aprilo di nuovo e seleziona l’indice insieme ai file che si trovano accanto.',
             changedWhileOpening: 'Il file è cambiato durante l’apertura. Aprilo di nuovo.',
+            changedWhileBusy:
+                'Il file sul disco è più recente. Questa scheda mostra ancora le pagine precedenti mentre l’operazione è in corso.',
             replacedAfterExtract: 'Un altro file ha ora il nome del PDF estratto. Non è stato aperto.',
             extractedUnchecked: 'Il PDF estratto è stato scritto, ma non è stato possibile verificarlo. Non è stato aperto.',
             invalid: 'Il file è danneggiato o non è un documento supportato.',

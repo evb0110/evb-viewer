@@ -2998,6 +2998,8 @@ export default {
             djvuComponentsRequired:
                 'Dieser DjVu-Index speichert seine Seiten in separaten Dateien. Öffnen Sie ihn erneut und wählen Sie den Index zusammen mit den Dateien daneben aus.',
             changedWhileOpening: 'Die Datei wurde während des Öffnens geändert. Öffnen Sie sie erneut.',
+            changedWhileBusy:
+                'Die Datei auf dem Datenträger ist neuer. Dieser Tab zeigt während des laufenden Vorgangs weiterhin die älteren Seiten.',
             replacedAfterExtract: 'Eine andere Datei trägt inzwischen den Namen des extrahierten PDFs. Es wurde nicht geöffnet.',
             extractedUnchecked: 'Das extrahierte PDF wurde geschrieben, konnte aber nicht überprüft werden. Es wurde nicht geöffnet.',
             invalid: 'Die Datei ist beschädigt oder kein unterstütztes Dokument.',

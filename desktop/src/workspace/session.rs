@@ -1960,32 +1960,56 @@ fn present_checked(
             .unwrap_or(false)
     });
     // Check the whole linked document before a dirty split can request a
-    // separate disk view. A draft in any pane keeps all its views together.
-    let mut changed = Vec::new();
-    let mut equal = Vec::new();
+    // separate disk view. A draft or running task in any pane keeps all its views together.
+    let mut matched = Vec::new();
     for window in workspaces(cx) {
         let Ok(workspace) = window.read(cx) else {
             continue;
         };
         for (tab, pane, _, viewer) in workspace.agent_tabs().1 {
-            if let Some(owner) = viewer.read(cx).shared() {
-                let doc = owner.read(cx);
-                if doc.shows(opened.grant()) && doc.changed_on_disk(opened.grant()) {
-                    let preferred = Some(window) == handle && target_pane.as_ref() == Some(pane);
-                    let dirty = viewer.read(cx).shows_unsaved(cx) || doc.unsaved();
-                    let entry = (window, tab.clone(), viewer.clone(), preferred, dirty);
-                    if doc.matches_content(digests.as_ref()) {
-                        equal.push(entry);
-                    } else {
-                        changed.push(entry);
-                    }
+            let v = viewer.read(cx);
+            if let Some(owner) = v.shared()
+                && owner.read(cx).shows(opened.grant())
+            {
+                let preferred = Some(window) == handle && target_pane.as_ref() == Some(pane);
+                matched.push((
+                    window,
+                    tab.clone(),
+                    viewer.clone(),
+                    owner.clone(),
+                    preferred,
+                    v.shows_unsaved(cx),
+                    v.busy_for_reopen(cx),
+                ));
+            }
+        }
+    }
+    let mut changed = Vec::new();
+    let mut equal = Vec::new();
+    for (window, tab, viewer, owner, preferred, view_unsaved, view_busy) in &matched {
+        let any_unsaved = matched.iter().any(|e| &e.3 == owner && e.5);
+        let any_busy = matched.iter().any(|e| &e.3 == owner && e.6);
+        let doc = owner.read(cx);
+        match doc.reopen_action(opened.grant(), digests.as_ref(), any_unsaved, any_busy) {
+            super::document::ReopenAction::Same => {
+                if doc.changed_on_disk(opened.grant()) {
+                    equal.push(viewer.clone());
                 }
             }
+            action => changed.push((
+                *window,
+                tab.clone(),
+                viewer.clone(),
+                *preferred,
+                *view_unsaved,
+                *view_busy,
+                action,
+            )),
         }
     }
     // Classify all linked views before updating their shared grant.
     if let Some((content, _)) = &digests {
-        for (_, _, view, ..) in &equal {
+        for view in &equal {
             view.update(cx, |v, cx| {
                 v.shared()
                     .unwrap()
@@ -1995,38 +2019,52 @@ fn present_checked(
         }
     }
     if !changed.is_empty() {
-        changed.sort_by_key(|entry| (!entry.4, !entry.3));
-        let (window, tab, viewer, _, dirty) = changed[0].clone();
-        if dirty {
-            viewer.update(cx, Viewer::disk_conflict);
-        } else if !changed
-            .iter()
-            .any(|entry| entry.2.read(cx).is_eviction_protected(cx))
-        {
-            let mut ready = opened;
-            for (_, _, view, ..) in &changed {
-                view.update(cx, |v, cx| {
-                    v.release_cold(cx);
-                    v.resume_with(Some((ready.for_view(), digests.as_ref())), cx);
-                });
+        changed.sort_by_key(|entry| {
+            let rank = match entry.6 {
+                super::document::ReopenAction::Conflict => 0u8,
+                super::document::ReopenAction::Busy { saving: false } => 1,
+                super::document::ReopenAction::Busy { saving: true } => 2,
+                super::document::ReopenAction::Reload => 3,
+                super::document::ReopenAction::Same => 4,
+            };
+            (rank, !entry.4, !entry.5, !entry.3)
+        });
+        let (window, tab, viewer, _, _, _, action) = changed[0].clone();
+        match action {
+            super::document::ReopenAction::Conflict => {
+                viewer.update(cx, Viewer::disk_conflict);
             }
-            // A targeted open is also a new view when the refreshed document
-            // was only open in another pane. Use that same admitted reader.
-            if let (Some(handle), Some(pane)) = (handle, target_pane.as_deref()) {
-                let _ = handle.update(cx, |workspace, window, cx| {
-                    if !workspace.reveal_in_pane(pane, ready.grant(), false, window, cx) {
-                        workspace.open_document(
-                            ready.for_view(),
-                            false,
-                            new_tab,
-                            Some(pane),
-                            window,
-                            cx,
-                        );
-                        activate_if_inactive(window);
-                    }
-                });
-                return;
+            super::document::ReopenAction::Busy { saving: false } => {
+                viewer.update(cx, Viewer::disk_changed_while_busy);
+            }
+            super::document::ReopenAction::Busy { saving: true }
+            | super::document::ReopenAction::Same => {}
+            super::document::ReopenAction::Reload => {
+                let mut ready = opened;
+                for (_, _, view, ..) in &changed {
+                    view.update(cx, |v, cx| {
+                        v.release_cold(cx);
+                        v.resume_with(Some((ready.for_view(), digests.as_ref())), cx);
+                    });
+                }
+                // A targeted open is also a new view when the refreshed document
+                // was only open in another pane. Use that same admitted reader.
+                if let (Some(handle), Some(pane)) = (handle, target_pane.as_deref()) {
+                    let _ = handle.update(cx, |workspace, window, cx| {
+                        if !workspace.reveal_in_pane(pane, ready.grant(), false, window, cx) {
+                            workspace.open_document(
+                                ready.for_view(),
+                                false,
+                                new_tab,
+                                Some(pane),
+                                window,
+                                cx,
+                            );
+                            activate_if_inactive(window);
+                        }
+                    });
+                    return;
+                }
             }
         }
         let _ = window.update(cx, |w, window, cx| {

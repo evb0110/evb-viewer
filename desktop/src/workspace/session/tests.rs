@@ -6153,6 +6153,153 @@ fn opening_a_rewritten_busy_file_does_not_fail_a_save(cx: &mut gpui::TestAppCont
     assert_eq!(front_document(handle, &mut view).1, owner);
     assert!(view.read(|cx| owner.read(cx).saving));
     assert!(!view.read(|cx| owner.read(cx).save_failed()));
+    handle
+        .update(&mut view, |w, _, cx| {
+            let viewer = w.active_viewer().unwrap();
+            assert!(
+                viewer
+                    .read(cx)
+                    .collect_toasts("active", viewer, cx)
+                    .is_empty(),
+                "document's own running Save must stay silent"
+            );
+        })
+        .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn opening_a_rewritten_file_while_task_runs_warns_then_shows_usual_notice(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (root, handle, mut view) = window_of("open-busy-task", &["book.pdf"], cx);
+    let owner = front_document(handle, &mut view).1;
+    view.update(|_, cx| {
+        owner.update(cx, |doc, cx| {
+            doc.paging = true;
+            cx.notify();
+        })
+    });
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n% revised edition\n").unwrap();
+    present_path(&path, None, &mut view);
+    assert_eq!(front_document(handle, &mut view).1, owner);
+
+    // While the task runs, the reader sees the warning that the file on disk is newer
+    // and this tab still shows the older pages.
+    let busy_title = view.read(|cx| {
+        cx.global::<crate::shell::settings::Settings>()
+            .active
+            .strings
+            .text("errors.file.changedWhileBusy")
+            .to_owned()
+    });
+    let file_changed_title = view.read(|cx| {
+        cx.global::<crate::shell::settings::Settings>()
+            .active
+            .strings
+            .text("errors.save.fileChanged")
+            .to_owned()
+    });
+    handle
+        .update(&mut view, |w, window, cx| {
+            let viewer = w.active_viewer().unwrap();
+            let toasts = viewer.read(cx).collect_toasts("active", viewer, cx);
+            assert_eq!(toasts.len(), 1);
+            assert_eq!(toasts[0].tone, crate::ui::toast::ToastTone::Warning);
+            assert_eq!(toasts[0].title.as_ref(), busy_title);
+            assert!(toasts[0].actions.is_empty());
+            // Dismissing the warning while the task still runs must not swallow the
+            // usual notice once the task finishes.
+            if let Some(on_dismiss) = toasts[0].on_dismiss.as_ref() {
+                on_dismiss(window, cx);
+            }
+        })
+        .unwrap();
+
+    // As soon as the task ends, the usual notice with Save As appears.
+    view.update(|_, cx| {
+        owner.update(cx, |doc, cx| {
+            doc.paging = false;
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    handle
+        .update(&mut view, |w, _, cx| {
+            let viewer = w.active_viewer().unwrap();
+            let toasts = viewer.read(cx).collect_toasts("active", viewer, cx);
+            assert_eq!(toasts.len(), 1);
+            assert_eq!(toasts[0].tone, crate::ui::toast::ToastTone::Error);
+            assert_eq!(toasts[0].title.as_ref(), file_changed_title);
+            assert!(
+                toasts[0]
+                    .actions
+                    .iter()
+                    .any(|a| a.id.as_ref() == "save-refusal-as")
+            );
+        })
+        .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn opening_a_rewritten_file_while_task_runs_keeps_unsaved_edits_when_task_ends(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (root, handle, mut view) = window_of("open-busy-unsaved", &["book.pdf"], cx);
+    let owner = front_document(handle, &mut view).1;
+    view.update(|_, cx| {
+        owner.update(cx, |doc, cx| {
+            doc.paging = true;
+            cx.notify();
+        });
+    });
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n% revised edition\n").unwrap();
+    present_path(&path, None, &mut view);
+
+    // Task completes and leaves unsaved work (e.g. OCR/review edits): unsaved work is
+    // kept and the notice tells the reader their changes are kept with Save As.
+    let original_changed_title = view.read(|cx| {
+        cx.global::<crate::shell::settings::Settings>()
+            .active
+            .strings
+            .text("errors.save.originalChanged")
+            .to_owned()
+    });
+    view.update(|_, cx| {
+        owner.update(cx, |doc, cx| {
+            doc.paging = false;
+            let page = crate::layout::PageBox {
+                view_box: [0., 0., 612., 792.],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            let mut note =
+                crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            note.text = "Unsaved edit".into();
+            doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    handle
+        .update(&mut view, |w, _, cx| {
+            let viewer = w.active_viewer().unwrap();
+            assert!(viewer.read(cx).shared().unwrap().read(cx).unsaved());
+            let toasts = viewer.read(cx).collect_toasts("active", viewer, cx);
+            assert_eq!(toasts.len(), 1);
+            assert_eq!(toasts[0].tone, crate::ui::toast::ToastTone::Error);
+            assert_eq!(toasts[0].title.as_ref(), original_changed_title);
+            assert!(
+                toasts[0]
+                    .actions
+                    .iter()
+                    .any(|a| a.id.as_ref() == "save-refusal-as")
+            );
+        })
+        .unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
 

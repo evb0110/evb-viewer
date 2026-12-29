@@ -930,26 +930,25 @@ impl Viewer {
         self.document.is_some() || self.tab.cold.is_some()
     }
 
-    /// Whether this tab must stay warm and cannot be released to cold (W22).
-    pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
-        self.unsaved(cx)
-            || self.editor.composing()
+    /// Whether this view is busy with UI or task work that prevents reloading its document.
+    pub(crate) fn busy_for_reopen(&self, cx: &gpui::App) -> bool {
+        self.editor.composing()
             || matches!(self.status, Status::Opening)
             || self.tab.reopening
             || self.exporting()
             || self.scan_open()
             || !self.accepts_input()
+            || crate::assistant::runtime::working(&self.tab.id, self, cx)
+    }
+
+    /// Whether this tab must stay warm and cannot be released to cold (W22).
+    pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
+        self.unsaved(cx)
+            || self.busy_for_reopen(cx)
             || self.shared().is_some_and(|shared| {
                 let doc = shared.read(cx);
-                doc.saving
-                    || doc.review.pending().is_some()
-                    || doc.paging
-                    || doc.correcting
-                    || doc.ocr.active()
-                    || doc.scan.detecting.is_some()
-                    || doc.scan.run.is_some()
+                doc.runs_a_job() || doc.review.pending().is_some()
             })
-            || crate::assistant::runtime::working(&self.tab.id, self, cx)
     }
 
     /// Releases this inactive tab's engine session and tile cache under W22,

@@ -3006,6 +3006,19 @@ impl Viewer {
         cx: &App,
     ) -> Option<ToastItem> {
         let notice = self.editor.feedback_state()?;
+        let busy_disk_change = notice.key() == "errors.file.changedWhileBusy";
+        let still_busy = busy_disk_change
+            && (self.busy_for_reopen(cx) || self.shared().is_some_and(|s| s.read(cx).runs_a_job()));
+        let effective_notice = if busy_disk_change && !still_busy {
+            if self.shows_unsaved(cx) || self.shared().is_some_and(|s| s.read(cx).unsaved()) {
+                NoticeText::Key("errors.save.originalChanged")
+            } else {
+                NoticeText::Key("errors.save.fileChanged")
+            }
+        } else {
+            notice.clone()
+        };
+        let notice = &effective_notice;
         let notice_key = Some(notice.key());
         let sticky_draft = self.editor.composing_sticky_note();
         if notice_key == Some("annotations.placeHint")
@@ -3035,7 +3048,9 @@ impl Viewer {
                     .dismissible(false),
             );
         }
-        let mut item = if matches!(
+        let mut item = if still_busy {
+            ToastItem::new(id, ToastTone::Warning, title).lifetime(ToastLifetime::Persistent)
+        } else if matches!(
             notice_key,
             Some("noteWindow.writeNote" | "pageOps.canceled")
         ) {
@@ -3161,18 +3176,23 @@ impl Viewer {
         }
         let dismiss_viewer = weak.clone();
         let expire_viewer = weak.clone();
+        let dismiss_clears = !still_busy;
         Some(
             item.on_dismiss(move |_, cx| {
                 let _ = dismiss_viewer.update(cx, |viewer, cx| {
                     let _ = viewer.take_failed_zoom(Some(FailedZoomReason::Memory));
-                    viewer.editor.feedback_key("");
+                    if dismiss_clears {
+                        viewer.editor.feedback_key("");
+                    }
                     cx.notify();
                 });
             })
             .on_expire(move |cx| {
                 let _ = expire_viewer.update(cx, |viewer, cx| {
                     let _ = viewer.take_failed_zoom(Some(FailedZoomReason::Memory));
-                    viewer.editor.feedback_key("");
+                    if dismiss_clears {
+                        viewer.editor.feedback_key("");
+                    }
                     cx.notify();
                 });
             }),

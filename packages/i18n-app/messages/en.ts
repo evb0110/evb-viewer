@@ -2923,6 +2923,7 @@ export default {
             djvuComponentsRequired:
                 'This DjVu index keeps its pages in separate files. Open it again and select the index together with the files next to it.',
             changedWhileOpening: 'The file changed while it was being opened. Open it again.',
+            changedWhileBusy: 'The file on disk is newer. This tab still shows the older pages while the task runs.',
             replacedAfterExtract: 'Another file has taken the name of the extracted PDF. It was not opened.',
             extractedUnchecked: 'The extracted PDF was written, but it could not be checked. It was not opened.',
             invalid: 'The file is damaged or is not a supported document.',
