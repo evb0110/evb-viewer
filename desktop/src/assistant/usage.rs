@@ -34,19 +34,28 @@ pub struct State {
 impl State {
     /// The settings fields, with the contract's patterns.
     pub fn from_settings(data: &Value) -> Self {
-        let pattern = |key: &str, ok: fn(&str) -> bool| {
-            data[key].as_str().filter(|s| ok(s)).map(str::to_owned)
+        let digits = |b: &[u8]| b.iter().all(u8::is_ascii_digit);
+        let pattern = |key: &str, ok: fn(&[u8], fn(&[u8]) -> bool) -> bool| {
+            data[key]
+                .as_str()
+                .filter(|s| ok(s.as_bytes(), digits))
+                .map(str::to_owned)
         };
         Self {
             enabled: data["usageCountEnabled"].as_bool().unwrap_or(true),
-            day: pattern("usageCountLastSentDay", |s| {
-                s.len() == 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-'
+            day: pattern("usageCountLastSentDay", |b, digits| {
+                b.len() == 10
+                    && digits(&b[0..4])
+                    && b[4] == b'-'
+                    && digits(&b[5..7])
+                    && b[7] == b'-'
+                    && digits(&b[8..10])
             }),
-            week: pattern("usageCountLastSentWeek", |s| {
-                s.len() == 8 && &s[4..6] == "-W"
+            week: pattern("usageCountLastSentWeek", |b, digits| {
+                b.len() == 8 && digits(&b[0..4]) && &b[4..6] == b"-W" && digits(&b[6..8])
             }),
-            month: pattern("usageCountLastSentMonth", |s| {
-                s.len() == 7 && s.as_bytes()[4] == b'-'
+            month: pattern("usageCountLastSentMonth", |b, digits| {
+                b.len() == 7 && digits(&b[0..4]) && b[4] == b'-' && digits(&b[5..7])
             }),
         }
     }
@@ -523,6 +532,25 @@ mod tests {
         assert_eq!(week_key(at("2027-01-01", 0)), "2026-W53");
         assert_eq!(day_key(at("2024-02-29", 86_399)), "2024-02-29");
         assert_eq!(month_key(at("2026-12-20", 0)), "2026-12");
+
+        for damaged in ["202éW12", "2026-é1", "abcd-Wef"] {
+            let state = State::from_settings(&json!({
+                "usageCountLastSentDay": "2026-ab-20",
+                "usageCountLastSentWeek": damaged,
+                "usageCountLastSentMonth": "2026-ab",
+            }));
+            assert_eq!(state.day, None);
+            assert_eq!(state.week, None);
+            assert_eq!(state.month, None);
+        }
+        let valid = State::from_settings(&json!({
+            "usageCountLastSentDay": "2026-12-20",
+            "usageCountLastSentWeek": "2026-W51",
+            "usageCountLastSentMonth": "2026-12",
+        }));
+        assert_eq!(valid.day.as_deref(), Some("2026-12-20"));
+        assert_eq!(valid.week.as_deref(), Some("2026-W51"));
+        assert_eq!(valid.month.as_deref(), Some("2026-12"));
     }
 
     #[test]

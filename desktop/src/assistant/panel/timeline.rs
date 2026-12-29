@@ -467,19 +467,26 @@ pub(super) fn copy_message_at(owner: &DocumentTab, index: usize, cx: &mut App) {
                 .map_or_else(|| message.text.clone(), |notice| notice.render(&strings))
         });
     if let Some(content) = content {
-        copy_transcript_text(owner, CopiedTarget::Message(index), content, cx);
+        copy_transcript_text(
+            owner,
+            CopiedTarget::Message(key.instance, index),
+            content,
+            cx,
+        );
     }
 }
 
 pub(super) fn render_markdown(
     owner: &DocumentTab,
+    instance: &str,
     message_index: usize,
     body: &str,
-    copied: Option<CopiedTarget>,
+    copied: Option<&CopiedTarget>,
     cx: &App,
 ) -> AnyElement {
     render_markdown_block(
         owner,
+        instance,
         message_index,
         0,
         SharedString::from(body.to_owned()),
@@ -489,24 +496,47 @@ pub(super) fn render_markdown(
     )
 }
 
+fn is_message_copied(copied: Option<&CopiedTarget>, instance: &str, message_index: usize) -> bool {
+    matches!(
+        copied,
+        Some(CopiedTarget::Message(inst, msg)) if inst == instance && *msg == message_index
+    )
+}
+
+fn copied_code_block(
+    copied: Option<&CopiedTarget>,
+    instance: &str,
+    message_index: usize,
+    block_index: usize,
+) -> Option<usize> {
+    match copied {
+        Some(CopiedTarget::Code(inst, msg, frag, block))
+            if inst == instance && *msg == message_index && *frag == block_index =>
+        {
+            Some(*block)
+        }
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_markdown_block(
     owner: &DocumentTab,
+    instance: &str,
     message_index: usize,
     block_index: usize,
     body: SharedString,
-    copied: Option<CopiedTarget>,
+    copied: Option<&CopiedTarget>,
     page_links: Option<crate::ui::PageLinks>,
     cx: &App,
 ) -> AnyElement {
-    let copied_block = match copied {
-        Some(CopiedTarget::Code(msg, block)) if msg == message_index => Some(block),
-        _ => None,
-    };
+    let copied_block = copied_code_block(copied, instance, message_index, block_index);
     let copy_owner = owner.clone();
+    let copy_instance = instance.to_owned();
     let on_copy: crate::ui::CodeCopyHandler = std::sync::Arc::new(move |block_key, code, cx| {
         copy_transcript_text(
             &copy_owner,
-            CopiedTarget::Code(message_index, block_key),
+            CopiedTarget::Code(copy_instance.clone(), message_index, block_index, block_key),
             code,
             cx,
         );
@@ -533,11 +563,13 @@ fn render_markdown_block(
 /// Renders an assistant message using its sealed `Arc<str>` blocks + active tail
 /// so streamed deltas and repaints never copy earlier paragraphs. Finished
 /// blocks reuse cached page-reference links; the active streaming tail stays raw.
+#[allow(clippy::too_many_arguments)]
 fn render_assistant_message(
     owner: &DocumentTab,
+    instance: &str,
     message_index: usize,
     message: &Message,
-    copied: Option<CopiedTarget>,
+    copied: Option<&CopiedTarget>,
     timeline_state: &Entity<TimelineState>,
     page_links: Option<crate::ui::PageLinks>,
     cx: &App,
@@ -560,6 +592,7 @@ fn render_assistant_message(
         if let Some(block) = committed.first() {
             return render_markdown_block(
                 owner,
+                instance,
                 message_index,
                 0,
                 committed_body(0, block),
@@ -571,6 +604,7 @@ fn render_assistant_message(
         let slice = tail.unwrap_or_else(|| Arc::from(""));
         return render_markdown_block(
             owner,
+            instance,
             message_index,
             0,
             SharedString::from(slice),
@@ -583,6 +617,7 @@ fn render_assistant_message(
     for (block_idx, block) in committed.iter().enumerate() {
         stack = stack.child(render_markdown_block(
             owner,
+            instance,
             message_index,
             block_idx,
             committed_body(block_idx, block),
@@ -594,6 +629,7 @@ fn render_assistant_message(
     if let Some(tail) = tail {
         stack = stack.child(render_markdown_block(
             owner,
+            instance,
             message_index,
             committed.len(),
             SharedString::from(tail),
@@ -700,7 +736,7 @@ pub(super) fn render_timeline(
     has_document: bool,
     file_name: Option<&str>,
     scroll: &ScrollHandle,
-    panel_copied: Option<CopiedTarget>,
+    panel_copied: Option<&CopiedTarget>,
     presets: Option<AnyElement>,
     strings: &Strings,
     theme: Theme,
@@ -794,8 +830,10 @@ pub(super) fn render_timeline(
             .as_ref()
             .and_then(|chats| chats.get(key))
     });
+    let instance = conversation_key.map_or("", |key| key.instance.as_str());
     render_timeline_contents(
         owner,
+        instance,
         target,
         has_document,
         file_name,
@@ -814,12 +852,13 @@ pub(super) fn render_timeline(
 #[allow(clippy::too_many_arguments)]
 fn render_timeline_contents(
     owner: &DocumentTab,
+    instance: &str,
     target: Option<Rc<Target>>,
     has_document: bool,
     file_name: Option<&str>,
     conversation: Option<&Conversation>,
     scroll: &ScrollHandle,
-    panel_copied: Option<CopiedTarget>,
+    panel_copied: Option<&CopiedTarget>,
     presets: Option<AnyElement>,
     timeline_state: &Entity<TimelineState>,
     page_links: Option<crate::ui::PageLinks>,
@@ -948,6 +987,7 @@ fn render_timeline_contents(
             );
             work::render_active_turn_work(
                 owner,
+                instance,
                 group_id,
                 label,
                 elapsed,
@@ -985,6 +1025,7 @@ fn render_timeline_contents(
                     let toggle_state = timeline_state.clone();
                     content = content.child(work::render_work_group(
                         owner,
+                        instance,
                         group_id,
                         items,
                         conversation.turn_outcomes.get(turn).copied(),
@@ -1200,7 +1241,7 @@ fn render_timeline_contents(
                         SharedString::from(label)
                     };
                     let can_copy = message.finalized && has_text;
-                    let is_copied = panel_copied == Some(CopiedTarget::Message(index));
+                    let is_copied = is_message_copied(panel_copied, instance, index);
                     let copy_icon = if is_copied { "ph:check" } else { "ph:copy" };
                     let copy_label = if is_copied {
                         strings.text("assistant.copyMessageCopied").to_owned()
@@ -1305,6 +1346,7 @@ fn render_timeline_contents(
                                 .min_w_0()
                                 .child(render_assistant_message(
                                     owner,
+                                    instance,
                                     index,
                                     message,
                                     panel_copied,
@@ -1681,7 +1723,7 @@ mod tests {
                 .global::<Assistant>()
                 .panels
                 .get(&self.owner)
-                .and_then(|p| p.copied);
+                .and_then(|p| p.copied.clone());
             let element = render_timeline(
                 &self.owner,
                 None,
@@ -1689,7 +1731,7 @@ mod tests {
                 true,
                 Some("sample.pdf"),
                 &self.scroll,
-                copied,
+                copied.as_ref(),
                 None,
                 &strings,
                 theme,
@@ -2038,7 +2080,7 @@ mod tests {
             );
             assert_eq!(
                 cx.global::<Assistant>().panels[&owner].copied,
-                Some(CopiedTarget::Message(1))
+                Some(CopiedTarget::Message("codex".into(), 1))
             );
             window.draw(cx).clear(cx);
         });
@@ -2050,6 +2092,15 @@ mod tests {
             copy_after, copy_before,
             "toggling ph:copy <-> ph:check must not shift layout"
         );
+
+        // Copying a message or code block stays scoped to its provider and markdown fragment.
+        let msg_copied = CopiedTarget::Message("codex".into(), 1);
+        assert!(is_message_copied(Some(&msg_copied), "codex", 1));
+        assert!(!is_message_copied(Some(&msg_copied), "claude", 1));
+        let frag0 = CopiedTarget::Code("codex".into(), 1, 0, 0);
+        assert_eq!(copied_code_block(Some(&frag0), "codex", 1, 0), Some(0));
+        assert_eq!(copied_code_block(Some(&frag0), "codex", 1, 1), None);
+        assert_eq!(copied_code_block(Some(&frag0), "claude", 1, 0), None);
     }
 
     #[gpui::test]
@@ -2106,10 +2157,15 @@ mod tests {
                 document: None,
             };
             super::super::ensure(&owner, cx);
-            copy_transcript_text(&owner, CopiedTarget::Message(0), "Old reply".into(), cx);
+            copy_transcript_text(
+                &owner,
+                CopiedTarget::Message("codex".into(), 0),
+                "Old reply".into(),
+                cx,
+            );
             assert_eq!(
                 cx.global::<Assistant>().panels[&owner].copied,
-                Some(CopiedTarget::Message(0))
+                Some(CopiedTarget::Message("codex".into(), 0))
             );
             let target = super::super::Target {
                 owner: owner.clone(),

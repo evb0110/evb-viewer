@@ -804,6 +804,15 @@ fn location<'a>(
 
 /// `getAgentBookmarkPathListInput`.
 fn path_list(input: &Map<String, Value>, id: &str, allow_none: bool) -> Result<Vec<Path>, String> {
+    let selectors = ["paths", "items", "bookmarks", "path"]
+        .into_iter()
+        .filter(|key| input.get(*key).is_some_and(|v| !v.is_null()))
+        .count();
+    if selectors > 1 {
+        return Err(format!(
+            "{id} accepts only one of input.paths, input.items, input.bookmarks, or input.path."
+        ));
+    }
     if let Some(Value::Array(raw)) = input.get("paths") {
         let paths = raw
             .iter()
@@ -1210,47 +1219,7 @@ pub fn parse(id: &str, input: &Map<String, Value>) -> Result<(), String> {
             }
         }
         "bookmarks.delete_batch" => {
-            let non_empty_path = |value: &Value| {
-                value.as_array().is_some_and(|path| {
-                    !path.is_empty() && path.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
-                })
-            };
-            if let Some(Value::Array(paths)) = input.get("paths") {
-                if paths.is_empty() {
-                    return Err(format!("{id} requires at least one bookmark path."));
-                }
-                if !paths.iter().all(non_empty_path) {
-                    return Err(format!(
-                        "{id} requires input.paths to contain non-empty path arrays."
-                    ));
-                }
-            } else if input.get("items").is_some_and(Value::is_array)
-                || input.get("bookmarks").is_some_and(Value::is_array)
-            {
-                let raw = input
-                    .get("items")
-                    .filter(|v| !v.is_null())
-                    .or_else(|| input.get("bookmarks"));
-                let Some(Value::Array(items)) =
-                    raw.filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
-                else {
-                    return Err(format!("{id} requires at least one bookmark path."));
-                };
-                for item in items {
-                    let Some(item) = item.as_object() else {
-                        return Err(format!(
-                            "{id} requires each input.items item to include a non-empty path."
-                        ));
-                    };
-                    if number_array(item, "path").is_none_or(|p| p.is_empty()) {
-                        return Err(format!("{id} requires input.path."));
-                    }
-                }
-            } else if number_array(input, "path").is_none_or(|p| p.is_empty()) {
-                return Err(format!(
-                    "{id} requires input.paths, input.items with path, or input.path."
-                ));
-            }
+            path_list(input, id, false)?;
         }
         "bookmarks.set_style" => {
             let selector = [
@@ -1401,6 +1370,14 @@ mod tests {
                 json!({"paths":[[-1]],"revision":revision(&items)}),
             ),
             (
+                "bookmarks.delete_batch",
+                json!({"items":[{"path":[0]}],"bookmarks":[{"path":[1]}],"revision":revision(&items)}),
+            ),
+            (
+                "bookmarks.delete_batch",
+                json!({"paths":[[0]],"path":[1],"revision":revision(&items)}),
+            ),
+            (
                 "bookmarks.set_style",
                 json!({"path":[0],"bold":true,"revision":"1"}),
             ),
@@ -1408,6 +1385,13 @@ mod tests {
         ] {
             assert!(write(&o, id, &object(bad)).is_err());
         }
+        assert!(
+            parse(
+                "bookmarks.delete_batch",
+                &object(json!({"items":[{"path":[0]}],"bookmarks":[{"path":[1]}]}))
+            )
+            .is_err()
+        );
         let next = write(&o, "bookmarks.delete_batch", &input)
             .unwrap()
             .next

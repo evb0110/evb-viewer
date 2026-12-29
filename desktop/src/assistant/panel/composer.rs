@@ -809,8 +809,6 @@ fn strip_button(
     theme: Theme,
     on_activate: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let act = Rc::new(on_activate);
-    let key_act = act.clone();
     div()
         .id(id)
         .debug_selector(move || selector.clone())
@@ -824,12 +822,12 @@ fn strip_button(
         .justify_center()
         .control_states(theme.raised, false)
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+        .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
+        .on_key_down(move |event: &KeyDownEvent, _, cx| {
+            // GPUI makes the click itself when the key is released.
             if matches!(event.keystroke.key.as_str(), "enter" | "space")
                 && !event.keystroke.modifiers.modified()
             {
-                key_act(window, cx);
                 cx.stop_propagation();
             }
         })

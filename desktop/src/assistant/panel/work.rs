@@ -481,13 +481,14 @@ fn work_entry_colors(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_work_group(
     owner: &DocumentTab,
+    instance: &str,
     group_id: u64,
     items: &[&WorkItem],
     turn_outcome: Option<WorkItemStatus>,
     settlements: &Settlements<'_>,
     open: bool,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
-    panel_copied: Option<CopiedTarget>,
+    panel_copied: Option<&CopiedTarget>,
     strings: &Strings,
     theme: Theme,
     cx: &App,
@@ -556,6 +557,7 @@ pub(super) fn render_work_group(
     if open && !items.is_empty() {
         group = group.child(render_work_entries(
             owner,
+            instance,
             group_id,
             items,
             summary.state,
@@ -575,13 +577,14 @@ pub(super) fn render_work_group(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_active_turn_work(
     owner: &DocumentTab,
+    instance: &str,
     group_id: u64,
     label: String,
     elapsed_label: Option<String>,
     items: &[&WorkItem],
     open: bool,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
-    panel_copied: Option<CopiedTarget>,
+    panel_copied: Option<&CopiedTarget>,
     strings: &Strings,
     theme: Theme,
     cx: &App,
@@ -672,6 +675,7 @@ pub(super) fn render_active_turn_work(
     if open {
         group = group.child(render_work_entries(
             owner,
+            instance,
             group_id,
             items,
             WorkState::Running,
@@ -687,10 +691,11 @@ pub(super) fn render_active_turn_work(
 #[allow(clippy::too_many_arguments)]
 fn render_work_entries(
     owner: &DocumentTab,
+    instance: &str,
     group_id: u64,
     items: &[&WorkItem],
     summary_state: WorkState,
-    panel_copied: Option<CopiedTarget>,
+    panel_copied: Option<&CopiedTarget>,
     strings: &Strings,
     theme: Theme,
     cx: &App,
@@ -771,6 +776,7 @@ fn render_work_entries(
                     let markdown_slot = usize::MAX.saturating_sub(item.id as usize);
                     entry = entry.child(div().w_full().min_w_0().child(render_markdown(
                         owner,
+                        instance,
                         markdown_slot,
                         &item.text,
                         panel_copied,
@@ -1347,6 +1353,7 @@ mod tests {
             let refs: Vec<&WorkItem> = self.items.iter().collect();
             div().p(px(12.)).w(px(340.)).child(render_work_group(
                 &owner,
+                "codex",
                 1,
                 &refs,
                 None,
@@ -1491,6 +1498,7 @@ mod tests {
                 let settlements = write_settlements(&self.items);
                 div().w(px(360.)).p_2().child(render_work_group(
                     &owner,
+                    "codex",
                     99,
                     &refs,
                     Some(WorkItemStatus::Completed),
