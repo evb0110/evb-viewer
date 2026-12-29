@@ -11,7 +11,7 @@
 - Hosted `CI` (`gates_ok`) is the merge gate:
   - Before pushing, run a quick format and compile check for the files you changed (`pnpm verify` is no longer required before a push).
   - Push ready-for-review PRs and let hosted `CI` (`gates_ok`, including Linux desktop engine tests in parallel) gate merges with auto-merge (draft PRs skip `CI`). Never hold a tool call open for CI; in T3, call `watch_pull_request` and end the turn.
-  - Push to `main` runs Linux lanes and Linux engine tests only. macOS, Windows, Windows engine, Electron, browser, and Android run once a day (daily `ci.yml`) and on Stable candidates (`workflow_dispatch`).
+  - Push to `main` runs Linux lanes and Linux engine tests only. macOS, Windows, Windows engine, browser, and Android run once a day (daily `ci.yml`) and on Stable candidates (`workflow_dispatch`).
   - Do not use `full-ci` for repairs; reserve `full-ci` for changes to the engine's file writing, the updater, or packaging. A PR's `gates_ok` is never a release verdict (`scripts/ci/lanes.ts`, `docs/release-channels.md`).
   - Use `pnpm run ci:offload` (`.github/workflows/offload.yml`, <= 20/40 total jobs, <= 2/5 macOS jobs) only for missing toolchains (`win-arm64`, `linux-arm64`) or prebuilt release/test artifacts; `boat-evb 1|2 <pushed sha> -- cargo test ...` runs Linux desktop builds/tests on public repo content only. Keep benchmarks, visual proofs, and private fixtures on the local fleet.
 - In TypeScript code, validate external/JSON/IPC/storage inputs with Valibot instead of hand-written `x is T` guards or `as` casts, terminate discriminated-union `switch` statements with `assertNever()`, and use `as const satisfies` with `readonly` fields for static config tables.

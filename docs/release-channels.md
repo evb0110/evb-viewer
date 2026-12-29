@@ -4,8 +4,8 @@ As of 0.2.0, the native desktop app (`desktop/`) is the shipping desktop
 release. Native Nightly currently ships only for Apple silicon Macs. In the
 direct Mac app, Settings → Updates → Get Nightly versions chooses the feed.
 Older builds without the switch need a manual install to opt in.
-The legacy Electron release instructions below remain until the Electron app is
-removed.
+Tag `electron-last` marks the last `main` commit with the old Electron app. Its
+release jobs are gone, and with them the cut of an Electron and Android Nightly.
 
 The legacy Electron desktop app has one installation and one update preference. In Settings → Updates,
 choosing Nightly opts into a less-tested feed and also receives newer Stable
@@ -126,19 +126,16 @@ a release that users can already download.
 
 ## Desktop app of a stable release
 
-`release.yml` has a `desktop` input: `electron` (default) or `native`. Both
-publish the same nine desktop file names, update files, Android files and Store
-inputs. The Store edition stays on Electron.
+`release.yml` publishes the native app: nine desktop files, update files,
+Android files and Store inputs. The Store edition stays on Electron and is built
+from an old tag.
 
 - Rehearse without publishing: dispatch `release.yml` on protected `main` with
-  `desktop=native`, `dry_run=true`, the `version` to package and optionally an
+  `dry_run=true`, the `version` to package and optionally an
   older green `candidate_sha`. It signs five packages, checks all nine files and
   keeps them for seven days as `native-release-<version>-<attempt>`. It creates
   no draft or tag and writes nothing to the mirror.
-- Release: the first native Stable is 0.2.0: `pnpm release -- minor --native`.
-  Without `minor` the tool takes the next patch. In `cut-release.yml` the choice
-  is `desktop=native`. To resume an unpublished native tag, pass
-  `desktop=native` again; the default would rebuild it with Electron.
+- Release: `pnpm release -- --native` takes the next patch, `minor` the next minor.
 - When the web apps or the extension fail after the desktop release, never run
   `pnpm release -- minor` again: it would make a new minor. The failure prints
   the command for what is left, such as
@@ -161,18 +158,6 @@ inputs. The Store edition stays on Electron.
   from 0.2.1 on accept it. The feed of 0.2.2 is the first that may carry it, and
   only once nobody has to come from those two versions. The value is a Darwin
   version, so macOS 14 is `23.0.0`.
-- Way back: publish a version above the installed native one with
-  `desktop=electron`, so 0.2.1 or higher after 0.2.0. A 0.1.x never replaces it.
-  Installed native apps take it from the same update files on Windows and macOS.
-  On macOS the native helper keeps the native app until Electron has run for 10
-  seconds, because Electron cannot confirm its start. If it does not start, or
-  closes sooner, the native app comes back. From then on Electron updates itself.
-  A native version is confirmed at its first drawn page or Start page. The
-  previous app goes only after the new one has passed its signature check again.
-  Electron tells one kept original of a PDF. The native list cannot tell whether
-  Electron dismissed that notice or wrote another one over it. So after a stay in
-  Electron, the native app may name a kept version once more that the person has
-  already dismissed there. A dismissal in the native app is final.
 - Unsigned packages of a topic branch, for layout and Windows or Linux tests:
   `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f filter=<version>`.
   An installed macOS app refuses unsigned updates.
@@ -309,8 +294,7 @@ Run these from a checkout with `node_modules` and `openssl`:
 
 An Electron version takes part over port 47311. Build one with
 `scripts/release/rehearsal/predecessorFeedConfig.mjs build --sha v0.1.637 --version <x.y.z> --origin http://127.0.0.1:47311 --target win-x64 --work-dir <new-dir>`
-on a computer of that platform: `0.1.637` as the installed version, or a higher
-drill version to test the way back.
+on a computer of that platform: `0.1.637` as the installed version.
 
 #### Windows rehearsal with a different administrator at the UAC prompt
 
@@ -487,7 +471,7 @@ again, in one line.
   and `native_pdf_integration` when relevant).
 - **`main` push:** runs Linux lanes and `Desktop Engine Tests (Linux)` only,
   over the range since the last green push run (`scripts/ci/push-diff-base.sh`).
-  macOS, Windows, Windows engine, Electron, browser, and Android run once a day
+  macOS, Windows, Windows engine, browser, and Android run once a day
   (daily `ci.yml` `schedule`, syncing `ci-daily-failure`) and on Stable
   candidates (`workflow_dispatch`). Runs queue without cancelling in-progress
   verdicts; a failed run still reports red.
@@ -517,15 +501,14 @@ again, in one line.
   `evb-viewer-next-x86_64-pc-windows-msvc`, or run
   `pnpm run ci:offload -- --lane desktop-build --target win-x64`.
 - **Daily full runs and Stable/Android release safety:** macOS, Windows,
-  Windows engine, Electron, browser, and Android lanes run in full daily on
+  Windows engine, browser, and Android lanes run in full daily on
   `main` (`ci.yml` `schedule`, syncing `ci-daily-failure`) and are enforced in
   full before any Stable, Electron Nightly, or Android release
   (`requireFullCiForDesktopFocus`). `release.yml`, `ci-nightly.yml`,
   `store-appx.yml`, and `offload.yml` stay on `windows-2022` with full thin-LTO
   `-O3` (`CGU=1`) release builds.
 - **Partial checkouts and helper archives:** Any script executed from a sparse
-  checkout or a `git archive` helper bundle (for example
-  `scripts/release/wait-for-shared-build.mjs` in `release.yml`) must ship every
+  checkout or a `git archive` helper bundle must ship every
   relative module it imports in that same checkout or archive, or the job fails
   at runtime with `ERR_MODULE_NOT_FOUND`. `tests/unit/scripts/releasePolicy.test.ts`
   and `tests/unit/scripts/workflowSubsetClosure.test.ts` enforce transitive
