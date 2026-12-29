@@ -2956,7 +2956,7 @@ impl Viewer {
 
     fn drop_held_frame(&mut self) {
         self.last_complete_frame = None;
-        self.end_page_turn_hold();
+        self.end_page_turn_hold(true);
         self.retire_stretched();
     }
 
@@ -2981,17 +2981,19 @@ impl Viewer {
             || self.scan.holds_loading_original(image)
     }
 
-    fn end_page_turn_hold(&mut self) {
+    fn end_page_turn_hold(&mut self, cancelled: bool) {
         let Some(hold) = self.page_turn_hold.take() else {
             return;
         };
-        let is_zoom = hold.zoom_before().is_some();
+        let retire_unwanted = hold
+            .zoom_before()
+            .is_some_and(|before| cancelled || before.scale_factor != self.scale_factor);
         if let Some(doc) = self
             .document
             .as_mut()
             .filter(|d| d.id == hold.frame.document_id)
         {
-            doc.tiles.clear_held(is_zoom, &mut self.ledger);
+            doc.tiles.clear_held(retire_unwanted, &mut self.ledger);
         }
         // An image only the hold still owns was evicted meanwhile and painted
         // back into the window's atlas: it has to leave it again.
@@ -5742,7 +5744,7 @@ impl Viewer {
                     .map(|(b, img, _)| (*b, Arc::clone(img)))
                     .collect(),
             });
-            self.end_page_turn_hold();
+            self.end_page_turn_hold(false);
         } else if cannot_draw {
             // The page shows its error and Retry at once.
             self.clear_page_turn_hold();
@@ -14676,16 +14678,24 @@ mod tests {
                 for _ in 0..3 {
                     viewer.retire_painted_tiles(&fs_keys, cx);
                 }
-                for old_key in &win_keys {
+                let fs_bytes: u64 = fs_keys.iter().map(|k| k.bytes() * 2).sum();
+                if fs_bytes >= viewer.ledger.share() {
+                    for old_key in &win_keys {
+                        assert!(
+                            viewer
+                                .document
+                                .as_ref()
+                                .unwrap()
+                                .tiles
+                                .image(old_key)
+                                .is_none(),
+                            "{label}: old windowed tile must retire once 4K fills share"
+                        );
+                    }
+                } else {
                     assert!(
-                        viewer
-                            .document
-                            .as_ref()
-                            .unwrap()
-                            .tiles
-                            .image(old_key)
-                            .is_none(),
-                        "{label}: old windowed tile must retire once 4K settles"
+                        viewer.ledger.used() <= viewer.ledger.share(),
+                        "{label}: retained windowed tiles must stay within share"
                     );
                 }
 
@@ -14868,6 +14878,92 @@ mod tests {
                 !settled.images.is_empty(),
                 "display scale change must still show rendered tiles"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn settled_fit_width_resize_reuses_earlier_width_tiles_while_cancelled_zoom_retires_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let wide = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+        let narrow = Bounds::new(point(px(0.), px(0.)), size(px(920.), px(800.)));
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let mut generation = 1u64;
+            viewer.zoom = Zoom::FitWidth;
+
+            // 1. Settle FitWidth at the wider viewport (sidebar closed).
+            let _ = viewer.prepare(wide, 1.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let wide_frame = viewer.prepare(wide, 1.0, false, cx);
+            let wide_keys: Vec<_> = wide_frame
+                .images
+                .iter()
+                .filter_map(|(_, _, k)| k.clone())
+                .collect();
+            assert!(!wide_keys.is_empty());
+            viewer.retire_painted_tiles(&wide_keys, cx);
+
+            // 2. Resize to the narrower viewport (sidebar open) and settle through rest.
+            let _ = viewer.prepare(narrow, 1.0, false, cx);
+            assert!(viewer.zoom_hold_before().is_some());
+            deliver_tiles(viewer, &mut generation);
+            let narrow_frame = viewer.prepare(narrow, 1.0, false, cx);
+            assert!(viewer.page_turn_hold.is_none());
+            let narrow_keys: Vec<_> = narrow_frame
+                .images
+                .iter()
+                .filter_map(|(_, _, k)| k.clone())
+                .collect();
+            assert!(!narrow_keys.is_empty());
+            viewer.retire_painted_tiles(&narrow_keys, cx);
+            assert_eq!(
+                viewer
+                    .document
+                    .as_mut()
+                    .unwrap()
+                    .tiles
+                    .retire_other_scales(&mut viewer.ledger),
+                0
+            );
+            for key in &wide_keys {
+                assert!(
+                    viewer.document.as_ref().unwrap().tiles.image(key).is_some(),
+                    "earlier-width tile stays warm within the ordinary budget"
+                );
+            }
+
+            // 3. Resize back to wide (sidebar closed): hits cache with zero new engine requests.
+            let back = viewer.prepare(wide, 1.0, false, cx);
+            assert!(
+                viewer.page_turn_hold.is_none(),
+                "cached earlier-width tiles settle without waiting on a zoom hold"
+            );
+            assert_eq!(
+                viewer
+                    .document
+                    .as_mut()
+                    .unwrap()
+                    .tiles
+                    .next_visible_request(999, &viewer.ledger),
+                None,
+                "toggling back to earlier width must reuse cached tiles without requesting"
+            );
+            let back_keys: Vec<_> = back
+                .images
+                .iter()
+                .filter_map(|(_, _, k)| k.clone())
+                .collect();
+            assert_eq!(back_keys, wide_keys);
+
+            // 4. A cancelled zoom still retires its held tiles when dropped/rolled back.
+            viewer.zoom_to(Zoom::Manual(3.0), viewer.centre());
+            let _ = viewer.prepare(wide, 1.0, false, cx);
+            assert!(viewer.zoom_hold_before().is_some());
+            assert!(viewer.restore_zoom_hold(false, None));
+            for _ in 0..3 {
+                viewer.retire_painted_tiles(&wide_keys, cx);
+            }
+            assert!(viewer.page_turn_hold.is_none());
         });
     }
 }

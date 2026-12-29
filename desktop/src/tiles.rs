@@ -521,13 +521,34 @@ impl<I> Tiles<I> {
         }
     }
 
+    /// Ordinary reserve budget shared by [`Self::plan_with_rail`] and
+    /// [`Self::clear_held`]: keep room for one more view of the current plan
+    /// (combined CPU + GPU), capped at `4×` that view (at least 64 MiB) and
+    /// never past `ledger.share()`.
+    fn reserve_budget(&self, ledger: &Ledger) -> (u64, u64, u64) {
+        let headroom_cpu: u64 = self.plan.iter().map(TileKey::bytes).sum();
+        let headroom_combined = headroom_cpu.saturating_mul(2);
+        let retained_target = ledger
+            .share()
+            .min(headroom_combined.saturating_mul(4).max(64 << 20));
+        (headroom_cpu, headroom_combined, retained_target)
+    }
+
     pub fn clear_held(&mut self, retire_unwanted: bool, ledger: &mut Ledger) {
         self.held_deferred = false;
         if retire_unwanted {
             self.set_held([], ledger);
         } else {
             self.held.clear();
-            self.shed_to_target(0, ledger.share(), &[], false, ledger);
+            let (_, _, retained_target) = self.reserve_budget(ledger);
+            let pending_gpu: u64 = self.plan[..self.viewport_plan_len]
+                .iter()
+                .filter_map(|k| self.entries.get(k))
+                .filter(|e| e.lease.gpu() == 0)
+                .map(|e| e.lease.cpu())
+                .sum();
+            let target_plan = self.plan[..self.viewport_plan_len].to_vec();
+            self.shed_to_target(pending_gpu, retained_target, &target_plan, false, ledger);
         }
     }
 
@@ -1013,11 +1034,7 @@ impl<I> Tiles<I> {
         // of this size (combined CPU + GPU), and cap retained off-screen bytes
         // so large-RAM pools do not bloat idle RSS on ordinary documents, while
         // protecting active stand-ins needed for the current incomplete plan.
-        let headroom_cpu: u64 = self.plan.iter().map(TileKey::bytes).sum();
-        let headroom_combined = headroom_cpu.saturating_mul(2);
-        let retained_target = ledger
-            .share()
-            .min(headroom_combined.saturating_mul(4).max(64 << 20));
+        let (headroom_cpu, headroom_combined, retained_target) = self.reserve_budget(ledger);
         self.shed_to_target(
             headroom_combined,
             retained_target,
@@ -1274,13 +1291,13 @@ impl<I> Tiles<I> {
         target_plan: &[TileKey],
         protect_stand_ins: bool,
         ledger: &mut Ledger,
-    ) {
+    ) -> usize {
         let shortfall = ledger
             .used()
             .saturating_add(needed)
             .saturating_sub(target_bytes);
         if shortfall == 0 {
-            return;
+            return 0;
         }
         let mut coming = self
             .draining
@@ -1298,14 +1315,16 @@ impl<I> Tiles<I> {
                 continue;
             }
             seen_probes.push(wanted);
+            let page_keys: Vec<&TileKey> = target_plan
+                .iter()
+                .filter(|key| key.same_raster(wanted))
+                .collect();
+            if self.all_ready(page_keys.iter().copied()) {
+                continue;
+            }
             if let Some(group) = self.best_stand_in_group(wanted) {
                 active_stand_in_groups.push((wanted.document, wanted.page, group));
-                let page_keys: Vec<&TileKey> = target_plan
-                    .iter()
-                    .filter(|key| key.same_raster(wanted))
-                    .collect();
-                if !self.all_ready(page_keys.iter().copied())
-                    && !self.group_covers_keys(wanted, group, &page_keys)
+                if !self.group_covers_keys(wanted, group, &page_keys)
                     && let Some(base) = self.whole_page_base_group(wanted)
                     && base != group
                 {
@@ -1335,6 +1354,7 @@ impl<I> Tiles<I> {
                 let stand_in = is_stand_in(key, entry);
                 if self.held.contains(key)
                     || self.base_plan.contains(key)
+                    || target_plan.contains(key)
                     || (protect_stand_ins && stand_in)
                 {
                     return None;
@@ -1364,6 +1384,7 @@ impl<I> Tiles<I> {
         retained.sort_by_key(|(stand_in, same_active_scale, wanted, painted, _, _)| {
             (*stand_in, *same_active_scale, *wanted, *painted)
         });
+        let mut evicted = 0usize;
         for (_, _, _, _, is_disk, key) in retained {
             if coming >= shortfall {
                 break;
@@ -1381,7 +1402,9 @@ impl<I> Tiles<I> {
                 let _ = self.retire(&key, ledger);
             }
             self.counts.evicted += 1;
+            evicted += 1;
         }
+        evicted
     }
 
     fn shed_bases_to_share(&mut self, needed: u64, anticipated: &[TileKey], ledger: &mut Ledger) {
@@ -3200,25 +3223,23 @@ impl<I> Tiles<I> {
         dropped
     }
 
-    /// Retires retained stand-in tiles once the view is at rest: any retained
-    /// tile from an older revision or scale, plus any retained tile on a page
-    /// whose active raster has a different rotation or appearance. Stand-ins
-    /// stay alive while any decode is pending, and same-revision/same-scale
-    /// retained tiles for adjacent pages remain cached for scrolling.
+    /// Retires stale retained tiles once the view is at rest: dead revisions,
+    /// superseded appearances or rotations, and unneeded dedicated full-page
+    /// underlays. Same-revision, same-appearance, same-rotation tiles of an
+    /// earlier scale remain as ordinary first-to-go entries while the reserve
+    /// budget has room and shed immediately when it does not.
     pub fn retire_other_scales(&mut self, ledger: &mut Ledger) -> usize {
         if self.plan.is_empty() || !self.at_rest() {
             return 0;
         }
-        let active_viewport: Vec<&TileKey> = self.plan[..self.viewport_plan_len]
-            .iter()
-            .chain(&self.ahead)
-            .collect();
+        let visible = &self.plan[..self.viewport_plan_len];
+        let active_viewport: Vec<&TileKey> = visible.iter().chain(&self.ahead).collect();
         if active_viewport.is_empty() {
             return 0;
         }
         let mut kept_bases: Vec<(u64, u32, StandInGroup<'_>)> = Vec::new();
         let mut seen_visible: Vec<&TileKey> = Vec::new();
-        for active in &self.plan[..self.viewport_plan_len] {
+        for active in visible {
             if seen_visible.iter().any(|probe| probe.same_raster(active)) {
                 continue;
             }
@@ -3259,26 +3280,25 @@ impl<I> Tiles<I> {
                 }) {
                     return false;
                 }
-                // A dedicated full-page underlay can share the newly complete
-                // sharp raster's scale but have a different rectangle. It is
-                // no longer needed when the current sharp tiles cover that page.
                 if entry.base {
-                    let sharp: Vec<_> = self.plan[..self.viewport_plan_len]
-                        .iter()
-                        .filter(|active| active.same_raster(key))
-                        .map(|active| active.rect)
-                        .collect();
-                    if rects_cover_box(
-                        &sharp,
-                        [0, 0, u64::from(key.raster.0), u64::from(key.raster.1)],
-                    ) {
-                        return true;
-                    }
+                    return true;
                 }
-                let active_matches_page = active_viewport
-                    .iter()
-                    .any(|active| active.page == key.page && !active.same_raster(key));
-                if active_matches_page {
+                if active_viewport.iter().any(|active| {
+                    key.document == active.document
+                        && key.page == active.page
+                        && key.revision == active.revision
+                        && key.appearance == active.appearance
+                        && key.rotation == active.rotation
+                }) {
+                    return false;
+                }
+                let stale_page = active_viewport.iter().any(|active| {
+                    active.page == key.page
+                        && (key.revision != active.revision
+                            || key.appearance != active.appearance
+                            || key.rotation != active.rotation)
+                });
+                if stale_page {
                     return true;
                 }
                 !active_viewport.iter().any(|active| {
@@ -3289,11 +3309,14 @@ impl<I> Tiles<I> {
             })
             .map(|(key, _)| key.clone())
             .collect();
-        let count = stale.len();
+        let mut count = stale.len();
         for key in stale {
             self.retire(&key, ledger);
             self.counts.evicted += 1;
         }
+        let (_, _, retained_target) = self.reserve_budget(ledger);
+        let target_plan = self.plan[..self.viewport_plan_len].to_vec();
+        count += self.shed_to_target(0, retained_target, &target_plan, false, ledger);
         count
     }
 
@@ -4183,15 +4206,40 @@ mod tests {
         assert!(ledger.is_empty(), "{owed:?}");
     }
 
-    /// M25: zoom 2.1x -> fitWidth -> at-rest reclaims dead 2.1x tiles while
-    /// keeping stand-ins alive during decode, preserving same-scale retained
-    /// tiles, and zooming back to 2.1x keeps fitWidth stand-ins (zero blank
-    /// frames) while 2.1x tiles redecode cleanly.
+    /// M25: zoom 2.1x -> fitWidth keeps earlier-scale tiles warm within the
+    /// ordinary budget (so zooming back needs no redecode) and sheds them
+    /// first—preserving same-scale neighbors and stand-ins during decode—when
+    /// the budget is tight.
     #[test]
     fn zoom_2p1_to_fit_width_reclaims_old_scale_at_rest_and_rezoom_stays_nonblank() {
-        let mut ledger = Ledger::new(Policy {
+        // Part A: when budget has room, settling at fitWidth keeps 2.1x warm so
+        // zooming back reuses it with zero engine requests.
+        let mut ample = Ledger::new(Policy {
             cpu_bytes: 64 << 20,
             gpu_bytes: 64 << 20,
+            in_flight: 1,
+            read_ahead: true,
+            read_ahead_pages: 1,
+            ..Policy::CONSTRAINED
+        });
+        let mut warm_tiles = Tiles::<u32>::default();
+        let at_2p1: Vec<TileKey> = (0..8).map(|x| key(1, 1, 2.1, x * 512)).collect();
+        let at_fit: Vec<TileKey> = (0..3).map(|x| key(1, 1, 1.0, x * 512)).collect();
+        warm_tiles.plan(at_2p1.clone(), &mut ample);
+        settle(&mut warm_tiles, &mut ample, 1);
+        warm_tiles.plan(at_fit.clone(), &mut ample);
+        settle(&mut warm_tiles, &mut ample, 2);
+        assert_eq!(warm_tiles.retire_other_scales(&mut ample), 0);
+        assert!(at_2p1.iter().all(|k| warm_tiles.image(k).is_some()));
+        warm_tiles.plan(at_2p1.clone(), &mut ample);
+        assert_eq!(warm_tiles.next_request(3, &ample), None);
+
+        // Part B: under a tight pool (fits only the 3 fitWidth tiles),
+        // settling at fitWidth sheds all 8 old 2.1x tiles at rest while keeping
+        // them as stand-ins during decode, and zooming back uses fitWidth as stand-ins.
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: 3 * PADDED_512_BYTES,
+            gpu_bytes: 3 * PADDED_512_BYTES,
             in_flight: 1,
             read_ahead: true,
             read_ahead_pages: 1,
@@ -4200,7 +4248,6 @@ mod tests {
         let mut tiles = Tiles::<u32>::default();
 
         // 1. Zoom to 2.1x (8 tiles = 8 MiB CPU + 8 MiB GPU).
-        let at_2p1: Vec<TileKey> = (0..8).map(|x| key(1, 1, 2.1, x * 512)).collect();
         tiles.plan(at_2p1.clone(), &mut ledger);
         settle(&mut tiles, &mut ledger, 1);
         assert!(tiles.at_rest());
@@ -4209,11 +4256,7 @@ mod tests {
             (8 * PADDED_512_BYTES, 8 * PADDED_512_BYTES)
         );
 
-        // 2. Switch to fitWidth (3 tiles = 3 MiB) + keep 1 same-scale neighbor tile.
-        let fit_neighbor = key(1, 2, 1.0, 0);
-        tiles.plan(vec![fit_neighbor.clone()], &mut ledger);
-        settle(&mut tiles, &mut ledger, 2);
-        let at_fit: Vec<TileKey> = (0..3).map(|x| key(1, 1, 1.0, x * 512)).collect();
+        // 2. Switch to fitWidth (3 tiles).
         tiles.plan(at_fit.clone(), &mut ledger);
 
         // While fitWidth is decoding (!at_rest), 2.1x tiles must NOT retire and
@@ -4222,27 +4265,24 @@ mod tests {
         assert_eq!(tiles.retire_other_scales(&mut ledger), 0);
         assert_eq!(tiles.stand_ins(&at_fit[0]).count(), 8);
 
-        // 3. Finish fitWidth decode/paint -> at_rest -> retire_other_scales reclaims 2.1x.
-        settle(&mut tiles, &mut ledger, 3);
+        // 3. Finish fitWidth decode/paint -> at_rest -> tight budget reclaims all 2.1x tiles.
+        settle(&mut tiles, &mut ledger, 2);
         assert!(tiles.at_rest());
-        // Before retirement, all 8 dead 2.1x tiles + 3 fitWidth + 1 neighbor = 12 tiles.
         assert_eq!(
             (ledger.cpu(), ledger.gpu()),
-            (12 * PADDED_512_BYTES, 12 * PADDED_512_BYTES)
+            (11 * PADDED_512_BYTES, 11 * PADDED_512_BYTES)
         );
         assert_eq!(tiles.retire_other_scales(&mut ledger), 8);
         assert_eq!(tiles.draining(), 8);
-        // Drain across 2 painted frames; all 8 old 2.1x images drop and memory is reclaimed.
         assert!(tiles.frame_painted(&mut ledger).is_empty());
         let dropped = tiles.frame_painted(&mut ledger);
         assert_eq!(dropped.len(), 8);
         assert_eq!(tiles.draining(), 0);
-        // Only the 3 fitWidth tiles + 1 same-scale retained neighbor remain (four tiles).
+        // Only the 3 fitWidth tiles remain.
         assert_eq!(
             (ledger.cpu(), ledger.gpu()),
-            (4 * PADDED_512_BYTES, 4 * PADDED_512_BYTES)
+            (3 * PADDED_512_BYTES, 3 * PADDED_512_BYTES)
         );
-        assert!(tiles.image(&fit_neighbor).is_some());
 
         // 4. Zoom back to 2.1x: fitWidth tiles act as stand-ins (zero blank frames)
         // while 2.1x tiles redecode cleanly.
@@ -4261,10 +4301,11 @@ mod tests {
         tiles.uploaded(&at_2p1[0], 99, &mut ledger);
         settle(&mut tiles, &mut ledger, 5);
         assert!(tiles.at_rest());
-        // Settling at 2.1x now retires the 4 old 1.0x tiles (3 page-1 + 1 neighbor).
-        assert_eq!(tiles.retire_other_scales(&mut ledger), 4);
+        // Settling at 2.1x sheds the remaining 1.0x tiles under the tight pool.
+        assert_eq!(tiles.retire_other_scales(&mut ledger), 3);
         assert!(tiles.frame_painted(&mut ledger).is_empty());
-        assert_eq!(tiles.frame_painted(&mut ledger).len(), 4);
+        assert_eq!(tiles.frame_painted(&mut ledger).len(), 3);
+        assert!(at_fit.iter().all(|k| tiles.image(k).is_none()));
         assert_eq!(
             (ledger.cpu(), ledger.gpu()),
             (8 * PADDED_512_BYTES, 8 * PADDED_512_BYTES)
@@ -4279,8 +4320,8 @@ mod tests {
     #[test]
     fn stand_ins_cover_zoom_grace_before_plan_after_retire_other_scales() {
         let mut ledger = Ledger::new(Policy {
-            cpu_bytes: 32 << 20,
-            gpu_bytes: 32 << 20,
+            cpu_bytes: 3 * PADDED_512_BYTES,
+            gpu_bytes: 3 * PADDED_512_BYTES,
             in_flight: 1,
             read_ahead: false,
             read_ahead_pages: 0,
@@ -6813,11 +6854,8 @@ mod tests {
         settle(&mut tiles, &mut ledger, 3);
         assert!(tiles.at_rest());
 
-        // At rest, intermediate 3.0x retires while the 1.0x whole-page base stays.
-        let retired = tiles.retire_other_scales(&mut ledger);
-        assert_eq!(retired, at_3x.len());
-        // These are ordinary on-screen frames of the settled 8x page while
-        // the retired 3x images drain, not two frames in which the page left.
+        // At rest, the 1.0x whole-page base stays within budget.
+        let _ = tiles.retire_other_scales(&mut ledger);
         for _ in 0..2 {
             for key in &at_8x {
                 tiles.painted(key, &mut ledger);
@@ -6825,10 +6863,10 @@ mod tests {
             tiles.frame_painted(&mut ledger);
         }
         assert!(at_1x.iter().all(|k| tiles.image(k).is_some()));
-        assert!(at_3x.iter().all(|k| tiles.image(k).is_none()));
 
         // 4. Zoom out in one gesture to 1.5x (whole page 1536x1536): 8.0x patch does not cover
-        // the visible page, so reveal_page paints 1.0x base UNDER the 8.0x stand-in patch.
+        // the visible page, so reveal_page paints 1.0x base UNDER the 8.0x stand-in patch
+        // (ignoring superseded 3.0x).
         let at_1p5 = make(1.5, (1536, 1536), [0, 0, 1536, 1536]);
         let probe_1p5 = TileKey {
             rect: [0, 0, 0, 0],
@@ -6851,8 +6889,7 @@ mod tests {
             "recent deep-zoom stand-in must paint on top of base"
         );
 
-        // 5. Once 1.5x completes, Complete paints ONLY 1.5x (no base underneath),
-        // and at rest 1.5x covers the whole page so both 1.0x and 8.0x retire.
+        // 5. Once 1.5x completes, Complete paints ONLY 1.5x (no base underneath).
         tiles.plan(at_1p5.clone(), &mut ledger);
         settle(&mut tiles, &mut ledger, 4);
         let PageReveal::Complete(sharp) = tiles.reveal_page(&probe_1p5, &at_1p5) else {
@@ -6860,13 +6897,6 @@ mod tests {
         };
         assert_eq!(sharp.len(), at_1p5.len());
         assert!(sharp.iter().all(|(k, _)| k.scale == 1.5_f64.to_bits()));
-        assert_eq!(
-            tiles.retire_other_scales(&mut ledger),
-            at_1x.len() + at_8x.len()
-        );
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert_eq!(tiles.len(), at_1p5.len());
     }
 
     #[test]
@@ -7457,6 +7487,83 @@ mod tests {
     }
 
     #[test]
+    fn clear_held_false_keeps_earlier_scale_within_budget_and_evicts_it_first() {
+        let old = key(1, 1, 1.0, 0);
+        let new = key(1, 1, 2.0, 0);
+        let neighbor = key(1, 2, 2.0, 0);
+        let third = key(1, 3, 2.0, 0);
+
+        // With room in the reserve budget (share = 4 tiles combined), clear_held(false)
+        // keeps `old` warm so switching back needs no redecode, and when pressure rises
+        // `old` (other-scale) sheds before `neighbor` (same-scale).
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: old.bytes() * 4,
+            gpu_bytes: old.bytes() * 4,
+            ..Policy::CONSTRAINED
+        });
+        let mut tiles = Tiles::<u32>::default();
+        tiles.plan(vec![old.clone()], &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        tiles.plan(vec![neighbor.clone()], &mut ledger);
+        settle(&mut tiles, &mut ledger, 2);
+
+        tiles.set_held([old.clone()], &mut ledger);
+        tiles.plan(vec![new.clone()], &mut ledger);
+        assert_eq!(tiles.next_request(3, &ledger), Some(new.clone()));
+        tiles.delivered(3, true, &mut ledger);
+        tiles.uploaded(&new, 20, &mut ledger);
+        // Unpin without retiring: 3 tiles + 1 headroom = 4 <= share (4), so `old` stays.
+        tiles.clear_held(false, &mut ledger);
+        tiles.painted(&new, &mut ledger);
+        assert_eq!(tiles.retire_other_scales(&mut ledger), 0);
+        assert!(
+            tiles.image(&old).is_some(),
+            "earlier scale stays within budget"
+        );
+        assert!(tiles.image(&neighbor).is_some());
+
+        // Switching to a third same-scale page needs 4 tiles + 1 headroom = 5 > 4:
+        // earlier-scale `old` sheds FIRST while same-scale `neighbor` survives.
+        tiles.plan(vec![third.clone()], &mut ledger);
+        settle(&mut tiles, &mut ledger, 4);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(
+            tiles.image(&old).is_none(),
+            "earlier-scale tile must evict first when budget tightens"
+        );
+        assert!(
+            tiles.image(&neighbor).is_some(),
+            "same-scale neighbor survives ahead of earlier-scale tile"
+        );
+
+        // Under a tight budget (share = 3 tile-halves: fits `new` but not `old` + `new`),
+        // clear_held(false) sheds `old` immediately once `pending_gpu` is counted.
+        let mut tight = Ledger::new(Policy {
+            cpu_bytes: old.bytes() * 3 / 2,
+            gpu_bytes: old.bytes() * 3 / 2,
+            ..Policy::CONSTRAINED
+        });
+        let mut tight_tiles = Tiles::<u32>::default();
+        tight_tiles.plan(vec![old.clone()], &mut tight);
+        settle(&mut tight_tiles, &mut tight, 10);
+        tight_tiles.set_held([old.clone()], &mut tight);
+        tight_tiles.plan(vec![new.clone()], &mut tight);
+        assert_eq!(tight_tiles.next_request(11, &tight), Some(new.clone()));
+        tight_tiles.delivered(11, true, &mut tight);
+        tight_tiles.uploaded(&new, 21, &mut tight);
+        tight_tiles.clear_held(false, &mut tight);
+        tight_tiles.painted(&new, &mut tight);
+        tight_tiles.frame_painted(&mut tight);
+        tight_tiles.frame_painted(&mut tight);
+        assert!(
+            tight_tiles.image(&old).is_none(),
+            "tight budget sheds earlier-scale tile at once on clear_held(false)"
+        );
+        assert!(tight_tiles.image(&new).is_some());
+    }
+
+    #[test]
     fn can_coexist_with_held_evicts_optional_work_first_and_rejects_when_still_over_budget() {
         let old = key(1, 1, 1.0, 0);
         let ahead = key(1, 2, 1.0, 0);
@@ -7538,8 +7645,8 @@ mod tests {
             "UploadPending target with 0 GPU charge must not bypass pool limit via all_ready"
         );
 
-        // Demote `target` to Retained (still 0 GPU charge) and re-check.
-        tiles.plan(vec![old.clone()], &mut ledger);
+        // Demote `target` to Retained (still 0 GPU charge) while keeping `old` held and re-check.
+        tiles.plan(Vec::new(), &mut ledger);
         assert!(tiles.all_ready(std::slice::from_ref(&target)));
         assert_eq!(
             tiles.can_coexist_with_held(std::slice::from_ref(&target), &mut ledger),
