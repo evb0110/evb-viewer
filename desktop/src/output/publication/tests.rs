@@ -2636,9 +2636,18 @@ fn an_export_keeps_backup_when_rewritten_during_lookup_before_read() {
 /// Export keeps the rewritten file as a backup beside the export.
 #[test]
 fn an_export_keeps_backup_when_block_rewritten_during_first_read_with_restored_mtime() {
+    testing::let_time_pass();
     let b = Batch::new();
     let path = b.path("book.docx");
     fs::write(&path, b"approved").unwrap();
+    let has_ctime = witness::approval(&path)
+        .unwrap()
+        .as_deref()
+        .is_some_and(|v| witness::proves_unchanged(v, v));
+    if !has_ctime {
+        testing::clear();
+        return;
+    }
     let target = path.clone();
     let mut done = false;
     testing::on("whole-read", move || {
@@ -2666,6 +2675,7 @@ fn an_export_keeps_backup_when_block_rewritten_during_first_read_with_restored_m
 /// Entry::reserve still completes Export cleanly without keeping a backup.
 #[test]
 fn an_export_succeeds_after_failed_first_read_when_later_read_succeeds() {
+    testing::let_time_pass();
     let b = Batch::new();
     let path = b.path("book.docx");
     fs::write(&path, b"approved").unwrap();
@@ -2697,6 +2707,7 @@ fn an_export_succeeds_after_failed_first_read_when_later_read_succeeds() {
 /// R2: Selecting an export target that equals its source refuses without reading the target bytes.
 #[test]
 fn selecting_source_as_export_target_reads_zero_bytes() {
+    testing::let_time_pass();
     let b = Batch::new();
     let path = b.path("book.pdf");
     fs::write(&path, b"approved").unwrap();
@@ -2706,9 +2717,11 @@ fn selecting_source_as_export_target_reads_zero_bytes() {
         .is_some_and(|v| witness::proves_unchanged(v, v));
     testing::take_read();
     let Err(err) = Destination::select(&path, &[path.as_path()], &b.store) else {
+        testing::clear();
         panic!("expected InvalidInput refusal");
     };
     let read = testing::take_read();
+    testing::clear();
     assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     assert_eq!(
         read,
@@ -2717,6 +2730,104 @@ fn selecting_source_as_export_target_reads_zero_bytes() {
         } else {
             b"approved".len() as u64
         }
+    );
+}
+
+/// U1: When an export target's change time is in the current clock tick, a rewrite of its last
+/// block during the read with restored mtime hides behind that tick; once the change time later
+/// moves, Export must keep the rewritten file as a backup.
+#[test]
+fn an_export_keeps_backup_when_block_rewritten_in_current_clock_tick_then_change_time_moves() {
+    let b = Batch::new();
+    let path = b.path("book.docx");
+    fs::write(&path, b"approved").unwrap();
+    let now_ns = i128::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    )
+    .unwrap();
+    testing::hold_clock(now_ns);
+    let has_ctime = witness::approval(&path)
+        .unwrap()
+        .as_deref()
+        .is_some_and(|v| witness::proves_unchanged(v, v));
+    if !has_ctime {
+        testing::clear();
+        return;
+    }
+
+    let rewrote = std::rc::Rc::new(std::cell::Cell::new(false));
+    let rewrote_hook = rewrote.clone();
+    let target = path.clone();
+    testing::on("whole-read", move || {
+        if !rewrote_hook.replace(true) {
+            change_unseen(&target, b"other's!")?;
+        }
+        Ok(())
+    });
+    let chosen = b.select("book.docx");
+    if !rewrote.replace(true) {
+        change_unseen(&path, b"other's!").unwrap();
+    }
+    testing::hold_clock(now_ns + 1);
+    let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+    testing::clear();
+
+    assert!(
+        matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported),
+        "U1: expected Kept after non-lasting tick rewrite and ctime move, got {result:?}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"complete");
+    assert_eq!(
+        fs::read(b.path("book (original).docx")).unwrap(),
+        b"other's!"
+    );
+}
+
+/// U2: On a volume without file IDs, replacing the chosen export target with a separately prepared
+/// copy holding identical bytes and mtime (different change time) keeps the backup as on main.
+#[test]
+fn an_export_keeps_backup_on_volume_without_file_ids_when_replaced_with_same_bytes() {
+    testing::let_time_pass();
+    testing::no_file_ids();
+    let b = Batch::new();
+    let path = b.path("book.docx");
+    fs::write(&path, b"approved").unwrap();
+    let has_ctime = witness::approval(&path)
+        .unwrap()
+        .as_deref()
+        .is_some_and(|v| witness::proves_unchanged(v, v));
+    if !has_ctime {
+        testing::clear();
+        return;
+    }
+
+    let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+    let chosen = b.select("book.docx");
+    let replacement = b.path("book.new.docx");
+    fs::write(&replacement, b"approved").unwrap();
+    OpenOptions::new()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    fs::rename(&replacement, &path).unwrap();
+    testing::stop_clock();
+
+    let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+    testing::clear();
+
+    assert!(
+        matches!(&result, Err(Failure::Kept(_, kept)) if kept[0].exported),
+        "U2: expected Kept on no-file-id replacement, got {result:?}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"complete");
+    assert_eq!(
+        fs::read(b.path("book (original).docx")).unwrap(),
+        b"approved"
     );
 }
 

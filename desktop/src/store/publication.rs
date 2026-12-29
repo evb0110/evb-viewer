@@ -99,8 +99,8 @@ pub enum Expected {
     /// know it before the file is there, and then its Save can be under way. So this one looks for nothing beside it.
     Fresh(#[allow(dead_code, reason = "held, never read")] Option<lease::DestinationLock>),
     Version(String),
-    /// An initial approval with content read steadily while it still held.
-    Chosen(String, witness::SteadyContent),
+    /// An initial lasting approval with content read steadily while it held.
+    Chosen(String, String),
     /// The same version, with a lasting local approval from when its bytes were known.
     Stamped(String, String),
 }
@@ -290,7 +290,7 @@ fn judge_by(
 /// the file has left since, even with its size and time as they were, stays one that matches no file.
 pub fn with_content(destination: &Path, expected: Expected) -> io::Result<Expected> {
     let (expected, chosen) = match expected {
-        Expected::Chosen(version, chosen) => (Expected::Version(version), Some(chosen)),
+        Expected::Chosen(version, digest) => (Expected::Version(version), Some(digest)),
         other => (other, None),
     };
     let Expected::Version(version) = &expected else {
@@ -300,19 +300,17 @@ pub fn with_content(destination: &Path, expected: Expected) -> io::Result<Expect
         return Ok(expected);
     }
     if let Some(fact) = witness::approved_fact(version) {
-        if let Some(chosen) = chosen {
+        if let Some(digest) = chosen {
             let Some(seen) = witness::Seen::at_path(destination)?.filter(|s| s.fact() == fact)
             else {
                 return Ok(expected);
             };
-            let known = format!("{fact} {}", chosen.digest);
-            return Ok(
-                if chosen.was_lasting && seen.lasting().as_deref() == Some(version) {
-                    Expected::Stamped(known, version.clone())
-                } else {
-                    Expected::Version(known)
-                },
-            );
+            let known = format!("{fact} {digest}");
+            return Ok(if seen.proves(version) {
+                Expected::Stamped(known, version.clone())
+            } else {
+                Expected::Version(known)
+            });
         }
         let is_approved = || witness::is_approved(destination, Some(version));
         if !is_approved()? {

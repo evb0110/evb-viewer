@@ -733,25 +733,18 @@ pub fn choice(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
-/// Content read steadily while an approval still held.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SteadyContent {
-    pub digest: String,
-    pub was_lasting: bool,
-}
-
-/// Content read steadily while `before` still holds.
-pub fn steady_content(path: &Path, before: &str) -> Option<SteadyContent> {
+/// Content read steadily while a lasting approval holds. Only a lasting look (local clock, real
+/// file id, change time older than the clock step) may stand for the bytes if only the change time
+/// later moves; anything else stays on the initial approval.
+pub fn steady_content(path: &Path, before: &str) -> Option<String> {
     let mut file = tells_last_change(before).then(|| File::open(path).ok())??;
     let st = stat(&file).ok()?;
     let seen = Seen::at(&file, &st);
-    let digest =
-        (seen.approval() == before).then(|| content_of_file(&mut file, st.size).ok())??;
+    let digest = seen
+        .proves(before)
+        .then(|| content_of_file(&mut file, st.size).ok())??;
     let ok = seen.admits(&file) && approval(path).ok()?.as_deref() == Some(before);
-    ok.then(|| SteadyContent {
-        digest,
-        was_lasting: seen.lasting().is_some(),
-    })
+    ok.then_some(digest)
 }
 
 /// A sync client can move the change time on every probe, even after the

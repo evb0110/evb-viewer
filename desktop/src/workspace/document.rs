@@ -89,7 +89,7 @@ pub enum FailedSave {
     SaveAs {
         path: PathBuf,
         fact: Option<String>,
-        content: Option<crate::store::witness::SteadyContent>,
+        content: Option<String>,
     },
     /// Under a name made from this one, which the store makes up (`publication::Expected::Fresh`).
     NewCopy(PathBuf),

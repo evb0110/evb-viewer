@@ -5751,6 +5751,7 @@ fn save_as_on_a_slow_delivering_drive_shows_busy_after_chooser_and_is_not_refuse
     use crate::workspace::{document::SharedDocument, session::Session};
     use gpui::AppContext as _;
 
+    hooks::let_time_pass();
     let dir = crate::store::testing::scratch("slow-delivering-choice");
     let source = dir.join("sample.pdf");
     let original = crate::whiteboard::build_blank_pdf(4);
@@ -5879,6 +5880,10 @@ fn save_as_conflicts_when_target_rewritten_during_lookup_before_read(
     let original = crate::whiteboard::build_blank_pdf(2);
     fs::write(&source, &original).unwrap();
     fs::write(&copy, b"approved").unwrap();
+    let has_ctime = crate::store::witness::approval(&copy)
+        .unwrap()
+        .as_deref()
+        .is_some_and(|v| crate::store::witness::proves_unchanged(v, v));
     let revision = crate::engine::file_revision(&source).unwrap();
     let store = crate::store::Store::open(&dir.join("store")).unwrap();
     install(cx, None, Some(store.clone()));
@@ -5922,12 +5927,19 @@ fn save_as_conflicts_when_target_rewritten_during_lookup_before_read(
     hooks::clear();
 
     assert_eq!(fs::read(&copy).unwrap(), b"other's!");
-    assert!(
-        cx.did_prompt_for_new_path(),
-        "conflict during lookup must reopen the Save As chooser"
-    );
-    cx.simulate_new_path_selection(|_| None);
-    cx.run_until_parked();
+    if has_ctime {
+        assert!(
+            cx.did_prompt_for_new_path(),
+            "conflict during lookup must reopen the Save As chooser"
+        );
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+    } else {
+        assert!(
+            !cx.did_prompt_for_new_path(),
+            "unchanged file fact without ctime ends with the conflict error, as on main"
+        );
+    }
     cx.read(|cx| {
         let shared = view.read(cx).shared().unwrap().read(cx);
         assert_eq!(shared.failed_save.map(|f| f.kind), Some(SaveKind::SaveAs));
@@ -5970,6 +5982,10 @@ fn save_as_reopens_chooser_after_in_place_rewrite_with_restored_mtime(
         }
         let copy = dir.join(format!("copy-{is_older}.pdf"));
         fs::write(&copy, b"approved").unwrap();
+        let has_ctime = crate::store::witness::approval(&copy)
+            .unwrap()
+            .as_deref()
+            .is_some_and(|v| crate::store::witness::proves_unchanged(v, v));
         let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
         let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
         edits.import(vec![], &revision).unwrap();
@@ -6017,12 +6033,19 @@ fn save_as_reopens_chooser_after_in_place_rewrite_with_restored_mtime(
             follow_up_read, 0,
             "T2: conflict follow-up must check initial approval by metadata alone (is_older={is_older})"
         );
-        assert!(
-            cx.did_prompt_for_new_path(),
-            "in-place rewrite with restored mtime must reopen chooser (is_older={is_older})"
-        );
-        cx.simulate_new_path_selection(|_| None);
-        cx.run_until_parked();
+        if has_ctime {
+            assert!(
+                cx.did_prompt_for_new_path(),
+                "in-place rewrite with restored mtime must reopen chooser (is_older={is_older})"
+            );
+            cx.simulate_new_path_selection(|_| None);
+            cx.run_until_parked();
+        } else {
+            assert!(
+                !cx.did_prompt_for_new_path(),
+                "unchanged file fact without ctime ends without reprompting (is_older={is_older})"
+            );
+        }
         let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
         cx.run_until_parked();
     }
@@ -6170,8 +6193,8 @@ fn save_as_reopens_chooser_when_replaced_by_new_inode_with_identical_bytes(
         .as_deref()
         .and_then(|before| crate::store::witness::steady_content(&copy, before));
     assert!(
-        content.as_ref().is_some_and(|c| c.was_lasting),
-        "steady read on older local target must succeed as lasting: {content:?}"
+        content.is_some(),
+        "steady read on older local target must succeed: {content:?}"
     );
     let replacement = dir.join("copy.new.pdf");
     fs::write(&replacement, b"approved").unwrap();

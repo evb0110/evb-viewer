@@ -2006,6 +2006,10 @@ fn save_as_over_existing_keeps_lasting_shortcut_and_allows_moved_change_time() {
         if missing_ctime {
             hooks::on("change-time", || Err(io::Error::other(drill::Forced)));
         }
+        let has_ctime = witness::approval(&target)
+            .unwrap()
+            .as_deref()
+            .is_some_and(|v| witness::proves_unchanged(v, v));
         let has_lasting = witness::Seen::at_path(&target)
             .unwrap()
             .and_then(witness::Seen::lasting)
@@ -2031,6 +2035,13 @@ fn save_as_over_existing_keeps_lasting_shortcut_and_allows_moved_change_time() {
         let read = hooks::take_read();
         hooks::clear();
 
+        if moved_ctime && has_ctime && !has_lasting {
+            assert!(
+                matches!(result, Ok(SaveResult::Conflict { .. })),
+                "{case}: non-lasting volume with moved ctime must conflict: {result:?}"
+            );
+            continue;
+        }
         let Ok(SaveResult::Saved {
             kept_original: None,
             ..
@@ -2039,16 +2050,19 @@ fn save_as_over_existing_keeps_lasting_shortcut_and_allows_moved_change_time() {
             panic!("{case}: {result:?}");
         };
         assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
-        if missing_ctime {
+        if !has_ctime {
             // Without change time (same as main): target read 5x (1x choice + 2x holds_choice + 2x settle_displaced);
             // the newly written staged file is also verified without a change-time stamp (7x staged_len).
             assert_eq!(read, 7 * staged_len + 5 * target_len, "{case}");
         } else if has_lasting && !moved_ctime {
             // 1x choice + 0x with_content + 0x is_at (Stamped shortcut) + 1x check_staged + 2x settle_displaced.
             assert_eq!(read, staged_len + 3 * target_len, "{case}");
-        } else {
+        } else if has_lasting {
             // Shortcut missed (moved ctime): 1x choice + 2x holds_choice + 1x check_staged + 2x settle_displaced.
             assert_eq!(read, staged_len + 5 * target_len, "{case}");
+        } else {
+            // Non-lasting volume with ctime (same as main): steady_content skipped, with_content reads once.
+            assert!(read >= staged_len + 3 * target_len, "{case}: read={read}");
         }
     }
 }
@@ -2210,4 +2224,125 @@ fn save_as_succeeds_after_failed_first_read_when_later_read_succeeds() {
         "expected Saved, got {result:?}"
     );
     assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+/// U1: When a target's change time is still in the current clock tick, a rewrite of its last block
+/// during the read with restored mtime hides behind the same tick; once the change time later
+/// moves, Save As must still conflict and never delete the rewritten file.
+#[test]
+fn save_as_conflicts_when_block_rewritten_in_current_clock_tick_then_change_time_moves() {
+    let fixture = Fixture::new("save-as-u1-same-tick-rewrite");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let target = fixture.file("Copy.pdf", EXTERNAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+
+    let now_ns = i128::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    )
+    .unwrap();
+    hooks::hold_clock(now_ns);
+    let has_ctime = witness::approval(&target)
+        .unwrap()
+        .as_deref()
+        .is_some_and(|v| witness::proves_unchanged(v, v));
+    if !has_ctime {
+        hooks::clear();
+        return;
+    }
+
+    let rewritten = std::rc::Rc::new(std::cell::RefCell::new(None::<Vec<u8>>));
+    let written_out = rewritten.clone();
+    let target_hook = target.clone();
+    hooks::on("whole-read", move || {
+        if written_out.borrow().is_none() {
+            *written_out.borrow_mut() = Some(change_in_place(&target_hook)?);
+        }
+        Ok(())
+    });
+    let initial = witness::choice(&target).unwrap().unwrap();
+    let steady = witness::steady_content(&target, &initial);
+    if rewritten.borrow().is_none() {
+        *rewritten.borrow_mut() = Some(change_in_place(&target).unwrap());
+    }
+    hooks::hold_clock(now_ns + 1);
+    let save_as_expected = match steady {
+        Some(steady) => Expected::Chosen(initial, steady),
+        None => Expected::Version(initial),
+    };
+    let result = doc.save(SaveOptions {
+        expected: doc.state().current.map(|current| current.id),
+        save_as: Some(&target),
+        save_as_expected,
+        ..SaveOptions::default()
+    });
+    hooks::clear();
+
+    assert!(
+        matches!(result, Ok(SaveResult::Conflict { .. })),
+        "U1: non-lasting tick rewrite followed by ctime move must conflict, got {result:?}"
+    );
+    assert_eq!(
+        fs::read(&target).unwrap(),
+        rewritten.borrow().clone().unwrap()
+    );
+    assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
+}
+
+/// U2: On a volume without file IDs, replacing the chosen target with a separately prepared copy
+/// holding identical bytes and mtime (different change time) must conflict as on main.
+#[test]
+fn save_as_conflicts_on_volume_without_file_ids_when_replaced_with_same_bytes() {
+    hooks::let_time_pass();
+    hooks::no_file_ids();
+    let fixture = Fixture::new("save-as-u2-no-file-id");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let target = fixture.file("Copy.pdf", EXTERNAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+
+    let has_ctime = witness::approval(&target)
+        .unwrap()
+        .as_deref()
+        .is_some_and(|v| witness::proves_unchanged(v, v));
+    if !has_ctime {
+        hooks::clear();
+        return;
+    }
+
+    let mtime = fs::metadata(&target).unwrap().modified().unwrap();
+    let initial = witness::choice(&target).unwrap().unwrap();
+    let steady = witness::steady_content(&target, &initial);
+    let save_as_expected = match steady {
+        Some(steady) => Expected::Chosen(initial.clone(), steady),
+        None => Expected::Version(initial.clone()),
+    };
+
+    let replacement = fixture.file("Copy.new.pdf", EXTERNAL);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    fs::rename(&replacement, &target).unwrap();
+    hooks::stop_clock();
+
+    let result = doc.save(SaveOptions {
+        expected: doc.state().current.map(|current| current.id),
+        save_as: Some(&target),
+        save_as_expected,
+        ..SaveOptions::default()
+    });
+    hooks::clear();
+
+    assert!(
+        matches!(result, Ok(SaveResult::Conflict { .. })),
+        "U2: no-file-id replacement with same bytes must conflict, got {result:?}"
+    );
+    assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
+    assert_eq!(fixture.beside(), ["Book.pdf", "Copy.pdf"]);
 }

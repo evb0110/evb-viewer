@@ -171,7 +171,7 @@ impl Destination {
             return Err(fsio::invalid("The output cannot replace its source"));
         }
         let before = before.map(|before| {
-            let content = witness::steady_content(&path, &before).map(|c| c.digest);
+            let content = witness::steady_content(&path, &before);
             (before, content)
         });
         Ok(Self { path, before })
