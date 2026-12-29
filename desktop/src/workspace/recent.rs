@@ -745,26 +745,13 @@ pub(super) fn availability(path: &Path) -> Availability {
     }
 }
 
-/// Stricter than `is_missing`, for removing files nobody has chosen: whatever may be an absent
-/// mount is not gone. That is a link that leads nowhere, a desktop share under `/run/user`, or an
-/// empty folder, which is what an unmounted disk leaves at a mount point `volume_root` does not know.
+/// Whether a recent file is gone: missing on a mounted volume, with its own folder present
+/// and readable (also when that folder is empty and is not a mount point).
 pub(crate) fn is_gone(path: &Path) -> bool {
     if !is_missing(path) || path.starts_with("/run/user") {
         return false;
     }
-    for place in path.ancestors() {
-        match fs::symlink_metadata(place) {
-            Err(error) if fsio::is_missing(&error) => {}
-            Err(_) => return false,
-            Ok(_) => {
-                return fs::metadata(place).is_ok()
-                    && (cfg!(windows)
-                        || volume_root(path).is_some()
-                        || fs::read_dir(place).is_ok_and(|mut files| files.next().is_some()));
-            }
-        }
-    }
-    false
+    path.parent().is_some_and(|dir| fs::read_dir(dir).is_ok())
 }
 
 /// Filters recent entries case-insensitively across filename and full path (`StartRecentFiles.vue`).
@@ -1068,17 +1055,22 @@ pub(super) mod tests {
         fs::write(&there, "present").unwrap();
         assert_eq!(availability(&there), Availability::Present);
         assert_eq!(availability(dir.path()), Availability::Unreachable);
-        for lost in ["lost.pdf", "deleted folder/lost.pdf"] {
-            assert_eq!(availability(&dir.path().join(lost)), Availability::Gone);
-        }
+        assert_eq!(availability(&dir.path().join("lost.pdf")), Availability::Gone);
+        assert_eq!(
+            availability(&dir.path().join("deleted folder/lost.pdf")),
+            Availability::Unreachable
+        );
+        // An empty readable folder that is not a mount point means the file is gone;
+        // a missing subfolder beneath it stays unreachable.
+        let empty = dir.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        assert_eq!(availability(&empty.join("lost.pdf")), Availability::Gone);
+        assert_eq!(
+            availability(&empty.join("books/lost.pdf")),
+            Availability::Unreachable
+        );
         #[cfg(unix)]
         {
-            // An unmounted disk leaves its mount point empty.
-            let mount = dir.path().join("mount");
-            fs::create_dir(&mount).unwrap();
-            for lost in ["lost.pdf", "books/lost.pdf"] {
-                assert_eq!(availability(&mount.join(lost)), Availability::Unreachable);
-            }
             let link = dir.path().join("link");
             std::os::unix::fs::symlink("/Volumes/evb-absent-disk", &link).unwrap();
             assert_eq!(
