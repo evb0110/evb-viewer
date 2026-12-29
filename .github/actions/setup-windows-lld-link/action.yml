@@ -1,0 +1,16 @@
+name: Enable lld-link on Windows
+description: Adds LLVM lld-link to PATH and sets CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link.
+
+runs:
+  using: composite
+  steps:
+    - name: Enable lld-link on Windows
+      if: ${{ runner.os == 'Windows' }}
+      shell: bash
+      run: |
+        if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+          echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+        fi
+        if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+          echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+        fi

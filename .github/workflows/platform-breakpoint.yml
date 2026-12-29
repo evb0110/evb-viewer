@@ -10,7 +10,7 @@ name: Platform Breakpoint
 # Lane selection and tier definitions live in scripts/ci/lanes.ts.
 
 concurrency:
-  group: ${{ format('platform-breakpoint-{0}', github.ref) }}
+  group: ${{ format('platform-breakpoint-{0}-{1}', github.ref, github.sha) }}
   cancel-in-progress: false
 
 on:
@@ -300,6 +300,7 @@ jobs:
             !/*/
             /.github/actions/setup-desktop-cargo-cache/
             /.github/actions/save-desktop-cargo-cache/
+            /.github/actions/setup-windows-lld-link/
             /desktop/
             /build/shipped-names.nsh
             /public/fonts/annotation/
@@ -341,13 +342,7 @@ jobs:
         run: rustup toolchain install --profile minimal
 
       - name: Enable lld-link on Windows
-        run: |
-          if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
-            echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
-          fi
-          if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
-            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
-          fi
+        uses: ./.github/actions/setup-windows-lld-link
 
       - name: Restore desktop Cargo dependency cache (reuses desktop-check read-only)
         id: desktop_cache
@@ -439,14 +434,7 @@ jobs:
           rustup component add llvm-tools
 
       - name: Enable lld-link on Windows
-        shell: bash
-        run: |
-          if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
-            echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
-          fi
-          if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
-            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
-          fi
+        uses: ./.github/actions/setup-windows-lld-link
 
       - name: Restore desktop Cargo release dependency cache
         id: desktop_cache
