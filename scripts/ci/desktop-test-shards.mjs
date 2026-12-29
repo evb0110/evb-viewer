@@ -348,7 +348,8 @@ async function cmdRun(args) {
         const k = q.slice(0, i);
         (byBin.get(k) ?? byBin.set(k, []).get(k))?.push(q.slice(i + 2));
     }
-    const cpus = Math.max(2, os.availableParallelism ? os.availableParallelism() : os.cpus().length);
+    const booked = process.env.AGENT_ENV_BOOKED === '1' ? Number(process.env.RUST_TEST_THREADS) : 0;
+    const cpus = Number.isSafeInteger(booked) && booked > 0 ? booked : Math.max(2, os.availableParallelism());
     const t0 = Date.now();
     /** @type {string[]} */
     const passed = [];
@@ -360,16 +361,15 @@ async function cmdRun(args) {
         ok(sha256File(exe) === bin?.sha256, `SHA mismatch for ${binId}`);
         const earlySet = lane.startsWith('part-') ? [...LAYOUT_TESTS, ...EARLY_START_TESTS] : EARLY_START_TESTS;
         const early = binId === MAIN_BIN_ID ? names.filter((n) => earlySet.includes(n)) : [];
-        const rest = names.filter((n) => !early.includes(n));
-        const th = early.length > 0 ? Math.max(1, cpus - (lane.startsWith('part-') ? 1 : early.length)) : undefined;
-        const runs = [
-            ...(early.length > 0
-                ? lane.startsWith('part-')
-                    ? [runLibtest(exe, early, desktopDir, 1)]
-                    : early.map((n) => runLibtest(exe, [n], desktopDir, 1))
-                : []),
-            ...(rest.length > 0 ? [runLibtest(exe, rest, desktopDir, th)] : []),
-        ];
+        // Only start extra processes if there is room for the rest of the shard.
+        // Otherwise libtest can run the full list with the inherited thread limit.
+        const groups = lane.startsWith('part-') && early.length ? [early] : early.map((name) => [name]);
+        const starters = groups.length < cpus ? groups : [];
+        const rest = starters.length ? names.filter((n) => !early.includes(n)) : names;
+        const runs = starters.map((group) => runLibtest(exe, group, desktopDir, 1));
+        if (rest.length > 0) {
+            runs.push(runLibtest(exe, rest, desktopDir, starters.length ? cpus - starters.length : undefined));
+        }
         (await Promise.all(runs)).flat().forEach((n) => passed.push(`${binId}::${n}`));
     }
     const timing = {
