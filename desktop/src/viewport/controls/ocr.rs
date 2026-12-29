@@ -2419,6 +2419,7 @@ impl Viewer {
             Status::Finished(outcome)
                 if session.unseen
                     && doc.ocr_save.is_none()
+                    && !self.editor.picking()
                     && !doc.saving
                     && (*outcome != Outcome::Cancelled || session.saved) =>
             {
