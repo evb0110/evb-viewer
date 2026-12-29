@@ -207,13 +207,11 @@ fn assistant_markdown_renders_via_ui_markdown_wrapper(cx: &mut gpui::TestAppCont
             cx: &mut gpui::Context<Self>,
         ) -> impl gpui::IntoElement {
             let md = "# Title\n\nIntro with **bold**, `code` and [link](https://example.org).\n\n- Bullet one\n2. Numbered\n> Quoted\n\n```rust\nfn main() {}\n```";
-            let copied = CopiedTarget::Code("codex".into(), 0, 0, 0);
             div().size_full().child(render_markdown(
                 &self.owner,
-                "codex",
                 0,
                 md,
-                Some(&copied),
+                Some(CopiedTarget::Code(0, 0, 0)),
                 cx,
             ))
         }
@@ -434,19 +432,14 @@ fn copy_message_writes_transcript_text_to_clipboard(cx: &mut gpui::TestAppContex
         cx.set_global(Settings::load(None));
         runtime::install_with(None, false, Vec::new(), cx);
         ensure(&tab, cx);
-        copy_transcript_text(
-            &tab,
-            CopiedTarget::Message("codex".into(), 0),
-            "Hello **world**".into(),
-            cx,
-        );
+        copy_transcript_text(&tab, CopiedTarget::Message(0), "Hello **world**".into(), cx);
         assert_eq!(
             cx.read_from_clipboard().and_then(|item| item.text()),
             Some("Hello **world**".into())
         );
         assert_eq!(
             cx.global::<Assistant>().panels[&tab].copied,
-            Some(CopiedTarget::Message("codex".into(), 0))
+            Some(CopiedTarget::Message(0))
         );
     });
 }

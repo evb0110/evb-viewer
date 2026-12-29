@@ -173,6 +173,9 @@ pub(super) fn deliver_in_window(
             panel.error = Some(message);
         } else {
             // The conversation stays with its provider, whatever is switched on later.
+            if panel.instance.as_deref() != Some(key.instance.as_str()) {
+                panel.copied = None;
+            }
             panel.instance = Some(key.instance);
         }
     }

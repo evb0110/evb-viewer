@@ -581,7 +581,7 @@ fn mount_with_state(
     let buttons = panel.buttons.clone();
     let field = panel.field.clone();
     let scroll = panel.scroll.clone();
-    let panel_copied = panel.copied.clone();
+    let panel_copied = panel.copied;
     let popover_entity = panel.popover.clone();
     let expanded_image = panel.expanded_image;
     let dismissed_banner = panel.dismissed_banner.clone();
@@ -606,7 +606,7 @@ fn mount_with_state(
         has_document,
         state.file_name.as_deref(),
         &scroll,
-        panel_copied.as_ref(),
+        panel_copied,
         presets,
         &strings,
         theme,

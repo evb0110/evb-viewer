@@ -34,29 +34,27 @@ pub struct State {
 impl State {
     /// The settings fields, with the contract's patterns.
     pub fn from_settings(data: &Value) -> Self {
-        let digits = |b: &[u8]| b.iter().all(u8::is_ascii_digit);
-        let pattern = |key: &str, ok: fn(&[u8], fn(&[u8]) -> bool) -> bool| {
+        let mask = |key: &str, pattern: &[u8]| {
             data[key]
                 .as_str()
-                .filter(|s| ok(s.as_bytes(), digits))
+                .filter(|s| {
+                    let bytes = s.as_bytes();
+                    bytes.len() == pattern.len()
+                        && bytes.iter().zip(pattern).all(|(&b, &p)| {
+                            if p == b'0' {
+                                b.is_ascii_digit()
+                            } else {
+                                b == p
+                            }
+                        })
+                })
                 .map(str::to_owned)
         };
         Self {
             enabled: data["usageCountEnabled"].as_bool().unwrap_or(true),
-            day: pattern("usageCountLastSentDay", |b, digits| {
-                b.len() == 10
-                    && digits(&b[0..4])
-                    && b[4] == b'-'
-                    && digits(&b[5..7])
-                    && b[7] == b'-'
-                    && digits(&b[8..10])
-            }),
-            week: pattern("usageCountLastSentWeek", |b, digits| {
-                b.len() == 8 && digits(&b[0..4]) && &b[4..6] == b"-W" && digits(&b[6..8])
-            }),
-            month: pattern("usageCountLastSentMonth", |b, digits| {
-                b.len() == 7 && digits(&b[0..4]) && b[4] == b'-' && digits(&b[5..7])
-            }),
+            day: mask("usageCountLastSentDay", b"0000-00-00"),
+            week: mask("usageCountLastSentWeek", b"0000-W00"),
+            month: mask("usageCountLastSentMonth", b"0000-00"),
         }
     }
 }

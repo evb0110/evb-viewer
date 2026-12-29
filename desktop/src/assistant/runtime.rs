@@ -40,10 +40,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopiedTarget {
-    Message(String, usize),
-    Code(String, usize, usize, usize),
+    Message(usize),
+    Code(usize, usize, usize),
 }
 
 /// Exact composer draft bound to a pending send so edits invalidate it (B3).
@@ -244,6 +244,7 @@ impl Assistant {
             let used = panel.instance.as_deref();
             if !panel.choose_again && used.map_or(default_gone, &gone) {
                 panel.instance = None;
+                panel.copied = None;
                 panel.choose_again = true;
             }
         }
@@ -1317,6 +1318,7 @@ pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
     for (tab, panel) in &mut assistant.panels {
         if tab == owner {
             panel.instance = Some(id.clone());
+            panel.copied = None;
             panel.choose_again = false;
             panel.pending_send = None;
             panel.checking_requested = false;
