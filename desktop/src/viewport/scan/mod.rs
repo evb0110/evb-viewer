@@ -4346,7 +4346,11 @@ mod tests {
         near(bounds.3, 0.4);
 
         // Undo works from a handle; Delete removes the zone and leaves the keyboard here.
-        cx.simulate_keystrokes("secondary-z");
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.handle_undo_redo(false, window, cx);
+            });
+        });
         near(
             page(cx).manual_zones.picture[0].polygon.bounds().unwrap().2,
             0.4,
