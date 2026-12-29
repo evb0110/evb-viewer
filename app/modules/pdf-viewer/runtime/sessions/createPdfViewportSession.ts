@@ -1855,8 +1855,13 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         }
         if (transition.phase === 'invalidated') {
             endZoomGesture();
-            lastObservedScrollLeft = null;
-            lastObservedScrollTop = null;
+            // A rewrite keeps the picture and its offset. Pages it removes can
+            // clamp that offset, which only the offset before it can tell from
+            // the reader's own scroll.
+            if (!transition.isSameDocumentRewrite) {
+                lastObservedScrollLeft = null;
+                lastObservedScrollTop = null;
+            }
             singlePageScroll.viewportAuthority.suspend();
             cancelMandatoryRaster();
             // A page operation rewrites the file the viewer already has open.
