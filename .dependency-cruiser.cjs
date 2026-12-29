@@ -257,14 +257,14 @@ boundaryRules.push(
     },
 );
 
-// A worker bundles its whole static graph. The renderer's platform bridge and
-// IPC schema registry would add about 250 KB to every worker for nothing.
+// A worker bundles its whole static graph. The IPC schema registry would add
+// unnecessary code to every worker for nothing.
 boundaryRules.push({
     name: 'workers-no-platform-bridge',
     severity: 'error',
     from: { path: '\\.worker\\.ts$' },
     to: {
-        path: '^(?:app/utils/electronPlatformBridge|packages/contracts/platformApiDescriptor)\\.ts$',
+        path: '^packages/contracts/platformApiDescriptor\\.ts$',
         reachable: true,
     },
 });

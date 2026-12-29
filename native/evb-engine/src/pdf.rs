@@ -16,7 +16,7 @@ pub(super) fn structure(host: &impl Host, op: &Operation, count: usize) -> Resul
         .map(|i| Ok((evb_pdf_page_ops::job_source(host, i), host.input_len(i)?)))
         .collect::<io::Result<Vec<_>>>()?;
     match op {
-        Operation::Check | Operation::PageCount | Operation::Inspect { .. } => {
+        Operation::Check | Operation::PageCount => {
             structure::execute_sources(op, &sources, &mut io::sink())
         }
         _ => {

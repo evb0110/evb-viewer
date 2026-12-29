@@ -150,9 +150,8 @@ describe('desktop evb-engine PDF operations integration', () => {
             ),
         ).rejects.toMatchObject({ code: 'invalid-request' });
 
-        // cropFile & removeCropFile parity.
+        // cropFile parity.
         const croppedPdf = join(tempRoot, 'cropped.pdf');
-        const uncroppedPdf = join(tempRoot, 'uncropped.pdf');
         await runEngine(
             {
                 kind: 'pdf-operation',
@@ -177,30 +176,6 @@ describe('desktop evb-engine PDF operations integration', () => {
         );
         expect(croppedGeom.cropBox?.width).toBeCloseTo(612 - 72, 1);
         expect(croppedGeom.cropBox?.height).toBeCloseTo(792 - 72, 1);
-
-        await runEngine(
-            {
-                kind: 'pdf-operation',
-                options: {
-                    operation: 'removeCropFile',
-                    pages: [1],
-                },
-            },
-            [croppedPdf],
-            { outputPath: uncroppedPdf },
-        );
-        const uncroppedGeom = v.parse(
-            PAGE_GEOMETRY_SCHEMA,
-            (
-                await runEngine(
-                    { kind: 'pdf-operation', options: { operation: 'getPageGeometry', pages: [1] } },
-                    [uncroppedPdf],
-                )
-            ).report.data,
-        );
-        expect(uncroppedGeom.cropBox).toBeNull();
-        expect(uncroppedGeom.mediaBox.width).toBeCloseTo(612, 1);
-        expect(uncroppedGeom.mediaBox.height).toBeCloseTo(792, 1);
 
         // Cold-start AbortSignal cancellation rejects immediately and leaves the engine healthy for the next call.
         const controller = new AbortController();

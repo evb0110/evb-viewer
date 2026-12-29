@@ -81,8 +81,6 @@ vi.mock('@app/utils/platform', () => ({
     hasElectronAPI: () => mocks.hasElectronApi(),
     isDesktopPlatformActive: () => mocks.hasElectronApi(),
     isBrowserPlatformActive: () => !mocks.hasElectronApi(),
-    isElectronRoutePath: (path: string | null | undefined) => path === '/electron' || path?.startsWith('/electron/') === true,
-    resolveInitialDesktopRuntime: () => mocks.hasElectronApi(),
     shouldPreferDesktopPlatform: () => mocks.hasElectronApi(),
 }));
 

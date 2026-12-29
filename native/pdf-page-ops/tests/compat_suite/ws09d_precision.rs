@@ -279,12 +279,12 @@ fn fraction_and_integer_precision_fixtures_round_trip_exact_f64_across_all_opera
     );
 
     let uncrop_out = requests::run(
-        Op::RemoveCropFile,
+        Op::SaveMutations,
         &[frac_crop.as_ref()],
         Some(frac_uncrop.as_ref()),
         0,
-        &requests::pages(pages_file.to_str().unwrap()),
-        b"",
+        &[],
+        br#"{"pageCropRemovals":[0]}"#,
     );
     assert!(
         uncrop_out.is_ok(),
@@ -393,12 +393,12 @@ fn fraction_and_integer_precision_fixtures_round_trip_exact_f64_across_all_opera
     assert_eq!(int_cropped_g["cropBox"]["width"], 0.5);
 
     let int_uncrop_out = requests::run(
-        Op::RemoveCropFile,
+        Op::SaveMutations,
         &[int_crop.as_ref()],
         Some(int_uncrop.as_ref()),
         0,
-        &requests::pages(pages_file.to_str().unwrap()),
-        b"",
+        &[],
+        br#"{"pageCropRemovals":[0]}"#,
     );
     assert!(int_uncrop_out.is_ok());
     assert_qpdf_valid(&int_uncrop);
@@ -538,12 +538,12 @@ fn inherited_indirect_and_scalar_indirect_boxes_and_tiny_fractions_stay_exact() 
         12345678.26_f64 - 12345678.01_f64
     );
     assert!(requests::run(
-        Op::RemoveCropFile,
+        Op::SaveMutations,
         &[indirect_arr_pdf.as_ref()],
         Some(indirect_uncrop.as_ref()),
         0,
-        &requests::pages(pages_file.to_str().unwrap()),
-        b""
+        &[],
+        br#"{"pageCropRemovals":[0]}"#,
     )
     .is_ok());
     assert_qpdf_valid(&indirect_uncrop);

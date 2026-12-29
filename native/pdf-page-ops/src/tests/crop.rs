@@ -374,7 +374,14 @@ fn path_crop_and_remove_crop_append_page_dictionary_revisions() {
     );
     assert_eq!(cropped_page.get(b"Rotate").unwrap().as_i64().unwrap(), 180);
 
-    crate::test_requests::execute(Op::RemoveCropFile, &[&pdf], Some(&pdf), 0, &[1], b"")
+    crate::test_requests::execute(
+        Op::SaveMutations,
+        &[&pdf],
+        Some(&pdf),
+        0,
+        &[],
+        br#"{"pageCropRemovals":[0]}"#,
+    )
     .expect("path crop removal should append a revision");
 
     let restored = Document::load(&pdf).unwrap();
@@ -626,7 +633,14 @@ fn a_large_base_whose_startxref_value_is_not_an_integer_takes_no_append() {
         append_admission(&pdf).unwrap(),
         AppendAdmission::Repairable { .. }
     ));
-    let error = crate::test_requests::execute(Op::RemoveCropFile, &[&pdf], Some(&pdf), 0, &[1], b"")
+    let error = crate::test_requests::execute(
+        Op::SaveMutations,
+        &[&pdf],
+        Some(&pdf),
+        0,
+        &[],
+        br#"{"pageCropRemovals":[0]}"#,
+    )
     .unwrap_err();
     assert_eq!(
         error.downcast_ref::<NativeError>().unwrap().code,
@@ -682,7 +696,14 @@ fn large_path_crop_and_remove_crop_read_the_source_by_index() {
     assert!(appended_text.contains("2 3 199 96"));
     assert!(appended_text.contains("/CustomKey/keep"));
 
-    crate::test_requests::execute(Op::RemoveCropFile, &[&pdf], Some(&pdf), 0, &[1], b"")
+    crate::test_requests::execute(
+        Op::SaveMutations,
+        &[&pdf],
+        Some(&pdf),
+        0,
+        &[],
+        br#"{"pageCropRemovals":[0]}"#,
+    )
     .expect("large path crop removal should read the source by index");
 
     let mut appended_removal = Vec::new();
@@ -699,7 +720,14 @@ fn large_path_crop_and_remove_crop_read_the_source_by_index() {
     junk.seek(SeekFrom::End(0)).unwrap();
     junk.write_all(&[b'x'; 4096]).unwrap();
     drop(junk);
-    let error = crate::test_requests::execute(Op::RemoveCropFile, &[&pdf], Some(&pdf), 0, &[1], b"")
+    let error = crate::test_requests::execute(
+        Op::SaveMutations,
+        &[&pdf],
+        Some(&pdf),
+        0,
+        &[],
+        br#"{"pageCropRemovals":[0]}"#,
+    )
     .unwrap_err();
     assert_eq!(
         error.downcast_ref::<NativeError>().unwrap().code,
@@ -945,7 +973,14 @@ fn a_large_base_whose_startxref_value_ends_at_a_vertical_tab_takes_an_append() {
     write_large_sparse_pdf(&pdf, "\x0b", b"");
     std::fs::write(&pages_file, b"1\n").unwrap();
     let len = std::fs::metadata(&pdf).unwrap().len();
-    crate::test_requests::execute(Op::RemoveCropFile, &[&pdf], Some(&pdf), 0, &[1], b"")
+    crate::test_requests::execute(
+        Op::SaveMutations,
+        &[&pdf],
+        Some(&pdf),
+        0,
+        &[],
+        br#"{"pageCropRemovals":[0]}"#,
+    )
     .expect("a startxref value ended by \\v is qpdf's terminal revision");
     let new_len = std::fs::metadata(&pdf).unwrap().len();
     assert!(new_len > len);

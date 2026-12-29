@@ -1,13 +1,16 @@
 import type { Ref } from 'vue';
-import type { TTabId } from '@contracts/windowTabs';
-import type { IEditorPaneState, TEditorLayoutNode } from '@contracts/editorPanes';
+import { requireTabId, type TTabId } from '@contracts/windowTabs';
+import { requirePaneId, type IEditorPaneState, type TEditorLayoutNode } from '@contracts/editorPanes';
+import { parseDocumentRef } from '@contracts/documentRef';
 import type { IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
 import { createEpochMs } from '@contracts/timestamps';
 import type { ITab } from '@app/types/tabs';
 import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
 import type { IWorkspaceDocumentRefs } from '@app/types/workspaceDocumentRecovery';
-import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import { buildAgentWorkspaceSnapshot } from '@app/modules/workspace-shell/agent/buildAgentWorkspaceSnapshot';
+import {
+    describeTabDocument,
+    type IWorkspaceDocumentController,
+} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 
 interface IBuildWorkspaceCheckpointOptions {
     panes: Ref<IEditorPaneState[]>;
@@ -30,6 +33,28 @@ export class WorkspaceCheckpointCaptureError extends Error {
         this.tabId = tabId;
         this.cause = cause;
     }
+}
+
+function cloneEditorLayoutNode(node: TEditorLayoutNode | null): TEditorLayoutNode | null {
+    if (!node) {
+        return null;
+    }
+
+    if (node.type === 'leaf') {
+        return {
+            type: 'leaf',
+            paneId: node.paneId,
+        };
+    }
+
+    return {
+        type: 'split',
+        id: node.id,
+        orientation: node.orientation,
+        ratio: node.ratio,
+        first: cloneEditorLayoutNode(node.first) ?? node.first,
+        second: cloneEditorLayoutNode(node.second) ?? node.second,
+    };
 }
 
 // Only the refs: the automation snapshot would diff every annotation of every
@@ -59,59 +84,68 @@ function findDocumentWorkspace(session: IWorkspaceDocumentController, tabId: str
 
 /** The window's tabs, panes and views. A document's unsaved work is its drafts, which its own edits commit. */
 export function buildWorkspaceCheckpoint(options: IBuildWorkspaceCheckpointOptions) {
-    const workspaceSnapshot = buildAgentWorkspaceSnapshot(options);
     const firstTabByDocument = new Map<IWorkspaceDocumentController, TTabId>();
 
     return {
         version: 1,
         capturedAt: createEpochMs(),
-        activePaneId: workspaceSnapshot.activePaneId,
-        activeTabId: workspaceSnapshot.activeTabId,
-        layout: workspaceSnapshot.layout,
-        panes: workspaceSnapshot.panes.map((pane) => ({
-            paneId: pane.paneId,
-            tabIds: [...pane.tabIds],
-            activeTabId: pane.activeTabId,
+        activePaneId: options.activePaneId.value === null ? null : requirePaneId(options.activePaneId.value),
+        activeTabId: options.activeTabId.value === null ? null : requireTabId(options.activeTabId.value),
+        layout: cloneEditorLayoutNode(options.layout.value),
+        panes: options.panes.value.map((pane) => ({
+            paneId: requirePaneId(pane.paneId),
+            tabIds: pane.tabIds.map((tabId) => requireTabId(tabId)),
+            activeTabId: pane.activeTabId === null ? null : requireTabId(pane.activeTabId),
         })),
-        tabs: workspaceSnapshot.tabs.map((snapshot) => {
-            const session = options.documentSessionsByTabId.value[snapshot.tabId];
-            const view = session?.getView(snapshot.tabId) ?? null;
-            const workspace = session ? findDocumentWorkspace(session, snapshot.tabId) : null;
+        tabs: options.tabs.value.flatMap((tab) => {
+            const session = options.documentSessionsByTabId.value[tab.id];
+            if (!session) {
+                return [];
+            }
+            const tabId = requireTabId(tab.id);
+            const pane = options.getPaneByTabId(tab.id);
+            const paneId = pane ? requirePaneId(pane.paneId) : null;
+            const tabMeta = describeTabDocument(session.snapshot.value);
+            const originalPath = parseDocumentRef(tabMeta.originalPath);
+            const view = session.getView(tabId) ?? null;
+            const workspace = findDocumentWorkspace(session, tabId);
             const documentRefs: IWorkspaceDocumentRefs = workspace
-                ? readWorkspaceDocumentRefs(workspace, snapshot.tabId)
+                ? readWorkspaceDocumentRefs(workspace, tabId)
                 : {
-                      sourceRef: session?.snapshot.value.identity.originalPath ?? null,
-                      workingCopyRef: session?.snapshot.value.identity.workingCopyPath ?? null,
+                      sourceRef: session.snapshot.value.identity.originalPath ?? null,
+                      workingCopyRef: session.snapshot.value.identity.workingCopyPath ?? null,
                       requiresSaveAsOnFirstSave: false,
                   };
             // The first tab of a document opens it at restore; the later ones link to it.
-            const linkedToTabId = session && firstTabByDocument.get(session);
-            if (session && !linkedToTabId) {
-                firstTabByDocument.set(session, snapshot.tabId);
+            const linkedToTabId = firstTabByDocument.get(session);
+            if (!linkedToTabId) {
+                firstTabByDocument.set(session, tabId);
             }
             const toolbar = view?.toolbarSnapshot.value ?? null;
             const reader = toolbar && (toolbar.hasPdf || view?.restored) ? toolbar : null;
-            return {
-                tabId: snapshot.tabId,
-                paneId: snapshot.paneId,
-                fileName: snapshot.fileName,
-                sourceRef: documentRefs.sourceRef ?? snapshot.originalPath ?? null,
-                workingCopyRef: documentRefs.workingCopyRef,
-                ...(linkedToTabId ? { linkedToTabId } : {}),
-                requiresSaveAsOnFirstSave: documentRefs.requiresSaveAsOnFirstSave,
-                ...(documentRefs.wasEncrypted === undefined ? {} : { wasEncrypted: documentRefs.wasEncrypted }),
-                isDirty: snapshot.isDirty,
-                isDjvu: snapshot.isDjvu,
-                currentPage: reader?.currentPage ?? null,
-                zoom: reader?.zoom ?? null,
-                zoomMode: reader?.zoomMode ?? null,
-                continuousScroll: reader?.continuousScroll ?? null,
-                viewMode: reader?.viewMode ?? null,
-                viewRotation: reader?.viewRotation ?? null,
-                // A cleanup surface is not restorable without its file-backed
-                // page mapping. Keep the checkpoint on the reader surface;
-                // completed outputs are recovered through the main journal.
-            };
+            return [
+                {
+                    tabId,
+                    paneId,
+                    fileName: tabMeta.fileName,
+                    sourceRef: documentRefs.sourceRef ?? originalPath ?? null,
+                    workingCopyRef: documentRefs.workingCopyRef,
+                    ...(linkedToTabId ? { linkedToTabId } : {}),
+                    requiresSaveAsOnFirstSave: documentRefs.requiresSaveAsOnFirstSave,
+                    ...(documentRefs.wasEncrypted === undefined ? {} : { wasEncrypted: documentRefs.wasEncrypted }),
+                    isDirty: tabMeta.isDirty,
+                    isDjvu: tabMeta.isDjvu || (toolbar?.isDjvuMode ?? false),
+                    currentPage: reader?.currentPage ?? null,
+                    zoom: reader?.zoom ?? null,
+                    zoomMode: reader?.zoomMode ?? null,
+                    continuousScroll: reader?.continuousScroll ?? null,
+                    viewMode: reader?.viewMode ?? null,
+                    viewRotation: reader?.viewRotation ?? null,
+                    // A cleanup surface is not restorable without its file-backed
+                    // page mapping. Keep the checkpoint on the reader surface;
+                    // completed outputs are recovered through the main journal.
+                },
+            ];
         }),
     } satisfies IWorkspaceCheckpoint;
 }

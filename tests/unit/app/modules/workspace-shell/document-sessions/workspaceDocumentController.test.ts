@@ -15,8 +15,9 @@ import {
 import { useWorkspaceDocumentSessions } from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
 import { describeDocumentTarget } from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
 import { useAppShellWorkspaceRouting } from '@app/modules/workspace-shell/composables/useAppShellWorkspaceRouting';
+import { setBrowserPlatformApi } from '@app/utils/platform';
 import { createWorkspaceExposeFixture } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 import { readToastDescription } from '@tests/helpers/toastDescription';
 
 describe('workspace document controller views', () => {
@@ -480,11 +481,12 @@ describe('a document assigned to a hidden tab', () => {
 
     it('cleans up browser DjVu sources on close, cold close, replacement, and failed open without breaking inactive tabs', async () => {
         const cleanupFile = vi.fn().mockResolvedValue(undefined);
-        const electronApi = createElectronPlatformApiFixture({
-            documentWorkingCopy: { cleanupFile },
-        });
-        const previousWindow = (globalThis as { window?: unknown }).window;
-        vi.stubGlobal('window', { electronAPI: electronApi });
+        setBrowserPlatformApi(
+            createPlatformApiFixture({
+                backend: 'browser',
+                overrides: { documentWorkingCopy: { cleanupFile } },
+            }),
+        );
 
         try {
             const djvuA = requireDocumentRef('browser://documents/book-a.djvu');
@@ -611,11 +613,7 @@ describe('a document assigned to a hidden tab', () => {
             expect(cleanupFile).toHaveBeenCalledTimes(1);
             expect(cleanupFile).toHaveBeenCalledWith(djvuB);
         } finally {
-            if (previousWindow === undefined) {
-                Reflect.deleteProperty(globalThis, 'window');
-            } else {
-                vi.stubGlobal('window', previousWindow);
-            }
+            setBrowserPlatformApi(null);
         }
     });
 });

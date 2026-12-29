@@ -57,9 +57,9 @@ const analyticsEnabled = !isClientShellBuild && buildEnv.NUXT_PUBLIC_ANALYTICS_E
 const analyticsEndpoint = isClientShellBuild ? '' : buildEnv.NUXT_PUBLIC_ANALYTICS_ENDPOINT?.trim() || USAGE_ANALYTICS_DEFAULT_ENDPOINT;
 const analyticsWebsiteId = isClientShellBuild ? '' : buildEnv.NUXT_PUBLIC_ANALYTICS_WEBSITE_ID?.trim() || USAGE_ANALYTICS_WEBSITE_IDS.web;
 const analyticsOrigin = parseUsageAnalyticsOrigin(analyticsEndpoint);
-// Release shared builds only pack `nuxt-output/public` for the Electron
-// desktop shell (`/electron`). Trimming web-only prerendered routes and Nitro
-// `node-server` bundling avoids unused work on every cut.
+// Shared release builds only pack `nuxt-output/public` for the root SPA
+// (`/`). Trimming web-only prerendered routes and Nitro `node-server` bundling
+// avoids unused work on every cut.
 const isDesktopOnlyBuild = buildEnv.EVB_DESKTOP_ONLY_BUILD === '1';
 const isNoIndexBuild = buildEnv.EVB_NOINDEX === '1';
 const isolatedNuxtViteCacheDir = buildEnv.EVB_NUXT_VITE_CACHE_DIR?.trim();
@@ -106,14 +106,6 @@ const appSecurityHeaders = {
 const withAppSecurityHeaders = (headers: Record<string, string> = {}) => ({
     ...appSecurityHeaders,
     ...headers,
-});
-// The desktop app serves its renderer through electron/protocol.ts without
-// these headers, so it is never isolated; the dev server's Electron routes
-// match it. Nitro merges the '/**' rule into every route, so the value is set.
-const electronShellHeaders = withAppSecurityHeaders({
-    ...appShellCacheHeaders,
-    'Cross-Origin-Embedder-Policy': 'unsafe-none',
-    'X-Robots-Tag': 'noindex, nofollow',
 });
 // The workspace scanner asks for camera access only after a user chooses
 // Capture. Chrome-extension/static documents and non-workspace routes retain
@@ -264,8 +256,8 @@ export default defineNuxtConfig({
         '~/assets/css/pdf-viewer.css',
     ],
 
-    // All viewer targets (web, mirror, Electron, Android, Chrome extension) boot
-    // as a client-only SPA without Vue SSR hydration. Static head metadata and
+    // All viewer targets (web, mirror, Android, Chrome extension) boot as a
+    // client-only SPA without Vue SSR hydration. Static head metadata and
     // pre-paint theme seeding are injected by server/plugins/staticDocumentHead.ts.
     ssr: false,
     // An extension page runs no inline script, and an inline import map counts as one.
@@ -310,9 +302,6 @@ export default defineNuxtConfig({
         // Client shells send no web analytics; exclude the client plugin and omit
         // the analytics endpoint and website ID from their runtime config.
         ...(isClientShellBuild ? ['**/plugins/webAnalytics.client.ts'] : []),
-        // Desktop-only builds bind the Electron preload bridge and never need
-        // the static browser platform implementation or browserDocumentStore.
-        ...(isDesktopOnlyBuild ? ['**/plugins/browserPlatform.ts'] : []),
     ],
 
     alias: {
@@ -352,30 +341,14 @@ export default defineNuxtConfig({
 
     routeRules: isDesktopOnlyBuild
         ? {
-              '/electron': {
+              '/': {
                   prerender: true,
-                  ssr: false,
-                  headers: electronShellHeaders,
-              },
-              '/electron/**': {
-                  prerender: true,
-                  ssr: false,
-                  headers: electronShellHeaders,
+                  headers: withAppSecurityHeaders({ ...appShellCacheHeaders, ...workspaceCameraHeaders }),
               },
           }
         : {
               '/robots.txt': { prerender: true, headers: withAppSecurityHeaders() },
               ...(isNoIndexBuild ? {} : { '/sitemap.xml': { prerender: true, headers: withAppSecurityHeaders() } }),
-              '/electron': {
-                  prerender: true,
-                  ssr: false,
-                  headers: electronShellHeaders,
-              },
-              '/electron/**': {
-                  prerender: true,
-                  ssr: false,
-                  headers: electronShellHeaders,
-              },
               '/': {
                   prerender: true,
                   headers: withAppSecurityHeaders({ ...appShellCacheHeaders, ...workspaceCameraHeaders }),
@@ -603,19 +576,11 @@ export default defineNuxtConfig({
                 // only workers whose script carries COEP. Set ahead of Vite's own
                 // handlers so its 304 revalidations carry it too: WebKit reads the
                 // policy from the 304, and `server.headers` leaves it off.
-                // The desktop app serves its renderer without these headers
-                // (electron/protocol.ts); in development the Electron renderer
-                // loads from this server, so no response it gets carries COEP,
-                // Nitro's route rules and static files included.
                 name: 'evb:dev-cross-origin-embedder-policy',
                 apply: 'serve',
                 configureServer(server) {
                     server.middlewares.use((request, response, next) => {
-                        if (request.headers['user-agent']?.includes(' Electron/')) {
-                            const setHeader = response.setHeader.bind(response);
-                            response.setHeader = (name, value) =>
-                                name.toLowerCase() === 'cross-origin-embedder-policy' ? response : setHeader(name, value);
-                        } else if (request.url?.startsWith('/_nuxt/')) {
+                        if (request.url?.startsWith('/_nuxt/')) {
                             // Nitro's route rules answer everything else.
                             response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
                         }
@@ -698,7 +663,6 @@ export default defineNuxtConfig({
         optimizeDeps: {
             include: [
                 '@vueuse/core',
-                'entities',
                 'es-toolkit',
                 'es-toolkit/array',
                 'es-toolkit/compat/sortedLastIndex',
@@ -708,7 +672,6 @@ export default defineNuxtConfig({
                 'es-toolkit/predicate',
                 'es-toolkit/promise',
                 'es-toolkit/string',
-                'marked',
                 'unhead',
                 'scule',
             ],
@@ -747,9 +710,7 @@ export default defineNuxtConfig({
               ? { preset: 'static' }
               : {}),
         prerender: {
-            routes: isDesktopOnlyBuild
-                ? ['/electron']
-                : ['/', '/electron', '/about', '/privacy', '/robots.txt', ...(isNoIndexBuild ? [] : ['/sitemap.xml'])],
+            routes: isDesktopOnlyBuild ? ['/'] : ['/', '/about', '/privacy', '/robots.txt', ...(isNoIndexBuild ? [] : ['/sitemap.xml'])],
         },
     },
 

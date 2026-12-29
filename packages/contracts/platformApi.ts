@@ -1,4 +1,3 @@
-import type { IAgentCapability } from '@contracts/agentPlatformFeature';
 import type { IDjvuCapability } from '@contracts/djvuPlatformFeature';
 import type { IDocxExportFileCapability } from '@contracts/docxExport';
 import type {
@@ -23,7 +22,6 @@ import type { ISystemCapability } from '@contracts/systemPlatformFeature';
 import type { IUpdatesCapability } from '@contracts/updatesPlatformFeature';
 import type { IWindowTabsCapability } from '@contracts/windowTabsPlatformFeature';
 export type { IImageExportCapability } from '@contracts/imageExportPlatformFeature';
-export type { IAgentCapability } from '@contracts/agentPlatformFeature';
 export type { IDjvuCapability } from '@contracts/djvuPlatformFeature';
 export type { IOcrCapability } from '@contracts/ocrPlatformFeature';
 export type {
@@ -56,7 +54,6 @@ export interface IPlatformApi {
     windowTabs: IWindowTabsCapability;
     shell: IShellCapability;
     host: IHostCapability;
-    agent: IAgentCapability;
 }
 
 export type { TDocumentRef } from '@contracts/documentRef';
@@ -68,7 +65,6 @@ export type * from '@contracts/pageNumbers';
 export type * from '@contracts/pdfPageLabels';
 export type * from '@contracts/annotations';
 export type * from '@contracts/agent';
-export type * from '@contracts/agentPlatformFeature';
 export type * from '@contracts/electronApiCommon';
 export type * from '@contracts/electronApiDocuments';
 export type * from '@contracts/electronApiDjvu';

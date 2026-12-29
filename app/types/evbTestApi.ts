@@ -1,5 +1,6 @@
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TPaneDirection } from '@contracts/editorPanes';
+import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
 import type {
     IEvbAutomationEvent,
     TEvbAutomationEventListener,
@@ -50,4 +51,18 @@ export interface IEvbTestApi {
         timeoutMs?: number,
     ) => Promise<IEvbAutomationEvent>;
     waitForActiveDocumentOpenSettled: () => Promise<boolean>;
+}
+
+declare global {
+    interface Window {
+        __beforeOcrResultForAutomation?: () => Promise<void>;
+        __allowRendererFileOpenForAutomation?: (path: TDocumentRef) => Promise<boolean>;
+        __evbTestApi?: IEvbTestApi;
+        __stagedPdfNativeMutationCommitBarrierForAutomation?: (stagedArtifact: ITypedStagedArtifact) => Promise<void> | void;
+        __openFileDirect?: (path: TDocumentRef) => Promise<boolean>;
+        __handleSave?: () => Promise<unknown>;
+        __appReady?: boolean;
+        __appReadyAt?: number;
+        __logLevel?: unknown;
+    }
 }

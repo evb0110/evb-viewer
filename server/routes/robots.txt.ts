@@ -27,7 +27,7 @@ export default defineEventHandler((event) => {
 
     const siteUrl = resolveSiteUrl(event);
 
-    const lines = ['User-agent: *', 'Allow: /', 'Disallow: /electron', 'Disallow: /workspace', 'Disallow: /_nuxt/', 'Disallow: /api/', ''];
+    const lines = ['User-agent: *', 'Allow: /', 'Disallow: /workspace', 'Disallow: /_nuxt/', 'Disallow: /api/', ''];
 
     for (const bot of AI_CRAWLERS) {
         lines.push(`User-agent: ${bot}`, 'Disallow: /', '');

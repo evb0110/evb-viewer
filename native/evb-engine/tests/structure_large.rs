@@ -285,21 +285,9 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
     let chk = execute_sources(&Operation::Check, &[source], &mut io::sink()).unwrap();
     assert_eq!(chk.page_count, 1);
     assert!(chk.warnings.is_empty());
-
-    let source = (evb_pdf_page_ops::job_source(&guarded, 0), layout.total_len);
-    let insp = execute_sources(
-        &Operation::Inspect {
-            objects: vec!["1 0 R".into()],
-        },
-        &[source],
-        &mut io::sink(),
-    )
-    .unwrap();
-    assert_eq!(insp.page_count, 1);
-    assert!(insp.warnings.is_empty());
     assert!(
         guarded.bytes_read.load(Ordering::Relaxed) < 1024 * 1024,
-        "expected tiny positional reads across page-count+check+inspect, got {} bytes",
+        "expected tiny positional reads across page-count+check, got {} bytes",
         guarded.bytes_read.load(Ordering::Relaxed)
     );
 
@@ -366,14 +354,6 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
             "check",
             json!({ "kind": "pdf-structure", "options": { "kind": "check" } }),
         ),
-        (
-            "inspect-1-0-R",
-            json!({ "kind": "pdf-structure", "options": { "kind": "inspect", "objects": ["1 0 R"] } }),
-        ),
-        (
-            "inspect-padded-and-stream",
-            json!({ "kind": "pdf-structure", "options": { "kind": "inspect", "objects": ["0001 00 R", "4 0 R"] } }),
-        ),
     ] {
         let ev = run_job(&[&pdf_path], &scratch, job);
         assert_eq!(ev["type"], "result", "{label}: {ev}");
@@ -386,35 +366,18 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
         assert!(ev["result"]["output"].is_null(), "{label}: {ev}");
     }
 
-    // Generation mismatch, missing ref, and malformed ref must all refuse.
-    for bad_ref in ["1 1 R", "4 2 R", "999 0 R", "1 +0 R", "not-a-ref"] {
-        let ev = run_job(
-            &[&pdf_path],
-            &scratch,
-            json!({ "kind": "pdf-structure", "options": { "kind": "inspect", "objects": [bad_ref] } }),
-        );
-        assert_eq!(ev["type"], "error", "inspect {bad_ref}: {ev}");
-    }
-
     // 4. Incremental annotation append (mirrors desktopQpdfWasm.test.ts save flow).
     let appended_len = append_incremental_annotation(&pdf_path, layout.xref_start);
     assert!(appended_len > layout.total_len);
     for job in [
         json!({ "kind": "pdf-structure", "options": { "kind": "page-count" } }),
         json!({ "kind": "pdf-structure", "options": { "kind": "check" } }),
-        json!({ "kind": "pdf-structure", "options": { "kind": "inspect", "objects": ["1 0 R", "3 0 R", "5 0 R"] } }),
     ] {
         let ev = run_job(&[&pdf_path], &scratch, job);
         assert_eq!(ev["type"], "result", "post-append: {ev}");
         assert_eq!(ev["result"]["report"]["pageCount"], 1);
         assert_eq!(ev["result"]["report"]["warnings"], json!([]));
     }
-    let bad_appended_gen = run_job(
-        &[&pdf_path],
-        &scratch,
-        json!({ "kind": "pdf-structure", "options": { "kind": "inspect", "objects": ["5 1 R"] } }),
-    );
-    assert_eq!(bad_appended_gen["type"], "error");
 
     // 5. Oversize rewrite/repair/lossless/optimize-rewrite/rotate/assemble-pages raise typed 'too-large'
     //    and leave no output file in scratch.
@@ -607,16 +570,6 @@ fn zero_pages_refused_damaged_xref_recovered_and_eager_stream_checked() {
     assert_eq!(
         flate_check["type"], "error",
         "corrupt flate check: {flate_check}"
-    );
-
-    let flate_inspect = run_job(
-        &[&flate_path],
-        &scratch,
-        json!({ "kind": "pdf-structure", "options": { "kind": "inspect", "objects": ["1 0 R"] } }),
-    );
-    assert_eq!(
-        flate_inspect["type"], "error",
-        "corrupt flate inspect: {flate_inspect}"
     );
 
     // Page-count matches qpdf --show-npages: does not inflate content streams.

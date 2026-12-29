@@ -164,7 +164,7 @@ function collectStaticImportSpecifiers(source) {
 }
 
 export async function assertInitialRendererDependencyGraph(rootPath) {
-    const htmlPath = path.join(rootPath, 'electron/index.html');
+    const htmlPath = path.join(rootPath, 'index.html');
     const html = await readFile(htmlPath, 'utf8');
     const modulePreloads = collectModulePreloadPaths(html)
         .map((href) => resolveLocalAssetPath(href))

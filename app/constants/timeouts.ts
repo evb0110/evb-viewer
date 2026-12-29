@@ -1,5 +1,4 @@
 import { resolveHostTimeoutScale } from '@contracts/hostResourceProfile';
-import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
 
 export const OCR_TIMEOUT_MS = 30 * 60 * 1000;
 
@@ -16,10 +15,7 @@ export const PDF_LARGE_CONTENT_RENDER_TIMEOUT_MS = 60_000;
 export const PDF_PAGE_TEXT_LAYER_TIMEOUT_MS = 15_000;
 
 function readRendererHostTotalRamBytes(totalRamBytes?: number | null): number {
-    if (totalRamBytes !== undefined) {
-        return totalRamBytes ?? 0;
-    }
-    return getRawElectronPlatformApi()?.host.getResourceProfile()?.totalRamBytes ?? 0;
+    return totalRamBytes ?? 0;
 }
 
 export function resolvePdfPageRenderTimeoutMs(totalRamBytes?: number | null): number {

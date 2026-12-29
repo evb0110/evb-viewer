@@ -3,11 +3,9 @@ import type { TPaneDirection } from '@contracts/editorPanes';
 import { isMacClientPlatform } from '@app/utils/clientPlatform';
 import { useEventListener } from '@vueuse/core';
 import type { TDocumentRef } from '@contracts/documentRef';
-import { isConstrainedHostMemory } from '@contracts/hostResourceProfile';
 import type { IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
 import type { IEvbTestCommandResult, IEvbTestApi, IEvbTestWorkspaceDebugState } from '@app/types/evbTestApi';
 import type { IWorkspaceAutomationStateSnapshot, IWorkspaceExpose, IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
-import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
 import { isBrowserPlatformActive, requestBrowserPdfOpenEnginePrewarm, shouldPreferDesktopPlatform } from '@app/utils/platform';
 import { scheduleIdleWork, type TCancelIdleWork } from '@app/utils/scheduleIdleWork';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -109,7 +107,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         checkForUpdates,
         openNewPane,
         handleWindowTabsAction,
-        toggleAssistant,
         toggleMaximizedPane,
         togglePenTabletMode,
         openNewWhiteboard,
@@ -505,8 +502,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         readyForShell: Promise<void>;
         completion: Promise<void>;
     } {
-        const isConstrainedHost = isConstrainedHostMemory(getRawElectronPlatformApi()?.host.getResourceProfile()?.totalRamBytes ?? 0);
-        const primaryTabSettled = Promise.withResolvers<void>();
         const completion = (async () => {
             let preservedExtensionLaunch: ReturnType<typeof preserveBrowserExtensionLaunchForRecovery> = null;
             try {
@@ -531,12 +526,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                             restoreGraph: restoreWorkspaceCheckpointGraph,
                             activateTab,
                             ...(isTabShown ? { isTabShown } : {}),
-                            ...(isConstrainedHost
-                                ? {
-                                      sequential: true,
-                                      onPrimaryTabSettled: () => primaryTabSettled.resolve(),
-                                  }
-                                : {}),
                         },
                     );
                     if (lifecycle.isDisposed.valueOf()) {
@@ -567,7 +556,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                     persistent: true,
                 });
             } finally {
-                primaryTabSettled.resolve();
                 if (preservedExtensionLaunch) {
                     if (lifecycle.isDisposed.valueOf()) {
                         preservedExtensionLaunch.discard();
@@ -579,7 +567,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         })();
 
         return {
-            readyForShell: isConstrainedHost ? Promise.race([primaryTabSettled.promise, completion]) : completion,
+            readyForShell: completion,
             completion,
         };
     }
@@ -622,7 +610,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                     checkForUpdates,
                     openNewPane,
                     handleWindowTabsAction,
-                    toggleAssistant,
                     toggleMaximizedPane,
                     togglePenTabletMode,
                     openNewWhiteboard,

@@ -2,7 +2,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 // Route shells a viewer build can emit. Each boots the same client entry.
-const ROUTE_SHELLS = ['index.html', 'electron/index.html', 'about/index.html', 'privacy/index.html'];
+const ROUTE_SHELLS = ['index.html', 'about/index.html', 'privacy/index.html'];
 // The bundler keeps `new Worker(new URL('./x.worker.ts', import.meta.url))` as
 // a URL literal naming the emitted worker script.
 const WORKER_SCRIPT_REFERENCE = /new\s+(?:Shared)?Worker\(\s*new\s+URL\(\s*(?:new\s+URL\(\s*)?([`'"])([^`'"]+?\.m?js)\1/gu;

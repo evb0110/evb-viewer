@@ -50,20 +50,17 @@ function mountMenuSync(snapshot: IWorkspaceToolbarSnapshot) {
     view.publishToolbarSnapshot(snapshot);
     const tabs = ref([{ id: 'tab-1' }]);
     const availability = shallowRef<Record<string, ITabContextAvailability>>({});
-    const assistantPanelEnabled = ref(false);
     const activeDocumentSession = shallowRef(session);
     const activeDocumentView = computed(() => view);
     useMenuSync({
         activeDocumentView,
         activePaneId: ref('pane-1'),
-        assistantPanelEnabled,
         shellState: useWorkspaceShellState({ activeDocumentSession, activeDocumentView, tabs: cast(tabs) }),
         tabContextAvailabilityByPane: availability,
     });
     return {
         tabs,
         availability,
-        assistantPanelEnabled,
         publish: (overrides: Partial<IWorkspaceToolbarSnapshot>) =>
             view.publishToolbarSnapshot({ ...view.toolbarSnapshot.value, ...overrides }),
     };
@@ -115,20 +112,19 @@ describe('useMenuSync', () => {
         expect(mocks.setMenuDocumentState).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ isActualSizeActive: true }));
     });
 
-    it('enables tab, pane, transfer and assistant items from the active pane', async () => {
+    it('enables tab, pane, and transfer items from the active pane', async () => {
         const menu = mountMenuSync(presentedSnapshot());
         await nextTick();
         expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(
-            expect.objectContaining({ canCloseTab: false, canCreatePane: false, canTransferActiveTab: false, canToggleAssistant: false }),
+            expect.objectContaining({ canCloseTab: false, canCreatePane: false, canTransferActiveTab: false }),
         );
 
         menu.availability.value = {
             'pane-1': cast<ITabContextAvailability>({ canClose: true, canMoveToWindow: true, splitEmpty: { right: true, down: false } }),
         };
-        menu.assistantPanelEnabled.value = true;
         await nextTick();
         expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(
-            expect.objectContaining({ canCloseTab: true, canCreatePane: true, canTransferActiveTab: true, canToggleAssistant: true }),
+            expect.objectContaining({ canCloseTab: true, canCreatePane: true, canTransferActiveTab: true }),
         );
     });
 

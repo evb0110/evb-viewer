@@ -1,4 +1,3 @@
-import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
 import type {
     IAcquireRendererHeavyWorkOptions,
     IAcquireRendererHeavyWorkRequest,
@@ -140,17 +139,7 @@ function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal | undefined
 }
 
 function getDefaultDesktopRendererHeavyWorkBridge(): IDesktopRendererHeavyWorkBridge | null {
-    const system = getRawElectronPlatformApi()?.system;
-    if (typeof system?.acquireRendererHeavyWork !== 'function' || typeof system?.releaseRendererHeavyWork !== 'function') {
-        return null;
-    }
-    return {
-        acquireRendererHeavyWork: system.acquireRendererHeavyWork,
-        releaseRendererHeavyWork: system.releaseRendererHeavyWork,
-        ...(typeof system.onRendererHeavyWorkReclaim === 'function'
-            ? { onRendererHeavyWorkReclaim: system.onRendererHeavyWorkReclaim }
-            : {}),
-    };
+    return null;
 }
 
 let nextCycleSequence = 0;

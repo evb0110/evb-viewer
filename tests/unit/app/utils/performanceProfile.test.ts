@@ -21,12 +21,9 @@ import {
 import { detectBrowserEngine } from '@app/utils/browserEngine';
 import { resolvePdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 
-const getRawElectronPlatformApi = vi.hoisted(() => vi.fn());
-vi.mock('@app/utils/electronPlatformBridge', () => ({ getRawElectronPlatformApi }));
 vi.mock('@app/utils/browserSettingsPersistence', () => ({ readBrowserPerformanceModeSnapshot: () => 'auto' }));
 
 afterEach(() => {
-    getRawElectronPlatformApi.mockReset();
     resetPerformanceProfileCacheForTests();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -411,57 +408,6 @@ describe('resolvePerformanceProfile', () => {
             expect(firstProfile.settledMaxCanvasDimension).toBe(PDF_SETTLED_MAX_CANVAS_DIMENSION_DEFAULT);
             expect(firstProfile.maxBufferCanvasPixels).toBe(PDF_BUFFER_MAX_CANVAS_PIXELS_DEFAULT);
             expect(resolvePdfRenderPerformancePolicy(firstProfile).outputScaleFloor).toBe(2);
-        }
-    });
-
-    const metal = 'ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro)';
-    it.each([
-        { name: 'late Metal startup', renderer: metal, webgl: 'disabled_off', safeMode: false, limited: false },
-        { name: 'software renderer', renderer: 'ANGLE (Google, SwiftShader)', webgl: 'disabled_off', safeMode: false, limited: true },
-        { name: 'blocked WebGL', renderer: null, webgl: 'disabled_off', safeMode: false, limited: true },
-        { name: 'masked renderer', renderer: '', webgl: 'disabled_off', safeMode: false, limited: true },
-        { name: 'safe mode', renderer: metal, webgl: 'disabled_off', safeMode: true, limited: true },
-        { name: 'software 2D with working WebGL', renderer: metal, webgl: 'enabled', safeMode: false, limited: true },
-    ])('chooses the desktop canvas budget for $name', ({ renderer, webgl, safeMode, limited }) => {
-        getRawElectronPlatformApi.mockReturnValue({
-            host: {
-                getResourceProfile: () => ({
-                    logicalCpus: 11,
-                    totalRamBytes: 36 * 1024 ** 3,
-                    safeMode,
-                    performanceMode: 'auto',
-                    tier: 'high',
-                    gpuStatus: {
-                        '2d_canvas': 'disabled_software',
-                        gpu_compositing: 'disabled_software',
-                        rasterization: 'disabled_software',
-                        webgl,
-                    },
-                }),
-            },
-        });
-        const loseContext = vi.fn();
-        vi.stubGlobal('document', {
-            createElement: () => ({
-                getContext: () =>
-                    renderer === null
-                        ? null
-                        : {
-                              getExtension: (name: string) =>
-                                  name === 'WEBGL_debug_renderer_info' ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : { loseContext },
-                              getParameter: () => renderer,
-                          },
-            }),
-        });
-
-        const profile = resolvePerformanceProfile();
-        expect(profile.softwareGpu).toBe(limited);
-        expect(profile.settledMaxCanvasPixels).toBe(
-            limited ? PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER : PDF_SETTLED_MAX_CANVAS_PIXELS_HIGH_MEMORY,
-        );
-        expect(resolvePdfRenderPerformancePolicy(profile).outputScaleFloor).toBe(limited ? 1 : 2);
-        if (!limited) {
-            expect(loseContext).toHaveBeenCalledOnce();
         }
     });
 

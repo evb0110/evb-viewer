@@ -8,7 +8,6 @@ import type { IScanCleanupCapability, IScanCleanupSupport } from '@contracts/sca
 import type { ISearchCapability } from '@contracts/searchPlatformFeature';
 import type { SYSTEM_PLATFORM_FEATURE } from '@contracts/systemPlatformFeature';
 import { browserWindowTabsCapability } from '@app/platform/browserWindowTabs';
-import { browserAgentCapability } from '@app/platform/browser-api/browserAgentCapability';
 import { browserHostCapability } from '@app/platform/browser-api/browserHostCapability';
 import { browserSettingsCapability } from '@app/platform/browser-api/browserSettingsCapability';
 import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
@@ -268,5 +267,4 @@ export const browserPlatformApi = {
     windowTabs: browserWindowTabsCapability,
     shell: browserShellApi,
     host: browserHostCapability,
-    agent: browserAgentCapability,
 } satisfies IPlatformApi;

@@ -515,25 +515,12 @@ fn controls(oracle: &Oracle) {
         ],
     );
     assert!(modern.windows(7).any(|w| w == b"/ObjStm"));
-    let inspect = |id: &str| {
-        execute(
-            &Operation::Inspect {
-                objects: vec![id.into()],
-            },
-            &[&modern],
-            &mut Vec::new(),
-        )
-    };
-    inspect("0002 00 R").unwrap();
-    assert!(inspect("2 +0 R").is_err());
-    assert!(inspect("2 1 R").is_err());
     assert_eq!(
         oracle
             .run(&["--show-object=999,0", "rust.pdf"], &[0])
             .stdout,
         b"null\n"
     );
-    assert!(inspect("999 0 R").is_err());
     assert!(matches!(
         Document::load_mem(&modern).unwrap().get_object((2, 0)),
         Ok(Object::Dictionary(_))

@@ -46,7 +46,7 @@ function transferWasmPaths(kind) {
 }
 const DESKTOP_RENDERER = 'nuxt-output/public/';
 const RELEASE_ROOTS = ['nuxt-output/public'];
-const RELEASE_ENTRYPOINTS = ['nuxt-output/public/electron/index.html'];
+const RELEASE_ENTRYPOINTS = ['nuxt-output/public/index.html'];
 const RELEASE_RENDERER_WASM_PATHS = DESKTOP_VIEWER_WASM.map((name) => `wasm/${name}`);
 const WORKFLOWS = { browser: 'ci.yml', release: 'release.yml' };
 const SHA = /^[a-f0-9]{40}$/u;

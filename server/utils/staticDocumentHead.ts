@@ -22,10 +22,6 @@ const THEME_CLASS_BODY =
     'if(!t){var m=document.cookie.match(/(?:^|;\\s*)nuxt-color-mode=(light|dark)(?:;|$)/);if(m)t=m[1]}' +
     `}catch{}document.documentElement.classList.add(t||${JSON.stringify(DEFAULT_SETTINGS.theme)})`;
 
-// The desktop renderer starts in the default theme; main sends the saved one
-// with its settings, and the startup overlay covers the window until then.
-const DEFAULT_THEME_CLASS_BODY = `document.documentElement.classList.add(${JSON.stringify(DEFAULT_SETTINGS.theme)})`;
-
 // Seed compact layout before first paint on browser shells (web, Android,
 // Chrome extension) so phones never flash desktop chrome; useCompactViewport
 // owns updates after boot.
@@ -58,42 +54,6 @@ export function normalizeStaticDocumentPathname(rawPath: string) {
     return strippedIndex;
 }
 
-export function isElectronPathname(pathname: string) {
-    return pathname === '/electron' || pathname.startsWith('/electron/');
-}
-
-function readLinkAttribute(tag: string, name: string) {
-    const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'iu').exec(tag);
-    return match?.[1] ?? match?.[2] ?? match?.[3] ?? null;
-}
-
-function isPrefetchLinkTag(tag: string) {
-    const rel = readLinkAttribute(tag, 'rel');
-    return rel !== null && rel.split(/\s+/u).some((token) => token.toLowerCase() === 'prefetch');
-}
-
-/**
- * Strips `<link rel="prefetch">` hints from Electron renderer HTML while keeping
- * `<link rel="modulepreload">` and `<link rel="preload">` intact. Desktop serves
- * local ASAR assets over `evb-viewer://app/` without an HTTP cache layer, so
- * speculative startup prefetches waste disk reads (including browser-only workers
- * and error pages) without speeding up later dynamic imports.
- */
-export function stripElectronPrefetchLinks(headFragments: readonly string[], pathname: string): string[] {
-    if (!isElectronPathname(normalizeStaticDocumentPathname(pathname))) {
-        return [...headFragments];
-    }
-
-    const stripped: string[] = [];
-    for (const fragment of headFragments) {
-        const next = fragment.replace(/<link\b[^>]*>/giu, (tag) => (isPrefetchLinkTag(tag) ? '' : tag));
-        if (next.length > 0) {
-            stripped.push(next);
-        }
-    }
-    return stripped;
-}
-
 function normalizeLandingOrigin(landingUrl: string | undefined) {
     const trimmed = landingUrl?.trim();
     if (!trimmed) {
@@ -112,12 +72,8 @@ function normalizeLandingOrigin(landingUrl: string | undefined) {
     return FALLBACK_LANDING_URL;
 }
 
-export function buildStaticBootScriptTag(pathname: string) {
-    const normalized = normalizeStaticDocumentPathname(pathname);
-    const body = isElectronPathname(normalized)
-        ? `(()=>{${SESSION_STORAGE_SHIM_BODY};${DEFAULT_THEME_CLASS_BODY}})();`
-        : `(()=>{${SESSION_STORAGE_SHIM_BODY};${THEME_CLASS_BODY};${COMPACT_LAYOUT_BODY}})();`;
-    return `<script>${body}</script>`;
+export function buildStaticBootScriptTag() {
+    return `<script>(()=>{${SESSION_STORAGE_SHIM_BODY};${THEME_CLASS_BODY};${COMPACT_LAYOUT_BODY}})();</script>`;
 }
 
 const ENTRY_MODULE_SCRIPT_TAG_PATTERN = /<script\b(?=[^>]*\btype=(?:"module"|'module'|module\b))(?=[^>]*\bsrc=)(?![^>]*\bblocking=)/giu;
@@ -134,10 +90,6 @@ export function markEntryModuleScriptTagRenderBlocking(htmlFragment: string) {
 
 export function buildStaticRouteHeadTags(options: IStaticDocumentHeadOptions): string[] {
     const pathname = normalizeStaticDocumentPathname(options.pathname);
-
-    if (isElectronPathname(pathname)) {
-        return [`<title>${escapeHtml(enMessages.app.title)}</title>`, '<meta name="robots" content="noindex, nofollow">'];
-    }
 
     if (pathname === '/about') {
         return [
