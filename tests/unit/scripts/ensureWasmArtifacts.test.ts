@@ -19,8 +19,9 @@ import {
     storeCachedWasmArtifact,
     WASM_LOCAL_CACHE_KEEP_COUNT,
 } from '@scripts/ensure-wasm-artifacts.mjs';
-import { stageBrowserWasmCohorts } from '@scripts/stage-browser-wasm.mjs';
+import { readStagedBrowserWasmCohorts, stageBrowserWasmCohorts } from '@scripts/stage-browser-wasm.mjs';
 import { VERIFIED_WASM_RECEIPT } from '@scripts/wasm-transfer.mjs';
+import { readWasmStageRecords, wasmStageRecordsPath } from '../../../packages/node-runtime/wasmStageRecords.mjs';
 
 const { fakeBytes } = vi.hoisted(() => ({ fakeBytes: (label: string) => `fake bytes of ${label}` }));
 
@@ -171,7 +172,7 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         expect(existsSync(cachedPath)).toBe(true);
     });
 
-    it('keeps staged browser WASM cohorts untouched on idempotent reruns', async () => {
+    it('leaves current browser WASM alone and repairs same-size damage in the last block', async () => {
         const tempWorktree = mkdtempSync(path.join(tmpdir(), 'evb-stage-cohorts-idempotent-'));
         tempRoots.push(tempWorktree);
 
@@ -185,6 +186,9 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
             writeFixtureFile(tempWorktree, artifact.publicRelativePath, `wasm-${artifact.id}`);
         }
 
+        const source = WASM_ARTIFACTS[0]!.publicRelativePath;
+        const bytes = Buffer.alloc(1024 * 1024 + 7, 42);
+        writeFixtureFile(tempWorktree, source, bytes);
         stageBrowserWasmCohorts(tempWorktree);
         const byContentDir = path.join(tempWorktree, 'public', 'wasm', 'by-content');
         const mapFile = path.join(tempWorktree, 'app', 'platform', 'browser', 'browserWasmAssets.generated.json');
@@ -194,6 +198,18 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         stageBrowserWasmCohorts(tempWorktree);
         expect(statSync(byContentDir).ino).toBe(dirInodeBefore);
         expect(statSync(mapFile).mtimeMs).toBe(mapMtimeBefore);
+
+        // Damage only the tail of a multi-block member, without changing its length.
+        const member = readStagedBrowserWasmCohorts(tempWorktree)
+            .flatMap(({ members }) => members)
+            .find((entry) => entry.sourcePath === source)!;
+        expect(member.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
+        const staged = path.join(tempWorktree, 'public', member.key);
+        const damaged = Buffer.from(bytes);
+        damaged[damaged.length - 1] = 0;
+        writeFileSync(staged, damaged);
+        stageBrowserWasmCohorts(tempWorktree);
+        expect(readFileSync(staged).equals(bytes)).toBe(true);
     });
 
     it('fails fast with an actionable message in --restore-only mode when cache misses', async () => {
@@ -309,6 +325,18 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         expect(existsSync(path.join(tempWorktree, VERIFIED_WASM_RECEIPT))).toBe(false);
         expect(readDesktopWasmPins(tempWorktree)['pdf-search']).toBe(expectedSha256ById.get('pdf-search'));
         expect(readDesktopWasmPins(tempWorktree).djvu).toBe(expectedSha256ById.get('djvu'));
+
+        // Even a matching stage record cannot make an incompatible binary current.
+        const records = readWasmStageRecords(tempWorktree);
+        const bad = Buffer.from('incompatible');
+        const artifact = WASM_ARTIFACTS[0]!;
+        const previous = records[artifact.id]!;
+        records[artifact.id] = { ...previous, sha256: createHash('sha256').update(bad).digest('hex') };
+        writeFileSync(wasmStageRecordsPath(tempWorktree), JSON.stringify(records));
+        writeFixtureFile(tempWorktree, artifact.publicRelativePath, bad);
+        await expect(ensureWasmArtifacts({ env: localEnv, root: tempWorktree, restoreOnly: true })).rejects.toThrow(
+            'expected a valid supported WASM binary',
+        );
     });
 
     it('selects every Cargo WASM artifact under --rebuild-all and skips the local cache restore', async () => {
