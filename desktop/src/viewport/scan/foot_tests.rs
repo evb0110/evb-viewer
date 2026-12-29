@@ -189,9 +189,7 @@ fn the_button_says_what_it_cleans(cx: &mut TestAppContext) {
     select(cx, &[]);
     assert_eq!(scope(cx).pages, 5);
 
-    // A press with a choice of pages cleans those pages.
-    check(&view, cx, 2);
-    editable(&view, cx);
+    // Repairs use the selection only when it includes the displayed page.
     select(cx, &[1, 5]);
     click(cx, "scan-fix-page");
     click(cx, "scan-fix-rotate");
@@ -212,6 +210,10 @@ fn the_button_says_what_it_cleans(cx: &mut TestAppContext) {
     );
     click(cx, "scan-fix-undo");
     click(cx, "scan-fix-done");
+
+    // A press with a choice of pages cleans those pages.
+    check(&view, cx, 2);
+    editable(&view, cx);
     click(cx, "scan-cleanup");
     assert!(review(&view, cx, Review::has_queued_run));
     let pages = review(&view, cx, |review| {
