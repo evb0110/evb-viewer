@@ -536,7 +536,7 @@ export default {
             li2: 'Edit mode enables bookmark creation, rename, sibling/child insertion, and deletion.',
             li3: 'Bookmark context actions include bold, italic, and custom text color.',
             li4: 'Style range lets you set style at a start bookmark and apply to a contiguous range.',
-            li5: 'Drag and drop supports bookmark tree reordering.',
+            li5: 'On desktop, choose Edit bookmarks and drag a bookmark’s grip to reorder or nest it.',
         },
         search: {
             heading: 'Search and navigation',
@@ -565,14 +565,14 @@ export default {
             shortcutCol: 'Shortcut',
             menuFile: 'File',
             menuFileActions:
-                'Open File, Open Recent, Combine Files to PDF, Save, Save As, Print, Export Word document/Images/TIFF, PDF maintenance, New Tab, Reopen Closed Tab, Close Tab',
+                'Open File, Open Recent, Combine Files to PDF, Save, Save As, Print, Export PDF… (desktop), Export Word document/Images/TIFF, PDF maintenance, New Tab, Reopen Closed Tab, Close Tab',
             menuActions: 'Edit',
             menuActionsActions: 'Undo, Redo, Cut, Copy, Copy as Paragraphs, Paste, Select All, Find / Find Next / Find Previous',
             menuPages: 'Pages',
-            menuPagesActions: 'Delete, extract, rotate, insert, crop, equalize page sizes, and number pages',
+            menuPagesActions: 'Delete, extract, rotate, insert, crop, equalize page sizes, number pages, and Insert Blank Page (desktop)',
             menuView: 'View',
             menuViewActions:
-                'Zoom, page layout, rotate view, page navigation, Hand/Text Select, Screenshot, Sidebar, Fullscreen, split and maximize panes, Pen Tablet Mode, New Whiteboard',
+                'Zoom, page layout, Right-to-Left Pages (desktop), rotate view, page navigation, Hand/Text Select, Screenshot, Sidebar, Fullscreen, split and maximize panes, Pen Tablet Mode, New Whiteboard',
             menuAnnotate: 'Annotate',
             menuAnnotateActions:
                 'Annotations panel (highlight, underline, strikethrough, squiggly, text, draw, shapes), Add Note, Insert Image from File, Paste Image from Clipboard',
@@ -606,7 +606,7 @@ export default {
             heading: 'Screen readers and keyboard access',
             intro: 'The desktop app exposes its menus, toolbar, sidebar, Settings, dialogs, and visible PDF pages to OS screen readers (VoiceOver on macOS, Narrator and NVDA on Windows, Orca on Linux).',
             li1: 'Tagged PDFs expose headings, links, figures with alt text, and text runs; untagged PDFs expose text runs in reading order, and page annotations are exposed after the page text as well as in the Annotations sidebar.',
-            li2: 'Known limits: screen-reader text-range selection is not supported on PDF pages yet (use Select All and Copy or pointer selection), image-only scans need OCR first, and Scan Cleanup handles are not yet keyboard-operable.',
+            li2: 'Screen readers can select text in PDF and DjVu documents. Image-only scans need OCR first. Focus a Scan cleanup handle and move it with the arrow keys. Hold Shift to move it farther.',
             li3: 'Automated accessibility-tree checks pass; hands-on live speech testing across VoiceOver, Narrator, NVDA, and Orca is still in progress.',
         },
         license: {
