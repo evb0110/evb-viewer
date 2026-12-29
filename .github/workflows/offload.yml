@@ -361,6 +361,7 @@ jobs:
             /.github/actions/setup-desktop-linux-libs/
             /.github/actions/setup-desktop-cargo-cache/
             /.github/actions/save-desktop-cargo-cache/
+            /.github/actions/setup-windows-lld-link/
             /desktop/
             /build/shipped-names.nsh
             /public/fonts/annotation/
@@ -369,6 +370,7 @@ jobs:
             /packages/contracts/
             /scripts/checkDesktopLocales.ts
             /scripts/ci/desktop-cargo-cache.mjs
+            /scripts/ci/desktop-test-shards.mjs
             /scripts/win-system-dll-pattern.sh
             /scripts/release/windows-pe-dependencies.mjs
             /scripts/lib/cli-error.mjs
@@ -393,21 +395,16 @@ jobs:
           rustup component add llvm-tools
           rustup target add "$TARGET"
 
-      - name: Enable fast linker (lld)
-        if: ${{ runner.os == 'Linux' || runner.os == 'Windows' }}
+      - name: Enable fast linker on Linux
+        if: ${{ runner.os == 'Linux' && env.TARGET == 'x86_64-unknown-linux-gnu' }}
         run: |
-          if [ "${RUNNER_OS:-}" = "Linux" ] && [ "$TARGET" = "x86_64-unknown-linux-gnu" ]; then
-            if command -v ld.lld >/dev/null 2>&1; then
-              echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
-            fi
-          elif [ "${RUNNER_OS:-}" = "Windows" ] && [ "$TARGET" = "x86_64-pc-windows-msvc" ]; then
-            if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
-              echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
-            fi
-            if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
-              echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
-            fi
+          if command -v ld.lld >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
           fi
+
+      - name: Enable lld-link on Windows
+        if: ${{ runner.os == 'Windows' && env.TARGET == 'x86_64-pc-windows-msvc' }}
+        uses: ./.github/actions/setup-windows-lld-link
 
       - name: Restore desktop Cargo dependency cache (read-only)
         uses: ./.github/actions/setup-desktop-cargo-cache

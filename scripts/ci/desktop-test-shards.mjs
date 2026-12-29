@@ -371,7 +371,7 @@ async function cmdRun(args) {
         const earlySet = lane.startsWith('part-') ? [...LAYOUT_TESTS, ...EARLY_START_TESTS] : EARLY_START_TESTS;
         const early = binId === MAIN_BIN_ID ? names.filter((n) => earlySet.includes(n)) : [];
         const rest = names.filter((n) => !early.includes(n));
-        const th = !lane.startsWith('part-') && early.length > 0 ? Math.max(1, cpus - early.length) : undefined;
+        const th = early.length > 0 ? Math.max(1, cpus - (lane.startsWith('part-') ? 1 : early.length)) : undefined;
         const runs = [
             ...(early.length > 0
                 ? lane.startsWith('part-')
