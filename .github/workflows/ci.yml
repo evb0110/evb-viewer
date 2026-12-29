@@ -1153,7 +1153,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
 
     steps:
-      - name: Checkout
+      - &desktop_checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -1166,7 +1167,7 @@ jobs:
             /.github/actions/setup-desktop-linux-libs/
             /.github/actions/setup-desktop-cargo-cache/
             /.github/actions/save-desktop-cargo-cache/
-            /.github/actions/setup-windows-lld-link/
+            /.github/actions/setup-windows-runner/
             /desktop/
             /build/shipped-names.nsh
             /public/fonts/annotation/
@@ -1181,7 +1182,8 @@ jobs:
             /scripts/lib/cli-error.mjs
           sparse-checkout-cone-mode: false
 
-      - name: Check preinstalled Node for desktop scripts
+      - &desktop_node
+        name: Check preinstalled Node for desktop scripts
         id: node_check
         working-directory: .
         run: |
@@ -1192,7 +1194,8 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Install Node for the native locale export
+      - &desktop_install_node
+        name: Install Node for the native locale export
         if: ${{ steps.node_check.outputs.ready != 'true' }}
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -1203,16 +1206,10 @@ jobs:
         if: ${{ runner.os == 'Linux' }}
         uses: ./.github/actions/setup-desktop-linux-libs
 
-      - name: Disable Windows Defender real-time scanning on ephemeral runner
+      - &desktop_windows_runner
+        name: Setup Windows runner
         if: ${{ runner.os == 'Windows' }}
-        shell: pwsh
-        run: |
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true
-            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
-          } catch {
-            Write-Host "::warning::Windows Defender tuning skipped: $_"
-          }
+        uses: ./.github/actions/setup-windows-runner
 
       - name: Install the desktop toolchain
         run: rustup toolchain install --profile minimal
@@ -1224,10 +1221,6 @@ jobs:
             echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
           fi
 
-      - name: Enable lld-link on Windows
-        if: ${{ runner.os == 'Windows' }}
-        uses: ./.github/actions/setup-windows-lld-link
-
       - name: Restore desktop Cargo dependency cache
         id: desktop_cache
         uses: ./.github/actions/setup-desktop-cargo-cache
@@ -1236,7 +1229,8 @@ jobs:
           target: ${{ matrix.target }}
           profile: debug
 
-      - name: Resolve locked dependencies offline
+      - &desktop_fetch
+        name: Resolve locked dependencies offline
         if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
 
@@ -1401,6 +1395,7 @@ jobs:
           sparse-checkout: |
             /*
             !/*/
+            /.github/actions/setup-windows-runner/
             /desktop/
             /public/fonts/annotation/
             /packages/
@@ -1416,16 +1411,10 @@ jobs:
           sparse-checkout: |
             /*
             !/landing/public/films/
-      - name: Disable Windows Defender real-time scanning on ephemeral runner
+      - name: Setup Windows runner
         if: ${{ runner.os == 'Windows' }}
-        shell: pwsh
-        run: |
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true
-            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:RUNNER_TEMP"
-          } catch {
-            Write-Host "::warning::Windows Defender tuning skipped: $_"
-          }
+        uses: ./.github/actions/setup-windows-runner
+        with: { lld-link: 'false', cargo-exclusion: 'false' }
       - shell: bash
         run: echo "LANE_T0=$(date +%s)" >> "$GITHUB_ENV"
       - name: Download test program
@@ -1483,12 +1472,7 @@ jobs:
     defaults: { run: { shell: bash, working-directory: desktop } }
     env: { TARGET: x86_64-unknown-linux-gnu, CARGO_PROFILE_DEV_DEBUG: '0' }
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: "/*\n!/*/\n/.github/actions/setup-desktop-linux-libs/\n/.github/actions/setup-desktop-cargo-cache/\n/.github/actions/save-desktop-cargo-cache/\n/desktop/\n/build/shipped-names.nsh\n/public/fonts/annotation/\n/packages/i18n-app/\n/packages/i18n-core/\n/packages/contracts/\n/scripts/checkDesktopLocales.ts\n/scripts/ci/desktop-cargo-cache.mjs\n/scripts/ci/desktop-test-shards.mjs\n"
+      - *desktop_checkout
       - run: echo "BUILD_T0=$(date +%s)" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-desktop-linux-libs
         with: { save-on-main: 'true' }
@@ -1496,8 +1480,7 @@ jobs:
       - id: desktop_cache
         uses: ./.github/actions/setup-desktop-cargo-cache
         with: { cache-name: desktop-test, target: x86_64-unknown-linux-gnu, profile: debug }
-      - if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
-        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+      - *desktop_fetch
       - id: plan
         env: { DESKTOP_CRATES: '${{ needs.changed_areas.outputs.desktop_crates }}' }
         run: |
@@ -1559,7 +1542,9 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &desktop_full_checkout
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           filter: blob:none
@@ -1611,64 +1596,15 @@ jobs:
       EVB_DESKTOP_RELEASE_OPT_LEVEL: '1'
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout: |
-            /*
-            !/*/
-            /.github/actions/setup-desktop-cargo-cache/
-            /.github/actions/save-desktop-cargo-cache/
-            /.github/actions/setup-windows-lld-link/
-            /desktop/
-            /build/shipped-names.nsh
-            /public/fonts/annotation/
-            /packages/i18n-app/
-            /packages/i18n-core/
-            /packages/contracts/
-            /scripts/ci/desktop-cargo-cache.mjs
-            /scripts/win-system-dll-pattern.sh
-            /scripts/release/windows-pe-dependencies.mjs
-            /scripts/lib/cli-error.mjs
-          sparse-checkout-cone-mode: false
-
-      - name: Check preinstalled Node for desktop scripts
-        id: node_check
-        working-directory: .
-        run: |
-          if command -v node >/dev/null 2>&1 && node -e 'import("node:module").then((m) => process.exit(typeof m.registerHooks === "function" && Boolean(process.features?.typescript) ? 0 : 1))' 2>/dev/null; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-            echo "Using preinstalled Node $(node -v)"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install Node for the native locale export
-        if: ${{ steps.node_check.outputs.ready != 'true' }}
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          package-manager-cache: false
-
-      - name: Disable Windows Defender real-time scanning on ephemeral runner
-        shell: pwsh
-        run: |
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true
-            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
-          } catch {
-            Write-Host "::warning::Windows Defender tuning skipped: $_"
-          }
+      - *desktop_checkout
+      - *desktop_node
+      - *desktop_install_node
+      - *desktop_windows_runner
 
       - name: Install the desktop toolchain
         run: |
           rustup toolchain install --profile minimal
           rustup component add llvm-tools
-
-      - name: Enable lld-link on Windows
-        uses: ./.github/actions/setup-windows-lld-link
 
       - name: Restore desktop Cargo release dependency cache
         id: desktop_cache
@@ -1678,9 +1614,7 @@ jobs:
           target: x86_64-pc-windows-msvc
           profile: release
 
-      - name: Resolve locked dependencies offline
-        if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
-        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+      - *desktop_fetch
 
       - name: Release build
         run: cargo build --locked --offline --release --target "$TARGET" --package evb-desktop --bin evb-viewer-next --config 'profile.release.package.evb-desktop.opt-level=1'
@@ -1947,25 +1881,8 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout: |
-            /*
-            !/landing/public/films/
-          sparse-checkout-cone-mode: false
-
-      - name: Disable Windows Defender real-time scanning on ephemeral runner
-        shell: pwsh
-        run: |
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true
-            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
-          } catch {
-            Write-Host "::warning::Windows Defender tuning skipped: $_"
-          }
+      - *desktop_full_checkout
+      - *desktop_windows_runner
 
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
@@ -1975,9 +1892,6 @@ jobs:
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
           runtime-data-cache: 'false'
-
-      - name: Enable lld-link on Windows
-        uses: ./.github/actions/setup-windows-lld-link
 
       - name: Restore Windows Rust dependency cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -2066,15 +1980,7 @@ jobs:
         shell: bash
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout: |
-            /*
-            !/landing/public/films/
-          sparse-checkout-cone-mode: false
+      - *desktop_full_checkout
 
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
@@ -2143,25 +2049,8 @@ jobs:
         shell: bash
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout: |
-            /*
-            !/landing/public/films/
-          sparse-checkout-cone-mode: false
-
-      - name: Disable Windows Defender real-time scanning on ephemeral runner
-        shell: pwsh
-        run: |
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true
-            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE", "$env:USERPROFILE\.cargo", "$env:RUNNER_TEMP"
-          } catch {
-            Write-Host "::warning::Windows Defender tuning skipped: $_"
-          }
+      - *desktop_full_checkout
+      - *desktop_windows_runner
 
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
@@ -2169,9 +2058,6 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
           runtime-data-cache: 'false'
-
-      - name: Enable lld-link on Windows
-        uses: ./.github/actions/setup-windows-lld-link
 
       - name: Install the PDF and DjVu tools on Windows
         run: |

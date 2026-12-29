@@ -117,11 +117,7 @@ export function planShards(testsByBinary, options = {}) {
     const allTests = [];
     /** @type {Array<{id: string, ms: number}>} */
     const mainTests = [];
-    const shards = shardIds.map((id) => ({
-        id,
-        ms: 0,
-        items: /** @type {string[]} */ ([]),
-    }));
+    const shards = shardIds.map((id) => ({ id, ms: 0, items: /** @type {string[]} */ ([]) }));
     const s1 = /** @type {(typeof shards)[number]} */ (shards[0]);
     const weight = (/** @type {string} */ name) => WEIGHTS_MS[name] ?? DEFAULT_TEST_MS;
     for (const binId of Object.keys(testsByBinary).sort()) {
@@ -256,17 +252,11 @@ function planMain([stage = '', target = '', partCountArg = '']) {
         'examples',
         process.platform === 'win32' ? 'fake-provider.exe' : 'fake-provider',
     );
-    const entries = [
+    const bins = [
         { id: MAIN_BIN_ID, kind: 'bin', name: 'evb-viewer-next', abs: exe, test: true },
         { id: 'evb-desktop:example:fake-provider', kind: 'example', name: 'fake-provider', abs: helper, test: false },
-    ];
-    stageTests(
-        desktop,
-        stage,
-        '',
-        entries.map((b) => ({ ...b, rel: path.relative(desktop, b.abs).replaceAll('\\', '/') })),
-        partCount > 0 ? { partCount } : {},
-    );
+    ].map((b) => ({ ...b, rel: path.relative(desktop, b.abs).replaceAll('\\', '/') }));
+    stageTests(desktop, stage, '', bins, partCount > 0 ? { partCount } : {});
 }
 
 /** @param {string[]} args */

@@ -361,7 +361,7 @@ jobs:
             /.github/actions/setup-desktop-linux-libs/
             /.github/actions/setup-desktop-cargo-cache/
             /.github/actions/save-desktop-cargo-cache/
-            /.github/actions/setup-windows-lld-link/
+            /.github/actions/setup-windows-runner/
             /desktop/
             /build/shipped-names.nsh
             /public/fonts/annotation/
@@ -382,12 +382,15 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
-      - name: Install Linux build libraries and lld
+      - name: Setup desktop Linux build libraries
         if: ${{ runner.os == 'Linux' }}
-        run: |
-          sudo apt-get update -q
-          sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev lld
+        uses: ./.github/actions/setup-desktop-linux-libs
+
+      - name: Setup Windows runner
+        if: ${{ runner.os == 'Windows' }}
+        uses: ./.github/actions/setup-windows-runner
+        with:
+          lld-link: ${{ env.TARGET == 'x86_64-pc-windows-msvc' }}
 
       - name: Install the desktop toolchain
         run: |
@@ -401,10 +404,6 @@ jobs:
           if command -v ld.lld >/dev/null 2>&1; then
             echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
           fi
-
-      - name: Enable lld-link on Windows
-        if: ${{ runner.os == 'Windows' && env.TARGET == 'x86_64-pc-windows-msvc' }}
-        uses: ./.github/actions/setup-windows-lld-link
 
       - name: Restore desktop Cargo dependency cache (read-only)
         uses: ./.github/actions/setup-desktop-cargo-cache

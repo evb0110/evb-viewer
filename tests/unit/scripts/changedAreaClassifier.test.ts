@@ -2068,9 +2068,9 @@ describe('changed-area classifier', () => {
                     'windows_atomic_pdf_replacement',
                 ]);
                 expect(jobs.desktop_engine_tests_windows?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
-                expect(
-                    jobs.desktop_engine_tests_windows?.steps.some(({ uses }) => uses === './.github/actions/setup-windows-lld-link'),
-                ).toBe(true);
+                expect(jobs.desktop_engine_tests_windows?.steps.some(({ uses }) => uses === './.github/actions/setup-windows-runner')).toBe(
+                    true,
+                );
                 expect(jobs.desktop_engine_windows_build).toBeUndefined();
             });
 
