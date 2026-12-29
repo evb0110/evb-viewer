@@ -110,10 +110,11 @@ async function run(script: string, args: string[], env: NodeJS.ProcessEnv, secre
 }
 
 async function buildLeg(build: INativeBuild, out: string, stage: string, signing: NodeJS.ProcessEnv, feedEnv: NodeJS.ProcessEnv) {
-    const macStable = platform === 'darwin' && build.identity === 'stable';
-    const bin = macStable ? join(v.parse(v.string(), process.env.RUNNER_TEMP), 'verified-mac') : out + '-bin';
+    // Compiled on other runners. Nothing of it may start beside the signing keys.
+    const verifiedMac = platform === 'darwin' && build.identity !== 'rehearsal';
+    const bin = verifiedMac ? join(v.parse(v.string(), process.env.RUNNER_TEMP), 'verified-mac') : out + '-bin';
     const args = ['--identity', build.identity, '--version', build.version, '--bin', bin];
-    if (!macStable) {
+    if (!verifiedMac) {
         console.log('Building native payload', build.version);
         await run('build-payload.mjs', args, { ...process.env, ...feedEnv });
     }
@@ -172,9 +173,10 @@ async function rehearse(directory: string, commit: string, signing: NodeJS.Proce
 }
 
 async function main() {
-    const release =
-        process.env.EVB_RELEASE_CHANNEL === 'stable' ? 'stable' : process.env.EVB_NATIVE_NIGHTLY === 'true' ? 'native-nightly' : 'nightly';
-    const identity = process.env.EVB_RELEASE_DESKTOP === 'native' ? release : 'rehearsal';
+    const identity = v.parse(
+        v.picklist(['stable', 'native-nightly', 'nightly', 'rehearsal']),
+        process.env.EVB_RELEASE_DESKTOP === 'native' ? process.env.EVB_RELEASE_IDENTITY : 'rehearsal',
+    );
     const commit = validateCheckout(identity);
     const signing = takeSigningEnvironment();
     const temp = v.parse(v.pipe(v.string(), v.nonEmpty()), process.env.RUNNER_TEMP);

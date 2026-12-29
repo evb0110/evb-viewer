@@ -52,7 +52,7 @@ export function requireSigningRunner(env: NodeJS.ProcessEnv, os: string, identit
     }
     const slot = parseNightlyTag('v' + version);
     if (
-        identity === (env.EVB_NATIVE_NIGHTLY === 'true' ? 'native-nightly' : 'nightly') &&
+        identity === env.EVB_RELEASE_IDENTITY &&
         dry === 'false' &&
         drill === 'false' &&
         desktop === 'native' &&

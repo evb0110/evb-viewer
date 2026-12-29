@@ -187,8 +187,13 @@ interface IJobFixture {
 }
 
 const macJob = 'Desktop Native & Package Dry-Run (macOS)';
-const greenMac: IJobFixture = { id: 1, name: macJob, status: 'completed', conclusion: 'success' };
-const greenCheck: IJobFixture = { name: 'Start, open and save in the signed Nightly', status: 'completed', conclusion: 'success' };
+const macParts = [1, 2, 3].map((part) => `Desktop Native Tests (macOS, part-${part})`);
+const greenMac = [macJob, ...macParts].map((name, i): IJobFixture => ({ id: 20 + i, name, status: 'completed', conclusion: 'success' }));
+const greenCheck: IJobFixture = {
+    name: 'Start, open and save in the signed Nightly (macos-15, mac, arm64)',
+    status: 'completed',
+    conclusion: 'success',
+};
 
 interface IPublishFixtureOptions {
     platforms?: TNativePlatforms;
@@ -357,7 +362,7 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
         }
         if (line.includes('/actions/runs/505/jobs?')) {
             return JSON.stringify({
-                jobs: options.breakpointJobs ?? [greenMac, { name: 'breakpoint_ok', status: 'completed', conclusion: 'success' }],
+                jobs: options.breakpointJobs ?? [...greenMac, { name: 'breakpoint_ok', status: 'completed', conclusion: 'success' }],
             });
         }
         if (args.includes('PATCH') && args.includes('repos/{owner}/{repo}/releases/' + releaseId)) {
@@ -501,7 +506,7 @@ describe('EVB Viewer native Nightly', () => {
                     },
                 ],
                 breakpointJobs: [
-                    greenMac,
+                    ...greenMac,
                     job(2, 'Desktop Native (Windows)', 'skipped'),
                     job(9, 'Desktop Native Windows Exe & Package Dry-Run', 'skipped'),
                     job(10, 'Linux Package Dry-Run', 'skipped'),
@@ -525,11 +530,12 @@ describe('EVB Viewer native Nightly', () => {
         ['an unchecked signed app', { buildJobs: [{ ...greenCheck, conclusion: 'skipped' }] }, {}, /no green job 'Start, open and save/u],
         ['a red macOS job', { breakpointJobs: [job(1, macJob)] }, {}, /No green .*macOS/u],
         ['an unfinished macOS job', { breakpointJobs: [job(1, macJob, null)] }, {}, /No green .*macOS/u],
+        ['no green third macOS test part', { breakpointJobs: greenMac.slice(0, 3) }, {}, /No green .*macOS/u],
         ['a missing push CI run', { ciRuns: [] }, {}, /No green push CI job 'gates_ok'/u],
         ['a red push CI gate', { ciJobs: [job(6, 'gates_ok')] }, {}, /No green push CI job 'gates_ok'/u],
         [
             'a recovery failure on Windows',
-            { breakpointJobs: [greenMac, job(3, windows)], ciJobs: [greenGate] },
+            { breakpointJobs: [...greenMac, job(3, windows)], ciJobs: [greenGate] },
             { 3: 'test workspace::session::tests::recovery::reopens ... FAILED' },
             /recovery::reopens/u,
         ],
@@ -542,11 +548,11 @@ describe('EVB Viewer native Nightly', () => {
         ['a red save lane', { ciJobs: [greenGate, job(3, 'Native PDF Save Integration')] }, { 3: '' }, /Native PDF Save/u],
         [
             'tests that stop without a name',
-            { breakpointJobs: [greenMac, job(3, windows)], ciJobs: [greenGate] },
+            { breakpointJobs: [...greenMac, job(3, windows)], ciJobs: [greenGate] },
             { 3: 'running 3155 tests\n' },
             /without naming every test/u,
         ],
-        ['a red lane without a log', { breakpointJobs: [greenMac, job(3, windows)], ciJobs: [greenGate] }, {}, /No log/u],
+        ['a red lane without a log', { breakpointJobs: [...greenMac, job(3, windows)], ciJobs: [greenGate] }, {}, /No log/u],
     ];
     it.for(refusals)('refuses a Mac-only build with %s', ([, options, logs, error]) => {
         const mac = publishMac(options, logs);
@@ -557,10 +563,10 @@ describe('EVB Viewer native Nightly', () => {
     it('keeps the full gates for a build of all platforms and rejects a Mac-only breakpoint run', () => {
         const faults: IPublishFixtureOptions[] = [
             { ciGatesOk: 'failure' },
-            { breakpointJobs: [greenMac] },
+            { breakpointJobs: greenMac },
             {
                 breakpointJobs: [
-                    greenMac,
+                    ...greenMac,
                     job(2, 'Desktop Native (Windows)', 'skipped'),
                     { name: 'breakpoint_ok', status: 'completed', conclusion: 'success' },
                 ],
@@ -594,7 +600,7 @@ describe('EVB Viewer native Nightly', () => {
             }
             return JSON.stringify({
                 jobs: [
-                    greenMac,
+                    ...greenMac,
                     job(2, 'Desktop Native (Windows)', 'skipped'),
                     { name: 'breakpoint_ok', status: 'completed', conclusion: 'success' },
                 ],

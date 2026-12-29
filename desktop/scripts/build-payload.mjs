@@ -35,8 +35,8 @@ const { distribution, rehearsal, windowsPublisher, macTeam } = plan.expected;
 if (rehearsal && (!process.env.EVB_REHEARSAL_ORIGIN || !process.env.EVB_REHEARSAL_CA_DER)) {
     throw new Error('Start the private update feed before building its clients');
 }
-if (values.part !== undefined && (plan.platform !== 'darwin' || plan.identity !== 'stable' || !['app', 'engine'].includes(values.part))) {
-    throw new Error('Only Mac Stable builds have separate payload parts');
+if (values.part !== undefined && (plan.platform !== 'darwin' || !['app', 'engine'].includes(values.part))) {
+    throw new Error('Only Mac builds have separate payload parts');
 }
 reserveOutput(bin);
 const win = plan.platform === 'win32';

@@ -78,6 +78,8 @@ test('Mac signing accepts exactly the two selected parts from this attempt and c
         }
         build['MAC_' + part.toUpperCase() + '_DIGEST'] = macPartDigest(dir, part, plan, build);
     }
+    // EVB Viewer Next has no launcher for updates of the Electron app.
+    assert.throws(() => macPartDigest(path.join(root, 'app'), 'app', { ...plan, legacyLauncher: undefined }, build), /Unexpected/u);
     const assemble = (overrides = {}) => assembleMacParts(root, path.join(scratch(t), 'bin'), plan, { ...build, ...overrides });
     assemble();
     for (const overrides of [
@@ -116,7 +118,7 @@ test('native Nightly installs as EVB Viewer and only signs on its own protected 
         EVB_NATIVE_DRILL: 'false',
         EVB_RELEASE_DRY_RUN: 'false',
         EVB_RELEASE_DESKTOP: 'native',
-        EVB_NATIVE_NIGHTLY: 'true',
+        EVB_RELEASE_IDENTITY: 'native-nightly',
     };
     const options = { platform: 'darwin', arch: 'arm64', version: release, identity: 'native-nightly', env: hosted };
     const plan = packagePlan(options);
@@ -132,7 +134,7 @@ test('native Nightly installs as EVB Viewer and only signs on its own protected 
     assert.equal(info.CFBundleShortVersionString, release);
     assert.deepEqual(info.CFBundleDocumentTypes, macBundleInfo(stable, shipping).CFBundleDocumentTypes);
     assert.throws(() => packagePlan({ ...options, identity: 'nightly' }));
-    assert.throws(() => packagePlan({ ...options, env: { ...hosted, EVB_NATIVE_NIGHTLY: 'false' } }));
+    assert.throws(() => packagePlan({ ...options, env: { ...hosted, EVB_RELEASE_IDENTITY: 'nightly' } }));
     assert.throws(() => packagePlan({ ...options, unsigned: true }));
 });
 
@@ -1348,6 +1350,7 @@ test('rehearsal, Store validation and Nightly versions cannot cross lanes', () =
         EVB_RELEASE_DRY_RUN: 'false',
         EVB_NATIVE_DRILL: 'false',
         EVB_RELEASE_DESKTOP: 'native',
+        EVB_RELEASE_IDENTITY: 'nightly',
     };
     assert.throws(() => win({ ...real, env: { ...env, RUNNER_OS: 'Windows' } }));
     assert.equal(win({ ...real, env: hosted }).expected.rehearsal, false);

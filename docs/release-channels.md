@@ -305,7 +305,7 @@ an installed build.
 From an up-to-date checkout of protected `origin/main`, keep main fixed and run
 `node scripts/release/cut-next.mjs --native-nightly --build`. The default is
 Apple silicon only (`platforms=mac`), which starts packaging in parallel with
-push CI and only the macOS job of `platform-breakpoint.yml` (`-f platform=mac`).
+push CI and only the macOS jobs of `platform-breakpoint.yml` (`-f platform=mac`).
 Append `--platforms all` to include Windows and Linux and run the full
 breakpoint. Resume app merges at `APP MERGES OK` after tag reservation. Keep
 `.github/` frozen and the shared release lock in place through draft creation
@@ -323,7 +323,8 @@ A Mac-only build (`platforms=mac`) publishes on evidence from its exact commit:
 
 - The `main` push CI Linux gate (`gates_ok`, including `Desktop Engine Tests (Linux)`
   when desktop or engine sources changed) is green.
-- The breakpoint's `Desktop Native & Package Dry-Run (macOS)` job is green.
+- The breakpoint's `Desktop Native & Package Dry-Run (macOS)` job and its three
+  `Desktop Native Tests (macOS, part-N)` jobs are green.
 - `Start, open and save in the signed Nightly` is green in `release.yml`. If it
   fails by chance, rerun it with `gh run rerun <run-id> --failed`.
 - No save or recovery test has failed on any system and no save lane is red. A
