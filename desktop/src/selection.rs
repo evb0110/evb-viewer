@@ -410,21 +410,24 @@ impl Inventory {
         Some(stop.utf16 + self.text[stop.byte..start].encode_utf16().count() + unit)
     }
 
-    /// Where a logical UTF-16 offset stands in the page's searchable text, which
-    /// leaves out such things as the hyphen of a broken word.
-    pub(crate) fn searchable_offset(&self, offset: usize) -> usize {
+    /// Words and UTF-16 start in the same searchable text. Keep the literal
+    /// selection when the index cannot separate it from unselected letters.
+    fn searchable_span<'a>(&'a self, selected: &Selection<'a>) -> (&'a str, usize) {
+        let text = selected.text.trim_start();
+        let offset = selected.utf16.end - text.encode_utf16().count();
         if let Some(zones) = &self.zones {
             // A selection starts with a zone, whose place in the search text is known.
             let byte = self.stops[self.stops.partition_point(|stop| stop.utf16 <= offset) - 1].byte;
-            return self
+            let at = self
                 .runs
                 .iter()
                 .zip(&zones.found)
                 .find(|(run, span)| run.bytes.end > byte && span.0 < span.1)
                 .map_or(offset, |(_, span)| span.0);
+            return (text, at);
         }
         let Some(search) = &self.search else {
-            return offset;
+            return (text, offset);
         };
         let mut starts = HashMap::with_capacity(self.runs.len());
         let (mut byte, mut utf16) = (0, 0);
@@ -433,19 +436,35 @@ impl Inventory {
             byte = run.bytes.start;
             starts.insert(run.index, utf16);
         }
-        let ends = |source: &crate::search::text::Source| {
-            let end = starts.get(&(source.entry as usize))? + source.end as usize;
-            (source.end > source.start).then_some(end)
-        };
-        // The index may read the page in another order than the text layer.
-        search
-            .sources
-            .iter()
-            .enumerate()
-            .filter_map(|(unit, source)| Some((ends(source)?, unit)))
-            .filter(|&(end, _)| end > offset)
-            .min()
-            .map_or(search.sources.len(), |(_, unit)| unit)
+        let mut span: Option<(Range<usize>, usize)> = None;
+        let mut unit = 0;
+        let mut outside = false;
+        for (byte, ch) in search.text.char_indices() {
+            let at = unit;
+            unit += ch.len_utf16();
+            let source = search.sources[at];
+            if source.start == source.end {
+                continue; // A generated separator belongs only between two selected letters.
+            }
+            let Some(base) = starts.get(&(source.entry as usize)) else {
+                continue;
+            };
+            let start = base + source.start as usize;
+            let end = base + source.end as usize;
+            if end <= offset || start >= selected.utf16.end {
+                outside = span.is_some();
+                continue;
+            }
+            let (bytes, first) = span.get_or_insert((byte..byte, at));
+            if outside || start < selected.utf16.start || end > selected.utf16.end {
+                return (text, *first);
+            }
+            bytes.end = byte + ch.len_utf8();
+        }
+        match span {
+            Some((bytes, at)) => (&search.text[bytes], at),
+            None => (text, offset),
+        }
     }
 
     /// Map this result window through the displayed page's source spans

@@ -297,19 +297,21 @@ struct WorkSnapshot {
 impl WorkSnapshot {
     fn capture(cx: &App) -> Self {
         let mut documents_map = BTreeMap::new();
-        for doc in documents(cx) {
-            let doc = doc.read(cx);
+        let mut record = |doc: &SharedDocument| {
             let edit_gen = doc.edits.as_ref().map_or(0, PilotEdit::generation);
             documents_map.insert(
                 doc.key,
                 (doc.dirty(), edit_gen, doc.generation, doc.review.pending()),
             );
+        };
+        for doc in documents(cx) {
+            record(doc.read(cx));
         }
         let mut tabs = BTreeMap::new();
         for handle in workspaces(cx) {
-            let _ = handle.read(cx).map(|workspace| {
-                workspace.work_snapshot(cx, &mut documents_map, &mut tabs);
-            });
+            if let Ok(workspace) = handle.read(cx) {
+                workspace.work_snapshot(cx, &mut record, &mut tabs);
+            }
         }
         Self {
             documents: documents_map,
@@ -1886,14 +1888,17 @@ pub(crate) fn compare_opening(
         cx.background_executor(),
         move || {
             use crate::store::witness;
-            let mut probe = |file: &mut std::fs::File, length: u64| -> std::io::Result<Digests> {
-                let (content, hash) = witness::reopen_digests(file, length)?;
+            let g = opened.grant();
+            let probe = || -> std::io::Result<Digests> {
+                let mut file = File::open(&g.path)?;
+                let length = file.metadata()?.len();
+                let (content, hash) = witness::reopen_digests(&mut file, length)?;
                 let mut hits = Vec::new();
                 for (key, version, check) in &checks {
                     if match check {
                         Ok(known) => known == &content || known == &hash,
                         Err(o) => {
-                            o.check(file, Some(&content))? == crate::pilot_edit::Evidence::Same
+                            o.check(&mut file, Some(&content))? == crate::pilot_edit::Evidence::Same
                         }
                     } {
                         hits.push((*key, version.clone()));
@@ -1901,22 +1906,17 @@ pub(crate) fn compare_opening(
                 }
                 Ok((content, hits))
             };
-            let g = opened.grant();
-            let (content, stamp) = witness::read_once(&g.path, &mut probe).ok()??;
-            if g.lasting && stamp.as_deref() == Some(g.version()) {
-                g.accept_reader().ok()?;
+            let content = probe().ok()?;
+            if witness::file_id(g.version()).is_some() && g.recheck().is_ok() {
                 return Some((opened, content));
             }
-            // A weak approval cannot tie an earlier reader to this comparison.
-            // Open a fresh engine between matching reads instead.
+            // Without a file id, or when the file changed, bind the new reader to matching reads.
             let grant = Grant::acquire(g.path.clone()).ok()?;
             let fresh = Opened::from_grant(grant, None, readers, None).ok()?;
-            let after =
-                witness::reader_proof(&g.path, fresh.grant().version(), &mut probe).ok()??;
-            if content != after {
+            if content != probe().ok()? {
                 return None;
             }
-            fresh.grant().accept_reader().ok()?;
+            fresh.grant().recheck().ok()?;
             Some((fresh, content))
         },
     ))
@@ -1972,7 +1972,7 @@ fn present_checked(
                 let doc = owner.read(cx);
                 if doc.shows(opened.grant()) && doc.changed_on_disk(opened.grant()) {
                     let preferred = Some(window) == handle && target_pane.as_ref() == Some(pane);
-                    let dirty = viewer.read(cx).shows_unsaved(cx) || doc.unsaved();
+                    let dirty = viewer.read(cx).shows_unsaved(cx);
                     let entry = (window, tab.clone(), viewer.clone(), preferred, dirty);
                     if doc.matches_content(digests.as_ref()) {
                         equal.push(entry);
@@ -3576,7 +3576,7 @@ fn claim_reading(
     let root = store.root();
     let mut claim = checkpoints.plan_claim_with(waiting)?;
     // The claim reads the last published destination before a clean private copy is retired.
-    checkpoints.remove_leftovers_but(waiting);
+    checkpoints.remove_leftovers_but(waiting, &mut claim.windows);
     let mut recovered = BTreeMap::new();
     let mut kept_originals = std::mem::take(&mut claim.kept_originals);
     for stored in &claim.windows {

@@ -114,7 +114,6 @@ describe('OCR apply and the edits made during the run', () => {
                 closeAllAnnotationNotes: vi.fn(async () => true),
                 ocrCurrentPage: () => 1,
                 isBusy: ref(false),
-                clearOcrCache: vi.fn(),
                 ensureHistoryBaselineForMutation: vi.fn(async () => true),
                 reloadWorkingCopyIntoHistory,
                 runWithDocumentOperationLease: async (kind, operation) => {

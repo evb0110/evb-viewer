@@ -1004,11 +1004,11 @@ mod tests {
             b.update(cx, |viewer, cx| {
                 viewer.run_page_op(crate::pilot_edit::PageOp::Delete { pages: vec![0] }, viewer.shown_generation(), cx);
             });
-            assert!(!shared.read(cx).paging, "a linked deletion cannot be admitted while the picture target is outstanding");
+            assert!(!shared.read(cx).paging(), "a linked deletion cannot be admitted while the picture target is outstanding");
             assert_eq!(b.read(cx).editor.feedback_state().map(|n|n.key()), Some("errors.annotation.finishPicture"));
             assert!(a.read(cx).snapshot(cx).is_none(), "transfer cannot discard the pending picture");
             assert_eq!(a.update(cx, |viewer, cx| viewer.may_close(Scope::Tab, true, &Confirmations::default(), window, cx)), Decision::Blocked);
-            let refused = shared.update(cx, |doc,cx| doc.begin_save(crate::workspace::document::FailedSave::Save, "unused", Arc::from([crate::viewport::tab::tests::PAGE;4]), cx));
+            let refused = shared.update(cx, |doc,cx| doc.begin_save(crate::workspace::document::SaveIntent::Save, "unused", Arc::from([crate::viewport::tab::tests::PAGE;4]), cx));
             assert!(matches!(refused, Some(Err(error)) if error.code=="busy" && error.message=="Finish or cancel the picture being placed first."));
         });
         cx.simulate_path_prompt_response(move |_| Some(vec![file]));
@@ -1070,7 +1070,7 @@ mod tests {
                     cx,
                 );
             });
-            assert!(!shared.read(cx).paging);
+            assert!(!shared.read(cx).paging());
             assert_eq!(
                 a.read(cx).editor.feedback_state().map(|n| n.key()),
                 Some("errors.annotation.finishPicture")
@@ -1093,7 +1093,7 @@ mod tests {
                     cx,
                 );
             });
-            assert!(shared.read(cx).paging);
+            assert!(shared.read(cx).paging());
         });
         cx.run_until_parked();
         std::fs::remove_dir_all(dir).unwrap();
@@ -1112,7 +1112,7 @@ mod tests {
             a.update(cx, |viewer, cx| viewer.place_image(test_png(), cx));
             let before = a.read(cx).editor.image.clone().unwrap();
             // Exercise the actual shared admission against an intentionally stale view projection.
-            shared.update(cx, |doc, _| doc.paging = true);
+            shared.update(cx, |doc, _| doc.edits.as_mut().unwrap().set_paging(true));
             assert_eq!(
                 a.update(cx, |viewer, cx| viewer.may_close(
                     Scope::Tab,
@@ -1125,7 +1125,7 @@ mod tests {
             );
             assert_eq!(a.read(cx).editor.image.as_ref(), Some(&before));
             assert_eq!(shared.read(cx).edits.as_ref().unwrap().live().count(), 0);
-            shared.update(cx, |doc, _| doc.paging = false);
+            shared.update(cx, |doc, _| doc.edits.as_mut().unwrap().set_paging(false));
             assert!(a.update(cx, |viewer, cx| viewer.finish_image(true, cx)));
             assert_eq!(shared.read(cx).edits.as_ref().unwrap().live().count(), 1);
         });

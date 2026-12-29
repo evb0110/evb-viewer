@@ -803,7 +803,7 @@ fn closing_a_taken_over_scan_cleanup_result_asks_and_save_as_writes_it(
         let target = old.profile.join("Saved.pdf");
         let ticket = cx.update(|cx| {
             shared.update(cx, |doc, cx| {
-                let choice = document::FailedSave::SaveAs {
+                let choice = document::SaveIntent::SaveAs {
                     path: target.clone(),
                     fact: None,
                 };

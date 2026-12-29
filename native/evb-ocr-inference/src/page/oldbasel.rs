@@ -4,9 +4,9 @@
 // Translated to Rust and modified by the tesseroxide Authors. See NOTICE, section 1.
 
 //! oldbasel.cpp port (paths active with default parameters): `make_old_baselines`, `correlate_lines`,
-//! `correlate_neighbours`, `find_textlines`, `get_blob_coords`, `make_first_baseline`,
+//! `find_textlines`, `get_blob_coords`, `make_first_baseline`,
 //! `make_holed_baseline`, `partition_line`, `merge_oldbl_parts`, `get_ydiffs`, `choose_partition`,
-//! `partition_coords`, `segment_spline`, `split_stepped_spline`, `insert_spline_point`, `find_lesser_parts`.
+//! `partition_coords`, `segment_spline`, `split_stepped_spline`, `insert_spline_point`.
 //! (`textord_really_old_xheight` / `textord_old_xheight` off: x-height via makerow.)
 #![allow(dead_code)]
 
@@ -53,84 +53,12 @@ pub fn make_old_baselines(h: &mut Heap, tb: u32, gradient: f32) {
 /// `Textord::correlate_lines`
 fn correlate_lines(h: &mut Heap, tb: u32, gradient: f32) {
     let rl = h.to_blocks[tb as usize].rows;
-    let rows = h.rowl.ids(rl);
-    if rows.is_empty() {
+    if h.rowl.empty(rl) {
         let ls = h.to_blocks[tb as usize].line_size;
         h.to_blocks[tb as usize].xheight = ls;
         return;
     }
-    correlate_neighbours(h, tb, &rows);
     compute_block_xheight(h, tb, gradient);
-}
-
-/// `QSPLINE::overlap`
-fn spline_overlap(a: &QSpline, b: &QSpline, fraction: f64) -> bool {
-    let segs = a.segments();
-    let leftlimit = a.xcoords[1];
-    let rightlimit = a.xcoords[segs - 1];
-    let bs = b.segments();
-    !(bs < 3
-        || b.xcoords[1] as f64
-            > ((rightlimit - leftlimit) as f64).fma_c(fraction, leftlimit as f64)
-        || (b.xcoords[bs - 1] as f64)
-            < ((rightlimit - leftlimit) as f64).fma_c(-fraction, rightlimit as f64))
-}
-
-/// `Textord::correlate_neighbours`
-fn correlate_neighbours(h: &mut Heap, tb: u32, rows: &[u32]) {
-    let rowcount = rows.len() as i32;
-    for rowindex in 0..rowcount {
-        let row = rows[rowindex as usize];
-        if h.rows[row as usize].xheight < 0.0 {
-            let mut otherrow = rowindex - 2;
-            while otherrow >= 0
-                && (h.rows[rows[otherrow as usize] as usize].xheight < 0.0
-                    || !spline_overlap(
-                        &h.rows[row as usize].baseline,
-                        &h.rows[rows[otherrow as usize] as usize].baseline,
-                        MAXOVERLAP,
-                    ))
-            {
-                otherrow -= 1;
-            }
-            let upperrow = otherrow;
-            otherrow = rowindex + 1;
-            while otherrow < rowcount
-                && (h.rows[rows[otherrow as usize] as usize].xheight < 0.0
-                    || !spline_overlap(
-                        &h.rows[row as usize].baseline,
-                        &h.rows[rows[otherrow as usize] as usize].baseline,
-                        MAXOVERLAP,
-                    ))
-            {
-                otherrow += 1;
-            }
-            let lowerrow = otherrow;
-            if upperrow >= 0 {
-                let sp = h.rows[rows[upperrow as usize] as usize].baseline.clone();
-                find_textlines(h, tb, row, 2, Some(&sp));
-            }
-            if h.rows[row as usize].xheight < 0.0 && lowerrow < rowcount {
-                let sp = h.rows[rows[lowerrow as usize] as usize].baseline.clone();
-                find_textlines(h, tb, row, 2, Some(&sp));
-            }
-            if h.rows[row as usize].xheight < 0.0 {
-                if upperrow >= 0 {
-                    let sp = h.rows[rows[upperrow as usize] as usize].baseline.clone();
-                    find_textlines(h, tb, row, 1, Some(&sp));
-                } else if lowerrow < rowcount {
-                    let sp = h.rows[rows[lowerrow as usize] as usize].baseline.clone();
-                    find_textlines(h, tb, row, 1, Some(&sp));
-                }
-            }
-        }
-    }
-    for &row in rows {
-        let r = &mut h.rows[row as usize];
-        if r.xheight < 0.0 {
-            r.xheight = -r.xheight;
-        }
-    }
 }
 
 /// `Textord::find_textlines`
@@ -164,11 +92,9 @@ pub fn find_textlines(h: &mut Heap, tb: u32, row: u32, degree: i32, spline: Opti
         h.rows[row as usize].baseline = bl;
     }
     if blobcount > 1 {
-        let mut partsizes = [0i32; MAXPARTS];
-        let (bestpart, partcount) = partition_line(
+        let bestpart = partition_line(
             &blobcoords[..blobcount],
             &mut partids,
-            &mut partsizes,
             &h.rows[row as usize].baseline,
             jumplimit,
             &mut ydiffs,
@@ -197,20 +123,6 @@ pub fn find_textlines(h: &mut Heap, tb: u32, row: u32, degree: i32, spline: Opti
                 }
             }
         }
-        find_lesser_parts(
-            h,
-            row,
-            &blobcoords[..blobcount],
-            &partids,
-            &partsizes,
-            partcount,
-            bestpart,
-        );
-    } else {
-        let r = &mut h.rows[row as usize];
-        r.xheight = -1.0;
-        r.descdrop = 0.0;
-        r.ascrise = 0.0;
     }
     let bb = h.ocr.blocks[h.to_blocks[tb as usize].block as usize].bx;
     let m = h.rows[row as usize].m;
@@ -337,20 +249,17 @@ fn make_holed_baseline(blobcoords: &[TBox], spline: Option<&QSpline>, gradient: 
     baseline
 }
 
-/// `partition_line`: (largest part, number of parts)
+/// `partition_line`: largest part
 fn partition_line(
     blobcoords: &[TBox],
     partids: &mut [i32],
-    partsizes: &mut [i32; MAXPARTS],
     spline: &QSpline,
     jumplimit: f32,
     ydiffs: &mut [f32],
-) -> (i32, usize) {
+) -> i32 {
     let n = blobcoords.len();
     let mut partdiffs = [0f32; MAXPARTS];
-    for p in partsizes.iter_mut() {
-        *p = 0;
-    }
+    let mut partsizes = [0i32; MAXPARTS];
     let startx = get_ydiffs(blobcoords, spline, ydiffs);
     let mut numparts = 1usize;
     let (mut drift, mut last_delta) = (0f32, 0f32);
@@ -391,17 +300,11 @@ fn partition_line(
             biggest = p;
         }
     }
-    merge_oldbl_parts(blobcoords, partids, partsizes, biggest as i32, jumplimit);
-    (biggest as i32, numparts)
+    merge_oldbl_parts(blobcoords, partids, biggest as i32, jumplimit);
+    biggest as i32
 }
 
-fn merge_oldbl_parts(
-    coords: &[TBox],
-    partids: &mut [i32],
-    partsizes: &mut [i32; MAXPARTS],
-    biggestpart: i32,
-    jumplimit: f32,
-) {
+fn merge_oldbl_parts(coords: &[TBox], partids: &mut [i32], biggestpart: i32, jumplimit: f32) {
     let n = coords.len();
     let mut prevpart = biggestpart;
     let mut runlength = 0;
@@ -439,7 +342,6 @@ fn merge_oldbl_parts(
                     tb += 1;
                 }
                 if close_one {
-                    partsizes[prevpart as usize] -= runlength;
                     for p in partids.iter_mut().take(blobindex).skip(startx) {
                         *p = biggestpart;
                     }
@@ -736,55 +638,4 @@ pub fn split_stepped_spline(
         segment += 1;
     }
     doneany
-}
-
-/// `find_lesser_parts`
-fn find_lesser_parts(
-    h: &mut Heap,
-    row: u32,
-    blobcoords: &[TBox],
-    partids: &[i32],
-    partsizes: &[i32; MAXPARTS],
-    partcount: usize,
-    bestpart: i32,
-) {
-    let mut partsteps = [0f32; MAXPARTS];
-    let mut biggestrun = 0;
-    let mut runlength = 0;
-    for (bi, b) in blobcoords.iter().enumerate() {
-        let xcentre = (b.l + b.r) >> 1;
-        let part_id = partids[bi] as u8 as i32;
-        if part_id != bestpart {
-            runlength += 1;
-            if runlength > biggestrun {
-                biggestrun = runlength;
-            }
-            partsteps[part_id as usize] = (partsteps[part_id as usize] as f64
-                + (b.b as f64 - h.rows[row as usize].baseline.y(xcentre as f64)))
-                as f32;
-        } else {
-            runlength = 0;
-        }
-    }
-    let r = &mut h.rows[row as usize];
-    r.xheight = if biggestrun > MAXBADRUN { -1.0 } else { 1.0 };
-    let (mut poscount, mut negcount) = (0, 0);
-    let mut bestneg = 0.0f32;
-    for p in 0..partcount {
-        if p as i32 != bestpart {
-            if partsizes[p] == 0 {
-                partsteps[p] = 0.0;
-            } else {
-                partsteps[p] /= partsizes[p] as f32;
-            }
-            if partsteps[p] >= MINASCRISE && partsizes[p] > poscount {
-                poscount = partsizes[p];
-            }
-            if partsteps[p] <= -MINASCRISE && partsizes[p] > negcount {
-                bestneg = partsteps[p];
-                negcount = partsizes[p];
-            }
-        }
-    }
-    r.descdrop = bestneg;
 }

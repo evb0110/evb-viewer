@@ -1666,9 +1666,9 @@ fn waiting_save_and_correction_combine_into_one_turn_for_all_drivers() {
             .send(&key, &inst, 1, guard.clone(), say("[slow] first", None))
             .unwrap();
         streaming(&mut rig, &key);
-        rig.chats
-            .send(&key, &inst, 1, guard.clone(), say("Save this PDF", None))
-            .unwrap();
+        let mut save = say("Save this PDF", None);
+        save.images.push(png());
+        rig.chats.send(&key, &inst, 1, guard.clone(), save).unwrap();
         rig.chats
             .send(
                 &key,
@@ -1684,6 +1684,7 @@ fn waiting_save_and_correction_combine_into_one_turn_for_all_drivers() {
 
         let entries = rig.chats.get(&key).unwrap().queued_entries();
         assert_eq!(entries.len(), 3, "{driver:?}");
+        assert_eq!(entries[0].2, 1, "{driver:?}");
         let drop_id = entries[2].0;
         let cancelled = rig.chats.cancel_queued(&key, drop_id).unwrap();
         assert_eq!(cancelled.text, "Drop this one", "{driver:?}");
@@ -1698,7 +1699,7 @@ fn waiting_save_and_correction_combine_into_one_turn_for_all_drivers() {
                 .is_some_and(|c| c.queued().is_empty() && !c.busy())
         });
         let chat = rig.chats.get(&key).unwrap();
-        let roles: Vec<(Role, &str)> = chat
+        let roles: Vec<(Role, &str, &[String])> = chat
             .messages
             .iter()
             .map(|m| {
@@ -1709,18 +1710,20 @@ fn waiting_save_and_correction_combine_into_one_turn_for_all_drivers() {
                     } else {
                         m.text.as_str()
                     },
+                    m.images.as_slice(),
                 )
             })
             .collect();
+        let one_image = [String::from("Image 1")];
         assert_eq!(
             roles,
             [
-                (Role::User, "[slow] first"),
-                (Role::Assistant, "…"),
-                (Role::Notice, "Interrupted"),
-                (Role::User, "Save this PDF"),
-                (Role::User, "Wait, do not save"),
-                (Role::Assistant, "…"),
+                (Role::User, "[slow] first", &[][..]),
+                (Role::Assistant, "…", &[][..]),
+                (Role::Notice, "Interrupted", &[][..]),
+                (Role::User, "Save this PDF", &one_image[..]),
+                (Role::User, "Wait, do not save", &[][..]),
+                (Role::Assistant, "…", &[][..]),
             ],
             "{driver:?}"
         );
@@ -1736,11 +1739,17 @@ fn waiting_save_and_correction_combine_into_one_turn_for_all_drivers() {
             Driver::Pi => noted(&records, "prompt"),
         };
         assert_eq!(sends.len(), 2, "{driver:?}");
+        assert_eq!(
+            sends[1]["images"].as_array().map(Vec::len),
+            Some(1),
+            "{driver:?}"
+        );
         rig.chats.shutdown();
     }
 
-    // Neighbouring steers stay separate when images, model settings, window,
-    // provider instance, or save permission differ.
+    // Neighbouring steers stay separate when model settings, window, provider
+    // instance, or save permission differ, while ordinary messages with images
+    // (including image-only ones) join in order.
     let mut rig = rig("");
     let key = rig.key("codex", "tab-a");
     let inst = instance("codex", Driver::Codex);
@@ -1749,6 +1758,10 @@ fn waiting_save_and_correction_combine_into_one_turn_for_all_drivers() {
     let guard = rig.guard("tab-a");
     let mut with_image = say("with image", Some("model-b".into()));
     with_image.images.push(png());
+    let mut second_image = png();
+    second_image.name = "Image 2".into();
+    let mut image_only = say("", Some("model-b".into()));
+    image_only.images.push(second_image);
     let mut preset = say("Preset workflow", Some("model-b".into()));
     preset.shown = "Preset".into();
     preset.leave_unsaved = true;
@@ -1761,6 +1774,7 @@ fn waiting_save_and_correction_combine_into_one_turn_for_all_drivers() {
         (&inst, 2, say("other window", Some("model-b".into()))),
         (&alt_inst, 2, say("other instance", Some("model-b".into()))),
         (&alt_inst, 2, with_image),
+        (&alt_inst, 2, image_only),
         (&alt_inst, 2, say("after image", Some("model-b".into()))),
         (&alt_inst, 2, preset),
     ] {
@@ -1769,20 +1783,68 @@ fn waiting_save_and_correction_combine_into_one_turn_for_all_drivers() {
     rig.chats.open(&key, Driver::Codex).status = Status::Idle;
     let mut batches = Vec::new();
     while let Some(q) = rig.chats.take_ready_queued(&key) {
-        batches.push((q.outgoing.text, q.shown.len()));
+        let images: Vec<String> = q.outgoing.images.into_iter().map(|i| i.name).collect();
+        batches.push((q.outgoing.text, images, q.shown.len()));
     }
     assert_eq!(
         batches,
         vec![
-            ("plain one\n\nplain two".into(), 2),
-            ("other model".into(), 1),
-            ("other window".into(), 1),
-            ("other instance".into(), 1),
-            ("with image".into(), 1),
-            ("after image".into(), 1),
-            ("Preset workflow".into(), 1),
+            ("plain one\n\nplain two".into(), vec![], 2),
+            ("other model".into(), vec![], 1),
+            ("other window".into(), vec![], 1),
+            (
+                "other instance\n\nwith image\n\nafter image".into(),
+                vec!["Image 1".into(), "Image 2".into()],
+                4,
+            ),
+            ("Preset workflow".into(), vec![], 1),
         ]
     );
+}
+
+#[test]
+fn turn_started_with_a_later_message_still_waiting_cannot_save() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let inst = instance("codex", Driver::Codex);
+    let guard = rig.guard("tab-a");
+    rig.chats
+        .send(&key, &inst, 1, guard.clone(), say("[slow] first", None))
+        .unwrap();
+    streaming(&mut rig, &key);
+    rig.chats
+        .send(&key, &inst, 1, guard.clone(), say("Save this PDF", None))
+        .unwrap();
+    rig.chats
+        .send(
+            &key,
+            &inst,
+            1,
+            guard,
+            say("Wait, do not save", Some("model-b".into())),
+        )
+        .unwrap();
+    // Different model settings keep the two steers separate, so the first turn
+    // must leave changes unsaved while the later message is still waiting.
+    rig.pump(|chats| {
+        let chat = chats.get(&key).unwrap();
+        chat.queued() == ["Wait, do not save"]
+            && chats
+                .scopes
+                .current(chat.session_key())
+                .is_some_and(|b| b.leave_unsaved)
+    });
+    // Once the later message runs with nothing behind it, saving is allowed again.
+    rig.pump(|chats| {
+        let chat = chats.get(&key).unwrap();
+        chat.queued().is_empty()
+            && chats
+                .scopes
+                .current(chat.session_key())
+                .is_some_and(|b| !b.leave_unsaved)
+    });
+    rig.settle(&key);
+    rig.chats.shutdown();
 }
 
 #[test]

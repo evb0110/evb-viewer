@@ -6,7 +6,8 @@
 //! model (`shell::commands`) disables document Undo and Redo while a field is focused.
 
 use super::annotations::{
-    AnnotationCommand, AnnotationStore, Binding, Entity, Error, Frontier, PageState, RecoveryFile,
+    AnnotationCommand, AnnotationStore, BatchEdit, Binding, Entity, Error, Frontier, PageState,
+    RecoveryFile,
 };
 use super::ledger::{Direction, Ledger, Outcome, Registration, Source};
 use super::metadata::{Metadata, MetadataCommand, MetadataSide, MetadataStore};
@@ -277,6 +278,7 @@ impl DocumentHistory {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn update(&mut self, id: &str, patch: Map<String, Value>, now: i64) -> Result<(), Error> {
         let command = self.annotations.update(id, patch, now)?;
         self.record(command);
@@ -312,30 +314,7 @@ impl DocumentHistory {
         Ok(self.ledger.last_applied_key())
     }
 
-    pub fn step_key(&self) -> Option<u64> {
-        self.ledger.last_applied_key()
-    }
-
-    /// Makes one Undo step of the annotation edits recorded after the step `key`.
-    pub fn join_steps(&mut self, key: Option<u64>) {
-        let mut shared = Vec::new();
-        self.ledger.join_applied(key, |first, next| {
-            let (Command::Annotation(first), Command::Annotation(next)) = (first, next) else {
-                unreachable!("only annotation edits are made as one step");
-            };
-            shared.push(first.join(next));
-            first.bytes
-        });
-        for ids in shared {
-            self.annotations.release(&ids);
-        }
-    }
-
-    pub fn batch(
-        &mut self,
-        edits: Vec<(String, Map<String, Value>, bool)>,
-        now: i64,
-    ) -> Result<(), Error> {
+    pub fn batch(&mut self, edits: Vec<BatchEdit>, now: i64) -> Result<(), Error> {
         let command = self.annotations.batch(edits, now)?;
         self.record(command);
         Ok(())
@@ -556,15 +535,18 @@ impl DocumentHistory {
         changed
     }
 
+    #[cfg(test)]
     pub fn undo(&mut self) -> bool {
         self.step(Direction::Undo)
     }
 
+    #[cfg(test)]
     pub fn redo(&mut self) -> bool {
         self.step(Direction::Redo)
     }
 
     /// Drops the whole timeline, as reopening the document does.
+    #[cfg(test)]
     pub fn reset(&mut self) {
         let discarded = self.ledger.reset();
         self.release(discarded);
@@ -619,12 +601,9 @@ impl DocumentHistory {
     /// get later revisions and stay dirty.
     pub fn begin_save(&mut self, revision: Option<String>) -> PendingSave {
         let frontier = self.annotations.begin_save(revision);
-        let dirty = self.annotations.dirty_entities();
-        let entities: Vec<&Entity> = self.annotations.list().collect();
-        let plan = plan::build(&dirty, &entities);
         PendingSave {
             frontier,
-            plan,
+            plan: self.pending_plan(),
             metadata: self.metadata.frozen(),
         }
     }
@@ -632,9 +611,7 @@ impl DocumentHistory {
     /// What the working bytes lack, as a Save would write it, without freezing a frontier: a page
     /// operation writes it into its input first (M18), and its file entry keeps the state before.
     pub fn pending_plan(&self) -> Plan {
-        let dirty = self.annotations.dirty_entities();
-        let entities: Vec<&Entity> = self.annotations.list().collect();
-        plan::build(&dirty, &entities)
+        plan::build(self.annotations.dirty_entities())
     }
 
     /// Takes over the running Saves of `current`, the history this one replaces.

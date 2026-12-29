@@ -1471,7 +1471,11 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
             outside_tonal_evidence_with_mask_excluding_and_wolf(
                 layout_normalized,
                 mask,
-                acquisition_edge_mask,
+                // Discount an internal fold when a hand-set divider moved.
+                // At a natural cut this can promote text to the largest
+                // tonal patch and exclude it from the deskew measurement.
+                acquisition_edge_mask
+                    .filter(|_| half == PageHalf::Full || physical_fold_x.is_some()),
                 Some(resolve_wolf_25(layout_wolf, layout_normalized)),
             )
         })

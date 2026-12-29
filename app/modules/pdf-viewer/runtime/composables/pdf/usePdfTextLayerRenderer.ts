@@ -4,7 +4,7 @@ import {
     registerPdfAnnotationLayerClearedListener,
 } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import { readPdfPageDocumentTeardownSignal } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
-import type { IPdfDocumentPageLease, IPdfPage, IPdfTextContent, IPdfViewport } from '@app/types/pdfDocument';
+import type { IPdfDocumentPageLease, IPdfPage, IPdfViewport } from '@app/types/pdfDocument';
 import { isAbortError } from '@contracts/isAbortError';
 import { pageNumberToPageIndex, requirePageNumber, type TPageIndex, type TPageNumber } from '@contracts/pageNumbers';
 import type { TDocumentRef } from '@contracts/documentRef';
@@ -20,8 +20,7 @@ import {
     syncTextLayerSelectionHost,
     teardownTextLayer,
 } from '@app/modules/pdf-viewer/runtime/composables/useTextLayerSelection';
-import { isOcrDebugEnabled, usePdfWordBoxes } from '@app/modules/pdf-viewer/runtime/composables/usePdfWordBoxes';
-import { useOcrTextContent } from '@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent';
+import { usePdfWordBoxes } from '@app/modules/pdf-viewer/runtime/composables/usePdfWordBoxes';
 import {
     pdfViewportScrollActivity,
     type IPdfViewportScrollActivity,
@@ -42,7 +41,6 @@ import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { PDF_SELECTABLE_TEXT_OPTIONS, UnsupportedPdfPageTextError, type IPdfPageTextOptions } from '@pdf-core/pdfPageText';
 import { measureDevPerf } from '@app/modules/pdf-viewer/engine/devPerf';
 import { logPdfNav } from '@app/modules/pdf-viewer/runtime/logPdfNav';
-import { guardAsync } from '@app/utils/asyncGuard';
 import { createPdfStructTreeLayer, type IPdfStructTreeLayer } from '@app/modules/pdf-viewer/runtime/rendering/createPdfStructTreeLayer';
 import {
     clearPdfTextLayerTransformScale,
@@ -161,8 +159,7 @@ export const usePdfTextLayerRenderer = (deps: {
         });
     }
     const { clearHighlights, highlightPage } = usePdfSearchHighlight({ onCurrentMatchPainted });
-    const { renderPageWordBoxes, clearWordBoxes, clearOcrDebugBoxes, renderOcrDebugBoxes } = usePdfWordBoxes();
-    const { getOcrTextContent, hasPageOcrData, peekPageOcrData } = useOcrTextContent();
+    const { renderPageWordBoxes, clearWordBoxes } = usePdfWordBoxes();
 
     const pageHighlightState: IPageHighlightSignatureState = {
         signatureByPage: new Map<number, string>(),
@@ -449,10 +446,6 @@ export const usePdfTextLayerRenderer = (deps: {
         }
 
         return true;
-    }
-
-    function hasUsablePdfTextContent(textContent: IPdfTextContent | null) {
-        return Boolean(textContent?.items.some((item) => 'str' in item && String(item.str ?? '').trim().length > 0));
     }
 
     async function getPdfTextContentSource(pdfPage: IPdfPage, signal?: AbortSignal): Promise<TTextLayerTextContentSource> {
@@ -1162,60 +1155,6 @@ export const usePdfTextLayerRenderer = (deps: {
         }
     }
 
-    async function resolveTextContentSource(record: IRenderedTextLayer, signal?: AbortSignal): Promise<TTextLayerTextContentSource> {
-        const { pdfPage, viewport, workingCopyPath, documentRevisionToken } = record;
-        const pageNumber = requirePageNumber(pdfPage.pageNumber);
-        if (!workingCopyPath || !documentRevisionToken) {
-            return getPdfTextContentSource(pdfPage, signal);
-        }
-        const cachedPageOcrAvailability = peekPageOcrData(workingCopyPath, documentRevisionToken, pageNumber);
-        if (cachedPageOcrAvailability === false) {
-            return getPdfTextContentSource(pdfPage, signal);
-        }
-        let hasOcrFallbackForPage = cachedPageOcrAvailability === true;
-        if (cachedPageOcrAvailability === null) {
-            try {
-                hasOcrFallbackForPage = await awaitWithAbort(hasPageOcrData(workingCopyPath, documentRevisionToken, pageNumber), signal);
-                throwIfAborted(signal);
-            } catch (ocrAvailabilityError) {
-                if (signal?.aborted) {
-                    throw ocrAvailabilityError;
-                }
-                BrowserLogger.warn('pdf-text-layer', 'OCR availability check failed', ocrAvailabilityError);
-            }
-        }
-        if (!hasOcrFallbackForPage) {
-            return getPdfTextContentSource(pdfPage, signal);
-        }
-        // Native PDF text wins; OCR text stands in only for a page without any.
-        const pageTextContent = await awaitWithAbort(pdfPage.getTextContent(PDF_TEXT_LAYER_OPTIONS), signal).catch((error: unknown) => {
-            if (error instanceof UnsupportedPdfPageTextError) {
-                return { items: [], styles: {}, lang: null };
-            }
-            throw error;
-        });
-        throwIfAborted(signal);
-        if (hasUsablePdfTextContent(pageTextContent)) {
-            return pageTextContent;
-        }
-        try {
-            const ocrTextContent = await awaitWithAbort(
-                getOcrTextContent(workingCopyPath, documentRevisionToken, pageNumber, viewport),
-                signal,
-            );
-            throwIfAborted(signal);
-            if (ocrTextContent) {
-                return ocrTextContent;
-            }
-        } catch (ocrError) {
-            if (signal?.aborted) {
-                throw ocrError;
-            }
-            BrowserLogger.warn('pdf-text-layer', 'OCR text content failed', ocrError);
-        }
-        return pageTextContent;
-    }
-
     async function buildTextLayer(
         record: IRenderedTextLayer,
         textLayerDiv: HTMLElement,
@@ -1262,7 +1201,7 @@ export const usePdfTextLayerRenderer = (deps: {
         let textLayer: IPdfTextLayer | null = null;
         let textLayerPublished = false;
         try {
-            const rawTextContentSource = await resolveTextContentSource(record, signal);
+            const rawTextContentSource = await getPdfTextContentSource(pdfPage, signal);
             throwIfAborted(signal);
             if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected)) {
                 throw createAbortError();
@@ -1425,61 +1364,6 @@ export const usePdfTextLayerRenderer = (deps: {
         }
     }
 
-    function clearOcrDebug(container: HTMLElement) {
-        clearOcrDebugBoxes(container);
-    }
-
-    function scheduleRenderOcrDebugBoxes(
-        container: HTMLElement,
-        pageNumber: TPageNumber,
-        wcPath: TDocumentRef,
-        documentRevisionToken: TDocumentRevisionToken,
-        viewport: ReturnType<IPdfPage['getViewport']>,
-        rawPageWidth: number,
-        rawPageHeight: number,
-    ) {
-        guardAsync(renderOcrDebugBoxes(container, pageNumber, wcPath, documentRevisionToken, viewport, rawPageWidth, rawPageHeight), {
-            category: 'background-diagnostic',
-            scope: 'pdf-renderer',
-            message: `Failed to render OCR debug overlays for page ${pageNumber}`,
-        });
-    }
-
-    function scheduleOcrDebugForPage(
-        pageNumber: TPageNumber,
-        context: {
-            container: HTMLElement;
-            renderResult: {
-                viewport: ReturnType<IPdfPage['getViewport']>;
-                rawDims: {
-                    pageWidth: number;
-                    pageHeight: number;
-                };
-            };
-        },
-    ) {
-        if (!isOcrDebugEnabled()) {
-            return;
-        }
-
-        const wcPath = toValue(deps.workingCopyPath);
-        const documentRevisionToken = toValue(deps.documentRevisionToken);
-        if (!wcPath || !documentRevisionToken) {
-            return;
-        }
-
-        const { viewport, rawDims } = context.renderResult;
-        scheduleRenderOcrDebugBoxes(
-            context.container,
-            pageNumber,
-            wcPath,
-            documentRevisionToken,
-            viewport,
-            rawDims.pageWidth,
-            rawDims.pageHeight,
-        );
-    }
-
     return {
         canReuseTextLayer,
         retainSelectedTextLayer,
@@ -1489,10 +1373,5 @@ export const usePdfTextLayerRenderer = (deps: {
         applyPageSearchHighlights,
         applyAllSearchHighlights,
         cleanupTextLayerDom,
-        clearOcrDebug,
-        isOcrDebugEnabled,
-        renderOcrDebugBoxes,
-        scheduleRenderOcrDebugBoxes,
-        scheduleOcrDebugForPage,
     };
 };

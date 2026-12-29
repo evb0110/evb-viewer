@@ -74,7 +74,6 @@ function createHistoryHarness(isDesktopRuntime = false) {
 
     const history = createDocumentHistory(state, {
         applyLoadedPdfState,
-        clearOcrCache: vi.fn(),
         documentFiles: () => documentFiles,
         documentWorkingCopy: () => documentWorkingCopy,
         readOpenTransactionId: () => null,
@@ -302,7 +301,6 @@ function createContentHistoryHarness(pathHistory: boolean, documentAnnotations?:
         applyLoadedPdfState: (...args) => flow.applyLoadedPdfState(...args),
         mapPageIdentity: views.mapPageIdentity,
         prepareHistoryRevisionSwap: (token, delta) => prepareDocumentViewsForHistorySwap(views, 3, token, delta),
-        clearOcrCache: () => undefined,
         documentFiles: () => files,
         documentWorkingCopy: () => workingCopies,
         readOpenTransactionId: () => null,

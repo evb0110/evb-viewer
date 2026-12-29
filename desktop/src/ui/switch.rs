@@ -1,4 +1,3 @@
-#![allow(dead_code)] // Track D wires ui::Switch into settings_page.rs.
 //! Toggle switch: Stable's `AppSwitch` over `gpui_component::switch::Switch`.
 //!
 //! Stateless `RenderOnce` control: the caller owns the boolean value, passes
@@ -12,10 +11,9 @@ use gpui::{
 use gpui_component::{Disableable, Sizable, Size, switch::Switch as Base};
 use std::rc::Rc;
 
-/// Switch track sizing matching Stable's `AppSwitch` (`xs`, `sm`, `md`).
+/// Switch track sizing matching Stable's `AppSwitch` (`sm`, `md`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SwitchSize {
-    Xs,
     Sm,
     #[default]
     Md,
@@ -24,7 +22,6 @@ pub enum SwitchSize {
 impl SwitchSize {
     fn to_library(self) -> Size {
         match self {
-            Self::Xs => Size::XSmall,
             Self::Sm => Size::Small,
             Self::Md => Size::Medium,
         }
@@ -32,7 +29,6 @@ impl SwitchSize {
 
     fn label_font_size(self) -> f32 {
         match self {
-            Self::Xs => FONT_SIZE_XS,
             Self::Sm => TEXT_SIZE_BODY_SM,
             Self::Md => FONT_SIZE_SM,
         }
