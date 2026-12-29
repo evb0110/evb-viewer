@@ -118,7 +118,7 @@ const DESKTOP_PRODUCT_JOBS = Object.freeze([
 const STRICT_BUILD_CONSUMERS = Object.freeze(['electron_e2e', 'scan_cleanup_oracles']);
 
 // Jobs that load the Linux native tools built once by build_native_linux.
-const NATIVE_BUILD_CONSUMERS = Object.freeze(['strict_build', 'native_pdf_integration', 'unit_wasm']);
+const NATIVE_BUILD_CONSUMERS = Object.freeze(['strict_build', 'native_pdf_integration', 'unit_wasm', 'desktop_native']);
 
 const WASM_CONSUMERS = Object.freeze(['unit_wasm', 'strict_build', 'browser_integration', 'scan_cleanup_oracles', 'android_build']);
 
@@ -1023,10 +1023,9 @@ export function requireWorkflowGates(needs, event) {
         rejected.push(`packaging_scripts: ${packagingResult}`);
     }
     const nativeBuildResult = needs.build_native_linux?.result ?? 'missing';
-    const nativeBuildValid =
-        jobs.has('desktop_native') || NATIVE_BUILD_CONSUMERS.some((job) => jobs.has(job))
-            ? nativeBuildResult === 'success' || (nativeBuildResult === 'skipped' && nativeCacheHit)
-            : nativeBuildResult === 'skipped' || nativeBuildResult === 'success';
+    const nativeBuildValid = NATIVE_BUILD_CONSUMERS.some((job) => jobs.has(job))
+        ? nativeBuildResult === 'success' || (nativeBuildResult === 'skipped' && nativeCacheHit)
+        : nativeBuildResult === 'skipped' || nativeBuildResult === 'success';
     if (!nativeBuildValid) {
         rejected.push(`build_native_linux: ${nativeBuildResult}`);
     }
@@ -2090,6 +2089,16 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
         reusedBaseline: isValidReusedBaseline(reusedBaselineCandidate) ? reusedBaselineCandidate : null,
         wasmCacheHit,
     });
+    if (argv.includes('--cache-probes')) {
+        // The ordinary PR baseline includes unit_wasm. Area-only selections
+        // that omit build_wasm cannot reuse a web baseline or its WASM.
+        const browser = selection.selected.includes('build_wasm');
+        const native = NATIVE_BUILD_CONSUMERS.some((job) => selection.selected.includes(job));
+        if (outputFile) {
+            appendFileSync(outputFile, `browser=${browser}\nnative=${native}\n`);
+        }
+        return selection;
+    }
     const { docsOnly, desktopOnly = false, desktopFocus: activeDesktopFocus = false, reusedBaseline, ...selectionSummary } = selection;
     const splitBrowserShards = expandSplitBrowserIntegrationShards(selection.browser_specs);
     const desktopMatrix = expandDesktopNativeMatrix(selection.selected.includes('desktop_native'), selection.complete_set, event);

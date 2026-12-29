@@ -114,6 +114,7 @@ interface IDesktopNativeMatrixEntry {
 interface IChangedAreaClassifierModule {
     ALL_GATED_JOBS: readonly string[];
     FULL_CI_LABEL: string;
+    runChangedAreaClassifier: (options: { argv: string[]; outputFile: string }) => unknown;
     classifyChangedFiles: (
         files: string[] | null,
         options?: {
@@ -302,6 +303,7 @@ async function runPushDiffBase(root: string, before: string, head: string, extra
 const {
     ALL_GATED_JOBS,
     FULL_CI_LABEL,
+    runChangedAreaClassifier,
     classifyChangedFiles,
     expandBrowserIntegrationShardMatrix,
     expandDesktopNativeMatrix,
@@ -2373,6 +2375,34 @@ describe('changed-area classifier', () => {
             const docsNeeds = makeNeeds(['README.md']);
             docsNeeds.changed_areas.outputs.unit_app_shards = JSON.stringify(expandUnitAppShardMatrix(true));
             expect(() => requireWorkflowGates(docsNeeds, 'pull_request')).toThrow('Invalid unit_app selection matrix');
+        });
+
+        it.each([
+            ['docs/notes.md', [], false, false],
+            ['desktop/src/main.rs', [], false, true],
+            ['native/evb-engine/src/lib.rs', [], false, true],
+            ['native/evb-djvu/src/lib.rs', [], false, false],
+            ['native/evb-djvu/src/lib.rs', [FULL_CI_LABEL], true, true],
+            ['app/app.vue', [], true, true],
+            ['unclassified-input', [], true, true],
+        ] as const)('plans only consumed caches for %s with labels %j', (file, labels, browser, native) => {
+            const root = mkdtempSync(join(tmpdir(), 'evb-pr-cache-'));
+            try {
+                const output = join(root, 'output');
+                runChangedAreaClassifier({
+                    argv: [
+                        '--cache-probes',
+                        '--event=pull_request',
+                        '--desktop-focus=true',
+                        `--pr-labels=${JSON.stringify(labels)}`,
+                        `--file=${file}`,
+                    ],
+                    outputFile: output,
+                });
+                expect(readFileSync(output, 'utf8')).toBe(`browser=${browser}\nnative=${native}\n`);
+            } finally {
+                removeTemporaryDirectorySync(root);
+            }
         });
 
         it('passes the presentation selection from GITHUB_OUTPUT to the aggregate', () => {

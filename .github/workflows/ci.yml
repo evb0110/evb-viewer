@@ -159,9 +159,20 @@ jobs:
             !/vendor/
           sparse-checkout-cone-mode: false
 
+      # Reuse can only remove jobs from this initial selection. Skip hashing
+      # and remote lookups when the diff has no consumer for those artifacts.
+      - name: Identify cache consumers for this pull request
+        id: pr_cache
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: node scripts/ci/classify-changed-areas.mjs --cache-probes --event=pull_request --base="$PR_BASE_SHA" --head="$PR_HEAD_SHA"
+
       - name: Identify browser WASM cache keys
         id: wasm_keys
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ steps.pr_cache.outputs.browser == 'true' }}
         run: |
           node --input-type=module -e "
             import {createHash} from 'node:crypto';
@@ -173,7 +184,7 @@ jobs:
 
       - name: Check browser WASM cache
         id: wasm_cache_lookup
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ steps.pr_cache.outputs.browser == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           lookup-only: true
@@ -184,7 +195,7 @@ jobs:
 
       - name: Check SIMD oracle cache
         id: wasm_simd_lookup
-        if: ${{ github.event_name == 'pull_request' && steps.wasm_cache_lookup.outputs.cache-hit == 'true' }}
+        if: ${{ steps.pr_cache.outputs.browser == 'true' && steps.wasm_cache_lookup.outputs.cache-hit == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           lookup-only: true
@@ -193,7 +204,7 @@ jobs:
 
       - name: Identify fast-PR browser WASM cache keys
         id: wasm_pr_keys
-        if: ${{ github.event_name == 'pull_request' && !(steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') }}
+        if: ${{ steps.pr_cache.outputs.browser == 'true' && !(steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') }}
         env:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
@@ -209,7 +220,7 @@ jobs:
 
       - name: Check fast-PR browser WASM cache
         id: wasm_pr_cache_lookup
-        if: ${{ github.event_name == 'pull_request' && !(steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') }}
+        if: ${{ steps.pr_cache.outputs.browser == 'true' && !(steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           lookup-only: true
@@ -220,7 +231,7 @@ jobs:
 
       - name: Check fast-PR SIMD oracle cache
         id: wasm_pr_simd_lookup
-        if: ${{ github.event_name == 'pull_request' && steps.wasm_pr_cache_lookup.outputs.cache-hit == 'true' }}
+        if: ${{ steps.pr_cache.outputs.browser == 'true' && steps.wasm_pr_cache_lookup.outputs.cache-hit == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           lookup-only: true
@@ -229,6 +240,7 @@ jobs:
 
       - name: Check staged Electron native cache
         id: electron_native_cache_lookup
+        if: ${{ steps.pr_cache.outputs.native != 'false' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           lookup-only: true
@@ -243,6 +255,7 @@ jobs:
         id: classify
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PROBE_BASELINE: ${{ steps.pr_cache.outputs.browser }}
           PR_BASE_REF: ${{ github.base_ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -258,6 +271,14 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then
             base_sha="$PR_BASE_SHA"
             head_sha="$PR_HEAD_SHA"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            base_sha="$(bash scripts/ci/push-diff-base.sh "$PUSH_BEFORE_SHA" "$PUSH_HEAD_SHA" ci.yml)"
+            head_sha="$PUSH_HEAD_SHA"
+          else
+            base_sha='unavailable-push-base'
+            head_sha="$PUSH_HEAD_SHA"
+          fi
+          if [ "$PROBE_BASELINE" = "true" ]; then
             reuse_json="$(node scripts/ci/exact-head-receipt.mjs --find-reusable-baseline \
               --repo "$GITHUB_REPOSITORY" \
               --workflow ci.yml \
@@ -274,12 +295,6 @@ jobs:
                 "--reused-baseline-commit=$(jq -r '.testedCommitSha' <<< "$reuse_json")"
               )
             fi
-          elif [ "$EVENT_NAME" = "push" ]; then
-            base_sha="$(bash scripts/ci/push-diff-base.sh "$PUSH_BEFORE_SHA" "$PUSH_HEAD_SHA" ci.yml)"
-            head_sha="$PUSH_HEAD_SHA"
-          else
-            base_sha='unavailable-push-base'
-            head_sha="$PUSH_HEAD_SHA"
           fi
           node scripts/ci/classify-changed-areas.mjs --event="$EVENT_NAME" --wasm-cache-hit="$WASM_CACHE_HIT" --base="$base_sha" --head="$head_sha" "${reuse_args[@]}"
 
