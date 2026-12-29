@@ -40,24 +40,17 @@ for older clients that omit them. Nightly endpoints are unchanged.
 ## First release gates
 
 Keep `NIGHTLY_RELEASE_READY` off until the protected release and return path
-have been proved. Dispatch only from protected main. Use the existing protected
-`android-release` signer for both channels, the same trusted OTA key IDs and
-certificate pin, and both `EVB_ANDROID_RELEASE_ENABLED=true` and
-`EVB_ANDROID_NIGHTLY_RELEASE_ENABLED=true` for a live Nightly. Never upload
-private signing material to a development machine or a public artifact.
+have been proved. Dispatch only from protected main. Android ships with Stable
+only, signed in the protected `android-release` environment once
+`EVB_ANDROID_RELEASE_ENABLED=true`. Never upload private signing material to a
+development machine or a public artifact.
 
-Keep the `android-drill` environment restricted to main and empty of production
-keys. A release drill creates a temporary identity; it is not a real update test.
 Check [the offline migration path](../scripts/android/qa/README.md#channel-switch-migration-drill-api-36)
 separately. Never distribute fixture APKs.
 
-Use a main-only `nightly` environment. Scope the dedicated
-`NIGHTLY_MIRROR_S3_*` identity to the existing bucket's `evb-viewer/nightly/`
-tree, including `drill/<run-id>/`. Outside that prefix it may only **read**
-`evb-viewer/channels/stable.json` to witness Stable isolation. Check effective
-object and list permissions before dispatch. Do not give the Nightly publisher a
-Stable write key. GitHub Latest and the Stable pointer must be unchanged after
-a drill or a publish. Public mirror routes never expose transaction objects.
+Use a main-only `nightly` environment without mirror keys: a Nightly is a GitHub
+prerelease only. GitHub Latest and the Stable pointer must be unchanged after a
+drill or a publish. Public mirror routes never expose transaction objects.
 
 Require signed macOS installers and check continuity against a verified
 Stable build: macOS Developer ID, bundle ID, `EVB_MACOS_DEVELOPER_TEAM_ID`,
@@ -75,47 +68,7 @@ valid signatures embedding that same publisher. Keep the pin configured in
 Stable while users may still be on Nightly, even if Nightly is paused. Never
 weaken signature verification once enrolled.
 
-## Manual cut for Electron and Android
-
-Use a clean checkout of `evb0110/evb-viewer` and the exact green main push.
-First run this read-only plan (it fetches Git refs; it does not dispatch):
-
-```sh
-pnpm run release:nightly -- --preflight --plan-json --if-changed
-```
-
-`skip: true` means the same SHA already has a completed Nightly and has not
-been overtaken by Stable. For a new cut, the tag is
-`v<next-patch>-nightly.YYYYMMDD.N`. The UTC date is not an Android counter.
-Reserve N=1…9 across **all dates** for this next patch. Count attempted live
-runs, refs, drafts, publications and withdrawals. A failed build can leave
-signed packages. Keep all tags, never move them, and never recycle a slot.
-Once nine are used, cut Stable before another Nightly.
-
-For example: Stable 0.1.606 (106060), Nightly 0.1.607-nightly.20261215.1
-(106061), the next Nightly on another day (106062), Stable 0.1.607 (106070).
-Changing Stable's code scale would break the manifest reader already installed
-on older Android devices.
-
-Only after explicit authorization:
-
-- `pnpm run release:nightly -- --dry-run` dispatches a **real isolated drill**.
-  Verify the disposable Android identity, desktop signing, unchanged Stable
-  pointer and GitHub Latest, and cleanup of this run's draft and drill objects.
-- `pnpm run release:nightly -- --if-changed` dispatches a live installer release
-  only after the gates above. Both channels share the Release workflow lock.
-  Do not start competing releases. Recheck SHA, run ID, attempt, tag and
-  producer artifact IDs. A changed main or Stable frontier requires a new plan.
-  Once dispatched, a merge to main does not invalidate the run: publication,
-  like Stable's, requires only that the candidate is still on main and
-  includes the latest Stable and Nightly.
-- Wait for the exact Release run. Check `pnpm run release:status -- <tag>`,
-  Nightly selection, metadata, signed installers and the unchanged Stable
-  catalog and pointer. Never report a successful install based on packaging.
-- To promote the newest completed Nightly's source, inspect
-  `pnpm run release:cut -- --from-nightly --preflight --plan-json` and then
-  use the ordinary protected Stable cut with `--from-nightly` if authorized.
-  Rebuild and verify a numeric Stable release; never relabel a Nightly artifact.
+## After a failed release
 
 For a failure, inspect the exact run. Retry failed jobs of that same run only
 when its candidate is still valid. If release bytes are already public, never

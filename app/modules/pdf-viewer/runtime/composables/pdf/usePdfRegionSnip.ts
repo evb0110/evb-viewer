@@ -308,7 +308,7 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
             fail(value, error);
         }
     }
-    async function readSelection(value: ISnipSession, assertRequestCurrent: () => void = () => {}) {
+    async function readSelection(value: ISnipSession) {
         const { plan, overlay, target } = value;
         if (!options.viewerContainer.value || !plan?.outputRect || !overlay || !target || !value.assertCurrent) {
             throw new Error('The current capture target is unavailable');
@@ -316,7 +316,6 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
         const rect = plan.outputRect;
         const assertCurrent = () => {
             value.assertCurrent?.();
-            assertRequestCurrent();
             const targetRect = target.getBoundingClientRect();
             if (
                 !target.isConnected ||
@@ -481,39 +480,6 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
         }
         return createSession().completion.promise;
     }
-    async function captureVisibleRegionAsPng(selection: IClientRect, assertRequestCurrent: () => void = () => {}) {
-        if (!hasElectronAPI()) {
-            throw new DOMException('Assistant view capture is unavailable in the browser', 'NotSupportedError');
-        }
-        if (session.value) {
-            throw new Error('An image capture is already in progress');
-        }
-        assertRequestCurrent();
-        const overlay = getElementOverlayRect(options.viewerContainer.value);
-        if (!overlay) {
-            throw new Error('The initiating capture view is unavailable');
-        }
-        const value = createSession();
-        const operation = (async () => {
-            await completeSelectionRect(selection, overlay);
-            value.abort.signal.throwIfAborted();
-            await nextTick();
-            assertRequestCurrent();
-            const capture = await readSelection(value, assertRequestCurrent);
-            value.abort.signal.throwIfAborted();
-            assertRequestCurrent();
-            return capture;
-        })();
-        value.work = operation.then(
-            () => undefined,
-            () => undefined,
-        );
-        try {
-            return await operation;
-        } finally {
-            finish(value, false);
-        }
-    }
     useEventListener(
         options.viewerContainer,
         'scroll',
@@ -562,7 +528,6 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
         isActive,
         isCleanPaint,
         captureApi: {
-            captureVisibleRegionAsPng,
             captureRegionToClipboard: startCaptureSession,
             isCapturingRegion: isActive,
             cancelRegionCapture: () => {

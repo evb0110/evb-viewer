@@ -538,7 +538,7 @@ jobs:
             native/pdf-search/fuzz/target
           key: ${{ steps.fuzz-target-cache.outputs.cache-primary-key }}
 
-  # Keep main's Windows ARM64 pnpm and Electron caches warm weekly (within
+  # Keep the Windows ARM64 pnpm cache of main warm weekly (within
   # GitHub Actions' 7-day cache TTL) so tag-triggered release builds inherit
   # them without booting a Windows ARM64 runner every weekday night.
   warm_windows_arm64_cache:
@@ -560,7 +560,6 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          electron: 'true'
           skip-install-scripts: 'true'
           runtime-data-cache: 'false'
 

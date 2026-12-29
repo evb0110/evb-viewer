@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,11 +14,14 @@ import {
     TEST_LANES,
     parseTestList,
     planShards,
-    sha256File,
     verifyReceipts,
 } from '../../../scripts/ci/desktop-test-shards.mjs';
 
 const MAIN_SHA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+function sha256File(filePath: string): string {
+    return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
 
 function sampleTests(): Record<string, string[]> {
     const main: string[] = [

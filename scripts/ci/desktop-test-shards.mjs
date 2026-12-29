@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /** Deterministic sharding, single-build staging, exact-SHA execution, and fail-closed union check for desktop CI. */
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { hashCargoArtifact } from '../lib/hash-cargo-artifact.mjs';
 
 export const NORMAL_SHARDS = Object.freeze(['shard-1', 'shard-2', 'shard-3', 'shard-4']);
 export const LAYOUT_LANE = 'layout';
@@ -84,7 +84,6 @@ const wr = (/** @type {string} */ p, /** @type {string} */ s) => {
     fs.mkdirSync(path.dirname(p), { recursive: true });
     fs.writeFileSync(p, s);
 };
-export const sha256File = (/** @type {string} */ p) => createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 export const parseTestList = (/** @type {string} */ s) =>
     [...new Set(s.split(/\r?\n/u).flatMap((l) => (l.trim().endsWith(': test') ? [l.trim().slice(0, -6)] : [])))].sort();
 const cpExec = (/** @type {string} */ s, /** @type {string} */ d) => {
@@ -256,7 +255,7 @@ function planMain([stage = '', target = '', partCountArg = '']) {
         { id: MAIN_BIN_ID, kind: 'bin', name: 'evb-viewer-next', abs: exe, test: true },
         { id: 'evb-desktop:example:fake-provider', kind: 'example', name: 'fake-provider', abs: helper, test: false },
     ].map((b) => ({ ...b, rel: path.relative(desktop, b.abs).replaceAll('\\', '/') }));
-    stageTests(desktop, stage, '', bins, partCount > 0 ? { partCount } : {});
+    return stageTests(desktop, stage, '', bins, partCount > 0 ? { partCount } : {});
 }
 
 /** @param {string[]} args */
@@ -275,13 +274,13 @@ function cmdPlan(args) {
             bins.set(`${test}:${pkg}:${kind}:${name}`, { id: `${pkg}:${kind}:${name}`, kind, name, abs, rel, test });
         }
     }
-    stageTests(desktopDir, stageDir, ghOut, [...bins.values()]);
+    return stageTests(desktopDir, stageDir, ghOut, [...bins.values()]);
 }
 
 /** @param {string} desktopDir @param {string} stageDir @param {string} ghOut
  * @param {Array<{id: string, kind: string, name: string, abs: string, rel: string, test: boolean}>} bins
  * @param {{partCount?: number, roundtripWeightMs?: number}} [options] */
-function stageTests(desktopDir, stageDir, ghOut, bins, options = {}) {
+async function stageTests(desktopDir, stageDir, ghOut, bins, options = {}) {
     /** @type {Record<string, string[]>} */
     const testsByBinary = {};
     let totalIgnored = 0;
@@ -291,14 +290,14 @@ function stageTests(desktopDir, stageDir, ghOut, bins, options = {}) {
         return parseTestList(r.stdout);
     };
     const vals = bins.sort((x, y) => x.id.localeCompare(y.id));
-    const binaries = vals
-        .filter((b) => b.test)
-        .map((b) => {
-            const ign = new Set(list(b.abs, ['--ignored']));
-            totalIgnored += ign.size;
-            testsByBinary[b.id] = list(b.abs, []).filter((n) => !ign.has(n));
-            return { id: b.id, relPath: b.rel, sha256: sha256File(b.abs) };
-        });
+    const binaries = [];
+    for (const b of vals.filter((entry) => entry.test)) {
+        const ign = new Set(list(b.abs, ['--ignored']));
+        totalIgnored += ign.size;
+        testsByBinary[b.id] = list(b.abs, []).filter((n) => !ign.has(n));
+        const { sha256 } = await hashCargoArtifact(b.abs);
+        binaries.push({ id: b.id, relPath: b.rel, sha256 });
+    }
     const mainBin = binaries.find((b) => b.id === MAIN_BIN_ID);
     const fp = vals.find((h) => !h.test && h.kind === 'example' && h.name === 'fake-provider');
     ok(mainBin && fp, `Missing ${MAIN_BIN_ID} or fake-provider`);
@@ -358,7 +357,7 @@ async function cmdRun(args) {
         ok(bin, `Unknown binary ${binId}`);
         const exe = path.join(desktopDir, String(bin?.relPath));
         fs.chmodSync(exe, 0o755);
-        ok(sha256File(exe) === bin?.sha256, `SHA mismatch for ${binId}`);
+        ok((await hashCargoArtifact(exe)).sha256 === bin?.sha256, `SHA mismatch for ${binId}`);
         const earlySet = lane.startsWith('part-') ? [...LAYOUT_TESTS, ...EARLY_START_TESTS] : EARLY_START_TESTS;
         const early = binId === MAIN_BIN_ID ? names.filter((n) => earlySet.includes(n)) : [];
         // Only start extra processes if there is room for the rest of the shard.

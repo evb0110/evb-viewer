@@ -68,11 +68,6 @@ on:
         required: false
         default: false
         type: boolean
-      android:
-        description: Include Android in an isolated release drill (test signing only).
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   attestations: read
@@ -130,7 +125,6 @@ jobs:
           PUBLISH_NEXT: ${{ inputs.publish_next }}
           STABLE_DESKTOP: ${{ inputs.desktop }}
           MAC_COMMON: ${{ inputs.stable_mac_common }}
-          ANDROID_DRILL: ${{ inputs.android }}
           REF: ${{ github.ref }}
           RUN_ID: ${{ github.run_id }}
         shell: bash
@@ -169,7 +163,7 @@ jobs:
             echo '::error::Only native desktop releases are supported.'
             exit 1
           fi
-          if [[ "${NATIVE_DRILL:-false}" == true && ( "$EVB_RELEASE_CHANNEL" != nightly || "$DRY_RUN" != true || "${ANDROID_DRILL:-false}" == true || -n "$INPUT_VERSION" ) ]]; then
+          if [[ "${NATIVE_DRILL:-false}" == true && ( "$EVB_RELEASE_CHANNEL" != nightly || "$DRY_RUN" != true || -n "$INPUT_VERSION" ) ]]; then
             echo '::error::Native installer rehearsals require an isolated Nightly dry run.'
             exit 1
           fi
@@ -179,8 +173,8 @@ jobs:
           fi
           if [[ "${PUBLISH_NEXT:-false}" == true || "${NATIVE_NIGHTLY:-false}" == true ]]; then
             if [[ "$EVB_RELEASE_CHANNEL" != nightly || "$DRY_RUN" != false || "${NATIVE_DRILL:-false}" != false ||
-                  "${ANDROID_DRILL:-false}" == true || -z "$INPUT_VERSION" || -z "$INPUT_CANDIDATE_SHA" ]]; then
-              echo '::error::Native packages require an explicit live Nightly candidate without Android or a rehearsal.'
+                  -z "$INPUT_VERSION" || -z "$INPUT_CANDIDATE_SHA" ]]; then
+              echo '::error::Native packages require an explicit live Nightly candidate without a rehearsal.'
               exit 1
             fi
             desktop=native
@@ -191,9 +185,8 @@ jobs:
             exit 1
           fi
           if [[ "$EVB_RELEASE_CHANNEL" == stable && "$DRY_RUN" == true ]]; then
-            if [[ "${ANDROID_DRILL:-false}" == true ||
-                  ! "$INPUT_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-              echo '::error::A native dry run needs the MAJOR.MINOR.PATCH version to package, and builds no Android.'
+            if [[ ! "$INPUT_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo '::error::A native dry run needs the MAJOR.MINOR.PATCH version to package.'
               exit 1
             fi
           fi
@@ -243,10 +236,6 @@ jobs:
               TAG="next-v${INPUT_VERSION}"
               node scripts/release/cut-next.mjs --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"
             fi
-          elif [[ "$EVB_RELEASE_CHANNEL" == nightly ]]; then
-            TAG="v${INPUT_VERSION}"
-            TARGET_SHA="$INPUT_CANDIDATE_SHA"
-            node scripts/release/cut-nightly.mjs --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"
           elif [ -n "$INPUT_CANDIDATE_SHA" ] || [ -n "$INPUT_VERSION" ]; then
             if [ "${GITHUB_REF:-}" != 'refs/heads/main' ]; then
               echo "::error::Candidate releases must be dispatched from refs/heads/main (saw ${GITHUB_REF:-unset})."
@@ -292,8 +281,6 @@ jobs:
               echo '::error::Nightly must package the exact current protected-main workflow commit.'
               exit 1
             fi
-            # Older green commits may predate channel-confined publication.
-            git cat-file -e "${TARGET_SHA}:scripts/release/cut-nightly.mjs"
           elif [ "$drill" = true ]; then
             [[ "$TAG" =~ ^v0\.0\.0-drill\.[0-9]+$ ]]
           else
@@ -408,10 +395,7 @@ jobs:
         id: android
         shell: bash
         env:
-          DRILL: ${{ steps.resolve.outputs.drill }}
-          ANDROID_DRILL: ${{ inputs.android }}
           ANDROID_PUBLIC: ${{ vars.EVB_ANDROID_RELEASE_ENABLED }}
-          ANDROID_NIGHTLY: ${{ vars.EVB_ANDROID_NIGHTLY_RELEASE_ENABLED }}
           PUBLIC_RELEASE: ${{ steps.published.outputs.public }}
           INPUT_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           INPUT_VERSION: ${{ inputs.version }}
@@ -420,15 +404,7 @@ jobs:
         run: |
           set -euo pipefail
           enabled=false
-          if [[ "$DRILL" == true ]]; then
-            if [[ "$ANDROID_DRILL" == true || "${EVB_RELEASE_CHANNEL:-stable}" == nightly ]]; then enabled=true; fi
-          elif [[ "$ANDROID_DRILL" == true ]]; then
-            echo '::error::The Android input is only for isolated dry-run releases.'
-            exit 1
-          elif [[ "$EVB_RELEASE_CHANNEL" == nightly && ( "$ANDROID_PUBLIC" != true || "$ANDROID_NIGHTLY" != true ) ]]; then
-            echo '::error::Live Nightly requires the existing Android signing custody and an explicit Android Nightly opt-in.'
-            exit 1
-          elif [[ "$ANDROID_PUBLIC" == true && "$PUBLIC_RELEASE" != true ]]; then
+          if [[ "$ANDROID_PUBLIC" == true && "$PUBLIC_RELEASE" != true ]]; then
             # Never silently advance stable to a desktop-only build on an
             # Android-enabled channel. Recovery of published assets never signs.
             if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ||
@@ -444,10 +420,10 @@ jobs:
       - name: Validate mirror credentials
         if: ${{ steps.resolve.outputs.complete == 'true' }}
         env:
-          MIRROR_S3_ENDPOINT: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ENDPOINT' || 'MIRROR_S3_ENDPOINT'] }}
-          MIRROR_S3_BUCKET: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_BUCKET' || 'MIRROR_S3_BUCKET'] }}
-          MIRROR_S3_ACCESS_KEY_ID: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ACCESS_KEY_ID' || 'MIRROR_S3_ACCESS_KEY_ID'] }}
-          MIRROR_S3_SECRET_KEY: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_SECRET_KEY' || 'MIRROR_S3_SECRET_KEY'] }}
+          MIRROR_S3_ENDPOINT: ${{ secrets.MIRROR_S3_ENDPOINT }}
+          MIRROR_S3_BUCKET: ${{ secrets.MIRROR_S3_BUCKET }}
+          MIRROR_S3_ACCESS_KEY_ID: ${{ secrets.MIRROR_S3_ACCESS_KEY_ID }}
+          MIRROR_S3_SECRET_KEY: ${{ secrets.MIRROR_S3_SECRET_KEY }}
         run: |
           set -euo pipefail
           if [ -z "$MIRROR_S3_ENDPOINT" ] || [ -z "$MIRROR_S3_BUCKET" ] || [ -z "$MIRROR_S3_ACCESS_KEY_ID" ] || [ -z "$MIRROR_S3_SECRET_KEY" ]; then
@@ -460,7 +436,7 @@ jobs:
     needs: gate
     if: ${{ needs.gate.outputs.public_release != 'true' && needs.gate.outputs.complete == 'true' }}
     runs-on: ubuntu-26.04
-    environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
+    environment: release
     timeout-minutes: 25
     permissions:
       contents: read
@@ -566,7 +542,7 @@ jobs:
       ${{ !cancelled() && needs.gate.result == 'success' &&
           needs.gate.outputs.public_release != 'true' &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected &&
-          !inputs.android && inputs.promote_run == '' && inputs.stable_mac_common == '' &&
+          inputs.promote_run == '' && inputs.stable_mac_common == '' &&
           ((needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native') ||
            (needs.gate.outputs.channel == 'nightly' && github.sha == needs.gate.outputs.target_sha &&
             ((needs.gate.outputs.desktop == 'rehearsal' && inputs.native_drill && inputs.dry_run &&
@@ -642,7 +618,6 @@ jobs:
           needs-system-fpm: ${{ matrix.platform == 'linux' }}
           apt-packages: libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
           skip-install-scripts: 'true'
-          electron-cache: 'false'
       - &native_toolchains
         name: Install pinned engine and desktop toolchains
         id: toolchains
@@ -767,7 +742,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.public_release != 'true' &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected &&
-          !inputs.android && inputs.promote_run == '' && needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native' }}
+          inputs.promote_run == '' && needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native' }}
     runs-on: macos-15
     permissions: { contents: read }
     timeout-minutes: 60
@@ -879,7 +854,6 @@ jobs:
         env:
           EVB_MAC_VERIFIED_PARTS: 'true'
           TSX_TSCONFIG_PATH: tsconfig.scripts.json
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: node --import tsx scripts/release/rehearsal/nativeDrill.ts
       - *native_upload
 
@@ -917,7 +891,7 @@ jobs:
     name: Reserve EVB Viewer ${{ inputs.native_nightly && 'Nightly' || 'Next' }} tag
     needs: [gate]
     if: >-
-      ${{ success() && (inputs.publish_next || inputs.native_nightly) && !inputs.native_drill && !inputs.dry_run && !inputs.android &&
+      ${{ success() && (inputs.publish_next || inputs.native_nightly) && !inputs.native_drill && !inputs.dry_run &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
           github.ref_protected && github.sha == needs.gate.outputs.target_sha &&
           needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly' &&
@@ -964,7 +938,7 @@ jobs:
     name: Verify and draft EVB Viewer ${{ inputs.native_nightly && 'Nightly' || 'Next' }}
     needs: [gate, reserve_next_tag, package_native]
     if: >-
-      ${{ success() && (inputs.publish_next || inputs.native_nightly) && !inputs.native_drill && !inputs.dry_run && !inputs.android &&
+      ${{ success() && (inputs.publish_next || inputs.native_nightly) && !inputs.native_drill && !inputs.dry_run &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
           github.ref_protected && github.sha == needs.gate.outputs.target_sha &&
           needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly' &&
@@ -1049,7 +1023,6 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
-          electron-cache: 'false'
       - name: Download this run's signed Mac package
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
@@ -1395,18 +1368,17 @@ jobs:
     if: ${{ needs.gate.outputs.complete == 'true' && needs.gate.outputs.android == 'true' && needs.gate.outputs.public_release != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
-    # Both live channels use the existing Android release identities. Keep
-    # android-release main-only and limited to Android signing credentials.
-    # Neither channel's mirror credentials belong here or in android-drill.
-    environment: ${{ needs.gate.outputs.drill == 'false' && 'android-release' || 'android-drill' }}
+    # Keep android-release main-only and limited to Android signing credentials.
+    # Mirror credentials do not belong here.
+    environment: android-release
     permissions:
       actions: read
       contents: read
     outputs:
       artifact_id: ${{ steps.upload_android.outputs.artifact-id }}
       cas_id: ${{ steps.upload_cas.outputs.artifact-id }}
-      certificate: ${{ steps.android_package.outputs.certificate || steps.android_drill.outputs.certificate }}
-      trusted_keys: ${{ steps.android_package.outputs.trusted_keys || steps.android_drill.outputs.trusted_keys }}
+      certificate: ${{ steps.android_package.outputs.certificate }}
+      trusted_keys: ${{ steps.android_package.outputs.trusted_keys }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1439,23 +1411,11 @@ jobs:
           set -euo pipefail
           mv "release-shared-build-$EVB_WASM_PRODUCER_ATTEMPT.tar" release-shared-build.tar
           node scripts/run-wasm-transfer.mjs restore release release-shared-build.tar "$TAG"
-      - name: Package Android drill with disposable keys
-        id: android_drill
-        if: ${{ needs.gate.outputs.drill == 'true' }}
-        shell: bash
-        env:
-          DRILL: 'true'
-          TAG: ${{ needs.gate.outputs.tag }}
-          EVB_RELEASE_CHANNEL: ${{ needs.gate.outputs.channel }}
-          EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
-          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.prepare_shared.outputs.attempt }}
-          EVB_WASM_ARCHIVE_SHA256: ${{ needs.prepare_shared.outputs.sha256 }}
-        run: bash scripts/android/package-release.sh
       - name: Sign public Android assets with the existing identity
         id: android_package
-        if: ${{ needs.gate.outputs.drill == 'false' }}
         shell: bash
         env:
+          # Older candidates still read this.
           DRILL: 'false'
           TAG: ${{ needs.gate.outputs.tag }}
           EVB_RELEASE_CHANNEL: ${{ needs.gate.outputs.channel }}
@@ -1499,10 +1459,10 @@ jobs:
   finalize:
     name: Validate assets, checksum, mirror, promote
     needs: [gate, desktop_packages, prepare_shared, package_android]
-    if: ${{ always() && needs.gate.result == 'success' && !inputs.native_drill && !inputs.publish_next && !inputs.native_nightly && needs.gate.outputs.complete == 'true' }}
+    if: ${{ always() && needs.gate.result == 'success' && needs.gate.outputs.complete == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
+    environment: release
     env:
       NUXT_RELEASE_STABLE_TAGS: ${{ vars.NUXT_RELEASE_STABLE_TAGS }}
       NUXT_RELEASE_CANARY_TAG: ${{ vars.NUXT_RELEASE_CANARY_TAG }}
@@ -1512,9 +1472,6 @@ jobs:
       EVB_ANDROID_TRUSTED_OTA_KEYS: ${{ needs.package_android.outputs.trusted_keys || vars.EVB_ANDROID_TRUSTED_OTA_KEYS }}
       EVB_ANDROID_SIGNING_CERT_SHA256: ${{ needs.package_android.outputs.certificate || vars.EVB_ANDROID_SIGNING_CERT_SHA256 }}
       EVB_ANDROID_WEB_BLOBS: .tmp/android-release-blobs
-      # Only Stable writes in the legacy drill namespace. Nightly credentials
-      # never need a write grant outside evb-viewer/nightly/.
-      MIRROR_DRILL_ROOT: ${{ needs.gate.outputs.channel == 'nightly' && format('evb-viewer/nightly/drill/{0}/', github.run_id) || format('evb-viewer/drill/{0}/', github.run_id) }}
     permissions:
       actions: read
       attestations: write
@@ -1537,26 +1494,6 @@ jobs:
         run: |
           echo '::error::The desktop matrix and shared build must succeed before publication.'
           exit 1
-      - name: Recheck for a Nightly already published by an earlier attempt
-        id: resume_nightly
-        if: ${{ needs.gate.outputs.channel == 'nightly' && needs.gate.outputs.drill != 'true' && github.run_attempt != '1' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.gate.outputs.tag }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if state="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" 2>"$RUNNER_TEMP/nightly-release-lookup.err")"; then
-            jq -e --arg tag "$TAG" '
-              .tag_name == $tag and .prerelease == true and (.draft | type == "boolean")
-            ' <<< "$state" >/dev/null
-            if [[ "$(jq -r .draft <<< "$state")" == false ]]; then
-              echo 'public=true' >> "$GITHUB_OUTPUT"
-            fi
-          elif ! grep -Eq 'HTTP 404\b' "$RUNNER_TEMP/nightly-release-lookup.err"; then
-            cat "$RUNNER_TEMP/nightly-release-lookup.err" >&2
-            exit 1
-          fi
       - name: Detect finalize script capabilities
         id: finalize_caps
         shell: bash
@@ -1586,7 +1523,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
-          DRY_RUN: ${{ inputs.dry_run && needs.gate.outputs.channel == 'stable' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1596,9 +1532,7 @@ jobs:
           # shellcheck disable=SC2016
           nohup bash -c '
             set +e
-            args=("$TARGET_SHA")
-            if [ "${DRY_RUN:-}" = true ]; then args+=(--notice-if-no-main-run --fail-on-lookup-error); fi
-            node scripts/release/wait-for-exact-sha-ci.mjs "${args[@]}"
+            node scripts/release/wait-for-exact-sha-ci.mjs "$TARGET_SHA"
             rc=$?
             printf "%s\n" "$rc" > "$1/exit-code.tmp"
             mv "$1/exit-code.tmp" "$1/exit-code"
@@ -1608,7 +1542,7 @@ jobs:
           printf '%s\n' "$pid" > "$verdict_dir/pid"
           echo "Started background exact-SHA CI verdict lookup (pid $pid)."
       - name: Download package matrix
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
+        if: ${{ needs.desktop_packages.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           artifact-ids: ${{ needs.desktop_packages.outputs.ids }},${{ needs.package_android.outputs.artifact_id }}
@@ -1616,14 +1550,14 @@ jobs:
           path: artifacts
           merge-multiple: false
       - name: Download the verified Android CAS blobs
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.package_android.result == 'success' }}
+        if: ${{ needs.package_android.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           artifact-ids: ${{ needs.package_android.outputs.cas_id }}
           github-token: ${{ github.token }}
           path: .tmp/android-release-blobs
       - name: Flatten final package set
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
+        if: ${{ needs.desktop_packages.result == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1642,14 +1576,14 @@ jobs:
           rm -rf artifacts
           mv final-assets artifacts
       - name: Download shared Store inputs
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
+        if: ${{ needs.desktop_packages.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           artifact-ids: ${{ needs.prepare_shared.outputs.artifact_id }}
           github-token: ${{ github.token }}
           path: artifacts
       - name: Verify shared Store inputs before publication
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
+        if: ${{ needs.desktop_packages.result == 'success' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1691,7 +1625,7 @@ jobs:
             node --import tsx scripts/run-wasm-transfer.mjs restore release artifacts/release-shared-build.tar "$TAG"
           fi
       - name: Download published release assets
-        if: ${{ needs.gate.outputs.public_release == 'true' || steps.resume_nightly.outputs.public == 'true' }}
+        if: ${{ needs.gate.outputs.public_release == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -1702,20 +1636,6 @@ jobs:
           # The release is public and its assets are immutable: mirror these exact bytes.
           mkdir artifacts
           gh release download "$TAG" --dir artifacts
-      - name: Verify shared producer matches the published Nightly
-        if: ${{ steps.resume_nightly.outputs.public == 'true' }}
-        env:
-          EVB_WASM_ARCHIVE_SHA256: ${{ needs.prepare_shared.outputs.sha256 }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Do not reconstruct or promote an existing tag with different bytes.
-          # This is the same producer originally consumed by every package leg.
-          if [[ ! "$EVB_WASM_ARCHIVE_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
-            echo '::error::Missing the original Nightly build receipt. Cut a fresh Nightly instead.'
-            exit 1
-          fi
-          printf '%s  %s\n' "$EVB_WASM_ARCHIVE_SHA256" artifacts/release-shared-build.tar | sha256sum --check -
       - name: Validate final updater artifacts
         if: ${{ needs.desktop_packages.result == 'success' || needs.gate.outputs.public_release == 'true' }}
         env:
@@ -1768,45 +1688,8 @@ jobs:
           fi
           rc="$(cat "$verdict_dir/exit-code")"
           exit "$rc"
-      - name: Capture stable release witness before any new tag or draft
-        id: stable_witness
-        if: ${{ needs.gate.outputs.channel == 'nightly' || needs.gate.outputs.drill == 'true' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          MIRROR_S3_ENDPOINT: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ENDPOINT' || 'MIRROR_S3_ENDPOINT'] }}
-          MIRROR_S3_BUCKET: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_BUCKET' || 'MIRROR_S3_BUCKET'] }}
-          AWS_ACCESS_KEY_ID: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ACCESS_KEY_ID' || 'MIRROR_S3_ACCESS_KEY_ID'] }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_SECRET_KEY' || 'MIRROR_S3_SECRET_KEY'] }}
-          AWS_DEFAULT_REGION: ru-central1
-        shell: bash
-        run: |
-          set -euo pipefail
-          if aws s3api get-object --endpoint-url "$MIRROR_S3_ENDPOINT" --bucket "$MIRROR_S3_BUCKET" --key evb-viewer/channels/stable.json "$RUNNER_TEMP/stable-channel-before.json" >/dev/null 2>"$RUNNER_TEMP/stable-channel-error.log"; then
-            sha256sum "$RUNNER_TEMP/stable-channel-before.json"
-          elif [[ "$EVB_RELEASE_CHANNEL" == stable ]] && grep -q 'NoSuchKey' "$RUNNER_TEMP/stable-channel-error.log"; then
-            # Only the very first Stable drill may run against an empty bucket.
-            touch "$RUNNER_TEMP/stable-channel-before.missing"
-          else
-            echo '::error::Cannot establish the Stable mirror witness.'
-            exit 1
-          fi
-          if [[ "$EVB_RELEASE_CHANNEL" == nightly ]]; then
-            latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq 'select(.draft == false and .prerelease == false) | .tag_name')"
-            node --input-type=module - "$latest" "$RUNNER_TEMP/stable-channel-before.json" <<'NODE'
-          import { readFileSync } from 'node:fs';
-          import { isReleaseTagForChannel } from './packages/contracts/releaseChannels.mjs';
-          const [, , tag, file] = process.argv;
-          const pointer = JSON.parse(readFileSync(file, 'utf8'));
-          if (!isReleaseTagForChannel(tag, 'stable') || pointer?.schemaVersion !== 1 ||
-              pointer?.release?.tag !== tag || !Array.isArray(pointer.assets) || pointer.assets.length === 0) {
-            throw new Error('Nightly requires an existing Stable pointer matching GitHub Latest.');
-          }
-          NODE
-            printf '%s\n' "$latest" > "$RUNNER_TEMP/stable-tag-before"
-          fi
       - name: Revalidate channel frontier under the publication lock
-        id: frontier
-        if: ${{ needs.desktop_packages.result == 'success' && needs.gate.outputs.drill != 'true' }}
+        if: ${{ needs.desktop_packages.result == 'success' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1815,17 +1698,14 @@ jobs:
           VERSION: ${{ needs.gate.outputs.version }}
         run: |
           set -euo pipefail
-          if [[ "$EVB_RELEASE_CHANNEL" == nightly ]]; then
-            previous="$(node scripts/release/cut-nightly.mjs --assert-candidate "$TARGET_SHA" "$VERSION")"
-            echo "previous=$previous" >> "$GITHUB_OUTPUT"
-          elif [[ -f scripts/release/nightly-releases.mjs ]]; then
+          if [[ -f scripts/release/nightly-releases.mjs ]]; then
             node scripts/release/cut-release.mjs --assert-candidate "$TARGET_SHA" "$VERSION"
           elif [[ -n "$(git tag --list "v$VERSION-nightly.*")" ]]; then
             echo '::error::This older candidate cannot prove nightly ancestry.'
             exit 1
           fi
       - name: Create release tag for the verified candidate
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && inputs.candidate_sha != '' && needs.desktop_packages.result == 'success' && needs.gate.outputs.drill != 'true' }}
+        if: ${{ inputs.candidate_sha != '' && needs.desktop_packages.result == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -1860,7 +1740,7 @@ jobs:
             echo "Created release tag ${TAG} at ${TARGET_SHA}."
           fi
       - name: Generate and verify checksums
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
+        if: ${{ needs.desktop_packages.result == 'success' }}
         shell: bash
         run: |
           if [ '${{ steps.finalize_caps.outputs.zero_dep }}' = 'true' ]; then
@@ -1870,57 +1750,37 @@ jobs:
             node scripts/release/release-checksums.mjs verify artifacts
           fi
       - name: Verify published checksums
-        if: ${{ needs.gate.outputs.public_release == 'true' || steps.resume_nightly.outputs.public == 'true' }}
+        if: ${{ needs.gate.outputs.public_release == 'true' }}
         shell: bash
         run: node scripts/release/release-checksums.mjs verify artifacts
       - name: Create or reuse draft release
         id: draft
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
+        if: ${{ needs.desktop_packages.result == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.gate.outputs.tag }}
-          DRILL: ${{ needs.gate.outputs.drill }}
           TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
-          PREVIOUS_TAG: ${{ steps.frontier.outputs.previous }}
         shell: bash
         run: |
           set -euo pipefail
-          prerelease=false
-          if [[ "$DRILL" == true || "${EVB_RELEASE_CHANNEL:-stable}" == nightly ]]; then
-            prerelease=true
-          fi
           if release_state="$(gh release view "$TAG" --json isDraft,isPrerelease 2>/dev/null)"; then
-            if ! jq -e --argjson prerelease "$prerelease" '.isDraft == true and .isPrerelease == $prerelease' <<< "$release_state" >/dev/null; then
+            if ! jq -e '.isDraft == true and .isPrerelease == false' <<< "$release_state" >/dev/null; then
               echo "::error::Refusing to edit a published release or a draft with the wrong prerelease policy. If $TAG is already public, dispatch release.yml with tag=$TAG to repeat the mirror and the checks."
               exit 1
             fi
           else
-            args=("$TAG" --draft)
-            if [ "$DRILL" = true ]; then
-              # A drill never publishes or tags. GitHub may reject a draft targeting
-              # a branch SHA with workflow changes. Record the tested SHA in the draft.
-              args+=(--prerelease --target main --notes "Isolated release drill for $TARGET_SHA")
-            else
-              args+=(--verify-tag --generate-notes)
-              if [[ "${EVB_RELEASE_CHANNEL:-stable}" == nightly ]]; then
-                args+=(--prerelease --latest=false --notes-start-tag "${PREVIOUS_TAG:?Missing previous release}")
-              fi
-            fi
-            gh release create "${args[@]}"
+            gh release create "$TAG" --draft --verify-tag --generate-notes
           fi
       - name: Start mirror staging
         id: mirror_stage_start
         if: ${{ steps.finalize_caps.outputs.zero_dep == 'true' && (needs.desktop_packages.result == 'success' || needs.gate.outputs.public_release == 'true') }}
         env:
-          MIRROR_S3_ENDPOINT: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ENDPOINT' || 'MIRROR_S3_ENDPOINT'] }}
-          MIRROR_S3_BUCKET: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_BUCKET' || 'MIRROR_S3_BUCKET'] }}
-          MIRROR_S3_ACCESS_KEY_ID: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ACCESS_KEY_ID' || 'MIRROR_S3_ACCESS_KEY_ID'] }}
-          MIRROR_S3_SECRET_KEY: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_SECRET_KEY' || 'MIRROR_S3_SECRET_KEY'] }}
-          MIRROR_RELEASE_PREFIX: ${{ needs.gate.outputs.drill == 'true' && format('{0}releases/', env.MIRROR_DRILL_ROOT) || '' }}
-          MIRROR_CHANNEL_KEY: ${{ needs.gate.outputs.drill == 'true' && format('{0}channels/{1}.json', env.MIRROR_DRILL_ROOT, needs.gate.outputs.channel) || '' }}
+          MIRROR_S3_ENDPOINT: ${{ secrets.MIRROR_S3_ENDPOINT }}
+          MIRROR_S3_BUCKET: ${{ secrets.MIRROR_S3_BUCKET }}
+          MIRROR_S3_ACCESS_KEY_ID: ${{ secrets.MIRROR_S3_ACCESS_KEY_ID }}
+          MIRROR_S3_SECRET_KEY: ${{ secrets.MIRROR_S3_SECRET_KEY }}
           TAG: ${{ needs.gate.outputs.tag }}
-          DRILL: ${{ needs.gate.outputs.drill }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1939,7 +1799,6 @@ jobs:
             set +e
             args=(artifacts "$TAG" --stage)
             if [[ -f scripts/release/nightly-releases.mjs ]]; then args+=(--channel "$EVB_RELEASE_CHANNEL"); fi
-            if [ "${DRILL:-}" = true ]; then args+=(--drill); fi
             node scripts/release/publish-release-mirror.mjs "${args[@]}"
             rc=$?
             printf "%s\n" "$rc" > "$1/exit-code.tmp"
@@ -1950,22 +1809,17 @@ jobs:
           printf '%s\n' "$pid" > "$stage_dir/pid"
           echo "Started background S3 mirror staging (pid $pid)."
       - name: Upload immutable assets to draft release
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
+        if: ${{ needs.desktop_packages.result == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.gate.outputs.tag }}
-          DRILL: ${{ needs.gate.outputs.drill }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ "$DRILL" = true ]; then
-            node scripts/release/ensure-github-release-assets.mjs "$TAG" artifacts/* --drill
-          else
-            node scripts/release/ensure-github-release-assets.mjs "$TAG" artifacts/*
-          fi
+          node scripts/release/ensure-github-release-assets.mjs "$TAG" artifacts/*
       - name: Attest final release assets
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' }}
+        if: ${{ needs.desktop_packages.result == 'success' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: artifacts/*
@@ -2009,7 +1863,7 @@ jobs:
           rc="$(cat "$stage_dir/exit-code")"
           exit "$rc"
       - name: Probe staged Android CAS over public HTTP
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' && needs.gate.outputs.android == 'true' && needs.gate.outputs.drill != 'true' }}
+        if: ${{ needs.desktop_packages.result == 'success' && needs.gate.outputs.android == 'true' }}
         env:
           TAG: ${{ needs.gate.outputs.tag }}
         run: |
@@ -2024,7 +1878,7 @@ jobs:
           });
           NODE
       - name: Check the complete release before users can get it
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' && needs.gate.outputs.drill != 'true' }}
+        if: ${{ needs.desktop_packages.result == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -2035,38 +1889,31 @@ jobs:
           if grep -q -- '--verify-only' scripts/release/ensure-github-release-assets.mjs 2>/dev/null; then
             node scripts/release/ensure-github-release-assets.mjs "$TAG" artifacts/* --verify-only
           fi
-          if [[ "$EVB_RELEASE_CHANNEL" == stable ]]; then
-            if [[ ! -f scripts/release/verify-update-delivery.mjs ]]; then
-              echo '::error::This candidate cannot check what installed apps will download. Nothing was published. Cut the release from a newer commit.'
-              exit 1
-            fi
-            node scripts/release/verify-update-delivery.mjs before "$TAG" artifacts
+          if [[ ! -f scripts/release/verify-update-delivery.mjs ]]; then
+            echo '::error::This candidate cannot check what installed apps will download. Nothing was published. Cut the release from a newer commit.'
+            exit 1
           fi
+          node scripts/release/verify-update-delivery.mjs before "$TAG" artifacts
       - name: Promote real release draft
         id: promote
-        if: ${{ steps.resume_nightly.outputs.public != 'true' && needs.desktop_packages.result == 'success' && needs.gate.outputs.drill != 'true' }}
+        if: ${{ needs.desktop_packages.result == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.gate.outputs.tag }}
         run: |
-          args=(--draft=false)
-          if [[ "$EVB_RELEASE_CHANNEL" == nightly ]]; then args+=(--prerelease --latest=false); fi
-          if ! gh release edit "$TAG" "${args[@]}"; then
-            echo "::error::GitHub did not confirm the promotion of $TAG. Look at the release. If it is still a draft, or a Nightly, run the failed job again. If it is a public Stable, dispatch release.yml with tag=$TAG."
+          if ! gh release edit "$TAG" --draft=false; then
+            echo "::error::GitHub did not confirm the promotion of $TAG. Look at the release. If it is still a draft, run the failed job again. If it is public, dispatch release.yml with tag=$TAG."
             exit 1
           fi
       - name: Activate mirror transaction
         id: mirror_stage
         if: ${{ needs.desktop_packages.result == 'success' || needs.gate.outputs.public_release == 'true' }}
         env:
-          MIRROR_S3_ENDPOINT: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ENDPOINT' || 'MIRROR_S3_ENDPOINT'] }}
-          MIRROR_S3_BUCKET: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_BUCKET' || 'MIRROR_S3_BUCKET'] }}
-          MIRROR_S3_ACCESS_KEY_ID: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ACCESS_KEY_ID' || 'MIRROR_S3_ACCESS_KEY_ID'] }}
-          MIRROR_S3_SECRET_KEY: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_SECRET_KEY' || 'MIRROR_S3_SECRET_KEY'] }}
-          MIRROR_RELEASE_PREFIX: ${{ needs.gate.outputs.drill == 'true' && format('{0}releases/', env.MIRROR_DRILL_ROOT) || '' }}
-          MIRROR_CHANNEL_KEY: ${{ needs.gate.outputs.drill == 'true' && format('{0}channels/{1}.json', env.MIRROR_DRILL_ROOT, needs.gate.outputs.channel) || '' }}
+          MIRROR_S3_ENDPOINT: ${{ secrets.MIRROR_S3_ENDPOINT }}
+          MIRROR_S3_BUCKET: ${{ secrets.MIRROR_S3_BUCKET }}
+          MIRROR_S3_ACCESS_KEY_ID: ${{ secrets.MIRROR_S3_ACCESS_KEY_ID }}
+          MIRROR_S3_SECRET_KEY: ${{ secrets.MIRROR_S3_SECRET_KEY }}
           TAG: ${{ needs.gate.outputs.tag }}
-          DRILL: ${{ needs.gate.outputs.drill }}
         shell: bash
         run: |
           set -euo pipefail
@@ -2076,20 +1923,18 @@ jobs:
             args=(artifacts "$TAG")
           fi
           if [[ -f scripts/release/nightly-releases.mjs ]]; then args+=(--channel "$EVB_RELEASE_CHANNEL"); fi
-          if [ "$DRILL" = true ]; then args+=(--drill); fi
           node scripts/release/publish-release-mirror.mjs "${args[@]}"
       - name: Verify public release and updater mirror
-        if: ${{ steps.mirror_stage.outcome == 'success' && (needs.gate.outputs.drill == 'true' || needs.gate.outputs.public_release == 'true' || steps.resume_nightly.outputs.public == 'true' || steps.promote.outcome == 'success') }}
+        if: ${{ steps.mirror_stage.outcome == 'success' && (needs.gate.outputs.public_release == 'true' || steps.promote.outcome == 'success') }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           TAG: ${{ needs.gate.outputs.tag }}
-          DRILL: ${{ needs.gate.outputs.drill }}
-          MIRROR_S3_ENDPOINT: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ENDPOINT' || 'MIRROR_S3_ENDPOINT'] }}
-          MIRROR_S3_BUCKET: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_BUCKET' || 'MIRROR_S3_BUCKET'] }}
-          MIRROR_S3_ACCESS_KEY_ID: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ACCESS_KEY_ID' || 'MIRROR_S3_ACCESS_KEY_ID'] }}
-          MIRROR_S3_SECRET_KEY: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_SECRET_KEY' || 'MIRROR_S3_SECRET_KEY'] }}
+          MIRROR_S3_ENDPOINT: ${{ secrets.MIRROR_S3_ENDPOINT }}
+          MIRROR_S3_BUCKET: ${{ secrets.MIRROR_S3_BUCKET }}
+          MIRROR_S3_ACCESS_KEY_ID: ${{ secrets.MIRROR_S3_ACCESS_KEY_ID }}
+          MIRROR_S3_SECRET_KEY: ${{ secrets.MIRROR_S3_SECRET_KEY }}
         shell: bash
         run: |
           set -euo pipefail
@@ -2100,10 +1945,9 @@ jobs:
           fi
           args=("$TAG")
           if [[ -f scripts/release/nightly-releases.mjs ]]; then args+=(--channel "$EVB_RELEASE_CHANNEL"); fi
-          if [ "$DRILL" = true ]; then args+=(--drill "${{ github.run_id }}"); fi
           "${runner[@]}" scripts/release/verifyReleaseMirror.mjs "${args[@]}"
       - name: Check what installed apps get now
-        if: ${{ !cancelled() && needs.gate.outputs.channel == 'stable' && needs.gate.outputs.drill != 'true' && (steps.promote.outcome == 'success' || needs.gate.outputs.public_release == 'true') }}
+        if: ${{ !cancelled() && (steps.promote.outcome == 'success' || needs.gate.outputs.public_release == 'true') }}
         env:
           TAG: ${{ needs.gate.outputs.tag }}
         shell: bash
@@ -2114,72 +1958,6 @@ jobs:
             exit 0
           fi
           node scripts/release/verify-update-delivery.mjs after "$TAG" artifacts
-      - name: Verify stable channel is untouched and clean up isolated drills
-        if: ${{ always() && (needs.gate.outputs.drill == 'true' || needs.gate.outputs.channel == 'nightly') }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.gate.outputs.tag }}
-          MIRROR_S3_ENDPOINT: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ENDPOINT' || 'MIRROR_S3_ENDPOINT'] }}
-          MIRROR_S3_BUCKET: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_BUCKET' || 'MIRROR_S3_BUCKET'] }}
-          MIRROR_S3_ACCESS_KEY_ID: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ACCESS_KEY_ID' || 'MIRROR_S3_ACCESS_KEY_ID'] }}
-          MIRROR_S3_SECRET_KEY: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_SECRET_KEY' || 'MIRROR_S3_SECRET_KEY'] }}
-          AWS_ACCESS_KEY_ID: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_ACCESS_KEY_ID' || 'MIRROR_S3_ACCESS_KEY_ID'] }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets[inputs.channel == 'nightly' && 'NIGHTLY_MIRROR_S3_SECRET_KEY' || 'MIRROR_S3_SECRET_KEY'] }}
-          AWS_DEFAULT_REGION: ru-central1
-          MIRROR_RELEASE_PREFIX: ${{ format('{0}releases/', env.MIRROR_DRILL_ROOT) }}
-          DRILL: ${{ needs.gate.outputs.drill }}
-          MIRROR_CLEANUP_PREFIX: ${{ env.MIRROR_DRILL_ROOT }}
-          MIRROR_CHANNEL_KEY: ${{ format('{0}channels/{1}.json', env.MIRROR_DRILL_ROOT, needs.gate.outputs.channel) }}
-        shell: bash
-        run: |
-          status=0
-          if [ -f "$RUNNER_TEMP/stable-channel-before.json" ]; then
-            if ! aws s3api get-object --endpoint-url "$MIRROR_S3_ENDPOINT" --bucket "$MIRROR_S3_BUCKET" --key evb-viewer/channels/stable.json "$RUNNER_TEMP/stable-channel-after.json" >/dev/null; then
-              echo '::error::Non-production run removed the stable mirror channel.'
-              status=1
-            elif ! cmp -s "$RUNNER_TEMP/stable-channel-before.json" "$RUNNER_TEMP/stable-channel-after.json"; then
-              echo '::error::Non-production run changed the stable mirror channel.'
-              status=1
-            fi
-          elif [ -f "$RUNNER_TEMP/stable-channel-before.missing" ]; then
-            if aws s3api get-object --endpoint-url "$MIRROR_S3_ENDPOINT" --bucket "$MIRROR_S3_BUCKET" --key evb-viewer/channels/stable.json "$RUNNER_TEMP/stable-channel-after.json" >/dev/null 2>"$RUNNER_TEMP/stable-channel-error.log"; then
-              echo '::error::Non-production run created the stable mirror channel.'
-              status=1
-            elif ! grep -q 'NoSuchKey' "$RUNNER_TEMP/stable-channel-error.log"; then
-              cat "$RUNNER_TEMP/stable-channel-error.log" >&2
-              status=1
-            fi
-          elif [[ "${{ steps.stable_witness.outcome }}" == success || "${{ steps.mirror_stage_start.outcome }}" == success ]]; then
-            echo '::error::Missing Stable pointer snapshot after verification.'
-            status=1
-          fi
-          if [[ "$EVB_RELEASE_CHANNEL" == nightly && "${{ steps.stable_witness.outcome }}" == success ]]; then
-            if ! latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq 'select(.draft == false and .prerelease == false) | .tag_name')" ||
-               [[ -z "$latest" || "$latest" != "$(cat "$RUNNER_TEMP/stable-tag-before")" ]]; then
-              echo '::error::Nightly did not preserve GitHub Latest.'
-              status=1
-            fi
-          fi
-          if [[ "$DRILL" != true ]]; then exit "$status"; fi
-          [[ "$TAG" == "v0.0.0-drill.$GITHUB_RUN_ID" || "$TAG" == "v0.0.0-nightly.drill.$GITHUB_RUN_ID" ]] || exit 1
-          if [[ "${{ steps.draft.outcome }}" == success ]]; then
-            # A drill creates only a draft, never a tag. Do not delete an
-            # unexpected public release or git ref under any circumstances.
-            if [[ "$(gh release view "$TAG" --json isDraft,isPrerelease --jq '.isDraft and .isPrerelease')" == true ]]; then
-              gh release delete "$TAG" --yes || status=1
-            else
-              echo '::error::Cannot confirm the isolated prerelease draft.'
-              status=1
-            fi
-            if ! refs="$(git ls-remote --refs origin "refs/tags/$TAG")" || [[ -n "$refs" ]]; then
-              echo '::error::Cannot confirm the absence of a drill tag.'
-              status=1
-            fi
-          fi
-          if [ -n "$MIRROR_S3_ACCESS_KEY_ID" ]; then
-            node scripts/release/publish-release-mirror.mjs cleanup "$MIRROR_CLEANUP_PREFIX" || status=$?
-          fi
-          exit "$status"
 
   # Tag-scoped caches are unreadable by any other tag or branch yet count
   # against the repository's 10 GB cache limit and evict main's caches. Run in

@@ -10,7 +10,6 @@ import {
     assertReleaseCandidate,
     bumpReleaseVersion,
     dispatchReleaseWorkflow,
-    planFromNightly,
     releaseVersionParts,
     selectOverlappableCandidate,
 } from './cut-release.mjs';
@@ -23,7 +22,7 @@ import { isReleaseTagForChannel } from './releaseTag.mjs';
 /** @type {Set<'patch'|'minor'|'major'>} */
 const LEVELS = new Set(['patch', 'minor', 'major']);
 const USAGE =
-    'Usage: pnpm release -- [patch|minor|major] [--level patch|minor|major] [--skip-web] [--from-nightly] [--native] [--dry-run]\n       pnpm release -- --resume-web vX.Y.Z [--skip-vercel] [--skip-yandex] [--skip-extension] [--dry-run]';
+    'Usage: pnpm release -- [patch|minor|major] [--level patch|minor|major] [--skip-web] [--native] [--dry-run]\n       pnpm release -- --resume-web vX.Y.Z [--skip-vercel] [--skip-yandex] [--skip-extension] [--dry-run]';
 const RELEASE_WORKTREE_KEEP_CONTENT = [
     'owner: pnpm release',
     'reason: persistent release worktree with warm caches and secret symlinks (.env.yandex.local, .vercel)',
@@ -77,7 +76,6 @@ function parseResumeArgs([tag = '', ...flags]) {
  * @returns {{
  *   level: 'patch' | 'minor' | 'major',
  *   skipWeb: boolean,
- *   fromNightly: boolean,
  *   dryRun: boolean,
  *   native?: true,
  *   resume?: {tag: string, skippedTargets: TPublishTargetId[]},
@@ -86,12 +84,11 @@ function parseResumeArgs([tag = '', ...flags]) {
 export function parseReleaseArgs(argv) {
     const args = argv[0] === '--' ? argv.slice(1) : argv;
     if (args[0] === '--resume-web') {
-        return { level: 'patch', skipWeb: false, fromNightly: false, ...parseResumeArgs(args.slice(1)) };
+        return { level: 'patch', skipWeb: false, ...parseResumeArgs(args.slice(1)) };
     }
     /** @type {'patch' | 'minor' | 'major' | null} */
     let level = null;
     let skipWeb = false;
-    let fromNightly = false;
     let dryRun = false;
     let native = false;
 
@@ -102,10 +99,6 @@ export function parseReleaseArgs(argv) {
         }
         if (arg === '--skip-web') {
             skipWeb = true;
-            continue;
-        }
-        if (arg === '--from-nightly') {
-            fromNightly = true;
             continue;
         }
         if (arg === '--native') {
@@ -151,15 +144,9 @@ export function parseReleaseArgs(argv) {
         level = /** @type {'patch'|'minor'|'major'} */ (arg);
     }
 
-    const resolvedLevel = level ?? 'patch';
-    if (fromNightly && resolvedLevel !== 'patch') {
-        throw new Error(USAGE);
-    }
-
     return {
-        level: resolvedLevel,
+        level: level ?? 'patch',
         skipWeb,
-        fromNightly,
         dryRun,
         ...(native ? { native } : {}),
     };
@@ -388,7 +375,6 @@ function resumeWeb({ tag, skippedTargets }, dryRun, { resolvePrimaryCheckoutFn, 
  *   runStreamed?: typeof runInherited,
  *   assertNoReleaseInFlightFn?: typeof assertNoReleaseInFlight,
  *   selectOverlappableCandidateFn?: typeof selectOverlappableCandidate,
- *   planFromNightlyFn?: typeof planFromNightly,
  *   assertNightlyAncestryFn?: typeof assertNightlyAncestry,
  *   assertReleaseCandidateFn?: typeof assertReleaseCandidate,
  *   dispatchReleaseWorkflowFn?: typeof dispatchReleaseWorkflow,
@@ -406,7 +392,6 @@ export async function runRelease(
         runStreamed = runInherited,
         assertNoReleaseInFlightFn = assertNoReleaseInFlight,
         selectOverlappableCandidateFn = selectOverlappableCandidate,
-        planFromNightlyFn = planFromNightly,
         assertNightlyAncestryFn = assertNightlyAncestry,
         assertReleaseCandidateFn = assertReleaseCandidate,
         dispatchReleaseWorkflowFn = dispatchReleaseWorkflow,
@@ -438,49 +423,24 @@ export async function runRelease(
     const primaryCheckout = resolvePrimaryCheckoutFn(runCommand);
     const releaseWorktreePath = getReleaseWorktreePath(primaryCheckout);
 
-    /** @type {{
-     *   candidateSha: string,
-     *   candidateCiRunId: number,
-     *   candidateCiRunUrl: string,
-     *   candidateCiStatus: 'success' | 'in_progress',
-     *   currentVersion: string,
-     *   nextVersion: string,
-     *   tag: string,
-     *   releaseWorktreePath: string,
-     * }} */
-    let plan;
-    if (options.fromNightly) {
-        const nightlyPlan = planFromNightlyFn(runCommand);
-        plan = {
-            candidateSha: nightlyPlan.candidateSha,
-            candidateCiRunId: nightlyPlan.candidateCiRunId,
-            candidateCiRunUrl: nightlyPlan.candidateCiRunUrl,
-            candidateCiStatus: 'success',
-            currentVersion: nightlyPlan.currentVersion,
-            nextVersion: nightlyPlan.nextVersion,
-            tag: nightlyPlan.tag,
-            releaseWorktreePath,
-        };
-    } else {
-        const selected = selectOverlappableCandidateFn({ runCommand });
-        if (!selected.lastTag) {
-            throw new Error('No stable release tag exists to derive the next version from.');
-        }
-        const current = releaseVersionParts(selected.lastTag);
-        const nextVersion = bumpReleaseVersion(current, options.level);
-        assertNightlyAncestryFn(nextVersion, selected.sha, runCommand);
-        assertReleaseCandidateFn({ candidateSha: selected.sha, version: nextVersion }, { runCommand });
-        plan = {
-            candidateSha: selected.sha,
-            candidateCiRunId: selected.run.id,
-            candidateCiRunUrl: selected.run.html_url ?? '',
-            candidateCiStatus: selected.ciStatus,
-            currentVersion: current.join('.'),
-            nextVersion,
-            tag: `v${nextVersion}`,
-            releaseWorktreePath,
-        };
+    const selected = selectOverlappableCandidateFn({ runCommand });
+    if (!selected.lastTag) {
+        throw new Error('No stable release tag exists to derive the next version from.');
     }
+    const current = releaseVersionParts(selected.lastTag);
+    const nextVersion = bumpReleaseVersion(current, options.level);
+    assertNightlyAncestryFn(nextVersion, selected.sha, runCommand);
+    assertReleaseCandidateFn({ candidateSha: selected.sha, version: nextVersion }, { runCommand });
+    const plan = {
+        candidateSha: selected.sha,
+        candidateCiRunId: selected.run.id,
+        candidateCiRunUrl: selected.run.html_url ?? '',
+        candidateCiStatus: selected.ciStatus,
+        currentVersion: current.join('.'),
+        nextVersion,
+        tag: `v${nextVersion}`,
+        releaseWorktreePath,
+    };
 
     if (options.dryRun) {
         const dryRunPayload = {
@@ -509,7 +469,6 @@ export async function runRelease(
             repo,
             candidateSha: plan.candidateSha,
             version: plan.nextVersion,
-            channel: 'stable',
             ...(options.native ? { desktop: /** @type {const} */ ('native') } : {}),
         },
         { runCommand },

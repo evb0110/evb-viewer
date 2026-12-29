@@ -277,7 +277,7 @@ async function runPushDiffBase(root: string, before: string, head: string, extra
 const {
     ALL_GATED_JOBS,
     FULL_CI_LABEL,
-    classifyChangedFiles,
+    classifyChangedFiles: classifyWithWorkspace,
     expandBrowserIntegrationShardMatrix,
     expandDesktopNativeMatrix,
     expandSplitBrowserIntegrationShards,
@@ -286,9 +286,35 @@ const {
     matchesChangedAreaPattern,
     requireWorkflowGates,
     runLocalPrelandPlan,
-    selectLocalPrelandChecks,
+    selectLocalPrelandChecks: selectChecksWithWorkspace,
     selectsPackagingScripts,
 } = (await import(pathToFileURL(classifierPath).href)) as IChangedAreaClassifierModule;
+// The classifier asks Cargo for these packages. Tests must not: many at once each start a toolchain download.
+const readCargoWorkspace = () => [
+    {
+        name: 'evb-scan-cleanup',
+        manifest_path: resolve('native/scan-cleanup/Cargo.toml'),
+        dependencies: [{ path: resolve('native/scan-primitives') }],
+    },
+    { name: 'evb-pdf-search', manifest_path: resolve('native/pdf-search/Cargo.toml'), dependencies: [] },
+    { name: 'evb-pdf-page-ops', manifest_path: resolve('native/pdf-page-ops/Cargo.toml'), dependencies: [] },
+    {
+        name: 'evb-scan-job',
+        manifest_path: resolve('native/scan-job/Cargo.toml'),
+        dependencies: [{ path: resolve('native/pdf-page-ops') }],
+    },
+    {
+        name: 'evb-engine',
+        manifest_path: resolve('native/evb-engine/Cargo.toml'),
+        dependencies: [{ path: resolve('native/scan-job') }],
+    },
+    { name: 'evb-windows-job-launcher', manifest_path: resolve('native/windows-job-launcher/Cargo.toml'), dependencies: [] },
+    { name: 'scan-primitives', manifest_path: resolve('native/scan-primitives/Cargo.toml'), dependencies: [] },
+];
+const classifyChangedFiles: typeof classifyWithWorkspace = (files, options) =>
+    classifyWithWorkspace(files, { readCargoWorkspace, ...options });
+const selectLocalPrelandChecks: typeof selectChecksWithWorkspace = (files, options) =>
+    selectChecksWithWorkspace(files, { readCargoWorkspace, ...options });
 const { needsDesktopIntegrationTestsForOs } = (await import(pathToFileURL(desktopIntegrationTestsPath).href)) as {
     needsDesktopIntegrationTestsForOs: (desktopDir: string, runnerOs: string) => boolean;
 };
@@ -308,7 +334,7 @@ const lanesTable = (await import(pathToFileURL(lanesTablePath).href)) as {
     selectBreakpointJobs: (mode?: 'desktop-focus' | 'full', platform?: 'all' | 'mac') => string[];
     selectBreakpointLanes: (mode?: 'desktop-focus' | 'full', platform?: 'all' | 'mac') => readonly { id: string }[];
     selectReleaseGateRequirements: (
-        channel: 'stable' | 'nightly-electron' | 'android' | 'nightly-next',
+        channel: 'stable' | 'android' | 'nightly-next',
         mode?: 'desktop-focus' | 'full',
     ) => {
         mode: string;
@@ -330,17 +356,6 @@ const COMPLETE_PR = { event: 'pull_request', prLabels: [FULL_CI_LABEL] };
 const RUST_PR = {
     event: 'pull_request',
     desktopFocus: false,
-    readCargoWorkspace: () => [
-        {
-            name: 'evb-scan-cleanup',
-            manifest_path: resolve('native/scan-cleanup/Cargo.toml'),
-            dependencies: [{ path: resolve('native/scan-primitives') }],
-        },
-        { name: 'evb-pdf-search', manifest_path: resolve('native/pdf-search/Cargo.toml'), dependencies: [] },
-        { name: 'evb-pdf-page-ops', manifest_path: resolve('native/pdf-page-ops/Cargo.toml'), dependencies: [] },
-        { name: 'evb-windows-job-launcher', manifest_path: resolve('native/windows-job-launcher/Cargo.toml'), dependencies: [] },
-        { name: 'scan-primitives', manifest_path: resolve('native/scan-primitives/Cargo.toml'), dependencies: [] },
-    ],
 };
 const ALL_JOBS = ['publication_policy', ...ALL_GATED_JOBS];
 const AFTER_MERGE_JOBS = lanesTable.listAfterMergeLaneIds();
@@ -537,13 +552,13 @@ describe('changed-area classifier', () => {
                 rust_catastrophe: true,
                 selected: expect.arrayContaining(['rust', 'scan_cleanup_catastrophe']),
             });
-            // On the real workspace graph, editing pdf-page-ops pulls only {evb-engine, evb-pdf-page-ops, evb-scan-job}.
-            const realPdfPageOps = classifyChangedFiles(['native/pdf-page-ops/src/lib.rs'], COMPLETE_PR);
-            expect(realPdfPageOps).toMatchObject({
+            // Two dependents, one of them through the other: only {evb-engine, evb-pdf-page-ops, evb-scan-job}.
+            const pdfPageOps = classifyChangedFiles(['native/pdf-page-ops/src/lib.rs'], COMPLETE_PR);
+            expect(pdfPageOps).toMatchObject({
                 rust_crates: ['evb-engine', 'evb-pdf-page-ops', 'evb-scan-job'],
                 rust_catastrophe: false,
             });
-            expect(realPdfPageOps.selected).not.toContain('scan_cleanup_catastrophe');
+            expect(pdfPageOps.selected).not.toContain('scan_cleanup_catastrophe');
         });
 
         it.each([
@@ -647,7 +662,7 @@ describe('changed-area classifier', () => {
             expect(selection.browser_specs).toEqual(ALL_BROWSER_SPECS);
             expect(
                 selectLocalPrelandChecks(files, {
-                    readCargoWorkspace: RUST_PR.readCargoWorkspace,
+                    readCargoWorkspace,
                 }),
             ).toMatchObject({
                 browser_specs: ALL_BROWSER_SPECS,

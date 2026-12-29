@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -78,8 +79,14 @@ interface ICargoArtifactsModule {
     }) => Promise<unknown>;
 }
 
-const { computeCargoInputFingerprint, copyCargoArtifactVerified, discardCargoBuildFromOtherWrapperFlags, getCargoArtifactPath } =
-    (await import(pathToFileURL(path.join(process.cwd(), 'scripts/cargo-artifacts.mjs')).href)) as ICargoArtifactsModule;
+const {
+    computeCargoInputFingerprint,
+    copyCargoArtifactVerified,
+    discardCargoBuildFromOtherWrapperFlags,
+    getCargoArtifactPath,
+    readValidCargoBuildReceipt,
+    writeCargoBuildReceipt,
+} = (await import(pathToFileURL(path.join(process.cwd(), 'scripts/cargo-artifacts.mjs')).href)) as ICargoArtifactsModule;
 
 describe('Cargo artifact staging', () => {
     it.each(getNativeExternalBuildInputs('evb-engine'))('invalidates the native build ID and cache when %s changes', async (inputPath) => {
@@ -343,6 +350,33 @@ describe('Cargo artifact staging', () => {
                 force: true,
                 recursive: true,
             });
+        }
+    });
+
+    it('checks every byte of a staged binary, including a short final block', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'evb-cargo-receipt-'));
+        const sourcePath = path.join(root, 'source');
+        const binaryPath = path.join(root, 'staged');
+        const receiptPath = path.join(root, 'receipt');
+        const bytes = Buffer.alloc(2 * 1024 * 1024 + 13, 0x5a);
+        const options = { binaryPath, receiptPath, fingerprint: 'input' };
+        try {
+            bytes.fill(0x41, 0, 1024 * 1024);
+            await writeFile(sourcePath, bytes);
+            const artifact = await copyCargoArtifactVerified(sourcePath, binaryPath);
+            expect(artifact).toEqual({ byteLength: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+            await writeCargoBuildReceipt({ ...options, artifact, fileCount: 1, toolchain: {} });
+            await expect(readValidCargoBuildReceipt(options)).resolves.toMatchObject({ artifact });
+
+            bytes[bytes.length - 1] = 0;
+            await writeFile(binaryPath, bytes);
+            await expect(readValidCargoBuildReceipt(options)).resolves.toBeNull();
+            await writeFile(binaryPath, bytes.subarray(0, -13));
+            await expect(readValidCargoBuildReceipt(options)).resolves.toBeNull();
+            await rm(binaryPath);
+            await expect(readValidCargoBuildReceipt(options)).resolves.toBeNull();
+        } finally {
+            await rm(root, { force: true, recursive: true });
         }
     });
 

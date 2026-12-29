@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -22,7 +21,6 @@ function step(jobName: string, stepName: string) {
     return found;
 }
 const channel = 'v0.1.606-nightly.20261215.2';
-const newer = 'v0.1.606-nightly.20261215.10';
 const env = { PATH: process.env.PATH ?? '' };
 
 describe.skipIf(process.platform === 'win32')('release continuation', () => {
@@ -124,77 +122,5 @@ describe.skipIf(process.platform === 'win32')('release continuation', () => {
         const result = spawnSync('bash', ['-c', gate.run ?? ''], { encoding: 'utf8', env });
         expect(result.status).toBe(1);
         expect(result.stdout).toContain('before publication');
-    });
-
-    it('detects a published Nightly only on the immutable recovery path and requires its original archive', () => {
-        const recheck = step('finalize', 'Recheck for a Nightly already published by an earlier attempt');
-        const producerCheck = step('finalize', 'Verify shared producer matches the published Nightly');
-        expect(recheck.if).toContain("github.run_attempt != '1'");
-        expect(recheck.if).toContain("needs.gate.outputs.drill != 'true'");
-        expect(producerCheck.if).toContain("steps.resume_nightly.outputs.public == 'true'");
-        for (const withheld of [
-            'Create release tag for the verified candidate',
-            'Generate and verify checksums',
-            'Create or reuse draft release',
-            'Upload immutable assets to draft release',
-            'Attest final release assets',
-            'Promote real release draft',
-        ]) {
-            expect(step('finalize', withheld).if).toContain("steps.resume_nightly.outputs.public != 'true'");
-        }
-        for (const required of [
-            'Download published release assets',
-            'Verify published checksums',
-            'Verify public release and updater mirror',
-        ]) {
-            expect(step('finalize', required).if).toContain("steps.resume_nightly.outputs.public == 'true'");
-        }
-        const d = mkdtempSync(join(tmpdir(), 'evb-release-resume-'));
-        try {
-            const output = join(d, 'output');
-            const detect = (fixture: string, error = '') =>
-                spawnSync(
-                    'bash',
-                    [
-                        '-c',
-                        'gh() { if [[ -n "$ERROR" ]]; then printf "%s\\n" "$ERROR" >&2; return 2; fi; printf "%s\\n" "$FIXTURE"; }; ' +
-                            recheck.run,
-                    ],
-                    {
-                        encoding: 'utf8',
-                        env: {
-                            ...env,
-                            GITHUB_REPOSITORY: 'evb0110/evb-viewer',
-                            GITHUB_OUTPUT: output,
-                            RUNNER_TEMP: d,
-                            TAG: channel,
-                            FIXTURE: fixture,
-                            ERROR: error,
-                        },
-                    },
-                );
-            expect(detect('{}', 'HTTP 404: release not found').status).toBe(0);
-            expect(detect('{}', 'HTTP 503: upstream unavailable').status).toBe(1);
-            expect(detect(JSON.stringify({ tag_name: channel, draft: true, prerelease: true })).status).toBe(0);
-            expect(detect(JSON.stringify({ tag_name: channel, draft: false, prerelease: false })).status).toBe(1);
-            expect(detect(JSON.stringify({ tag_name: newer, draft: false, prerelease: true })).status).toBe(1);
-            expect(detect(JSON.stringify({ tag_name: channel, draft: false, prerelease: true })).status).toBe(0);
-            expect(readFileSync(output, 'utf8')).toBe('public=true\n');
-
-            mkdirSync(join(d, 'artifacts'));
-            const immutable = 'original verified archive bytes';
-            writeFileSync(join(d, 'artifacts', 'release-shared-build.tar'), immutable);
-            const check = (digest: string) =>
-                spawnSync('bash', ['-c', producerCheck.run ?? ''], {
-                    cwd: d,
-                    encoding: 'utf8',
-                    env: { ...env, EVB_WASM_ARCHIVE_SHA256: digest },
-                }).status;
-            expect(check(createHash('sha256').update(immutable).digest('hex'))).toBe(0);
-            expect(check('')).toBe(1);
-            expect(check('c'.repeat(64))).toBe(1);
-        } finally {
-            rmSync(d, { recursive: true, force: true });
-        }
     });
 });

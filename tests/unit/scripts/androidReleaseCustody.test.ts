@@ -30,10 +30,7 @@ const candidate = {
     INPUT_VERSION: '0.1.611',
     TARGET_SHA: 'a'.repeat(40),
     TARGET_VERSION: '0.1.611',
-    DRILL: 'false',
-    ANDROID_DRILL: 'false',
     ANDROID_PUBLIC: 'true',
-    ANDROID_NIGHTLY: 'true',
     PUBLIC_RELEASE: 'false',
 };
 const tag = {
@@ -78,44 +75,17 @@ describe('Android release custody', () => {
         expect(select({ ...tag, PUBLIC_RELEASE: 'true' })).toBe('enabled=false');
         expect(select({ INPUT_CANDIDATE_SHA: '', INPUT_VERSION: '', PUBLIC_RELEASE: 'true' })).toBe('enabled=false');
     });
-    it('keeps drills explicitly selectable without production credentials', () => {
-        expect(select({ ...tag, DRILL: 'true', ANDROID_DRILL: 'true', ANDROID_PUBLIC: '' })).toBe('enabled=true');
-        expect(select({ DRILL: 'true' })).toBe('enabled=false');
-        expect(select({ DRILL: 'true', EVB_RELEASE_CHANNEL: 'nightly' })).toBe('enabled=true');
-        expect(select({ ANDROID_DRILL: 'true' })).toContain('only for isolated dry-run');
-    });
-    it('requires both signing custody and explicit Android opt-in before live Nightly', () => {
-        const liveNightly = {
-            EVB_RELEASE_CHANNEL: 'nightly',
-            INPUT_VERSION: '0.1.611-nightly.20261215.1',
-            TARGET_VERSION: '0.1.611-nightly.20261215.1',
-        };
-        expect(select(liveNightly)).toBe('enabled=true');
-        expect(select({ ...liveNightly, ANDROID_PUBLIC: '' })).toContain('requires the existing Android signing custody');
-        expect(select({ ...liveNightly, ANDROID_NIGHTLY: '' })).toContain('explicit Android Nightly opt-in');
-        expect(select({ ...liveNightly, ANDROID_NIGHTLY: 'false' })).toContain('explicit Android Nightly opt-in');
-        expect(select({ ...liveNightly, GITHUB_REF: 'refs/heads/other' })).toContain('Dispatch release.yml from protected main');
-        expect(select({ ...liveNightly, DRILL: 'true', ANDROID_PUBLIC: '', ANDROID_NIGHTLY: '' })).toBe('enabled=true');
-        expect(select({ ANDROID_NIGHTLY: '' })).toBe('enabled=true');
-    });
-    it('does not admit signing secrets to gate, finalize, or a drill', () => {
+    it('does not admit signing secrets to gate or finalize', () => {
         expect(gate.environment).toBe("${{ inputs.channel == 'nightly' && 'nightly' || 'release' }}");
-        expect(finalize.environment).toBe("${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}");
+        expect(finalize.environment).toBe('release');
         expect(selection?.env?.ANDROID_PUBLIC).toBe('${{ vars.EVB_ANDROID_RELEASE_ENABLED }}');
-        expect(selection?.env?.ANDROID_NIGHTLY).toBe('${{ vars.EVB_ANDROID_NIGHTLY_RELEASE_ENABLED }}');
         expect(packaging?.env?.EVB_RELEASE_CHANNEL).toBe('${{ needs.gate.outputs.channel }}');
-        expect(android.environment).toBe("${{ needs.gate.outputs.drill == 'false' && 'android-release' || 'android-drill' }}");
+        expect(android.environment).toBe('android-release');
         expect(android.if).toContain("needs.gate.outputs.public_release != 'true'");
         expect(android.if).toContain("needs.gate.outputs.android == 'true'");
-        const drill = android.steps.find((step) => step.id === 'android_drill');
-        expect(packaging?.if).toBe("${{ needs.gate.outputs.drill == 'false' }}");
-        expect(packaging?.env?.DRILL).toBe('false');
-        expect(drill?.if).toBe("${{ needs.gate.outputs.drill == 'true' }}");
-        expect(drill?.env?.DRILL).toBe('true');
-        expect(drill?.run).toBe('bash scripts/android/package-release.sh');
-        const drillJob = { ...android, steps: android.steps.filter((step) => step.id !== 'android_package') };
+        const unsigned = { ...android, steps: android.steps.filter((step) => step.id !== 'android_package') };
         for (const inputs of [
-            JSON.stringify([workflow.env, drillJob]),
+            JSON.stringify([workflow.env, unsigned]),
             readFileSync('.github/actions/setup-android/action.yml', 'utf8'),
             readFileSync('.github/actions/setup-ci-env/action.yml', 'utf8'),
         ]) {
@@ -129,7 +99,7 @@ describe('Android release custody', () => {
             'ANDROID_OTA_SIGNING_KEY',
         ]) {
             expect(JSON.stringify([gate, finalize])).not.toContain(name);
-            expect(JSON.stringify(drillJob)).not.toContain(name);
+            expect(JSON.stringify(unsigned)).not.toContain(name);
             expect(packaging?.env?.[name]).toBe('${{ secrets.' + name + ' }}');
             expect(packaging?.run).toContain(name);
         }
@@ -142,48 +112,10 @@ describe('Android release custody', () => {
         expect(JSON.stringify(android)).not.toContain('MIRROR_S3_');
         expect(JSON.stringify(finalize)).not.toContain('EVB_ANDROID_NIGHTLY_TRUSTED_OTA_KEYS');
     });
-    it('rejects inherited signing inputs before a drill runs any packaging command', () => {
-        for (const name of [
-            'ANDROID_KEYSTORE_BASE64',
-            'ANDROID_KEYSTORE_PASSWORD',
-            'ANDROID_KEY_ALIAS',
-            'ANDROID_KEY_PASSWORD',
-            'ANDROID_OTA_SIGNING_KEY',
-            'EVB_ANDROID_OTA_PRIVATE_KEY_FILE',
-            'EVB_ANDROID_TRUSTED_OTA_KEYS',
-            'EVB_ANDROID_OTA_KEY_ID',
-            'EVB_ANDROID_MIN_SHELL_VERSION_CODE',
-            'EVB_ANDROID_SIGNING_CERT_SHA256',
-            'EXPECTED_ANDROID_CERT',
-        ]) {
-            const result = spawnSync('/bin/bash', ['scripts/android/package-release.sh'], {
-                env: { DRILL: 'true', [name]: 'fixture-must-not-leak' },
-                encoding: 'utf8',
-            });
-            expect(result.status).toBe(1);
-            expect(result.stderr.trim()).toBe('Refusing a drill with inherited Android signing configuration.');
-            expect(result.stdout).toBe('');
-        }
-    });
-    it('restricts drills to channel-bound synthetic tags and identities', () => {
-        for (const channel of ['stable', 'nightly']) {
-            const nightly = channel === 'nightly';
-            const TAG = nightly ? 'v0.0.0-nightly.drill.1234' : 'v0.0.0-drill.1234';
-            const env = { EVB_RELEASE_CHANNEL: channel, DRILL: 'true', TAG };
-            expect(androidReleaseConfig(env)).toEqual({
-                code: 1,
-                certificate: null,
-                packageId: 'com.evbviewer.app',
-            });
-            expect(() => androidReleaseConfig({ ...env, EVB_RELEASE_CHANNEL: nightly ? 'stable' : 'nightly' })).toThrow();
-            expect(() => androidReleaseConfig({ ...env, DRILL: 'false' })).toThrow();
-        }
-    });
     it('uses the existing app package, APK certificate, OTA key and shell floor in both public channels', () => {
         const pin = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64');
         const env = {
             EVB_RELEASE_CHANNEL: 'stable',
-            DRILL: 'false',
             TAG: 'v0.1.611',
             EXPECTED_ANDROID_CERT: ANDROID_SIGNING_CERT_SHA256 ?? '',
             EVB_ANDROID_MIN_SHELL_VERSION_CODE: '105910',
@@ -207,6 +139,5 @@ describe('Android release custody', () => {
         expect(() => androidReleaseConfig({ ...nightly, EVB_ANDROID_OTA_KEY_ID: 'untrusted' })).toThrow('release trust bundle');
         expect(() => androidReleaseConfig({ ...env, EVB_RELEASE_CHANNEL: 'other' })).toThrow();
         expect(() => androidReleaseConfig({ ...env, EVB_ANDROID_MIN_SHELL_VERSION_CODE: '106111' })).toThrow('minimum shell');
-        expect(() => androidReleaseConfig({ ...env, DRILL: 'yes' })).toThrow();
     });
 });

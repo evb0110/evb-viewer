@@ -12,26 +12,18 @@ import {
     readGatesOkConclusion,
     waitForExactShaCiGates,
 } from './wait-for-exact-sha-ci.mjs';
-import {
-    assertNightlyAncestry,
-    completedNightlyPublication,
-    readNightlyReleases,
-    publishedNightlies,
-    requireGreenPush,
-    taggedCommit,
-    withdrawnTags,
-} from './nightly-releases.mjs';
-import { isPrivateDrillVersion, parseNightlyTag, RELEASE_TAG_PATTERN } from './releaseTag.mjs';
+import { assertNightlyAncestry } from './nightly-releases.mjs';
+import { isPrivateDrillVersion, RELEASE_TAG_PATTERN } from './releaseTag.mjs';
 
 /** @type {Set<'patch'|'minor'|'major'>} */
 const LEVELS = new Set(['patch', 'minor', 'major']);
 export { ACTIVE_RELEASE_RUN_STATUSES };
 const DEFAULT_MAX_WAIT_ATTEMPTS = 5;
-const KNOWN_FLAGS = new Set(['--preflight', '--wait', '--plan-json', '--candidate', '--assert-candidate', '--from-nightly']);
+const KNOWN_FLAGS = new Set(['--preflight', '--wait', '--plan-json', '--candidate', '--assert-candidate']);
 const SHA_PATTERN = /^[0-9a-f]{40}$/u;
 const VERSION_PATTERN = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
 const USAGE =
-    'Usage: pnpm run release:cut -- <patch|minor|major|--from-nightly> [--preflight] [--wait] [--plan-json] [--candidate] | --assert-candidate <sha> <version>';
+    'Usage: pnpm run release:cut -- <patch|minor|major> [--preflight] [--wait] [--plan-json] [--candidate] | --assert-candidate <sha> <version>';
 
 /** @param {string} command @param {string[]} args */
 export function run(command, args) {
@@ -240,7 +232,7 @@ export function selectOverlappableCandidate({
  * Dispatches release.yml on protected main and returns the created workflow run ID
  * and URL. Prefers the REST API's `return_run_details=true` response and falls back
  * to locating the newest matching `workflow_dispatch` run created after dispatch.
- * @param {{repo: string, candidateSha: string, version: string, channel?: 'stable' | 'nightly', desktop?: 'native'}} params
+ * @param {{repo: string, candidateSha: string, version: string, desktop?: 'native'}} params
  * @param {{
  *   runCommand?: typeof run,
  *   listWorkflowRunsFn?: typeof listWorkflowRuns,
@@ -250,7 +242,7 @@ export function selectOverlappableCandidate({
  * @returns {Promise<{workflowRunId: number, runUrl: string}>}
  */
 export async function dispatchReleaseWorkflow(
-    { repo, candidateSha, version, channel = 'stable', desktop },
+    { repo, candidateSha, version, desktop },
     { runCommand = run, listWorkflowRunsFn = listWorkflowRuns, waitForWorkflowRunStartFn = waitForWorkflowRunStart, nowFn = Date.now } = {},
 ) {
     const dispatchedAt = new Date(nowFn()).toISOString();
@@ -268,7 +260,7 @@ export async function dispatchReleaseWorkflow(
             '-f',
             `inputs[version]=${version}`,
             '-f',
-            `inputs[channel]=${channel}`,
+            'inputs[channel]=stable',
             ...(desktop === 'native' ? ['-f', 'inputs[desktop]=native'] : []),
             '-F',
             'return_run_details=true',
@@ -291,7 +283,7 @@ export async function dispatchReleaseWorkflow(
             '-f',
             `version=${version}`,
             '-f',
-            `channel=${channel}`,
+            'channel=stable',
             ...(desktop === 'native' ? ['-f', 'desktop=native'] : []),
         ]);
     }
@@ -315,7 +307,7 @@ export async function dispatchReleaseWorkflow(
         }
     }
 
-    const expectedTitle = `${channel === 'nightly' ? 'Nightly' : 'Release'} v${version}`;
+    const expectedTitle = `Release v${version}`;
     const findDispatchedRun = () =>
         listWorkflowRunsFn('release.yml', { runCommand, limit: 20 }).find(
             (runInfo) =>
@@ -588,19 +580,6 @@ export function parseCutReleaseArgs(argv) {
             version,
         };
     }
-    const fromNightly = flags.includes('--from-nightly');
-    if (fromNightly) {
-        if (
-            flags.some((flag) => !['--from-nightly', '--plan-json', '--preflight'].includes(flag)) ||
-            positional.length > 1 ||
-            (positional.length === 1 && positional[0] !== 'patch')
-        ) {
-            throw new Error(USAGE);
-        }
-        if (!positional.length) {
-            positional.push('patch');
-        }
-    }
     const level = positional[0];
     if (positional.length !== 1 || !LEVELS.has(/** @type {'patch'|'minor'|'major'} */ (level))) {
         throw new Error(USAGE);
@@ -614,43 +593,11 @@ export function parseCutReleaseArgs(argv) {
     }
     return {
         mode: 'cut',
-        ...(fromNightly ? { fromNightly: true } : {}),
         level: /** @type {'patch'|'minor'|'major'} */ (level),
         preflight,
         wait,
         planJson,
         candidate,
-    };
-}
-
-/** @param {typeof run} runCommand */
-export function planFromNightly(runCommand) {
-    const { lastTag } = readMainReleaseTip(runCommand);
-    const latest = publishedNightlies(readNightlyReleases(runCommand))[0];
-    const nextVersion = bumpReleaseVersion(releaseVersionParts(lastTag), 'patch');
-    if (!latest || withdrawnTags().has(latest.tag) || parseNightlyTag(latest.tag)?.baseVersion !== nextVersion) {
-        throw new Error('The latest published nightly is unavailable, withdrawn, or no longer on the next stable patch.');
-    }
-    const candidateSha = taggedCommit(latest.tag, runCommand);
-    runCommand('git', ['merge-base', '--is-ancestor', candidateSha, 'origin/main']);
-    assertReleaseCandidate({ candidateSha, version: nextVersion }, { runCommand });
-    const ci = requireGreenPush(candidateSha, runCommand);
-    const nightlyRun = completedNightlyPublication(latest.tag, runCommand);
-    if (!nightlyRun) {
-        throw new Error(
-            'The latest published nightly ' + latest.tag + ' has no completed mirror release. Repair that nightly before promoting.',
-        );
-    }
-    return {
-        candidateSha,
-        nightlySourceTag: latest.tag,
-        nightlyReleaseRunId: nightlyRun.databaseId,
-        nightlyReleaseRunUrl: nightlyRun.url,
-        nextVersion,
-        currentVersion: lastTag.slice(1),
-        tag: 'v' + nextVersion,
-        candidateCiRunId: ci.id,
-        candidateCiRunUrl: ci.html_url ?? '',
     };
 }
 
@@ -686,11 +633,7 @@ export async function main(
     if (!preflight && !wait) {
         assertNoReleaseInFlightFn({ runCommand });
     }
-    const plan = parsed.fromNightly
-        ? planFromNightly(runCommand)
-        : wait
-          ? await planReleaseWithWaitFn(level, { runCommand })
-          : planReleaseFn(level, { runCommand });
+    const plan = wait ? await planReleaseWithWaitFn(level, { runCommand }) : planReleaseFn(level, { runCommand });
     if (planJson) {
         if (preflight) {
             assertNoReleaseInFlightFn({ runCommand });

@@ -21,7 +21,7 @@ export type TCiPolicyMode = 'desktop-focus' | 'full';
 export type TCiTier = 'push' | 'breakpoint' | 'daily' | 'release';
 export type TCiPlatform = 'linux-x64' | 'linux-arm64' | 'macos-arm64' | 'windows-x64' | 'windows-arm64';
 export type TCiWorkflowFile = 'ci.yml' | 'platform-breakpoint.yml' | 'ci-nightly.yml';
-export type TReleaseGateChannel = 'stable' | 'nightly-electron' | 'android' | 'nightly-next';
+export type TReleaseGateChannel = 'stable' | 'android' | 'nightly-next';
 
 export interface ICiWorkflowJobRef {
     readonly file: TCiWorkflowFile;
@@ -71,6 +71,7 @@ export const DESKTOP_NATIVE_EXTERNAL_INPUTS = [
     ...shellInputs,
     'packages/contracts/t3ModelManifest.json',
     'scripts/ci/desktop-test-shards.mjs',
+    'scripts/lib/hash-cargo-artifact.mjs',
     '.github/actions/setup-desktop-linux-libs/**',
     '.github/actions/setup-windows-runner/**',
     'scripts/win-system-dll-pattern.sh',
@@ -884,7 +885,7 @@ function runCli(argv = process.argv.slice(2)) {
     const reqArg = argv.find((arg) => arg.startsWith('--release-requirements='));
     if (reqArg) {
         const channel = reqArg.slice('--release-requirements='.length);
-        if (channel !== 'stable' && channel !== 'nightly-electron' && channel !== 'android' && channel !== 'nightly-next') {
+        if (channel !== 'stable' && channel !== 'android' && channel !== 'nightly-next') {
             throw new Error(`Unknown release gate channel: ${channel}`);
         }
         const modeArg = argv.find((arg) => arg.startsWith('--mode='))?.slice('--mode='.length);

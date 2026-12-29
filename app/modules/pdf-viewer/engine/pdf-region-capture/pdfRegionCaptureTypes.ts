@@ -23,17 +23,6 @@ export interface IPdfRegionPaintCapture {
 
 export interface IPdfViewerRegionCaptureExpose {
     captureRegionToClipboard: () => Promise<boolean>;
-    captureVisibleRegionAsPng?: (
-        selection: IClientRect,
-        assertCurrent?: () => void,
-    ) => Promise<
-        | {
-              blob: Blob;
-              outputRect: IClientRect;
-          }
-        | null
-        | undefined
-    >;
     isCapturingRegion: boolean;
     cancelRegionCapture?: () => void;
 }

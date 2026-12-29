@@ -369,6 +369,7 @@ jobs:
             /scripts/checkDesktopLocales.ts
             /scripts/ci/desktop-cargo-cache.mjs
             /scripts/ci/desktop-test-shards.mjs
+            /scripts/lib/hash-cargo-artifact.mjs
             /scripts/win-system-dll-pattern.sh
             /scripts/release/windows-pe-dependencies.mjs
             /scripts/lib/cli-error.mjs
@@ -540,7 +541,6 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
-          electron-cache: 'false'
           needs-system-fpm: ${{ startsWith(matrix.target, 'linux-') }}
           apt-packages: libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
 
