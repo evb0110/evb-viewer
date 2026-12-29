@@ -866,6 +866,9 @@ mod pointer_tests {
             if seen != ["PointingHand", last] {
                 wrong.push((case, seen));
             }
+            // `shown` reads the first window.
+            cx.update(|window, _| window.remove_window());
+            cx.run_until_parked();
             let _ = std::fs::remove_dir_all(dir);
         }
 
