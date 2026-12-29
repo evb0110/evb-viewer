@@ -10,7 +10,7 @@ use super::{
     },
 };
 use crate::{
-    pilot_edit::{self, OpenedContent},
+    pilot_edit::Opening,
     store::{fsio, gate, witness},
 };
 use serde::{Deserialize, Serialize};
@@ -701,7 +701,7 @@ impl NotStored {
 }
 
 /// One document's own choices to write.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DocumentWrite {
     pub review: String,
     pub path: PathBuf,
@@ -709,7 +709,7 @@ pub struct DocumentWrite {
     /// The file's SHA-256, when it is known already.
     pub sha256: Option<String>,
     /// What was read of the file as it opened.
-    pub content: Option<OpenedContent>,
+    pub content: Option<Opening>,
     /// The choices, by the pages of the file.
     pub options: Options,
     /// The choices as they were last read or written: only what changed since is written, because
@@ -728,7 +728,7 @@ pub fn hash_unchanged(
     path: &Path,
     file: &FileId,
     known: Option<&String>,
-    opened: Option<&OpenedContent>,
+    opened: Option<&Opening>,
 ) -> Option<(FileId, String)> {
     // A document that never learned what it opened trusts no file.
     file.version.as_ref()?;
@@ -748,19 +748,13 @@ pub fn hash_unchanged(
         return Some((now, known.clone()));
     }
     if !same_version && known.is_none() {
-        // The metadata fact leads each kind of version.
-        let fact = |id: &FileId| Some(id.version.as_deref()?.split(' ').next()?.to_owned());
-        let holds = match opened? {
-            OpenedContent::Whole(content) => {
-                let length = std::fs::metadata(path).ok()?.len();
-                witness::content_of_path(path, length).ok()? == *content
-            }
-            // A sample does not see every change, so nothing but the time of the last change may differ.
-            OpenedContent::Sample(sample) => {
-                fact(&now) == fact(file) && pilot_edit::sample(path).ok()? == *sample
-            }
-        };
-        if !holds {
+        let same = now.version.as_deref().and_then(|v| v.split(' ').next())
+            == file.version.as_deref().and_then(|v| v.split(' ').next());
+        if !opened?
+            .check(&mut std::fs::File::open(path).ok()?, None)
+            .ok()?
+            .holds(same)
+        {
             return None;
         }
     }
@@ -1209,7 +1203,7 @@ pub fn write_document_with<T>(
     path: &Path,
     file: &FileId,
     sha256: Option<&String>,
-    content: Option<&OpenedContent>,
+    content: Option<&Opening>,
     now_ms: f64,
     prepare: impl FnOnce(Option<&Options>) -> (PreparedDocumentWrite, T),
     settle: impl FnOnce(T, &DocumentWriteOutcome),
@@ -2097,9 +2091,13 @@ mod tests {
 
         // What was read at open tells a touched file, whose hash is not known yet, from this one.
         let content = |bytes: &[u8]| {
-            std::fs::write(dir.join("other"), bytes).unwrap();
-            let content = witness::content_of_path(&dir.join("other"), bytes.len() as u64);
-            OpenedContent::Whole(content.unwrap())
+            let other = dir.join("other");
+            std::fs::write(&other, bytes).unwrap();
+            let edits = crate::pilot_edit::PilotEdit::new(other.clone(), None);
+            edits.remember_content(u64::MAX);
+            edits
+                .opening(&witness::path_fact(&other).unwrap().unwrap())
+                .unwrap()
         };
         let (book, look) = (content(b"book"), content(b"look"));
         assert_eq!(hash_unchanged(&file, &opened, None, Some(&book)), None);

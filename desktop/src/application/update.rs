@@ -1322,7 +1322,11 @@ pub(crate) fn offer_description(version: &str, cx: &App) -> String {
 pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
     let owner = cx.try_global::<Owner>()?;
     let strings = &cx.global::<Settings>().active.strings;
-    let summary = owner.summary();
+    let summary = if owner.checking_quietly() {
+        StateSummary::Idle
+    } else {
+        owner.summary()
+    };
     let mut status = project_panel_status(
         &summary,
         owner.download_failed,
@@ -2732,12 +2736,24 @@ fn check(origin: Origin, cx: &mut App) {
     let owner = cx.global_mut::<Owner>();
     // The running check answers the user, a second one would tell no more.
     let taken_over = origin == Origin::Manual && owner.checking_quietly();
-    let job = owner.source.live_mut().and_then(|updates| {
-        updates.set_native_nightly(nightly);
-        updates.set_skipped(skipped);
-        updates.check()
-    });
-    if taken_over || job.is_some() {
+    let (started, job) = match &mut owner.source {
+        Source::Live(updates) => {
+            updates.set_native_nightly(nightly);
+            updates.set_skipped(skipped);
+            let job = updates.check();
+            (job.is_some(), job)
+        }
+        #[cfg(test)]
+        Source::Mock(mock) => {
+            let can_start = Command::Check.admitted_summary(&mock.state);
+            if can_start {
+                mock.state = StateSummary::Checking;
+                mock.performed.push(Command::Check);
+            }
+            (can_start, None)
+        }
+    };
+    if taken_over || started {
         let owner = cx.global_mut::<Owner>();
         owner.check_origin = origin;
         owner.download_failed = false;
@@ -2803,10 +2819,20 @@ pub(crate) fn choice_changed(cx: &mut App) {
     }
     perform(Command::Cancel, cx);
     perform(Command::Defer, cx);
+    let owner = cx.global_mut::<Owner>();
+    owner.last_up_to_date = None;
+    owner.clear_check_error();
+    if let Some(t) = &owner.toast
+        && matches!(t.kind, UpdateToastKind::UpToDate(_))
+    {
+        owner.clear_toast();
+    }
     let ready = Command::Check.enabled(cx);
     cx.global_mut::<Owner>().recheck_choice = !ready;
     if ready {
-        perform(Command::Check, cx);
+        check(Origin::Auto, cx);
+    } else {
+        cx.refresh_windows();
     }
 }
 
@@ -3001,6 +3027,25 @@ fn format_failure_log_line(
     )
 }
 
+fn record_toast(kind: UpdateToastKind, cx: &mut App) {
+    use UpdateToastKind as K;
+    let suppress = session::shows_updates(cx)
+        && (kind.is_offer()
+            || matches!(
+                kind,
+                K::UpToDate(_)
+                    | K::Error {
+                        step: UpdateStep::Check,
+                        ..
+                    }
+            ));
+    let owner = cx.global_mut::<Owner>();
+    owner.set_toast(kind);
+    if suppress {
+        owner.clear_toast();
+    }
+}
+
 fn apply_resolution(resolution: EventResolution, cx: &mut App) {
     match resolution {
         // A quiet outcome may still have ended an ongoing status. Let it
@@ -3023,7 +3068,7 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
             owner.last_error = None;
             owner.clear_toast();
             if !session::open_updates_dialog(cx) {
-                cx.global_mut::<Owner>().set_toast(toast);
+                record_toast(toast, cx);
             }
         }
         EventResolution::ShowToast {
@@ -3038,7 +3083,7 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
             let owner = cx.global_mut::<Owner>();
             owner.download_failed = mark_download_failed;
             owner.last_up_to_date = mark_up_to_date;
-            owner.set_toast(toast);
+            record_toast(toast, cx);
         }
     }
     cx.refresh_windows();

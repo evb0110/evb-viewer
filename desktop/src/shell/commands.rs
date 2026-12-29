@@ -324,8 +324,8 @@ pub struct Focus {
     pub here: u32,
     /// The document's page labels can be edited (M18).
     pub labels: bool,
-    /// Selected pages in the thumbnail rail and total pages (for menu capability checks).
-    pub selected_page_count: usize,
+    /// Target pages for page commands (selected in the rail, or the right-clicked targets) and total pages.
+    pub target_pages: usize,
     pub total_pages: usize,
 }
 
@@ -870,16 +870,22 @@ impl Action {
                 editing && (focus.dirty || focus.save_failed) && !focus.saving,
             ),
             // M18: a page operation joins the history and waits for a Save, OCR or another one.
-            Reader(Crop)
-            | EqualizePageSizes
-            | RotatePagesClockwise
-            | RotatePagesCounterclockwise
-            | DeletePages
-            | InsertPagesBefore
-            | InsertPagesAfter => (focus.pdf, editing && !focus.saving),
+            Reader(Crop) | EqualizePageSizes | InsertPagesBefore | InsertPagesAfter => {
+                (focus.pdf, editing && !focus.saving)
+            }
+            RotatePagesClockwise | RotatePagesCounterclockwise => {
+                (focus.pdf, editing && !focus.saving && focus.total_pages > 0)
+            }
+            DeletePages => (
+                focus.pdf,
+                editing && !focus.saving && (1..focus.total_pages).contains(&focus.target_pages),
+            ),
             InsertBlankPage => (focus.pdf && !focus.whiteboard, editing && !focus.saving),
             AddWhiteboardPage => (focus.pdf && focus.whiteboard, editing),
-            ExtractPages => (focus.pdf, editing && !focus.exporting),
+            ExtractPages => (
+                focus.pdf,
+                editing && !focus.exporting && focus.total_pages > 0,
+            ),
             // The page list's Alt+Up and Alt+Down; the menu leaves them out.
             MovePagesUp | MovePagesDown => (focus.pdf, editing && !focus.saving),
             NumberPages => (focus.pdf, editing && focus.labels),
@@ -1515,9 +1521,10 @@ fn install_key_bindings(cx: &mut App) {
         load_binding("alt-left", NavigateBack, context, cx),
         load_binding("alt-right", NavigateForward, context, cx),
         // Ctrl+Y is the primary Redo accelerator off macOS (menu display);
-        // Ctrl+Shift+Z also redoes, never Cmd+Y (`useTabsShellBindings.ts`).
+        // Ctrl+Shift+Z and Ctrl+Shift+Y also redo, never Cmd+Y (`useTabsShellBindings.ts`).
         load_binding("ctrl-y", field::Redo, context, cx),
         load_binding("ctrl-shift-z", field::Redo, context, cx),
+        load_binding("ctrl-shift-y", field::Redo, context, cx),
         load_binding("ctrl-shift-w", CloseWindow, context, cx),
         load_binding("f1", Guide, context, cx),
         // Preserve Alt+Left/Right for moving bookmarks out/in inside an editable bookmark tree.
@@ -1936,6 +1943,14 @@ mod tests {
                     Action::Reader(Command::Redo),
                 ),
                 (secondary!("shift-z"), Action::Reader(Command::Redo)),
+                (
+                    if cfg!(target_os = "macos") {
+                        "cmd-shift-z"
+                    } else {
+                        "ctrl-shift-y"
+                    },
+                    Action::Reader(Command::Redo),
+                ),
                 (secondary!("="), Action::Reader(Command::Zoom)),
                 (secondary!("+"), Action::Reader(Command::Zoom)),
                 (secondary!("-"), Action::ZoomOut),

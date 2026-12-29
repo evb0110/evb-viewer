@@ -101,7 +101,8 @@ pub(super) enum Choice {
     Command {
         action: Action,
         target: Option<u64>,
-        /// The pages its page commands act on, taken when the menu opened (T1).
+        origin: Origin,
+        /// The pages a page menu captured when it opened (T1).
         pages: Option<Targets>,
     },
     /// A window or application command with no reader action: a recent file, another window.
@@ -1125,7 +1126,7 @@ impl Viewer {
                 .shared()
                 .is_some_and(|shared| shared.read(cx).save_failed()),
             exporting_docx: self.exporting_docx(),
-            selected_page_count: self.rail.selection.pages.len(),
+            target_pages: self.rail.selection.pages.len(),
             total_pages: self.pages().len(),
         }
     }
@@ -1822,6 +1823,7 @@ impl Viewer {
             Choice::Command {
                 action,
                 target,
+                origin,
                 pages,
             } => {
                 // Find needs to know if the query field had focus before the menu.
@@ -1831,7 +1833,7 @@ impl Viewer {
                 } else if let Some(previous) = previous {
                     window.focus(&previous, cx);
                 }
-                self.dispatch_on(action, Origin::Menu, target, pages, window, cx);
+                self.dispatch_on(action, origin, target, pages, window, cx);
             }
             Choice::Dispatch(action) => {
                 if let Some(previous) = previous {
@@ -2482,24 +2484,14 @@ impl Viewer {
         action: Action,
         key: &'static str,
         state: crate::shell::commands::State,
-        pages: Targets,
         cx: &App,
     ) -> ui::MenuItem<Choice> {
-        // With no page selected a crop is for the page it is drawn on, not for the current page.
-        // Export also needs the explicit selection, since no checks means all pages.
-        let pages = if matches!(
-            action,
-            Action::Reader(Command::Crop) | Action::ExportPdf | Action::ConvertDjvu
-        ) {
-            self.selected_page_targets()
-        } else {
-            pages
-        };
         let item = ui::MenuItem::new(
             Choice::Command {
                 action,
                 target: state.target,
-                pages: Some(pages),
+                origin: Origin::Menu,
+                pages: None,
             },
             text(cx, key),
         )
@@ -2519,7 +2511,6 @@ impl Viewer {
         focus: Focus,
         cx: &App,
     ) -> Vec<ui::MenuEntry<Choice>> {
-        let pages = self.page_targets();
         let show_disabled = candidates == ANNOTATE_MENU || candidates == SCAN_OCR_MENU;
         candidates
             .iter()
@@ -2536,10 +2527,7 @@ impl Viewer {
                     Action::Reader(Command::ToggleTextReview) => "toolbar.reviewText",
                     _ => action.descriptor().1,
                 };
-                Some(
-                    self.command_item(action, key, state, pages.clone(), cx)
-                        .into(),
-                )
+                Some(self.command_item(action, key, state, cx).into())
             })
             .collect()
     }
@@ -2819,13 +2807,14 @@ impl Viewer {
         {
             focus.editable = shared.edits.as_ref().is_some_and(PilotEdit::editable);
         }
-        if matches!(action, SetOpeningPage | ResetOpeningPage)
-            && let Some(targets) = &pages
-        {
-            let [page] = targets.pages[..] else {
-                return;
-            };
-            focus.here = page;
+        if let Some(targets) = &pages {
+            focus.target_pages = targets.pages.len();
+            if matches!(action, SetOpeningPage | ResetOpeningPage) {
+                let [page] = targets.pages[..] else {
+                    return;
+                };
+                focus.here = page;
+            }
         }
         let state = action.state(focus);
         if !state.enabled || state.target != target {
@@ -2911,6 +2900,7 @@ impl Viewer {
         }
         self.cancel_capture(cx);
         let centre = self.centre();
+        let targets = self.command_targets(action, source, pages);
         match action {
             Reader(OpenFile) => self.choose(window, cx),
             ClearRecent => self.show_panel(Panel::ClearRecent, window, cx),
@@ -3109,24 +3099,15 @@ impl Viewer {
             Reader(Ocr) => self.open_ocr(window, cx),
             Reader(ToggleTextReview) => self.toggle_review(window, cx),
             Reader(ScanCleanup) => self.toggle_scan(window, cx),
-            Reader(ExportDocx) => {
-                if self.exporting_docx() {
-                    self.cancel_export(cx);
-                } else {
-                    self.open_output(action, window, cx);
-                }
-            }
+            Reader(ExportDocx) if self.exporting_docx() => self.cancel_export(cx),
             Reader(CaptureRegion) => self.arm_capture(window, cx),
-            Reader(Print) | ExportPdf | ExportImages | ExportTiff | ConvertDjvu => {
-                self.open_output_on(action, pages, window, cx)
+            Reader(Print | ExportDocx) | ExportPdf | ExportImages | ExportTiff | ConvertDjvu => {
+                self.open_output_on(action, targets, window, cx)
             }
-            Reader(PrintCurrentPage) => self.start_print(
-                crate::output::Print::default(),
-                vec![self.page as u32],
-                self.shown_generation(),
-                window,
-                cx,
-            ),
+            Reader(PrintCurrentPage) => {
+                let pages = targets.pages.into_iter().map(|page| page + 1).collect();
+                self.start_print(Default::default(), pages, targets.generation, window, cx);
+            }
             CombineFiles => {
                 if self.document.is_none() && matches!(self.status, Status::Empty) {
                     self.open_combine_page(window, cx);
@@ -3144,28 +3125,17 @@ impl Viewer {
             Reader(OptimizePdfForInteraction) => self.optimize_open(window, cx),
             Reader(Crop) => {
                 self.end_tool();
-                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 let dialog = crop::CropDialog::new(targets, self.page, self.pages());
                 self.show_panel(Panel::Crop(dialog), window, cx);
             }
-            EqualizePageSizes => {
-                let targets = pages.unwrap_or_else(|| self.page_targets());
-                self.equalize_open(targets, window, cx);
-            }
+            EqualizePageSizes => self.equalize_open(targets, window, cx),
             RotatePagesClockwise | RotatePagesCounterclockwise => {
-                let targets = pages.unwrap_or_else(|| self.menu_page_targets(source));
                 if !targets.pages.is_empty() {
                     self.rotate_pages(action == RotatePagesClockwise, targets, None, cx);
                 }
             }
-            DeletePages => {
-                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
-                if !targets.pages.is_empty() {
-                    self.delete_pages(targets, None, cx);
-                }
-            }
+            DeletePages => self.delete_pages(targets, None, cx),
             ExtractPages => {
-                let targets = pages.unwrap_or_else(|| self.menu_page_targets(source));
                 if !targets.pages.is_empty() {
                     self.request_extract_pages(targets, None, window, cx);
                 }
@@ -3176,7 +3146,6 @@ impl Viewer {
             }
             InsertBlankPage => {
                 window.focus(&self.focus, cx);
-                let targets = pages.unwrap_or_else(|| self.page_targets());
                 if let Some(page) = targets.pages.last() {
                     self.run_page_op(
                         crate::pilot_edit::PageOp::Blank {
@@ -3188,47 +3157,27 @@ impl Viewer {
                     );
                 }
             }
-            InsertPagesBefore => {
-                let targets = pages.unwrap_or_else(|| self.page_targets());
-                self.insert_pages(true, targets, cx)
+            InsertPagesBefore | InsertPagesAfter => {
+                self.insert_pages(action == InsertPagesBefore, targets, cx)
             }
-            InsertPagesAfter => match pages {
-                Some(targets) => self.insert_pages(false, targets, cx),
-                None => self.insert_pages_at(
-                    self.pages().len() as u32,
-                    false,
-                    self.shown_generation(),
-                    None,
-                    cx,
-                ),
-            },
-            MovePagesUp | MovePagesDown => {
-                let targets = pages.unwrap_or_else(|| self.page_targets());
-                self.move_pages_by(action == MovePagesDown, targets, cx)
-            }
+            MovePagesUp | MovePagesDown => self.move_pages_by(action == MovePagesDown, targets, cx),
             NumberPages => self.open_number_pages(window, cx),
             SetOpeningPage => {
-                // A page menu's one page, else the current page.
-                let targets = pages.unwrap_or_else(|| Targets {
-                    pages: vec![self.page.saturating_sub(1) as u32],
-                    generation: self.shown_generation(),
-                });
                 if let [page] = targets.pages[..]
                     && self.targets_current(targets.generation, cx)
                 {
                     self.set_opening_page(Some(page), cx)
                 }
             }
-            ResetOpeningPage => match pages {
-                Some(targets) => {
-                    if let [page] = targets.pages[..]
-                        && self.targets_current(targets.generation, cx)
-                        && focus.opening.flatten() == Some(page)
-                    {
-                        self.set_opening_page(None, cx);
-                    }
+            ResetOpeningPage => match targets.pages[..] {
+                [] => self.set_opening_page(None, cx),
+                [page]
+                    if self.targets_current(targets.generation, cx)
+                        && focus.opening.flatten() == Some(page) =>
+                {
+                    self.set_opening_page(None, cx);
                 }
-                None => self.set_opening_page(None, cx),
+                _ => {}
             },
             NewTab | ReopenClosedTab | NewWhiteboard | NextTab | PreviousTab | NewPaneRight
             | NewPaneDown | SplitRight | SplitDown | MoveTabToNewWindow | MergeWindows
@@ -3259,7 +3208,7 @@ impl Viewer {
                 // Choosing this item from an open menu runs inside `RichMenuPanel::choose_and_close`,
                 // which borrows `Entity<Menu>` and immediately closes that menu on return. Defer
                 // opening command search until the triggering menu finishes closing.
-                if matches!(source, Origin::Menu) {
+                if matches!(source, Origin::Menu | Origin::Platform) {
                     let viewer = cx.entity();
                     window.defer(cx, move |window, cx| {
                         viewer.update(cx, |viewer, cx| viewer.open_more_tools(window, cx));
@@ -3696,6 +3645,7 @@ fn menu_rows(
                             Choice::Command {
                                 action: command,
                                 target,
+                                origin: Origin::Platform,
                                 pages: None,
                             },
                             command.hint(),

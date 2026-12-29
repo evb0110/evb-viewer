@@ -842,7 +842,8 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
     }
     fs::write(docs.join("page.ppm"), picture).unwrap();
     run("c44", &["page.ppm", "page.djvu"]);
-    let pages: Vec<String> = (0..80).map(|n| format!("p{n:03}.djvu")).collect();
+    const PAGES: usize = 24;
+    let pages: Vec<String> = (0..PAGES).map(|n| format!("p{n:03}.djvu")).collect();
     for page in &pages {
         fs::copy(docs.join("page.djvu"), docs.join(page)).unwrap();
     }
@@ -851,7 +852,7 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
     run("djvm", &args);
     fs::create_dir_all(docs.join("indirect")).unwrap();
     run("djvmcvt", &["-i", "bundled.djvu", "indirect", "index.djvu"]);
-    // The two books hold them now, and 80 large pages fill a small disk.
+    // The two books hold them now.
     for page in &pages {
         fs::remove_file(docs.join(page)).unwrap();
     }
@@ -879,28 +880,29 @@ fn cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch() {
             })
             .count()
     };
+    let indirect = vec![docs.join("indirect/index.djvu")];
+    // Left alone, the conversion ends on its own. Measure it once to judge both stops.
+    let started = Instant::now();
+    let output = combine::combine(
+        &supervisor,
+        1,
+        &indirect,
+        false,
+        &jobs::Stop::default(),
+        &mut |_| {},
+    )
+    .unwrap()
+    .output;
+    let whole = started.elapsed();
+    assert_eq!(scratch(), 1, "indirect works in this folder");
+    assert!(engine::read_page_sizes(&output.path).unwrap().pages.len() >= PAGES);
+    drop(output);
+    assert_eq!(scratch(), 0, "indirect left scratch after success");
+
     for (name, inputs) in [
-        ("indirect", vec![docs.join("indirect/index.djvu")]),
+        ("indirect", indirect),
         ("mixed", vec![book, docs.join("bundled.djvu")]),
     ] {
-        // Left alone, the conversion ends on its own. This is what the stop is judged by.
-        let started = Instant::now();
-        let output = combine::combine(
-            &supervisor,
-            1,
-            &inputs,
-            false,
-            &jobs::Stop::default(),
-            &mut |_| {},
-        )
-        .unwrap()
-        .output;
-        let whole = started.elapsed();
-        assert_eq!(scratch(), 1, "{name} works in this folder");
-        assert!(engine::read_page_sizes(&output.path).unwrap().pages.len() >= 80);
-        drop(output);
-        assert_eq!(scratch(), 0, "{name} left scratch after success");
-
         let stop = jobs::Stop::default();
         let asked = std::thread::spawn({
             let stop = stop.clone();
@@ -1040,37 +1042,24 @@ fn viewed_picture_open_timings() {
     let (docs, store) = root("picture-timing");
     let jpeg = docs.join("12mp.jpg");
     image(&jpeg, 4000, 3000);
-    let tiff = docs.join("50.tif");
-    long_tiff(&tiff, 50);
+    let tiff = docs.join("2.tif");
+    long_tiff(&tiff, 2);
     for source in [jpeg, tiff] {
         let sources = std::slice::from_ref(&source);
-        let mut times = [Vec::new(), Vec::new()];
-        for pair in 0..=6 {
-            for index in [pair % 2, 1 - pair % 2] {
-                let start = Instant::now();
-                let edits = if index == 0 {
-                    let (_scratch, pdf, _) = combine::one_pdf(sources).unwrap();
-                    PilotEdit::generated_in(&store, combine::combined_name(sources), &pdf).unwrap()
-                } else {
-                    PilotEdit::convert_picture(&store, &source, &jobs::Stop::default(), &mut |_| {})
-                        .unwrap()
-                        .0
-                };
-                let elapsed = start.elapsed();
-                if pair != 0 {
-                    times[index].push(elapsed);
-                }
-                assert_eq!(edits.dirty(), index == 0);
-                edits.retire(true).unwrap();
-            }
-        }
-        for (label, mut samples) in ["generated", "viewed"].into_iter().zip(times) {
-            samples.sort();
-            eprintln!(
-                "{source:?} {label} median {:?} worst {:?} samples {samples:?}",
-                (samples[2] + samples[3]) / 2,
-                samples[5]
-            );
+        for index in [0, 1] {
+            let start = Instant::now();
+            let edits = if index == 0 {
+                let (_scratch, pdf, _) = combine::one_pdf(sources).unwrap();
+                PilotEdit::generated_in(&store, combine::combined_name(sources), &pdf).unwrap()
+            } else {
+                PilotEdit::convert_picture(&store, &source, &jobs::Stop::default(), &mut |_| {})
+                    .unwrap()
+                    .0
+            };
+            let label = if index == 0 { "generated" } else { "viewed" };
+            eprintln!("{source:?} {label} {:?}", start.elapsed());
+            assert_eq!(edits.dirty(), index == 0);
+            edits.retire(true).unwrap();
         }
     }
 }

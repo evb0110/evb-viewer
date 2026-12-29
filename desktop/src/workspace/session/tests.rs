@@ -8,6 +8,7 @@ use gpui::AppContext;
 
 mod ahead;
 mod assistant_save;
+mod channel_switch_quiet;
 mod pictures;
 mod quit_in_front;
 mod recovery;
@@ -4089,6 +4090,7 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
     assert!(unsplit_labels.iter().any(|l| l == "Open File..."));
     assert!(unsplit_labels.iter().any(|l| l == "New Whiteboard"));
     assert!(!unsplit_labels.iter().any(|l| l == "Close this side"));
+    assert!(!unsplit_labels.iter().any(|l| l == "Join all panes"));
 
     // Keyboard Down + Enter activates "Side by side": splits into 2 horizontal panes.
     view.simulate_keystrokes("down enter");
@@ -4113,8 +4115,13 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
         .unwrap();
     assert_eq!(split_labels[0], "Switch to one above the other");
     assert_eq!(
-        split_labels.last().map(String::as_str),
-        Some("Close this side")
+        split_labels
+            .iter()
+            .rev()
+            .take(2)
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["Join all panes", "Close this side"]
     );
 
     // Switching orientation flips horizontal -> vertical without adding panes.
@@ -4146,14 +4153,14 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
     view.run_until_parked();
     assert_eq!(panes(handle, &mut view).len(), 3);
     click_split(&mut view);
-    view.simulate_keystrokes("up enter");
+    view.simulate_keystrokes("up up enter");
     view.run_until_parked();
     assert_eq!(panes(handle, &mut view).len(), 2);
     handle
         .update(&mut view, |w, window, cx| w.activate_tab(alpha, window, cx))
         .unwrap();
     click_split(&mut view);
-    view.simulate_keystrokes("up enter");
+    view.simulate_keystrokes("up up enter");
     view.run_until_parked();
     let joined = panes(handle, &mut view);
     assert_eq!(
@@ -4167,6 +4174,66 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
         "Close this side keeps all 3 distinct tabs open and drops redundant linked views"
     );
     assert!(joined[0].contains(gamma));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn join_all_panes_collapses_three_panes_keeping_active_pane_and_unique_tabs(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("join-all-panes-three");
+    let (handle, tabs) = three_tabs(&root, cx);
+    let (alpha, beta, gamma) = (&tabs[0], &tabs[1], &tabs[2]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
+    view.run_until_parked();
+
+    // Split into 3 panes, with `alpha` moved into pane 2 and a linked split creating pane 3.
+    click_split(&mut view);
+    view.simulate_keystrokes("down enter");
+    view.run_until_parked();
+    handle
+        .update(&mut view, |w, window, cx| w.activate_tab(gamma, window, cx))
+        .unwrap();
+    click_split(&mut view);
+    view.simulate_keystrokes("down down down down enter");
+    view.run_until_parked();
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::SplitDown), cx)
+    });
+    view.run_until_parked();
+    assert_eq!(panes(handle, &mut view).len(), 3);
+
+    // Activate `beta` in pane 1 and pick "Join all panes" (bottom item of the Split menu).
+    handle
+        .update(&mut view, |w, window, cx| w.activate_tab(beta, window, cx))
+        .unwrap();
+    click_split(&mut view);
+    let labels = handle
+        .update(&mut view, |w, _, cx| w.split_menu_labels_for_test(cx))
+        .unwrap();
+    assert_eq!(labels.last().map(String::as_str), Some("Join all panes"));
+    view.simulate_keystrokes("up enter");
+    view.run_until_parked();
+
+    let joined = panes(handle, &mut view);
+    assert_eq!(joined.len(), 1, "Join all panes collapses all 3 panes to 1");
+    assert_eq!(
+        joined[0].len(),
+        3,
+        "Join all panes keeps all 3 distinct tabs and closes redundant linked views"
+    );
+    assert!(joined[0].contains(alpha));
+    assert!(joined[0].contains(beta));
+    assert!(joined[0].contains(gamma));
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, _| w.agent_tabs().0.cloned())
+            .unwrap()
+            .as_deref(),
+        Some(beta.as_str()),
+        "Join all panes keeps the active pane's shown tab in front"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -4422,7 +4489,7 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
 
     let before = panes(handle, &mut view);
     click_split(&mut view);
-    view.simulate_keystrokes("up enter");
+    view.simulate_keystrokes("up up enter");
     view.run_until_parked();
     let remaining_tabs: usize = panes(handle, &mut view).iter().map(Vec::len).sum();
     assert_eq!(
@@ -4447,7 +4514,7 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
         "keep this uncommitted line"
     );
     click_split(&mut view);
-    view.simulate_keystrokes("up enter");
+    view.simulate_keystrokes("up up enter");
     view.run_until_parked();
     view.update(|window, cx| window.draw(cx).clear(cx));
     let discard = view.debug_bounds("dialog-button-2").unwrap();
@@ -5999,6 +6066,79 @@ fn reopen_proof_checks_a_saved_owner_without_a_grant(cx: &mut gpui::TestAppConte
         .unwrap();
     let grant = Grant::acquire(path).unwrap();
     assert!(view.read(|cx| owner.read(cx).changed_on_disk(&grant)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn reopen_sampled_file_reloads_when_bytes_between_samples_change(cx: &mut gpui::TestAppContext) {
+    use crate::store::witness;
+    use std::io::{Seek, SeekFrom, Write};
+
+    let root = crate::store::testing::scratch("reopen-sampled-gap");
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    // 12 MiB sparse file: sample block 0 is [0, 64 KiB) and block 1 starts near 194 KiB,
+    // leaving 128 KiB strictly between sampled blocks.
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(12 << 20)
+        .unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let seed = Seed::opened(Ok(cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(path.clone(), page)));
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    for _ in 0..3 {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.run_until_parked();
+    }
+    let owner = front_document(handle, &mut view).1;
+    let sample_before =
+        crate::pilot_edit::sample_file(&mut std::fs::File::open(&path).unwrap()).unwrap();
+    view.update(|_, cx| {
+        owner.update(cx, |doc, _| {
+            let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+            edits.remember_sample(0);
+            doc.edits = Some(edits);
+        });
+    });
+
+    // Modify one byte between sampled blocks, restore mtime so fact matches while ctime moves.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let fact = witness::path_fact(&path).unwrap();
+    let approval = witness::approval(&path).unwrap();
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let mut file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.seek(SeekFrom::Start(128 * 1024)).unwrap();
+    file.write_all(&[0x5a]).unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+
+    assert_eq!(witness::path_fact(&path).unwrap(), fact);
+    assert_ne!(witness::approval(&path).unwrap(), approval);
+    assert_eq!(
+        crate::pilot_edit::sample_file(&mut std::fs::File::open(&path).unwrap()).unwrap(),
+        sample_before
+    );
+
+    // Sample-only openings must stay out of reopen_check and reload instead of reusing old pages.
+    let probe_grant = Grant::acquire(path.clone()).unwrap();
+    assert!(view.read(|cx| owner.read(cx).reopen_check(&probe_grant).is_none()));
+    present_path(&path, None, &mut view);
+    assert_ne!(front_document(handle, &mut view).1, owner);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -18720,10 +18860,8 @@ fn design5_split_button_stays_in_toolbar_when_assistant_opens_and_closes(
 }
 
 #[gpui::test]
-fn design5_new_split_side_starts_fit_width_without_sidebar_while_old_side_stays_unchanged(
-    cx: &mut gpui::TestAppContext,
-) {
-    let root = crate::store::testing::scratch("design5-new-side-defaults");
+fn new_split_side_keeps_zoom_and_open_sidebar_of_source_pane(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("new-split-keeps-zoom-sidebar");
     let (handle, _) = three_tabs(&root, cx);
     let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
     view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(820.)));
@@ -18788,10 +18926,13 @@ fn design5_new_split_side_starts_fit_width_without_sidebar_while_old_side_stays_
     assert!(old_sidebar, "old side keeps its open sidebar");
     assert_eq!(
         new_zoom,
-        crate::viewport::Zoom::FitWidth,
-        "new split side starts with whole page width in view"
+        crate::viewport::Zoom::Manual(1.8),
+        "new split side keeps the zoom of its source pane"
     );
-    assert!(!new_sidebar, "new split side starts without a side panel");
+    assert!(
+        new_sidebar,
+        "new split side keeps the open sidebar of its source pane"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 

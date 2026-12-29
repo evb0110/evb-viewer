@@ -9,7 +9,7 @@
  * so one red test hides no other. A missing file, an empty list or a program
  * that ran no test is a failure: such a run proves nothing.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -28,6 +28,13 @@ export const ENGINE_TEST_MODULES = Object.freeze([
     ...(process.platform === 'win32' ? ['assistant::process::tree_process_tests'] : []),
 ]);
 
+/** Tests that assert on how fast a stop completes; run alone at the end so parallel load cannot distort them. */
+export const SERIAL_ENGINE_TESTS = Object.freeze([
+    'pilot_edit::combine_process_tests::cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch',
+    'pilot_edit::combine_process_tests::a_long_tiff_counts_its_pages_and_cancels_in_the_middle',
+]);
+
+export const DEFAULT_CONCURRENCY = 4;
 const TEST_TIMEOUT_MS = 10 * 60 * 1000;
 const SHOWN_LINES = 40;
 /** How long a stop took, which is worth seeing in a green run too. */
@@ -58,8 +65,66 @@ function findFile(folder, name) {
     return found && path.join(found.parentPath, found.name);
 }
 
-/** @param {{program: string, tools: string[], work: string}} options */
-export function runEngineTests({ program, tools, work }) {
+/**
+ * Runs a single engine test in its own process and folders.
+ * @param {string} executable
+ * @param {string} work
+ * @param {number} index
+ * @param {string} name
+ * @returns {Promise<{name: string, passed: boolean}>}
+ */
+function runOneEngineTest(executable, work, index, name) {
+    const root = path.resolve(work, String(index));
+    const documents = path.join(root, 'documents');
+    const store = path.join(root, 'store');
+    mkdirSync(documents, { recursive: true });
+    mkdirSync(store, { recursive: true });
+    const started = Date.now();
+    return new Promise((resolve) => {
+        const child = spawn(executable, [name, '--exact', '--ignored', '--nocapture'], {
+            env: { ...process.env, EVB_PAGES_CHECK_DIR: documents, EVB_NEXT_STORE_DIR: store, EVB_ALL_CUT_SAVES: '1' },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        /** @type {Error | null} */
+        let spawnError = null;
+        let timedOut = false;
+        const timer = setTimeout(() => {
+            timedOut = true;
+            child.kill('SIGKILL');
+        }, TEST_TIMEOUT_MS);
+        child.stdout.on('data', (chunk) => {
+            stdout += chunk.toString('utf8');
+        });
+        child.stderr.on('data', (chunk) => {
+            stderr += chunk.toString('utf8');
+        });
+        child.on('error', (error) => {
+            spawnError = error;
+        });
+        child.on('close', (status) => {
+            clearTimeout(timer);
+            const seconds = ((Date.now() - started) / 1000).toFixed(1);
+            const extraError = timedOut ? `\nTimed out after ${TEST_TIMEOUT_MS}ms` : spawnError ? `\n${spawnError.message}` : '';
+            const output = `${stdout}\n${stderr}${extraError}`;
+            writeFileSync(path.resolve(work, `${index}.log`), `${name}\n${output}`);
+            const passed = !timedOut && !spawnError && ranOneTest({ status, stdout });
+            if (passed) {
+                const measured = output.split(/\r?\n/u).filter((line) => MEASURED.test(line));
+                process.stdout.write(
+                    [`ok ${name} (${seconds} s)`, ...measured.map((line) => `    ${line.slice(0, MEASURED_WIDTH)}`), ''].join('\n'),
+                );
+            } else {
+                process.stdout.write(`FAILED ${name} (${seconds} s)\n${output.trimEnd().split('\n').slice(-SHOWN_LINES).join('\n')}\n`);
+            }
+            resolve({ name, passed });
+        });
+    });
+}
+
+/** @param {{program: string, tools: string[], work: string, concurrency?: number}} options */
+export async function runEngineTests({ program, tools, work, concurrency = DEFAULT_CONCURRENCY }) {
     const suffix = process.platform === 'win32' ? '.exe' : '';
     const bin = path.resolve(work, 'bin');
     mkdirSync(bin, { recursive: true });
@@ -83,54 +148,60 @@ export function runEngineTests({ program, tools, work }) {
     const names = readTestNames(listing.stdout);
     assertEveryModuleHasTests(names);
 
-    const failed = [];
+    const serialSet = new Set(SERIAL_ENGINE_TESTS);
+    /** @type {Array<{index: number, name: string}>} */
+    const parallel = [];
+    /** @type {Array<{index: number, name: string}>} */
+    const serial = [];
     for (const [index, name] of names.entries()) {
-        const root = path.resolve(work, String(index));
-        const documents = path.join(root, 'documents');
-        const store = path.join(root, 'store');
-        mkdirSync(documents, { recursive: true });
-        mkdirSync(store, { recursive: true });
-        const started = Date.now();
-        const result = spawnSync(executable, [name, '--exact', '--ignored', '--nocapture'], {
-            encoding: 'utf8',
-            env: { ...process.env, EVB_PAGES_CHECK_DIR: documents, EVB_NEXT_STORE_DIR: store, EVB_ALL_CUT_SAVES: '1' },
-            maxBuffer: 256 * 1024 * 1024,
-            timeout: TEST_TIMEOUT_MS,
-        });
-        const seconds = ((Date.now() - started) / 1000).toFixed(1);
-        const output = `${result.stdout}\n${result.stderr}${result.error ? `\n${result.error.message}` : ''}`;
-        writeFileSync(path.resolve(work, `${index}.log`), `${name}\n${output}`);
-        if (ranOneTest(result)) {
-            const measured = output.split(/\r?\n/u).filter((line) => MEASURED.test(line));
-            process.stdout.write(
-                [`ok ${name} (${seconds} s)`, ...measured.map((line) => `    ${line.slice(0, MEASURED_WIDTH)}`), ''].join('\n'),
-            );
-        } else {
-            failed.push(name);
-            process.stdout.write(`FAILED ${name} (${seconds} s)\n${output.trimEnd().split('\n').slice(-SHOWN_LINES).join('\n')}\n`);
+        (serialSet.has(name) ? serial : parallel).push({ index, name });
+    }
+
+    /** @type {string[]} */
+    const failed = [];
+    let cursor = 0;
+    const workers = Math.max(1, Math.min(concurrency, parallel.length));
+    await Promise.all(
+        Array.from({ length: workers }, async () => {
+            while (cursor < parallel.length) {
+                const entry = parallel[cursor++];
+                if (!entry) {
+                    return;
+                }
+                const result = await runOneEngineTest(executable, work, entry.index, entry.name);
+                if (!result.passed) {
+                    failed.push(result.name);
+                }
+            }
+        }),
+    );
+
+    for (const entry of serial) {
+        const result = await runOneEngineTest(executable, work, entry.index, entry.name);
+        if (!result.passed) {
+            failed.push(result.name);
         }
     }
+
     process.stdout.write(`${names.length - failed.length} of ${names.length} engine tests passed\n`);
     if (failed.length > 0) {
         throw new Error(`Engine tests failed:\n${failed.join('\n')}`);
     }
 }
 
-function main() {
+async function main() {
     const { values } = parseArgs({
         options: { program: { type: 'string' }, tools: { type: 'string', multiple: true }, work: { type: 'string' } },
     });
     if (!values.program || !values.tools || !values.work) {
         throw new Error('Usage: run-desktop-engine-tests.mjs --program <test program> --tools <folder>... --work <empty folder>');
     }
-    runEngineTests({ program: values.program, tools: values.tools, work: values.work });
+    await runEngineTests({ program: values.program, tools: values.tools, work: values.work });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-    try {
-        main();
-    } catch (error) {
+    main().catch((error) => {
         process.stderr.write(`${getCliErrorMessage(error)}\n`);
         process.exitCode = 1;
-    }
+    });
 }

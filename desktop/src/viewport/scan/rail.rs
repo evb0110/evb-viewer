@@ -236,12 +236,12 @@ impl Viewer {
         let flagged = self.scan_flagged_pages(cx);
         if self.scan.rail.needs_review_only
             && flagged.is_empty()
+            && self.scan_preview_records(cx).is_some()
             && let Some(shared) = self.shared()
         {
             let doc = shared.read(cx);
             let review = &doc.scan;
             if review.detecting.is_none()
-                && review.current(doc.generation).is_some()
                 && (!review.options.match_page_size
                     || review.has_settled_matched_size(doc.generation))
             {

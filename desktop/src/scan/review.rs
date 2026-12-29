@@ -1149,9 +1149,9 @@ impl Review {
 
     /// The records measured on the document's bytes of `generation` for `options`, if any.
     pub fn records_for(&self, generation: u64, options: &Options) -> Option<&Arc<Records>> {
-        let signature = options.detection_signature();
         self.records.as_ref().filter(|records| {
-            records.basis.generation == generation && records.detection == signature
+            records.basis.generation == generation
+                && records.detection == options.detection_signature()
         })
     }
 
@@ -1325,7 +1325,7 @@ impl Review {
         let mode = options.layout_mode;
         let fold = |page: &PageOverride, record: &super::job::PageRecord| {
             if record.rotation != page.rotation_degrees
-                || !super::findings::uses_halves(mode, page, record)
+                || !super::findings::uses_halves(mode, page, Some(record), false)
             {
                 return None;
             }

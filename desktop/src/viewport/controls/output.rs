@@ -715,15 +715,15 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_output_on(action, None, window, cx);
+        let targets = self.command_targets(action, crate::shell::commands::Origin::Toolbar, None);
+        self.open_output_on(action, targets, window, cx);
     }
 
-    /// `open_output` with the pages a page menu captured; otherwise Selected is the page list's
-    /// selection now.
+    /// `open_output` with the resolved `targets` for this command.
     pub(in crate::viewport) fn open_output_on(
         &mut self,
         action: Action,
-        pages: Option<Targets>,
+        targets: Targets,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -755,7 +755,7 @@ impl Viewer {
             self.export_docx_pages(vec![1], self.shown_generation(), cx);
             return;
         }
-        let Targets { pages, generation } = pages.unwrap_or_else(|| self.selected_page_targets());
+        let Targets { pages, generation } = targets;
         let selection: Vec<_> = pages
             .into_iter()
             .map(|page| page + 1)
@@ -2858,6 +2858,7 @@ mod tests {
 
     #[gpui::test]
     fn cached_estimates_follow_selected_page_dpi(cx: &mut gpui::TestAppContext) {
+        let _djvu_guard = TEST_DJVU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-dpi", cx);
         cx.update(|w, cx| {
             view.update(cx, |v, cx| {
@@ -3434,6 +3435,7 @@ mod tests {
                             action: Action::ExportImages,
                             target,
                             pages,
+                            ..
                         } if !item.disabled => Some((item.label, target, pages)),
                         _ => None,
                     },
@@ -4271,6 +4273,209 @@ mod tests {
             );
         });
         *TEST_DJVU_HOOKS.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn command_targets_table_covers_every_command_entry_point_and_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::Choice;
+        use crate::shell::catalog::Command as Cmd;
+        use crate::shell::commands::Origin;
+        use Action::*;
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("command-targets", cx);
+        cx.simulate_resize(gpui::size(px(760.), px(900.)));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert_eq!(viewer.pages().len(), 4);
+                viewer.page = 2; // 0-based page 1
+
+                #[derive(Clone, Copy, Debug)]
+                enum Way {
+                    Menu,
+                    Platform,
+                    Toolbar,
+                    Keyboard,
+                    Agent,
+                    PageMenu4,
+                }
+                let ways = [
+                    Way::Menu,
+                    Way::Platform,
+                    Way::Toolbar,
+                    Way::Keyboard,
+                    Way::Agent,
+                    Way::PageMenu4,
+                ];
+                let selections: &[(&str, &[usize], &[u32])] = &[
+                    ("none", &[], &[]),
+                    ("some", &[1, 3], &[0, 2]),
+                    ("all", &[1, 2, 3, 4], &[0, 1, 2, 3]),
+                ];
+                let commands = [
+                    Reader(Cmd::Print),
+                    ExportPdf,
+                    ExportImages,
+                    ExportTiff,
+                    Reader(Cmd::ExportDocx),
+                    ConvertDjvu,
+                    Reader(Cmd::Crop),
+                    RotatePagesClockwise,
+                    RotatePagesCounterclockwise,
+                    ExtractPages,
+                    EqualizePageSizes,
+                    InsertBlankPage,
+                    InsertPagesBefore,
+                    InsertPagesAfter,
+                    MovePagesUp,
+                    MovePagesDown,
+                    DeletePages,
+                    Reader(Cmd::PrintCurrentPage),
+                    SetOpeningPage,
+                ];
+
+                for &(sel_name, sel_one_based, sel_zero) in selections {
+                    viewer.rail.selection.pages = sel_one_based.iter().copied().collect();
+                    let sel_or_cur: &[u32] = if sel_zero.is_empty() { &[1] } else { sel_zero };
+                    let page_menu_4: &[u32] = if sel_one_based.contains(&4) {
+                        sel_zero
+                    } else {
+                        &[3]
+                    };
+
+                    for &action in &commands {
+                        for &way in &ways {
+                            let (source, captured) = match way {
+                                Way::Menu => (Origin::Menu, None),
+                                Way::Platform => (Origin::Platform, None),
+                                Way::Toolbar => (Origin::Toolbar, None),
+                                Way::Keyboard => (Origin::Keyboard, None),
+                                Way::Agent => (Origin::Agent, None),
+                                Way::PageMenu4 => (Origin::Menu, Some(viewer.page_targets_at(4))),
+                            };
+                            let expected: &[u32] = match way {
+                                Way::PageMenu4 => page_menu_4,
+                                _ => match action {
+                                    Reader(Cmd::Print | Cmd::ExportDocx | Cmd::Crop)
+                                    | ExportPdf
+                                    | ExportImages
+                                    | ExportTiff
+                                    | ConvertDjvu
+                                    | DeletePages => sel_zero,
+                                    Reader(Cmd::PrintCurrentPage) | SetOpeningPage => &[1],
+                                    InsertPagesAfter if matches!(way, Way::Platform) => &[3],
+                                    RotatePagesClockwise
+                                    | RotatePagesCounterclockwise
+                                    | ExtractPages
+                                        if matches!(way, Way::Agent) =>
+                                    {
+                                        sel_zero
+                                    }
+                                    RotatePagesClockwise
+                                    | RotatePagesCounterclockwise
+                                    | ExtractPages
+                                    | EqualizePageSizes
+                                    | InsertBlankPage
+                                    | InsertPagesBefore
+                                    | InsertPagesAfter
+                                    | MovePagesUp
+                                    | MovePagesDown => sel_or_cur,
+                                    _ => unreachable!(),
+                                },
+                            };
+                            let got = viewer.command_targets(action, source, captured);
+                            assert_eq!(
+                                got.pages.as_slice(),
+                                expected,
+                                "action={action:?} way={way:?} selection={sel_name}"
+                            );
+                        }
+                    }
+                }
+
+                // End-to-end check at 760 px (where Print folds into More Tools): with nothing
+                // selected on page 2, opening Print, Export PDF, Export Images, and Export TIFF
+                // from More Tools must open on All pages, with no pre-filled pages on the choice.
+                viewer.rail.selection.clear();
+                viewer.page = 2;
+                let target = viewer.document.as_ref().map(|d| d.id);
+                for action in [Reader(Cmd::Print), ExportPdf, ExportImages, ExportTiff] {
+                    viewer.dispatch(Action::Menu, Origin::Toolbar, target, window, cx);
+                    let choice = viewer
+                        .controls
+                        .menu_choice(action, cx)
+                        .unwrap_or_else(|| panic!("{action:?} present in More Tools"));
+                    assert!(
+                        matches!(choice, Choice::Command { pages: None, .. }),
+                        "More Tools must not pre-fill pages for {action:?}"
+                    );
+                    viewer.chosen(choice, window, cx);
+                    let Some(Dialog {
+                        panel: Panel::Output(dialog),
+                        ..
+                    }) = &viewer.controls.dialog
+                    else {
+                        panic!("{action:?} must open Output dialog");
+                    };
+                    assert_eq!(
+                        dialog.scope,
+                        Row::All,
+                        "{action:?} from More Tools must open on All pages with nothing selected"
+                    );
+                    assert!(dialog.selection.is_empty());
+                    viewer.dismiss(window, cx);
+                }
+
+                // App Menu Insert Pages uses Origin::Platform (appends at end: page 4), while
+                // More Tools Insert Pages After uses Origin::Menu (current page: page 2).
+                viewer.app_menu_from(gpui::Bounds::default(), window, cx);
+                let Choice::Command {
+                    origin: app_origin,
+                    pages: app_pages,
+                    ..
+                } = viewer
+                    .controls
+                    .menu_choice(Action::InsertPagesAfter, cx)
+                    .expect("InsertPagesAfter in App Menu")
+                else {
+                    unreachable!();
+                };
+                viewer.close_menu(window, cx);
+                assert_eq!(
+                    viewer
+                        .command_targets(Action::InsertPagesAfter, app_origin, app_pages)
+                        .pages,
+                    [3],
+                    "App Menu Insert Pages appends at end (0.2.2)"
+                );
+
+                viewer.dispatch(Action::Menu, Origin::Toolbar, target, window, cx);
+                let Choice::Command {
+                    origin: more_origin,
+                    pages: more_pages,
+                    ..
+                } = viewer
+                    .controls
+                    .menu_choice(Action::InsertPagesAfter, cx)
+                    .expect("InsertPagesAfter in More Tools")
+                else {
+                    unreachable!();
+                };
+                viewer.close_menu(window, cx);
+                assert_eq!(
+                    viewer
+                        .command_targets(Action::InsertPagesAfter, more_origin, more_pages)
+                        .pages,
+                    [1],
+                    "More Tools Insert Pages After uses current page"
+                );
+            });
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -1819,22 +1819,23 @@ impl Viewer {
 
     fn opened(&mut self, id: u64, opened: Result<Opened, Error>, cx: &mut Context<Self>) {
         use crate::workspace::session;
-        let candidate = match opened {
+        let (source, check) = match opened {
             Ok(candidate)
                 if id == self.next_document
                     && self.implicit_open()
                     && candidate.lease.is_none()
                     && !candidate.grant.is_djvu()
                     // A new linked view can already prove its owner by the admitted grant.
-                    && !self.joins_admitted_owner(candidate.grant(), cx)
-                    && session::needs_comparison(candidate.grant(), cx) =>
+                    && !self.joins_admitted_owner(candidate.grant(), cx) =>
             {
-                candidate
+                let source = candidate.source.clone();
+                match session::compare_opening(candidate, cx) {
+                    Ok(check) => (source, check),
+                    Err(candidate) => return self.finish_opened(id, Ok(*candidate), None, cx),
+                }
             }
             other => return self.finish_opened(id, other, None, cx),
         };
-        let source = candidate.source.clone();
-        let check = session::compare_opening(candidate, cx);
         cx.spawn(async move |this, cx| {
             let result = check.await;
             let _ = this.update(cx, |viewer, cx| match result {
@@ -4586,6 +4587,15 @@ impl Viewer {
             .find(available)
     }
 
+    /// Whether the target zoom fits within the viewport width without overflowing it.
+    fn zoom_fits_window(&self) -> bool {
+        !matches!(self.zoom, Zoom::Manual(_))
+            || self
+                .geometry
+                .as_ref()
+                .is_some_and(|g| g.content_width <= g.viewport_width + 0.5)
+    }
+
     fn plan(
         &mut self,
         placed: &[Placed],
@@ -4597,7 +4607,10 @@ impl Viewer {
     ) -> bool {
         let viewport_wanted = self.visible_keys(placed, !speculative);
         let zoom_held = self.zoom_hold_before().is_some();
-        if zoom_held && let Some(doc) = self.document.as_mut() {
+        if zoom_held
+            && !self.zoom_fits_window()
+            && let Some(doc) = self.document.as_mut()
+        {
             match doc
                 .tiles
                 .can_coexist_with_held(&viewport_wanted, &mut self.ledger)
@@ -12586,7 +12599,8 @@ mod tests {
                 doc.preview_cached_jpeg_bytes = disk_jpeg.len();
                 doc.preview_cached_jpegs.insert(1, Arc::clone(&disk_jpeg));
             }
-            let rail_bounds = Bounds::new(point(px(0.), px(0.)), size(px(260.), px(400.)));
+            // Size the single-column rail so its target bucket matches the 128 px disk preview.
+            let rail_bounds = Bounds::new(point(px(0.), px(0.)), size(px(160.), px(400.)));
             viewer.prepare_rail(rail_bounds, 1.0, cx);
             let thumb_key = viewer.thumbnail_key_for(0, 128).expect("128px thumb key");
             assert_eq!(thumb_key.raster, (128, 192));
@@ -14571,6 +14585,289 @@ mod tests {
             assert!(
                 viewer.page_turn_hold.is_none(),
                 "quiet mode must still prevent creating a brand-new turn hold"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn facing_4k_fullscreen_and_fit_views_succeed_under_constrained_memory(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let windowed = Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(800.)));
+        let fullscreen_4k = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
+        let a4 = PageBox {
+            view_box: [0.0, 0.0, 595.0, 842.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let floor_policy = crate::ledger::Policy {
+            cpu_bytes: crate::ledger::FLOOR,
+            gpu_bytes: crate::ledger::FLOOR,
+            ..crate::ledger::Policy::CONSTRAINED
+        };
+        for (label, policy) in [
+            ("constrained-96mib", crate::ledger::Policy::CONSTRAINED),
+            ("floor-48mib", floor_policy),
+        ] {
+            tab::tests::with_reader(cx, |viewer, _, cx| {
+                let mut generation = 1;
+                {
+                    let doc = viewer.document.as_mut().unwrap();
+                    doc.tiles.close(&mut viewer.ledger);
+                    doc.pages = vec![a4; 20];
+                    doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                }
+                for _ in 0..3 {
+                    viewer.retire_painted_tiles(&[], cx);
+                }
+                let pool = crate::ledger::Pool::new(policy);
+                viewer.ledger = pool.join();
+
+                // Settle windowed Facing Pages at Fit Width on a spread boundary (4 pages visible).
+                viewer.continuous = true;
+                viewer.view_mode = layout::ViewMode::Facing;
+                viewer.zoom = Zoom::FitWidth;
+                let _ = viewer.prepare(windowed, 2.0, false, cx);
+                if let Some(g) = viewer.geometry.as_ref()
+                    && let Some(r) = g.page_rects.get(2)
+                {
+                    viewer.scroll.top = (r.top + r.height * 0.5).max(0.0);
+                }
+                let _ = viewer.prepare(windowed, 2.0, false, cx);
+                deliver_tiles(viewer, &mut generation);
+                let win_frame = viewer.prepare(windowed, 2.0, false, cx);
+                let win_keys: Vec<_> = win_frame
+                    .images
+                    .iter()
+                    .filter_map(|(_, _, k)| k.clone())
+                    .collect();
+                assert!(!win_keys.is_empty(), "{label}: windowed facing must paint");
+                let _ = viewer.retire_painted_tiles(&win_keys, cx);
+                let win_zoom = win_frame.zoom;
+
+                // Enter 4K fullscreen (3840x2160 @ 2x): must stay FitWidth, fill 4K, no refusal.
+                let during_fs = viewer.prepare(fullscreen_4k, 2.0, false, cx);
+                assert_eq!(
+                    viewer.zoom,
+                    Zoom::FitWidth,
+                    "{label}: fullscreen resize must keep FitWidth"
+                );
+                assert_ne!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("zoom.memoryLimited"),
+                    "{label}: fullscreen resize must not refuse for memory"
+                );
+                assert!(
+                    viewer.zoom_hold_before().is_some() && !during_fs.images.is_empty(),
+                    "{label}: fullscreen resize holds old sharp view via zoom hold"
+                );
+                deliver_tiles(viewer, &mut generation);
+                let fs_frame = viewer.prepare(fullscreen_4k, 2.0, false, cx);
+                assert!(viewer.page_turn_hold.is_none(), "{label}: 4K must settle");
+                assert!(
+                    fs_frame.zoom > win_zoom + 0.4,
+                    "{label}: 4K FitWidth ({}) must scale up above windowed ({win_zoom})",
+                    fs_frame.zoom
+                );
+                let fs_keys: Vec<_> = fs_frame
+                    .images
+                    .iter()
+                    .filter_map(|(_, _, k)| k.clone())
+                    .collect();
+                for _ in 0..3 {
+                    viewer.retire_painted_tiles(&fs_keys, cx);
+                }
+                for old_key in &win_keys {
+                    assert!(
+                        viewer
+                            .document
+                            .as_ref()
+                            .unwrap()
+                            .tiles
+                            .image(old_key)
+                            .is_none(),
+                        "{label}: old windowed tile must retire once 4K settles"
+                    );
+                }
+
+                // Explicit FitHeight, FitWidth, and 100% (fits window width) inside 4K fullscreen
+                // must all succeed without zoom.memoryLimited.
+                for target in [Zoom::FitHeight, Zoom::FitWidth, Zoom::Manual(1.0)] {
+                    viewer.zoom_to(target, viewer.centre());
+                    let _ = viewer.prepare(fullscreen_4k, 2.0, false, cx);
+                    assert_eq!(
+                        viewer.zoom, target,
+                        "{label}: {target:?} must not roll back"
+                    );
+                    assert_ne!(
+                        viewer.editor.feedback_state().map(|n| n.key()),
+                        Some("zoom.memoryLimited"),
+                        "{label}: {target:?} must not show zoom.memoryLimited"
+                    );
+                    deliver_tiles(viewer, &mut generation);
+                    let settled = viewer.prepare(fullscreen_4k, 2.0, false, cx);
+                    assert!(
+                        viewer.page_turn_hold.is_none(),
+                        "{label}: {target:?} must settle"
+                    );
+                    let ks: Vec<_> = settled
+                        .images
+                        .iter()
+                        .filter_map(|(_, _, k)| k.clone())
+                        .collect();
+                    for _ in 0..3 {
+                        viewer.retire_painted_tiles(&ks, cx);
+                    }
+                }
+
+                // A truly overflowing zoom (6400%) under constrained 4K memory still ends cleanly
+                // with rollback + zoom.memoryLimited and no crash.
+                viewer.zoom_to(Zoom::FitWidth, viewer.centre());
+                let _ = viewer.prepare(fullscreen_4k, 2.0, false, cx);
+                deliver_tiles(viewer, &mut generation);
+                let fw = viewer.prepare(fullscreen_4k, 2.0, false, cx);
+                let fw_keys: Vec<_> = fw.images.iter().filter_map(|(_, _, k)| k.clone()).collect();
+                let _ = viewer.retire_painted_tiles(&fw_keys, cx);
+
+                viewer.zoom_to(Zoom::Manual(64.0), viewer.centre());
+                let _ = viewer.prepare(fullscreen_4k, 2.0, false, cx);
+                assert_eq!(
+                    viewer.zoom,
+                    Zoom::FitWidth,
+                    "{label}: impossible 6400% zoom rolls back cleanly"
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("zoom.memoryLimited"),
+                    "{label}: impossible 6400% zoom shows memory-limited notice"
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn resize_hold_keeps_old_picture_past_page_turn_deadline(cx: &mut gpui::TestAppContext) {
+        let windowed = Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(800.)));
+        let fullscreen_4k = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
+        let (dir, view, cx) = tab::tests::editable_tab("resize-hold-past-deadline", cx);
+        let mut generation = 1u64;
+        let mut old_images = Vec::new();
+        let mut old_zoom = 0.0f32;
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.zoom = Zoom::FitWidth;
+                let _ = viewer.prepare(windowed, 2.0, false, cx);
+                deliver_tiles(viewer, &mut generation);
+                let settled = viewer.prepare(windowed, 2.0, false, cx);
+                assert!(viewer.page_turn_hold.is_none());
+                old_images = settled
+                    .images
+                    .iter()
+                    .map(|(_, img, _)| Arc::as_ptr(img) as usize)
+                    .collect();
+                old_zoom = settled.zoom;
+                assert!(!old_images.is_empty());
+
+                // Resize to 4K fullscreen without delivering the new tiles yet.
+                let during = viewer.prepare(fullscreen_4k, 2.0, false, cx);
+                assert!(
+                    viewer.zoom_hold_before().is_some(),
+                    "resize must enter a zoom hold (not a timed turn hold)"
+                );
+                let during_images: Vec<_> = during
+                    .images
+                    .iter()
+                    .map(|(_, img, _)| Arc::as_ptr(img) as usize)
+                    .collect();
+                assert_eq!(
+                    during_images, old_images,
+                    "resize must paint the old picture"
+                );
+            });
+        });
+
+        // Advance well past PAGE_TURN_HOLD_LIMIT: unlike a page turn, a resize hold must not
+        // expire into empty page shells while slow tiles are still rendering.
+        cx.executor().advance_clock(PAGE_TURN_HOLD_LIMIT * 3);
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(
+                    viewer.zoom_hold_before().is_some(),
+                    "resize hold must survive past PAGE_TURN_HOLD_LIMIT"
+                );
+                let still_waiting = viewer.prepare(fullscreen_4k, 2.0, false, cx);
+                let waiting_images: Vec<_> = still_waiting
+                    .images
+                    .iter()
+                    .map(|(_, img, _)| Arc::as_ptr(img) as usize)
+                    .collect();
+                assert_eq!(
+                    waiting_images, old_images,
+                    "old picture must remain painted until replacement tiles arrive"
+                );
+
+                // Once replacement tiles finally arrive, the resize settles cleanly.
+                deliver_tiles(viewer, &mut generation);
+                let after = viewer.prepare(fullscreen_4k, 2.0, false, cx);
+                assert!(viewer.page_turn_hold.is_none());
+                assert!(after.zoom > old_zoom);
+                assert!(!after.images.is_empty());
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn display_scale_change_at_large_manual_zoom_under_little_memory_ends_sensibly(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let screen = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
+        let a4 = PageBox {
+            view_box: [0.0, 0.0, 595.0, 842.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let floor_policy = crate::ledger::Policy {
+            cpu_bytes: crate::ledger::FLOOR,
+            gpu_bytes: crate::ledger::FLOOR,
+            ..crate::ledger::Policy::CONSTRAINED
+        };
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let mut generation = 1u64;
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.tiles.close(&mut viewer.ledger);
+                doc.pages = vec![a4; 10];
+            }
+            viewer.ledger = crate::ledger::Ledger::new(floor_policy);
+            viewer.view_mode = crate::layout::ViewMode::Facing;
+            viewer.continuous = true;
+            viewer.zoom = Zoom::Manual(8.0);
+
+            // Settle 800% manual zoom on a 1x display.
+            let _ = viewer.prepare(screen, 1.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let at_1x = viewer.prepare(screen, 1.0, false, cx);
+            assert!(viewer.page_turn_hold.is_none());
+            assert!(!at_1x.images.is_empty());
+
+            // Move the window to a 2x display under the same tight 48 MiB floor (1x + 2x tiles
+            // exceed the 96 MiB pool, exercising CannotCoexist -> restore_zoom_hold).
+            let _ = viewer.prepare(screen, 2.0, false, cx);
+            for _ in 0..3 {
+                deliver_tiles(viewer, &mut generation);
+                let _ = viewer.prepare(screen, 2.0, false, cx);
+            }
+            let settled = viewer.prepare(screen, 2.0, false, cx);
+            assert!(
+                viewer.page_turn_hold.is_none(),
+                "display scale change must not leave a stuck hold"
+            );
+            assert!(
+                !settled.images.is_empty(),
+                "display scale change must still show rendered tiles"
             );
         });
     }

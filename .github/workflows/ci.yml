@@ -30,18 +30,13 @@ on:
     - cron: '15 3 * * *'
   workflow_dispatch:
 
-# The one required CI verdict: gates_ok. It means one of two things:
-# - on a pull request, the merge gate passed: every lane for the changed paths
-#   except those marked `afterMerge` in scripts/ci/lanes.ts. The `full-ci` label
-#   (read on the next push, reopen or ready-for-review) asks for all of them;
-# - on every other event, the complete set passed. The gate itself refuses a
-#   reduced set there, and a release is cut only from a commit whose push run
-#   has a green gates_ok.
-# strict_build produces the desktop/native bundle and prebuilt Nitro server
-# consumed by Electron E2E shards, Browser Integration UI shards and
-# scan-cleanup oracles.
-# Slow, heavy or large-fixture checks, timing budgets and the macOS E2E run live
-# in the reporting-only ci-nightly.yml. A dispatched run selects every gated job.
+# The one required CI verdict: gates_ok.
+# - on pull requests and pushes to main under desktop-focus, it covers the Linux
+#   lanes and Linux engine tests for the changed paths (PRs also run a Windows
+#   cargo check). The `full-ci` label asks for the complete set;
+# - on schedule (daily) and workflow_dispatch (Stable candidate), it requires
+#   the complete cross-OS set (macOS, Windows, Windows engine, Electron, browser,
+#   Android). The gate refuses a reduced set there.
 
 permissions:
   attestations: read
@@ -341,7 +336,7 @@ jobs:
   build_native_linux:
     name: Build Linux Native Tools
     needs: changed_areas
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') || contains(fromJSON(needs.changed_areas.outputs.selected), 'native_pdf_integration') || contains(fromJSON(needs.changed_areas.outputs.selected), 'unit_wasm') || (needs.changed_areas.outputs.complete_set == 'true' && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native'))) && needs.changed_areas.outputs.native_cache_hit != 'true' }}
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') || contains(fromJSON(needs.changed_areas.outputs.selected), 'native_pdf_integration') || contains(fromJSON(needs.changed_areas.outputs.selected), 'unit_wasm') || contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native')) && needs.changed_areas.outputs.native_cache_hit != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
 
@@ -1135,13 +1130,9 @@ jobs:
         run: scripts/ci/scan-cleanup-oracles.sh native "$RUNNER_TEMP/scan-cleanup-oracles"
 
   # The native desktop client, EVB Viewer Next (desktop/, docs/gpui-migration.md).
-  # Its own Cargo workspace and toolchain: run Cargo from desktop/ so rustup and
-  # Cargo read desktop/rust-toolchain.toml and desktop/.cargo. The merge gate
-  # runs full Linux fmt/clippy/tests plus a Windows cargo check (no link/exe);
-  # every main push runs all 3 desktop OSes plus desktop_native_windows_exe and
-  # desktop_engine_tests. Full
-  # thin-LTO release builds for all 5 targets run nightly in ci-nightly.yml and
-  # release.yml.
+  # Pull requests run Linux fmt/clippy/tests/engine tests plus Windows cargo check;
+  # pushes to main run Linux lanes and Linux engine tests; daily schedule and
+  # Stable candidate runs cover all 3 desktop OSes plus Windows exe and engine tests.
   desktop_native:
     name: ${{ matrix.label }}
     if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && fromJSON(needs.changed_areas.outputs.desktop_matrix)[0] != null }}
@@ -2040,19 +2031,88 @@ jobs:
           retention-days: 1
 
   desktop_engine_tests:
-    name: Desktop Engine Tests (${{ matrix.platform }})
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.desktop_engine_windows_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && needs.changed_areas.outputs.complete_set == 'true' }}
-    needs: [changed_areas, desktop_engine_windows_build, desktop_native_linux_build, build_native_linux, windows_atomic_pdf_replacement]
-    runs-on: ${{ matrix.os }}
+    name: Desktop Engine Tests (Linux)
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.desktop_native_linux_build.result == 'success' && (needs.build_native_linux.result == 'success' || (needs.build_native_linux.result == 'skipped' && needs.changed_areas.outputs.native_cache_hit == 'true')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') }}
+    needs: [changed_areas, desktop_native_linux_build, build_native_linux]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup CI environment
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          runtime-data-cache: 'false'
+          ubuntu-package-group: desktop-engine
+
+      - name: Download the test program
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: desktop-test-program-Linux
+          path: ${{ runner.temp }}/test-program
+
+      - name: Download Linux native tools
+        if: ${{ needs.build_native_linux.result == 'success' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: linux-native-tools
+
+      - name: Unpack Linux native tools
+        if: ${{ needs.build_native_linux.result == 'success' }}
+        run: tar -xf linux-native-tools.tar
+
+      - name: Restore Linux native tools
+        if: ${{ needs.build_native_linux.result != 'success' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
+          key: ${{ needs.changed_areas.outputs.native_cache_key }}
+
+      - name: Verify native tools
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+        run: node scripts/build-native-tool.mjs --all
+
+      - name: Engine tests
+        run: >-
+          node scripts/ci/run-desktop-engine-tests.mjs
+          --program "$RUNNER_TEMP/test-program/desktop-tests"
+          --tools .tmp/evb-engine --tools .tmp/windows-job-launcher
+          --work "$RUNNER_TEMP/engine-tests"
+
+      - name: Upload the logs of a red run
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: desktop-engine-tests-Linux
+          path: ${{ runner.temp }}/engine-tests/*.log
+          if-no-files-found: ignore
+          retention-days: 3
+
+  desktop_engine_tests_windows:
+    name: Desktop Engine Tests (Windows)
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.changed_areas.outputs.complete_set == 'true' && needs.desktop_engine_windows_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') }}
+    needs: [changed_areas, desktop_engine_windows_build, windows_atomic_pdf_replacement]
+    runs-on: windows-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: Linux
-            os: ubuntu-26.04
-          - platform: Windows
-            os: windows-latest
     defaults:
       run:
         shell: bash
@@ -2069,7 +2129,6 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Disable Windows Defender real-time scanning on ephemeral runner
-        if: ${{ runner.os == 'Windows' }}
         shell: pwsh
         run: |
           try {
@@ -2085,10 +2144,8 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
           runtime-data-cache: 'false'
-          ubuntu-package-group: ${{ runner.os == 'Linux' && 'desktop-engine' || '' }}
 
       - name: Install the PDF and DjVu tools on Windows
-        if: ${{ runner.os == 'Windows' }}
         run: |
           choco install qpdf poppler djvu-libre -y --no-progress
           djvu="$(find '/c/Program Files (x86)/DjVuLibre' '/c/Program Files/DjVuLibre' -iname 'c44.exe' -print -quit 2>/dev/null || true)"
@@ -2097,37 +2154,18 @@ jobs:
       - name: Download the test program
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: desktop-test-program-${{ runner.os }}
+          name: desktop-test-program-Windows
           path: ${{ runner.temp }}/test-program
 
-      - name: Download Linux native tools
-        if: ${{ runner.os == 'Linux' && needs.build_native_linux.result == 'success' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: linux-native-tools
-
-      - name: Unpack Linux native tools
-        if: ${{ runner.os == 'Linux' && needs.build_native_linux.result == 'success' }}
-        run: tar -xf linux-native-tools.tar
-
-      - name: Restore Linux native tools
-        if: ${{ runner.os == 'Linux' && needs.build_native_linux.result != 'success' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .tmp/windows-job-launcher
-            .tmp/evb-engine
-          key: ${{ needs.changed_areas.outputs.native_cache_key }}
-
       - name: Download Windows native tools
-        if: ${{ runner.os == 'Windows' && needs.windows_atomic_pdf_replacement.result == 'success' }}
+        if: ${{ needs.windows_atomic_pdf_replacement.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: windows-native-tools
           path: .tmp
 
       - name: Restore Windows native tools
-        if: ${{ runner.os == 'Windows' && needs.windows_atomic_pdf_replacement.result != 'success' }}
+        if: ${{ needs.windows_atomic_pdf_replacement.result != 'success' }}
         id: windows_tools_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -2137,7 +2175,7 @@ jobs:
           key: windows-job-launcher-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
 
       - name: Restore Windows Rust dependency cache
-        if: ${{ runner.os == 'Windows' && needs.windows_atomic_pdf_replacement.result != 'success' && steps.windows_tools_cache.outputs.cache-hit != 'true' }}
+        if: ${{ needs.windows_atomic_pdf_replacement.result != 'success' && steps.windows_tools_cache.outputs.cache-hit != 'true' }}
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         env:
           EVB_WRAPPER_FILES_HASH: ${{ hashFiles('scripts/lib/cargo-rustc-*') }}
@@ -2152,12 +2190,11 @@ jobs:
           cache-directories: .tmp/cargo-wrapper-flags
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Checks the tools against the sources, and builds only what neither gave.
       - name: Verify native tools
         env:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-          CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ runner.os == 'Windows' && '1' || '2' }}
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
         run: node scripts/build-native-tool.mjs --all
 
       - name: Save Windows native tools on main
@@ -2180,7 +2217,7 @@ jobs:
         if: ${{ failure() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: desktop-engine-tests-${{ runner.os }}
+          name: desktop-engine-tests-Windows
           path: ${{ runner.temp }}/engine-tests/*.log
           if-no-files-found: ignore
           retention-days: 3
@@ -2894,6 +2931,7 @@ jobs:
       - desktop_native_linux_roundtrip
       - desktop_native_windows_exe
       - desktop_engine_tests
+      - desktop_engine_tests_windows
       - packaging_scripts
       - scan_cleanup_catastrophe
       - strict_build
@@ -3005,7 +3043,7 @@ jobs:
         run: |
           passed_json="$(node -e '
             const needs = JSON.parse(process.env.NEEDS_JSON || "{}");
-            const excluded = new Set(["changed_areas","browser_integration_esbuild","desktop_native_linux_build","desktop_native_linux_tests","desktop_native_linux_roundtrip","desktop_native_windows_exe","packaging_scripts","desktop_engine_tests"]);
+            const excluded = new Set(["changed_areas","browser_integration_esbuild","desktop_native_linux_build","desktop_native_linux_tests","desktop_native_linux_roundtrip","desktop_native_windows_exe","packaging_scripts","desktop_engine_tests","desktop_engine_tests_windows"]);
             const passed = new Set(
               Object.entries(needs)
                 .filter(([k, v]) => !excluded.has(k) && v?.result === "success")

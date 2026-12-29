@@ -281,6 +281,88 @@ fn a_recent_file_that_is_gone_leaves_the_list(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_deleted_recent_file_in_an_empty_readable_folder_leaves_the_list_while_missing_folder_stays(
+    cx: &mut TestAppContext,
+) {
+    let profile = tempfile::tempdir().unwrap();
+    let empty_dir = profile.path().join("empty_folder");
+    let vanished_dir = profile.path().join("vanished_folder");
+    let offline_mount = profile.path().join("offline_mount");
+    let offline_books = offline_mount.join("books");
+    std::fs::create_dir(&empty_dir).unwrap();
+    std::fs::create_dir(&vanished_dir).unwrap();
+    std::fs::create_dir_all(&offline_books).unwrap();
+    let in_empty = empty_dir.join("gone.pdf");
+    let in_vanished = vanished_dir.join("vanished.pdf");
+    let in_offline = offline_books.join("offline.pdf");
+    let mut recent = Recent::load(Some(profile.path()), false).unwrap();
+    for file in [&in_offline, &in_vanished, &in_empty] {
+        std::fs::write(file, b"%PDF-1.4\n").unwrap();
+        assert!(recent.opened(file).unwrap());
+    }
+    std::fs::remove_file(&in_empty).unwrap();
+    std::fs::remove_dir_all(&vanished_dir).unwrap();
+    std::fs::remove_dir_all(&offline_books).unwrap();
+
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        install(
+            Some(profile.path().to_owned()),
+            None,
+            recent,
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        crate::application::present_for_test(cx);
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut start = Start {
+        _profile: profile,
+        files: vec![in_empty.clone(), in_vanished.clone(), in_offline.clone()],
+        view: VisualTestContext::from_window(handle.window(), cx),
+    };
+    start.view.update(|window, cx| window.draw(cx).clear(cx));
+
+    // File deleted inside an empty readable local folder: removed with the 0.2.2 notice.
+    start.view.update(|_, cx| open_recent(in_empty.clone(), cx));
+    start.until("empty-folder file leaves recent", |start| {
+        start.recent() == [in_vanished.clone(), in_offline.clone()]
+    });
+    let notice = handle
+        .update(&mut start.view, |w, _, cx| {
+            let tab = w.agent_tabs().1[0].3.clone();
+            tab.update(cx, |v, cx| v.notice(cx).map(|t| t.title.to_string()))
+        })
+        .unwrap();
+    assert_eq!(
+        notice.as_deref(),
+        Some("Recent file is no longer available")
+    );
+
+    // File whose own folder was deleted under a non-empty parent folder: also leaves Recent.
+    start
+        .view
+        .update(|_, cx| open_recent(in_vanished.clone(), cx));
+    start.until("vanished-folder file leaves recent", |start| {
+        start.recent() == [in_offline.clone()]
+    });
+
+    // File under a missing subfolder of an empty folder (absent mount): stays in Recent.
+    start
+        .view
+        .update(|_, cx| open_recent(in_offline.clone(), cx));
+    start.until("open queue finishes", |start| {
+        start.view.read(|cx| crate::application::pending(cx) == 0)
+    });
+    crate::workspace::session::history::drain_recent_for_test(cx);
+    assert_eq!(start.recent(), [in_offline]);
+}
+
+#[gpui::test]
 fn remove_unavailable_takes_out_gone_files_and_keeps_offline_ones(cx: &mut TestAppContext) {
     use crate::workspace::{actions, recent, window::RECENT_RESTORE_TOAST_ID};
 

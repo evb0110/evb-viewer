@@ -1225,14 +1225,6 @@ impl Viewer {
         let key = keystroke.key.as_str();
         let m = keystroke.modifiers;
         let command = !m.alt && m.control != m.platform && m.secondary(cx);
-        if command && key == "z" {
-            self.scan_step(m.shift, cx);
-            return true;
-        }
-        if command && !m.shift && key == "y" && !cfg!(target_os = "macos") {
-            self.scan_step(true, cx);
-            return true;
-        }
         if command && matches!(key, "=" | "+") {
             self.scan_set_zoom(step_preview_zoom(self.scan.zoom, 1), cx);
             return true;
@@ -3848,11 +3840,6 @@ mod tests {
                     is_held: false,
                     prefer_character_input: false,
                 };
-                let undo = if cfg!(target_os = "macos") {
-                    "cmd-z"
-                } else {
-                    "ctrl-z"
-                };
                 for other in ["ctrl-alt-z", "cmd-alt-z", "ctrl-cmd-z"] {
                     viewer.scan_key(&key(other), window, cx);
                     assert!(
@@ -3860,8 +3847,17 @@ mod tests {
                         "{other}"
                     );
                 }
-                assert!(viewer.scan_key(&key(undo), window, cx));
+                viewer.handle_undo_redo(false, window, cx);
                 assert_eq!(viewer.scan_options(cx).page(1).manual_split, None);
+                viewer.handle_undo_redo(true, window, cx);
+                assert_eq!(
+                    viewer
+                        .scan_options(cx)
+                        .page(1)
+                        .manual_split
+                        .map(|s| s.x_normalized),
+                    Some(0.46)
+                );
             });
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -4350,7 +4346,11 @@ mod tests {
         near(bounds.3, 0.4);
 
         // Undo works from a handle; Delete removes the zone and leaves the keyboard here.
-        cx.simulate_keystrokes("secondary-z");
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.handle_undo_redo(false, window, cx);
+            });
+        });
         near(
             page(cx).manual_zones.picture[0].polygon.bounds().unwrap().2,
             0.4,

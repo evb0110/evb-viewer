@@ -30,23 +30,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Rail content padding at top and bottom of the page grid.
+/// Rail content padding at top and bottom of the page list.
 const RAIL_PADDING: f32 = 8.0;
-/// Left inset inside the rail bounds before column 0 (keeps room for a leading vertical drop bar).
-const GRID_INSET_LEFT: f32 = 5.0;
+/// Left inset inside the rail bounds before each page card.
+const RAIL_INSET_LEFT: f32 = 5.0;
 /// Width reserved on the right edge for the rail scrollbar when overflowing (SB-T8).
 pub(super) const SCROLLBAR_WIDTH: f32 = 14.0;
-/// Right inset inside the rail bounds, keeping cards and trailing drop bars clear of the
-/// scrollbar hit zone so scrollbar visibility never shifts column count or card sizes.
-const GRID_INSET_RIGHT: f32 = SCROLLBAR_WIDTH + 5.0;
+/// Right inset inside the rail bounds, keeping cards clear of the scrollbar hit zone so
+/// scrollbar visibility never shifts card sizes.
+const RAIL_INSET_RIGHT: f32 = SCROLLBAR_WIDTH + 5.0;
 /// Leave a gap between cards for the insertion bar.
 pub(super) const ROW_GAP: f32 = 8.0;
-/// Minimum picture width to place pages side by side in multiple columns (at 1x UI scale).
-const MIN_GRID_THUMB_WIDTH: f64 = 96.0;
-/// Minimum picture height to place pages side by side in multiple columns (at 1x UI scale).
-const MIN_GRID_THUMB_HEIGHT: f64 = 72.0;
 /// Minimum card height (at 1x UI scale).
-const CELL_MIN_HEIGHT: f32 = 84.0;
+const ROW_MIN_HEIGHT: f32 = 84.0;
 /// Width/height of the tick-box click target overlaid on the picture corner.
 const CHECKBOX_TARGET_SIZE: f32 = 32.0;
 /// Width/height of the visible tick-box square.
@@ -56,7 +52,7 @@ const DROP_BAR_THICKNESS: f32 = 3.0;
 const MIN_THUMB: f64 = 24.0;
 /// The page list keeps room for its smallest row, at 1x interface scale, however tall the
 /// footer below it wants to be.
-const RAIL_MIN_HEIGHT: f32 = CELL_MIN_HEIGHT + 2.0 * RAIL_PADDING;
+const RAIL_MIN_HEIGHT: f32 = ROW_MIN_HEIGHT + 2.0 * RAIL_PADDING;
 /// Default A4 portrait aspect ratio cap (`DEFAULT_DOCUMENT_THUMBNAIL_ASPECT_RATIO`).
 const DEFAULT_ASPECT_RATIO: f64 = 297.0 / 210.0;
 /// Widest spread aspect ratio floor (`MIN_DOCUMENT_THUMBNAIL_ASPECT_RATIO`).
@@ -338,12 +334,11 @@ impl RailBar {
     }
 }
 
-/// Reserve the scrollbar even without overflow. Showing the footer must not reflow the grid.
+/// Reserve the scrollbar even without overflow. Showing the footer must not reflow the list.
 #[derive(Clone, Copy, Default)]
-struct GridLayout {
-    columns: usize,
-    cell_w: f64,
-    cell_h: f64,
+struct RowLayout {
+    row_w: f64,
+    row_h: f64,
     gap: f64,
     pad: f64,
     label_h: f64,
@@ -351,26 +346,28 @@ struct GridLayout {
     slot_thumb_h: f64,
 }
 
-impl GridLayout {
-    fn compute(rail_width: f64, aspect: f64, ui_scale: f32) -> Self {
+impl RowLayout {
+    fn compute(rail_width: f64, rail_height: f64, aspect: f64, ui_scale: f32) -> Self {
         let scale = f64::from(ui_scale);
-        let available = (rail_width - f64::from(GRID_INSET_LEFT + GRID_INSET_RIGHT)).max(1.);
+        let available = (rail_width - f64::from(RAIL_INSET_LEFT + RAIL_INSET_RIGHT)).max(1.);
         let gap = (f64::from(ROW_GAP) * scale).round();
         let pad = (6. * scale).round();
         let label_h = (18. * scale).ceil();
-        // A spread needs extra width to stay tall enough to read.
-        let min_picture = (MIN_GRID_THUMB_WIDTH.max(MIN_GRID_THUMB_HEIGHT / aspect) * scale).ceil();
-        let columns = (((available + gap) / (min_picture + 2. * pad + gap)) as usize).max(1);
-        let cell_w = ((available + gap) / columns as f64 - gap).floor().max(1.);
-        let slot_thumb_w = (cell_w - 2. * pad).max(1.);
+        let row_w = available.floor().max(1.);
+        let chrome_y = 2. * pad + gap / 2. + label_h;
+        let max_thumb_w = (row_w - 2. * pad).max(1.);
+        let content_h =
+            (rail_height - 2. * f64::from(RAIL_PADDING)).max(f64::from(ROW_MIN_HEIGHT) * scale);
+        let max_thumb_h = (content_h - chrome_y).max(1.);
+        let aspect = aspect.clamp(MIN_ASPECT_RATIO, DEFAULT_ASPECT_RATIO);
+        let slot_thumb_w = max_thumb_w.min(max_thumb_h / aspect).max(1.);
         let slot_thumb_h = (slot_thumb_w * aspect).max(1.);
-        let cell_h = (2. * pad + slot_thumb_h + gap / 2. + label_h)
+        let row_h = (chrome_y + slot_thumb_h)
             .ceil()
-            .max(f64::from(CELL_MIN_HEIGHT) * scale);
+            .max(f64::from(ROW_MIN_HEIGHT) * scale);
         Self {
-            columns,
-            cell_w,
-            cell_h,
+            row_w,
+            row_h,
             gap,
             pad,
             label_h,
@@ -450,7 +447,7 @@ struct RailLayoutKey {
     document_id: u64,
     pages_generation: u64,
     rotation: u16,
-    columns: usize,
+    row_w_quarter_px: u32,
     preview_quarter_px: u32,
     ui_scale_percent: u32,
 }
@@ -461,8 +458,6 @@ pub(super) struct Rail {
     scroll: f32,
     /// The page the rail last followed into view.
     followed: usize,
-    /// Height the selection footer took from the rail when it appeared; zero without it.
-    bar_height: f32,
     /// Whether the last layout had the selection footer below the rail.
     bar_shown: bool,
     had_selection: bool,
@@ -483,13 +478,11 @@ pub(super) struct Rail {
     painted: Vec<TileKey>,
     /// The pages page operations act on (M18).
     pub(super) selection: Selection,
-    /// Uniform grid geometry (R07.5): one sampled aspect ratio sets the card size
-    /// and column count for every page in O(1).
+    /// Uniform single-column row geometry (R07.5): one sampled aspect ratio sets the
+    /// card size for every page in O(1).
     layout_key: Option<RailLayoutKey>,
     page_count: usize,
-    layout: GridLayout,
-    /// Page index kept on the same row through successive column changes.
-    resize_anchor: Option<usize>,
+    layout: RowLayout,
     content_height: f64,
     /// A press on a thumbnail: its page and where it started, window logical.
     press: Option<(usize, Point<Pixels>)>,
@@ -583,7 +576,6 @@ impl Rail {
         self.shown = None;
         self.bar_shown = false;
         self.had_selection = false;
-        self.bar_height = 0.0;
         self.ticked = None;
         self.held = 0.0;
         self.wanted_visible.clear();
@@ -626,16 +618,8 @@ impl Rail {
         self.manual_cooldown_until = Some(now + AUTO_FOLLOW_COOLDOWN);
     }
 
-    fn columns(&self) -> usize {
-        self.layout.columns.max(1)
-    }
-
-    fn row_count(&self) -> usize {
-        self.page_count.div_ceil(self.columns())
-    }
-
     /// Follows the selection footer in and out of the space below a rail now `height` tall.
-    fn settle_footer(&mut self, height: f32, previous: Option<f32>) {
+    fn settle_footer(&mut self, height: f32, full_height: f64, previous: Option<f32>) {
         let bar = !self.selection.pages.is_empty();
         let ticked = self.ticked.take();
         if bar == self.bar_shown {
@@ -647,53 +631,39 @@ impl Rail {
         self.bar_shown = bar;
         self.had_selection |= bar;
         if !bar {
-            self.bar_height = 0.0;
             self.held = self.scroll;
             return;
         }
         self.held = 0.0;
-        self.bar_height = previous.map_or(0.0, |previous| (previous - height).max(0.0));
         let Some(index) = ticked
             .and_then(|page| page.checked_sub(1))
             .filter(|index| *index < self.page_count)
         else {
             return;
         };
-        let top = self.page_top(index) - f64::from(self.scroll);
+        let top = self.row_top(index) - f64::from(self.scroll);
         // A page that was out of sight before stays where it is.
-        if top >= f64::from(height + self.bar_height) {
+        if top >= full_height {
             return;
         }
-        let covered = top + self.layout.cell_h - f64::from(height);
+        let covered = top + self.layout.row_h - f64::from(height);
         self.scroll += covered.min(top).max(0.0) as f32;
     }
 
     fn stride(&self) -> f64 {
-        self.layout.cell_h + self.layout.gap
+        self.layout.row_h + self.layout.gap
     }
 
     fn row_top(&self, row: usize) -> f64 {
         f64::from(RAIL_PADDING) + (row as f64) * self.stride()
     }
 
-    fn page_top(&self, index: usize) -> f64 {
-        self.row_top(index / self.columns())
-    }
-
-    fn page_left(&self, index: usize) -> f64 {
-        f64::from(GRID_INSET_LEFT)
-            + (index % self.columns()) as f64 * (self.layout.cell_w + self.layout.gap)
-    }
-
     fn page_step(&self) -> usize {
-        let cols = self.columns();
-        let rows = self
-            .shown
+        self.shown
             .filter(|_| self.stride() > 0.0)
             .map(|shown| (f64::from(f32::from(shown.size.height)) / self.stride()).floor() as usize)
             .unwrap_or(5)
-            .max(1);
-        rows * cols
+            .max(1)
     }
 
     fn bar(&self) -> Option<RailBar> {
@@ -705,10 +675,9 @@ impl Rail {
         )
     }
 
-    /// A wrapped slot can be reached at either end of a row. Paint on the side under the pointer.
+    /// Horizontal insertion bar between pages under `pointer` and the live scroll offset.
     fn drop_target(&self, pointer: Point<Pixels>) -> DropTarget {
-        let grid = self.layout;
-        let cols = self.columns();
+        let layout = self.layout;
         let height = self
             .shown
             .map_or(0., |b| f64::from(f32::from(b.size.height)));
@@ -717,70 +686,32 @@ impl Rail {
         let local = pointer - self.origin;
         let y = f64::from(f32::from(local.y)) + scroll - f64::from(RAIL_PADDING);
         let thickness = f64::from(DROP_BAR_THICKNESS);
-        let offset = (grid.gap + thickness) / 2.;
-        let (slot, x, y, w, h) = if cols == 1 {
-            let slot =
-                (((y + grid.gap / 2.) / self.stride()).round() as usize).min(self.page_count);
-            (
-                slot,
-                self.page_left(0),
-                self.row_top(slot) - offset,
-                grid.cell_w,
-                thickness,
-            )
-        } else {
-            let row = (y / self.stride()) as usize;
-            let first = row.min(self.row_count().saturating_sub(1)) * cols;
-            let last = (first + cols).min(self.page_count);
-            let stride = grid.cell_w + grid.gap;
-            let x = f64::from(f32::from(local.x) - GRID_INSET_LEFT);
-            let col = ((x + grid.gap / 2.) / stride).round() as usize;
-            let slot = if y < 0. {
-                0
-            } else if row >= self.row_count() {
-                last
-            } else {
-                (first + col).min(last)
-            };
-            let left = f64::from(GRID_INSET_LEFT) + (slot - first) as f64 * stride - offset;
-            let right = f64::from(GRID_INSET_LEFT) + cols as f64 * stride - grid.gap + 1.;
-            (
-                slot,
-                left.clamp(1., right),
-                self.page_top(first),
-                thickness,
-                grid.cell_h,
-            )
-        };
+        let offset = (layout.gap + thickness) / 2.;
+        let slot = (((y + layout.gap / 2.) / self.stride()).round() as usize).min(self.page_count);
+        let bar_y = self.row_top(slot) - offset - scroll;
         DropTarget {
             slot: slot as u32,
             bar: Bounds::new(
-                self.origin + point(px(x as f32), px((y - scroll) as f32)),
-                size(px(w as f32), px(h as f32)),
+                self.origin + point(px(RAIL_INSET_LEFT), px(bar_y as f32)),
+                size(px(layout.row_w as f32), px(thickness as f32)),
             ),
         }
     }
 
-    /// Half-open page-index range of cards in rows intersecting `[min_y, max_y]` (O(1)).
+    /// Half-open page-index range of rows intersecting `[min_y, max_y]` (O(1)).
     fn range_for_band(&self, min_y: f64, max_y: f64) -> std::ops::Range<usize> {
-        let row_count = self.row_count();
-        if row_count == 0 || self.layout.cell_h <= 0.0 || max_y < f64::from(RAIL_PADDING) {
+        if self.page_count == 0 || self.layout.row_h <= 0.0 || max_y < f64::from(RAIL_PADDING) {
             return 0..0;
         }
         let stride = self.stride();
         let pad = f64::from(RAIL_PADDING);
-        let start_row = if min_y <= pad + self.layout.cell_h {
+        let start = if min_y <= pad + self.layout.row_h {
             0
         } else {
-            (((min_y - pad - self.layout.cell_h) / stride)
-                .ceil()
-                .max(0.0) as usize)
-                .min(row_count)
+            (((min_y - pad - self.layout.row_h) / stride).ceil().max(0.0) as usize)
+                .min(self.page_count)
         };
-        let end_row = ((((max_y - pad) / stride).floor().max(0.0) as usize) + 1).min(row_count);
-        let cols = self.columns();
-        let start = (start_row * cols).min(self.page_count);
-        let end = (end_row * cols).min(self.page_count);
+        let end = ((((max_y - pad) / stride).floor().max(0.0) as usize) + 1).min(self.page_count);
         start..end.max(start)
     }
 }
@@ -829,28 +760,27 @@ impl Viewer {
         ratios[ratios.len() / 2].clamp(MIN_ASPECT_RATIO, DEFAULT_ASPECT_RATIO)
     }
 
-    fn ensure_rail_layout(&mut self, layout: GridLayout, ui_scale: f32) {
+    fn ensure_rail_layout(&mut self, layout: RowLayout, ui_scale: f32) {
         let (doc_id, pages_gen) = self.layout_identity();
         let count = self.pages().len();
         let key = RailLayoutKey {
             document_id: doc_id,
             pages_generation: pages_gen,
             rotation: self.rotation,
-            columns: layout.columns,
+            row_w_quarter_px: (layout.row_w * 4.0).round().max(1.0) as u32,
             preview_quarter_px: (layout.slot_thumb_w * 4.0).round().max(1.0) as u32,
             ui_scale_percent: (ui_scale * 100.0).round().max(1.0) as u32,
         };
         if self.rail.layout_key == Some(key) && self.rail.page_count == count {
             return;
         }
-        // A width or column-count change keeps the current page in place, or the first visible
-        // page in the top visible row when the current page is scrolled out of sight.
+        // A width or height change keeps the current page in place, or the page at the top edge
+        // when the current page is scrolled out of sight.
         let height = self
             .rail
             .shown
             .map_or(0.0, |shown| f64::from(f32::from(shown.size.height)));
-        let old_height = self.rail.layout.cell_h;
-        let old_cols = self.rail.columns();
+        let old_height = self.rail.layout.row_h;
         let scroll_anchor = self
             .rail
             .layout_key
@@ -865,32 +795,26 @@ impl Viewer {
             .map(|_| {
                 let scroll = f64::from(self.rail.scroll);
                 let current = self.page.saturating_sub(1).min(count - 1);
-                let top = self.rail.page_top(current) - scroll;
+                let top = self.rail.row_top(current) - scroll;
                 if top < height && top + old_height > 0.0 {
                     return (current, top);
                 }
-                let first_row = (((scroll - f64::from(RAIL_PADDING) + old_height * 0.5)
+                let first = (((scroll - f64::from(RAIL_PADDING) + old_height * 0.5)
                     / self.rail.stride())
                 .max(0.0) as usize)
-                    .min(self.rail.row_count().saturating_sub(1));
-                let anchor_page = self
-                    .rail
-                    .resize_anchor
-                    .filter(|index| *index / old_cols == first_row)
-                    .unwrap_or(first_row * old_cols);
-                (anchor_page, self.rail.row_top(first_row) - scroll)
+                    .min(count - 1);
+                (first, self.rail.row_top(first) - scroll)
             });
-        self.rail.resize_anchor = scroll_anchor.map(|(index, _)| index);
         self.rail.page_count = count;
         self.rail.layout = layout;
         self.rail.content_height = if count == 0 {
             0.0
         } else {
-            self.rail.row_top(self.rail.row_count() - 1) + layout.cell_h + f64::from(RAIL_PADDING)
+            self.rail.row_top(count - 1) + layout.row_h + f64::from(RAIL_PADDING)
         };
         if let Some((index, top)) = scroll_anchor {
-            let top = adjust_resize_anchor_top(top, old_height, layout.cell_h, height);
-            self.rail.scroll = (self.rail.page_top(index) - top) as f32;
+            let top = adjust_resize_anchor_top(top, old_height, layout.row_h, height);
+            self.rail.scroll = (self.rail.row_top(index) - top) as f32;
         }
         self.rail.layout_key = Some(key);
     }
@@ -926,12 +850,23 @@ impl Viewer {
             .and_then(|rect| self.key(&placed, *rect))
     }
 
-    /// Lays out the virtualized multi-column page grid in `bounds` with tier-derived
+    /// Lays out the virtualized single-column page list in `bounds` with tier-derived
     /// virtual and render overscan, reading-order demand, and SB-T6 auto-follow.
     /// Returns whether the mounted items changed since the last layout.
+    #[cfg(test)]
     pub(super) fn prepare_rail(
         &mut self,
         bounds: Bounds<Pixels>,
+        scale_factor: f32,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.prepare_rail_in_slot(bounds, None, scale_factor, cx)
+    }
+
+    fn prepare_rail_in_slot(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        slot_height: Option<f64>,
         scale_factor: f32,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -942,16 +877,18 @@ impl Viewer {
             .map(|shown| f32::from(shown.size.height));
         let rail_w = f64::from(f32::from(bounds.size.width));
         let rail_h = f64::from(f32::from(bounds.size.height));
+        // The selection footer takes space from the rail without changing row height.
+        let full_h = slot_height.unwrap_or(rail_h).max(rail_h);
         let ui_scale = cx.global::<Settings>().active.scale();
         let aspect = self.sample_rail_aspect_ratio();
-        let layout = GridLayout::compute(rail_w, aspect, ui_scale);
+        let layout = RowLayout::compute(rail_w, full_h, aspect, ui_scale);
         let prev_layout_key = self.rail.layout_key;
         self.ensure_rail_layout(layout, ui_scale);
         if prev_layout_key != self.rail.layout_key {
             self.rail.held = 0.0;
         }
         self.rail
-            .settle_footer(f32::from(bounds.size.height), previous);
+            .settle_footer(f32::from(bounds.size.height), full_h, previous);
         let max_w = MAX_THUMBNAIL_RASTER_PX.max(self.options.tile);
         let live_bucket_w =
             raster_width_bucket(layout.slot_thumb_w, f64::from(scale_factor)).min(max_w);
@@ -987,8 +924,8 @@ impl Viewer {
                         f64::from(self.rail.scroll),
                         visible,
                         content,
-                        self.rail.page_top(page_idx),
-                        layout.cell_h,
+                        self.rail.row_top(page_idx),
+                        layout.row_h,
                     )
                     && (next_scroll as f32 - self.rail.scroll).abs() > 0.5
                 {
@@ -1033,9 +970,10 @@ impl Viewer {
         // Overscan demand: closest offscreen pages to the visible band first, strictly after visible.
         let mut overscan_demand: Vec<(u64, usize, TileKey)> = Vec::new();
 
-        let total_h = layout.cell_h;
+        let total_h = layout.row_h;
         let slot_w = layout.slot_thumb_w;
         let slot_h = layout.slot_thumb_h;
+        let left = f64::from(RAIL_INSET_LEFT);
         for index in virtual_range {
             let Some(page_box) = self.pages().get(index) else {
                 continue;
@@ -1044,8 +982,7 @@ impl Viewer {
             if pw <= 0.0 || ph <= 0.0 {
                 continue;
             }
-            let top = self.rail.page_top(index);
-            let left = self.rail.page_left(index);
+            let top = self.rail.row_top(index);
             let is_visible = top + total_h >= scroll && top <= scroll + visible;
             let in_render_band = render_range.contains(&index);
             let key = if in_render_band {
@@ -1067,18 +1004,19 @@ impl Viewer {
                 }
             }
             let card_y = top - scroll;
-            // Fit each page inside the uniform picture frame preserving aspect ratio.
+            // Fit each page inside the uniform picture frame preserving aspect ratio,
+            // centred horizontally within the full row.
             let contain = (slot_w / pw).min(slot_h / ph);
             let thumb_w = (pw * contain).max(1.0);
             let thumb_h = (ph * contain).max(1.0);
-            let thumb_offset_x = layout.pad + ((slot_w - thumb_w) / 2.0).max(0.0);
+            let thumb_offset_x = ((layout.row_w - thumb_w) / 2.0).max(0.0);
             let thumb_offset_y = layout.pad + ((slot_h - thumb_h) / 2.0).max(0.0);
             let row_bounds = Bounds::new(
                 point(
                     bounds.origin.x + px(left as f32),
                     bounds.origin.y + px(card_y as f32),
                 ),
-                size(px(layout.cell_w as f32), px(total_h as f32)),
+                size(px(layout.row_w as f32), px(total_h as f32)),
             );
             let thumb_bounds = Bounds::new(
                 point(
@@ -1389,23 +1327,15 @@ impl Viewer {
             return;
         }
         use super::pages::{RailKey::*, rail_key};
-        let cols = self.rail.columns();
-        let arrow = |page: usize| match key {
-            "right" => (page + 1).min(count),
-            "left" => page.saturating_sub(1).max(1),
-            "down" if (page - 1) / cols < (count - 1) / cols => (page + cols).min(count),
-            "up" if page > cols => page - cols,
-            _ => page,
-        };
         let page = self.page.clamp(1, count);
         let target = match rail_key(key, m) {
             Some(Move(_)) if key == "pagedown" => (page + self.rail.page_step()).min(count),
             Some(Move(_)) if key == "pageup" => page.saturating_sub(self.rail.page_step()).max(1),
-            Some(Move(_)) => arrow(page),
+            Some(Move(delta)) => page.saturating_add_signed(delta).clamp(1, count),
             Some(First) => 1,
             Some(Last) => count,
-            Some(Extend(_)) => {
-                let end = self.rail.selection.extend(page, count, arrow);
+            Some(Extend(forward)) => {
+                let end = self.rail.selection.extend(page, forward, count);
                 self.rail.ticked = Some(end);
                 self.rested = false;
                 self.sidebar_jump(end, cx);
@@ -1462,6 +1392,7 @@ impl Viewer {
     fn selection_bar_element(
         &self,
         column: crate::ui::panel::Column,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let selected_count = self.rail.selection.pages.len();
@@ -1479,13 +1410,7 @@ impl Viewer {
         let dark = active.dark;
         let theme = Theme::new(dark);
         let scale = active.scale();
-        let is_djvu = self
-            .document
-            .as_ref()
-            .is_some_and(|doc| matches!(doc.source, Source::Djvu(_)));
-        let busy = self.visual_busy_shown(cx);
-        let ops_disabled = is_djvu || busy;
-        let target = self.document.as_ref().map(|doc| doc.id);
+        let focus = self.visual_focus_state(window, cx);
 
         let deselect_label = strings.text("pageOps.deselect").to_owned();
         let rotate_ccw_label = strings.text("pageOps.rotateCcw").to_owned();
@@ -1496,7 +1421,8 @@ impl Viewer {
 
         let action_btn =
             |id: &'static str, label: String, icon: &'static str, danger: bool, action: Action| {
-                let fg = if ops_disabled {
+                let state = action.state(focus);
+                let fg = if !state.enabled {
                     theme.muted.opacity(crate::ui::tokens::OPACITY_DISABLED)
                 } else if danger {
                     theme.error
@@ -1510,12 +1436,12 @@ impl Viewer {
                     .icon_color(fg)
                     .hover_fg(fg)
                     .states(theme.row)
-                    .disabled(ops_disabled)
+                    .disabled(!state.enabled)
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
                         viewer.dispatch(
                             action,
                             crate::shell::commands::Origin::Toolbar,
-                            target,
+                            state.target,
                             window,
                             cx,
                         );
@@ -1695,6 +1621,7 @@ impl Viewer {
     pub(super) fn rail_element(
         &mut self,
         column: crate::ui::panel::Column,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.sync_rail_sections();
@@ -1722,7 +1649,7 @@ impl Viewer {
         let retry_word = active.strings.text("common.retry").to_owned();
         let label = active.strings.text("sidebar.pages").to_owned();
         let opening_page = self.rail_opening_page();
-        let selection_bar = self.selection_bar_element(column, cx);
+        let selection_bar = self.selection_bar_element(column, window, cx);
         // Only the mounted cards need a drag style, even with the entire book selected.
         let drag = self
             .rail
@@ -2064,6 +1991,19 @@ impl Viewer {
                 .collect()
         };
 
+        let slot_height = std::rc::Rc::new(std::cell::Cell::new(None::<f32>));
+        let measure_slot = {
+            let slot_height = slot_height.clone();
+            canvas(
+                move |bounds, _, _| {
+                    slot_height.set(Some(f32::from(bounds.size.height)));
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        };
+
         let rail = div()
             .id("thumbnails")
             .role(Role::List)
@@ -2197,10 +2137,17 @@ impl Viewer {
                 canvas(
                     {
                         let entity = entity.clone();
+                        let slot_height = slot_height.clone();
                         move |bounds, window, cx| {
                             let scale_factor = window.scale_factor();
+                            let full_height = slot_height.get().map(f64::from);
                             let changed = entity.update(cx, |viewer, cx| {
-                                let changed = viewer.prepare_rail(bounds, scale_factor, cx);
+                                let changed = viewer.prepare_rail_in_slot(
+                                    bounds,
+                                    full_height,
+                                    scale_factor,
+                                    cx,
+                                );
                                 if changed {
                                     // The tile plan follows the new layout.
                                     cx.notify();
@@ -2403,10 +2350,13 @@ impl Viewer {
 
         Some(
             div()
+                .relative()
                 .flex()
                 .flex_col()
                 .flex_1()
+                .min_h_0()
                 .w_full()
+                .child(measure_slot)
                 .child(div().flex().flex_col().flex_1().px_2().child(rail))
                 .children(selection_bar)
                 .into_any_element(),
@@ -2454,24 +2404,41 @@ mod tests {
     }
 
     #[test]
-    fn grid_layout_places_portrait_pages_side_by_side_and_falls_back_to_one_column() {
-        for (width, aspect, scale, columns) in [
-            (256., 792. / 612., 1., 2),
-            (204., 1.41, 1., 1),
-            (256., 0.5, 1., 1),
-            (364., 0.5, 1., 2),
-            (259., 1.41, 1.25, 1),
-            (324., 1.41, 1.25, 2),
-            (24., 1.41, 1.25, 1),
+    fn row_layout_grows_with_width_and_caps_at_visible_height() {
+        for (width, height, aspect, scale) in [
+            (146., 600., 792. / 612., 1.),
+            (256., 600., 792. / 612., 1.),
+            (400., 600., 792. / 612., 1.),
+            (800., 600., 792. / 612., 1.),
+            (256., 600., 0.5, 1.),
+            (800., 600., 0.5, 1.),
+            (259., 600., 1.41, 1.25),
+            (24., 600., 1.41, 1.25),
         ] {
-            let grid = GridLayout::compute(width, aspect, scale);
-            assert_eq!(grid.columns, columns, "{width} at {scale}");
-            assert!(grid.slot_thumb_w <= grid.cell_w);
-            if columns > 1 {
-                assert!(grid.slot_thumb_w >= 96. * f64::from(scale));
-                assert!(grid.slot_thumb_h >= 72. * f64::from(scale));
-            }
+            let layout = RowLayout::compute(width, height, aspect, scale);
+            assert!(layout.slot_thumb_w <= layout.row_w, "{width} at {scale}");
+            assert!(
+                layout.row_h <= (height - 2. * f64::from(RAIL_PADDING)).ceil() + 1.,
+                "{width}x{height} aspect {aspect}: row_h {} exceeds visible list",
+                layout.row_h
+            );
         }
+        // Portrait A4 grows smoothly with width until capped by the visible list height.
+        let mut prev_w = 0.0f64;
+        for width in (146..=800).step_by(8) {
+            let layout = RowLayout::compute(width as f64, 600., 842. / 595., 1.);
+            assert!(
+                layout.slot_thumb_w >= prev_w,
+                "width {width} shrunk from {prev_w} to {}",
+                layout.slot_thumb_w
+            );
+            prev_w = layout.slot_thumb_w;
+        }
+        let wide = RowLayout::compute(800., 600., 842. / 595., 1.);
+        assert!(
+            wide.slot_thumb_w < wide.row_w - 2. * wide.pad,
+            "800 px portrait panel should hit the visible-height cap"
+        );
     }
 
     /// SB-T4 / §7 Second review: thumbnail raster width rounds up to 32 px buckets.
@@ -2585,8 +2552,8 @@ mod tests {
         view.update(cx, |viewer, cx| {
             viewer.page = 500;
             viewer.prepare_rail(rail_bounds, 2.0, cx);
-            let top500 = viewer.rail.page_top(499);
-            let h500 = viewer.rail.layout.cell_h;
+            let top500 = viewer.rail.row_top(499);
+            let h500 = viewer.rail.layout.row_h;
             let mid500 = top500 + h500 / 2.0;
             let rail_mid = f64::from(viewer.rail.scroll) + 300.0;
             assert!(
@@ -2629,18 +2596,22 @@ mod tests {
             let rail_bounds = Bounds::new(point(px(0.), px(0.)), size(px(300.), px(500.)));
             viewer.prepare_rail(rail_bounds, 1.0, cx);
 
-            assert_eq!(viewer.rail.columns(), 2);
-            let row_h = viewer.rail.layout.cell_h;
+            let row_h = viewer.rail.layout.row_h;
             assert!(
-                row_h < 220.0,
+                row_h < 500.0,
                 "uniform row height must match ordinary pages, not 830px tall insert (got {row_h})"
             );
             let row0_top = viewer.rail.row_top(0);
             let row1_top = viewer.rail.row_top(1);
             let row2_top = viewer.rail.row_top(2);
             assert!((row2_top - row1_top - (row1_top - row0_top)).abs() < 1e-6);
-            assert_eq!(viewer.rail.page_top(2), viewer.rail.page_top(3));
-            // Every visible card has identical height, while page 3's image fits inside the slot.
+            // Every visible card sits in one column with identical height, while page 3 fits in the slot.
+            let left = viewer.rail.items[0].row_bounds.left();
+            for pair in viewer.rail.items.windows(2) {
+                assert_eq!(pair[0].row_bounds.left(), left);
+                assert_eq!(pair[1].row_bounds.left(), left);
+                assert!(pair[1].row_bounds.top() > pair[0].row_bounds.bottom());
+            }
             for item in &viewer.rail.items {
                 assert!((f64::from(f32::from(item.row_bounds.size.height)) - row_h).abs() < 1.0);
                 assert!(
@@ -2648,8 +2619,9 @@ mod tests {
                         <= viewer.rail.layout.slot_thumb_h + 1.0
                 );
             }
-            // Band covering rows 1..=3 includes pages 3..=7 (0-based 2..7), not collapsed by p3.
-            let band = viewer.rail.range_for_band(320.0, 820.0);
+            // Band covering 4 strides covers at least 4 pages, not collapsed by p3.
+            let stride = viewer.rail.stride();
+            let band = viewer.rail.range_for_band(stride, stride * 4.5);
             assert!(band.len() >= 4, "band should cover >=4 pages, got {band:?}");
         });
     }
@@ -2671,13 +2643,13 @@ mod tests {
 
     #[gpui::test]
     fn space_toggles_separate_pages_and_speaks_the_count(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = grid_tab("rail-space", cx);
+        let (dir, view, cx) = pages_tab("rail-space", cx);
         cx.simulate_accessibility_activation();
         for (keys, pages) in [
-            ("right space", vec![2]),
+            ("down space", vec![2]),
             ("end space", vec![2, 5]),
             ("space", vec![2]),
-            ("home right space", vec![]),
+            ("home down space", vec![]),
         ] {
             cx.simulate_keystrokes(keys);
             cx.run_until_parked();
@@ -2756,13 +2728,12 @@ mod tests {
             window.focus(&focus, cx);
         });
         settle(cx);
-        // Default 272 px sidebar lays out 6 A4 pages in 2 columns: [1,2], [3,4], [5,6].
-        assert_eq!(cx.update(|_, cx| view.read(cx).rail.columns()), 2);
         for (key, pages) in [
-            ("shift-right", vec![3, 4]),
-            ("shift-down", vec![3, 4, 5, 6]),
+            ("shift-down", vec![3, 4]),
+            ("shift-down", vec![3, 4, 5]),
             ("shift-up", vec![3, 4]),
-            ("shift-left", vec![3]),
+            ("shift-up", vec![3]),
+            ("shift-up", vec![2, 3]),
             ("shift-up", vec![1, 2, 3]),
         ] {
             cx.simulate_keystrokes(key);
@@ -2862,9 +2833,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The moving sidebar edge asks for sharper pictures in a few steps ahead of the shown
-    /// width, never for cards out of sight, and keeps the current page in its place across
-    /// width and column-count changes.
+    /// The moving sidebar edge keeps one column from 146 to 800 px and back, grows the picture
+    /// smoothly until height-capped then centres it, asks for sharper pictures in a few steps
+    /// ahead of the shown width, never requests overscan during drag, and keeps the current page
+    /// in its place.
     #[gpui::test]
     fn a_sash_drag_keeps_visible_thumbnails_sharp_in_a_few_steps(cx: &mut gpui::TestAppContext) {
         super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
@@ -2874,24 +2846,26 @@ mod tests {
             let bounds_for = |w: f32| Bounds::new(point(px(0.), px(100.)), size(px(w), px(600.)));
             let current = |viewer: &Viewer| {
                 let item = viewer.rail.items.iter().find(|item| item.page == 40);
-                item.unwrap().row_bounds
+                item.unwrap().clone()
             };
-            viewer.prepare_rail(bounds_for(272.0), 2.0, cx);
-            assert_eq!(viewer.rail.columns(), 2);
-            assert_eq!(viewer.rail.wanted_visible[0].raster.0, 224);
+            viewer.prepare_rail(bounds_for(146.0), 2.0, cx);
             assert_eq!(viewer.rail.wanted_visible[0].page, 40);
+            let initial_raster = viewer.rail.wanted_visible[0].raster.0;
             deliver_rail(viewer, usize::MAX);
 
             let sash_id = viewer.sidebar_sash_id();
             let win_id = window.window_handle().window_id();
-            crate::ui::Sash::set_dragging_for_test(sash_id.clone(), Some(272.0), win_id, cx);
-            viewer.prepare_rail(bounds_for(272.0), 2.0, cx);
-            assert_eq!(viewer.rail.wanted_visible[0].raster.0, 224, "only pressed");
+            crate::ui::Sash::set_dragging_for_test(sash_id.clone(), Some(146.0), win_id, cx);
+            viewer.prepare_rail(bounds_for(146.0), 2.0, cx);
+            assert_eq!(
+                viewer.rail.wanted_visible[0].raster.0, initial_raster,
+                "only pressed"
+            );
 
             let mut steps = Vec::new();
-            let mut max_cols = viewer.rail.columns();
-            let mut top = current(viewer).top();
-            for width in (276..=552).step_by(4) {
+            let mut top = current(viewer).row_bounds.top();
+            let mut prev_pic_w = f32::from(current(viewer).bounds.size.width);
+            for width in (150..=800).step_by(4) {
                 crate::ui::Sash::set_dragging_for_test(
                     sash_id.clone(),
                     Some(width as f32),
@@ -2900,7 +2874,16 @@ mod tests {
                 );
                 viewer.prepare_rail(bounds_for(width as f32), 2.0, cx);
                 assert!(viewer.rail.wanted_overscan.is_empty());
-                max_cols = max_cols.max(viewer.rail.columns());
+                // Always one column: identical left edge, strictly increasing top.
+                let left = viewer.rail.items[0].row_bounds.left();
+                for pair in viewer.rail.items.windows(2) {
+                    assert_eq!(pair[0].row_bounds.left(), left, "width {width}");
+                    assert_eq!(pair[1].row_bounds.left(), left, "width {width}");
+                    assert!(
+                        pair[1].row_bounds.top() > pair[0].row_bounds.bottom(),
+                        "width {width}"
+                    );
+                }
                 let sent = deliver_rail(viewer, usize::MAX);
                 if sent.iter().any(|key| key.page == 40) {
                     let first = &sent[0];
@@ -2911,16 +2894,29 @@ mod tests {
                     let shown = raster_shown(viewer, item) as f32;
                     assert!(shown >= f32::from(item.bounds.size.width) * 2.0);
                 }
-                let row = current(viewer);
-                let lowest = px(700.0) - row.size.height;
-                assert!((row.top() - top.min(lowest)).abs() < px(0.5));
-                top = row.top();
+                let card = current(viewer);
+                let pic_w = f32::from(card.bounds.size.width);
+                assert!(
+                    pic_w + 0.01 >= prev_pic_w,
+                    "picture width must never shrink while widening: {prev_pic_w} -> {pic_w} at {width}"
+                );
+                prev_pic_w = pic_w;
+                assert!(
+                    (card.bounds.center().x - card.row_bounds.center().x).abs() < px(1.0),
+                    "picture stays centred at {width}"
+                );
+                let lowest = px(700.0) - card.row_bounds.size.height;
+                assert!((card.row_bounds.top() - top.min(lowest)).abs() < px(0.5));
+                top = card.row_bounds.top();
             }
-            assert_eq!(max_cols, 4, "widening to 552 px reaches 4 columns");
-            assert_eq!(steps, [288, 384]);
+            assert!(
+                steps.len() <= 5 && steps.windows(2).all(|w| w[0] < w[1]),
+                "widening 146->800 should take a few increasing raster steps, got {steps:?}"
+            );
+            let peak_raster = *steps.last().unwrap();
 
             // Narrowing back while dragging asks for nothing and keeps page 40 anchored.
-            for width in (272..=548).rev().step_by(4) {
+            for width in (146..=796).rev().step_by(4) {
                 crate::ui::Sash::set_dragging_for_test(
                     sash_id.clone(),
                     Some(width as f32),
@@ -2928,18 +2924,18 @@ mod tests {
                     cx,
                 );
                 viewer.prepare_rail(bounds_for(width as f32), 2.0, cx);
-                assert_eq!(viewer.rail.wanted_visible[0].raster.0, 384);
-                let row = current(viewer);
-                let lowest = px(700.0) - row.size.height;
-                assert!((row.top() - top.min(lowest)).abs() < px(0.5));
-                top = row.top();
+                assert_eq!(viewer.rail.wanted_visible[0].raster.0, peak_raster);
+                let card = current(viewer);
+                let lowest = px(700.0) - card.row_bounds.size.height;
+                assert!((card.row_bounds.top() - top.min(lowest)).abs() < px(0.5));
+                top = card.row_bounds.top();
             }
             // At rest a picture far too large gives way to one that fits.
             crate::ui::Sash::set_dragging_for_test(sash_id.clone(), None, win_id, cx);
-            viewer.prepare_rail(bounds_for(272.0), 2.0, cx);
+            viewer.prepare_rail(bounds_for(146.0), 2.0, cx);
             deliver_rail(viewer, usize::MAX);
             for item in viewer.rail.items.iter().filter(|item| item.visible) {
-                assert_eq!(raster_shown(viewer, item), 224);
+                assert_eq!(raster_shown(viewer, item), initial_raster);
             }
 
             // Letting go while the held raster still fits changes nothing on screen.
@@ -2956,7 +2952,7 @@ mod tests {
             assert!(super::super::tab::sidebar_is_overlay(500.0));
             viewer.prepare_rail(bounds_for(392.0), 2.0, cx);
             let aspect = viewer.sample_rail_aspect_ratio();
-            let expected = GridLayout::compute(392.0, aspect, 1.0).slot_thumb_w as f32;
+            let expected = RowLayout::compute(392.0, 600.0, aspect, 1.0).slot_thumb_w as f32;
             let width = f32::from(viewer.rail.items[0].bounds.size.width);
             assert!((width - expected).abs() < 1.0);
         });
@@ -2975,7 +2971,7 @@ mod tests {
             crate::ui::Sash::set_dragging_for_test(sash_id.clone(), Some(248.0), win_id, cx);
             viewer.prepare_rail(bounds_for(264.0), 2.0, cx);
             let first_step = deliver_rail(viewer, 1)[0].raster.0;
-            viewer.prepare_rail(bounds_for(348.0), 2.0, cx);
+            viewer.prepare_rail(bounds_for(380.0), 2.0, cx);
             let sent = deliver_rail(viewer, usize::MAX);
             assert_eq!(sent.len(), viewer.rail.wanted_visible.len());
             assert!(sent.iter().all(|key| key.raster.0 > first_step));
@@ -3007,7 +3003,7 @@ mod tests {
                 "a sharp picture is not held"
             );
 
-            // Widen within 2 columns so every visible picture grows and needs a sharper raster.
+            // Widen so every visible picture grows and needs a sharper raster.
             widen(viewer, 316.0, cx);
             assert!(fade(viewer, cx).is_empty(), "nothing sharp to fade to yet");
             let rows = viewer.rail.items.iter().filter(|item| item.visible).count();
@@ -3119,14 +3115,14 @@ mod tests {
         super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
             let rail = &mut viewer.rail;
             rail.page_count = 10;
-            rail.layout = GridLayout::compute(256.0, DEFAULT_ASPECT_RATIO, 1.0);
+            rail.layout = RowLayout::compute(256.0, 300.0, DEFAULT_ASPECT_RATIO, 1.0);
             rail.content_height =
-                rail.row_top(rail.row_count() - 1) + rail.layout.cell_h + f64::from(RAIL_PADDING);
+                rail.row_top(rail.page_count - 1) + rail.layout.row_h + f64::from(RAIL_PADDING);
             rail.shown = Some(Bounds::new(rail.origin, size(px(256.), px(300.))));
             let pointer = point(rail.origin.x + px(40.), rail.origin.y + px(50.));
             rail.drag_pointer = Some(pointer);
             viewer.scroll_rail_wheel(gpui::ScrollDelta::Pixels(point(px(0.), px(-5000.))), cx);
-            assert_eq!(viewer.rail.dropping_slot(), Some(6));
+            assert_eq!(viewer.rail.dropping_slot(), Some(9));
         });
     }
 
@@ -3173,10 +3169,12 @@ mod tests {
         });
     }
 
-    /// Two A4 pages sit side by side in the default rail width with large clear pictures,
-    /// fit without a scrollbar, and report "2 pages" / "1 page" in the panel summary.
+    /// Two A4 pages stack vertically in one column using the full panel width (minus insets),
+    /// and report "2 pages" / "1 page" in the panel summary.
     #[gpui::test]
-    fn two_page_grid_fits_both_pictures_and_keeps_header_page_count(cx: &mut gpui::TestAppContext) {
+    fn two_page_list_stacks_in_one_column_and_keeps_header_page_count(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use crate::{layout::PageBox, shell::catalog::Strings, viewport::tab::Panel};
         super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
             let a4 = PageBox {
@@ -3190,31 +3188,24 @@ mod tests {
 
             let rail_bounds = Bounds::new(point(px(8.), px(163.)), size(px(255.), px(443.)));
             viewer.prepare_rail(rail_bounds, 1.0, cx);
-            assert_eq!(viewer.rail.columns(), 2);
             assert_eq!(viewer.rail.items.len(), 2);
             let card1 = &viewer.rail.items[0];
             let card2 = &viewer.rail.items[1];
             assert!(card1.visible && card2.visible);
-            assert!(
-                f64::from(f32::from(card1.bounds.size.width)) >= MIN_GRID_THUMB_WIDTH,
-                "grid picture width should be at least {MIN_GRID_THUMB_WIDTH} px, got {}",
-                f32::from(card1.bounds.size.width)
-            );
             assert_eq!(
-                card1.row_bounds.origin.y, card2.row_bounds.origin.y,
-                "pages 1 and 2 must sit side by side on the first row"
+                card1.row_bounds.left(),
+                card2.row_bounds.left(),
+                "pages 1 and 2 must sit in one column"
             );
             assert!(
-                card2.row_bounds.origin.x > card1.row_bounds.right(),
-                "page 2 must sit to the right of page 1"
+                card2.row_bounds.top() > card1.row_bounds.bottom(),
+                "page 2 must sit below page 1"
             );
+            let expected_w =
+                RowLayout::compute(255.0, 443.0, 842.0 / 595.0, 1.0).slot_thumb_w as f32;
             assert!(
-                card2.row_bounds.bottom() <= rail_bounds.bottom(),
-                "both pages of a 2-page A4 PDF must fit completely inside a 443 px rail"
-            );
-            assert!(
-                viewer.rail.bar().is_none(),
-                "2-page A4 rail should not overflow or paint a scrollbar"
+                (f32::from(card1.bounds.size.width) - expected_w).abs() < 1.0,
+                "picture must use full panel width minus insets"
             );
             assert_eq!(viewer.rail.wanted_visible.len(), 2);
 
@@ -3273,11 +3264,6 @@ mod tests {
             window.refresh();
             let _ = window.draw(cx);
             let viewer = view.read(cx);
-            assert_eq!(
-                viewer.rail.columns(),
-                1,
-                "220 px narrow sidebar must fall back to 1 column"
-            );
             assert!(
                 viewer.rail.items.iter().any(|item| item.page == 127),
                 "page 127 should be mounted after auto-follow"
@@ -3475,7 +3461,7 @@ mod tests {
             // Start on page 1 at top of rail: current page 1 first, then strictly ascending
             // reading order (never middle-outward 5, 4, 6, 3, 7...).
             viewer.page = 1;
-            let rail_bounds = Bounds::new(point(px(0.), px(100.)), size(px(272.), px(900.)));
+            let rail_bounds = Bounds::new(point(px(0.), px(100.)), size(px(272.), px(1800.)));
             viewer.prepare_rail(rail_bounds, 2.0, cx);
             let visible_pages: Vec<u32> =
                 viewer.rail.wanted_visible.iter().map(|k| k.page).collect();
@@ -3692,7 +3678,7 @@ mod tests {
                     doc.changed_pages
                         .insert(page, (serde_json::Value::Null, u64::from(page)));
                 }
-                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(272.), px(900.)));
+                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(272.), px(1400.)));
                 viewer.prepare_rail(bounds, 1.0, cx);
             });
         });
@@ -3721,7 +3707,7 @@ mod tests {
         use crate::{layout::PageBox, shell::settings::PreferenceEdit};
 
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-footer-reveal", cx);
-        cx.simulate_resize(size(px(1200.), px(760.)));
+        cx.simulate_resize(size(px(1200.), px(900.)));
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let page = PageBox {
@@ -3848,7 +3834,7 @@ mod tests {
 
         let (dir, view, cx) =
             crate::viewport::tab::tests::editable_tab("rail-mixed-shape-labels", cx);
-        cx.simulate_resize(size(px(1200.), px(760.)));
+        cx.simulate_resize(size(px(1200.), px(1200.)));
         cx.update(|window, cx| {
             Settings::set_preference(PreferenceEdit::SidebarWidth(280.0), cx);
             view.update(cx, |viewer, cx| {
@@ -3894,11 +3880,12 @@ mod tests {
         }
         let (slot_w, wide_bounds, portrait_bounds, narrow_bounds) = cx.update(|_, cx| {
             let viewer = view.read(cx);
-            assert_eq!(viewer.rail.columns(), 2);
             assert_eq!(viewer.rail.items.len(), 5);
             let slot_w = viewer.rail.items[0].slot_width;
+            let left = viewer.rail.items[0].row_bounds.left();
             for item in &viewer.rail.items {
                 assert_eq!(item.slot_width, slot_w);
+                assert_eq!(item.row_bounds.left(), left);
             }
             let wide = &viewer.rail.items[0];
             let portrait = &viewer.rail.items[3];
@@ -3916,19 +3903,12 @@ mod tests {
             (slot_w, wide.bounds, portrait.bounds, narrow.bounds)
         });
         let label_1 = cx.debug_bounds("thumb-label-1").expect("label 1 bounds");
-        let label_3 = cx.debug_bounds("thumb-label-3").expect("label 3 bounds");
         let label_4 = cx.debug_bounds("thumb-label-4").expect("label 4 bounds");
         let label_5 = cx.debug_bounds("thumb-label-5").expect("label 5 bounds");
-        // Pages 3 (landscape) and 4 (portrait) share row 1: their numbers sit on the same baseline.
+        // Every page shares the same column x and uniform label width.
         assert!(
-            (label_3.origin.y - label_4.origin.y).abs() < px(0.5),
-            "portrait label y ({:?}) must align with landscape label y ({:?}) on the same row",
-            label_4.origin.y,
-            label_3.origin.y
-        );
-        // Pages 1 (col 0) and 5 (col 0) share the same column x and label width.
-        assert!(
-            (label_1.origin.x - label_5.origin.x).abs() < px(0.5)
+            (label_1.origin.x - label_4.origin.x).abs() < px(0.5)
+                && (label_1.origin.x - label_5.origin.x).abs() < px(0.5)
                 && (label_1.size.width - label_4.size.width).abs() < px(0.5)
                 && (label_1.size.width - label_5.size.width).abs() < px(0.5),
             "cards must share uniform label width and column alignment: {label_1:?} {label_4:?} {label_5:?}"
@@ -4233,7 +4213,7 @@ mod tests {
                 doc.preview_cached_jpeg_bytes += bad.len();
                 doc.preview_cached_jpegs.insert(p, Arc::clone(&bad));
             }
-            let bounds = Bounds::new(point(px(0.), px(100.)), size(px(272.), px(900.)));
+            let bounds = Bounds::new(point(px(0.), px(100.)), size(px(272.), px(1400.)));
             viewer.preview_ram_decodes.set(0);
             for _ in 0..20 {
                 viewer.prepare_rail(bounds, 2.0, cx);
@@ -4308,7 +4288,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn grid_keeps_the_browsed_page_in_a_long_book(cx: &mut gpui::TestAppContext) {
+    fn one_column_keeps_the_browsed_top_page_across_146_to_800_and_back(
+        cx: &mut gpui::TestAppContext,
+    ) {
         super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
             let doc = viewer.document.as_mut().unwrap();
             doc.pages = vec![
@@ -4317,45 +4299,66 @@ mod tests {
                     rotation: 0,
                     user_unit: 1.,
                 };
-                5000
+                1350
             ];
             doc.pages_generation += 1;
             let bounds = |width| Bounds::new(point(px(10.), px(20.)), size(px(width), px(600.)));
-            viewer.prepare_rail(bounds(200.), 1., cx);
-            viewer.rail.scroll = (viewer.rail.page_top(2499) - 12.) as f32;
-            for (width, columns) in [(200., 1), (256., 2), (480., 4), (364., 3), (200., 1)] {
-                viewer.prepare_rail(bounds(width), 1., cx);
+            viewer.prepare_rail(bounds(146.), 1., cx);
+            viewer.rail.scroll = (viewer.rail.row_top(599) - 12.) as f32;
+            let mut prev_pic_w = 0.0f32;
+            for width in (146..=800).step_by(4) {
+                viewer.prepare_rail(bounds(width as f32), 1., cx);
                 let items = &viewer.rail.items;
                 assert!(
-                    items.len() < 100,
+                    items.len() < 30,
                     "only the visible band and overscan are mounted"
                 );
-                let browsed = items.iter().find(|i| i.page == 2500).unwrap();
+                let left = items[0].row_bounds.left();
+                for pair in items.windows(2) {
+                    assert_eq!(pair[0].row_bounds.left(), left);
+                    assert_eq!(pair[1].row_bounds.left(), left);
+                    assert!(pair[1].row_bounds.top() > pair[0].row_bounds.bottom());
+                }
+                let browsed = items.iter().find(|i| i.page == 600).unwrap();
                 assert!(
                     (browsed.row_bounds.top() - px(32.)).abs() < px(1.),
-                    "width {width}"
+                    "width {width}: top drifted to {:?}",
+                    browsed.row_bounds.top()
                 );
-                assert_eq!(
-                    items
-                        .iter()
-                        .take_while(|i| i.bounds.top() == items[0].bounds.top())
-                        .count(),
-                    columns
+                let pic_w = f32::from(browsed.bounds.size.width);
+                assert!(
+                    pic_w + 0.01 >= prev_pic_w,
+                    "width {width}: picture shrunk from {prev_pic_w} to {pic_w}"
+                );
+                prev_pic_w = pic_w;
+                assert!(
+                    (browsed.bounds.center().x - browsed.row_bounds.center().x).abs() < px(1.),
+                    "width {width}: picture not centred"
+                );
+            }
+            for width in (146..=796).rev().step_by(4) {
+                viewer.prepare_rail(bounds(width as f32), 1., cx);
+                let browsed = viewer.rail.items.iter().find(|i| i.page == 600).unwrap();
+                assert!(
+                    (browsed.row_bounds.top() - px(32.)).abs() < px(1.),
+                    "narrowing width {width}: top drifted to {:?}",
+                    browsed.row_bounds.top()
                 );
             }
         });
     }
 
     #[gpui::test]
-    fn grid_keyboard_range_starts_at_the_last_plain_move(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = grid_tab("grid-range", cx);
+    fn keyboard_range_starts_at_the_last_plain_move(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = pages_tab("pages-range", cx);
         for (key, page, selected) in [
             ("space", 1, vec![1]),
-            ("right", 2, vec![1]),
-            ("down", 4, vec![1]),
-            ("shift-down", 5, vec![4, 5]),
-            ("shift-up", 3, vec![3, 4]),
-            ("escape", 3, vec![]),
+            ("down", 2, vec![1]),
+            ("down", 3, vec![1]),
+            ("shift-down", 4, vec![3, 4]),
+            ("shift-down", 5, vec![3, 4, 5]),
+            ("shift-up", 4, vec![3, 4]),
+            ("escape", 4, vec![]),
             ("home", 1, vec![]),
             ("end", 5, vec![]),
         ] {
@@ -4381,14 +4384,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn grid_drag_across_the_row_points_after_the_second_page(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = grid_tab("grid-drop", cx);
+    fn drag_of_a_page_shows_horizontal_bar_and_drops_at_new_place(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = pages_tab("pages-drop", cx);
         let (start, end) = cx.read(|cx| {
             let items = &view.read(cx).rail.items;
             let second = items[1].row_bounds;
             (
                 items[0].row_bounds.center(),
-                point(second.right() - px(10.), second.top() + px(40.)),
+                point(second.center().x, second.bottom() - px(4.)),
             )
         });
         cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::none());
@@ -4399,31 +4402,31 @@ mod tests {
             assert_eq!(rail.dropping_slot(), Some(2));
             let theme = Theme::new(cx.global::<Settings>().active.dark);
             let second = rail.items[1].row_bounds;
+            let third = rail.items[2].row_bounds;
             assert!(
                 window.painted_quads().iter().any(|q| {
-                    let card = second.scale(window.scale_factor());
+                    let scale = window.scale_factor();
+                    let card2 = second.scale(scale);
+                    let card3 = third.scale(scale);
+                    let slop = px(1.5).scale(scale);
                     q.background == gpui::solid_background(theme.primary)
-                        && q.bounds.left() >= card.right()
-                        && (q.bounds.top().0 - card.top().0).abs() < 1.5
-                        && (q.bounds.size.height.0 - card.size.height.0).abs() < 1.5
+                        && q.bounds.size.width > q.bounds.size.height
+                        && q.bounds.top() >= card2.bottom() - slop
+                        && q.bounds.bottom() <= card3.top() + slop
                 }),
-                "insertion bar after page two"
+                "horizontal insertion bar between page two and page three"
             );
-            let next = rail.drop_target(rail.items[2].row_bounds.origin);
-            assert_eq!(next.slot, 2);
-            assert!(next.bar.right() <= rail.items[2].row_bounds.left());
-            assert_eq!(
-                rail.drop_target(rail.items[4].row_bounds.bottom_right())
-                    .slot,
-                5
-            );
+            let before_first = rail.drop_target(rail.items[0].row_bounds.origin);
+            assert_eq!(before_first.slot, 0);
+            assert!(before_first.bar.bottom() <= rail.items[0].row_bounds.top());
         });
         cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
         cx.read(|cx| assert_eq!(view.read(cx).rail.dropping_slot(), None));
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    fn grid_tab<'a>(
+    fn pages_tab<'a>(
         name: &str,
         cx: &'a mut gpui::TestAppContext,
     ) -> (
@@ -4432,7 +4435,7 @@ mod tests {
         &'a mut gpui::VisualTestContext,
     ) {
         let (dir, view, cx) = super::super::tab::tests::editable_tab(name, cx);
-        cx.simulate_resize(size(px(1200.), px(760.)));
+        cx.simulate_resize(size(px(1200.), px(1200.)));
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let doc = viewer.document.as_mut().unwrap();
@@ -4456,9 +4459,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn grid_captions_and_ticks_fit_at_large_size_in_both_themes(cx: &mut gpui::TestAppContext) {
+    fn captions_and_ticks_fit_at_large_size_in_both_themes(cx: &mut gpui::TestAppContext) {
         use crate::shell::settings::PreferenceEdit;
-        let (dir, view, cx) = grid_tab("grid-themes", cx);
+        let (dir, view, cx) = pages_tab("pages-themes", cx);
         let painted = |window: &Window, bounds: Bounds<Pixels>, color: Hsla| {
             let target = bounds.scale(window.scale_factor());
             window.painted_quads().iter().any(|q| {
@@ -4473,7 +4476,7 @@ mod tests {
             cx.update(|_, cx| {
                 Settings::set_preference(PreferenceEdit::Dark(dark), cx);
                 Settings::set_preference(PreferenceEdit::UiScale(4), cx);
-                Settings::set_preference(PreferenceEdit::SidebarWidth(440.), cx);
+                Settings::set_preference(PreferenceEdit::SidebarWidth(240.), cx);
                 view.update(cx, |_, cx| cx.notify());
             });
             cx.run_until_parked();
@@ -4529,13 +4532,353 @@ mod tests {
             cx.run_until_parked();
             cx.read(|cx| {
                 let first = &view.read(cx).rail.items[0];
+                let second = &view.read(cx).rail.items[1];
                 assert_eq!(cx.global::<Settings>().active.scale(), 1.25);
-                assert!(view.read(cx).rail.items[1].row_bounds.left() > first.row_bounds.right());
+                assert_eq!(second.row_bounds.left(), first.row_bounds.left());
+                assert!(second.row_bounds.top() > first.row_bounds.bottom());
                 assert!(label.top() >= first.bounds.bottom());
                 assert!(label.bottom() <= first.row_bounds.bottom());
                 assert!(first.row_bounds.contains(&tick.center()));
             });
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn real_sash_drag_keeps_one_column_monotonic_width_and_anchored_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("sash-drag-one-col", cx);
+        cx.simulate_resize(size(px(1400.), px(800.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![
+                    crate::layout::PageBox {
+                        view_box: [0., 0., 595., 842.],
+                        rotation: 0,
+                        user_unit: 1.,
+                    };
+                    80
+                ];
+                doc.pages_generation += 1;
+                viewer.toggle_sidebar(window, cx);
+                viewer.sidebar_jump(20, cx);
+                cx.notify();
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (sash_id, line_center) = cx.read(|cx| {
+            let id = view.read(cx).sidebar_sash_id();
+            let line = crate::ui::sash::painted_sash(id.clone(), cx).unwrap().line;
+            (id, line.center())
+        });
+        cx.simulate_mouse_down(line_center, MouseButton::Left, gpui::Modifiers::none());
+        assert!(cx.read(|cx| crate::ui::Sash::is_dragging(sash_id.clone(), cx)));
+
+        // Pull narrow first (past minimum to 146), then drag smoothly up to 800, then back.
+        let mut prev_pic_w = 0.0f32;
+        cx.simulate_mouse_move(
+            point(px(146.), line_center.y),
+            Some(MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let mut top = cx.read(|cx| {
+            let item = view
+                .read(cx)
+                .rail
+                .items
+                .iter()
+                .find(|i| i.page == 20)
+                .unwrap();
+            item.row_bounds.top()
+        });
+        for x in (154..=800).step_by(12) {
+            cx.simulate_mouse_move(
+                point(px(x as f32), line_center.y),
+                Some(MouseButton::Left),
+                gpui::Modifiers::none(),
+            );
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.read(|cx| {
+                let rail = &view.read(cx).rail;
+                let left = rail.items[0].row_bounds.left();
+                for pair in rail.items.windows(2) {
+                    assert_eq!(pair[0].row_bounds.left(), left);
+                    assert_eq!(pair[1].row_bounds.left(), left);
+                    assert!(pair[1].row_bounds.top() > pair[0].row_bounds.bottom());
+                }
+                let card = rail.items.iter().find(|i| i.page == 20).unwrap();
+                let pic_w = f32::from(card.bounds.size.width);
+                assert!(
+                    pic_w + 0.01 >= prev_pic_w,
+                    "sash x={x}: picture width shrunk from {prev_pic_w} to {pic_w}"
+                );
+                prev_pic_w = pic_w;
+                assert!((card.bounds.center().x - card.row_bounds.center().x).abs() < px(1.0));
+                let shown = rail.shown.unwrap();
+                let lowest = shown.bottom() - card.row_bounds.size.height;
+                assert!(
+                    (card.row_bounds.top() - top.min(lowest)).abs() < px(1.5),
+                    "sash x={x}: current page jumped from {top:?} to {:?}",
+                    card.row_bounds.top()
+                );
+                top = card.row_bounds.top();
+            });
+        }
+        for x in (220..=788).rev().step_by(12) {
+            cx.simulate_mouse_move(
+                point(px(x as f32), line_center.y),
+                Some(MouseButton::Left),
+                gpui::Modifiers::none(),
+            );
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.read(|cx| {
+                let rail = &view.read(cx).rail;
+                let card = rail.items.iter().find(|i| i.page == 20).unwrap();
+                let shown = rail.shown.unwrap();
+                let lowest = shown.bottom() - card.row_bounds.size.height;
+                assert!((card.row_bounds.top() - top.min(lowest)).abs() < px(1.5));
+                top = card.row_bounds.top();
+            });
+        }
+        cx.simulate_mouse_up(
+            point(px(220.), line_center.y),
+            MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn wide_double_pages_and_mixed_sizes_stay_one_column_from_146_to_800(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::layout::PageBox;
+        let spread = PageBox {
+            view_box: [0., 0., 1200., 600.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let portrait = PageBox {
+            view_box: [0., 0., 595., 842.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let landscape = PageBox {
+            view_box: [0., 0., 842., 595.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let tall = PageBox {
+            view_box: [0., 0., 300., 1200.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        for (name, pages) in [
+            ("wide-spreads", vec![spread; 12]),
+            (
+                "mixed-sizes",
+                vec![
+                    portrait, spread, landscape, tall, portrait, spread, landscape, portrait,
+                ],
+            ),
+        ] {
+            super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = pages.clone();
+                doc.pages_generation += 1;
+                viewer.page = 1;
+                let mut prev_slot_w = 0.0f32;
+                let mut widths: Vec<u32> = (146..=800).step_by(10).collect();
+                if *widths.last().unwrap() != 800 {
+                    widths.push(800);
+                }
+                for width in widths {
+                    let bounds =
+                        Bounds::new(point(px(0.), px(0.)), size(px(width as f32), px(600.)));
+                    viewer.prepare_rail(bounds, 1.0, cx);
+                    let items = &viewer.rail.items;
+                    assert!(!items.is_empty(), "{name} at {width}");
+                    let left = items[0].row_bounds.left();
+                    for pair in items.windows(2) {
+                        assert_eq!(pair[0].row_bounds.left(), left, "{name} at {width}");
+                        assert_eq!(pair[1].row_bounds.left(), left, "{name} at {width}");
+                        assert!(
+                            pair[1].row_bounds.top() > pair[0].row_bounds.bottom(),
+                            "{name} at {width}"
+                        );
+                    }
+                    let slot_w = f32::from(items[0].slot_width);
+                    assert!(
+                        slot_w + 0.01 >= prev_slot_w,
+                        "{name} at {width}: slot width shrunk {prev_slot_w} -> {slot_w}"
+                    );
+                    prev_slot_w = slot_w;
+                    for item in items {
+                        let page = pages[item.page - 1];
+                        let (pw, ph) = page.turned_size(0);
+                        let got_ratio = f64::from(f32::from(item.bounds.size.height))
+                            / f64::from(f32::from(item.bounds.size.width));
+                        let want_ratio = ph / pw;
+                        assert!(
+                            (got_ratio - want_ratio).abs() < 0.02,
+                            "{name} page {} at {width}: aspect {got_ratio} != {want_ratio}",
+                            item.page
+                        );
+                        assert!(
+                            (item.bounds.center().x - item.row_bounds.center().x).abs() < px(1.0),
+                            "{name} page {} at {width}: not centred",
+                            item.page
+                        );
+                    }
+                }
+                // Wide double-page spreads (aspect 0.5) are not height-capped at 800x600 so they
+                // fill the full available width.
+                if name == "wide-spreads" {
+                    let wide = &viewer.rail.items[0];
+                    let expected = RowLayout::compute(800.0, 600.0, 0.5, 1.0).slot_thumb_w as f32;
+                    assert!(
+                        (f32::from(wide.bounds.size.width) - expected).abs() < 1.0,
+                        "wide spreads at 800 px should reach {expected}, got {:?}",
+                        wide.bounds.size.width
+                    );
+                    assert!(f32::from(wide.bounds.size.width) > 700.0);
+                }
+            });
+        }
+    }
+
+    /// Resizing the panel across a selection-footer button-wrap boundary keeps row height
+    /// equal to the live container height, unchanged when clearing the selection and identical
+    /// to a list that never had a selection.
+    #[gpui::test]
+    fn selection_footer_rewrap_on_resize_keeps_row_height_stable_when_cleared(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{layout::PageBox, shell::settings::PreferenceEdit};
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-footer-rewrap", cx);
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    let _ = window.draw(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = PageBox {
+                    view_box: [0.0, 0.0, 595.0, 842.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![page; 10];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                viewer.toggle_sidebar(window, cx);
+                cx.notify();
+            });
+        });
+
+        // At 125% (5 buttons wrap from 2 rows to 1) and 200% (3 rows to 1).
+        for (scale, sidebar_width, window_h, min_wrap_delta) in [
+            (1.25f32, 480.0f64, 760.0f32, 30.0f32),
+            (2.0, 400.0, 1050.0, 100.0),
+        ] {
+            // Never-selected baseline at the wide size.
+            cx.simulate_resize(size(px(1400.), px(window_h)));
+            cx.update(|_, cx| {
+                cx.global_mut::<Settings>()
+                    .active
+                    .set_scale_override_for_test(Some(scale));
+                Settings::set_preference(PreferenceEdit::SidebarWidth(sidebar_width), cx);
+                view.update(cx, |viewer, cx| {
+                    viewer.rail.selection.clear();
+                    viewer.rail.had_selection = false;
+                    viewer.rail.scroll = 0.0;
+                    cx.notify();
+                });
+            });
+            settle(cx);
+            let never_selected_row_h = cx.read(|cx| {
+                let rail = &view.read(cx).rail;
+                assert!(!rail.had_selection);
+                rail.items[0].row_bounds.size.height
+            });
+
+            // Narrow the pane so the docked sidebar clamps to 227 px and the footer wraps.
+            cx.simulate_resize(size(px(548.), px(window_h)));
+            settle(cx);
+            let narrow_open_h = cx.read(|cx| view.read(cx).rail.shown.unwrap().size.height);
+
+            // Select page 1 at the narrow width.
+            let check = cx
+                .debug_bounds("thumb-check-1")
+                .expect("first page tick box bounds");
+            cx.simulate_click(check.center(), gpui::Modifiers::none());
+            settle(cx);
+            let narrow_selected_h = cx.read(|cx| {
+                let rail = &view.read(cx).rail;
+                assert!(rail.selection.pages.contains(&1));
+                rail.shown.unwrap().size.height
+            });
+            let narrow_footer_h = narrow_open_h - narrow_selected_h;
+
+            // Widen back across the wrap boundary with the selection still open.
+            cx.simulate_resize(size(px(1400.), px(window_h)));
+            settle(cx);
+            let (wide_selected_h, wide_selected_row_h) = cx.read(|cx| {
+                let rail = &view.read(cx).rail;
+                assert!(rail.selection.pages.contains(&1));
+                (
+                    rail.shown.unwrap().size.height,
+                    rail.items[0].row_bounds.size.height,
+                )
+            });
+
+            // Clear the selection and confirm row height does not change.
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            let (wide_cleared_h, wide_cleared_row_h) = cx.read(|cx| {
+                let rail = &view.read(cx).rail;
+                assert!(rail.selection.pages.is_empty());
+                (
+                    rail.shown.unwrap().size.height,
+                    rail.items[0].row_bounds.size.height,
+                )
+            });
+            let wide_footer_h = wide_cleared_h - wide_selected_h;
+
+            assert!(
+                narrow_footer_h > wide_footer_h + px(min_wrap_delta),
+                "scale {scale}: expected footer height to shrink across wrap (narrow {narrow_footer_h:?}, wide {wide_footer_h:?})"
+            );
+            assert_eq!(
+                wide_selected_row_h, wide_cleared_row_h,
+                "scale {scale}: row height changed when clearing selection"
+            );
+            assert_eq!(
+                wide_selected_row_h, never_selected_row_h,
+                "scale {scale}: selected row height differed from never-selected list"
+            );
+            assert_eq!(
+                wide_cleared_row_h, never_selected_row_h,
+                "scale {scale}: cleared row height differed from never-selected list"
+            );
+        }
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(None);
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 }

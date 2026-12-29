@@ -1750,9 +1750,6 @@ pub fn recheck_on_return(cx: &mut App) {
     }
     load_instances(cx);
     let a = cx.global_mut::<Assistant>();
-    a.panels
-        .values_mut()
-        .for_each(|p| p.dismissed_banner = None);
     let stale: Vec<String> = a
         .instances
         .iter()
@@ -2008,10 +2005,15 @@ pub(crate) fn finish_probe(id: &str, status: Status, catalog: Catalog, cx: &mut 
             } else {
                 panel.instance.as_deref().or(default.as_deref())
             };
-            if selected == Some(id) && panel.checking_requested {
-                panel.checking_requested = false;
-                if failed {
+            if selected == Some(id) {
+                if !failed {
                     panel.dismissed_banner = None;
+                }
+                if panel.checking_requested {
+                    panel.checking_requested = false;
+                    if failed {
+                        panel.dismissed_banner = None;
+                    }
                 }
             }
             if panel

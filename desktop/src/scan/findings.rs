@@ -192,14 +192,22 @@ fn page_findings(
     findings
 }
 
-pub(super) fn uses_halves(mode: LayoutMode, page: &PageOverride, record: &PageRecord) -> bool {
+pub(crate) fn uses_halves(
+    mode: LayoutMode,
+    page: &PageOverride,
+    record: Option<&PageRecord>,
+    shown_split: bool,
+) -> bool {
     match page.layout_override {
         PageLayout::Single => false,
         PageLayout::Spread | PageLayout::KeepLeft | PageLayout::KeepRight => true,
         PageLayout::Auto => match mode {
             LayoutMode::ForceSingle => false,
             LayoutMode::ForceTwoPage => true,
-            LayoutMode::Auto => page.manual_split.is_some() || record.layout != Layout::Single,
+            LayoutMode::Auto => {
+                page.manual_split.is_some()
+                    || record.map_or(shown_split, |r| r.layout != Layout::Single)
+            }
         },
     }
 }
@@ -218,7 +226,7 @@ pub fn for_page(
         && let Some(record) = record
         && let Some(crop) = page.turned_crop()
     {
-        if uses_halves(options.layout_mode, page, record) {
+        if uses_halves(options.layout_mode, page, Some(record), false) {
             if page.waiting_for_fold() {
                 // A half turn exchanges left and right.
                 let half = if crop[1].is_some() {

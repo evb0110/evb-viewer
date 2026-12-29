@@ -1642,17 +1642,9 @@ impl Viewer {
     }
 
     /// A second view of this document for a split (`linkDocumentView`).
-    /// The new side starts without a side panel and with the whole page width
-    /// in view, leaving the original side unchanged.
     pub fn linked_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
         let mut seed = self.document_seed(false, cx)?;
         seed.notes.clear();
-        if let Some(view) = seed.view.as_mut() {
-            view.zoom = Zoom::FitWidth;
-            if let Some(sidebar) = view.sidebar.as_mut() {
-                sidebar.0 = false;
-            }
-        }
         Some(seed)
     }
 
@@ -1850,7 +1842,7 @@ impl Viewer {
             };
             let doc = owner.read(cx);
             (rev != document.revision || doc.changed_on_disk(&document.grant))
-                && !(doc.shows(&document.grant) && doc.matches_content(&document.grant, digests))
+                && !(doc.shows(&document.grant) && doc.matches_content(digests))
         });
         let mut replaced_all_key = None;
         if replaced {
@@ -3272,7 +3264,7 @@ impl Viewer {
         let pages = (panel == Panel::Pages).then(|| {
             self.sync_sidebar_numbering(window, cx);
             (
-                self.rail_element(column, cx),
+                self.rail_element(column, window, cx),
                 self.number_pages_footer(numbering_open, column, cx),
             )
         });
@@ -5882,7 +5874,7 @@ pub(super) mod tests {
                 let target = viewer.document.as_ref().map(|doc| doc.id);
                 viewer.dispatch(
                     Action::InsertPagesAfter,
-                    crate::shell::commands::Origin::Menu,
+                    crate::shell::commands::Origin::Platform,
                     target,
                     window,
                     cx,
