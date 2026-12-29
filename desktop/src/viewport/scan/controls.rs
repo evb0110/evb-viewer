@@ -119,7 +119,6 @@ impl DocOutputChoice {
 
 /// Settings-panel-private GPUI control entities owned by `controls.rs`.
 pub(super) struct ScanControlsUi {
-    pub(super) page_number: Entity<NumberField>,
     scroll: ScrollHandle,
     // Document controls
     pub(super) doc_output: Entity<Select<DocOutputChoice>>,
@@ -564,15 +563,6 @@ fn format_thickness(thickness: i8) -> String {
     }
 }
 
-/// Where the Document tab keeps a setting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Place {
-    Shown,
-    Advanced,
-    /// In Advanced, and only while pages are rebuilt as images.
-    AdvancedImages,
-}
-
 fn order_label(order: ReadingOrder) -> &'static str {
     match order {
         ReadingOrder::Auto => "scanCleanup.settings.automatic",
@@ -582,8 +572,8 @@ fn order_label(order: ReadingOrder) -> &'static str {
 }
 
 /// Every document setting that differs from its default, as the reader sees it
-/// (`resolveScanCleanupNonDefaultSettings`), and its place.
-fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)> {
+/// (`resolveScanCleanupNonDefaultSettings`).
+fn changed_settings(options: &Options, strings: &Strings) -> Vec<String> {
     let defaults = Options::default();
     // Each is called what its control is called.
     let item = |control, value: &str| {
@@ -613,7 +603,6 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)
         + usize::from(for_all_pages != defaults.page_override_defaults);
     [
         (
-            Place::Advanced,
             rotation != defaults.page_override_defaults.rotation_degrees,
             item(
                 "scanCleanup.settings.rotation",
@@ -624,7 +613,6 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)
             ),
         ),
         (
-            Place::Shown,
             options.layout_mode != defaults.layout_mode,
             item(
                 "scanCleanup.layout.label",
@@ -632,7 +620,6 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)
             ),
         ),
         (
-            Place::AdvancedImages,
             options.binarization != defaults.binarization,
             item(
                 "scanCleanup.advanced.binarization.label",
@@ -640,7 +627,6 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)
             ),
         ),
         (
-            Place::AdvancedImages,
             options.normalize_illumination != defaults.normalize_illumination,
             switch(
                 "scanCleanup.advanced.normalizeIllumination",
@@ -648,7 +634,6 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)
             ),
         ),
         (
-            Place::Shown,
             options.reading_order != defaults.reading_order,
             item(
                 "scanCleanup.layout.readingOrder",
@@ -656,7 +641,6 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)
             ),
         ),
         (
-            Place::AdvancedImages,
             options.thickness != defaults.thickness,
             item(
                 "scanCleanup.advanced.bwThreshold.label",
@@ -664,17 +648,14 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)
             ),
         ),
         (
-            Place::Advanced,
             options.crop != defaults.crop,
             switch("scanCleanup.crop.label", options.crop),
         ),
         (
-            Place::Advanced,
             options.match_page_size != defaults.match_page_size,
             switch("scanCleanup.pageSize.match", options.match_page_size),
         ),
         (
-            Place::Advanced,
             options.page_alignment != defaults.page_alignment,
             item(
                 "scanCleanup.settings.contentPlacement",
@@ -682,7 +663,6 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)
             ),
         ),
         (
-            Place::Shown,
             margins != defaults.margins_mm,
             strings
                 .text("scanCleanup.settingsBadges.items.marginsMm")
@@ -692,7 +672,6 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)
                 .replace("{bottom}", &strings.format_decimal(margins.bottom_mm, 1)),
         ),
         (
-            Place::AdvancedImages,
             options.despeckle_level != defaults.despeckle_level,
             item(
                 "scanCleanup.advanced.despeckle.label",
@@ -700,18 +679,15 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)
             ),
         ),
         (
-            Place::AdvancedImages,
             options.auto_dewarp != defaults.auto_dewarp
                 || options.auto_dewarp_depth != defaults.auto_dewarp_depth,
             switch("scanCleanup.advanced.autoDewarp", options.auto_dewarp),
         ),
         (
-            Place::AdvancedImages,
             options.skip_blank_pages != defaults.skip_blank_pages,
             switch("scanCleanup.crop.skipBlank", options.skip_blank_pages),
         ),
         (
-            Place::Shown,
             options.preserve_original_quality != defaults.preserve_original_quality
                 || options.output_mode != defaults.output_mode,
             item(
@@ -723,7 +699,6 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)
             ),
         ),
         (
-            Place::Shown,
             pages > 0,
             strings
                 .text("scanCleanup.settingsBadges.items.pageOverrides")
@@ -731,19 +706,8 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)
         ),
     ]
     .into_iter()
-    .filter_map(|(place, differs, text)| differs.then_some((place, text)))
+    .filter_map(|(differs, text)| differs.then_some(text))
     .collect()
-}
-
-/// "Changed: ..." for the closed Advanced line, so nothing changed is hidden
-/// without a word.
-fn changed_note(changed: &[String], strings: &Strings) -> Option<String> {
-    (!changed.is_empty()).then(|| {
-        fill(
-            strings.text("scanCleanup.settings.changed"),
-            &[("settings", changed.join(", "))],
-        )
-    })
 }
 
 fn doc_output_options(strings: &Strings) -> Vec<SelectOption<DocOutputChoice>> {
@@ -2025,22 +1989,7 @@ impl Viewer {
             ] {
                 subs.push(cx.subscribe(field, |_, _, _: &NumberChanged, cx| cx.notify()));
             }
-            let page_number = NumberField::new(
-                NumberFieldConfig::range(1., self.scan_page_count().into(), 1.),
-                Some(self.scan.page.into()),
-                strings.text("scanCleanup.pages.title"),
-                cx,
-            );
-            subs.push(cx.subscribe(
-                &page_number,
-                |viewer, _, NumberCommitted(value): &NumberCommitted, cx| {
-                    if let Some(page) = value {
-                        viewer.scan_page_to(*page as u32, cx);
-                    }
-                },
-            ));
             let ui = ScanControlsUi {
-                page_number,
                 scroll: ScrollHandle::new(),
                 doc_output,
                 doc_layout,
@@ -2116,21 +2065,10 @@ impl Viewer {
             }
         }
 
-        let total = self.scan_page_count();
         let Some(ui) = self.scan.controls_ui.as_mut() else {
             unreachable!("controls_ui initialized above");
         };
 
-        if ui.page_number.read(cx).config().max != Some(total.into()) {
-            ui.page_number.update(cx, |field, cx| {
-                field.set_config(NumberFieldConfig::range(1., total.into(), 1.), None, cx)
-            });
-        }
-        if ui.synced_page_key.0 != self.scan.page {
-            ui.page_number.update(cx, |field, cx| {
-                field.set_value(Some(self.scan.page.into()), None, cx)
-            });
-        }
         let lang_changed = ui.synced_language != lang;
         let next_doc_output = DocOutputChoice::from_options(&options);
         let doc_output_changed = ui.synced_doc_output != next_doc_output;
@@ -2437,26 +2375,6 @@ impl Viewer {
         }
     }
 
-    pub(super) fn scan_toggle_detection(&mut self, cx: &mut Context<Self>) {
-        if let Some(shared) = self.shared().cloned() {
-            let pages = self.scan_page_count();
-            shared.update(cx, |document, cx| {
-                if document
-                    .scan
-                    .detecting
-                    .as_ref()
-                    .is_some_and(|d| !d.stop.stopped())
-                {
-                    document.stop_scan_detection(cx);
-                } else {
-                    document.scan.retry();
-                    document.ensure_scan_detection(pages, cx);
-                }
-            });
-            cx.notify();
-        }
-    }
-
     pub(super) fn scan_start_run(&mut self, pages: Option<Vec<u32>>, cx: &mut Context<Self>) {
         self.scan_commit_active_numbers(cx);
         if self.scan_run_in_progress(cx) {
@@ -2711,6 +2629,7 @@ impl Viewer {
                     viewer_tab.update(cx, |viewer, cx| {
                         if viewer.scan.settings_tab != next {
                             viewer.scan_commit_active_numbers(cx);
+                            viewer.scan_close_zones();
                             viewer.scan.settings_tab = next;
                             viewer.scan.margin_boundary_visible = false;
                             cx.notify();
@@ -3467,7 +3386,7 @@ impl Viewer {
             );
         }
 
-        // --- 4. Footer: Advanced disclosure + conditional Reset to defaults ---
+        // --- 4. Document settings and reset ---
         let mut root = div()
             .flex()
             .flex_col()
@@ -3489,22 +3408,11 @@ impl Viewer {
                 .border_color(theme.border)
                 .gap(s(tokens::SPACE_3XL));
 
-            let changed: Vec<String> = changed_settings(options, strings)
-                .into_iter()
-                .filter(|(place, _)| match place {
-                    Place::Shown => false,
-                    Place::Advanced => true,
-                    Place::AdvancedImages => !lossless,
-                })
-                .map(|(_, text)| text)
-                .collect();
-            let mut disclosure = self
-                .scan_advanced(&changed, strings, cx)
-                .child(doc_rotation_row);
+            footer = footer.child(doc_rotation_row);
             if !lossless {
-                disclosure = disclosure.child(skip_blank);
+                footer = footer.child(skip_blank);
             }
-            disclosure = disclosure.child(crop_size);
+            footer = footer.child(crop_size);
 
             if !lossless {
                 let shown_thickness = handles.live_thickness.unwrap_or(options.thickness);
@@ -3514,7 +3422,7 @@ impl Viewer {
 
                 // Binarization
                 let binarization_note = t(binarization_description_key(options.binarization));
-                disclosure = disclosure.child(
+                footer = footer.child(
                     div()
                         .flex()
                         .flex_col()
@@ -3559,7 +3467,7 @@ impl Viewer {
                     )),
                     _ => None,
                 };
-                disclosure = disclosure.child(
+                footer = footer.child(
                     div()
                         .flex()
                         .flex_col()
@@ -3620,7 +3528,7 @@ impl Viewer {
                 );
 
                 // Despeckle
-                disclosure = disclosure.child(
+                footer = footer.child(
                     div()
                         .flex()
                         .flex_col()
@@ -3645,7 +3553,7 @@ impl Viewer {
                 );
 
                 // Normalize illumination
-                disclosure = disclosure.child(
+                footer = footer.child(
                     Checkbox::new(
                         "scan-doc-illumination",
                         CheckboxState::from(options.normalize_illumination),
@@ -3659,7 +3567,7 @@ impl Viewer {
                 );
 
                 // Auto dewarp + optional dewarp depth
-                disclosure = disclosure.child(
+                footer = footer.child(
                     Checkbox::new("scan-doc-dewarp", CheckboxState::from(options.auto_dewarp))
                         .label(t("scanCleanup.advanced.autoDewarp"))
                         .on_change(move |checked, _, cx| {
@@ -3685,7 +3593,7 @@ impl Viewer {
                     .placeholder(t("scanCleanup.advanced.autoDewarpDepthAutomatic"))
                     .compact()
                     .into_any_element();
-                    disclosure = disclosure.child(auto_value_row(
+                    footer = footer.child(auto_value_row(
                         "scan-doc-dewarp-depth",
                         t("scanCleanup.advanced.autoDewarpDepth"),
                         depth_state,
@@ -3702,7 +3610,6 @@ impl Viewer {
                     ));
                 }
             }
-            footer = footer.child(disclosure);
 
             if has_doc_overrides {
                 let pop_reset = handles.reset_doc_popover.clone();
@@ -3757,16 +3664,10 @@ impl Viewer {
                             .line_height(relative(tokens::LINE_HEIGHT_BODY))
                             .text_color(theme.muted)
                             .whitespace_normal()
-                            .child(
-                                t("scanCleanup.settings.changedFromDefaults").replace(
-                                    "{settings}",
-                                    &changed_settings(options, strings)
-                                        .into_iter()
-                                        .map(|(_, text)| text)
-                                        .collect::<Vec<_>>()
-                                        .join(", "),
-                                ),
-                            ),
+                            .child(t("scanCleanup.settings.changedFromDefaults").replace(
+                                "{settings}",
+                                &changed_settings(options, strings).join(", "),
+                            )),
                     )
                     .child(
                         div()
@@ -3851,34 +3752,6 @@ impl Viewer {
         root.into_any_element()
     }
 
-    /// The one Advanced section, on both tabs: settings that most scans never need. `changed`
-    /// names what in it differs from the defaults, and the closed line says so.
-    fn scan_advanced(
-        &self,
-        changed: &[String],
-        strings: &Strings,
-        cx: &mut Context<Self>,
-    ) -> Disclosure {
-        let viewer = cx.entity();
-        let disclosure = Disclosure::new(
-            "scan-advanced",
-            strings.text("scanCleanup.advanced.title").to_owned(),
-            self.scan.advanced_open,
-            move |open, _, cx| {
-                viewer.update(cx, |viewer, cx| {
-                    viewer.scan_commit_active_numbers(cx);
-                    viewer.scan.advanced_open = open;
-                    cx.notify();
-                });
-            },
-        )
-        .caret_side(CaretSide::Trailing);
-        match changed_note(changed, strings) {
-            Some(note) => disclosure.note(note),
-            None => disclosure,
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn scan_page_tab(
         &self,
@@ -3928,6 +3801,51 @@ impl Viewer {
             .w_full()
             .min_w_0()
             .gap(s(tokens::SPACE_10XL));
+        let exclude = cx.entity();
+        root = root.child(
+            Checkbox::new(
+                "scan-page-exclude",
+                if scope_overrides
+                    .iter()
+                    .any(|p| p.excluded != page_override.excluded)
+                {
+                    CheckboxState::Indeterminate
+                } else {
+                    CheckboxState::from(page_override.excluded)
+                },
+            )
+            .label(t("scanCleanup.pages.skip"))
+            .on_change(move |checked, _, cx| {
+                exclude.update(cx, |v, cx| v.scan_edit_scope(|p| p.excluded = checked, cx))
+            }),
+        );
+        if !lossless && !is_multi {
+            let zones = cx.entity();
+            root = root.child(panel_action_button(
+                "scan-preview-zone-toggle",
+                Some("scan-preview-zone-toggle"),
+                t("scanCleanup.zones.toggle"),
+                None,
+                None,
+                theme.raised.on,
+                theme.raised.on_hover,
+                theme.primary,
+                gpui::transparent_black(),
+                run_active || wait.is_some(),
+                move |_, _, cx| {
+                    zones.update(cx, |v, cx| {
+                        if v.scan.zone_editing {
+                            v.scan_close_zones();
+                        } else {
+                            v.scan.zone_editing = true;
+                        }
+                        cx.notify();
+                    })
+                },
+                theme,
+                scale,
+            ));
+        }
 
         // --- 1. Changed-here summary card with inline Reset Page ---
         let changed_fields = page_changed_fields(options, &scope_overrides, strings);
@@ -4257,7 +4175,6 @@ impl Viewer {
 
         // What only a few pages need: the same Advanced section as on the Document tab.
         let mut advanced: Vec<AnyElement> = Vec::new();
-        let mut advanced_changed = Vec::new();
 
         if !lossless {
             let skew_scope = resolve_mixed(scope_overrides.iter().map(|p| p.manual_skew_degrees));
@@ -4290,12 +4207,6 @@ impl Viewer {
                 .child(skew_entry)
                 .into_any_element();
 
-            if scope_overrides
-                .iter()
-                .any(|p| p.manual_skew_degrees != defaults.manual_skew_degrees)
-            {
-                advanced_changed.push(t("scanCleanup.settings.manualSkew"));
-            }
             advanced.push(auto_value_row(
                 "scan-page-skew",
                 t("scanCleanup.settings.manualSkew"),
@@ -4522,9 +4433,6 @@ impl Viewer {
             let ink_dewarp_hint =
                 !p_mixed && p_selected == Some(Alignment::Ink) && options.auto_dewarp && !lossless;
 
-            if p_overridden {
-                advanced_changed.push(label.clone());
-            }
             advanced.push(
                 div()
                     .flex()
@@ -4755,10 +4663,10 @@ impl Viewer {
                     .pt(s(tokens::SPACE_10XL))
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(
-                        self.scan_advanced(&advanced_changed, strings, cx)
-                            .children(advanced),
-                    ),
+                    .flex()
+                    .flex_col()
+                    .gap(s(tokens::SPACE_3XL))
+                    .children(advanced),
             );
         }
 
@@ -5055,6 +4963,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Entity<crate::field::Field> {
         self.toggle_scan(window, cx);
+        self.scan.advanced_open = true;
         let _ = self.ensure_scan_controls_ui(cx);
         self.scan
             .controls_ui
@@ -5114,23 +5023,20 @@ mod tests {
             assert!(
                 changed
                     .iter()
-                    .all(|(_, text)| !text.contains('{') && !text.contains("scanCleanup.")),
+                    .all(|text| !text.contains('{') && !text.contains("scanCleanup.")),
                 "{changed:?}"
             );
         }
         let changed = changed_settings(&options, &Strings::default());
         assert_eq!(
-            changed
-                .iter()
-                .map(|(place, text)| (*place, text.as_str()))
-                .collect::<Vec<_>>(),
+            changed,
             [
-                (Place::Advanced, "Rotation: 90°"),
-                (Place::AdvancedImages, "B&W ink: +2"),
-                (Place::Advanced, "Crop each page to its content is off"),
-                (Place::Shown, "Margins: L 7.5 / T 5 / R 5 / B 5 mm"),
-                (Place::Shown, "Output: Black and white"),
-                (Place::Shown, "Page overrides: 1"),
+                "Rotation: 90°",
+                "B&W ink: +2",
+                "Crop each page to its content is off",
+                "Margins: L 7.5 / T 5 / R 5 / B 5 mm",
+                "Output: Black and white",
+                "Page overrides: 1",
             ]
         );
     }
@@ -5281,6 +5187,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
+                viewer.scan.advanced_open = true;
                 viewer.scan.settings_tab = SettingsTab::Page;
                 viewer.scan_edit(|o| o.edit_page(1, |p| p.rotate_to(90)), cx);
                 let strings = cx.global::<Settings>().active.strings.clone();
@@ -5547,6 +5454,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
+                viewer.scan.advanced_open = true;
                 let _ = viewer.ensure_scan_controls_ui(cx);
             });
         });
@@ -5748,6 +5656,7 @@ mod tests {
             window.activate_window();
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
+                viewer.scan.advanced_open = true;
                 let _ = viewer.ensure_scan_controls_ui(cx);
             });
         });
@@ -5917,7 +5826,6 @@ mod tests {
                     turned: (2, 2),
                     rotation: 0,
                     outputs: Vec::new(),
-                    detected: true,
                     layout_known: true,
                     layout: Default::default(),
                 }));
@@ -5982,6 +5890,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |v, cx| {
                 v.toggle_scan(window, cx);
+                v.scan.advanced_open = true;
                 v.scan.settings_tab = SettingsTab::Page;
                 let _ = v.ensure_scan_controls_ui(cx);
             });
@@ -6154,7 +6063,12 @@ mod tests {
         use crate::scan::review::LoadState;
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-review-wait", cx);
         cx.simulate_resize(gpui::size(px(1280.), px(900.)));
-        cx.update(|window, cx| view.update(cx, |v, cx| v.toggle_scan(window, cx)));
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.toggle_scan(window, cx);
+                v.scan.advanced_open = true;
+            })
+        });
         cx.run_until_parked();
         crate::viewport::NO_LOADING_INDICATORS.set(true);
         for (step, state) in [
@@ -6178,7 +6092,7 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
             cx.run_until_parked();
-            assert!(cx.debug_bounds("scan-row-label-1").is_some());
+            assert!(cx.debug_bounds("scan-preview").is_some());
             if state == LoadState::Loading {
                 assert!(cx.debug_bounds("scan-review-wait").is_none());
                 crate::viewport::NO_LOADING_INDICATORS.set(false);
@@ -6193,13 +6107,11 @@ mod tests {
                 });
             }
             assert_eq!(cx.debug_bounds("scan-review-wait").is_some(), !ready);
-            for control in ["scan-doc-reading-order-2", "scan-page-exclude-1"] {
-                assert_eq!(
-                    cx.debug_bounds(control).is_some(),
-                    ready,
-                    "{state:?} {control}"
-                );
-            }
+            assert_eq!(
+                cx.debug_bounds("scan-doc-reading-order-2").is_some(),
+                ready,
+                "{state:?}"
+            );
             if state == LoadState::Failed {
                 let revision = |cx: &mut gpui::VisualTestContext| {
                     cx.read(|cx| {
@@ -6239,7 +6151,11 @@ mod tests {
                 assert_ne!(revision(cx), before);
             }
         }
-        for control in ["scan-doc-reading-order-2", "scan-page-exclude-1"] {
+        for control in [
+            "scan-doc-reading-order-2",
+            "scan-settings-tabs-1",
+            "scan-page-exclude",
+        ] {
             let pos = cx.debug_bounds(control).unwrap().center();
             cx.simulate_click(pos, gpui::Modifiers::none());
             cx.run_until_parked();
@@ -6260,7 +6176,12 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-notice", cx);
         cx.simulate_resize(gpui::size(px(1280.), px(900.)));
         cx.simulate_accessibility_activation();
-        cx.update(|window, cx| view.update(cx, |v, cx| v.toggle_scan(window, cx)));
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.toggle_scan(window, cx);
+                v.scan.advanced_open = true;
+            })
+        });
         cx.run_until_parked();
         let redraw = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
@@ -6331,86 +6252,6 @@ mod tests {
             assert!(cx.debug_bounds(content).is_none());
             assert!(cx.update(|window, _| focus.is_focused(window)));
         }
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn the_panel_keeps_rare_settings_in_advanced_and_says_what_changed_there(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-advanced", cx);
-        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
-        cx.update(|window, cx| view.update(cx, |v, cx| v.toggle_scan(window, cx)));
-        let redraw = |cx: &mut gpui::VisualTestContext| {
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-        };
-        redraw(cx);
-
-        // As opened: the reading order of the layout and the margins, nothing changed to speak of.
-        for shown in ["scan-doc-reading-order-0", "scan-doc-margins-label"] {
-            assert!(cx.debug_bounds(shown).is_some(), "{shown}");
-        }
-        assert!(cx.debug_bounds("scan-doc-rotation-control").is_none());
-        assert!(cx.debug_bounds("scan-advanced-note").is_none());
-
-        // A changed margin is in sight and needs no note. A changed rotation is not.
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.scan_edit(|o| o.margins_mm = Margins::all(9.0), cx)
-            });
-        });
-        redraw(cx);
-        assert!(cx.debug_bounds("scan-advanced-note").is_none());
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.scan_edit(|o| o.edit_all_pages(|p| p.rotate_to(90)), cx);
-            });
-        });
-        redraw(cx);
-        let note = cx.debug_bounds("scan-advanced-note").unwrap();
-        let trigger = cx.debug_bounds("scan-advanced-trigger").unwrap();
-        assert!(note.top() >= trigger.bottom());
-
-        // Open, the settings speak for themselves.
-        cx.simulate_click(trigger.center(), Modifiers::none());
-        redraw(cx);
-        assert!(cx.debug_bounds("scan-doc-rotation-control").is_some());
-        assert!(cx.debug_bounds("scan-advanced-note").is_none());
-
-        // A setting that lossless output does not use is not announced there.
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.scan.advanced_open = false;
-                v.scan_edit(
-                    |o| {
-                        o.edit_all_pages(|p| p.rotate_to(0));
-                        o.thickness = 2;
-                    },
-                    cx,
-                );
-            });
-        });
-        redraw(cx);
-        assert!(cx.debug_bounds("scan-advanced-note").is_some());
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.scan_edit(|o| o.preserve_original_quality = true, cx);
-            });
-        });
-        redraw(cx);
-        assert!(cx.debug_bounds("scan-advanced-note").is_none());
-
-        // The correction of one page stays in sight, with the section closed.
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.scan.settings_tab = SettingsTab::Page;
-                cx.notify();
-            });
-        });
-        redraw(cx);
-        assert!(cx.debug_bounds("scan-page-rotation-control").is_some());
-        assert!(cx.debug_bounds("scan-advanced-trigger").is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -6592,10 +6433,11 @@ mod tests {
         use crate::shell::catalog::{Strings, language};
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-narrow-fields", cx);
         // Give every target a real hit area without scrolling the body between clicks.
-        cx.simulate_resize(gpui::size(px(1600.), px(5200.)));
+        cx.simulate_resize(gpui::size(px(1600.), px(9000.)));
         cx.update(|window, cx| {
             view.update(cx, |v, cx| {
                 v.toggle_scan(window, cx);
+                v.scan.advanced_open = true;
                 v.scan_edit(
                     |o| {
                         o.layout_mode = LayoutMode::ForceTwoPage;
@@ -6692,6 +6534,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |v, cx| {
                 v.toggle_scan(window, cx);
+                v.scan.advanced_open = true;
                 v.scan.settings_width = super::super::SETTINGS_WIDTH_DEFAULT;
                 v.scan_edit(|o| o.margins_mm = Margins::all(20.0), cx);
             });
@@ -7292,7 +7135,10 @@ mod reset_tests {
             window_cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(1000.)));
             for opening in 0..2 {
                 window_cx.update(|window, cx| {
-                    view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx))
+                    view.update(cx, |viewer, cx| {
+                        viewer.toggle_scan(window, cx);
+                        viewer.scan.advanced_open = true;
+                    })
                 });
                 window_cx.run_until_parked();
                 window_cx.refresh().unwrap();

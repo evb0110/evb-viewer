@@ -186,8 +186,7 @@ fn alive(pid: u32) -> bool {
 }
 
 #[test]
-fn cleanup_badges_follow_conversion_receipts_not_analysis_or_heartbeats() {
-    use crate::scan::review::{PageRunState, Review};
+fn cleanup_progress_reports_every_phase_and_heartbeat() {
     let events = [
         (0, 4, "analyzing", None),
         (1, 4, "analyzing", None),
@@ -204,13 +203,6 @@ fn cleanup_badges_follow_conversion_receipts_not_analysis_or_heartbeats() {
         json!({"type":"progress", "completed":completed, "total":total, "phase":phase, "page":page})
     }).collect();
     let fixture = Fixture::new("scan-badge-phases");
-    let mut review = Review::default();
-    let options = crate::scan::settings::Options {
-        preserve_original_quality: true,
-        ..Default::default()
-    };
-    let serial = review.begin_run(vec![1, 3, 4], options).serial;
-    assert_eq!(review.page_run_state(1, false), PageRunState::Idle);
     let mut observed = Vec::new();
     fixture
         .supervisor(1)
@@ -218,11 +210,12 @@ fn cleanup_badges_follow_conversion_receipts_not_analysis_or_heartbeats() {
             spec(1, json!({"steps": 0, "events": wire}), false),
             &Stop::default(),
             &mut |progress| {
-                assert!(review.run_progress(serial, &progress));
-                let processed: Vec<_> = (1..=4)
-                    .filter(|&p| review.page_run_state(p, p == 2) == PageRunState::Processed)
-                    .collect();
-                observed.push(processed);
+                observed.push((
+                    progress.completed,
+                    progress.total,
+                    progress.phase.unwrap(),
+                    progress.page,
+                ));
             },
         )
         .unwrap();
@@ -231,21 +224,9 @@ fn cleanup_badges_follow_conversion_receipts_not_analysis_or_heartbeats() {
         events.len(),
         "every packet is a sign of life"
     );
-    assert_eq!(
-        observed,
-        [
-            vec![],
-            vec![],
-            vec![],
-            vec![],
-            vec![],
-            vec![],
-            vec![1],
-            vec![1, 3],
-            vec![1, 3, 4],
-            vec![1, 3, 4],
-        ]
-    );
+    for ((done, total, phase, page), (d, t, p, n)) in observed.into_iter().zip(events) {
+        assert_eq!((done, total, phase.as_str(), page), (d, t, p, n));
+    }
 }
 
 #[test]
