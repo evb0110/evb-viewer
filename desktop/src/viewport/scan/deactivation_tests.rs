@@ -1,5 +1,5 @@
 //! A drag whose release went to another window must not finish on a later click.
-use super::{preview::image_of, *};
+use super::*;
 use gpui::{Modifiers, MouseButton, VisualTestContext, point, size};
 
 const COMMITTED: Rect = Rect {
@@ -48,31 +48,23 @@ fn a_drag_left_by_the_window_keeps_the_committed_choice(cx: &mut gpui::TestAppCo
                 w: 1.0,
                 h: 1.0,
             };
-            let image = image_of(image::RgbaImage::new(400, 600), 0);
             let generation = viewer.shared().unwrap().read(cx).generation;
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                source: None,
                 key: Key {
                     page: 1,
                     settings: String::new(),
                     records: 0,
                     generation,
                 },
-                original: image.clone(),
                 turned: (400, 600),
                 rotation: 0,
                 outputs: vec![Shown {
                     half: Half::Full,
-                    image,
                     canvas_size: (400.0, 600.0),
                     mode: OutputMode::Color,
                     region: whole,
                     content: None,
-                    canvas_content: whole,
-                    fold_clip: (0.0, 0.0),
-                    margin_geometry: None,
                 }],
-                detected: true,
                 layout_known: true,
                 layout: Default::default(),
             }));

@@ -177,6 +177,144 @@ fn store_failure_key(error: &crate::engine::Error) -> &'static str {
 }
 
 impl SharedDocument {
+    /// The first visible pane with settled records starts work for all panes.
+    pub(crate) fn prepare_scan(
+        &mut self,
+        records: std::sync::Arc<job::Records>,
+        boxes: &[crate::layout::PageBox],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(edits) = self.edits.as_ref() else {
+            return;
+        };
+        if self.scan_views.is_empty()
+            || self.scan.loading()
+            || self.scan.run.is_some()
+            || self.scan.has_queued_run()
+            || self.scan.output.is_some()
+            || self.scan.preparation.as_ref().is_some_and(|p| {
+                p.matches(
+                    self.generation,
+                    edits.content(),
+                    &records,
+                    &self.scan.options,
+                )
+            })
+        {
+            return;
+        }
+        let Some((basis, lease)) = self.scan_basis() else {
+            return;
+        };
+        let Ok(supervisor) = jobs::app() else { return };
+        let profile = session::profile(cx);
+        let owner = self.key;
+        let output_edits = edits.output_edits(boxes.into());
+        let mut options = self.scan.options.clone();
+        let (book_tx, book) = std::sync::mpsc::channel();
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let stop = jobs::Stop::default();
+        let run = stop.run();
+        let correction = self
+            .scan
+            .correction
+            .take()
+            .filter(|&n| records.pages.len() > 1 && !options.page_ref(n).excluded);
+        self.scan.preparation = Some(review::Preparation {
+            stop: stop.clone(),
+            generation: self.generation,
+            content: edits.content(),
+            options: options.clone(),
+            records: records.clone(),
+            shown: None,
+            book: Some(book),
+        });
+        review::Review::measure_folds(&mut options, &records);
+        let place = self.work_lane(basis.file_revision.is_none());
+        files::run_detached(place, cx.background_executor(), move || {
+            let _hold = lease;
+            let temp = jobs::root();
+            let free = |path: &std::path::Path| {
+                crate::store::installed::available_space(path).unwrap_or(0)
+            };
+            let mut left = (free(profile.as_deref().unwrap_or(&temp)).min(free(&temp)) / 10)
+                .min(1 << 30)
+                .saturating_sub(65536);
+            let mut book_tx = Some(book_tx);
+            for page in correction.map(Some).into_iter().chain([None]) {
+                if stop.stopped() || left == 0 {
+                    break;
+                }
+                let selection = page.map(|n| [n]);
+                let Ok(mut cleaned) = job::convert(
+                    &supervisor,
+                    owner,
+                    job::Cleanup {
+                        storage: jobs::Storage::Browsing(profile.clone(), left),
+                        basis: &basis,
+                        output_edits: Some(&output_edits),
+                        options: &options,
+                        records: &records,
+                        pages: selection.as_ref().map(|p| p.as_slice()),
+                    },
+                    &stop,
+                    &mut |_| {},
+                ) else {
+                    continue;
+                };
+                let path = cleaned.output.path.clone();
+                let pages = std::mem::take(&mut cleaned.pages);
+                let size_review = cleaned.size_review.take();
+                let corrected = if page.is_some() {
+                    left = left.saturating_sub(path.metadata().map_or(left, |m| m.len() + 4096));
+                    Some(cleaned)
+                } else {
+                    if book_tx.take().unwrap().send(cleaned).is_err() {
+                        return;
+                    }
+                    None
+                };
+                if stop.stopped() {
+                    break;
+                }
+                if let Ok(opened) =
+                    crate::viewport::Opened::open(path, None, Default::default(), None)
+                {
+                    let _ = tx.unbounded_send(review::Proof {
+                        opened,
+                        pages,
+                        corrected,
+                        size_review,
+                    });
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(mut proof) = rx.next().await {
+                let _ = this.update(cx, |document, cx| {
+                    if let Some(active) = document
+                        .scan
+                        .preparation
+                        .as_mut()
+                        .filter(|p| p.stop.run() == run)
+                    {
+                        let size_review = proof.size_review.take();
+                        let generation = active.generation;
+                        active.shown = Some(proof);
+                        if let Some(review) = size_review {
+                            let signature = job::matched_size_signature(&document.scan.options);
+                            document
+                                .scan
+                                .record_matched_size_review(generation, signature, review);
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Starts cleanup of every page, or of `pages`, with the review's records. If detection has not
     /// finished for the current document bytes and choices yet, queues the cleanup and ensures
     /// detection runs so cleanup starts automatically once detection settles (PR-S04). Its output
@@ -288,6 +426,17 @@ impl SharedDocument {
                 .filter(|&p| !options.page(p).excluded)
                 .collect(),
         };
+        // Interrupt the lower-priority attempt before claiming its slot. The
+        // sender closes only after the worker releases the checkpoint lock.
+        let book = self.scan.preparation.as_mut().and_then(|p| {
+            if pages.is_none() && p.matches(basis.generation, edits.content(), &records, &options) {
+                p.stop.interrupt(true);
+                p.book.take()
+            } else {
+                p.stop.stop();
+                None
+            }
+        });
         review::Review::measure_folds(&mut options, &records);
         let partial = pages.is_some();
         let total = run_pages.len() as u32;
@@ -312,22 +461,37 @@ impl SharedDocument {
             let id = format!("finished-{}", crate::store::fsio::random_uuid());
             let action = json!({"id":id,"kind":"scan-convert","name":name,"revision":basis.file_revision,
                 "generation":generation,"copyOf":basis.copy_of,"partial":partial});
-            let cleaned = job::convert(
-                &supervisor,
-                owner,
-                job::Cleanup {
-                    profile: profile.map(|root| (root, action)),
-                    basis: &basis,
-                    output_edits: Some(&output_edits),
-                    options: &options,
-                    records: &records,
-                    pages: pages.as_deref(),
-                },
-                &stop,
-                &mut |update| {
-                    let _ = progress.unbounded_send(Ran::Progress(update));
-                },
-            );
+            let ready = book.and_then(|rx| rx.recv_timeout(Duration::from_secs(30)).ok());
+            let cleaned = if let Some(ready) = ready {
+                if stop.stopped() {
+                    Err(None)
+                } else if basis.file_revision.as_ref().is_some_and(|revision|
+                    crate::engine::file_revision(&basis.input).as_ref().ok() != Some(revision)) {
+                    Err(Some(crate::engine::Error::new("stale", "the scan changed")))
+                } else {
+                    if profile.is_some() && let Err(error) = ready.output.request_scan(&action) {
+                        crate::app_log::error(&format!("scan result receipt: {error}"));
+                    }
+                    Ok(ready)
+                }
+            } else {
+                job::convert(
+                    &supervisor,
+                    owner,
+                    job::Cleanup {
+                        storage: profile.map_or(jobs::Storage::Resume, |root| jobs::Storage::Result(root, action)),
+                        basis: &basis,
+                        output_edits: Some(&output_edits),
+                        options: &options,
+                        records: &records,
+                        pages: pages.as_deref(),
+                    },
+                    &stop,
+                    &mut |update| {
+                        let _ = progress.unbounded_send(Ran::Progress(update));
+                    },
+                )
+            };
             drop(lease);
             let result = match cleaned {
                 Ok(mut cleaned) => {
@@ -4759,7 +4923,7 @@ mod tests {
                         decision_basis: None,
                         text_axis_sideways: false,
                         suggested_keep_half: None,
-                        alternate_view: false,
+                        alternate_view: None,
                     }],
                 );
                 assert!(doc.finish_scan_detection(serial, Ok(records), cx));
@@ -4787,7 +4951,7 @@ mod tests {
             decision_basis: None,
             text_axis_sideways: false,
             suggested_keep_half: None,
-            alternate_view: false,
+            alternate_view: None,
         }
     }
 
@@ -5164,7 +5328,7 @@ mod tests {
                         decision_basis: None,
                         text_axis_sideways: false,
                         suggested_keep_half: None,
-                        alternate_view: false,
+                        alternate_view: None,
                     }],
                 );
                 assert!(doc.finish_scan_detection(second_serial, Ok(records), cx));
@@ -5271,7 +5435,7 @@ mod tests {
                         decision_basis: None,
                         text_axis_sideways: false,
                         suggested_keep_half: None,
-                        alternate_view: false,
+                        alternate_view: None,
                     }],
                 );
                 assert!(doc.finish_scan_detection(serial, Ok(records), cx));
@@ -5456,7 +5620,6 @@ mod tests {
                         options: &raw_opts,
                         records: None,
                         page: idx as u32 + 1,
-                        detail: None,
                     },
                     &jobs::Stop::default(),
                 )
@@ -5595,7 +5758,7 @@ mod tests {
                 .map(|p| p.image)
                 .collect::<Vec<_>>();
             let cleanup = job::Cleanup {
-                profile: None,
+                storage: jobs::Storage::Resume,
                 basis: &basis,
                 output_edits: None,
                 options: &options,

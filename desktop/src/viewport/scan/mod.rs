@@ -1,6 +1,6 @@
 //! The scan cleanup workspace (A22, `scan-cleanup`), after Electron's `ScanCleanupWorkspace.vue`: the
 //! document's choices beside its pages, the selected page's original with its content boxes, and the
-//! cleaned page as the engine previews it. The review it edits belongs to the shared document
+//! cleaned page in the finished PDF. The review it edits belongs to the shared document
 //! (`scan::review`), so closing the workspace keeps the choices and a finished detection.
 //!
 //! Keyboard focus walks the visible controls directly via Tab, Space and Enter; Control or Command
@@ -9,8 +9,7 @@
 //! Content boxes, the spread cutter, and zones are Tab stops too
 //! (`handles`): arrows move the focused one, and Escape goes back to the workspace.
 //!
-//! A preview shows the choices it was rendered with; while a newer one renders the older stays,
-//! marked as updating, and a preview of other choices, bytes or detection never replaces a newer one.
+//! The stage reads the source until a result for the current choices is ready.
 use super::Viewer;
 use crate::{
     ocr::session::fill,
@@ -22,11 +21,11 @@ use crate::{
         },
     },
     shell::{settings::Settings, theme::Theme},
-    ui::{self, Kept},
+    ui,
 };
 use gpui::{
-    AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent, KeyUpEvent, Pixels, Point,
-    RenderImage, Role, SharedString, Window, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent, KeyUpEvent, Pixels, Point, Role,
+    SharedString, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::{collections::BTreeSet, sync::Arc};
@@ -185,147 +184,30 @@ pub(super) struct Area {
     pub(super) h: f64,
 }
 
-/// One cleaned output of the shown preview.
+/// Source geometry for correction handles. Output sizes come from the PDF.
 pub(super) struct Shown {
     pub(super) half: Half,
-    /// Raw engine cleaned raster kept at its intrinsic pixels (never pre-shrunk onto canvas).
-    pub(super) image: Arc<RenderImage>,
-    /// Output page canvas size in canvas pixels (`canvasWidthPx` × `canvasHeightPx`).
     pub(super) canvas_size: (f32, f32),
     pub(super) mode: OutputMode,
-    /// Where this output's source lies on the turned page.
     pub(super) region: Area,
-    /// The box the engine measured or was given, relative to the page.
     pub(super) content: Option<Area>,
-    /// Where the cleaned raster sits on the output canvas (`0..1`, `x`/`y` may be negative when
-    /// intrinsic overflow extends past the canvas edge).
-    pub(super) canvas_content: Area,
-    /// `(left, right)` fractions of `canvas_content.w` excluded by spine fold clipping.
-    pub(super) fold_clip: (f64, f64),
-    pub(super) margin_geometry: Option<overlays::MarginGeometry>,
 }
 
-/// What a preview was rendered from: a newer key replaces it, an older never does.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct Key {
     pub(super) page: u32,
-    pub(super) settings: String,
-    /// The records it read, by identity: none while detection had none for these choices.
-    pub(super) records: usize,
     pub(super) generation: u64,
-}
-
-/// Cache key for the unturned raw original raster (R2.4, R24.1): binds the cached image to the
-/// real file `basis` (compared via `Basis::same_bytes` so a first-note private copy stays matched
-/// with its opened file revision), page, page view (`alternate_view`), and effective sampling
-/// policy (`high_dpi`) — every input `preview_raw` reads.
-#[derive(Clone, Debug)]
-pub(super) struct RawKey {
-    pub(super) basis: crate::scan::job::Basis,
-    pub(super) page: u32,
-    pub(super) alternate_view: bool,
-    pub(super) high_dpi: bool,
-}
-
-impl PartialEq for RawKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.basis.same_bytes(&other.basis)
-            && self.page == other.page
-            && self.alternate_view == other.alternate_view
-            && self.high_dpi == other.high_dpi
-    }
-}
-
-impl Eq for RawKey {}
-
-pub(super) type TurnedOriginals = Vec<(u16, Arc<RenderImage>)>;
-pub(super) type RawCandidates = (Option<Arc<RenderImage>>, TurnedOriginals);
-
-/// Identifies a high-DPI detail tile render over a retained base preview (PR-S12).
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(super) struct DetailKey {
-    pub(super) base: Key,
-    /// Quantized visible viewport `(x64, y64, w64, h64)` in 0..=64 per eligible half.
-    pub(super) viewports: Vec<(Half, (u16, u16, u16, u16))>,
-}
-
-/// A high-DPI detail tile painted over its retained base output (PR-S12).
-pub(super) struct DetailTile {
-    pub(super) half: Half,
-    /// Region within the output's cleaned content area (`0..1`).
-    pub(super) region: Area,
-    pub(super) image: Arc<RenderImage>,
+    pub(super) settings: String,
+    pub(super) records: usize,
 }
 
 pub(super) struct Rendered {
-    source: Option<RawKey>,
     pub(super) key: Key,
-    pub(super) original: Arc<RenderImage>,
-    /// The turned page's size in pixels of `original`.
     pub(super) turned: (u32, u32),
     pub(super) rotation: u16,
     pub(super) outputs: Vec<Shown>,
-    pub(super) detected: bool,
-    /// Its halves are final: from the records, chosen by hand, or clear from the page alone.
-    /// Otherwise only the whole document can tell whether this sheet is a spread.
     pub(super) layout_known: bool,
-    /// Layout choices that determined the regions of this picture.
     pub(super) layout: (LayoutMode, PageLayout, Option<crate::scan::settings::Split>),
-}
-
-/// Answer stored inside [`Workspace::preview`]: keeps the last rendered picture
-/// painted even when a later key fails, alongside the error for the current key.
-pub(super) struct ScanPreview {
-    pub(super) rendered: Option<Arc<Rendered>>,
-    pub(super) error: Option<String>,
-}
-
-impl Rendered {
-    /// Pixel bytes this preview keeps alive. An original shared with the raw
-    /// cache counts in both, so the two limits together are never exceeded.
-    fn bytes(&self) -> u64 {
-        self.outputs
-            .iter()
-            .map(|output| preview::image_bytes(&output.image))
-            .sum::<u64>()
-            + preview::image_bytes(&self.original)
-    }
-}
-
-/// LRU cache keyed by `K` and limited by the bytes of its values (most
-/// recently used at the back, PR-S13).
-pub(super) struct LruCache<K, V> {
-    pub(super) entries: Vec<(K, V, u64)>,
-}
-
-impl<K: PartialEq, V: Clone> LruCache<K, V> {
-    pub(super) fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-        }
-    }
-
-    pub(super) fn get(&mut self, key: &K) -> Option<V> {
-        let idx = self.entries.iter().position(|(k, ..)| k == key)?;
-        let entry = self.entries.remove(idx);
-        let value = entry.1.clone();
-        self.entries.push(entry);
-        Some(value)
-    }
-
-    /// Keeps `value` and drops the oldest others until all fit in `limit` bytes.
-    pub(super) fn insert(&mut self, key: K, value: V, bytes: u64, limit: u64) {
-        self.entries.retain(|(k, ..)| k != &key);
-        self.entries.push((key, value, bytes));
-        let mut held: u64 = self.entries.iter().map(|(.., bytes)| bytes).sum();
-        while held > limit && self.entries.len() > 1 {
-            held -= self.entries.remove(0).2;
-        }
-    }
-
-    pub(super) fn retain(&mut self, mut predicate: impl FnMut(&K) -> bool) {
-        self.entries.retain(|(k, ..)| predicate(k));
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -420,6 +302,12 @@ pub(super) enum SettingsTab {
     Page,
 }
 
+/// The same scan can be requested through two different PDF boxes at the
+/// same scale. Keep the MediaBox tiles separate from the reader's CropBox.
+pub(super) fn media_id(document: u64) -> u64 {
+    document | (1 << 62)
+}
+
 pub(super) struct Workspace {
     open: bool,
     focus: Option<FocusHandle>,
@@ -456,23 +344,14 @@ pub(super) struct Workspace {
     anchor: Option<u32>,
     /// Active scope for per-page controls.
     scope: EditScope,
-    /// Background-loaded scan preview keyed by `(Key, preview_retry)`.
-    pub(in crate::viewport) preview: Kept<(Key, u64), ScanPreview>,
-    /// Monotonic retry counter so clicking Retry asks `Kept` for a fresh render
-    /// while keeping the previously rendered frame painted.
-    preview_retry: u64,
-    /// Per-page raw and turned original cache keyed by `(file edition + sampling policy, rotation degrees)`
-    /// so every settings variant of a rotated page shares one turned `Arc<RenderImage>` (PR-S13, R2.4, R24.1, R24.2).
-    raw_cache: LruCache<(RawKey, u16), Arc<RenderImage>>,
-    /// Per-page rendered preview cache across page navigation & undo (PR-S13).
-    preview_cache: LruCache<Key, Arc<Rendered>>,
+    geometry: Option<Arc<Rendered>>,
+    pub(in crate::viewport) result: Option<preview::ResultReader>,
+    pub(in crate::viewport) demand: Vec<crate::tiles::TileKey>,
+    pub(in crate::viewport) media: Option<(u32, [f64; 4])>,
     /// Preview zoom factor (`1.0` = Fit, up to `4.0`) and normalized pan offset (PR-S12).
     zoom: f32,
     pan: (f32, f32),
     pan_slack: crate::layout::Slack,
-    /// Zoomed high-DPI detail tiles rendered over the retained base preview (PR-S12).
-    /// `Some(tiles)` when detail tiles landed; `None` when settled with no tiles or failure.
-    detail: Kept<DetailKey, Option<Vec<DetailTile>>>,
     drag: Option<Drag>,
     /// In-progress spread cutter drag on the Original view (PR-S07).
     cutter_drag: Option<CutterDrag>,
@@ -489,9 +368,6 @@ pub(super) struct Workspace {
     image: Option<Bounds<Pixels>>,
     /// The last `scan-layout` line written, so a frame that moved nothing writes none.
     logged: String,
-    /// The shown page's measured boxes from the current detection records, and the turn they were
-    /// measured at: the automatic box, whatever choices the shown preview was rendered with.
-    measured: Option<(u16, crate::scan::settings::PerHalf<Rect>)>,
     /// Why the last Clean up was refused.
     refused: Option<&'static str>,
     /// Monotonic counter identifying each refusal so a stale Dismiss cannot clear a newer one.
@@ -531,14 +407,13 @@ impl Default for Workspace {
             selected: SelectedPages::default(),
             anchor: None,
             scope: EditScope::Page,
-            preview: Kept::new(),
-            preview_retry: 0,
-            raw_cache: LruCache::new(),
-            preview_cache: LruCache::new(),
+            geometry: None,
+            result: None,
+            demand: Vec::new(),
+            media: None,
             zoom: PREVIEW_ZOOM_FIT,
             pan: (0.0, 0.0),
             pan_slack: Default::default(),
-            detail: Kept::new(),
             drag: None,
             cutter_drag: None,
             zone_mode: ZoneToolMode::Off,
@@ -549,7 +424,6 @@ impl Default for Workspace {
             output_bounds: Vec::new(),
             image: None,
             logged: String::new(),
-            measured: None,
             refused: None,
             refused_serial: 0,
             rail: ScanRail::default(),
@@ -562,13 +436,6 @@ impl Default for Workspace {
 }
 
 impl Workspace {
-    pub(super) fn holds_loading_original(&self, image: &Arc<RenderImage>) -> bool {
-        self.preview_ui
-            .loading_original
-            .as_ref()
-            .is_some_and(|held| Arc::ptr_eq(&held.image, image))
-    }
-
     pub(super) fn shown_rendered(&self) -> Option<&Arc<Rendered>> {
         self.drag
             .as_ref()
@@ -578,155 +445,12 @@ impl Workspace {
                     .as_ref()
                     .and_then(|drag| drag.source.as_ref())
             })
-            .or_else(|| self.preview.shown().and_then(|s| s.rendered.as_ref()))
+            .or(self.geometry.as_ref())
     }
 
+    #[cfg(test)]
     pub(super) fn set_shown_rendered(&mut self, rendered: Arc<Rendered>) {
-        let key = rendered.key.clone();
-        self.preview.set_ready(
-            (key, self.preview_retry),
-            ScanPreview {
-                rendered: Some(rendered),
-                error: None,
-            },
-        );
-    }
-
-    pub(super) fn shown_error(&self, page: u32, generation: Option<u64>) -> Option<String> {
-        self.preview.shown_entry().and_then(|((k, _), s)| {
-            (k.page == page && Some(k.generation) == generation)
-                .then(|| s.error.clone())
-                .flatten()
-        })
-    }
-
-    /// Retires any in-flight preview render so its late completion or failure cannot replace a
-    /// good shown/cached preview (§7 B6 Second review).
-    pub(super) fn retire_pending(&mut self) {
-        self.preview.cancel_pending();
-    }
-
-    pub(super) fn retire_detail(&mut self) {
-        self.detail.cancel_pending();
-    }
-
-    pub(super) fn clear_detail(&mut self) {
-        // Base preview changed or zoom returned to Fit: older detail tiles no longer apply.
-        self.detail.forget();
-    }
-
-    /// Looks up cached raw (`0°`) and already-turned (`90°`/`180°`/`270°`) originals for `raw_key`
-    /// without disturbing LRU order for angles not currently needed.
-    pub(super) fn raw_candidates(&mut self, raw_key: &RawKey) -> RawCandidates {
-        let unturned = self.raw_cache.get(&(raw_key.clone(), 0));
-        let turned = self
-            .raw_cache
-            .entries
-            .iter()
-            .filter(|((k, deg), ..)| k == raw_key && *deg != 0)
-            .map(|((_, deg), img, _)| (*deg, img.clone()))
-            .collect();
-        (unturned, turned)
-    }
-
-    /// Stores the unturned raw page (when present) and its turned variant (when rotated) under the
-    /// shared `raw_cache` byte limit.
-    pub(super) fn cache_original(
-        &mut self,
-        raw_key: RawKey,
-        raw: Option<Arc<RenderImage>>,
-        turned: &Arc<RenderImage>,
-        rotation: u16,
-        limit: u64,
-    ) {
-        if let Some(raw) = raw {
-            let bytes = preview::image_bytes(&raw);
-            self.raw_cache
-                .insert((raw_key.clone(), 0), raw, bytes, limit);
-        }
-        if rotation != 0 {
-            let bytes = preview::image_bytes(turned);
-            self.raw_cache
-                .insert((raw_key, rotation), turned.clone(), bytes, limit);
-        }
-    }
-
-    /// Empties rebuildable scan preview, raw original, and zoomed detail tile caches while keeping
-    /// the currently shown base preview intact. Returns the approximate unique pixel bytes freed.
-    /// With `keep_visible_detail` the zoomed high-DPI tiles of an open workspace stay, so a
-    /// pressured window keeps its sharp picture.
-    pub(super) fn clear_caches(
-        &mut self,
-        keep_visible_detail: bool,
-        registered: impl Fn(gpui::ImageId) -> bool,
-    ) -> u64 {
-        let retain_detail = keep_visible_detail && self.open;
-        let mut retained = std::collections::HashSet::new();
-        if let Some(shown) = self.shown_rendered() {
-            retained.insert(Arc::as_ptr(&shown.original) as usize);
-            for output in &shown.outputs {
-                retained.insert(Arc::as_ptr(&output.image) as usize);
-            }
-        }
-        if let Some(held) = &self.preview_ui.loading_original {
-            retained.insert(Arc::as_ptr(&held.image) as usize);
-        }
-        if retain_detail && let Some(Some(tiles)) = self.detail.shown() {
-            for tile in tiles {
-                retained.insert(Arc::as_ptr(&tile.image) as usize);
-            }
-        }
-        let mut seen = retained;
-        let mut freed = 0u64;
-        let mut count = |image: &Arc<RenderImage>| {
-            if !registered(image.id) && seen.insert(Arc::as_ptr(image) as usize) {
-                freed = freed.saturating_add(preview::image_bytes(image));
-            }
-        };
-        for (_, image, _) in &self.raw_cache.entries {
-            count(image);
-        }
-        for (_, rendered, _) in &self.preview_cache.entries {
-            count(&rendered.original);
-            for output in &rendered.outputs {
-                count(&output.image);
-            }
-        }
-        if !retain_detail && let Some(Some(tiles)) = self.detail.shown() {
-            for tile in tiles {
-                count(&tile.image);
-            }
-        }
-        self.raw_cache.entries.clear();
-        self.preview_cache.entries.clear();
-        self.toolbar_cache.clear();
-        if !retain_detail {
-            self.clear_detail();
-        }
-        freed
-    }
-
-    /// Satisfies `key` from `preview` or `preview_cache` when possible, retiring any in-flight
-    /// read so a late failure for an abandoned key never taints the good preview
-    /// (PR-S13, §7 B6 Second review). Returns `true` when no new render needs to be scheduled.
-    pub(super) fn satisfy_or_keep_preview(&mut self, key: &Key) -> bool {
-        if self
-            .preview
-            .shown_entry()
-            .is_some_and(|((k, _), s)| k == key && s.error.is_none())
-        {
-            self.retire_pending();
-            return true;
-        }
-        if let Some(cached) = self.preview_cache.get(key) {
-            self.clear_detail();
-            self.set_shown_rendered(cached);
-            return true;
-        }
-        self.preview.wanted_key().is_some_and(|(k, _)| k == key)
-            || self.preview.shown_entry().is_some_and(|((k, r), s)| {
-                k == key && *r == self.preview_retry && s.error.is_some()
-            })
+        self.geometry = Some(rendered);
     }
 }
 
@@ -794,7 +518,6 @@ impl Viewer {
             anchor: Some(page),
             ..Default::default()
         };
-        self.scan_sync_loading_original(cx);
         self.scan_refresh_preview(cx);
         let pages = self.pages().len() as u32;
         let view = cx.weak_entity();
@@ -808,8 +531,7 @@ impl Viewer {
 
     fn close_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.scan_commit_active_numbers(cx);
-        self.scan.retire_pending();
-        self.scan.retire_detail();
+        self.scan_release_result();
         if let Some(shared) = self.shared().cloned() {
             let view = cx.weak_entity();
             shared.update(cx, |document, cx| {
@@ -869,7 +591,6 @@ impl Viewer {
             anchor: Some(page),
             ..Default::default()
         };
-        self.scan_sync_loading_original(cx);
         self.scan_refresh_preview(cx);
         let pages = self.pages().len() as u32;
         let view = cx.weak_entity();
@@ -1023,7 +744,6 @@ impl Viewer {
         self.scan.image = None;
         self.scan.preview_ui.cleaned_cutter = None;
         self.scan.preview_ui.pan_drag = None;
-        self.scan.measured = None;
     }
 
     /// Whether a Scan Cleanup drag that edits document options is under way.
@@ -1112,9 +832,8 @@ impl Viewer {
                 self.scan.scope = EditScope::Page;
             }
         }
-        self.scan.retire_pending();
-        self.scan.clear_detail();
-        let _ = self.scan_clear_loading_original();
+        self.scan_release_result();
+        self.scan.geometry = None;
         self.scan_drop_gestures();
         self.record(json!({
             "event": "scan-pages-followed",
@@ -1416,7 +1135,6 @@ impl Viewer {
         }
         self.shared()?;
         self.scan_refresh_preview(cx);
-        self.scan_sync_loading_original(cx);
         let theme = Theme::new(cx.global::<Settings>().active.dark);
         let (page_list_w, settings_w) = self.scan_effective_panel_widths();
         self.scan.page_list_width = page_list_w;
@@ -1643,8 +1361,7 @@ mod tests {
         overlays::{MIN_BOX, clamp_split_x, zone_bounds_from_drag},
         preview::{
             PREVIEW_ZOOM_FIT, PREVIEW_ZOOM_MAX, PREVIEW_ZOOM_MIN, clamp_preview_pan,
-            clamp_preview_zoom, detail_area, detail_request_payload, detail_tile_geometry,
-            detail_viewports_needed, fit_with_shared_scale, image_of, placed, zoomed_bounds,
+            clamp_preview_zoom, fit_with_shared_scale, zoomed_bounds,
         },
         rail::{
             SCAN_RAIL_GAP, scan_rail_displayed_pages, scan_rail_exclude_targets,
@@ -1702,27 +1419,6 @@ mod tests {
         }
         .moved(-0.5, 2.0, half);
         assert_eq!((moved.x, moved.y), (0.5, 0.7));
-    }
-
-    #[test]
-    fn the_engine_box_lands_on_the_turned_page() {
-        let metadata = json!({"inputWidthPx": 1000.0, "inputHeightPx": 2000.0,
-            "sourceRegion": {"xPx": 1000.0, "yPx": 0.0, "widthPx": 1000.0, "heightPx": 1000.0},
-            "contentBox": {"xPx": 100.0, "yPx": 50.0, "widthPx": 800.0, "heightPx": 900.0}});
-        // Turned a quarter: the 1000 × 2000 input is a 2000 × 1000 page, this output its right half.
-        let (region, content) = placed(&metadata, 90).unwrap();
-        assert_eq!(
-            region,
-            Area {
-                x: 0.5,
-                y: 0.0,
-                w: 0.5,
-                h: 1.0
-            }
-        );
-        let content = content.unwrap();
-        assert!((content.x - 0.55).abs() < 1e-9 && (content.y - 0.05).abs() < 1e-9);
-        assert!((content.w - 0.4).abs() < 1e-9 && (content.h - 0.9).abs() < 1e-9);
     }
 
     #[test]
@@ -1840,190 +1536,8 @@ mod tests {
         assert!((area.h - 0.5).abs() < 1e-9);
     }
 
-    #[gpui::test]
-    fn returning_to_shown_or_cached_preview_retires_pending_and_ignores_late_failure(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-kept-retire", cx);
-        let key_a = Key {
-            page: 1,
-            settings: "{\"a\":1}".into(),
-            records: 1,
-            generation: 1,
-        };
-        let key_b = Key {
-            page: 1,
-            settings: "{\"a\":2}".into(),
-            records: 1,
-            generation: 1,
-        };
-        let key_c = Key {
-            page: 2,
-            settings: "{\"a\":1}".into(),
-            records: 1,
-            generation: 1,
-        };
-        let dummy = |key: &Key| {
-            Arc::new(Rendered {
-                source: None,
-                key: key.clone(),
-                original: image_of(image::RgbaImage::new(4, 4), 0),
-                turned: (4, 4),
-                rotation: 0,
-                outputs: Vec::new(),
-                detected: true,
-                layout_known: true,
-                layout: Default::default(),
-            })
-        };
-
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let ws = &mut viewer.scan;
-                ws.set_shown_rendered(dummy(&key_a));
-                ws.preview_cache
-                    .insert(key_a.clone(), dummy(&key_a), 64, 1024);
-
-                // User edits to key_b -> key_b becomes pending.
-                let stop_b = crate::jobs::Stop::default();
-                let cancel_b = stop_b.clone();
-                ws.preview.load_staged(
-                    (key_b.clone(), ws.preview_retry),
-                    Some(preview::SETTLE),
-                    Some(Box::new(move || cancel_b.stop())),
-                    cx,
-                    |v| Some(&mut v.scan.preview),
-                    |_, _, _| crate::ui::kept::Stage::Cancel,
-                    |(): ()| (),
-                    |_, _, _, _| None,
-                );
-                assert!(ws.satisfy_or_keep_preview(&key_b));
-                assert!(!stop_b.stopped());
-
-                // User undoes back to shown preview key_a -> pending key_b MUST be retired!
-                assert!(ws.satisfy_or_keep_preview(&key_a));
-                assert!(stop_b.stopped(), "pending preview must be stopped");
-                assert!(!ws.preview.is_waiting(), "pending preview must be cleared");
-
-                // Late failure from retired key_b MUST NOT land or replace good shown preview!
-                assert!(!ws.preview.land(
-                    (key_b.clone(), ws.preview_retry),
-                    ScanPreview {
-                        rendered: ws.shown_rendered().cloned(),
-                        error: Some("native".into()),
-                    },
-                ));
-                assert!(ws.shown_error(1, Some(1)).is_none());
-                assert_eq!(ws.shown_rendered().map(|s| &s.key), Some(&key_a));
-
-                // Now navigate to page 2 (pending) and return to cached page 1:
-                let stop_c = crate::jobs::Stop::default();
-                let cancel_c = stop_c.clone();
-                ws.set_shown_rendered(dummy(&key_c));
-                ws.preview.load_staged(
-                    (key_b.clone(), ws.preview_retry),
-                    Some(preview::SETTLE),
-                    Some(Box::new(move || cancel_c.stop())),
-                    cx,
-                    |v| Some(&mut v.scan.preview),
-                    |_, _, _| crate::ui::kept::Stage::Cancel,
-                    |(): ()| (),
-                    |_, _, _, _| None,
-                );
-                assert!(ws.satisfy_or_keep_preview(&key_a));
-                assert!(stop_c.stopped(), "returning to cached page retires pending");
-                assert_eq!(ws.shown_rendered().map(|s| &s.key), Some(&key_a));
-            });
-        });
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
     #[test]
-    fn lru_cache_evicts_oldest_and_drops_stale_generations() {
-        let mut cache = LruCache::new();
-        cache.insert((1u64, 1u32), "p1", 10, 20);
-        cache.insert((1u64, 2u32), "p2", 10, 20);
-        assert_eq!(cache.get(&(1, 1)), Some("p1")); // promotes (1, 1)
-        cache.insert((1u64, 3u32), "p3", 10, 20); // evicts (1, 2)
-        assert_eq!(cache.get(&(1, 2)), None);
-        assert_eq!(cache.get(&(1, 1)), Some("p1"));
-        // Asking for a page again counts it once.
-        cache.insert((1u64, 3u32), "p3", 10, 20);
-        assert_eq!(cache.get(&(1, 1)), Some("p1"));
-        // A page over the limit replaces all others and still stays itself.
-        cache.insert((1u64, 4u32), "p4", 30, 20);
-        assert_eq!(cache.entries.len(), 1);
-        assert_eq!(cache.get(&(1, 4)), Some("p4"));
-        cache.retain(|(gen_, _)| *gen_ == 2);
-        assert_eq!(cache.get(&(1, 4)), None);
-    }
-
-    #[test]
-    fn an_unturned_preview_shares_the_cached_original() {
-        let key = Key {
-            page: 1,
-            settings: String::new(),
-            records: 0,
-            generation: 0,
-        };
-        let mut page = image::RgbaImage::new(3, 2);
-        page.put_pixel(0, 0, image::Rgba([1, 2, 3, 255]));
-        let raw = image_of(page.clone(), 0);
-        let build = |degrees: u16| {
-            let turned =
-                preview::resolve_turned_original(&mut Vec::new(), Some(&raw), degrees).unwrap();
-            Rendered::from_turned_parts(
-                key.clone(),
-                turned,
-                degrees,
-                &json!({"rotationDegrees": degrees}),
-                Vec::new(),
-                true,
-            )
-        };
-        assert!(Arc::ptr_eq(&build(0).original, &raw));
-        for degrees in [90, 180, 270] {
-            let turned = build(degrees);
-            let expected = image_of(page.clone(), degrees);
-            assert_eq!(turned.original.size(0), expected.size(0));
-            assert_eq!(turned.original.as_bytes(0), expected.as_bytes(0));
-            assert_eq!(turned.bytes(), 3 * 2 * 4);
-        }
-    }
-
-    #[gpui::test]
-    fn a_hidden_scan_tab_keeps_only_the_shown_preview(cx: &mut gpui::TestAppContext) {
-        crate::viewport::tab::tests::with_reader(cx, |viewer, _, _| {
-            let key = Key {
-                page: 1,
-                settings: String::new(),
-                records: 0,
-                generation: 0,
-            };
-            let raw = image_of(image::RgbaImage::new(4, 4), 0);
-            let shown = Arc::new(Rendered::from_turned_parts(
-                key.clone(),
-                raw.clone(),
-                0,
-                &json!({}),
-                Vec::new(),
-                true,
-            ));
-            viewer.scan.set_shown_rendered(shown.clone());
-            viewer
-                .scan
-                .preview_cache
-                .insert(key, shown.clone(), 64, 1024);
-
-            viewer.set_pane_visible(false);
-
-            assert!(viewer.scan.preview_cache.entries.is_empty());
-            assert!(Arc::ptr_eq(viewer.scan.shown_rendered().unwrap(), &shown));
-        });
-    }
-
-    #[test]
-    fn preview_zoom_clamps_pan_and_requests_detail_by_device_pixels() {
+    fn preview_zoom_clamps_pan() {
         assert_eq!(clamp_preview_zoom(0.05), PREVIEW_ZOOM_MIN);
         assert_eq!(clamp_preview_zoom(0.75), 0.75);
         assert_eq!(clamp_preview_zoom(100.0), PREVIEW_ZOOM_MAX);
@@ -2037,118 +1551,6 @@ mod tests {
             half,
             Bounds::new(point(px(200.), px(200.)), size(px(200.), px(300.)))
         );
-
-        let shown = Shown {
-            half: Half::Full,
-            image: image_of(image::RgbaImage::new(600, 900), 0),
-            canvas_size: (600.0, 900.0),
-            mode: OutputMode::Bw,
-            region: Area {
-                x: 0.0,
-                y: 0.0,
-                w: 1.0,
-                h: 1.0,
-            },
-            content: None,
-            canvas_content: Area {
-                x: 0.0,
-                y: 0.0,
-                w: 1.0,
-                h: 1.0,
-            },
-            fold_clip: (0.0, 0.0),
-            margin_geometry: None,
-        };
-        let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(800.)));
-        let sheet = Bounds::new(point(px(150.), px(25.)), size(px(500.), px(750.)));
-        let outputs = [shown];
-        let bounds = [(Half::Full, sheet)];
-
-        // At scale 1, 500x750 device px fits inside 600x900 intrinsic px: no detail needed.
-        assert!(detail_viewports_needed(stage, 1.0, &outputs, &bounds).is_empty());
-
-        // At scale 2 (even at Fit!), 1000x1500 device px exceeds 600x900 intrinsic px: detail requested.
-        let at_2x = detail_viewports_needed(stage, 2.0, &outputs, &bounds);
-        assert_eq!(at_2x.len(), 1);
-        assert_eq!(at_2x[0].0, Half::Full);
-        assert_eq!(at_2x[0].1, (0, 0, 64, 64));
-
-        // Zoomed in past the stage: requests only the visible clipped slice.
-        let zoomed_sheet = Bounds::new(point(px(-200.), px(-200.)), size(px(1200.), px(1200.)));
-        let zoomed = detail_viewports_needed(stage, 1.0, &outputs, &[(Half::Full, zoomed_sheet)]);
-        assert_eq!(zoomed.len(), 1);
-        let (x64, y64, w64, h64) = zoomed[0].1;
-        assert!(x64 > 0 && y64 > 0 && w64 < 64 && h64 < 64);
-
-        // R2.3: centered 400% two-half spread requests distinct per-half inner strips and skips
-        // any half that is completely offscreen.
-        let make_half = |half| Shown {
-            half,
-            image: image_of(image::RgbaImage::new(375, 500), 0),
-            canvas_size: (375.0, 500.0),
-            mode: OutputMode::Grayscale,
-            region: Area {
-                x: 0.0,
-                y: 0.0,
-                w: 1.0,
-                h: 1.0,
-            },
-            content: None,
-            canvas_content: Area {
-                x: 0.0,
-                y: 0.0,
-                w: 1.0,
-                h: 1.0,
-            },
-            fold_clip: (0.0, 0.0),
-            margin_geometry: None,
-        };
-        let spread = [make_half(Half::Left), make_half(Half::Right)];
-        let spread_stage = Bounds::new(point(px(0.), px(0.)), size(px(750.), px(500.)));
-        let (_, _, zoomed_halves) = preview::fit_cleaned_spread(
-            spread_stage,
-            &[(375.0, 500.0), (375.0, 500.0)],
-            4.0,
-            (0.0, 0.0),
-        );
-        let spread_detail = detail_viewports_needed(
-            spread_stage,
-            1.0,
-            &spread,
-            &[
-                (Half::Left, zoomed_halves[0]),
-                (Half::Right, zoomed_halves[1]),
-            ],
-        );
-        assert_eq!(spread_detail.len(), 2);
-        let left_q = spread_detail.iter().find(|d| d.0 == Half::Left).unwrap().1;
-        let right_q = spread_detail.iter().find(|d| d.0 == Half::Right).unwrap().1;
-        assert!(
-            left_q.0 >= 44 && left_q.0 + left_q.2 == 64,
-            "left half must request its inner right strip, got {left_q:?}"
-        );
-        assert!(
-            right_q.0 == 0 && right_q.2 <= 20,
-            "right half must request its inner left strip, got {right_q:?}"
-        );
-        // Panned far left so right half is completely offscreen: only left half is requested.
-        let offscreen = detail_viewports_needed(
-            spread_stage,
-            1.0,
-            &spread,
-            &[
-                (
-                    Half::Left,
-                    Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(1000.))),
-                ),
-                (
-                    Half::Right,
-                    Bounds::new(point(px(1200.), px(0.)), size(px(1000.), px(1000.))),
-                ),
-            ],
-        );
-        assert_eq!(offscreen.len(), 1);
-        assert_eq!(offscreen[0].0, Half::Left);
     }
 
     #[test]
@@ -2189,7 +1591,7 @@ mod tests {
             decision_basis: None,
             text_axis_sideways: false,
             suggested_keep_half: None,
-            alternate_view: false,
+            alternate_view: None,
         };
         assert_eq!(
             scan_rail_row_summary(
@@ -2425,13 +1827,13 @@ mod tests {
             cx.update(|_, cx| {
                 view.update(cx, |viewer, cx| {
                     viewer.shared().unwrap().clone().update(cx, |document, _| {
-                        document.scan.options = Options::default();
-                        document
-                            .scan
-                            .options
-                            .edit_page(1, |page| page.layout_override = PageLayout::Spread);
+                        document.scan.edit(|options| {
+                            *options = Options::default();
+                            options.edit_page(1, |page| page.layout_override = PageLayout::Spread);
+                        });
                         document.scan.load_state = state;
                     });
+                    viewer.scan_refresh_preview(cx);
                     viewer.scan.image = Some(Bounds::new(
                         point(px(100.), px(50.)),
                         size(px(400.), px(300.)),
@@ -2636,6 +2038,7 @@ mod tests {
             SettingsTab::Document
         );
 
+        super::foot_tests::checked(&view, &dir, cx, &[]);
         super::foot_tests::preview(&view, cx);
         // 2. Preview compare toggle (Original | Cleaned) and zoom buttons without header shift.
         let zoom_in = cx.debug_bounds("scan-zoomin").unwrap();
@@ -2695,32 +2098,6 @@ mod tests {
     }
 
     #[test]
-    fn a_whole_page_detail_render_covers_the_page() {
-        // What the engine returns for a page with a manual zone.
-        let whole = json!({"outputWidthPx": 900, "outputHeightPx": 1200});
-        assert_eq!(
-            detail_area(&whole),
-            Some(Area {
-                x: 0.0,
-                y: 0.0,
-                w: 1.0,
-                h: 1.0
-            })
-        );
-        let tile = json!({"outputWidthPx": 900, "outputHeightPx": 1200,
-            "renderRegion": {"xPx": 225, "yPx": 300, "widthPx": 450, "heightPx": 600}});
-        assert_eq!(
-            detail_area(&tile),
-            Some(Area {
-                x: 0.25,
-                y: 0.25,
-                w: 0.5,
-                h: 0.5
-            })
-        );
-    }
-
-    #[test]
     fn fit_with_shared_scale_aligns_spread_halves_to_one_scale() {
         let slot_left = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(800.)));
         let slot_right = Bounds::new(point(px(408.), px(0.)), size(px(400.), px(800.)));
@@ -2741,81 +2118,6 @@ mod tests {
         let b = fit_with_shared_scale(slot_right, unequal[1].0, unequal[1].1, &unequal);
         let ratio = f32::from(a.size.height) / f32::from(b.size.height);
         assert!((ratio - 0.8).abs() < 0.001, "ratio={ratio}");
-    }
-
-    #[test]
-    fn detail_tile_geometry_aligns_to_matched_canvas_and_clips_to_fold() {
-        let metadata = json!({
-            "half": "right",
-            "outputMode": "bw",
-            "inputWidthPx": 1600,
-            "inputHeightPx": 1000,
-            "sourceRegion": {"xPx": 800, "yPx": 0, "widthPx": 800, "heightPx": 1000},
-            "outputWidthPx": 800,
-            "outputHeightPx": 1000,
-            "intrinsicRasterWidthPx": 800,
-            "intrinsicRasterHeightPx": 1000,
-            "canvasWidthPx": 600,
-            "canvasHeightPx": 800,
-            "matchedCanvasContentWidthPx": 500,
-            "matchedCanvasContentHeightPx": 700,
-            "placementOffsetXPx": 50,
-            "placementOffsetYPx": 40,
-            "matchedCanvasIntrinsicOverflowLeftPx": 20,
-            "matchedCanvasIntrinsicOverflowTopPx": 10,
-            "foldClipLeftPx": 25,
-            "foldClipRightPx": 50,
-        });
-        let raw = image_of(image::RgbaImage::new(1600, 1000), 0);
-        let out_img = image::RgbaImage::from_pixel(800, 1000, image::Rgba([255, 255, 255, 255]));
-        let rendered = Rendered::from_turned_parts(
-            Key {
-                page: 1,
-                settings: String::new(),
-                records: 0,
-                generation: 0,
-            },
-            raw.clone(),
-            0,
-            &json!({"rotationDegrees": 0}),
-            vec![job::PreviewOutput {
-                metadata,
-                image: out_img,
-            }],
-            true,
-        );
-        let shown = &rendered.outputs[0];
-        // Base image keeps the engine's intrinsic 800x1000 pixels (not pre-shrunk to 600x800 canvas).
-        let raw_px = shown.image.size(0);
-        assert_eq!((raw_px.width.0, raw_px.height.0), (800, 1000));
-        assert_eq!(shown.canvas_size, (600.0, 800.0));
-        // Left = 50 - 20 = 30 on 600 canvas (0.05); top = 40 - 10 = 30 on 800 canvas (0.0375).
-        assert!((shown.canvas_content.x - 30.0 / 600.0).abs() < 1e-6);
-        assert!((shown.canvas_content.y - 30.0 / 800.0).abs() < 1e-6);
-        assert!((shown.canvas_content.w - 500.0 / 600.0).abs() < 1e-6);
-        assert!((shown.canvas_content.h - 700.0 / 800.0).abs() < 1e-6);
-        assert!((shown.fold_clip.0 - 25.0 / 500.0).abs() < 1e-6);
-        assert!((shown.fold_clip.1 - 50.0 / 500.0).abs() < 1e-6);
-
-        let fitted = Bounds::new(point(px(100.), px(50.)), size(px(600.), px(800.)));
-        let region = Area {
-            x: 0.0,
-            y: 0.0,
-            w: 1.0,
-            h: 1.0,
-        };
-        let (tile, clip) =
-            detail_tile_geometry(fitted, shown.canvas_content, shown.fold_clip, region);
-        // Placed tile sits at (100 + 30, 50 + 30) with size (500, 700).
-        assert!((f32::from(tile.origin.x) - 130.0).abs() < 0.01);
-        assert!((f32::from(tile.origin.y) - 80.0).abs() < 0.01);
-        assert!((f32::from(tile.size.width) - 500.0).abs() < 0.01);
-        assert!((f32::from(tile.size.height) - 700.0).abs() < 0.01);
-        // Fold clip trims 25px on left (130+25=155) and 50px on right (130+500-50=580 -> width 425).
-        assert!((f32::from(clip.origin.x) - 155.0).abs() < 0.01);
-        assert!((f32::from(clip.size.width) - 425.0).abs() < 0.01);
-        assert!((f32::from(clip.origin.y) - 50.0).abs() < 0.01);
-        assert!((f32::from(clip.size.height) - 800.0).abs() < 0.01);
     }
 
     #[gpui::test]
@@ -2841,51 +2143,30 @@ mod tests {
                     h: 1.0,
                 };
                 let shown = Rendered {
-                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
                         records: 0,
                         generation: 0,
                     },
-                    original: image_of(image::RgbaImage::new(4, 4), 0),
                     turned: (4, 4),
                     rotation: 0,
                     outputs: vec![
                         Shown {
                             half: Half::Left,
-                            image: image_of(image::RgbaImage::new(4, 4), 0),
                             canvas_size: (4.0, 4.0),
                             mode: OutputMode::Bw,
                             region: narrowed_left,
                             content: None,
-                            canvas_content: Area {
-                                x: 0.0,
-                                y: 0.0,
-                                w: 1.0,
-                                h: 1.0,
-                            },
-                            fold_clip: (0.0, 0.0),
-                            margin_geometry: None,
                         },
                         Shown {
                             half: Half::Right,
-                            image: image_of(image::RgbaImage::new(4, 4), 0),
                             canvas_size: (4.0, 4.0),
                             mode: OutputMode::Bw,
                             region: narrowed_right,
                             content: None,
-                            canvas_content: Area {
-                                x: 0.0,
-                                y: 0.0,
-                                w: 1.0,
-                                h: 1.0,
-                            },
-                            fold_clip: (0.0, 0.0),
-                            margin_geometry: None,
                         },
                     ],
-                    detected: true,
                     layout_known: true,
                     layout: Default::default(),
                 };
@@ -2961,7 +2242,7 @@ mod tests {
                     decision_basis: None,
                     text_axis_sideways: false,
                     suggested_keep_half: None,
-                    alternate_view: false,
+                    alternate_view: None,
                 };
                 let pages = vec![
                     page_record(1, false),
@@ -3026,6 +2307,7 @@ mod tests {
                     },
                     cx,
                 );
+                viewer.scan_refresh_preview(cx);
                 viewer.scan.image = Some(Bounds::new(
                     point(px(100.), px(50.)),
                     size(px(400.), px(300.)),
@@ -3069,6 +2351,7 @@ mod tests {
                     |o| o.edit_page(1, |p| p.layout_override = PageLayout::Spread),
                     cx,
                 );
+                viewer.scan_refresh_preview(cx);
                 // Set up painted Original geometry (400px wide, cutter at x = 200).
                 let orig_bounds = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(300.)));
                 viewer.scan.image = Some(orig_bounds);
@@ -3199,257 +2482,6 @@ mod tests {
         assert_eq!(orig_line.top, orig.top());
         assert_eq!(orig_line.bottom, orig.bottom());
         assert!(!orig_line.hit_test(stage, point(orig_line.x, orig.bottom() + px(2.0))));
-    }
-
-    #[gpui::test]
-    fn detail_request_does_not_repeat_for_the_same_view(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-detail-dedup", cx);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.toggle_scan(window, cx);
-                let key = Key {
-                    page: 1,
-                    settings: String::new(),
-                    records: 0,
-                    generation: 0,
-                };
-                let shown = Arc::new(Rendered {
-                    source: None,
-                    key: key.clone(),
-                    original: image_of(image::RgbaImage::new(800, 1000), 0),
-                    turned: (800, 1000),
-                    rotation: 0,
-                    outputs: vec![Shown {
-                        half: Half::Full,
-                        image: image_of(image::RgbaImage::new(600, 900), 0),
-                        canvas_size: (600.0, 900.0),
-                        mode: OutputMode::Bw,
-                        region: Area {
-                            x: 0.0,
-                            y: 0.0,
-                            w: 1.0,
-                            h: 1.0,
-                        },
-                        content: None,
-                        canvas_content: Area {
-                            x: 0.0,
-                            y: 0.0,
-                            w: 1.0,
-                            h: 1.0,
-                        },
-                        fold_clip: (0.0, 0.0),
-                        margin_geometry: None,
-                    }],
-                    detected: true,
-                    layout_known: true,
-                    layout: Default::default(),
-                });
-                viewer.scan.set_shown_rendered(shown);
-                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
-                let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(800.)));
-                let sheet = Bounds::new(point(px(150.), px(25.)), size(px(500.), px(750.)));
-                viewer.scan.preview_ui.stage_bounds = Some(stage);
-                viewer.scan.preview_ui.stage_scale_factor = 2.0;
-                viewer.scan.output_bounds = vec![(Half::Full, sheet)];
-
-                // First call schedules one detail request at Fit on scale 2.
-                viewer.scan_refresh_detail(cx);
-                let first_key = viewer
-                    .scan
-                    .detail
-                    .wanted_key()
-                    .expect("detail request scheduled at scale 2")
-                    .clone();
-                assert_eq!(first_key.viewports, vec![(Half::Full, (0, 0, 64, 64))]);
-
-                // Second call for the exact same view must not cancel or repeat it.
-                viewer.scan_refresh_detail(cx);
-                assert_eq!(viewer.scan.detail.wanted_key(), Some(&first_key));
-
-                // Once shown for that key, refreshing again must not schedule another request.
-                viewer
-                    .scan
-                    .detail
-                    .set_ready(first_key.clone(), Some(Vec::new()));
-                viewer.scan_refresh_detail(cx);
-                assert!(!viewer.scan.detail.is_waiting());
-
-                // At scale 1 (500x750 <= 600x900), detail tiles are no longer needed and clear.
-                viewer.scan.preview_ui.stage_scale_factor = 1.0;
-                viewer.scan_refresh_detail(cx);
-                assert!(!viewer.scan.detail.is_waiting());
-                assert!(viewer.scan.detail.shown().is_none());
-            });
-        });
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn minus_zooms_out_from_fit_down_to_25_percent_and_reset_returns_to_fit(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (dir, view, cx) =
-            crate::viewport::tab::tests::uneditable_tab("scan-zoom-below-fit", cx);
-        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
-        cx.simulate_resize(size(px(1280.), px(800.)));
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        assert!((view.read_with(cx, |v, _| v.scan.zoom) - PREVIEW_ZOOM_FIT).abs() < 0.001);
-        let zoom_out = cx.debug_bounds("scan-zoomout").unwrap();
-        let zoom_reset = cx.debug_bounds("scan-zoomreset").unwrap();
-
-        let mut expected = PREVIEW_ZOOM_FIT;
-        for _ in 0..12 {
-            expected = step_preview_zoom(expected, -1);
-            cx.simulate_click(zoom_out.center(), Modifiers::none());
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            assert!(
-                (view.read_with(cx, |v, _| v.scan.zoom) - expected).abs() < 0.001,
-                "expected zoom {expected}, got {}",
-                view.read_with(cx, |v, _| v.scan.zoom)
-            );
-        }
-        assert!((view.read_with(cx, |v, _| v.scan.zoom) - PREVIEW_ZOOM_MIN).abs() < 0.001);
-        cx.simulate_click(zoom_reset.center(), Modifiers::none());
-        cx.run_until_parked();
-        assert!((view.read_with(cx, |v, _| v.scan.zoom) - PREVIEW_ZOOM_FIT).abs() < 0.001);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn detail_request_payload_includes_known_output_mode_for_mixed_pages() {
-        let make_rendered = |mode: OutputMode| Rendered {
-            source: None,
-            key: Key {
-                page: 1,
-                settings: String::new(),
-                records: 0,
-                generation: 0,
-            },
-            original: image_of(image::RgbaImage::new(600, 600), 0),
-            turned: (600, 600),
-            rotation: 0,
-            outputs: vec![Shown {
-                half: Half::Full,
-                image: image_of(image::RgbaImage::new(300, 300), 0),
-                canvas_size: (300.0, 300.0),
-                mode,
-                region: Area {
-                    x: 0.0,
-                    y: 0.0,
-                    w: 1.0,
-                    h: 1.0,
-                },
-                content: None,
-                canvas_content: Area {
-                    x: 0.0,
-                    y: 0.0,
-                    w: 1.0,
-                    h: 1.0,
-                },
-                fold_clip: (0.0, 0.0),
-                margin_geometry: None,
-            }],
-            detected: true,
-            layout_known: true,
-            layout: Default::default(),
-        };
-        let needed = [(
-            Half::Full,
-            (24, 24, 16, 16),
-            Area {
-                x: 0.375,
-                y: 0.375,
-                w: 0.25,
-                h: 0.25,
-            },
-        )];
-        let mut mixed_opts = Options::default();
-        mixed_opts.edit_page(1, |p| p.output_mode_override = Some(OutputMode::Mixed));
-        let req_override = detail_request_payload(
-            &make_rendered(OutputMode::Mixed),
-            &mixed_opts,
-            None,
-            &needed,
-        );
-        assert_eq!(req_override["outputMode"], "mixed");
-        assert!(req_override["viewports"]["full"].is_object());
-
-        // Auto mode with a Mixed rendered output also sends outputMode = "mixed".
-        let req_auto = detail_request_payload(
-            &make_rendered(OutputMode::Mixed),
-            &Options::default(),
-            Some(OutputMode::Bw),
-            &needed,
-        );
-        assert_eq!(req_auto["outputMode"], "mixed");
-
-        // Regular B&W sends "bw".
-        let req_bw = detail_request_payload(
-            &make_rendered(OutputMode::Bw),
-            &Options::default(),
-            Some(OutputMode::Bw),
-            &needed,
-        );
-        assert_eq!(req_bw["outputMode"], "bw");
-    }
-
-    #[gpui::test]
-    fn trackpad_zoom_uses_real_delta_and_letterboxed_pan_tracks_pointer_1_to_1(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use gpui::{ScrollDelta, ScrollEvent, TouchPhase};
-
-        let (dir, view, cx) =
-            crate::viewport::tab::tests::uneditable_tab("scan-zoom-pan-ratio", cx);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.toggle_scan(window, cx);
-
-                // A2: twelve 1-pixel trackpad packets with platform modifier must zoom modestly
-                // (~105%), never slamming straight to 400%.
-                let packet = ScrollEvent {
-                    position: point(px(300.), px(300.)),
-                    delta: ScrollDelta::Pixels(point(px(0.), px(1.0))),
-                    modifiers: Modifiers {
-                        platform: true,
-                        ..Default::default()
-                    },
-                    touch_phase: TouchPhase::Moved,
-                    ..Default::default()
-                };
-                for _ in 0..12 {
-                    viewer.scan_scroll(&packet, cx);
-                }
-                assert!(
-                    viewer.scan.zoom > 1.03 && viewer.scan.zoom < 1.08,
-                    "12x 1px packets should zoom gently, got {}",
-                    viewer.scan.zoom
-                );
-
-                // A3 / R2.7: letterboxed 200x600 fitted sheet inside a 600x600 stage at 2x zoom:
-                // dragging 50 px horizontally must shift the drawn sheet by 50 px (1:1).
-                let stage = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(600.)));
-                let fitted = preview::fit(stage, 200.0, 600.0);
-                assert!((f32::from(fitted.size.width) - 200.0).abs() < 0.01);
-                viewer.scan_set_zoom(2.0, cx);
-                viewer.scan.preview_ui.stage_bounds = Some(stage);
-                viewer.scan.preview_ui.fitted = Some(fitted);
-
-                let before = zoomed_bounds(fitted, viewer.scan.zoom, viewer.scan.pan);
-                viewer.scan_start_pan(point(px(300.), px(300.)), cx);
-                assert!(viewer.scan_move_pan(point(px(350.), px(300.)), cx));
-                let after = zoomed_bounds(fitted, viewer.scan.zoom, viewer.scan.pan);
-                let moved_x = f32::from(after.origin.x - before.origin.x);
-                assert!(
-                    (moved_x - 50.0).abs() < 0.5,
-                    "expected 50px pointer drag to move sheet 50px, moved {moved_x}px"
-                );
-            });
-        });
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -3702,22 +2734,18 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
-                let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
                 let fitted = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(600.)));
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
                         records: 0,
                         generation: 0,
                     },
-                    original: img.clone(),
                     turned: (200, 300),
                     rotation: 0,
                     outputs: vec![Shown {
                         half: Half::Full,
-                        image: img,
                         canvas_size: (400.0, 600.0),
                         mode: OutputMode::Bw,
                         region: Area {
@@ -3732,16 +2760,7 @@ mod tests {
                             w: 0.8,
                             h: 0.8,
                         }),
-                        canvas_content: Area {
-                            x: 0.1,
-                            y: 0.1,
-                            w: 0.8,
-                            h: 0.8,
-                        },
-                        fold_clip: (0.0, 0.0),
-                        margin_geometry: None,
                     }],
-                    detected: true,
                     layout_known: true,
                     layout: Default::default(),
                 }));
@@ -3967,22 +2986,6 @@ mod tests {
             window.activate_window();
             view.update(cx, |v, cx| {
                 v.toggle_scan(window, cx);
-                v.scan.set_shown_rendered(Arc::new(Rendered {
-                    source: None,
-                    key: Key {
-                        page: 1,
-                        settings: String::new(),
-                        records: 0,
-                        generation: 0,
-                    },
-                    original: image_of(image::RgbaImage::new(200, 300), 0),
-                    turned: (200, 300),
-                    rotation: 0,
-                    outputs: vec![],
-                    detected: true,
-                    layout_known: true,
-                    layout: (LayoutMode::Auto, PageLayout::Auto, None),
-                }));
                 v.scan.preview_view_mode = PreviewViewMode::Original;
                 v.scan.zone_editing = true;
                 v.scan.zone_mode = ZoneToolMode::Picture;
@@ -4028,56 +3031,10 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-keys", cx);
         cx.simulate_accessibility_activation();
         cx.simulate_resize(size(px(1440.), px(900.)));
-        let half = |half, x: f64| Shown {
-            half,
-            image: preview::image_of(image::RgbaImage::new(100, 300), 0),
-            canvas_size: (100.0, 300.0),
-            mode: OutputMode::Bw,
-            region: Area {
-                x,
-                y: 0.0,
-                w: 0.5,
-                h: 1.0,
-            },
-            content: Some(Area {
-                x: x + 0.05,
-                y: 0.1,
-                w: 0.4,
-                h: 0.8,
-            }),
-            canvas_content: Area {
-                x: 0.1,
-                y: 0.1,
-                w: 0.8,
-                h: 0.8,
-            },
-            fold_clip: (0.0, 0.0),
-            margin_geometry: None,
-        };
-        let show_spread = |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
-            let split = viewer.scan_options(cx).page(1).manual_split;
-            viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                source: None,
-                key: Key {
-                    page: 1,
-                    settings: String::new(),
-                    records: 0,
-                    generation: 0,
-                },
-                original: preview::image_of(image::RgbaImage::new(200, 300), 0),
-                turned: (200, 300),
-                rotation: 0,
-                outputs: vec![half(Half::Left, 0.0), half(Half::Right, 0.5)],
-                detected: true,
-                layout_known: true,
-                layout: (LayoutMode::Auto, PageLayout::Auto, split),
-            }));
-        };
         cx.update(|window, cx| {
             window.activate_window();
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
-                show_spread(viewer, cx);
                 viewer.scan.preview_view_mode = PreviewViewMode::Original;
                 viewer.scan.zone_editing = true;
                 viewer.scan.zone_mode = ZoneToolMode::Picture;
@@ -4085,6 +3042,14 @@ mod tests {
                     |o| {
                         o.crop = true;
                         o.edit_page(1, |p| {
+                            p.layout_override = PageLayout::Spread;
+                            p.manual_content_boxes.left = Some(Rect {
+                                rotation_degrees: 0,
+                                x_normalized: 0.05,
+                                y_normalized: 0.1,
+                                width_normalized: 0.4,
+                                height_normalized: 0.8,
+                            });
                             p.manual_zones
                                 .picture
                                 .push(crate::scan::settings::PictureZone {
@@ -4168,7 +3133,7 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.scan_close_zones();
-                show_spread(viewer, cx);
+                cx.notify();
             })
         });
         cx.run_until_parked();
@@ -4185,7 +3150,7 @@ mod tests {
         tab_to(&edge, cx);
         cx.simulate_keystrokes("right down");
         let area = *page(cx).manual_content_boxes.get(Half::Left).unwrap();
-        near(area.width_normalized, 0.405);
+        near(area.width_normalized, 0.4 + 0.01 * 0.46);
         near(area.height_normalized, 0.8);
 
         // On the cleaned pages the cut goes the way it moves on screen, also right to left.
@@ -4198,21 +3163,21 @@ mod tests {
                 );
             });
         });
-        cx.run_until_parked();
+        super::foot_tests::checked(&view, &dir, cx, &[]);
+        super::foot_tests::preview(&view, cx);
         tab_to(&cutter, cx);
-        cx.simulate_keystrokes("right");
-        near(page(cx).manual_split.unwrap().x_normalized, 0.45);
         let offered = cx.read(|cx| {
             let handles = &view.read(cx).scan.handles;
             handles.iter().filter(|handle| handle.is_box()).count()
         });
         assert_eq!(offered, 0, "the result has no crop handles");
+        cx.simulate_keystrokes("right");
+        near(page(cx).manual_split.unwrap().x_normalized, 0.45);
 
         // A zoomed preview scrolls to the handle that gets the keyboard.
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.scan.preview_view_mode = PreviewViewMode::Original;
-                show_spread(viewer, cx);
                 viewer.scan_set_zoom(4.0, cx);
             });
         });
@@ -4404,9 +3369,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn rotation_mismatch_blocks_zone_drawing_and_missing_source_settles_to_retryable_error(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn rotation_mismatch_blocks_zone_drawing(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("scan-rot-missing-rawkey", cx);
         cx.update(|window, cx| {
@@ -4415,20 +3378,16 @@ mod tests {
                 viewer.scan.preview_view_mode = PreviewViewMode::Original;
                 viewer.scan.zone_editing = true;
                 viewer.scan.zone_mode = ZoneToolMode::Picture;
-                let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
                         records: 0,
                         generation: 0,
                     },
-                    original: img,
                     turned: (200, 300),
                     rotation: 0,
                     outputs: Vec::new(),
-                    detected: true,
                     layout_known: true,
                     layout: Default::default(),
                 }));
@@ -4459,80 +3418,6 @@ mod tests {
                         .picture
                         .is_empty()
                 );
-
-                // R2.4 + R24.1: RawKey separates file editions and Color/Grayscale vs B&W/Auto.
-                let basis_v1 = crate::scan::job::Basis {
-                    input: std::path::PathBuf::from("/tmp/book.pdf"),
-                    file_revision: Some("rev-1".to_owned()),
-                    copy_of: None,
-                    generation: 1,
-                };
-                let basis_v2 = crate::scan::job::Basis {
-                    file_revision: Some("rev-2".to_owned()),
-                    ..basis_v1.clone()
-                };
-                let opts_color = Options {
-                    output_mode: OutputMode::Color,
-                    ..Default::default()
-                };
-                let opts_gray = Options {
-                    output_mode: OutputMode::Grayscale,
-                    ..Default::default()
-                };
-                let opts_bw = Options {
-                    output_mode: OutputMode::Bw,
-                    ..Default::default()
-                };
-                let opts_auto = Options {
-                    output_mode: OutputMode::Auto,
-                    ..Default::default()
-                };
-
-                let k_color_v1 = preview::raw_cache_key(&basis_v1, &opts_color, None, 1);
-                let k_gray_v1 = preview::raw_cache_key(&basis_v1, &opts_gray, None, 1);
-                let k_bw_v1 = preview::raw_cache_key(&basis_v1, &opts_bw, None, 1);
-                let k_auto_v1 = preview::raw_cache_key(&basis_v1, &opts_auto, None, 1);
-                let k_color_v2 = preview::raw_cache_key(&basis_v2, &opts_color, None, 1);
-
-                assert_eq!(
-                    k_color_v1, k_gray_v1,
-                    "Color and Grayscale share display raw DPI"
-                );
-                assert_ne!(
-                    k_color_v1, k_bw_v1,
-                    "B&W must not reuse coarser Color raw image"
-                );
-                assert_ne!(
-                    k_color_v1, k_auto_v1,
-                    "Auto must not reuse coarser Color raw image"
-                );
-                assert_ne!(
-                    k_color_v1, k_color_v2,
-                    "External file replacement must not reuse stale raw image"
-                );
-
-                // R2.6: Missing source (`scan_basis() == None` on uneditable_tab) must settle
-                // `pending` to a retryable `failed` state rather than staying stuck loading.
-                // Test setup: clear preview before verifying missing-source fallback.
-                viewer.scan.preview.forget();
-                viewer.scan_refresh_preview(cx);
-                assert!(viewer.scan.preview.is_waiting());
-            });
-        });
-        cx.background_executor
-            .advance_clock(preview::SETTLE + std::time::Duration::from_millis(20));
-        cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                assert!(
-                    !viewer.scan.preview.is_waiting(),
-                    "missing source must clear pending instead of endless loading"
-                );
-                assert_eq!(
-                    viewer.scan.shown_error(1, Some(0)).as_deref(),
-                    Some("missing-source"),
-                    "missing source must settle as retryable failure"
-                );
             });
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -4547,10 +3432,8 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
-                let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
                 let make_half = |half: Half, rx: f64| Shown {
                     half,
-                    image: img.clone(),
                     canvas_size: (200.0, 300.0),
                     mode: OutputMode::Bw,
                     region: Area {
@@ -4565,14 +3448,6 @@ mod tests {
                         w: 0.4,
                         h: 0.8,
                     }),
-                    canvas_content: Area {
-                        x: 0.1,
-                        y: 0.1,
-                        w: 0.8,
-                        h: 0.8,
-                    },
-                    fold_clip: (0.0, 0.0),
-                    margin_geometry: None,
                 };
                 let outputs = vec![make_half(Half::Left, 0.0), make_half(Half::Right, 0.5)];
                 assert_eq!(
@@ -4591,18 +3466,15 @@ mod tests {
                 );
 
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
                         records: 0,
                         generation: 0,
                     },
-                    original: img,
                     turned: (400, 300),
                     rotation: 0,
                     outputs,
-                    detected: true,
                     layout_known: true,
                     layout: Default::default(),
                 }));
@@ -4867,7 +3739,7 @@ mod tests {
                                     decision_basis: None,
                                     text_axis_sideways: false,
                                     suggested_keep_half: None,
-                                    alternate_view: false,
+                                    alternate_view: None,
                                 }],
                             ))
                         ));
@@ -5029,7 +3901,7 @@ mod tests {
                                 decision_basis: None,
                                 text_axis_sideways: false,
                                 suggested_keep_half: None,
-                                alternate_view: false,
+                                alternate_view: None,
                             }],
                         ))
                     ));
@@ -5372,30 +4244,22 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-undecided", cx);
         cx.simulate_resize(size(px(1440.), px(900.)));
         let whole = |page, settings: &str, generation, layout_known| {
-            let img = preview::image_of(image::RgbaImage::new(300, 200), 0);
             Arc::new(Rendered {
-                source: None,
                 key: Key {
                     page,
                     settings: settings.to_owned(),
                     records: 0,
                     generation,
                 },
-                original: img.clone(),
                 turned: (300, 200),
                 rotation: 0,
                 outputs: vec![Shown {
                     half: Half::Full,
-                    image: img,
                     canvas_size: (300.0, 200.0),
                     mode: OutputMode::Bw,
                     region: Area::PAGE,
                     content: Some(Area::PAGE),
-                    canvas_content: Area::PAGE,
-                    fold_clip: (0.0, 0.0),
-                    margin_geometry: None,
                 }],
-                detected: false,
                 layout_known,
                 layout: Default::default(),
             })
@@ -5464,12 +4328,12 @@ mod tests {
             });
         });
 
-        // A page that is clear by itself is shown cleaned while the others are still read.
+        // Even a decided page stays on the source until the result PDF is ready.
         show(true, cx);
         let (detecting, cleaned, _) = stage(cx);
-        assert!(!detecting && cleaned);
+        assert!(detecting && !cleaned);
 
-        // Detection that ends without records leaves the page's own answer, not a wait for ever.
+        // After a stopped check the reader can still browse the source.
         show(false, cx);
         assert!(stage(cx).0);
         cx.update(|window, cx| {
@@ -5483,7 +4347,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         let (detecting, cleaned, _) = stage(cx);
-        assert!(!detecting && cleaned);
+        assert!(detecting && !cleaned);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -5494,21 +4358,17 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
                 let generation = viewer.shared().map(|s| s.read(cx).generation).unwrap_or(0);
-                let img = preview::image_of(image::RgbaImage::new(200, 300), 90);
                 viewer.scan_edit(|o| o.edit_page(1, |p| p.rotate_to(90)), cx);
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
                         records: 0,
                         generation,
                     },
-                    original: img,
                     turned: (300, 200),
                     rotation: 90,
                     outputs: Vec::new(),
-                    detected: true,
                     layout_known: true,
                     layout: Default::default(),
                 }));
@@ -5636,69 +4496,16 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
-                let generation = viewer.shared().map(|s| s.read(cx).generation).unwrap_or(0);
-                let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
-                let settings = viewer.scan_options(cx).engine_settings().to_string();
-                let key1 = Key {
-                    page: 1,
-                    settings: settings.clone(),
-                    records: 0,
-                    generation,
-                };
-                let key2 = Key {
-                    page: 2,
-                    settings,
-                    records: 0,
-                    generation,
-                };
-                let make = |key: Key| {
-                    Arc::new(Rendered {
-                        source: None,
-                        key,
-                        original: img.clone(),
-                        turned: (200, 300),
-                        rotation: 0,
-                        outputs: vec![Shown {
-                            half: Half::Full,
-                            image: img.clone(),
-                            canvas_size: (400.0, 600.0),
-                            mode: OutputMode::Bw,
-                            region: Area {
-                                x: 0.0,
-                                y: 0.0,
-                                w: 1.0,
-                                h: 1.0,
-                            },
-                            content: None,
-                            canvas_content: Area {
-                                x: 0.0,
-                                y: 0.0,
-                                w: 1.0,
-                                h: 1.0,
-                            },
-                            fold_clip: (0.0, 0.0),
-                            margin_geometry: None,
-                        }],
-                        detected: true,
-                        layout_known: true,
-                        layout: Default::default(),
-                    })
-                };
-                let r1 = make(key1.clone());
-                let r2 = make(key2.clone());
-                viewer.scan.preview_cache.insert(key1, r1.clone(), 64, 1024);
-                viewer.scan.preview_cache.insert(key2, r2, 64, 1024);
-                viewer.scan.set_shown_rendered(r1);
             });
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let selectors = ["scan-toolbar", "scan-preview-stage", "scan-stage-controls"];
-        // Page turn (uncached/pending -> settles via cache or error while keeping retained frame).
+        // Turning pages leaves the stage and controls in place.
         let frames_page = crate::ui::kept::assert_stable_across_frames_with_clock(
             cx,
             &selectors,
-            Some(preview::SETTLE + std::time::Duration::from_millis(40)),
+            Some(std::time::Duration::from_millis(40)),
             |cx| {
                 cx.update(|_, cx| {
                     view.update(cx, |viewer, cx| {
@@ -5713,11 +4520,11 @@ mod tests {
             "expected scan preview header and stage across page turn: {frames_page:?}"
         );
 
-        // Setting change (triggers debounced background read): retained frame stays painted on every frame.
+        // The controls stay in place when settings change too.
         let frames_setting = crate::ui::kept::assert_stable_across_frames_with_clock(
             cx,
             &selectors,
-            Some(preview::SETTLE + std::time::Duration::from_millis(40)),
+            Some(std::time::Duration::from_millis(40)),
             |cx| {
                 cx.update(|_, cx| {
                     view.update(cx, |viewer, cx| {
@@ -5823,30 +4630,22 @@ mod tests {
                 viewer.toggle_scan(window, cx);
                 let generation = viewer.shared().unwrap().read(cx).generation;
                 let settings = viewer.scan_options(cx).engine_settings().to_string();
-                let img = preview::image_of(image::RgbaImage::new(300, 200), 0);
                 let shown = Arc::new(Rendered {
-                    source: None,
                     key: Key {
                         page: 1,
                         settings,
                         records: 0,
                         generation,
                     },
-                    original: img.clone(),
                     turned: (300, 200),
                     rotation: 0,
                     outputs: vec![Shown {
                         half: Half::Full,
-                        image: img,
                         canvas_size: (300.0, 200.0),
                         mode: OutputMode::Bw,
                         region: Area::PAGE,
                         content: Some(Area::PAGE),
-                        canvas_content: Area::PAGE,
-                        fold_clip: (0.0, 0.0),
-                        margin_geometry: None,
                     }],
-                    detected: true,
                     layout_known: true,
                     layout: Default::default(),
                 });
@@ -6159,227 +4958,5 @@ mod tests {
         assert_eq!(a.3, 0);
 
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn rotated_previews_share_one_turned_original_across_settings_variants_and_stay_pixel_equal() {
-        let mut page = image::RgbaImage::new(15, 10);
-        for (x, y, pixel) in page.enumerate_pixels_mut() {
-            *pixel = image::Rgba([(x * 13) as u8, (y * 23) as u8, ((x + y) * 7) as u8, 255]);
-        }
-        let raw = preview::image_of(page.clone(), 0);
-        let raw_key = RawKey {
-            basis: crate::scan::job::Basis {
-                generation: 1,
-                input: std::path::PathBuf::from("synthetic.pdf"),
-                file_revision: Some("rev-1".to_owned()),
-                copy_of: None,
-            },
-            page: 1,
-            alternate_view: false,
-            high_dpi: true,
-        };
-        let limit = 1024 * 1024 * 64;
-
-        for degrees in [0u16, 90, 180, 270] {
-            let mut ws = Workspace::default();
-            let expected = preview::image_of(page.clone(), degrees);
-            let mut variants = Vec::new();
-            for variant in 0..10 {
-                let (cached_raw, mut cached_turned) = ws.raw_candidates(&raw_key);
-                let (source_raw, turned) = match preview::resolve_turned_original(
-                    &mut cached_turned,
-                    cached_raw.as_ref(),
-                    degrees,
-                ) {
-                    Some(turned) => (cached_raw, turned),
-                    None => {
-                        let turned =
-                            preview::resolve_turned_original(&mut Vec::new(), Some(&raw), degrees)
-                                .expect("rotated from raw");
-                        (Some(raw.clone()), turned)
-                    }
-                };
-                ws.cache_original(raw_key.clone(), source_raw, &turned, degrees, limit);
-                let key = Key {
-                    page: 1,
-                    settings: format!("variant-{variant}"),
-                    records: 0,
-                    generation: 1,
-                };
-                let built = Arc::new(Rendered::from_turned_parts(
-                    key.clone(),
-                    turned,
-                    degrees,
-                    &json!({"rotationDegrees": degrees}),
-                    Vec::new(),
-                    true,
-                ));
-                ws.preview_cache
-                    .insert(key, built.clone(), built.bytes(), limit);
-                variants.push(built);
-            }
-            let mut unique_ptrs = std::collections::HashSet::new();
-            let mut unique_bytes = 0u64;
-            for built in &variants {
-                assert!(
-                    Arc::ptr_eq(&built.original, &variants[0].original),
-                    "settings variants at {degrees}° must share one turned original Arc"
-                );
-                assert_eq!(built.original.size(0), expected.size(0));
-                assert_eq!(built.original.as_bytes(0), expected.as_bytes(0));
-                if unique_ptrs.insert(Arc::as_ptr(&built.original) as usize) {
-                    unique_bytes += preview::image_bytes(&built.original);
-                }
-            }
-            assert_eq!(unique_ptrs.len(), 1);
-            assert_eq!(unique_bytes, preview::image_bytes(&expected));
-        }
-
-        // Both frames of a cold request must fit one rotated image even
-        // before the window can offer a cache hit to the next request.
-        let mut turns = Vec::new();
-        let mut frame =
-            |degrees| preview::resolve_turned_original(&mut turns, Some(&raw), degrees).unwrap();
-        let early = frame(90);
-        let finished = frame(90);
-        assert_eq!(early.id, finished.id);
-        let corrected = frame(270);
-        assert_ne!(early.id, corrected.id);
-        assert_eq!(
-            corrected.as_bytes(0),
-            preview::image_of(page.clone(), 270).as_bytes(0)
-        );
-
-        // Bounded eviction: when a single page's turned original exceeds half the byte limit,
-        // inserting the turned variant evicts the older unturned entry rather than growing past limit.
-        let mut bounded = Workspace::default();
-        let entry_bytes = preview::image_bytes(&raw);
-        let turned90 = preview::resolve_turned_original(&mut Vec::new(), Some(&raw), 90).unwrap();
-        bounded.cache_original(
-            raw_key.clone(),
-            Some(raw.clone()),
-            &turned90,
-            90,
-            entry_bytes,
-        );
-        assert_eq!(bounded.raw_cache.entries.len(), 1);
-        assert_eq!(bounded.raw_cache.entries[0].0.1, 90);
-        // Next settings variant at 90° still hits the cached turned original without needing raw.
-        let (cached_raw, mut cached_turned) = bounded.raw_candidates(&raw_key);
-        assert!(cached_raw.is_none());
-        let reused = preview::resolve_turned_original(&mut cached_turned, None, 90).unwrap();
-        assert!(Arc::ptr_eq(&reused, &turned90));
-    }
-
-    #[gpui::test]
-    fn free_rebuildable_caches_clears_scan_caches_and_detail_tiles(cx: &mut gpui::TestAppContext) {
-        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
-            let raw_shown = preview::image_of(image::RgbaImage::new(10, 10), 0);
-            let raw_extra = preview::image_of(image::RgbaImage::new(20, 10), 0);
-            let detail_img = preview::image_of(image::RgbaImage::new(30, 10), 0);
-            let shown_key = Key {
-                page: 1,
-                settings: "shown".to_owned(),
-                records: 0,
-                generation: 1,
-            };
-            let extra_key = Key {
-                page: 2,
-                settings: "extra".to_owned(),
-                records: 0,
-                generation: 1,
-            };
-            let raw_key = |page| RawKey {
-                basis: crate::scan::job::Basis {
-                    generation: 1,
-                    input: std::path::PathBuf::from("sample.pdf"),
-                    file_revision: Some("rev-1".to_owned()),
-                    copy_of: None,
-                },
-                page,
-                alternate_view: false,
-                high_dpi: false,
-            };
-            let shown = Arc::new(Rendered::from_turned_parts(
-                shown_key.clone(),
-                raw_shown.clone(),
-                0,
-                &json!({}),
-                Vec::new(),
-                true,
-            ));
-            let extra = Arc::new(Rendered::from_turned_parts(
-                extra_key.clone(),
-                raw_extra.clone(),
-                0,
-                &json!({}),
-                Vec::new(),
-                true,
-            ));
-            let detail_key = DetailKey {
-                base: shown_key.clone(),
-                viewports: vec![(Half::Full, (0, 0, 1000, 1000))],
-            };
-            let detail_tile = DetailTile {
-                half: Half::Full,
-                region: Area::PAGE,
-                image: detail_img.clone(),
-            };
-
-            let limit = 1024 * 1024;
-            // Clear any baseline page tiles planned during `editable_tab` setup so the returned
-            // byte count isolates scan cache + detail tile eviction.
-            let _ = viewer.free_rebuildable_caches(cx);
-            viewer.scan.set_shown_rendered(shown.clone());
-            viewer.scan.raw_cache.insert(
-                (raw_key(1), 0),
-                raw_shown.clone(),
-                preview::image_bytes(&raw_shown),
-                limit,
-            );
-            viewer.scan.raw_cache.insert(
-                (raw_key(2), 0),
-                raw_extra.clone(),
-                preview::image_bytes(&raw_extra),
-                limit,
-            );
-            viewer
-                .scan
-                .preview_cache
-                .insert(shown_key, shown.clone(), shown.bytes(), limit);
-            viewer
-                .scan
-                .preview_cache
-                .insert(extra_key, extra.clone(), extra.bytes(), limit);
-            viewer
-                .scan
-                .detail
-                .set_ready(detail_key.clone(), Some(vec![detail_tile]));
-
-            let freed = viewer.free_rebuildable_caches(cx).0;
-            assert!(viewer.scan.raw_cache.entries.is_empty());
-            assert!(viewer.scan.preview_cache.entries.is_empty());
-            assert!(viewer.scan.detail.shown().is_none());
-            assert!(Arc::ptr_eq(viewer.scan.shown_rendered().unwrap(), &shown));
-            // Only unshared cached entries (raw_extra + detail_img) count as freed; raw_shown stays
-            // live in shown_rendered.
-            let expected_freed =
-                preview::image_bytes(&raw_extra) + preview::image_bytes(&detail_img);
-            assert_eq!(freed, expected_freed);
-
-            // Hiding the tab also drops zoomed detail tiles alongside raw/preview caches.
-            viewer.scan.detail.set_ready(
-                detail_key,
-                Some(vec![DetailTile {
-                    half: Half::Full,
-                    region: Area::PAGE,
-                    image: detail_img,
-                }]),
-            );
-            viewer.set_pane_visible(false);
-            assert!(viewer.scan.detail.shown().is_none());
-            assert!(Arc::ptr_eq(viewer.scan.shown_rendered().unwrap(), &shown));
-        });
     }
 }

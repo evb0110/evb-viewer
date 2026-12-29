@@ -87,6 +87,8 @@ pub struct Spec {
 pub enum Storage {
     Scratch,
     Resume,
+    /// Prepare the same PDF as Result, without publishing a recovery item.
+    Browsing(Option<PathBuf>, u64),
     /// Hold checkpoints through validation and adoption under the claimed profile.
     Result(PathBuf, Value),
 }
@@ -960,13 +962,19 @@ impl Stop {
     }
 
     pub fn stop(&self) {
+        self.interrupt(false);
+    }
+
+    pub(crate) fn interrupt(&self, keep_checkpoint: bool) {
         let mut slot = self.lock();
         slot.0 = true;
         if let Some(queued) = slot.2.take() {
             queued.cancel();
         }
         if let Some((supervisor, id)) = &slot.1 {
-            supervisor.cancel(*id);
+            supervisor
+                .shared
+                .stop(&mut supervisor.shared.lock(), *id, keep_checkpoint);
         }
     }
 
@@ -1221,7 +1229,10 @@ impl Shared {
         state.running -= 1;
         if let Some(job) = state.jobs.get_mut(&id).filter(|job| job.attempt == attempt) {
             let stopped = job.phase == Phase::Stopping;
-            let retained = matches!(job.spec.storage, Storage::Result(..));
+            let retained = matches!(
+                job.spec.storage,
+                Storage::Result(..) | Storage::Browsing(..)
+            );
             let report = match ending {
                 Ending::Completed { output, report } if !stopped || retained => {
                     Report::Completed { output, report }
@@ -1269,6 +1280,9 @@ impl Shared {
             engine: self.engine_identity.clone(),
         };
         let claim = || -> io::Result<Workspace> {
+            if let Storage::Browsing(Some(profile), _) = &spec.storage {
+                return Workspace::browse(profile, identity(), attempt);
+            }
             if let Storage::Result(profile, action) = &spec.storage {
                 match Workspace::prepare(profile, identity(), attempt, action) {
                     Ok(work) => return Ok(work),
@@ -1294,12 +1308,17 @@ impl Shared {
         };
         let inputs: Vec<&Path> = spec.inputs.iter().map(PathBuf::as_path).collect();
         let events = control;
+        let limit = match &spec.storage {
+            Storage::Browsing(_, limit) => Some(*limit),
+            _ => None,
+        };
         let mut process = match RunProcess::spawn_with_budget(
             &self.config.engine,
             &inputs,
             dir,
             &spec.job,
             budget,
+            limit,
             move |event| {
                 let _ = events.send(Msg::Engine(event));
             },
@@ -1324,7 +1343,9 @@ impl Shared {
                     let asked = Instant::now();
                     let proven = process.kill().is_ok();
                     let gone = asked.elapsed();
-                    holder.release(keep_checkpoint, proven);
+                    // A one-page correction is not the book the button resumes.
+                    let correction = limit.is_some() && spec.job["options"]["pages"].is_array();
+                    holder.release(keep_checkpoint && !correction, proven);
                     let cleaned = asked.elapsed() - gone;
                     crate::app_log::info(&format!(
                         "Engine job {} stopped: process {gone:?}, scratch {cleaned:?}",
@@ -1335,7 +1356,7 @@ impl Shared {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     // PR-P07: kill stalled engine after inactivity timeout.
                     let proven = process.kill().is_ok();
-                    holder.release(resumable, proven);
+                    holder.release(resumable && limit.is_none(), proven);
                     return failed(
                         Error::new(
                             "timeout",
@@ -1380,8 +1401,8 @@ impl Shared {
                 process.report_failure(&crate::engine::job_name(&spec.job), &error);
                 // A failed or crashed engine keeps its checkpoint for a retry.
                 let proven = process.kill().is_ok();
-                holder.release(true, proven);
-                failed(error, resumable)
+                holder.release(limit.is_none(), proven);
+                failed(error, resumable && limit.is_none())
             }
         }
     }

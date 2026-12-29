@@ -78,7 +78,7 @@ fn converting_a_blank_scan_reports_no_output_pages() {
         &jobs::app().unwrap(),
         1,
         job::Cleanup {
-            profile: None,
+            storage: jobs::Storage::Resume,
             basis: &basis,
             output_edits: None,
             options: &options,
@@ -274,7 +274,7 @@ fn cleanup(
         &jobs::app().unwrap(),
         3,
         job::Cleanup {
-            profile: None,
+            storage: jobs::Storage::Resume,
             basis,
             output_edits: None,
             options,
@@ -383,7 +383,7 @@ fn cleanup_keeps_the_checked_scan_when_its_path_is_replaced() {
         &jobs::app().unwrap(),
         1,
         job::Cleanup {
-            profile: None,
+            storage: jobs::Storage::Resume,
             basis: &basis,
             output_edits: Some(&edits),
             options: &options,
@@ -431,7 +431,7 @@ fn a_stopped_cleanup_leaves_nothing() {
         &supervisor,
         4,
         job::Cleanup {
-            profile: None,
+            storage: jobs::Storage::Resume,
             basis: &basis,
             output_edits: None,
             options: &options,
@@ -1474,7 +1474,6 @@ fn matched_canvas_preview_matches_written_pdf_pages() {
                 options: &raw_opts,
                 records: None,
                 page: written_page,
-                detail: None,
             },
             &Stop::default(),
         )
@@ -1559,7 +1558,7 @@ fn original_quality_cleanup_applies_an_unsaved_note_deletion() {
         &jobs::app().unwrap(),
         1,
         job::Cleanup {
-            profile: None,
+            storage: jobs::Storage::Resume,
             basis: &basis,
             output_edits: Some(&edit.output_edits([page].into())),
             options: &options,
@@ -1615,10 +1614,10 @@ fn finished_scan_restarts_once() {
             &jobs::app().unwrap(),
             1,
             job::Cleanup {
-                profile: Some((
+                storage: jobs::Storage::Result(
                     profile.clone(),
                     serde_json::json!({"id":"finished-test","name":name,"revision":"one"}),
-                )),
+                ),
                 basis: &basis,
                 output_edits: None,
                 options: &options,

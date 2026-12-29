@@ -66,17 +66,26 @@ fn record(page: u32, odd: bool) -> PageRecord {
         page,
         layout: Layout::Single,
         confidence: if odd { 0.1 } else { 0.95 },
-        recommended: None,
+        recommended: Some(OutputMode::Bw),
         reason: None,
         rotation: 0,
-        content: Default::default(),
+        content: crate::scan::settings::PerHalf {
+            full: Some(Rect {
+                rotation_degrees: 0,
+                x_normalized: 0.2,
+                y_normalized: 0.2,
+                width_normalized: 0.6,
+                height_normalized: 0.6,
+            }),
+            ..Default::default()
+        },
         cut: None,
         conflict: false,
         cohort_conflict: None,
         decision_basis: None,
         text_axis_sideways: false,
         suggested_keep_half: None,
-        alternate_view: false,
+        alternate_view: None,
     }
 }
 
@@ -108,7 +117,12 @@ fn check(view: &Entity<Viewer>, cx: &mut VisualTestContext, done: u32) {
     });
 }
 
-fn checked(view: &Entity<Viewer>, dir: &std::path::Path, cx: &mut VisualTestContext, odd: &[u32]) {
+pub(super) fn checked(
+    view: &Entity<Viewer>,
+    dir: &std::path::Path,
+    cx: &mut VisualTestContext,
+    odd: &[u32],
+) {
     check(view, cx, PAGES as u32);
     scan(view, cx, |review, generation| {
         let serial = review.detecting.as_ref().unwrap().serial;
@@ -843,59 +857,50 @@ fn the_foot_keeps_its_place_in_every_state_language_and_size(cx: &mut TestAppCon
 
 /// A finished preview of page 1, so its picture can be looked at and edited.
 pub(super) fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
-    let whole = Area {
-        x: 0.0,
-        y: 0.0,
-        w: 1.0,
-        h: 1.0,
-    };
-    let content = Area {
-        x: 0.2,
-        y: 0.2,
-        w: 0.6,
-        h: 0.6,
-    };
+    use crate::scan::review::{Preparation, Proof};
     cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            let (generation, records_ptr) = {
-                let shared = viewer.shared().unwrap().read(cx);
-                (
-                    shared.generation,
-                    shared
-                        .scan
-                        .current(shared.generation)
-                        .map_or(0, |r| Arc::as_ptr(r) as usize),
-                )
+        let shared = view.read(cx).shared().unwrap().clone();
+        shared.update(cx, |document, cx| {
+            let generation = document.generation;
+            let Some(records) = document.scan.current(generation).cloned() else {
+                return;
             };
-            let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
-            viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                source: None,
-                key: Key {
-                    page: 1,
-                    settings: viewer.scan_options(cx).engine_settings().to_string(),
-                    records: records_ptr,
-                    generation,
-                },
-                original: picture.clone(),
-                turned: (200, 300),
-                rotation: 0,
-                outputs: vec![Shown {
-                    half: Half::Full,
-                    image: picture,
-                    canvas_size: (200.0, 300.0),
-                    mode: OutputMode::Bw,
-                    region: whole,
-                    content: Some(content),
-                    canvas_content: content,
-                    fold_clip: (0.0, 0.0),
-                    margin_geometry: None,
-                }],
-                detected: true,
-                layout_known: true,
-                layout: Default::default(),
-            }));
+            let path = document.view_path();
+            let mapping = if document.scan.options.page(1).layout_override == PageLayout::Spread {
+                vec![(Half::Right, 1), (Half::Left, 2)]
+            } else {
+                vec![(Half::Full, 1)]
+            };
+            let opened = crate::viewport::Readers::default().inert_pdf_pages(
+                path.clone(),
+                vec![
+                    crate::layout::PageBox {
+                        view_box: [0., 0., 200., 300.],
+                        rotation: 0,
+                        user_unit: 1.,
+                    };
+                    mapping.len()
+                ],
+            );
+            let edits = document
+                .edits
+                .get_or_insert_with(|| crate::pilot_edit::PilotEdit::new(path, None));
+            document.scan.preparation = Some(Preparation {
+                generation,
+                records,
+                content: edits.content(),
+                options: document.scan.options.clone(),
+                stop: Default::default(),
+                book: None,
+                shown: Some(Proof {
+                    opened,
+                    pages: [(1, mapping)].into(),
+                    corrected: None,
+                    size_review: None,
+                }),
+            });
             cx.notify();
-        })
+        });
     });
     draw(cx);
 }
@@ -952,7 +957,7 @@ fn a_reader_looks_around_while_cleaning_and_edits_only_after_it(cx: &mut TestApp
         pull(cx);
         assert_eq!(settings(cx), before, "{state}");
         click(cx, "scan-preview-view-mode-1");
-        assert!(shown(cx, "scan-cleaned"), "{state}");
+        assert!(shown(cx, "scan-original"), "{state}");
     }
 
     // The same pull edits the box once the run and detection are over.
@@ -1070,7 +1075,10 @@ fn interaction_compare_waits_for_the_crop_release(cx: &mut TestAppContext) {
     );
     cx.simulate_mouse_up(at(0.3), MouseButton::Left, Modifiers::none());
     draw(cx);
-    assert!(shown(cx, "scan-cleaned"));
+    assert!(
+        shown(cx, "scan-original"),
+        "the old result must disappear after the edit"
+    );
     assert!(review(&view, cx, |r| r
         .options
         .page(1)
@@ -1238,14 +1246,16 @@ fn one_top_row_hides_middle_then_title_and_keeps_button_visible_in_narrow_locale
 #[gpui::test]
 fn cleaned_page_click_and_drag_leave_the_result_alone(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("scan-cleaned-click", PAGES, cx);
-    check(&view, cx, 2);
+    checked(&view, &dir, cx, &[]);
     preview(&view, cx);
     assert!(shown(cx, "scan-cleaned"));
     let result = |cx: &mut VisualTestContext| {
         cx.read(|cx| {
             let viewer = view.read(cx);
-            let output = &viewer.scan_current_preview(cx).unwrap().outputs[0];
-            (viewer.scan_options(cx), output.image.id)
+            (
+                viewer.scan_options(cx),
+                viewer.scan.result.as_ref().unwrap().id,
+            )
         })
     };
     let before = result(cx);
@@ -1262,6 +1272,7 @@ fn cleaned_page_click_and_drag_leave_the_result_alone(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(corner, MouseButton::Left, none);
     draw(cx);
     assert_eq!(result(cx), before);
+    check(&view, cx, 2);
     click(cx, "scan-preview-view-mode-0");
     assert!(!shown(cx, "scan-crop-legend"));
     checked(&view, &dir, cx, &[]);
@@ -1705,76 +1716,6 @@ fn scan_one_row_screenshots() {
     }
 
     /// Draws one crisp cleaned B&W half-page matching the synthetic spread.
-    fn synthetic_cleaned_half(w: u32, h: u32, side: u32, seed: u32) -> image::RgbaImage {
-        let mut img = image::RgbaImage::from_pixel(w, h, image::Rgba([0xFF, 0xFF, 0xFF, 0xFF]));
-        let fill_rect =
-            |img: &mut image::RgbaImage, x0: u32, y0: u32, rw: u32, rh: u32, px: [u8; 4]| {
-                for y in y0.min(h)..(y0 + rh).min(h) {
-                    for x in x0.min(w)..(x0 + rw).min(w) {
-                        img.put_pixel(x, y, image::Rgba(px));
-                    }
-                }
-            };
-        let pad_x = w / 8;
-        let pad_y = h / 10;
-        let text_w = w.saturating_sub(pad_x * 2);
-        let ink = [0x14, 0x14, 0x16, 0xFF];
-        let rule = [0x60, 0x60, 0x66, 0xFF];
-        let line_h = (h / 54).max(3);
-        let line_step = (h / 25).max(7);
-        // Header + crisp rule
-        fill_rect(
-            &mut img,
-            pad_x + text_w / 4,
-            pad_y - h / 24,
-            text_w / 2,
-            line_h.max(2),
-            rule,
-        );
-        fill_rect(&mut img, pad_x, pad_y - h / 48, text_w, 1, rule);
-        let start_row = if side == 0 && seed.is_multiple_of(3) {
-            fill_rect(
-                &mut img,
-                pad_x,
-                pad_y + h / 32,
-                (text_w * 3) / 5,
-                (line_h * 2).max(6),
-                ink,
-            );
-            3
-        } else {
-            0
-        };
-        for row in start_row..18u32 {
-            let y = pad_y + h / 28 + row * line_step;
-            if y + line_h >= h - pad_y {
-                break;
-            }
-            let para_break = (row + seed + side * 3) % 7 == 6;
-            let indent = if (row + seed + side * 3).is_multiple_of(7) {
-                text_w / 12
-            } else {
-                0
-            };
-            let rw = if para_break {
-                (text_w * 5) / 8
-            } else {
-                let jitter = (row * 17 + seed * 13 + side * 7) % 9;
-                text_w.saturating_sub(indent + (text_w * jitter) / 90)
-            };
-            fill_rect(&mut img, pad_x + indent, y, rw, line_h, ink);
-        }
-        fill_rect(
-            &mut img,
-            pad_x + text_w / 2 - (w / 32).max(4),
-            h - pad_y + h / 36,
-            (w / 16).max(8),
-            line_h.max(2),
-            rule,
-        );
-        img
-    }
-
     struct ScanShotHost {
         chrome: Entity<ChromeViewerHost>,
         toasts: Entity<ToastHost>,
@@ -1797,13 +1738,6 @@ fn scan_one_row_screenshots() {
 
     let total_pages: usize = 158;
     let spread_orig = synthetic_original_spread(840, 580, 0);
-    let spread_left = synthetic_cleaned_half(400, 560, 0, 0);
-    let spread_right = synthetic_cleaned_half(400, 560, 1, 0);
-
-    let orig_render = preview::image_of(spread_orig.clone(), 0);
-    let left_render = preview::image_of(spread_left, 0);
-    let right_render = preview::image_of(spread_right, 0);
-
     let make_records = |options: &Options, generation: u64| {
         Records::for_test(
             &tmp_dir,
@@ -1824,7 +1758,7 @@ fn scan_one_row_screenshots() {
                     decision_basis: None,
                     text_axis_sideways: false,
                     suggested_keep_half: None,
-                    alternate_view: false,
+                    alternate_view: None,
                 })
                 .collect(),
         )
@@ -1841,20 +1775,17 @@ fn scan_one_row_screenshots() {
 
     let make_rendered = |options: &Options, generation: u64, records_ptr: usize| {
         Arc::new(Rendered {
-            source: None,
             key: Key {
                 page: 1,
                 settings: options.engine_settings().to_string(),
                 records: records_ptr,
                 generation,
             },
-            original: orig_render.clone(),
             turned: (840, 580),
             rotation: 0,
             outputs: vec![
                 Shown {
                     half: Half::Left,
-                    image: left_render.clone(),
                     canvas_size: (400.0, 560.0),
                     mode: OutputMode::Bw,
                     region: Area {
@@ -1869,18 +1800,9 @@ fn scan_one_row_screenshots() {
                         w: 0.38,
                         h: 0.84,
                     }),
-                    canvas_content: Area {
-                        x: 0.12,
-                        y: 0.10,
-                        w: 0.76,
-                        h: 0.80,
-                    },
-                    fold_clip: (0.0, 0.0),
-                    margin_geometry: None,
                 },
                 Shown {
                     half: Half::Right,
-                    image: right_render.clone(),
                     canvas_size: (400.0, 560.0),
                     mode: OutputMode::Bw,
                     region: Area {
@@ -1895,17 +1817,8 @@ fn scan_one_row_screenshots() {
                         w: 0.38,
                         h: 0.84,
                     }),
-                    canvas_content: Area {
-                        x: 0.12,
-                        y: 0.10,
-                        w: 0.76,
-                        h: 0.80,
-                    },
-                    fold_clip: (0.0, 0.0),
-                    margin_geometry: None,
                 },
             ],
-            detected: true,
             layout_known: true,
             layout: (
                 options.layout_mode,
@@ -2002,7 +1915,9 @@ fn scan_one_row_screenshots() {
                             } else {
                                 synthetic_original_spread(320, 220, key.page)
                             };
-                            let pic = preview::image_of(rgba, 0);
+                            let mut rgba = rgba;
+                            crate::viewport::rgba_to_bgra(&mut rgba);
+                            let pic = Arc::new(gpui::RenderImage::new([image::Frame::new(rgba)]));
                             doc.tiles.uploaded(&key, pic, &mut v.ledger);
                             doc.tiles.painted(&key, &mut v.ledger);
                             uploaded_any = true;
@@ -3710,7 +3625,7 @@ fn loading_page_redraws_build_no_detection_signature(cx: &mut TestAppContext) {
     scan(&view, cx, |review, generation| {
         review.begin(basis(generation), total_pages as u32);
     });
-    // Jump to an unvisited page so no preview is shown yet (loading state).
+    // An unvisited page already shows its source while detection is pending.
     cx.update(|_, cx| {
         view.update(cx, |v, cx| {
             v.scan_page_to(2, cx);
@@ -3718,7 +3633,8 @@ fn loading_page_redraws_build_no_detection_signature(cx: &mut TestAppContext) {
         });
     });
     draw(cx);
-    assert!(cx.read(|cx| view.read(cx).scan_current_preview(cx).is_none()));
+    assert!(shown(cx, "scan-original"));
+    assert!(cx.read(|cx| view.read(cx).scan_awaits_detection(cx)));
 
     let before_empty = crate::scan::settings::detection_signature_calls();
     for step in 0..20u32 {
@@ -3754,7 +3670,8 @@ fn loading_page_redraws_build_no_detection_signature(cx: &mut TestAppContext) {
         });
     });
     draw(cx);
-    assert!(cx.read(|cx| view.read(cx).scan_current_preview(cx).is_none()));
+    assert!(shown(cx, "scan-original"));
+    assert!(cx.read(|cx| view.read(cx).scan_awaits_detection(cx)));
 
     let before_stale = crate::scan::settings::detection_signature_calls();
     for step in 0..20u32 {
@@ -3851,16 +3768,10 @@ fn uses_halves_single_owner_across_controls_cutter_and_preview(cx: &mut TestAppC
             viewer.scan_cutter_x(opts.layout_mode, None, &own, cx),
             Some(0.48)
         );
-        assert!(super::preview::raw_uses_high_dpi(
-            &opts,
-            1,
-            Some(&single_color)
-        ));
     });
 
     // 2. Single page override (or ForceSingle) with a stale manual_split: uses_halves = false ->
-    //    settings panel hides Divider row, cutter returns None (no phantom divider line), and
-    //    Auto raw preview respects the Color recommendation (low DPI).
+    //    settings panel hides Divider row and cutter returns None (no phantom divider line).
     for (doc_mode, page_layout) in [
         (LayoutMode::Auto, PageLayout::Single),
         (LayoutMode::ForceSingle, PageLayout::Auto),
@@ -3888,11 +3799,6 @@ fn uses_halves_single_owner_across_controls_cutter_and_preview(cx: &mut TestAppC
                 true
             ));
             assert_eq!(viewer.scan_cutter_x(opts.layout_mode, None, &own, cx), None);
-            assert!(!super::preview::raw_uses_high_dpi(
-                &opts,
-                1,
-                Some(&single_color)
-            ));
         });
     }
 

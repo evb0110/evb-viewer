@@ -5088,7 +5088,7 @@ mod tests {
             decision_basis: None,
             text_axis_sideways: false,
             suggested_keep_half: None,
-            alternate_view: false,
+            alternate_view: None,
         }
     }
 
@@ -5899,25 +5899,16 @@ mod tests {
                 v.scan.page = 2;
                 v.scan.anchor = Some(2);
                 let generation = v.shared().unwrap().read(cx).generation;
-                let frame = image::Frame::new(image::RgbaImage::from_pixel(
-                    2,
-                    2,
-                    image::Rgba([255, 255, 255, 255]),
-                ));
-                let img = Arc::new(gpui::RenderImage::new(vec![frame]));
                 v.scan.set_shown_rendered(Arc::new(Rendered {
-                    source: None,
                     key: Key {
                         page: 2,
                         settings: String::new(),
                         records: 0,
                         generation,
                     },
-                    original: img,
                     turned: (2, 2),
                     rotation: 0,
                     outputs: Vec::new(),
-                    detected: true,
                     layout_known: true,
                     layout: Default::default(),
                 }));

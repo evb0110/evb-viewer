@@ -572,10 +572,12 @@ impl Viewer {
     pub(super) fn plan_scan_thumbnails(&mut self, cx: &mut Context<Self>) {
         let visible = self.scan.rail.wanted_visible.clone();
         let overscan = self.scan.rail.wanted_overscan.clone();
-        let changed = visible != self.planned;
+        let mut planned = self.scan.demand.clone();
+        planned.extend(visible.iter().cloned());
+        let changed = planned != self.planned;
         if changed {
             self.generation += 1;
-            self.planned = visible.clone();
+            self.planned = planned;
         }
         let retry = self.document.as_ref().is_some_and(|document| {
             document.tiles.needs_plan() || document.tiles.missing() > 0 || self.ledger.over_share()
@@ -583,12 +585,15 @@ impl Viewer {
         if changed || retry || overscan != self.rail_overscan {
             self.rail_overscan = overscan.clone();
             if let Some(document) = self.document.as_mut() {
-                let mut keep = Vec::with_capacity(visible.len() + overscan.len());
+                let mut keep = self.scan.demand.clone();
+                if let Some(result) = &self.scan.result {
+                    result.session.plan(&keep, None);
+                }
                 keep.extend(visible.iter().cloned());
                 keep.extend(overscan.iter().cloned());
                 document.session.plan(&keep, None);
                 document.tiles.plan_with_rail(
-                    Vec::new(),
+                    self.scan.demand.clone(),
                     visible,
                     overscan,
                     Vec::new(),
@@ -703,7 +708,7 @@ impl Viewer {
         }
         if page != self.scan.page {
             self.scan.page = page;
-            let _ = self.scan_clear_loading_original();
+            self.scan.demand.clear();
             self.scan_drop_gestures();
             self.scan_rest_pan();
             self.record(
@@ -1461,9 +1466,7 @@ impl Viewer {
                         }
                         let needs_retire = !painted.is_empty() || {
                             let viewer = entity.read(cx);
-                            !viewer.closing.is_empty()
-                                || !viewer.retired_stand_ins.is_empty()
-                                || !viewer.painted_scan_originals.is_empty()
+                            !viewer.closing.is_empty() || !viewer.retired_stand_ins.is_empty()
                         };
                         if needs_retire {
                             let dropped = entity
