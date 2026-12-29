@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
+import { bookedWorkers, resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
 import { withTypecheckNodeHeap } from './typecheckNodeEnv.mjs';
 
 const ROOT_AUTO_IMPORT_DIRS = ['app/components', 'app/composables', 'app/utils', 'server', 'shared'];
@@ -112,6 +112,7 @@ function readStoredPrepareKey(keyPath) {
  *   skipLandingPrepare: boolean,
  *   skipPrepare: boolean,
  *   workspaceDir: string,
+ *   workspaceEnv: NodeJS.ProcessEnv,
  * }}
  */
 export function resolveNuxtTypecheckRun({
@@ -128,6 +129,10 @@ export function resolveNuxtTypecheckRun({
     const scoped = argv.includes('--scoped');
     const includeLanding = argv.includes('--include-landing');
     const runLanding = !scoped || includeLanding;
+    const slots = bookedWorkers(env, 'GOMAXPROCS');
+    const vueWorkers = runLanding ? 2 : 1;
+    const parallelPhases = budget.typecheckParallelPhases && (slots === null || slots > vueWorkers);
+    const workspaceEnv = parallelPhases && slots !== null ? { ...env, GOMAXPROCS: String(slots - vueWorkers) } : env;
     const workspaceArg = argv.find((argument) => !argument.startsWith('-'));
     const workspaceDir = workspaceArg ? path.resolve(cwd, workspaceArg) : cwd;
     const childEnv = /** @type {NodeJS.ProcessEnv} */ (withTypecheckNodeHeap(env, budget.typecheckNodeHeapMb));
@@ -166,7 +171,7 @@ export function resolveNuxtTypecheckRun({
         includeLanding,
         landingPrepareKey,
         landingPrepareKeyPath,
-        parallelPhases: budget.typecheckParallelPhases,
+        parallelPhases,
         prepareKey,
         prepareKeyPath,
         runLanding,
@@ -174,6 +179,7 @@ export function resolveNuxtTypecheckRun({
         skipLandingPrepare,
         skipPrepare,
         workspaceDir,
+        workspaceEnv,
     };
 }
 
@@ -212,6 +218,7 @@ async function runTypecheck() {
         skipLandingPrepare,
         skipPrepare,
         workspaceDir,
+        workspaceEnv,
     } = resolveNuxtTypecheckRun();
     mkdirSync(cacheDir, { recursive: true });
     if (cold) {
@@ -260,8 +267,8 @@ async function runTypecheck() {
     const workspaceArgs = ['scripts/run-workspace-package-typecheck.mjs', '--all', ...(cold ? ['--cold'] : [])];
 
     if (!parallelPhases) {
-        // Under tight memory budgets (<= 12 GiB), run compilers sequentially so
-        // vue-tsc (1.2 GiB) + landing (0.7 GiB) + ts7 (3.3 GiB) do not stack.
+        // Serialize on small CPU bookings or when the compiler peaks would stack
+        // beyond a tight memory budget (root 1.2 GiB, landing 0.7 GiB, ts7 3.3 GiB).
         const vueResult = await runNode([vueTscBin, '--noEmit'], workspaceDir, vueEnv);
         if (vueResult.code !== 0) {
             return vueResult;
@@ -272,7 +279,7 @@ async function runTypecheck() {
                 return landingResult;
             }
         }
-        return runNode(workspaceArgs, workspaceDir, process.env);
+        return runNode(workspaceArgs, workspaceDir, workspaceEnv);
     }
 
     const vueTypecheck = runNode([vueTscBin, '--noEmit'], workspaceDir, vueEnv);
@@ -290,7 +297,7 @@ async function runTypecheck() {
     const [vueResult, landingResult, workspaceResult] = await Promise.all([
         vueTypecheck,
         landingTypecheck,
-        runNode(workspaceArgs, workspaceDir, process.env, workspaceOutput),
+        runNode(workspaceArgs, workspaceDir, workspaceEnv, workspaceOutput),
     ]);
     if (vueResult.code !== 0) {
         return vueResult;

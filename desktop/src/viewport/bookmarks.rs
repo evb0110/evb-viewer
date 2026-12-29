@@ -1863,7 +1863,7 @@ impl Viewer {
         };
         let doc_id = doc.id;
         if !self.bookmark_projection_current(cx)
-            || self.shared().is_some_and(|shared| shared.read(cx).paging)
+            || self.shared().is_some_and(|shared| shared.read(cx).paging())
         {
             return false;
         }
@@ -2506,7 +2506,7 @@ impl Viewer {
             return;
         }
         if self.can_undo_bookmark_edit(toast, cx)
-            && !self.shared().is_some_and(|shared| shared.read(cx).paging)
+            && !self.shared().is_some_and(|shared| shared.read(cx).paging())
         {
             self.history(false, cx);
         }

@@ -413,6 +413,18 @@ describe('ensure-wasm-artifacts build lanes', () => {
         });
     });
 
+    it('treats booked Cargo workers as a total shared by both WASM target directories', () => {
+        const budget = { cargoBuildJobs: null, cpuCount: 16 };
+        const booked = (jobs: string) => ({ AGENT_ENV_BOOKED: '1', CARGO_BUILD_JOBS: jobs });
+        expect(resolveWasmLaneConcurrency(2, { env: booked('1'), budget })).toEqual({ parallel: false, jobsPerLane: 1 });
+        expect(resolveWasmLaneConcurrency(2, { env: booked('4'), budget })).toEqual({ parallel: true, jobsPerLane: 2 });
+        expect(resolveWasmLaneConcurrency(2, { env: booked('8'), budget: { ...budget, cargoBuildJobs: 3 } })).toEqual({
+            parallel: true,
+            jobsPerLane: 1,
+        });
+        expect(resolveWasmLaneConcurrency(1, { env: booked('4'), budget })).toEqual({ parallel: false, jobsPerLane: null });
+    });
+
     it('accepts supported ensure-wasm-artifacts flags and rejects unknown or retired flags', () => {
         expect(parseEnsureWasmArgs([])).toEqual({ rebuildAll: false, restoreOnly: false });
         expect(parseEnsureWasmArgs(['--rebuild-all', '--restore-only'])).toEqual({ rebuildAll: true, restoreOnly: true });

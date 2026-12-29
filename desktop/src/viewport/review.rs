@@ -607,7 +607,7 @@ impl Viewer {
         self.reopening()
             || self.shared().is_some_and(|shared| {
                 let doc = shared.read(cx);
-                self.shown_generation() != doc.generation || doc.paging || doc.correcting
+                self.shown_generation() != doc.generation || doc.paging() || doc.correcting
             })
     }
 

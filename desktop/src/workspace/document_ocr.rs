@@ -179,7 +179,7 @@ impl SharedDocument {
         if self.ocr.active() {
             return Err("errors.ocr.alreadyRunning");
         }
-        if self.saving || self.paging || self.correcting {
+        if self.changing_bytes() {
             return Err("errors.ocr.disabled");
         }
         let edits = self.edits.as_ref().ok_or("errors.ocr.noDocument")?;
@@ -305,7 +305,7 @@ impl SharedDocument {
                         doc.ocr.status = Status::Running(run::Phase::FinishPicture);
                         cx.notify();
                     }
-                    (doc.saving || doc.paging || picture).then(|| {
+                    (doc.saving || doc.paging() || picture).then(|| {
                         let (tx, rx) = futures::channel::mpsc::unbounded();
                         let watch = cx.observe(&cx.entity(), move |_, _, _| {
                             let _ = tx.unbounded_send(());
@@ -420,12 +420,7 @@ impl SharedDocument {
         correction: serde_json::Value,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Task<Result<(), String>>> {
-        if crate::application::update::sealed(cx)
-            || self.saving
-            || self.correcting
-            || self.paging
-            || self.ocr.active()
-        {
+        if crate::application::update::sealed(cx) || self.busy() {
             return None;
         }
         let mut edits = self.edits.clone()?;
