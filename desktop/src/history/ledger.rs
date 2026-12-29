@@ -25,6 +25,7 @@ pub enum Source {
     File,
     Metadata,
     Annotation,
+    #[cfg_attr(not(test), allow(dead_code))]
     ScanCleanup,
 }
 
@@ -50,6 +51,7 @@ pub struct Registration<C> {
 }
 
 impl<C> Registration<C> {
+    #[cfg(test)]
     pub fn new(source: Source, command: C) -> Self {
         Self {
             source,
@@ -88,8 +90,10 @@ pub enum Outcome {
     /// It did its work.
     Done,
     /// It found no work: the command is stale and leaves the timeline.
+    #[cfg_attr(not(test), allow(dead_code))]
     NoWork,
     /// It failed: the command stays where it is and can be retried.
+    #[cfg_attr(not(test), allow(dead_code))]
     Failed,
 }
 
@@ -215,12 +219,14 @@ impl<C: Clone> Ledger<C> {
         }
     }
 
+    #[cfg(test)]
     pub fn next_undo_source(&self) -> Option<Source> {
         self.applied
             .checked_sub(1)
             .map(|index| self.entries[index].source)
     }
 
+    #[cfg(test)]
     pub fn next_redo_source(&self) -> Option<Source> {
         self.entries.get(self.applied).map(|entry| entry.source)
     }
@@ -295,6 +301,7 @@ impl<C: Clone> Ledger<C> {
     }
 
     /// Drops every command.
+    #[cfg(test)]
     #[must_use]
     pub fn reset(&mut self) -> Vec<C> {
         self.applied = 0;
@@ -302,6 +309,7 @@ impl<C: Clone> Ledger<C> {
     }
 
     /// Drops one source's commands; `None` drops every command.
+    #[cfg(test)]
     #[must_use]
     pub fn reset_source(&mut self, source: Option<Source>) -> Vec<C> {
         match source {

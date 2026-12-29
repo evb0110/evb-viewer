@@ -4003,7 +4003,6 @@ fn the_next_start_has_the_store_although_work_hangs_past_the_exit() {
 #[test]
 fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
     const CHILD: &str = "EVB_TEST_SAVE_AFTER_RELEASE";
-    const CUT: &str = "copy-before-cut";
     let wait_for = |file: &Path| {
         let since = Instant::now();
         while !file.exists() {
@@ -4037,16 +4036,6 @@ fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
             .unwrap();
         let (waits, waiting) = std::sync::mpsc::channel();
         let point = fs::read_to_string(base.join("point")).unwrap();
-        let is_cut = point == CUT;
-        if is_cut {
-            // Undo, with a redo that names more of the same file.
-            let first = doc.state().current.unwrap().id;
-            let second = append(&mut doc, EDIT_B).id;
-            doc.retain(&[first, second]).unwrap();
-            doc.restore(Some(second), first, DraftsAfter::Clear, None)
-                .unwrap();
-            assert!(doc.state().history.iter().any(|kept| kept.id() == second));
-        }
         let opened = base.join("opened");
         let late = std::thread::spawn(move || {
             hooks::on(&point, move || {
@@ -4055,15 +4044,11 @@ fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
                 Ok(())
             });
             let state = doc.state();
-            if is_cut {
-                assert!(doc.own_current_file().is_err());
-            } else {
-                let _ = doc.save(SaveOptions {
-                    expected: state.current.map(|current| current.id),
-                    byte_revision: Some(state.byte_revision),
-                    ..SaveOptions::default()
-                });
-            }
+            let _ = doc.save(SaveOptions {
+                expected: state.current.map(|current| current.id),
+                byte_revision: Some(state.byte_revision),
+                ..SaveOptions::default()
+            });
             let next = doc.state().current.map(|current| current.id);
             assert!(
                 doc.mutate(next, Mutation::new(Change::Append(EDIT_B)))
@@ -4091,11 +4076,7 @@ fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
         }
         found.sort();
     }
-    for (point, is_installed) in [
-        ("s4-checked", false),
-        ("s5-before-acknowledge", true),
-        (CUT, false),
-    ] {
+    for (point, is_installed) in [("s4-checked", false), ("s5-before-acknowledge", true)] {
         let base = testing::scratch(&format!("save-after-release-{point}"));
         fs::write(base.join("point"), point).unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap())
@@ -4113,16 +4094,9 @@ fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
         super::installed::lock::StoreLock::new(&profile).unwrap();
         let store = Fixture::at(base.clone()).store.clone();
         let id = store.document_ids().unwrap().pop().unwrap();
-        let mut doc = DocumentDirectory::open(&store, &id).unwrap();
+        let doc = DocumentDirectory::open(&store, &id).unwrap();
         let edited = [ORIGINAL, EDIT_A].concat();
         assert_eq!(current_bytes(&doc), edited, "{point}");
-        if point == CUT {
-            // The name of the copy that the old process is about to cut, for more bytes than it leaves.
-            let copy = format!("r{}.pdf", doc.snapshot().next);
-            let bytes = EDIT_B.repeat(3);
-            append(&mut doc, &bytes);
-            assert_eq!(doc.snapshot().current.as_ref().unwrap().file, copy);
-        }
         let now = || {
             let mut found = Vec::new();
             files(store.root(), &mut found);
@@ -6753,45 +6727,6 @@ fn move_into_store_cleans_target_when_reopen_fails() {
     assert_eq!(fs::read(&copy).unwrap(), ORIGINAL);
     doc.adopt_copy(&copy).unwrap();
     assert_eq!(fs::read(&r1).unwrap(), ORIGINAL);
-}
-
-#[test]
-fn move_to_copy_keeps_an_existing_entry_and_cleans_its_own() {
-    let fixture = Fixture::new("move-to-copy-exclusive");
-    let book = fixture.file("Book.pdf", ORIGINAL);
-    let mut doc = fixture.open_from(&book);
-    let first = append(&mut doc, EDIT_A);
-    doc.retain(&[1]).unwrap();
-    let second = append(&mut doc, EDIT_B);
-    doc.retain(&[1, first.id, second.id]).unwrap();
-    assert_eq!(
-        doc.restore(Some(second.id), first.id, DraftsAfter::Clear, None)
-            .unwrap(),
-        RestoreResult::Committed(Some(first))
-    );
-    let target = fixture
-        .doc_dir()
-        .join(format!("r{}.pdf", doc.snapshot().next));
-
-    // Pre-existing regular file at the copy target survives.
-    fs::write(&target, EXTERNAL).unwrap();
-    assert!(doc.own_current_file().is_err());
-    assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
-
-    // Pre-existing directory at the copy target survives.
-    fs::remove_file(&target).unwrap();
-    fs::create_dir(&target).unwrap();
-    fs::write(target.join("child"), EXTERNAL).unwrap();
-    assert!(doc.own_current_file().is_err());
-    assert!(target.is_dir());
-    assert_eq!(fs::read(target.join("child")).unwrap(), EXTERNAL);
-
-    // Failure after copy_new_working created target cleans up our copy.
-    fs::remove_dir_all(&target).unwrap();
-    hooks::on("copy-before-cut", || Err(io::Error::other(drill::Forced)));
-    assert!(doc.own_current_file().is_err());
-    hooks::clear();
-    assert!(!target.exists());
 }
 
 #[test]

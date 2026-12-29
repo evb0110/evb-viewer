@@ -12,9 +12,8 @@ use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 pub(crate) use page_sizes::read_page_geometry_table;
 pub(crate) use page_sizes::write_page_sizes_sidecar_to_sink;
 use scan_cleanup_pdf::{
-    extract_mrc_decoded_session, extract_mrc_layer_from_source,
-    inspect_scan_cleanup_pdf_range_session, inspect_scan_cleanup_pdf_source,
-    render_scan_cleanup_raster_session, ExtractMrcDecodedOutcome, ExtractMrcLayerOutcome,
+    extract_mrc_decoded_session, inspect_scan_cleanup_pdf_range_session,
+    inspect_scan_cleanup_pdf_source, render_scan_cleanup_raster_session, ExtractMrcDecodedOutcome,
     RenderScanCleanupRasterFileReport,
 };
 #[cfg(test)]

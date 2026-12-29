@@ -19,8 +19,8 @@ pub(crate) use evb_pdf_reader::pdf_source::{
     check_indexed_page_count, check_page_count_ceiling, collect_document_pages,
     collect_document_pages_bounded, collect_object_references, collect_references, corrupt,
     index_has_object, load_page_geometry_source, object_value_count, open_append_base_index,
-    path_first_key, path_index, path_key, sha256_source_hex, verify_written, written_real,
-    ByteSource, IndexedXrefBudget, RangeCacheSource, ReadPolicy, Reader, RealSpellings,
+    path_first_key, path_index, path_key, verify_written, written_real, ByteSource,
+    IndexedXrefBudget, RangeCacheSource, ReadPolicy, Reader, RealSpellings,
     ScanCleanupSourceSession, SourcePdf, TargetedLoader, XrefIndex, MAX_OBJECT_ELEMENTS,
 };
 #[cfg(test)]

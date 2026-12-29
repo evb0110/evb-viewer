@@ -222,9 +222,8 @@ No validation between Rust modules inside the UI process.
 | Native UI | `desktop/` at the repository root. `desktop/Cargo.toml`, `desktop/Cargo.lock`, `desktop/rust-toolchain.toml` (1.100.0 with `clippy` and `rustfmt`). |
 | Engine | `native/`, unchanged toolchain 1.92.0. New code only where a stage names it. |
 | Ledger | `docs/gpui-migration.md` after M00. From then on the repository copy is the ledger. |
-| Fast checks | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` with `--manifest-path desktop/Cargo.toml`. Existing `pnpm verify` for everything else. |
-| Heavy work | Start builds and tests through `agent-env run`, Linux verification through `fleet-preland`, as the shared rules require. |
-| CI | Add a `desktop_native` job that runs the fast checks and a release build on Linux x64 and ARM64, macOS and Windows x64 and ARM64. Teach `scripts/ci/classify-changed-areas.mjs` that `desktop/**` selects only that job. Until then an unmatched path selects every gated job. |
+| Fast checks | [Format and compile the affected target](#local-desktop-checks). Run the tests that prove the change. |
+| CI | Follow [the repository gates](../AGENTS.md). Hosted CI covers the broader checks. Keep the stage's required real-app, platform and release evidence. |
 | Landing | One pull request per reviewable slice, landed with `land-pr`. Several pull requests per stage are fine. |
 | Evidence | Raw runs, screenshots and traces in `.devkit/gpui/<stage>/`. One result line per check in section 16. Do not commit raw evidence. |
 
@@ -236,6 +235,35 @@ Facts to rely on:
 - A nested workspace does not inherit `native/Cargo.toml` patches or profiles. Repeat the `[patch.crates-io]` entries and the release profile in `desktop/Cargo.toml` for any shared dependency.
 - `native/evb-engine/src/main.rs` accepts `run [job.json]` and `serve`. A third mode fits there.
 - The repository is public and has a private-name denylist check. Keep private book titles, library paths and host addresses out of committed files.
+
+#### Local desktop checks
+
+Start in the repository root. Use `agent-env run` for portable work and `fleet-preland --raw --snapshot` for Linux checks with local edits. Require a particular host only for a check that needs it. Keep Cargo commands sharing a target directory in sequence in the same booking.
+
+Run Cargo from `desktop/` so it uses the desktop toolchain and configuration. For a production edit in the viewer binary, a warm Linux check peaked at 2.7 GiB with this booking.
+
+```sh
+agent-env run --mem 4G --workers 2 -- bash -ec '
+  cd desktop
+  cargo fmt --check -p evb-desktop
+  cargo check --locked -p evb-desktop --bin evb-viewer-next
+'
+```
+
+That check skips test-only code and linking. If the change needs a unit test, the focused test command compiles its harness. Skip a duplicate `--no-run` pass. For example, to check both large-file recovery cases in one Linux job, run the following.
+
+```sh
+fleet-preland --raw --snapshot --mem 11G --workers 2 -- bash -ec '
+  cd desktop
+  cargo test --locked -p evb-desktop --bin evb-viewer-next -- --exact \
+    pilot_edit::tests::opening_scan_hash_and_content_check_share_one_large_read \
+    pilot_edit::tests::a_recent_large_local_opening_can_checkpoint_scan_choices
+'
+```
+
+Check for both names and two passes. A misspelled filter can exit successfully with zero matches. Choose the matching package for updater or pointer changes and `--test NAME` for an integration target. Adding `--tests` broadens the selection.
+
+The numbers above are examples. A two-worker Linux harness build peaked at 10.9 GiB even with debug info disabled. Use the peak from a comparable build, including whether dependencies were warm. A test filter cuts execution time but still links the binary. If memory runs out, check the reported peak and limit, then narrow the work or book enough memory. When no host fits, do the lighter checks first and keep the missing test explicit.
 
 ### 0.7 Hosts and what each can prove
 

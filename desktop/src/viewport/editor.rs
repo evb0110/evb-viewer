@@ -1572,7 +1572,7 @@ impl Viewer {
     pub(super) fn note_waits_for_pages(&self, cx: &gpui::App) -> bool {
         self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
-            shared.paging
+            shared.paging()
                 || (shared.generation != self.shown_generation()
                     && !matches!(shared.moves_since(self.shown_generation()), Ok(None)))
         })
@@ -2363,14 +2363,6 @@ impl Viewer {
         let notice = format!("\u{2068}{name}\u{2069} · {notice}");
         crate::app_log::error(&format!("save refused: {error}"));
         cx.defer(move |cx| crate::workspace::session::add_lasting_notice(notice, cx));
-    }
-
-    /// Whether this document has work, in this view or another one, that its file lacks.
-    fn has_open_edits(&self, cx: &gpui::App) -> bool {
-        self.unsaved(cx)
-            || self
-                .shared()
-                .is_some_and(|shared| shared.read(cx).unsaved())
     }
 
     /// The bytes a Save wrote could not be read again.

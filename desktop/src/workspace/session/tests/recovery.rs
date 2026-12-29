@@ -3514,7 +3514,9 @@ fn a_held_quit_counts_a_change_of_the_pages_as_not_yet_safe(cx: &mut TestAppCont
     let root = crate::store::testing::scratch("quit-held-paging");
     let disk = Disk::open(&root, cx);
     let (_, document) = stored_note(&disk, "kept", cx);
-    document.update(cx, |document, _| document.paging = true);
+    document.update(cx, |document, _| {
+        document.edits.as_mut().unwrap().set_paging(true)
+    });
     let (title, _) = held_on_a_full_disk(Confirmations::default(), cx);
     assert_eq!(title, PROTECT);
     std::fs::remove_dir_all(root).unwrap();

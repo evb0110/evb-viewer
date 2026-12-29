@@ -226,6 +226,7 @@ pub(in crate::viewport) struct OptimizeDialog {
     preview: Option<Preview>,
     /// True while Save Copy chooser or file write is in flight (guards against double-click).
     is_saving: bool,
+    pub(super) receipt: Option<super::super::editor::SaveReceipt>,
     /// Error from the last Save Copy write attempt, rendered in `State::Ready` so the
     /// candidate stays ready for retry.
     save_error: Option<String>,
@@ -353,6 +354,7 @@ impl OptimizeDialog {
             results: Default::default(),
             preview: None,
             is_saving: false,
+            receipt: None,
             save_error: None,
             dpi_field,
             quality_slider,
@@ -638,7 +640,7 @@ fn step(row: &str, values: &mut Values, delta: i32, coarse: bool) {
 }
 
 impl Viewer {
-    fn optimize_dialog(&mut self) -> Option<(&mut usize, &mut OptimizeDialog)> {
+    pub(super) fn optimize_dialog(&mut self) -> Option<(&mut usize, &mut OptimizeDialog)> {
         let visible = self
             .controls
             .dialog
@@ -1723,14 +1725,12 @@ impl Viewer {
             cx.notify();
             return;
         }
+        // Keep the candidate for retry, but the receipt follows the write even if the view closes.
+        dialog.is_saving = true;
+        dialog.save_error = None;
+        let mut receipt = dialog.receipt.take();
         let strings = cx.global::<Settings>().active.strings.clone();
         let output = self.copy_source(cx);
-        // Fault 2: keep `State::Ready(candidate, made)` intact while writing so a failed save
-        // never discards the candidate or forces re-optimization.
-        if let Some((_, dialog)) = self.optimize_dialog() {
-            dialog.is_saving = true;
-            dialog.save_error = None;
-        }
         let task = files::run(destination.clone(), cx.background_executor(), move || {
             let copy = match output {
                 Some(output) => output.choose_copy(closed, destination, &strings),
@@ -1747,6 +1747,11 @@ impl Viewer {
         });
         cx.spawn(async move |this, cx| {
             let (written, source) = task.await;
+            if let Ok((path, ..)) = &written
+                && let Some(receipt) = receipt.take()
+            {
+                receipt.finish(Ok(json!({"path": path.to_string_lossy()})));
+            }
             let _ = this.update(cx, |viewer, cx| match written {
                 Ok((destination, original, optimized)) => {
                     if let Some((_, dialog)) = viewer.optimize_dialog() {
@@ -1759,6 +1764,7 @@ impl Viewer {
                     viewer.record(json!({"event": "optimize-save-failed", "code": error.code}));
                     if let Some((_, dialog)) = viewer.optimize_dialog() {
                         dialog.is_saving = false;
+                        dialog.receipt = receipt;
                         dialog.save_error = Some(error.message);
                     }
                     cx.notify();
@@ -3927,9 +3933,23 @@ mod tests {
         let copy = dir.join("candidate.pdf");
         std::fs::copy(&source, &copy).unwrap();
         let stop = Stop::default();
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.optimize_open(window, cx);
+        let store = crate::store::Store::open(&dir.join("profile")).unwrap();
+        let target = dir.join("saved.pdf");
+        let mut wait = cx.update(|window, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store = Some(store);
+            let mut wait = view.update(cx, |viewer, cx| {
+                let crate::viewport::agent::Run::Wait(wait) = viewer
+                    .agent_action(
+                        "file.optimize_for_interaction",
+                        &Default::default(),
+                        false,
+                        window,
+                        cx,
+                    )
+                    .unwrap()
+                else {
+                    panic!("expected Save Copy")
+                };
                 let edit_generation = viewer
                     .shared()
                     .unwrap()
@@ -3945,7 +3965,9 @@ mod tests {
                     ..Run::new(stop.clone())
                 });
                 viewer.dismiss(window, cx);
+                wait
             });
+            assert!((wait.poll)(cx).is_none());
             let toast = view.read(cx).optimize_toast("tab", &view, cx).unwrap();
             assert_eq!(toast.description.as_deref(), Some("50%"));
             assert_eq!(toast.progress_percent, Some(50));
@@ -3972,8 +3994,31 @@ mod tests {
             assert_eq!(ready.actions.len(), 1);
             (ready.actions[0].on_click)(window, cx);
 
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
+                viewer
+                    .shared()
+                    .unwrap()
+                    .update(cx, |shared, _| shared.generation += 1);
+            });
+            wait
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let answer = (wait.poll)(cx).unwrap().unwrap();
+            assert_eq!(answer["optimized"], true);
+            assert_eq!(answer["path"], target.to_string_lossy().as_ref());
+            assert_eq!(std::fs::read(&target).unwrap(), original);
+            assert_eq!(
+                view.read(cx).shared().unwrap().read(cx).destination(),
+                source
+            );
+
             let stop = Stop::default();
             view.update(cx, |viewer, cx| {
+                assert!(matches!(&viewer.optimize_dialog().unwrap().1.state,
+                    State::Notice("optimizePdf.successTitle", message, None) if message.contains("60%")
+                ));
                 viewer.optimize_dialog().unwrap().1.state = State::Running(Run::new(stop.clone()));
                 viewer.dismiss(window, cx);
             });
@@ -4074,32 +4119,6 @@ mod tests {
             !candidate_is_current(Some(4), 4, false, Path::new("/tmp/other.pdf"), &src),
             "destination change while chooser was open must refuse save"
         );
-    }
-
-    #[gpui::test]
-    fn a_copy_saved_after_an_edit_leaves_the_tab_on_its_document(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("optimize-stale", cx);
-        let path = |cx: &App| view.read(cx).shared().unwrap().read(cx).destination();
-        let source = cx.read(path);
-        let copy = dir.join("sample-optimized.pdf");
-        std::fs::copy(&source, &copy).unwrap();
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.optimize_open(window, cx);
-                let generation = viewer.shared().unwrap().read(cx).generation;
-                // The document moved on while the copy was written.
-                viewer.optimize_written((200, 100), generation + 1, &source, copy.clone(), cx);
-                let (_, dialog) = viewer.optimize_dialog().expect("the report");
-                assert!(matches!(
-                    &dialog.state,
-                    State::Notice("optimizePdf.successTitle", message, None)
-                        if message.contains("50%")
-                ));
-            });
-        });
-        cx.run_until_parked();
-        assert_eq!(cx.read(path), source);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

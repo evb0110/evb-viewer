@@ -697,42 +697,28 @@ impl Viewer {
                 window,
                 cx,
             )?)),
-            "file.repair_save" => {
-                let unfinished = "Repair save did not complete.";
-                let Wait { mut poll, timeout } =
-                    self.agent_save_wait(Action::RepairAndSave, unfinished, turn, window, cx)?;
+            "file.repair_save" | "file.optimize_for_interaction" => {
+                let (kind, mut wait) = if id == "file.repair_save" {
+                    let unfinished = "Repair save did not complete.";
+                    (
+                        "repaired",
+                        self.agent_save_wait(Action::RepairAndSave, unfinished, turn, window, cx)?,
+                    )
+                } else {
+                    let action = Action::Reader(Reader::OptimizePdfForInteraction);
+                    let unfinished = "PDF optimization did not complete.";
+                    let mut wait = self.agent_save_wait(action, unfinished, turn, window, cx)?;
+                    wait.timeout = OCR_TIMEOUT;
+                    ("optimized", wait)
+                };
                 let viewer = cx.entity();
                 Ok(Run::Wait(Wait {
                     poll: Box::new(move |cx| {
-                        let end = poll(cx)?;
-                        let repaired = viewer.read(cx).agent_maintenance("repaired", cx);
-                        Some(end.map(|end| completed(repaired, end)))
+                        let end = (wait.poll)(cx)?;
+                        let status = viewer.read(cx).agent_maintenance(kind, cx);
+                        Some(end.map(|end| completed(status, end)))
                     }),
-                    timeout,
-                }))
-            }
-            "file.optimize_for_interaction" => {
-                let before = self.agent_tab(cx).path;
-                self.agent_dispatch(
-                    Action::Reader(Reader::OptimizePdfForInteraction),
-                    window,
-                    cx,
-                )?;
-                let viewer = cx.entity();
-                Ok(Run::Wait(Wait {
-                    poll: Box::new(move |cx| {
-                        let view = viewer.read(cx);
-                        if view.dialog_json_kind() == Some("optimize") {
-                            return None;
-                        }
-                        // Save Copy… shows the optimized copy in this tab; the source stays as it was.
-                        Some(if view.agent_tab(cx).path != before {
-                            Ok(view.agent_maintenance("optimized", cx))
-                        } else {
-                            Err("PDF optimization did not complete.".into())
-                        })
-                    }),
-                    timeout: OCR_TIMEOUT,
+                    timeout: wait.timeout,
                 }))
             }
             "file.print" => {

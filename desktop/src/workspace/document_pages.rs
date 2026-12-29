@@ -239,7 +239,7 @@ impl SharedDocument {
                 "errors.pageOps.prepare"
             });
         }
-        if self.saving || self.paging || self.correcting || self.ocr.applying() {
+        if self.changing_bytes() {
             return Some("pageOps.operationInProgress");
         }
         None
@@ -306,7 +306,6 @@ impl SharedDocument {
             ticket = ticket.by_agent(prior);
         }
         edits.set_paging(true);
-        self.paging = true;
         session::log(
             json!({"event": "page-operation-started", "operation": name}),
             cx,
@@ -337,7 +336,6 @@ impl SharedDocument {
         cx: &mut Context<Self>,
     ) -> Result<Paged, Error> {
         self.paging_work = None;
-        self.paging = false;
         let edits = self.edits.as_mut().expect("a page operation ran on edits");
         edits.set_paging(false);
         let result = edits.finish_pages(done);
@@ -404,7 +402,7 @@ impl SharedDocument {
             return Err(Error::new("busy", "updates.restartingStatus"));
         }
         self.check_open_edits()?;
-        let held = self.saving || self.paging || self.correcting || self.ocr.applying();
+        let held = self.changing_bytes();
         let removed = self.agent_removed_after_step(&ticket, agent.is_some());
         let Some(edits) = self
             .edits
@@ -418,7 +416,6 @@ impl SharedDocument {
         }
         self.agent_step = agent;
         edits.set_paging(true);
-        self.paging = true;
         cx.notify();
         ticket.set_review(self.review.snapshot());
         let place = self.work_lane(!self.published_destination);
@@ -442,7 +439,6 @@ impl SharedDocument {
         let cancelled = self.paging_work.is_some_and(|c| c.cancel());
         if cancelled {
             self.paging_work = None;
-            self.paging = false;
             self.agent_step = None;
             if let Some(edits) = self.edits.as_mut() {
                 edits.set_paging(false);
@@ -454,7 +450,6 @@ impl SharedDocument {
 
     fn finish_step(&mut self, done: StepDone, cx: &mut Context<Self>) -> Result<(), Error> {
         self.paging_work = None;
-        self.paging = false;
         let edits = self.edits.as_mut().expect("a step ran on edits");
         edits.set_paging(false);
         let agent = self.agent_step.take();
@@ -654,7 +649,6 @@ mod draft_receipts {
                     )
                     .unwrap();
                 edits.set_paging(true);
-                doc.paging = true;
                 ticket
             })
         });
@@ -1039,7 +1033,7 @@ mod draft_receipts {
         let task = edits.with_directory_held_for_test(|| begin(cx).unwrap());
         cx.update(|cx| {
             shared.update(cx, |doc, _| {
-                assert!(doc.paging && !doc.edits.as_ref().unwrap().editable());
+                assert!(doc.paging() && !doc.edits.as_ref().unwrap().editable());
                 assert_eq!(doc.generation, generation);
                 let refused = doc
                     .edits
@@ -1053,7 +1047,7 @@ mod draft_receipts {
         futures::executor::block_on(task).unwrap();
         cx.read(|cx| {
             let doc = shared.read(cx);
-            assert!(!doc.paging && doc.generation == generation + 1);
+            assert!(!doc.paging() && doc.generation == generation + 1);
             assert!(doc.edits.as_ref().unwrap().can_redo());
             assert_eq!(
                 crate::engine::read_page_sizes(&doc.view_path())
@@ -1169,7 +1163,7 @@ mod draft_receipts {
                         doc.run_step(*ticket, None, cx).err().unwrap().code,
                         if kind == "picture" { "picture" } else { "note" }
                     );
-                    assert!(!doc.paging);
+                    assert!(!doc.paging());
                     doc.sync_cards("other", view, vec![], cx);
                 }
             })

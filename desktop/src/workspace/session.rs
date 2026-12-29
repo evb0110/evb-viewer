@@ -297,19 +297,21 @@ struct WorkSnapshot {
 impl WorkSnapshot {
     fn capture(cx: &App) -> Self {
         let mut documents_map = BTreeMap::new();
-        for doc in documents(cx) {
-            let doc = doc.read(cx);
+        let mut record = |doc: &SharedDocument| {
             let edit_gen = doc.edits.as_ref().map_or(0, PilotEdit::generation);
             documents_map.insert(
                 doc.key,
                 (doc.dirty(), edit_gen, doc.generation, doc.review.pending()),
             );
+        };
+        for doc in documents(cx) {
+            record(doc.read(cx));
         }
         let mut tabs = BTreeMap::new();
         for handle in workspaces(cx) {
-            let _ = handle.read(cx).map(|workspace| {
-                workspace.work_snapshot(cx, &mut documents_map, &mut tabs);
-            });
+            if let Ok(workspace) = handle.read(cx) {
+                workspace.work_snapshot(cx, &mut record, &mut tabs);
+            }
         }
         Self {
             documents: documents_map,
@@ -1970,7 +1972,7 @@ fn present_checked(
                 let doc = owner.read(cx);
                 if doc.shows(opened.grant()) && doc.changed_on_disk(opened.grant()) {
                     let preferred = Some(window) == handle && target_pane.as_ref() == Some(pane);
-                    let dirty = viewer.read(cx).shows_unsaved(cx) || doc.unsaved();
+                    let dirty = viewer.read(cx).shows_unsaved(cx);
                     let entry = (window, tab.clone(), viewer.clone(), preferred, dirty);
                     if doc.matches_content(digests.as_ref()) {
                         equal.push(entry);
