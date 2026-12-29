@@ -207,7 +207,7 @@ pub(super) mod tests {
             shared.update(cx, |shared, cx| {
                 let ticket = shared
                     .begin_save(
-                        crate::workspace::document::FailedSave::Save,
+                        crate::workspace::document::SaveIntent::Save,
                         "rev-1",
                         vec![PAGE; 4].into(),
                         cx,
@@ -270,7 +270,7 @@ pub(super) mod tests {
             shared.update(cx, |shared, cx| {
                 let ticket = shared
                     .begin_save(
-                        crate::workspace::document::FailedSave::Save,
+                        crate::workspace::document::SaveIntent::Save,
                         "rev-1",
                         vec![PAGE; 4].into(),
                         cx,

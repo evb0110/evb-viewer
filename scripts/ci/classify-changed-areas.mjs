@@ -314,7 +314,6 @@ const BUILD_AND_PACKAGING_PATTERNS = Object.freeze([
     'electron/pdf/**',
     'electron/features/search/pdfTextExtraction.ts',
     'app/platform/browser-api/engine.worker.ts',
-    'app/platform/browser-api/rangePdf.worker.ts',
     'scripts/run-build-strict.mjs',
     'scripts/build-electron.mjs',
     'scripts/check-build-warnings.mjs',
@@ -929,7 +928,7 @@ export function requireWorkflowGates(needs, event) {
                     failures.push(`${companion}: ${companionResult}`);
                 }
             }
-            for (const companion of ['desktop_native_windows_exe', 'desktop_engine_tests_windows']) {
+            for (const companion of ['desktop_native_parts', 'desktop_native_windows_exe', 'desktop_engine_tests_windows']) {
                 const companionResult = needs[companion]?.result ?? 'missing';
                 if (!(companionResult === 'success' || (companionResult === 'skipped' && !desktopCompleteRequired))) {
                     failures.push(`${companion}: ${companionResult}`);

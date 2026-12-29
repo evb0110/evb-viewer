@@ -10,7 +10,7 @@
 //! `row_pitch_stats`, `find_row_pitch`, `count_pitch_stats`, `try_rows_fixed`, `fixed_pitch_row`,
 //! `count_block_votes`, `fix_row_pitch`, `tune_row_pitch`, `compute_pitch_sd` (default
 //! `compute_pitch_sd2` with `pitsync_linear_version` = 6), `check_pitch_sync2` -> `check_pitch_sync3`,
-//! FPCUTPT (`setup`, `assign`, `assign_cheap`).
+//! FPCUTPT (`setup`, `assign`).
 //!
 //! Paths unreachable with the default parameters were not ported: `try_doc_fixed` (textord_blockndoc_fixed
 //! off -> immediately false), `tune_row_pitch2` (textord_fast_pitch_test off), the old `check_pitch_sync`
@@ -31,7 +31,6 @@ use crate::act::ContractFma;
 
 // tovars.cpp / topitch.cpp / pitsync1.cpp defaults
 const TEXTORD_DOTMATRIX_GAP: i32 = 3;
-const TEXTORD_DEBUG_BLOCK: i32 = 0;
 const TEXTORD_PITCH_RANGE: i32 = 2;
 const TEXTORD_WORDSTATS_SMOOTH_FACTOR: f64 = 0.05;
 const TEXTORD_WORDS_MAXSPACE: f64 = 4.0;
@@ -278,45 +277,6 @@ fn block_pitch_setup(h: &mut Heap, tb: u32) -> bool {
 /// `compute_rows_pitch` with the rows' projections already computed.
 fn compute_rows_pitch_projected(h: &mut Heap, tb: u32, block_index: i32) {
     for row in h.rowl.ids(h.to_blocks[tb as usize].rows) {
-        let maxwidth = (h.rows[row as usize].xheight as f64 * TEXTORD_WORDS_MAXSPACE).ceil() as i32;
-        if row_pitch_stats(h, row, maxwidth)
-            && find_row_pitch(h, row, maxwidth, TEXTORD_DOTMATRIX_GAP + 1, tb, block_index)
-        {
-            let r = &mut h.rows[row as usize];
-            if r.fixed_pitch == 0.0 {
-                r.space_size = r.pr_space;
-                r.kern_size = r.pr_nonsp;
-            }
-        } else {
-            let r = &mut h.rows[row as usize];
-            r.fixed_pitch = 0.0;
-            r.pitch_decision = PitchType::Dunno;
-        }
-    }
-}
-
-/// `compute_block_pitch`
-fn compute_block_pitch(h: &mut Heap, tb: u32, block_index: i32) {
-    {
-        let b = &mut h.to_blocks[tb as usize];
-        b.min_space = (b.xheight as f64 * h.lp.textord_words_default_minspace).floor() as i32;
-        b.max_nonspace = (b.xheight as f64 * TEXTORD_WORDS_DEFAULT_NONSPACE).ceil() as i32;
-        b.fixed_pitch = 0.0;
-        b.space_size = b.min_space as f32;
-        b.kern_size = b.max_nonspace as f32;
-        b.pr_nonsp = (b.xheight as f64 * WORDS_DEFAULT_PROP_NONSPACE) as f32;
-        b.pr_space = (b.pr_nonsp as f64 * TEXTORD_SPACESIZE_RATIOPROP) as f32;
-    }
-    if !h.rowl.empty(h.to_blocks[tb as usize].rows) {
-        find_repeated_chars(h, tb);
-        compute_rows_pitch(h, tb, block_index);
-    }
-}
-
-/// `compute_rows_pitch`
-fn compute_rows_pitch(h: &mut Heap, tb: u32, block_index: i32) {
-    for row in h.rowl.ids(h.to_blocks[tb as usize].rows) {
-        h.compute_vertical_projection(row);
         let maxwidth = (h.rows[row as usize].xheight as f64 * TEXTORD_WORDS_MAXSPACE).ceil() as i32;
         if row_pitch_stats(h, row, maxwidth)
             && find_row_pitch(h, row, maxwidth, TEXTORD_DOTMATRIX_GAP + 1, tb, block_index)
@@ -645,19 +605,10 @@ fn fixed_pitch_row(
     _block_index: i32,
     pre: Option<TunedRow>,
 ) -> bool {
-    let (fp, fp_nonsp) = (
-        h.rows[row as usize].fixed_pitch,
-        h.rows[row as usize].fp_nonsp,
-    );
-    let mut non_space = fp_nonsp;
-    if non_space > fp {
-        non_space = fp;
-    }
     let pb_text = h.ocr.blocks[block as usize].is_text();
     if !pb_text {
         h.rows[row as usize].pitch_decision = PitchType::DefProp;
     } else {
-        let _ = non_space;
         let TunedRow {
             pitch,
             sp_sd,
@@ -913,14 +864,11 @@ fn compute_pitch_sd2(
 // ------------------------------------------------------------------ pithsync.cpp
 #[derive(Clone, Copy, Default)]
 struct FpCutPt {
-    faked: bool,
     terminal: bool,
     fake_count: i16,
     region_index: i16,
     mid_cuts: i16,
     xpos: i32,
-    back_balance: u32,
-    fwd_balance: u32,
     /// previous (index), or -1
     pred: i32,
     mean_sum: f64,
@@ -937,77 +885,19 @@ pub struct SegPt {
     pub mid_cuts: i16,
 }
 
-fn half_pitch_flag(pitch: i32) -> (i32, u32) {
-    let hp = ((pitch as i16 / 2 - 1) as i32).clamp(0, 31);
-    (hp, 1u32 << hp)
-}
-
-fn cut_setup(
-    c: &mut [FpCutPt],
-    origin: i32,
-    proj: &Stats,
-    zero_count: i32,
-    pitch: i32,
-    x: i32,
-    offset: i32,
-) {
-    let (half_pitch, lead_flag) = half_pitch_flag(pitch);
+fn cut_setup(c: &mut [FpCutPt], origin: i32, x: i32, offset: i32) {
     let i = (x - origin) as usize;
     let mut p = FpCutPt {
         pred: -1,
-        mean_sum: 0.0,
         sq_sum: (offset * offset) as f64,
         xpos: x,
         ..Default::default()
     };
     p.cost = p.sq_sum;
-    if x == origin {
-        p.back_balance = 0;
-        p.fwd_balance = 0;
-        for ind in 0..=half_pitch {
-            p.fwd_balance >>= 1;
-            if proj.pile_count(ind) > zero_count {
-                p.fwd_balance |= lead_flag;
-            }
-        }
-    } else {
-        let prev = c[i - 1];
-        p.back_balance = prev.back_balance << 1;
-        p.back_balance &= lead_flag.wrapping_add(lead_flag - 1);
-        if proj.pile_count(x) > zero_count {
-            p.back_balance |= 1;
-        }
-        p.fwd_balance = prev.fwd_balance >> 1;
-        if proj.pile_count(x + half_pitch) > zero_count {
-            p.fwd_balance |= lead_flag;
-        }
-    }
     c[i] = p;
 }
 
-fn balance_head(
-    c: &[FpCutPt],
-    i: usize,
-    x: i32,
-    proj: &Stats,
-    zero_count: i32,
-    pitch: i32,
-) -> (u32, u32) {
-    let (half_pitch, lead_flag) = half_pitch_flag(pitch);
-    let prev = c[i - 1];
-    let mut back = prev.back_balance << 1;
-    back &= lead_flag.wrapping_add(lead_flag - 1);
-    if proj.pile_count(x) > zero_count {
-        back |= 1;
-    }
-    let mut fwd = prev.fwd_balance >> 1;
-    if proj.pile_count(x + half_pitch) > zero_count {
-        fwd |= lead_flag;
-    }
-    (back, fwd)
-}
-
-/// Cost of a candidate predecessor (the shared body of assign/assign_cheap)
+/// Cost of a candidate predecessor
 #[inline(always)]
 fn cut_cost(
     seg: &FpCutPt,
@@ -1138,16 +1028,10 @@ fn cut_assign(
     pitch_error: i32,
 ) {
     let i = (x - origin) as usize;
-    let (back, fwd) = balance_head(c, i, x, proj, zero_count, pitch);
     let mut p = FpCutPt {
-        back_balance: back,
-        fwd_balance: fwd,
         xpos: x,
         cost: f32::MAX as f64,
         pred: -1,
-        faked: faking,
-        terminal: false,
-        region_index: 0,
         fake_count: i16::MAX,
         ..Default::default()
     };
@@ -1187,60 +1071,6 @@ fn cut_assign(
         p.fake_count = seg.fake_count + faking as i16;
         p.mid_cuts = seg.mid_cuts + mid_cut as i16;
         p.region_index = r_index;
-    }
-    c[i] = p;
-}
-
-fn cut_assign_cheap(
-    c: &mut [FpCutPt],
-    origin: i32,
-    x: i32,
-    faking: bool,
-    mid_cut: bool,
-    offset: i32,
-    proj: &Stats,
-    projection_scale: f32,
-    zero_count: i32,
-    pitch: i32,
-) {
-    let i = (x - origin) as usize;
-    let (back, fwd) = balance_head(c, i, x, proj, zero_count, pitch);
-    let mut p = FpCutPt {
-        back_balance: back,
-        fwd_balance: fwd,
-        xpos: x,
-        cost: f32::MAX as f64,
-        pred: -1,
-        faked: faking,
-        terminal: false,
-        region_index: 0,
-        fake_count: i16::MAX,
-        ..Default::default()
-    };
-    let index = x - pitch;
-    if index >= origin {
-        let seg = c[(index - origin) as usize];
-        if !seg.terminal && seg.fake_count < i16::MAX {
-            let mut balance_count: i32 = 0;
-            if TEXTORD_BALANCE_FACTOR > 0.0 {
-                let mut lf = back ^ seg.fwd_balance;
-                while lf != 0 {
-                    balance_count += 1;
-                    lf &= lf - 1;
-                }
-                balance_count = (balance_count as f64 * TEXTORD_BALANCE_FACTOR
-                    / projection_scale as f64) as i16 as i32;
-            }
-            let (factor, total, sq_dist, r_index) =
-                cut_cost(&seg, x, balance_count as i16, offset, pitch);
-            p.cost = factor;
-            p.pred = index - origin;
-            p.mean_sum = total;
-            p.sq_sum = sq_dist;
-            p.fake_count = seg.fake_count + faking as i16;
-            p.mid_cuts = seg.mid_cuts + mid_cut as i16;
-            p.region_index = r_index;
-        }
     }
     c[i] = p;
 }
@@ -1332,12 +1162,12 @@ fn check_pitch_sync3(
     };
     let mut x = origin;
     while x < left_edge {
-        cut_setup(&mut c, origin, proj, zero_count, pitch, x, 0);
+        cut_setup(&mut c, origin, x, 0);
         x += 1;
     }
     let mut prev_zero = left_edge - 1;
     for offset in 0..=pitch_error {
-        cut_setup(&mut c, origin, proj, zero_count, pitch, x, offset);
+        cut_setup(&mut c, origin, x, offset);
         x += 1;
     }
     let mut minindex = 0usize;

@@ -73,9 +73,6 @@ export function wasmMemoryHighWaterBytes(deviceMemory?: number, environment?: Om
     return WASM_MEMORY_HIGH_WATER_WEBKIT_BYTES;
 }
 
-/** Whether an instance's memory grew past `wasmMemoryHighWaterBytes`, so its thread should load a fresh one. */
-export const exceedsWasmMemoryHighWater = (memory: WebAssembly.Memory) => memory.buffer.byteLength > wasmMemoryHighWaterBytes();
-
 interface IReadyWasmModule {
     module: WebAssembly.Module;
     digest: string;

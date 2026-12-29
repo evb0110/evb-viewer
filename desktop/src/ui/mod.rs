@@ -34,7 +34,7 @@ pub mod tokens;
 pub mod tooltip;
 
 #[allow(unused_imports)]
-pub use checkbox::{Checkbox, CheckboxColor, CheckboxSize, CheckboxState, CheckboxVariant};
+pub use checkbox::{Checkbox, CheckboxSize, CheckboxState};
 #[allow(unused_imports)]
 pub use choice::{
     Badge, BadgeSize, BadgeTone, BadgeVariant, ChoiceRow, RadioCard, RadioCardGroup,
@@ -77,7 +77,7 @@ pub use search_field::{
     FieldFrame, SearchChanged, SearchCleared, SearchField, focus_on_press, search_field, text_field,
 };
 #[allow(unused_imports)]
-pub use segmented::{SegmentOption, SegmentedControl, SegmentedVariant};
+pub use segmented::{SegmentOption, SegmentedControl};
 #[allow(unused_imports)]
 pub use select::{Select, SelectChanged, SelectElement, SelectIcon, SelectOption, select};
 pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};

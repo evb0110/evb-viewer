@@ -6,7 +6,7 @@ import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { createPdfSourceDataReader, createPdfDocumentSessionSlot } from '@app/modules/pdf-viewer/public/documentSession';
-import { useOcrTextContent, usePdfHistory } from '@app/modules/pdf-viewer/public/viewerState';
+import { usePdfHistory } from '@app/modules/pdf-viewer/public/viewerState';
 import { createPdfDocumentAnnotations } from '@app/modules/pdf-viewer/public/annotations';
 import { useWorkspaceSaveService } from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
 import { hasViewerShapeChanges } from '@app/modules/workspace-shell/annotations/hasViewerShapeChanges';
@@ -227,7 +227,6 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         documentSession: computed(() => controller.snapshot.value.identity.documentSessionKey),
         isSaving: isAnySaving,
     });
-    const { clearCache: clearOcrCache } = useOcrTextContent();
 
     const annotations = useWorkspaceAnnotationSession({
         views,
@@ -521,8 +520,6 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         canRedo: metadata.workspaceUndoTimeline.canRedoTimeline,
         nextUndoSource: metadata.workspaceUndoTimeline.nextUndoSource,
         nextRedoSource: metadata.workspaceUndoTimeline.nextRedoSource,
-        workingCopyPath: file.workingCopyPath,
-        clearOcrCache,
         undoHistory: metadata.workspaceUndoTimeline.undoTimeline,
         redoHistory: metadata.workspaceUndoTimeline.redoTimeline,
         isMutationLocked,
@@ -568,7 +565,6 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         // Page operations already own the lease. Preparing their input must
         // leave the original and the user's Save/Discard decision untouched.
         ensureWorkingCopyFreshForRead: preparePageOperationWorkingCopy,
-        clearOcrCache,
         resetSearchCache: resetSearchCaches,
         runWithDocumentOperationLease: (kind, operation) => runAfterDrafts(kind, () => metadata.runWithPreservedMetadataReload(operation)),
     });
@@ -658,7 +654,6 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         closeAllAnnotationNotes: annotations.closeAllAnnotationNotes,
         // OCR waits for document writers; a background recovery copy only reads.
         isBusy: computed(() => controller.operationLease.isForegroundBusy.value || saveService.isAnySaving.value),
-        clearOcrCache,
         ensureHistoryBaselineForMutation: file.ensureHistoryBaselineForMutation,
         reloadWorkingCopyIntoHistory: file.reloadWorkingCopyIntoHistory,
         runWithDocumentOperationLease: runAfterDrafts,

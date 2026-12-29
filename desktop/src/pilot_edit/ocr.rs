@@ -60,7 +60,7 @@ impl OcrBasis {
             return Ok(&pin.copy.path);
         }
         let changed = || Error::new("revision", "The file changed before OCR");
-        let seen = witness::Seen::at_path(&self.input)?.ok_or_else(changed)?;
+        let seen = witness::Seen::at_path(&self.input, false)?.ok_or_else(changed)?;
         let fact = seen.fact();
         let (length, _) = witness::size_and_mtime(fact).ok_or_else(changed)?;
         let retimed = Some(seen.approval()) != self.admitted.as_deref();
@@ -137,7 +137,7 @@ impl OcrBasis {
         let opening_proved = known.is_some() || pin.is_some() || self.opened.trusted(&admitted);
         reach::while_it_delivers(&self.input, reach::patience_for(&self.input), move || {
             reach::still_wanted().ok()?;
-            let seen = witness::Seen::at_path(&path).ok()??;
+            let seen = witness::Seen::at_path(&path, false).ok()??;
             let approval = seen.approval().to_owned();
             // Only an initial lasting observation of the verified bytes can authorize a later read.
             let lasting = seen.lasting().filter(|_| opening_proved);

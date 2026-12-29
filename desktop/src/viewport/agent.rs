@@ -392,7 +392,7 @@ impl Viewer {
             || self.converting()
             || self
                 .shared()
-                .is_some_and(|s| s.read(cx).paging || s.read(cx).ocr.active())
+                .is_some_and(|s| s.read(cx).paging() || s.read(cx).ocr.active())
     }
 
     /// What `action` would act on, when the command interpreter would run it for this view.
@@ -557,7 +557,7 @@ impl Viewer {
             }
             "history.undo" | "history.redo" => {
                 // Another step or page operation is not this one's change.
-                if self.shared().is_some_and(|s| s.read(cx).paging) {
+                if self.shared().is_some_and(|s| s.read(cx).paging()) {
                     return done(busy());
                 }
                 let redo = id == "history.redo";
@@ -597,7 +597,7 @@ impl Viewer {
                 let Some(shared) = self.shared().cloned() else {
                     return done(answer(self, cx)?);
                 };
-                if !shared.read(cx).paging {
+                if !shared.read(cx).paging() {
                     let answer = answer(self, cx)?;
                     shared.update(cx, |document, cx| document.changed_by_agent(read, cx));
                     return done(answer);
@@ -614,7 +614,7 @@ impl Viewer {
                     Wait {
                         poll: Box::new(move |cx| {
                             let view = viewer.read(cx);
-                            if view.shared().is_some_and(|s| s.read(cx).paging) {
+                            if view.shared().is_some_and(|s| s.read(cx).paging()) {
                                 return None;
                             }
                             if receipt

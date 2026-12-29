@@ -544,7 +544,7 @@ impl PilotEdit {
         grant.copy_picture(&snapshot, stop).map_err(Some)?;
         let (scratch, pdf, _) = one_pdf_reporting(&[snapshot], stop, progress)?;
         let _scratch = scratch.ok_or_else(|| Some(no_pdf()))?;
-        grant.check_picture().map_err(Some)?;
+        grant.recheck().map_err(Some)?;
         let name = combined_name(&[image.to_owned()]);
         let edits = Self::from_conversion(store, name.clone(), &pdf, None, Some(&original))
             .map_err(Some)?;

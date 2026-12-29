@@ -254,6 +254,10 @@ impl PilotEdit {
         self.ready() && !self.paging
     }
 
+    pub fn paging(&self) -> bool {
+        self.paging
+    }
+
     /// Holds every edit while a page operation runs: the read of its result replaces the live state.
     pub fn set_paging(&mut self, paging: bool) {
         self.paging = paging;
@@ -480,6 +484,10 @@ impl PilotEdit {
 }
 
 impl OutputEdits {
+    pub(crate) fn needs_write(&self) -> bool {
+        !self.deletes.is_empty() || !self.written.is_empty() || !self.metadata.is_empty()
+    }
+
     pub fn apply(&self, input: &Path, stop: &Stop) -> Result<(Option<Scratch>, PathBuf), Error> {
         with_edits(
             (&self.document, &self.history),

@@ -76,6 +76,41 @@ describe('desktop-test-shards', () => {
         expect(plan.lanes['shard-1']).toContain('evb-updater:test:selector::sel_a');
     });
 
+    it('balances N parallel parts with roundtrip load on part-1 and verifies exact-once coverage', () => {
+        for (const partCount of [3, 4]) {
+            const plan = planShards(sampleTests(), { partCount, roundtripWeightMs: 150_000 });
+            expect(plan.testLanes).toEqual(Array.from({ length: partCount }, (_, i) => `part-${i + 1}`));
+            const allAssigned = plan.testLanes.flatMap((lane) => plan.lanes[lane] ?? []).sort();
+            expect(allAssigned).toEqual(plan.allTests);
+            expect(new Set(allAssigned).size).toBe(plan.allTests.length);
+            // part-1 carries the released-roundtrip offset, so layout tests spread across the other parts.
+            const layoutLanes = LAYOUT_TESTS.map((t) =>
+                plan.testLanes.find((lane) => (plan.lanes[lane] ?? []).includes(`${MAIN_BIN_ID}::${t}`)),
+            );
+            expect(layoutLanes[0]).not.toBe('part-1');
+            expect(layoutLanes[1]).not.toBe('part-1');
+            expect(layoutLanes[0]).not.toBe(layoutLanes[1]);
+
+            const receipts = [
+                ...plan.testLanes.map((lane) => ({
+                    lane,
+                    mainSha256: MAIN_SHA,
+                    passed: plan.lanes[lane] ?? [],
+                    failed: [],
+                })),
+                { lane: ROUNDTRIP_LANE, mainSha256: MAIN_SHA, scenarios: 141, failedCount: 0 },
+            ];
+            const summary = verifyReceipts({
+                allTests: plan.allTests,
+                mainSha256: MAIN_SHA,
+                receipts,
+                expectedMainSha256: MAIN_SHA,
+                testLanes: plan.testLanes,
+            });
+            expect(summary.uniquePassed).toBe(plan.allTests.length);
+        }
+    });
+
     it('fails closed on missing, doubled, empty, unexpected, cancelled, or SHA-mismatched receipts', () => {
         const plan = planShards(sampleTests());
         const base = makeReceipts(plan);
@@ -125,6 +160,49 @@ describe('desktop-test-shards', () => {
         expect(() => verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: [...base, base[0]!] })).toThrow(
             'Duplicate receipt for lane',
         );
+    });
+
+    it('keeps early and ordinary tests within one reservation and runs every requested case', () => {
+        const tmp = mkdtempSync(path.join(os.tmpdir(), 'desktop-shards-booking-'));
+        try {
+            const script = path.resolve('scripts/ci/desktop-test-shards.mjs');
+            const exe = path.join(tmp, 'tests');
+            const names = [...EARLY_START_TESTS, 'ordinary::one', 'ordinary::two'];
+            writeFileSync(
+                exe,
+                `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const threads = args.find(arg => arg.startsWith('--test-threads='));
+const slots = Number(threads ? threads.split('=')[1] : process.env.RUST_TEST_THREADS);
+const cases = args.filter(arg => !arg.startsWith('-'));
+console.log('slots ' + slots);
+for (const name of cases) console.log('case ' + name);
+console.log('test result: ok. ' + cases.length + ' passed; 0 failed; 0 ignored;');
+`,
+            );
+            const sha = sha256File(exe);
+            writeFileSync(
+                path.join(tmp, 'meta.json'),
+                JSON.stringify({ mainSha256: sha, binaries: [{ id: MAIN_BIN_ID, relPath: 'tests', sha256: sha }] }),
+            );
+            mkdirSync(path.join(tmp, 'lanes'));
+            for (const [lane, slots] of [
+                ['shard-1', 1],
+                ['part-2', 2],
+                ['shard-3', 3],
+            ] as const) {
+                writeFileSync(path.join(tmp, 'lanes', lane + '.txt'), names.map((name) => MAIN_BIN_ID + '::' + name).join('\n'));
+                const output = execFileSync(process.execPath, [script, 'run', lane, tmp, tmp, '', path.join(tmp, lane + '.json')], {
+                    encoding: 'utf8',
+                    env: { ...process.env, AGENT_ENV_BOOKED: '1', RUST_TEST_THREADS: String(slots) },
+                });
+                const total = [...output.matchAll(/^slots (\d+)$/gmu)].reduce((sum, match) => sum + Number(match[1]), 0);
+                expect(total).toBeLessThanOrEqual(slots);
+                expect([...output.matchAll(/^case (.*)$/gmu)].map((match) => match[1]).sort()).toEqual([...names].sort());
+            }
+        } finally {
+            rmSync(tmp, { recursive: true, force: true });
+        }
     });
 
     it('runs end-to-end plan -> run -> verify with a real fake libtest executable', () => {
@@ -186,7 +264,43 @@ console.log('test result: ok. ' + names.length + ' passed; 0 failed; 0 ignored; 
             const ghOut = path.join(tmp, 'gh.out');
             execFileSync(process.execPath, [script, 'plan', desktopDir, stageDir, ghOut, jsonFile]);
 
+            const env = { ...process.env, RUNNER_TEMP: tmp };
+            const runner = [script, 'cargo-runner'];
+            execFileSync(process.execPath, [...runner, mainExe], { env, cwd: desktopDir });
+            const parts = path.join(tmp, 'desktop-parts');
+            execFileSync(process.execPath, [script, 'plan-main', parts, 'x86_64-unknown-linux-gnu', '3'], { cwd: desktopDir });
+            expect(readFileSync(path.join(parts, 'plan', 'all.txt'), 'utf8')).toEqual(
+                readFileSync(path.join(stageDir, 'plan', 'all.txt'), 'utf8'),
+            );
+            const partsMeta = JSON.parse(readFileSync(path.join(parts, 'plan', 'meta.json'), 'utf8')) as { lanes: string[] };
+            expect(partsMeta.lanes).toEqual(['part-1', 'part-2', 'part-3']);
+            // Other Cargo targets still execute and propagate failures.
+            expect(() => execFileSync(process.execPath, [...runner, process.execPath, '-e', 'process.exit(1)'], { env })).toThrow();
+
+            const partReceiptsDir = path.join(tmp, 'part-receipts');
+            for (const lane of partsMeta.lanes) {
+                const runDesktop = path.join(tmp, `run-parts-${lane}`, 'desktop');
+                mkdirSync(runDesktop, { recursive: true });
+                execFileSync(process.execPath, [
+                    script,
+                    'run',
+                    lane,
+                    path.join(parts, 'plan'),
+                    runDesktop,
+                    path.join(parts, 'program', 'desktop-tests'),
+                    path.join(partReceiptsDir, `${lane}.json`),
+                ]);
+            }
             const mainSha = sha256File(mainExe);
+            writeFileSync(
+                path.join(partReceiptsDir, 'roundtrip.json'),
+                JSON.stringify({ lane: ROUNDTRIP_LANE, mainSha256: mainSha, scenarios: 141, failedCount: 0 }),
+            );
+            const partsOut = execFileSync(process.execPath, [script, 'verify', path.join(parts, 'plan'), partReceiptsDir, mainSha], {
+                encoding: 'utf8',
+                env: { ...process.env, DESKTOP_PLATFORM: 'aarch64-apple-darwin' },
+            });
+            expect(partsOut).toContain('Desktop aarch64-apple-darwin Gate (8/8 tests exact-once, 1 ignored, 141 roundtrip');
             expect(readFileSync(ghOut, 'utf8')).toContain(`test_binary_sha256=${mainSha}`);
 
             const receiptsDir = path.join(tmp, 'receipts');

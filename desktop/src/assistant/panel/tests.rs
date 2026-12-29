@@ -211,7 +211,7 @@ fn assistant_markdown_renders_via_ui_markdown_wrapper(cx: &mut gpui::TestAppCont
                 &self.owner,
                 0,
                 md,
-                Some(CopiedTarget::Code(0, 0)),
+                Some(CopiedTarget::Code(0, 0, 0)),
                 cx,
             ))
         }
@@ -4376,10 +4376,27 @@ fn fixed_send_and_stop_never_shift_when_typing_and_waiting_strip_recovers_drafts
     visual.simulate_click(send_after.center(), gpui::Modifiers::none());
     visual.run_until_parked();
 
-    // Multiple waiting messages collapse to one toggle row with count; clicking opens the list.
+    // Multiple waiting messages collapse to one toggle row with count; Enter opens once and
+    // closes once without double-flipping, and clicking opens the list.
     let toggle = visual
         .debug_bounds("assistant-waiting-toggle")
         .expect("2 waiting messages must collapse into one expandable strip");
+    assert!(visual.debug_bounds("assistant-waiting-row-0").is_none());
+    visual.update(|window, cx| {
+        window.activate_window();
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.read(cx).focus_handle(cx).focus(window, cx);
+        window.focus_prev(cx);
+        window.draw(cx).clear(cx);
+    });
+    crate::ui::switch::tests::activate_key(visual, "enter");
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("assistant-waiting-row-0").is_some(),
+        "Enter on the waiting-list toggle must flip once and open the list"
+    );
+    crate::ui::switch::tests::activate_key(visual, "enter");
+    visual.run_until_parked();
     assert!(visual.debug_bounds("assistant-waiting-row-0").is_none());
     visual.simulate_click(toggle.center(), gpui::Modifiers::none());
     visual.run_until_parked();

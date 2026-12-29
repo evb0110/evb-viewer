@@ -23,6 +23,7 @@ import * as v from 'valibot';
 interface IBrowserPageOpsAcceptanceResult {
     operation: 'delete' | 'reorder' | 'insert';
     resurrectionRegression: boolean;
+    undonePageCount: number;
     pageCount: number;
     labels: string[];
     outlineDestinationPage: number;
@@ -150,12 +151,12 @@ async function runOperation(
     insertionBytes: Uint8Array,
     resurrectionRegression = false,
 ) {
-    const workingPath = await browserDocumentStore.createStoredDocument(`${operation}-working.pdf`, fixtureBytes, {
-        mimeType: 'application/pdf',
-        kind: 'working',
-        retention: 'transient',
-        saveKind: 'pdf',
-    });
+    // As the file picker opens it: the document has no bytes of its own before the edit.
+    const picked = await opfsFile(`${operation}-${resurrectionRegression}.pdf`);
+    const writable = await picked.createWritable();
+    await writable.write(new Uint8Array(fixtureBytes));
+    await writable.close();
+    const workingPath = await largeScenarios.open(picked.name);
     const insertionPath = await browserDocumentStore.createStoredDocument(`${operation}-insertion.pdf`, insertionBytes, {
         mimeType: 'application/pdf',
         kind: 'source',
@@ -180,12 +181,17 @@ async function runOperation(
             writeBytesToHandle: async () => undefined,
             repairWorkingCopy: repairBrowserWorkingCopy,
         });
-        const mutationOptions = { expectedDocumentRevisionToken: (await browserDocumentStore.getDocumentRevision(workingPath)).token };
+        const mutationOptions = await tokenOf(workingPath);
+        const opened = mutationOptions.expectedDocumentRevisionToken;
         await (operation === 'delete'
             ? pageOps.delete(workingPath, [2], 3, mutationOptions)
             : operation === 'reorder'
               ? pageOps.reorder(workingPath, [3, 1, 2], mutationOptions)
               : pageOps.insertFile(workingPath, 3, 1, [insertionPath], undefined, mutationOptions));
+        const edited = (await tokenOf(workingPath)).expectedDocumentRevisionToken;
+        await browserDocumentStore.restoreRevision(workingPath, opened, edited);
+        const undone = await PDFDocument.load(await browserDocumentStore.read(workingPath));
+        await browserDocumentStore.restoreRevision(workingPath, edited, opened);
         const savedBytes = await browserDocumentStore.read(workingPath);
         await browserDocumentStore.write(workingPath, savedBytes, {
             expectedDocumentRevisionToken: (await browserDocumentStore.getDocumentRevision(workingPath)).token,
@@ -198,6 +204,7 @@ async function runOperation(
         return {
             operation,
             resurrectionRegression,
+            undonePageCount: undone.getPageCount(),
             pageCount: document.getPageCount(),
             labels: readLabels(document),
             outlineDestinationPage: destinationPage ?? 0,

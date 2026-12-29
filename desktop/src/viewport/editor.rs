@@ -30,7 +30,7 @@ use crate::{
     store::witness::{self, file_witness, is_approved},
     workspace::{
         close::Job,
-        document::{FailedSave, SaveFailure, SaveKind},
+        document::{SaveFailure, SaveIntent, SaveKind},
     },
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
@@ -1572,7 +1572,7 @@ impl Viewer {
     pub(super) fn note_waits_for_pages(&self, cx: &gpui::App) -> bool {
         self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
-            shared.paging
+            shared.paging()
                 || (shared.generation != self.shown_generation()
                     && !matches!(shared.moves_since(self.shown_generation()), Ok(None)))
         })
@@ -1595,6 +1595,7 @@ impl Viewer {
             self.editor.busy = None;
             self.sync_loading_delays(cx);
             self.settle_close(false, cx);
+            self.resume_ocr_save(cx);
         }
     }
 
@@ -1751,6 +1752,9 @@ impl Viewer {
     ) {
         use super::controls::Saving;
         self.controls.closing = Some((scope, changes));
+        if self.shared().is_some_and(|s| s.read(cx).ocr_save.is_some()) {
+            return self.publish_with_receipt(SaveIntent::Save, None, cx);
+        }
         if matches!(saving, Saving::SaveAs | Saving::NewCopy(_)) {
             self.disarm_save_retry(cx);
         }
@@ -2179,6 +2183,7 @@ impl Viewer {
                     Ok((edits, next_key))
                 });
                 finish(viewer, result, window, cx);
+                viewer.resume_ocr_save(cx);
             });
         })
         .detach();
@@ -2265,14 +2270,16 @@ impl Viewer {
                 .failed_save
                 .is_some_and(|failure| failure.kind == SaveKind::Repair)
         });
-        if self.save_picks_a_file(cx) {
+        if self.shared().is_some_and(|s| s.read(cx).ocr_save.is_some()) {
+            self.publish_with_receipt(SaveIntent::Save, receipt, cx);
+        } else if self.save_picks_a_file(cx) {
             // It has no place of its own that a Save could write to.
             self.save_as_with_receipt(receipt, cx);
         } else if repair {
-            self.publish_with_receipt(FailedSave::Repair, receipt, cx);
+            self.publish_with_receipt(SaveIntent::Repair, receipt, cx);
         } else {
             // Also after a Save As that failed: only one that succeeded gives the document another file.
-            self.publish_with_receipt(FailedSave::Save, receipt, cx);
+            self.publish_with_receipt(SaveIntent::Save, receipt, cx);
         }
     }
 
@@ -2344,7 +2351,7 @@ impl Viewer {
             "save-as" => "errors.save.chooseName",
             "unchanged" => "errors.save.noPendingEdits",
             "unprotected" => "errors.save.unencryptedDescription",
-            "busy" => "errors.save.applyingOperation",
+            "busy" => "notifications.documentBusyTitle",
             _ => "errors.save.otherFailure",
         };
         NoticeText::from_error(error, key).for_save(unsaved)
@@ -2363,14 +2370,6 @@ impl Viewer {
         let notice = format!("\u{2068}{name}\u{2069} · {notice}");
         crate::app_log::error(&format!("save refused: {error}"));
         cx.defer(move |cx| crate::workspace::session::add_lasting_notice(notice, cx));
-    }
-
-    /// Whether this document has work, in this view or another one, that its file lacks.
-    fn has_open_edits(&self, cx: &gpui::App) -> bool {
-        self.unsaved(cx)
-            || self
-                .shared()
-                .is_some_and(|shared| shared.read(cx).unsaved())
     }
 
     /// The bytes a Save wrote could not be read again.
@@ -2551,7 +2550,7 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         };
-        let mut chooser = shared.update(cx, |document, cx| document.open_chooser(cx));
+        let mut chooser = shared.update(cx, |doc, cx| doc.open_chooser(&self.tab.id, cx));
         self.editor.busy = Some(BusyKind::Picker);
         self.editor.feedback_key("");
         self.sync_loading_delays(cx);
@@ -2638,6 +2637,7 @@ impl Viewer {
                     }
                     Err(error) => viewer.save_as_choice_failed(chooser, error, receipt.take(), cx),
                 }
+                viewer.resume_ocr_save(cx);
                 cx.notify();
             });
         })
@@ -2679,7 +2679,7 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return self.settle_close(false, cx);
         };
-        let chooser = shared.update(cx, |document, cx| document.open_chooser(cx));
+        let chooser = shared.update(cx, |document, cx| document.open_chooser(&self.tab.id, cx));
         let name = {
             let shared = shared.read(cx);
             shared.save_as_name().or_else(|| {
@@ -2717,6 +2717,7 @@ impl Viewer {
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
                 viewer.new_copy_folder_chosen(chooser, folder, name, receipt.take(), cx);
+                viewer.resume_ocr_save(cx);
                 cx.notify();
             });
         })
@@ -2738,7 +2739,7 @@ impl Viewer {
                     .shared()
                     .cloned()
                     .map(|shared| shared.update(cx, |document, cx| document.admit_copy(cx)));
-                self.publish_with_receipt(FailedSave::NewCopy(folder.join(name)), receipt, cx)
+                self.publish_with_receipt(SaveIntent::NewCopy(folder.join(name)), receipt, cx)
             }
             // The refusal stays, with its way out.
             Ok(None) => {
@@ -2752,12 +2753,49 @@ impl Viewer {
         }
     }
 
+    /// Recognition preserves page geometry. Like a note, Save need only wait for moved pages.
+    pub(super) fn resume_ocr_save(&mut self, cx: &mut Context<Self>) {
+        let Some(shared) = self.shared().cloned() else {
+            return;
+        };
+        let doc = shared.read(cx);
+        let Some((owner, _)) = &doc.ocr_save else {
+            return;
+        };
+        if owner != &self.tab.id
+            || doc.ocr.active()
+            || doc.changing_bytes()
+            || doc.importing_annotations()
+            || doc.has_open_picture()
+            || self.editor.busy()
+            || self.note_waits_for_pages(cx)
+        {
+            return;
+        }
+        let (_, intent) = shared.update(cx, |doc, _| doc.ocr_save.take().unwrap());
+        self.editor.copy_choice = None;
+        if self.has_unsaved_note(cx) {
+            let view = cx.entity();
+            cx.defer(move |cx| {
+                cx.with_window(view.entity_id(), |window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.keep_note_open_then(window, cx, move |viewer, _, cx| {
+                            viewer.publish_with_receipt(intent, None, cx);
+                        });
+                    });
+                });
+            });
+        } else {
+            self.publish_with_receipt(intent, None, cx);
+        }
+    }
+
     /// Saves on a worker through the shared document: the edits are frozen here, and the Save settles
     /// against the history as it is when it ends. Every view of the document then reopens the bytes that
     /// hold the edits, at the place it shows.
     pub(super) fn publish_with_receipt(
         &mut self,
-        intent: FailedSave,
+        intent: SaveIntent,
         mut receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
@@ -2769,10 +2807,34 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         };
-        let repair = matches!(intent, FailedSave::Repair);
+        let repair = matches!(intent, SaveIntent::Repair);
         let save_as = intent.chosen().is_some();
         if save_as && self.is_older_copy(cx) {
             return self.drop_older_copy(receipt.take(), cx);
+        }
+        if shared.read(cx).ocr.active() || shared.read(cx).ocr_save.is_some() {
+            if let Some(receipt) = receipt {
+                receipt.finish(Err(
+                    "Wait for text recognition to finish before saving.".into()
+                ));
+                return;
+            }
+            shared.update(cx, |doc, cx| {
+                if let Some((owner, _)) = &mut doc.ocr_save
+                    && !save_as
+                {
+                    owner.clone_from(&self.tab.id);
+                } else {
+                    doc.ocr_save = Some((self.tab.id.clone(), intent));
+                }
+                if self.controls.closing.as_ref().is_some_and(|(_, changes)| {
+                    doc.ocr_job().is_some_and(|job| changes.jobs.contains(&job))
+                }) {
+                    doc.cancel_ocr(cx);
+                }
+                cx.notify();
+            });
+            return;
         }
         if let Some((id, page)) = shared.read(cx).unfinished_note() {
             let strings = &cx.global::<Settings>().active.strings;
@@ -2787,6 +2849,12 @@ impl Viewer {
             return;
         }
         if !repair && !save_as && !shared.read(cx).dirty() {
+            if shared.read(cx).ocr.unseen {
+                shared.update(cx, |doc, cx| {
+                    doc.ocr.saved = true;
+                    cx.notify();
+                });
+            }
             if shared.read(cx).save_failed() {
                 shared.update(cx, |shared, cx| {
                     shared.clear_save_failure(cx);
@@ -2801,10 +2869,6 @@ impl Viewer {
             }
             cx.notify();
             return;
-        }
-        // OCR can have begun in another pane while the reader chose the destination.
-        if self.save_stops_unnamed_ocr(cx) {
-            return self.ask_after_ocr(AfterOcr::Publish(intent, receipt), cx);
         }
         let (revision, pages): (&str, std::sync::Arc<[PageBox]>) = match &self.document {
             Some(doc) => (&doc.revision, doc.pages.as_slice().into()),
@@ -2900,7 +2964,7 @@ impl Viewer {
                                         .map(|doc| (view.entity_id(), doc.id));
                                 }
                                 if error.code == "conflict"
-                                    && let FailedSave::SaveAs { path, fact } = &intent
+                                    && let SaveIntent::SaveAs { path, fact } = &intent
                                 {
                                     changed = Some((path.clone(), fact.clone()));
                                 } else if error.code == "save-as" && !save_as {
@@ -2941,8 +3005,8 @@ impl Viewer {
                     json!({})
                 };
                 let place = match &intent {
-                    FailedSave::SaveAs { path, .. } => path,
-                    FailedSave::Save | FailedSave::Repair | FailedSave::NewCopy(_) => &own,
+                    SaveIntent::SaveAs { path, .. } => path,
+                    SaveIntent::Save | SaveIntent::Repair | SaveIntent::NewCopy(_) => &own,
                 };
                 let place = json!({"savedPath": place.to_string_lossy()});
                 receipt.finish(Ok(super::agent::completed(place, end)));
@@ -2966,7 +3030,7 @@ impl Viewer {
                             "repair": repair,
                             "partial": partial,
                         }));
-                        viewer.editor.announce_saved = matches!(intent, FailedSave::Save)
+                        viewer.editor.announce_saved = matches!(intent, SaveIntent::Save)
                             && matches!(saved, Saved::Done)
                             && !partial
                             && !later;
@@ -3080,7 +3144,7 @@ fn look_at_choice(
     path: std::path::PathBuf,
     changed: Option<std::path::PathBuf>,
     closed: std::time::SystemTime,
-) -> Result<Option<FailedSave>, Error> {
+) -> Result<Option<SaveIntent>, Error> {
     use crate::store::reach;
     let asked = path.clone();
     let look = move || {
@@ -3095,7 +3159,7 @@ fn look_at_choice(
         if fact.is_some() && witness::came_since(&path, closed) {
             return Err(Error::new("conflict", crate::store::replace::changed()));
         }
-        Ok(Some(FailedSave::SaveAs { path, fact }))
+        Ok(Some(SaveIntent::SaveAs { path, fact }))
     };
     reach::while_it_delivers(&asked, reach::patience_for(&asked), look).unwrap_or_else(|| {
         Err(Error::new(

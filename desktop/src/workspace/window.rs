@@ -2790,10 +2790,21 @@ impl WorkspaceWindow {
                 let tab = tab.clone();
                 let target = viewer.downgrade();
                 if let Some(item) = viewer.read(cx).ocr_toast(
-                    move |window, cx| {
+                    move |save, window, cx| {
                         let _ = workspace
                             .update(cx, |workspace, cx| workspace.activate_tab(&tab, window, cx));
-                        let _ = target.update(cx, |viewer, cx| viewer.open_ocr_details(window, cx));
+                        let _ = target.update(cx, |viewer, cx| {
+                            if save {
+                                viewer.run_action(
+                                    Action::Reader(Command::Save),
+                                    Origin::StatusBar,
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                viewer.open_ocr_details(window, cx);
+                            }
+                        });
                     },
                     cx,
                 ) {
@@ -4633,21 +4644,13 @@ impl WorkspaceWindow {
     pub(super) fn work_snapshot(
         &self,
         cx: &App,
-        documents: &mut std::collections::BTreeMap<u64, (bool, u64, u64, Option<u64>)>,
+        record: &mut impl FnMut(&super::document::SharedDocument),
         tabs: &mut std::collections::BTreeMap<String, Vec<crate::pilot_edit::NoteDraft>>,
     ) {
         for (id, viewer) in &self.tabs {
             let viewer = viewer.read(cx);
             if let Some(shared) = viewer.shared() {
-                let doc = shared.read(cx);
-                let edit_gen = doc
-                    .edits
-                    .as_ref()
-                    .map_or(0, crate::pilot_edit::PilotEdit::generation);
-                documents.insert(
-                    doc.key,
-                    (doc.dirty(), edit_gen, doc.generation, doc.review.pending()),
-                );
+                record(shared.read(cx));
             }
             tabs.insert(id.clone(), viewer.unsaved_notes(cx));
         }

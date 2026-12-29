@@ -34,8 +34,6 @@ import {
 
 export type {
     IPdfAnnotationBorderStyle,
-    IPdfAnnotationChoiceOption,
-    IPdfAnnotationDefaultAppearance,
     IPdfAnnotationFileInfo,
     IPdfAnnotationLayer,
     IPdfAnnotationLayerUpdateOptions,
@@ -136,7 +134,6 @@ export async function renderPdfAnnotationLayer({
     viewport,
     linkService,
     annotations,
-    renderForms = false,
     imageResourcesPath,
     identityScope,
 }: IRenderPdfAnnotationLayerOptions): Promise<IPdfAnnotationLayer> {
@@ -164,7 +161,6 @@ export async function renderPdfAnnotationLayer({
     const context: IAnnotationRenderContext = {
         doc,
         linkService,
-        renderForms: Boolean(renderForms),
         imageResourcesPath: sanitizeImageResourcesPath(imageResourcesPath),
         signal: controller.signal,
         pageBounds: currentBounds,
@@ -243,7 +239,7 @@ export async function renderPdfAnnotationLayer({
         if (kind === 'link') {
             renderLinkAnnotationElement(section, annotation, rect, context);
         } else if (kind === 'widget') {
-            if (!renderWidgetAnnotationElement(section, annotation, rect, context)) {
+            if (!renderWidgetAnnotationElement(section, annotation, context)) {
                 continue;
             }
         } else if (kind === 'text' || kind === 'fileattachment') {

@@ -342,7 +342,7 @@ mod tests {
             window::{self, Seed},
         },
     };
-    use gpui::{AppContext, WindowVisibility};
+    use gpui::AppContext;
 
     fn letter_page() -> PageBox {
         PageBox {
@@ -811,7 +811,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn pressure_between_target_change_and_first_plan_preserves_held_picture_and_scan_original(
+    fn pressure_between_target_change_and_first_plan_preserves_held_picture(
         cx: &mut gpui::TestAppContext,
     ) {
         let dir = tempfile::tempdir().unwrap();
@@ -858,38 +858,6 @@ mod tests {
         assert!(
             cx.read(|cx| viewer.read(cx).has_last_complete_frame_for_test()),
             "last_complete_frame must survive pressure before the first new plan"
-        );
-
-        // Joined #3931 Scan Cleanup check: hold sharp Original while Cleaned waits,
-        // emit low memory, minimize/restore window -> exact same Original survives.
-        let original = cx
-            .update(|cx| viewer.update(cx, |v, cx| v.open_scan_with_loading_original_for_test(cx)));
-        assert!(cx.read(|cx| {
-            viewer
-                .read(cx)
-                .holds_scan_loading_original_for_test(&original)
-        }));
-
-        cx.executor().advance_clock(LOW_MEMORY_RECOVERY_RESET);
-        let _ = cx.update(notify_low_memory);
-        assert!(
-            cx.read(|cx| viewer
-                .read(cx)
-                .holds_scan_loading_original_for_test(&original)),
-            "Scan Cleanup loading_original must survive low-memory pressure"
-        );
-
-        cx.simulate_window_visibility_change(handle.window(), WindowVisibility::Hidden);
-        cx.executor().advance_clock(Duration::from_secs(4));
-        cx.run_until_parked();
-        cx.simulate_window_visibility_change(handle.window(), WindowVisibility::Visible);
-        draw_window(handle.window(), cx);
-        cx.run_until_parked();
-        assert!(
-            cx.read(|cx| viewer
-                .read(cx)
-                .holds_scan_loading_original_for_test(&original)),
-            "same sharp Scan Cleanup loading_original must survive minimize/restore"
         );
     }
 

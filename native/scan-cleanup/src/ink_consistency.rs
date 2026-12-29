@@ -138,14 +138,6 @@ pub fn minority_selection_mask(selection: &GrayImage) -> Option<BinaryImage> {
 }
 
 impl DocumentInkPrior {
-    pub fn from_page_metrics(metrics: impl IntoIterator<Item = StrokeMassMetrics>) -> Option<Self> {
-        Self::from_page_samples(metrics.into_iter().map(|metrics| DocumentInkSample {
-            metrics,
-            width: 1,
-            height: 1,
-        }))
-    }
-
     pub fn from_page_samples(samples: impl IntoIterator<Item = DocumentInkSample>) -> Option<Self> {
         let mut eligible = samples
             .into_iter()

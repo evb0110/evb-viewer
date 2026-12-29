@@ -8,6 +8,6 @@ pub mod job;
 pub mod output;
 pub mod preferences;
 #[cfg(test)]
-mod process_tests;
+pub(crate) mod process_tests;
 pub mod review;
 pub mod settings;

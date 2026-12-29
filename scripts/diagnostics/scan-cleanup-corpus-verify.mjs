@@ -23,7 +23,10 @@ export { resolveFixturePages } from './scan-cleanup-corpus-plan.mjs';
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const tsconfig = process.env.TSX_TSCONFIG_PATH ?? join(projectRoot, 'tsconfig.scripts.json');
 const importTs = (specifier) => tsImport(specifier, { parentURL: import.meta.url, tsconfig });
-const [{ detectFile, readVerdict }, { runEngine }] = await Promise.all([importTs('../scan.ts'), importTs('../lib/runEngine.ts')]);
+const [{ detectFile, readVerdict }, { engineParallelism, runEngine }] = await Promise.all([
+    importTs('../scan.ts'),
+    importTs('../lib/runEngine.ts'),
+]);
 
 const CORPUS_BINARIZATION_METHODS = new Set(['auto', 'otsu', 'sauvola', 'wolf']);
 const DETECTION_DPI = 150;
@@ -60,7 +63,12 @@ const SCANNER_BOUNDARY_BBOX_TOLERANCE_MM = 0.05;
 const OUTPUT_MODES = ['bw', 'grayscale', 'color', 'mixed'];
 const corpusPageConcurrency = Math.max(
     1,
-    Math.min(4, Math.floor(availableParallelism() / 2), Number.parseInt(process.env.EVB_SCAN_CLEANUP_CORPUS_CONCURRENCY ?? '4', 10) || 4),
+    Math.min(
+        4,
+        engineParallelism(),
+        Math.floor(availableParallelism() / 2),
+        Number.parseInt(process.env.EVB_SCAN_CLEANUP_CORPUS_CONCURRENCY ?? '4', 10) || 4,
+    ),
 );
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/iu;
 const PALE_COLLAPSE_WARNING_PATTERN =
