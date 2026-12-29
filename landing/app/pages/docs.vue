@@ -163,7 +163,7 @@
             <li>{{ t('docs.workspace.li1') }}</li>
             <li>{{ t('docs.workspace.li2') }}</li>
             <li>{{ t('docs.workspace.li3') }}</li>
-            <li>{{ t('docs.workspace.li4') }}</li>
+            <li>{{ t('docs.workspace.li4') }} {{ t('docs.bookmarksPanelSection.li5') }}</li>
             <li>{{ t('docs.workspace.li5') }}</li>
           </ul>
         </section>

@@ -3,7 +3,6 @@ export default {
         title: 'EVB Viewer',
         description:
             "Outils hors ligne pour nettoyer des scans bruts et des fichiers DjVu, effectuer l'OCR, ajouter des annotations et exporter des PDF dans le navigateur et sur macOS, Windows, Linux et Android. Gratuit et sous licence MIT.",
-        seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
         nav: {
@@ -69,18 +68,7 @@ export default {
         share: 'Annoter et partager',
         files: 'Convertir et réparer des fichiers',
         extractPages: {
-            aliases: 'diviser scinder un pdf en fichiers séparer une page découper',
             title: 'Sélectionner et extraire des pages d’un PDF',
-            description: 'Enregistrez les pages de votre choix dans un PDF distinct. Dans la vidéo, nous gardons les pages 2, 3 et 5.',
-            open: 'Ouvrir l’onglet Pages',
-            openText:
-                'Ouvrez le PDF et choisissez Pages dans le panneau latéral. Sur téléphone, le bouton du panneau se trouve à côté du menu.',
-            select: 'Cocher les pages',
-            selectText:
-                'Survolez une vignette et cochez la case en haut à gauche. Sur téléphone, la case est déjà visible. Un clic sur la vignette elle-même ne fait qu’afficher la page.',
-            extract: 'Extraire vers un nouveau PDF',
-            extractText:
-                'Au bas du panneau, choisissez la feuille avec une flèche vers le bas. Si une fenêtre s’ouvre, enregistrez le fichier sous un nouveau nom. Sinon, retrouvez-le dans vos téléchargements.',
         },
     },
     home: {
@@ -96,15 +84,10 @@ export default {
             iosWebApp: 'Sur iPhone ou iPad, utilisez l’application web.',
             legacyWindowsWebApp: 'Sous Windows 7, 8 ou 8.1, utilisez l’application web dans Firefox 115 ESR.',
             downloadFor: 'Télécharger pour {platform}',
-            downloadForArch: 'Télécharger pour {platform} ({arch})',
             downloadInstaller: 'Télécharger {installerLabel}',
             browseInstallers: 'Voir tous les installateurs',
             chromeExtension: 'Extension Chrome',
             openInBrowser: 'Utiliser dans le navigateur',
-            detectionUnavailable:
-                'La détection automatique de l’installateur n’est pas disponible. Vous pouvez toujours ouvrir l’application web ou choisir un build bureau ci-dessous.',
-            suggestedDevice: 'Build bureau suggéré : {installerLabel}',
-            published: 'Publié le {date}',
         },
         film: {
             ariaLabel: 'Après reconnaissance du texte allemand du livre de 1880, EVB Viewer trouve deux occurrences d’« Edessa ».',
@@ -115,15 +98,9 @@ export default {
                 'Nous nettoyons les pages numérisées d’un livre de 1880, lançons la reconnaissance du texte allemand et recherchons « Edessa ».',
         },
         installers: {
-            heading: 'Téléchargements',
-            description:
-                'Choisissez la version adaptée à votre appareil. Vous pouvez aussi nettoyer les pages numérisées et reconnaître le texte dans le navigateur.',
             loading: 'Chargement des liens de la dernière version...',
             error: 'Impossible de charger les artefacts de version pour le moment.',
             retry: 'Réessayer',
-            selectLabel: 'Sélectionner l’installateur',
-            details: '{name} · {size}',
-            downloadSelected: 'Télécharger l’installateur sélectionné',
             stableRelease: 'Version stable sur GitHub',
             nightly: {
                 title: 'Versions Nightly',
@@ -275,7 +252,6 @@ export default {
                 point1: 'Ouverture de PDF, de fichiers DjVu et d’images',
                 point2: 'Rien à installer ni à mettre à jour',
                 point3: 'Nettoyage des scans, reconnaissance de texte et modification des pages',
-                action: 'Ouvrir l’application web',
             },
             chromeExtension: {
                 title: 'Extension Chrome',
@@ -284,7 +260,6 @@ export default {
                 point1: 'Remplace la visionneuse PDF de Chrome et ouvre les liens DjVu',
                 point2: 'Exécute localement recherche, annotations, édition de pages, OCR et nettoyage des scans',
                 point3: 'Accès facultatif aux fichiers locaux et à la navigation privée dans les réglages Chrome',
-                action: 'Installer depuis le Chrome Web Store',
             },
             desktop: {
                 title: 'Application de bureau',
@@ -293,15 +268,12 @@ export default {
                 point1: 'Nettoyage des numérisations avant l’OCR',
                 point2: 'Gros travaux de fusion et d’export',
                 point3: 'Dialogues de bureau natifs et intégration au système',
-                action: 'Voir les builds bureau',
             },
         },
         explore: {
             heading: 'Explorer le produit en contexte',
             description:
                 'Utilisez les pages détaillées pour comparer les fonctionnalités navigateur et bureau, et consulter un guide utilisateur pratique.',
-            featuresPage: 'Ouvrir la page complète des fonctionnalités',
-            docsPage: 'Ouvrir toute la documentation',
         },
     },
     features: {
@@ -634,15 +606,5 @@ export default {
             heading: 'Licence',
             text: 'MIT. Copyright © 2026 Eugene Barsky.',
         },
-    },
-    languages: {
-        en: 'English',
-        ru: 'Русский',
-        fr: 'Français',
-        de: 'Deutsch',
-        es: 'Español',
-        it: 'Italiano',
-        pt: 'Português',
-        nl: 'Nederlands',
     },
 } as const;

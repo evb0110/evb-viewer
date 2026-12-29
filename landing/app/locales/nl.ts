@@ -3,7 +3,6 @@ export default {
         title: 'EVB Viewer',
         description:
             'Offlinegereedschap om ruwe scans en DjVu-bestanden op te schonen, OCR uit te voeren, annotaties toe te voegen en PDF-bestanden te exporteren in de browser en op macOS, Windows, Linux en Android. Gratis en onder de MIT-licentie.',
-        seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
         nav: {
@@ -69,17 +68,7 @@ export default {
         share: 'Annoteren en delen',
         files: 'Bestanden omzetten en herstellen',
         extractPages: {
-            aliases: 'pdf splitsen opdelen losse pagina opslaan',
             title: 'Pdf-pagina’s selecteren en extraheren',
-            description: 'Bewaar alleen de gewenste pagina’s in een apart pdf-bestand. In de video kiezen we pagina 2, 3 en 5.',
-            open: 'Open het tabblad Pagina’s',
-            openText: 'Open het pdf-bestand en kies Pagina’s in de zijbalk. Op een telefoon staat de knop voor de zijbalk naast het menu.',
-            select: 'Vink de pagina’s aan',
-            selectText:
-                'Beweeg de muis over de miniatuur en vink het vakje linksboven aan. Op een telefoon is het vakje meteen zichtbaar. Als je op de miniatuur zelf tikt, ga je alleen naar de pagina.',
-            extract: 'Extraheren naar nieuwe PDF',
-            extractText:
-                'Kies onderaan de zijbalk het blad met de pijl omlaag. Sla het bestand op onder een nieuwe naam als daarom wordt gevraagd. Kijk anders in je downloads.',
         },
     },
     home: {
@@ -95,15 +84,10 @@ export default {
             iosWebApp: 'Gebruik op iPhone of iPad de webapp.',
             legacyWindowsWebApp: 'Gebruik op Windows 7, 8 of 8.1 de webapp in Firefox 115 ESR.',
             downloadFor: 'Downloaden voor {platform}',
-            downloadForArch: 'Downloaden voor {platform} ({arch})',
             downloadInstaller: '{installerLabel} downloaden',
             browseInstallers: 'Alle installers bekijken',
             chromeExtension: 'Chrome-extensie',
             openInBrowser: 'In browser gebruiken',
-            detectionUnavailable:
-                'Automatische installerdetectie is niet beschikbaar. Je kunt nog steeds de web-app openen of hieronder een desktopbuild kiezen.',
-            suggestedDevice: 'Aanbevolen desktopbuild: {installerLabel}',
-            published: 'Gepubliceerd op {date}',
         },
         film: {
             ariaLabel: 'Na de tekstherkenning vindt EVB Viewer het woord ‘Edessa’ twee keer in het Duitstalige boek uit 1880.',
@@ -113,14 +97,9 @@ export default {
             caption: 'We schonen de scan van een boek uit 1880 op, laten de Duitse tekst herkennen en zoeken naar ‘Edessa’.',
         },
         installers: {
-            heading: 'Downloads',
-            description: 'Kies de versie voor je apparaat. Je kunt scans ook in de browser opschonen en tekst laten herkennen.',
             loading: 'Links naar de nieuwste release worden geladen...',
             error: 'Release-artefacten konden nu niet worden geladen.',
             retry: 'Opnieuw proberen',
-            selectLabel: 'Installer selecteren',
-            details: '{name} · {size}',
-            downloadSelected: 'Geselecteerde installer downloaden',
             stableRelease: 'Stabiele versie op GitHub',
             nightly: {
                 title: 'Nightly-downloads',
@@ -272,7 +251,6 @@ export default {
                 point1: 'Open pdf’s, DjVu-bestanden en afbeeldingen',
                 point2: 'Je hoeft niets te installeren of bij te werken',
                 point3: 'Schoon scans op, herken tekst en bewerk pagina’s',
-                action: 'Web-app openen',
             },
             chromeExtension: {
                 title: 'Chrome-extensie',
@@ -280,7 +258,6 @@ export default {
                 point1: 'Vervangt de PDF-viewer van Chrome en opent DjVu-links',
                 point2: 'Voert zoeken, annotaties, paginabewerking, OCR en scanopschoning lokaal uit',
                 point3: 'Optionele toegang tot lokale bestanden en incognitomodus in Chrome-instellingen',
-                action: 'Installeren uit de Chrome Web Store',
             },
             desktop: {
                 title: 'Desktop-app',
@@ -288,14 +265,11 @@ export default {
                 point1: 'Scanopschoning vóór OCR',
                 point2: 'Grotere samenvoeg- en exportklussen',
                 point3: 'Native desktopdialogen en OS-integratie',
-                action: 'Desktopbuilds bekijken',
             },
         },
         explore: {
             heading: 'Verken het product in context',
             description: 'Gebruik de detailpagina’s voor browser-versus-desktop-functiegidsen en een praktische gebruikershandleiding.',
-            featuresPage: 'Volledige functiepagina openen',
-            docsPage: 'Volledige documentatie openen',
         },
     },
     features: {
@@ -622,15 +596,5 @@ export default {
             heading: 'Licentie',
             text: 'MIT. Copyright © 2026 Eugene Barsky.',
         },
-    },
-    languages: {
-        en: 'English',
-        ru: 'Русский',
-        fr: 'Français',
-        de: 'Deutsch',
-        es: 'Español',
-        it: 'Italiano',
-        pt: 'Português',
-        nl: 'Nederlands',
     },
 } as const;

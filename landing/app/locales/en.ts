@@ -3,7 +3,6 @@ export default {
         title: 'EVB Viewer',
         description:
             'Offline tools to clean raw scans and DjVu files, run OCR, add annotations, and export PDFs in the browser and on macOS, Windows, Linux, and Android. Free and MIT licensed.',
-        seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
         nav: {
@@ -69,17 +68,7 @@ export default {
         share: 'Mark up and share',
         files: 'Convert and repair files',
         extractPages: {
-            aliases: 'split a pdf into separate files save one page cut out selected pages',
             title: 'Select and extract PDF pages',
-            description: 'Save just the pages you need in a separate PDF. In the video, we keep pages 2, 3 and 5.',
-            open: 'Open the Pages tab',
-            openText: 'Open your PDF and choose Pages in the sidebar. On a phone, tap the sidebar button next to the menu.',
-            select: 'Check the pages you want',
-            selectText:
-                'Hover over a thumbnail and tick the box at the top left. On a phone, the box is always visible. Pressing the thumbnail itself just takes you to that page.',
-            extract: 'Extract to New PDF',
-            extractText:
-                'Choose the document with a down arrow at the bottom of the sidebar. Save under a new name if prompted, or look in your downloads.',
         },
     },
     home: {
@@ -95,15 +84,10 @@ export default {
             iosWebApp: 'On iPhone or iPad, use the web app.',
             legacyWindowsWebApp: 'On Windows 7, 8 or 8.1, use the web app in Firefox 115 ESR.',
             downloadFor: 'Download for {platform}',
-            downloadForArch: 'Download for {platform} ({arch})',
             downloadInstaller: 'Download {installerLabel}',
             browseInstallers: 'Browse all installers',
             chromeExtension: 'Chrome extension',
             openInBrowser: 'Use in browser',
-            detectionUnavailable:
-                'Automatic installer detection is unavailable. You can still open the web app or choose a desktop build below.',
-            suggestedDevice: 'Suggested desktop build: {installerLabel}',
-            published: 'Published {date}',
         },
         film: {
             ariaLabel: 'EVB Viewer demo: after recognizing the German text in an 1880 book, the search finds two mentions of “Edessa”.',
@@ -113,14 +97,9 @@ export default {
             caption: 'Watch us clean up a scan of a book from 1880, recognize the German text and search for “Edessa”.',
         },
         installers: {
-            heading: 'Download EVB Viewer',
-            description: 'Choose your operating system to see the available installers.',
             loading: 'Loading latest release links...',
             error: 'Could not load the list of installers.',
             retry: 'Retry',
-            selectLabel: 'Select installer',
-            details: '{name} · {size}',
-            downloadSelected: 'Download selected installer',
             stableRelease: 'Stable release on GitHub',
             nightly: {
                 title: 'Nightly downloads',
@@ -270,7 +249,6 @@ export default {
                 point1: 'Open PDFs, DjVu files and images.',
                 point2: 'Nothing to install or update manually.',
                 point3: 'Add notes, organize pages and recognize text.',
-                action: 'Open web app',
             },
             chromeExtension: {
                 title: 'Chrome extension',
@@ -278,7 +256,6 @@ export default {
                 point1: 'Replaces Chrome’s PDF viewer and opens DjVu links',
                 point2: 'Runs search, annotations, page edits, OCR, and scan cleanup locally',
                 point3: 'Optional local file access and Incognito support in Chrome settings',
-                action: 'Install from Chrome Web Store',
             },
             desktop: {
                 title: 'Desktop app',
@@ -286,14 +263,11 @@ export default {
                 point1: 'Scan cleanup before OCR',
                 point2: 'Combine large files and export pages.',
                 point3: 'Open separate windows and move tabs between them.',
-                action: 'Browse desktop builds',
             },
         },
         explore: {
             heading: 'Getting started',
             description: 'Choose a topic to jump to the instructions.',
-            featuresPage: 'Open full features page',
-            docsPage: 'Open full documentation',
         },
     },
     features: {
@@ -613,15 +587,5 @@ export default {
             heading: 'License',
             text: 'MIT. Copyright © 2026 Eugene Barsky.',
         },
-    },
-    languages: {
-        en: 'English',
-        ru: 'Русский',
-        fr: 'Français',
-        de: 'Deutsch',
-        es: 'Español',
-        it: 'Italiano',
-        pt: 'Português',
-        nl: 'Nederlands',
     },
 } as const;

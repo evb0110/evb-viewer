@@ -3,7 +3,6 @@ export default {
         title: 'EVB Viewer',
         description:
             "Strumenti offline per pulire scansioni grezze e file DjVu, eseguire l'OCR, aggiungere annotazioni ed esportare PDF nel browser e su macOS, Windows, Linux e Android. Gratis e con licenza MIT.",
-        seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
         nav: {
@@ -69,17 +68,7 @@ export default {
         share: 'Annotare e condividere',
         files: 'Convertire e riparare file',
         extractPages: {
-            aliases: 'dividere separare un pdf in file salvare una pagina',
             title: 'Selezionare ed estrarre pagine da un PDF',
-            description: 'Salva solo le pagine che ti servono in un PDF separato. Nel video scegliamo le pagine 2, 3 e 5.',
-            open: 'Apri la scheda Pagine',
-            openText: 'Apri il PDF e scegli Pagine nella barra laterale. Sul telefono il pulsante della barra laterale è accanto al menu.',
-            select: 'Seleziona le pagine',
-            selectText:
-                'Passa il puntatore sulla miniatura e spunta la casella in alto a sinistra. Sul telefono la casella è già visibile. Toccando la miniatura vai soltanto alla pagina.',
-            extract: 'Estrai in nuovo PDF',
-            extractText:
-                'Scegli l’icona del foglio con la freccia verso il basso in fondo alla barra. Se richiesto, salva il file con un nuovo nome. Altrimenti cercalo nei download.',
         },
     },
     home: {
@@ -95,15 +84,10 @@ export default {
             iosWebApp: 'Su iPhone o iPad usa l’app web.',
             legacyWindowsWebApp: 'Su Windows 7, 8 o 8.1 usa l’app web in Firefox 115 ESR.',
             downloadFor: 'Scarica per {platform}',
-            downloadForArch: 'Scarica per {platform} ({arch})',
             downloadInstaller: 'Scarica {installerLabel}',
             browseInstallers: 'Sfoglia tutti gli installer',
             chromeExtension: 'Estensione Chrome',
             openInBrowser: 'Usa nel browser',
-            detectionUnavailable:
-                'Il rilevamento automatico dell’installer non è disponibile. Puoi comunque aprire l’app web o scegliere una build desktop qui sotto.',
-            suggestedDevice: 'Build desktop suggerita: {installerLabel}',
-            published: 'Pubblicato il {date}',
         },
         film: {
             ariaLabel: 'Dopo il riconoscimento del testo tedesco del libro del 1880, EVB Viewer trova due occorrenze di «Edessa».',
@@ -114,14 +98,9 @@ export default {
                 'Puliamo le pagine digitalizzate di un libro del 1880, avviamo il riconoscimento del testo tedesco e cerchiamo «Edessa».',
         },
         installers: {
-            heading: 'Download',
-            description: 'Scegli la versione per il tuo dispositivo. Anche nel browser puoi ripulire le scansioni e riconoscere il testo.',
             loading: 'Caricamento dei link dell’ultima release...',
             error: 'Impossibile caricare gli artefatti della release in questo momento.',
             retry: 'Riprova',
-            selectLabel: 'Seleziona installer',
-            details: '{name} · {size}',
-            downloadSelected: 'Scarica installer selezionato',
             stableRelease: 'Versione stabile su GitHub',
             nightly: {
                 title: 'Download Nightly',
@@ -273,7 +252,6 @@ export default {
                 point1: 'Apri PDF, file DjVu e immagini',
                 point2: 'Nessuna installazione o aggiornamento manuale',
                 point3: 'Ripulisci le scansioni, riconosci il testo e modifica le pagine',
-                action: 'Apri app web',
             },
             chromeExtension: {
                 title: 'Estensione per Chrome',
@@ -281,7 +259,6 @@ export default {
                 point1: 'Sostituisce il visualizzatore PDF di Chrome e apre i link DjVu',
                 point2: 'Esegue localmente ricerca, annotazioni, modifica delle pagine, OCR e pulizia delle scansioni',
                 point3: 'Accesso opzionale ai file locali e modalità in incognito nelle impostazioni di Chrome',
-                action: 'Installa da Chrome Web Store',
             },
             desktop: {
                 title: 'App desktop',
@@ -289,15 +266,12 @@ export default {
                 point1: 'Pulizia delle scansioni prima dell’OCR',
                 point2: 'Lavori di unione ed esportazione più grandi',
                 point3: 'Finestre di dialogo desktop native e integrazione con il sistema operativo',
-                action: 'Sfoglia build desktop',
             },
         },
         explore: {
             heading: 'Esplora il prodotto nel contesto',
             description:
                 'Usa le pagine dettagliate per indicazioni sulle funzionalità browser rispetto a desktop e una guida utente pratica.',
-            featuresPage: 'Apri pagina completa delle funzionalità',
-            docsPage: 'Apri documentazione completa',
         },
     },
     features: {
@@ -626,15 +600,5 @@ export default {
             heading: 'Licenza',
             text: 'MIT. Copyright © 2026 Eugene Barsky.',
         },
-    },
-    languages: {
-        en: 'English',
-        ru: 'Русский',
-        fr: 'Français',
-        de: 'Deutsch',
-        es: 'Español',
-        it: 'Italiano',
-        pt: 'Português',
-        nl: 'Nederlands',
     },
 } as const;

@@ -3,7 +3,6 @@ export default {
         title: 'EVB Viewer',
         description:
             'Ferramentas offline para limpar digitalizações brutas e arquivos DjVu, fazer OCR, adicionar anotações e exportar PDFs no navegador e no macOS, Windows, Linux e Android. Gratuito e com licença MIT.',
-        seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
         nav: {
@@ -69,17 +68,7 @@ export default {
         share: 'Anotar e compartilhar',
         files: 'Converter e reparar arquivos',
         extractPages: {
-            aliases: 'dividir separar um pdf em arquivos salvar uma página',
             title: 'Selecionar e extrair páginas de um PDF',
-            description: 'Salve apenas as páginas que você precisa em um PDF separado. No vídeo, escolhemos as páginas 2, 3 e 5.',
-            open: 'Abrir a aba Páginas',
-            openText: 'Abra o PDF e escolha Páginas no painel lateral. No celular, toque no botão do painel lateral ao lado do menu.',
-            select: 'Marcar as páginas',
-            selectText:
-                'Passe o mouse sobre a miniatura e marque a caixa no canto superior esquerdo. No celular, a caixa já está visível. Tocar na miniatura apenas abre essa página.',
-            extract: 'Extrair para Novo PDF',
-            extractText:
-                'Na parte inferior do painel, escolha o ícone da folha com a seta para baixo. Se solicitado, salve o arquivo com outro nome. Caso contrário, procure nos downloads.',
         },
     },
     home: {
@@ -95,15 +84,10 @@ export default {
             iosWebApp: 'No iPhone ou iPad, use o aplicativo web.',
             legacyWindowsWebApp: 'No Windows 7, 8 ou 8.1, use o aplicativo web no Firefox 115 ESR.',
             downloadFor: 'Baixar para {platform}',
-            downloadForArch: 'Baixar para {platform} ({arch})',
             downloadInstaller: 'Baixar {installerLabel}',
             browseInstallers: 'Ver todos os instaladores',
             chromeExtension: 'Extensão Chrome',
             openInBrowser: 'Usar no navegador',
-            detectionUnavailable:
-                'A detecção automática de instalador não está disponível. Você ainda pode abrir o aplicativo web ou escolher uma build desktop abaixo.',
-            suggestedDevice: 'Build desktop sugerida: {installerLabel}',
-            published: 'Publicado em {date}',
         },
         film: {
             ariaLabel: 'Após o reconhecimento do texto em alemão do livro de 1880, o EVB Viewer encontra duas ocorrências de “Edessa”.',
@@ -113,15 +97,9 @@ export default {
             caption: 'Limpamos as páginas digitalizadas de um livro de 1880, reconhecemos o texto em alemão e buscamos “Edessa”.',
         },
         installers: {
-            heading: 'Downloads',
-            description:
-                'Escolha a versão para o seu dispositivo. Você também pode limpar as páginas digitalizadas e reconhecer o texto no navegador.',
             loading: 'Carregando links da versão mais recente...',
             error: 'Não foi possível carregar os artefatos da versão agora.',
             retry: 'Tentar novamente',
-            selectLabel: 'Selecionar instalador',
-            details: '{name} · {size}',
-            downloadSelected: 'Baixar instalador selecionado',
             stableRelease: 'Versão estável no GitHub',
             nightly: {
                 title: 'Downloads Nightly',
@@ -273,7 +251,6 @@ export default {
                 point1: 'Abra PDFs, arquivos DjVu e imagens',
                 point2: 'Sem instalação nem atualizações manuais',
                 point3: 'Limpe digitalizações, reconheça o texto e edite as páginas',
-                action: 'Abrir aplicativo web',
             },
             chromeExtension: {
                 title: 'Extensão para o Chrome',
@@ -282,7 +259,6 @@ export default {
                 point1: 'Substitui o visualizador de PDF do Chrome e abre links DjVu',
                 point2: 'Executa localmente pesquisa, anotações, edição de páginas, OCR e limpeza de digitalizações',
                 point3: 'Acesso opcional a arquivos locais e modo anônimo nas configurações do Chrome',
-                action: 'Instalar pela Chrome Web Store',
             },
             desktop: {
                 title: 'Aplicativo desktop',
@@ -291,14 +267,11 @@ export default {
                 point1: 'Limpeza de digitalizações antes do OCR',
                 point2: 'Trabalhos maiores de mesclagem e exportação',
                 point3: 'Diálogos nativos do desktop e integração com SO',
-                action: 'Ver builds desktop',
             },
         },
         explore: {
             heading: 'Explore o produto em contexto',
             description: 'Use as páginas detalhadas para orientação sobre recursos do navegador vs. desktop e um guia prático do usuário.',
-            featuresPage: 'Abrir página completa de recursos',
-            docsPage: 'Abrir documentação completa',
         },
     },
     features: {
@@ -628,15 +601,5 @@ export default {
             heading: 'Licença',
             text: 'MIT. Copyright © 2026 Eugene Barsky.',
         },
-    },
-    languages: {
-        en: 'English',
-        ru: 'Русский',
-        fr: 'Français',
-        de: 'Deutsch',
-        es: 'Español',
-        it: 'Italiano',
-        pt: 'Português',
-        nl: 'Nederlands',
     },
 } as const;
