@@ -6004,85 +6004,75 @@ fn reopen_proof_checks_a_saved_owner_without_a_grant(cx: &mut gpui::TestAppConte
 }
 
 #[gpui::test]
-fn reopen_sampled_file_accepts_moved_change_time_and_refuses_real_change(
-    cx: &mut gpui::TestAppContext,
-) {
+fn reopen_sampled_file_reloads_when_bytes_between_samples_change(cx: &mut gpui::TestAppContext) {
     use crate::store::witness;
-    let touch_ctime = |path: &std::path::Path, rewrite: bool| {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        let fact = witness::path_fact(path).unwrap();
-        let approval = witness::approval(path).unwrap();
-        if cfg!(target_os = "macos") && !rewrite {
-            assert!(
-                std::process::Command::new("/usr/bin/xattr")
-                    .args(["-w", "com.apple.lastuseddate#PS", "0123456789abcdef"])
-                    .arg(path)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        } else {
-            let modified = std::fs::metadata(path).unwrap().modified().unwrap();
-            let mut bytes = std::fs::read(path).unwrap();
-            *bytes.last_mut().unwrap() ^= 1;
-            let mut file = std::fs::File::options().write(true).open(path).unwrap();
-            if rewrite {
-                std::io::Write::write_all(&mut file, &bytes).unwrap();
-            }
-            file.set_modified(modified).unwrap();
-        }
-        assert_eq!(witness::path_fact(path).unwrap(), fact);
-        assert_ne!(witness::approval(path).unwrap(), approval);
-    };
+    use std::io::{Seek, SeekFrom, Write};
 
-    let sample_only = |doc: &Entity<SharedDocument>,
-                       path: &std::path::Path,
-                       view: &mut gpui::VisualTestContext| {
-        view.update(|_, cx| {
-            doc.update(cx, |doc, _| {
-                let edits = crate::pilot_edit::PilotEdit::new(path.to_owned(), None);
-                edits.remember_sample(0);
-                assert!(edits.opening_content().is_none());
-                doc.edits = Some(edits);
-            });
-        });
-    };
-
-    let (root, handle, mut view) = window_of("reopen-sampled", &["book.pdf"], cx);
+    let root = crate::store::testing::scratch("reopen-sampled-gap");
     let path = root.join("book.pdf");
-    let owner = front_document(handle, &mut view).1;
-    sample_only(&owner, &path, &mut view);
-
-    // Moving only the change time must keep the tab and must not forge a whole content witness.
-    touch_ctime(&path, false);
-    present_path(&path, None, &mut view);
-    assert_eq!(front_document(handle, &mut view).1, owner);
-    assert!(view.read(|cx| {
-        owner
-            .read(cx)
-            .version()
-            .and_then(witness::content_fact)
-            .is_none()
-    }));
-
-    // Moving the modification time on a sample-only file must still reload.
-    let later =
-        std::fs::metadata(&path).unwrap().modified().unwrap() + std::time::Duration::from_secs(60);
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    // 12 MiB sparse file: sample block 0 is [0, 64 KiB) and block 1 starts near 194 KiB,
+    // leaving 128 KiB strictly between sampled blocks.
     std::fs::File::options()
         .write(true)
         .open(&path)
         .unwrap()
-        .set_modified(later)
+        .set_len(12 << 20)
         .unwrap();
-    present_path(&path, None, &mut view);
-    let reloaded = front_document(handle, &mut view).1;
-    assert_ne!(reloaded, owner);
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let seed = Seed::opened(Ok(cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(path.clone(), page)));
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    for _ in 0..3 {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.run_until_parked();
+    }
+    let owner = front_document(handle, &mut view).1;
+    let sample_before =
+        crate::pilot_edit::sample_file(&mut std::fs::File::open(&path).unwrap()).unwrap();
+    view.update(|_, cx| {
+        owner.update(cx, |doc, _| {
+            let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+            edits.remember_sample(0);
+            doc.edits = Some(edits);
+        });
+    });
 
-    // Changing bytes in the sample while restoring mtime must also reload.
-    sample_only(&reloaded, &path, &mut view);
-    touch_ctime(&path, true);
+    // Modify one byte between sampled blocks, restore mtime so fact matches while ctime moves.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let fact = witness::path_fact(&path).unwrap();
+    let approval = witness::approval(&path).unwrap();
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let mut file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.seek(SeekFrom::Start(128 * 1024)).unwrap();
+    file.write_all(&[0x5a]).unwrap();
+    file.set_modified(modified).unwrap();
+    drop(file);
+
+    assert_eq!(witness::path_fact(&path).unwrap(), fact);
+    assert_ne!(witness::approval(&path).unwrap(), approval);
+    assert_eq!(
+        crate::pilot_edit::sample_file(&mut std::fs::File::open(&path).unwrap()).unwrap(),
+        sample_before
+    );
+
+    // Sample-only openings must stay out of reopen_check and reload instead of reusing old pages.
+    let probe_grant = Grant::acquire(path.clone()).unwrap();
+    assert!(view.read(|cx| owner.read(cx).reopen_check(&probe_grant).is_none()));
     present_path(&path, None, &mut view);
-    assert_ne!(front_document(handle, &mut view).1, reloaded);
+    assert_ne!(front_document(handle, &mut view).1, owner);
     std::fs::remove_dir_all(root).unwrap();
 }
 

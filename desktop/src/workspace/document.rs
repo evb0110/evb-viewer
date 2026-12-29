@@ -862,15 +862,17 @@ impl SharedDocument {
                 .then(|| receipt.sha256.clone())
                 .flatten()?)
         } else {
-            Err(self.edits.as_ref()?.opening(version)?)
+            Err(self
+                .edits
+                .as_ref()?
+                .opening(version)
+                .filter(crate::pilot_edit::Opening::has_whole)?)
         };
         Some((self.key, version.to_owned(), check))
     }
 
-    pub(super) fn touched(&mut self, grant: &Grant, content: Option<&str>) {
-        if let Some(c) = content.or_else(|| self.edits.as_ref()?.opening_content()) {
-            self.version = Some(format!("{} {c}", grant.fact()));
-        }
+    pub(super) fn touched(&mut self, grant: &Grant, content: &str) {
+        self.version = Some(format!("{} {content}", grant.fact()));
         self.grant = Some(grant.clone());
     }
 

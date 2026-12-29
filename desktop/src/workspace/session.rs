@@ -1867,7 +1867,7 @@ pub(super) fn ends_in_order(cx: &App) -> bool {
     cx.global::<Session>().orderly_end
 }
 
-pub(crate) type Digests = (Option<String>, Vec<(u64, String)>);
+pub(crate) type Digests = (String, Vec<(u64, String)>);
 
 pub(crate) fn compare_opening(
     opened: Opened,
@@ -1880,7 +1880,6 @@ pub(crate) fn compare_opening(
     if checks.is_empty() {
         return Err(Box::new(opened));
     }
-    let need_whole = checks.iter().any(|(_, _, check)| check.is_ok());
     let readers = cx.global::<Session>().readers.clone();
     Ok(files::run(
         grant.path.clone(),
@@ -1888,25 +1887,19 @@ pub(crate) fn compare_opening(
         move || {
             use crate::store::witness;
             let mut probe = |file: &mut std::fs::File, length: u64| -> std::io::Result<Digests> {
-                let whole = need_whole
-                    .then(|| witness::reopen_digests(file, length))
-                    .transpose()?;
-                let fact = witness::metadata_fact(file).ok();
-                let digest = whole.as_ref().map(|(c, _)| c.as_str());
+                let (content, hash) = witness::reopen_digests(file, length)?;
                 let mut hits = Vec::new();
                 for (key, version, check) in &checks {
                     if match check {
-                        Ok(known) => whole
-                            .as_ref()
-                            .is_some_and(|(a, b)| a == known || b == known),
-                        Err(o) => o
-                            .check(file, digest)?
-                            .holds(version.split(' ').next() == fact.as_deref()),
+                        Ok(known) => known == &content || known == &hash,
+                        Err(o) => {
+                            o.check(file, Some(&content))? == crate::pilot_edit::Evidence::Same
+                        }
                     } {
                         hits.push((*key, version.clone()));
                     }
                 }
-                Ok((whole.map(|(content, _)| content), hits))
+                Ok((content, hits))
             };
             let g = opened.grant();
             let (content, stamp) = witness::read_once(&g.path, &mut probe).ok()??;
@@ -1996,7 +1989,7 @@ fn present_checked(
             view.update(cx, |v, cx| {
                 v.shared()
                     .unwrap()
-                    .update(cx, |doc, _| doc.touched(opened.grant(), content.as_deref()));
+                    .update(cx, |doc, _| doc.touched(opened.grant(), content));
                 v.refresh_reader(&opened, cx);
             });
         }

@@ -383,6 +383,10 @@ impl Opening {
     pub(crate) fn check(&self, file: &mut File, digest: Option<&str>) -> std::io::Result<Evidence> {
         self.0.check_opening(file, digest, None)
     }
+
+    pub(crate) fn has_whole(&self) -> bool {
+        self.0.content.get().is_some()
+    }
 }
 
 impl Slot {
@@ -2029,10 +2033,6 @@ impl PilotEdit {
         (slot.fact.as_deref()? == version.split(' ').next()?
             && (slot.content.get().is_some() || slot.sample.get().is_some()))
         .then(|| Opening(slot.clone()))
-    }
-
-    pub(crate) fn opening_content(&self) -> Option<&str> {
-        self.document.content.get().map(String::as_str)
     }
 
     /// Reads the SHA-256 of the file as it opened, if that was the version `revision`, also after a Save
