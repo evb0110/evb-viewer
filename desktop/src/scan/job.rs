@@ -5,7 +5,7 @@
 //!   little-endian offsets, then one JSON record per page. The records belong to the bytes and the
 //!   detection signature they were measured under ([`Records::fits`]); nothing else may use them.
 //! - **Conversion** makes the PDF viewed in the workspace and adopted on request.
-//! Conversion takes a private copy when the input is still the file the reader opened.
+//!   Conversion takes a private copy when the input is still the file the reader opened.
 mod cache;
 
 use super::settings::{Half, Options, OutputMode, PageOverride, PerHalf, ReadingOrder, Rect};
