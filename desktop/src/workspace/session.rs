@@ -1867,27 +1867,49 @@ pub(super) fn ends_in_order(cx: &App) -> bool {
     cx.global::<Session>().orderly_end
 }
 
-pub(crate) fn needs_comparison(grant: &Grant, cx: &App) -> bool {
-    documents(cx).any(|owner| {
-        let doc = owner.read(cx);
-        doc.shows(grant) && doc.changed_on_disk(grant) && doc.reopen_content(grant).is_some()
-    })
-}
-
-pub(crate) type Digests = (String, String);
+pub(crate) type Digests = (Option<String>, Vec<(u64, String)>);
 
 pub(crate) fn compare_opening(
     opened: Opened,
     cx: &App,
-) -> files::Answer<Option<(Opened, Digests)>> {
+) -> Result<files::Answer<Option<(Opened, Digests)>>, Box<Opened>> {
+    let grant = opened.grant();
+    let checks: Vec<_> = documents(cx)
+        .filter_map(|owner| owner.read(cx).reopen_check(grant))
+        .collect();
+    if checks.is_empty() {
+        return Err(Box::new(opened));
+    }
+    let need_whole = checks.iter().any(|(_, _, check)| check.is_ok());
     let readers = cx.global::<Session>().readers.clone();
-    files::run(
-        opened.grant().path.clone(),
+    Ok(files::run(
+        grant.path.clone(),
         cx.background_executor(),
         move || {
             use crate::store::witness;
+            let mut probe = |file: &mut std::fs::File, length: u64| -> std::io::Result<Digests> {
+                let whole = need_whole
+                    .then(|| witness::reopen_digests(file, length))
+                    .transpose()?;
+                let fact = witness::metadata_fact(file).ok();
+                let digest = whole.as_ref().map(|(c, _)| c.as_str());
+                let mut hits = Vec::new();
+                for (key, version, check) in &checks {
+                    if match check {
+                        Ok(known) => whole
+                            .as_ref()
+                            .is_some_and(|(a, b)| a == known || b == known),
+                        Err(o) => o
+                            .check(file, digest)?
+                            .holds(version.split(' ').next() == fact.as_deref()),
+                    } {
+                        hits.push((*key, version.clone()));
+                    }
+                }
+                Ok((whole.map(|(content, _)| content), hits))
+            };
             let g = opened.grant();
-            let (content, stamp) = witness::read_once(&g.path, witness::reopen_digests).ok()??;
+            let (content, stamp) = witness::read_once(&g.path, &mut probe).ok()??;
             if g.lasting && stamp.as_deref() == Some(g.version()) {
                 g.accept_reader().ok()?;
                 return Some((opened, content));
@@ -1896,14 +1918,15 @@ pub(crate) fn compare_opening(
             // Open a fresh engine between matching reads instead.
             let grant = Grant::acquire(g.path.clone()).ok()?;
             let fresh = Opened::from_grant(grant, None, readers, None).ok()?;
-            let after = witness::reader_proof(&g.path, fresh.grant().version()).ok()??;
+            let after =
+                witness::reader_proof(&g.path, fresh.grant().version(), &mut probe).ok()??;
             if content != after {
                 return None;
             }
             fresh.grant().accept_reader().ok()?;
             Some((fresh, content))
         },
-    )
+    ))
 }
 
 pub(crate) fn present_in(
@@ -1912,31 +1935,26 @@ pub(crate) fn present_in(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
-    let grant = opened.grant();
-    if needs_comparison(grant, cx) {
-        let path = grant.path.clone();
-        let check = compare_opening(opened, cx);
-        cx.spawn(async move |cx| {
-            let result = check.await;
-            cx.update(|cx| {
-                if let Some((opened, content)) = result {
-                    present_checked(opened, new_tab, target, Some(content), cx);
-                } else {
-                    show_error_in("errors.file.changedWhileOpening", Some(path), target, cx);
-                }
-            });
-        })
-        .detach();
-        return;
-    }
-    present_checked(opened, new_tab, target, None, cx);
+    let path = opened.grant().path.clone();
+    let check = match compare_opening(opened, cx) {
+        Ok(check) => check,
+        Err(opened) => return present_checked(*opened, new_tab, target, None, cx),
+    };
+    cx.spawn(async move |cx| {
+        let result = check.await;
+        cx.update(|cx| match result {
+            Some((opened, content)) => present_checked(opened, new_tab, target, Some(content), cx),
+            None => show_error_in("errors.file.changedWhileOpening", Some(path), target, cx),
+        });
+    })
+    .detach();
 }
 
 fn present_checked(
     opened: Opened,
     new_tab: bool,
     target: Option<crate::application::OpenTarget>,
-    digests: Option<(String, String)>,
+    digests: Option<Digests>,
     cx: &mut App,
 ) {
     let (handle, target_pane) = target_window(target.as_ref(), cx);
@@ -1963,7 +1981,7 @@ fn present_checked(
                     let preferred = Some(window) == handle && target_pane.as_ref() == Some(pane);
                     let dirty = viewer.read(cx).shows_unsaved(cx) || doc.unsaved();
                     let entry = (window, tab.clone(), viewer.clone(), preferred, dirty);
-                    if doc.matches_content(opened.grant(), digests.as_ref()) {
+                    if doc.matches_content(digests.as_ref()) {
                         equal.push(entry);
                     } else {
                         changed.push(entry);
@@ -1978,7 +1996,7 @@ fn present_checked(
             view.update(cx, |v, cx| {
                 v.shared()
                     .unwrap()
-                    .update(cx, |doc, _| doc.touched(opened.grant(), content));
+                    .update(cx, |doc, _| doc.touched(opened.grant(), content.as_deref()));
                 v.refresh_reader(&opened, cx);
             });
         }

@@ -282,8 +282,12 @@ fn look<T>(
 }
 
 /// Keep even a weak approval with the bytes until the prepared reader is accepted.
-pub(crate) fn reader_proof(path: &Path, approval: &str) -> io::Result<Option<(String, String)>> {
-    Ok(look(path, &mut reopen_digests)?
+pub(crate) fn reader_proof<T>(
+    path: &Path,
+    approval: &str,
+    mut read: impl FnMut(&mut File, u64) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    Ok(look(path, &mut read)?
         .0
         .filter(|read| read.seen.approval == approval)
         .map(|read| read.found))

@@ -829,45 +829,48 @@ impl SharedDocument {
         grant: &Grant,
         digests: Option<&session::Digests>,
     ) -> bool {
-        self.shows(grant) && (!self.changed_on_disk(grant) || self.matches_content(grant, digests))
+        self.shows(grant) && (!self.changed_on_disk(grant) || self.matches_content(digests))
     }
 
-    pub(crate) fn matches_content(
-        &self,
-        grant: &Grant,
-        digests: Option<&session::Digests>,
-    ) -> bool {
-        digests.is_some_and(|(opened, saved)| {
-            self.reopen_content(grant)
-                .is_some_and(|known| &known == opened || &known == saved)
+    pub(crate) fn matches_content(&self, digests: Option<&session::Digests>) -> bool {
+        let version = self
+            .version()
+            .or_else(|| self.grant.as_ref().map(Grant::version));
+        digests.is_some_and(|(_, hits)| {
+            version.is_some_and(|v| hits.iter().any(|(k, w)| *k == self.key && w == v))
         })
     }
 
-    pub(super) fn reopen_content(&self, grant: &Grant) -> Option<String> {
-        use crate::{pilot_edit::OpenedContent, store::witness};
+    pub(super) fn reopen_check(
+        &self,
+        grant: &Grant,
+    ) -> Option<(u64, String, Result<String, crate::pilot_edit::Opening>)> {
+        if !self.shows(grant) || !self.changed_on_disk(grant) {
+            return None;
+        }
         let version = self
             .version()
             .or_else(|| self.grant.as_ref().map(Grant::version))?;
-        if !witness::same_length(Some(version), Some(grant.version())) {
+        if !crate::store::witness::same_length(Some(version), Some(grant.version())) {
             return None;
         }
-        if let Some(content) = witness::content_fact(version) {
-            return Some(content.to_owned());
-        }
-        // A Save replaces the opened bytes, even if the metadata happens to match.
-        if let Some(receipt) = &self.published {
-            return (receipt.witness == version)
+        let check = if let Some(content) = crate::store::witness::content_fact(version) {
+            Ok(content.to_owned())
+        } else if let Some(receipt) = &self.published {
+            // A Save replaces the opened bytes, even if the metadata happens to match.
+            Ok((receipt.witness == version)
                 .then(|| receipt.sha256.clone())
-                .flatten();
-        }
-        match self.edits.as_ref()?.opened_content(version)? {
-            OpenedContent::Whole(content) => Some(content),
-            OpenedContent::Sample(_) => None,
-        }
+                .flatten()?)
+        } else {
+            Err(self.edits.as_ref()?.opening(version)?)
+        };
+        Some((self.key, version.to_owned(), check))
     }
 
-    pub(super) fn touched(&mut self, grant: &Grant, content: &str) {
-        self.version = Some(format!("{} {content}", grant.fact()));
+    pub(super) fn touched(&mut self, grant: &Grant, content: Option<&str>) {
+        if let Some(c) = content.or_else(|| self.edits.as_ref()?.opening_content()) {
+            self.version = Some(format!("{} {c}", grant.fact()));
+        }
         self.grant = Some(grant.clone());
     }
 

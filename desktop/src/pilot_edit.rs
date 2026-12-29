@@ -363,11 +363,26 @@ impl Unsettled {
     }
 }
 
-#[derive(PartialEq)]
-enum Evidence {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Evidence {
     Same,
     Changed,
     Unknown,
+}
+
+impl Evidence {
+    pub(crate) fn holds(self, accept_unknown: bool) -> bool {
+        self == Self::Same || (self == Self::Unknown && accept_unknown)
+    }
+}
+
+#[derive(Clone)]
+pub struct Opening(Arc<Slot>);
+
+impl Opening {
+    pub(crate) fn check(&self, file: &mut File, digest: Option<&str>) -> std::io::Result<Evidence> {
+        self.0.check_opening(file, digest, None)
+    }
 }
 
 impl Slot {
@@ -496,7 +511,7 @@ impl Slot {
         file: &mut File,
         digest: Option<&str>,
         stored: Option<&str>,
-    ) -> Result<Evidence, Error> {
+    ) -> std::io::Result<Evidence> {
         if digest.is_none()
             && self.recovery_file != RecoveryFile::Changed
             && self.fact.is_some()
@@ -533,19 +548,20 @@ impl Slot {
         if self.content.get().is_none() && self.sample.get().is_none() {
             return Ok(());
         }
-        match self.check_opening(file, None, None) {
-            Ok(Evidence::Same | Evidence::Unknown) => Ok(()),
-            _ => Err(std::io::ErrorKind::InvalidData.into()),
-        }
+        self.check_opening(file, None, None)
+            .is_ok_and(|e| e.holds(true))
+            .then_some(())
+            .ok_or_else(|| std::io::ErrorKind::InvalidData.into())
     }
 
     fn opened_bytes(&self) -> Result<store::held::Bytes<'_>, Error> {
         use std::io::Seek;
         let mut file = self.opened.as_ref().ok_or_else(changed)?.bytes()?;
-        match self.check_opening(&mut file, None, None)? {
-            Evidence::Same => (),
-            Evidence::Unknown if witness::metadata_fact(&file).ok() == self.fact => (),
-            _ => return Err(changed()),
+        if !self
+            .check_opening(&mut file, None, None)?
+            .holds(witness::metadata_fact(&file).ok() == self.fact)
+        {
+            return Err(changed());
         }
         file.rewind()?;
         Ok(file)
@@ -573,28 +589,11 @@ impl Slot {
         if engine::handle_revision(file).ok()? != revision {
             return None;
         }
-        let mut hash = Sha256::new();
-        let mut proof = witness::ContentHasher::default();
-        let length = file.metadata().ok()?.len();
-        witness::read_first(file, length, |bytes| {
-            hash.update(bytes);
-            proof.update(bytes);
-            Ok(())
-        })
-        .ok()?;
-        let evidence = self.check_opening(file, Some(&proof.finish()), None).ok()?;
+        let (proof, hash) = witness::reopen_digests(file, file.metadata().ok()?.len()).ok()?;
+        let evidence = self.check_opening(file, Some(&proof), None).ok()?;
         let after = witness::approval_of_file(file).ok()?;
-        if before != after {
-            return None;
-        }
-        match evidence {
-            Evidence::Same => {}
-            Evidence::Unknown if self.trusted(&after) => {}
-            Evidence::Unknown
-                if !checkpoint && witness::approved_fact(&after) == self.fact.as_deref() => {}
-            _ => return None,
-        }
-        Some(witness::hex(&hash.finalize()))
+        let same_fact = !checkpoint && witness::approved_fact(&after) == self.fact.as_deref();
+        (before == after && evidence.holds(self.trusted(&after) || same_fact)).then_some(hash)
     }
 
     /// The destination and its fact, while it holds the version the edits were made on. Another program can
@@ -1036,23 +1035,10 @@ fn holds_content(path: &Path, opened: &str) -> Option<String> {
     (content(&mut file).ok()? == opened && witness::holds_version(path, &fact)).then_some(fact)
 }
 
-/// What was read of a file when it opened.
-#[derive(Clone, Debug)]
-pub enum OpenedContent {
-    /// The content witness of the whole file.
-    Whole(String),
-    /// The `sample` of a large one. It only settles the settings of Scan Cleanup, never a Save or a recovery.
-    Sample(String),
-}
-
 /// A hash of the length and of 64 blocks of 64 KiB, spread evenly over the file from its first to its last.
 /// It does not see a change between the blocks: with size, time and file number as they were, too, that
 /// change stays unnoticed.
-pub fn sample(path: &Path) -> std::io::Result<String> {
-    sample_file(&mut File::open(path)?)
-}
-
-fn sample_file(mut file: &mut File) -> std::io::Result<String> {
+pub(crate) fn sample_file(mut file: &mut File) -> std::io::Result<String> {
     use std::io::{Read, Seek, SeekFrom};
     const BLOCKS: u64 = 64;
     const BLOCK_BYTES: u64 = 64 * 1024;
@@ -2037,15 +2023,16 @@ impl PilotEdit {
         }
     }
 
-    /// What was read of the file as it opened, if that was `version`.
-    pub fn opened_content(&self, version: &str) -> Option<OpenedContent> {
-        // The metadata fact leads each kind of version.
+    /// Handle to check a file against what was read at open, if that was `version`.
+    pub fn opening(&self, version: &str) -> Option<Opening> {
         let slot = &self.document;
-        if slot.fact.as_deref()? != version.split(' ').next()? {
-            return None;
-        }
-        let whole = slot.content.get().cloned().map(OpenedContent::Whole);
-        whole.or_else(|| slot.sample.get().cloned().map(OpenedContent::Sample))
+        (slot.fact.as_deref()? == version.split(' ').next()?
+            && (slot.content.get().is_some() || slot.sample.get().is_some()))
+        .then(|| Opening(slot.clone()))
+    }
+
+    pub(crate) fn opening_content(&self) -> Option<&str> {
+        self.document.content.get().map(String::as_str)
     }
 
     /// Reads the SHA-256 of the file as it opened, if that was the version `revision`, also after a Save
@@ -2137,9 +2124,10 @@ impl PilotEdit {
             };
             if !wanted()
                 || (known.is_none()
-                    && slot.sample.get().is_some_and(|expected| {
-                        sample(Path::new(&path)).ok().as_ref() != Some(expected)
-                    }))
+                    && slot.sample.get().is_some()
+                    && File::open(&path)
+                        .and_then(|mut f| slot.check_copy(&mut f))
+                        .is_err())
             {
                 return false;
             }

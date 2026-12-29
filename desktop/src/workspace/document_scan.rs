@@ -5,7 +5,7 @@ use super::{SharedDocument, session};
 use crate::workspace::checkpoint::ScanCheckpoint;
 use crate::{
     jobs::{self, files},
-    pilot_edit::{OcrBasis, OpenedContent, PilotEdit, Receipt},
+    pilot_edit::{OcrBasis, Opening, PilotEdit, Receipt},
     scan::{
         job::{self, Basis},
         output,
@@ -88,7 +88,7 @@ struct PendingDocumentWrite {
     path: std::path::PathBuf,
     file: FileId,
     sha256: Option<String>,
-    content: Option<OpenedContent>,
+    content: Option<Opening>,
     options: Options,
     preserved: Vec<u32>,
     stored: StoredChoices,
@@ -947,7 +947,8 @@ impl SharedDocument {
         let witness = self.opening_witness.clone();
         let content = on_disk
             .as_ref()
-            .and_then(|on_disk| self.opened_content(on_disk));
+            .and_then(|d| d.file.version.as_deref())
+            .and_then(|v| self.edits.as_ref()?.opening(v));
         let bytes = self.view_path();
         // The lease keeps the bytes until they are hashed.
         let lease = self.lease();
@@ -1164,12 +1165,6 @@ impl SharedDocument {
         }
     }
 
-    /// What was read of the file at open, while `on_disk` is that file.
-    fn opened_content(&self, on_disk: &OnDisk) -> Option<OpenedContent> {
-        let version = on_disk.file.version.as_deref()?;
-        self.edits.as_ref()?.opened_content(version)
-    }
-
     /// This document's own choices, if they changed, by the pages of its file: unsaved page changes
     /// may still be discarded.
     fn take_document_write(&mut self) -> Option<PendingDocumentWrite> {
@@ -1194,7 +1189,11 @@ impl SharedDocument {
         self.scan.document_dirty = pre_load;
         let seq = on_disk.stored.submit();
         Some(PendingDocumentWrite {
-            content: self.opened_content(&on_disk),
+            content: on_disk
+                .file
+                .version
+                .as_deref()
+                .and_then(|v| self.edits.as_ref()?.opening(v)),
             path: self.destination(),
             file: on_disk.file,
             sha256: on_disk.sha256,
@@ -3893,7 +3892,7 @@ mod tests {
         change(&mut file, 1);
         drop(file);
         let modified = fs::metadata(&pdf).unwrap().modified().unwrap();
-        let sample = crate::pilot_edit::sample(&pdf).unwrap();
+        let sample = crate::pilot_edit::sample_file(&mut fs::File::open(&pdf).unwrap()).unwrap();
         let doc = cx.update(|cx| {
             install_test_session(dir.path().to_owned(), cx);
             testing::let_time_pass();
@@ -3906,7 +3905,10 @@ mod tests {
         change(&mut file, 0);
         file.set_modified(modified).unwrap();
         drop(file);
-        assert_eq!(crate::pilot_edit::sample(&pdf).unwrap(), sample);
+        assert_eq!(
+            crate::pilot_edit::sample_file(&mut fs::File::open(&pdf).unwrap()).unwrap(),
+            sample
+        );
         cx.update(|cx| {
             doc.update(cx, |d, cx| {
                 if !restoring {

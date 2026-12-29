@@ -6004,6 +6004,89 @@ fn reopen_proof_checks_a_saved_owner_without_a_grant(cx: &mut gpui::TestAppConte
 }
 
 #[gpui::test]
+fn reopen_sampled_file_accepts_moved_change_time_and_refuses_real_change(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::witness;
+    let touch_ctime = |path: &std::path::Path, rewrite: bool| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let fact = witness::path_fact(path).unwrap();
+        let approval = witness::approval(path).unwrap();
+        if cfg!(target_os = "macos") && !rewrite {
+            assert!(
+                std::process::Command::new("/usr/bin/xattr")
+                    .args(["-w", "com.apple.lastuseddate#PS", "0123456789abcdef"])
+                    .arg(path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        } else {
+            let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+            let mut bytes = std::fs::read(path).unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            let mut file = std::fs::File::options().write(true).open(path).unwrap();
+            if rewrite {
+                std::io::Write::write_all(&mut file, &bytes).unwrap();
+            }
+            file.set_modified(modified).unwrap();
+        }
+        assert_eq!(witness::path_fact(path).unwrap(), fact);
+        assert_ne!(witness::approval(path).unwrap(), approval);
+    };
+
+    let sample_only = |doc: &Entity<SharedDocument>,
+                       path: &std::path::Path,
+                       view: &mut gpui::VisualTestContext| {
+        view.update(|_, cx| {
+            doc.update(cx, |doc, _| {
+                let edits = crate::pilot_edit::PilotEdit::new(path.to_owned(), None);
+                edits.remember_sample(0);
+                assert!(edits.opening_content().is_none());
+                doc.edits = Some(edits);
+            });
+        });
+    };
+
+    let (root, handle, mut view) = window_of("reopen-sampled", &["book.pdf"], cx);
+    let path = root.join("book.pdf");
+    let owner = front_document(handle, &mut view).1;
+    sample_only(&owner, &path, &mut view);
+
+    // Moving only the change time must keep the tab and must not forge a whole content witness.
+    touch_ctime(&path, false);
+    present_path(&path, None, &mut view);
+    assert_eq!(front_document(handle, &mut view).1, owner);
+    assert!(view.read(|cx| {
+        owner
+            .read(cx)
+            .version()
+            .and_then(witness::content_fact)
+            .is_none()
+    }));
+
+    // Moving the modification time on a sample-only file must still reload.
+    let later =
+        std::fs::metadata(&path).unwrap().modified().unwrap() + std::time::Duration::from_secs(60);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    present_path(&path, None, &mut view);
+    let reloaded = front_document(handle, &mut view).1;
+    assert_ne!(reloaded, owner);
+
+    // Changing bytes in the sample while restoring mtime must also reload.
+    sample_only(&reloaded, &path, &mut view);
+    touch_ctime(&path, true);
+    present_path(&path, None, &mut view);
+    assert_ne!(front_document(handle, &mut view).1, reloaded);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn opening_a_rewritten_busy_file_does_not_fail_a_save(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("open-busy", &["book.pdf"], cx);
     let owner = front_document(handle, &mut view).1;
