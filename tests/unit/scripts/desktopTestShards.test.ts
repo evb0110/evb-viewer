@@ -19,6 +19,10 @@ import {
 
 const MAIN_SHA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 
+function sha256File(filePath: string): string {
+    return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
+
 function sampleTests(): Record<string, string[]> {
     const main: string[] = [
         ...LAYOUT_TESTS,
@@ -248,7 +252,7 @@ console.log('test result: ok. ' + names.length + ' passed; 0 failed; 0 ignored; 
                     path.join(partReceiptsDir, `${lane}.json`),
                 ]);
             }
-            const mainSha = createHash('sha256').update(readFileSync(mainExe)).digest('hex');
+            const mainSha = sha256File(mainExe);
             writeFileSync(
                 path.join(partReceiptsDir, 'roundtrip.json'),
                 JSON.stringify({ lane: ROUNDTRIP_LANE, mainSha256: mainSha, scenarios: 141, failedCount: 0 }),
