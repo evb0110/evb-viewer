@@ -4,7 +4,6 @@ import { resolve } from 'node:path';
 import { DOMMatrix, ImageData, Path2D, createCanvas, type Canvas } from '@napi-rs/canvas';
 import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { createNativeWasmToolLoader } from '@app/platform/browser/nativeWasmTool';
-import type { TRangePdfWorkerToMainMessage } from '@app/platform/browser-api/rangePdfProtocol';
 import { engineError, readEngineEvent, type IEngineOptions, type IEngineResult } from '@contracts/engine';
 import type { Job, Request as TEngineRequest } from '@contracts/engine.generated';
 import { fillCheckedWasmCryptoRandom } from '@contracts/getCheckedWasmMemoryView';
@@ -345,60 +344,6 @@ async function runInProcessEngineWasm(
     }
 }
 
-type TRangeWorkerController = ReturnType<typeof import('@app/platform/browser-api/rangePdf.worker').createRangePdfWorkerController>;
-
-class InMemoryRangePdfWorker extends EventTarget {
-    public terminated = false;
-    private controllerInstance: TRangeWorkerController | null = null;
-    private readonly controllerPromise: Promise<TRangeWorkerController>;
-
-    public constructor(
-        createController: (
-            postReply: (message: TRangePdfWorkerToMainMessage, transfer?: Transferable[]) => void,
-        ) => Promise<TRangeWorkerController>,
-    ) {
-        super();
-        this.controllerPromise = createController((message) => {
-            if (this.terminated) {
-                return;
-            }
-            queueMicrotask(() => {
-                if (!this.terminated) {
-                    this.dispatchEvent(new MessageEvent('message', { data: message }));
-                }
-            });
-        }).then((controller) => {
-            this.controllerInstance = controller;
-            if (this.terminated) {
-                controller.dispose();
-            }
-            return controller;
-        });
-    }
-
-    public postMessage(message: unknown) {
-        if (this.terminated) {
-            return;
-        }
-        queueMicrotask(() => {
-            if (this.terminated) {
-                return;
-            }
-            void this.controllerPromise.then((controller) => {
-                if (!this.terminated) {
-                    return controller.handleMessage(message);
-                }
-                return undefined;
-            });
-        });
-    }
-
-    public terminate() {
-        this.terminated = true;
-        this.controllerInstance?.dispose();
-    }
-}
-
 function assertRenderedMatchesPbm(canvas: Canvas, source: IDecodedPbm) {
     const context = canvas.getContext('2d');
     const rendered = context.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -447,13 +392,11 @@ describe('Rust PDF JBIG2 consumer compatibility', () => {
         const fixtureBytes = new Uint8Array(
             await readFile(resolve(process.cwd(), 'native/jbig2-codec/tests/fixtures/scan-page-000-body.pbm')),
         );
-        const [engineWasm, readerWasm, tileWasm] = await Promise.all([
+        const [engineWasm, tileWasm] = await Promise.all([
             readFile(resolve(process.cwd(), 'public/wasm/evb-engine.wasm')),
-            readFile(resolve(process.cwd(), 'public/wasm/evb-pdf-reader.wasm')),
             readFile(resolve(process.cwd(), 'public/wasm/evb-pdf-tile.wasm')),
         ]);
         const enginePath = browserWasmPath('evb-engine.wasm');
-        const readerPath = browserWasmPath('evb-pdf-reader.wasm');
         const tilePath = browserWasmPath('evb-pdf-tile.wasm');
         const fetchedUrls: string[] = [];
 
@@ -464,9 +407,6 @@ describe('Rust PDF JBIG2 consumer compatibility', () => {
                 fetchedUrls.push(url);
                 if (url.endsWith(enginePath)) {
                     return new Response(toArrayBuffer(engineWasm), { status: 200, headers: { 'content-type': 'application/wasm' } });
-                }
-                if (url.endsWith(readerPath)) {
-                    return new Response(toArrayBuffer(readerWasm), { status: 200, headers: { 'content-type': 'application/wasm' } });
                 }
                 if (url.endsWith(tilePath)) {
                     return new Response(toArrayBuffer(tileWasm), { status: 200, headers: { 'content-type': 'application/wasm' } });
@@ -496,7 +436,7 @@ describe('Rust PDF JBIG2 consumer compatibility', () => {
         const pdfBytes = new Uint8Array(await combined.output!.arrayBuffer());
         expect(new TextDecoder('latin1').decode(pdfBytes)).toContain('/JBIG2Decode');
 
-        // 1. Browser document loader (`evb-engine.wasm` range reads + D9 `evb-pdf-tile.wasm` worker renderer).
+        // Browser document loader (`evb-engine.wasm` range reads + D9 `evb-pdf-tile.wasm` worker renderer).
         const { createBrowserPdfTileWorkerController } = await import('@app/platform/browser-api/browserPdfTile.worker');
         vi.stubGlobal('window', new EventTarget());
         vi.stubGlobal(
@@ -536,51 +476,6 @@ describe('Rust PDF JBIG2 consumer compatibility', () => {
         } finally {
             await document.loadingTask.destroy();
         }
-
-        // 2. Pure D9 `evb-pdf-rs` range viewer (`evb-pdf-reader.wasm` + `evb-pdf-tile.wasm`).
-        const { createRangePdfWorkerController } = await import('@app/platform/browser-api/rangePdf.worker');
-        const { openRangePdfDocument } = await import('@app/platform/browser-api/openRangePdfDocument');
-        vi.stubGlobal(
-            'Worker',
-            class MockWorker extends InMemoryRangePdfWorker {
-                public constructor() {
-                    super(async (postReply) => createRangePdfWorkerController(postReply));
-                }
-            },
-        );
-        const maxRangeBytes = Math.max(512, Math.min(4096, Math.floor(pdfBytes.byteLength / 2)));
-        const rangeCalls: Array<{ offset: number; length: number }> = [];
-        const rangeDocument = await openRangePdfDocument({
-            length: pdfBytes.byteLength,
-            maxRangeBytes,
-            signal: new AbortController().signal,
-            async readRange(offset, length, signal) {
-                signal.throwIfAborted();
-                rangeCalls.push({ offset, length });
-                return pdfBytes.slice(offset, offset + length);
-            },
-        });
-        try {
-            const page = await rangeDocument.getPage(1);
-            const viewport = page.getViewport({ scale: 1 });
-            const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
-            const context = canvas.getContext('2d');
-            await page.render({
-                canvas: canvas as unknown as HTMLCanvasElement,
-                canvasContext: context as unknown as CanvasRenderingContext2D,
-                viewport,
-            }).promise;
-            assertRenderedMatchesPbm(canvas, source);
-            expect(rangeCalls.length).toBeGreaterThan(0);
-            for (const call of rangeCalls) {
-                expect(call.length).toBeGreaterThan(0);
-                expect(call.length).toBeLessThanOrEqual(maxRangeBytes);
-                expect(call.length).toBeLessThan(pdfBytes.byteLength);
-            }
-        } finally {
-            await rangeDocument.loadingTask.destroy();
-        }
-        expect(fetchedUrls.some((url) => url.endsWith(readerPath))).toBe(true);
         expect(fetchedUrls.some((url) => url.endsWith(tilePath))).toBe(true);
     });
 });

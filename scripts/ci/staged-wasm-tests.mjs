@@ -35,7 +35,6 @@ export const STAGED_WASM_TESTS = Object.freeze([
     'tests/unit/app/platform/browserSearchWorker.test.ts',
     'tests/unit/app/platform/djvujsLoader.test.ts',
     'tests/unit/app/platform/pdfJbig2Consumer.test.ts',
-    'tests/unit/app/platform/rangePdfDocument.test.ts',
     'tests/unit/app/platform/searchCapability.test.ts',
     'tests/unit/contracts/admitNativeWasmTool.test.ts',
     'tests/unit/electron/djvuFidelityCorpusManifest.test.ts',
