@@ -1,6 +1,6 @@
 //! Calm navigation while pages pass faster than they can be drawn: missing
-//! pages show neutral sheets page by page, complete sharp pages always paint,
-//! and one page-number overlay stands still independently.
+//! pages show the page list's small picture, or a neutral sheet without one,
+//! complete sharp pages always paint, and one page-number overlay stands still.
 use super::{Frame, SHARPEN_FADE, Viewer};
 use crate::{
     shell::{settings::Settings, theme::Theme},
