@@ -96,7 +96,8 @@ impl SharedDocument {
                 });
             }
             self.moves.push((self.generation, map, carried));
-            if self.moves.len() > KEPT_MOVES {
+            // A running recognition still has to learn where every page went.
+            while self.moves.len() > KEPT_MOVES && !self.ocr.active() {
                 self.forgotten = self.moves.remove(0).0;
             }
         }

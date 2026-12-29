@@ -16,7 +16,7 @@ fn take_choice_gate() -> Option<futures::channel::oneshot::Receiver<()>> {
 
 #[cfg(test)]
 mod save_tests;
-use super::{Document, Error, PageBox, PilotEdit, Viewer, controls::AfterOcr};
+use super::{Document, Error, PageBox, PilotEdit, Viewer};
 use crate::{
     field::Field,
     jobs::files,
@@ -955,16 +955,14 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.step_history(redo, None, None, cx);
+        self.step_history(redo, None, cx);
     }
 
-    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`.
-    /// Only a reader step takes the view to what changed.
+    /// One Undo or Redo. Only a reader step takes the view to what changed.
     pub(super) fn step_history(
         &mut self,
         redo: bool,
         turn: Option<crate::assistant::scope::Turn>,
-        stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
         if self.editor.busy()
@@ -1010,11 +1008,7 @@ impl Viewer {
                 }
             }
             Ok(Step::Done(false)) => self.editor.feedback_key(""),
-            // Nothing ran yet: the answer asks for the step again.
-            Ok(Step::File(ticket)) if self.ocr_reading(cx) && self.ocr_now(cx) != stops => {
-                self.ask_after_ocr(AfterOcr::Step { redo, turn, ticket }, cx);
-            }
-            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, by_agent, stops, cx),
+            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, by_agent, cx),
             Err(error) if picture_open && !note_open && error.code == "note" => {
                 self.editor.feedback_key("errors.annotation.finishPicture");
             }
@@ -1025,14 +1019,7 @@ impl Viewer {
 
     /// A step that changes the bytes reads whole files: the shared document runs it on a worker, and
     /// every view follows when it is done.
-    fn run_step(
-        &mut self,
-        ticket: StepTicket,
-        redo: bool,
-        by_agent: bool,
-        stops: Option<Job>,
-        cx: &mut Context<Self>,
-    ) {
+    fn run_step(&mut self, ticket: StepTicket, redo: bool, by_agent: bool, cx: &mut Context<Self>) {
         let Some(shared) = self.shared().cloned() else {
             return self.step_failed(&StepTicket::busy());
         };
@@ -1048,14 +1035,6 @@ impl Viewer {
         };
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            // Only now: a step that was refused or failed leaves OCR and its result alone.
-            if result.is_ok() && stops.is_some() {
-                shared.update(cx, |shared, cx| {
-                    if shared.ocr_job() == stops {
-                        shared.cancel_ocr(cx);
-                    }
-                });
-            }
             let _ = this.update(cx, |viewer, cx| {
                 if viewer.shared() != Some(&shared) {
                     return;

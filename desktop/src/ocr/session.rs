@@ -515,6 +515,15 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
                         .filter_map(diagnostic),
                 )
                 .collect();
+            if !outline.changed.is_empty() {
+                lines.push(fill(
+                    strings.text("ocr.changedPages"),
+                    &[(
+                        "pages",
+                        format_page_ranges(&outline.changed, usize::MAX, strings).0,
+                    )],
+                ));
+            }
             let warn = !lines.is_empty();
             if let Some(line) =
                 no_text_line(&no_text, outline.no_text_total() - empty.len(), strings)

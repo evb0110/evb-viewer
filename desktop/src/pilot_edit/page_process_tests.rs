@@ -8027,7 +8027,7 @@ fn stopping_recognition_adds_exactly_the_finished_pages_as_one_step() {
         panic!("the finished pages were lost");
     };
     let stopped = outline.stopped.unwrap();
-    assert_eq!(stopped.read, [1, 2, 3]);
+    assert_eq!(outline.read.unwrap(), [1, 2, 3]);
     assert_eq!((stopped.with_text, stopped.total), (3, 6));
     adopt(&mut doc, &basis, &candidate);
     assert_eq!(
@@ -8061,4 +8061,52 @@ fn a_failed_write_keeps_the_pages_for_the_next_try() {
     );
     let read = fs::read_to_string(recognizer.folder.path().join("read")).unwrap();
     assert_eq!(read, "1 2 3 4 5 6 ", "no page is read twice");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and pdftotext"]
+fn text_follows_its_pages_and_a_turned_page_gets_none() {
+    use crate::{history::pages::PageMap, ocr::run as ocr};
+    let mut doc = check("ocr-follow", 6);
+    let recognizer = Recognizer::new();
+    recognizer.mark("go");
+    let (_, finish) = recognizer.run(&doc, false);
+    let ocr::Finish::Written(mut candidate, outline) = finish else {
+        panic!("nothing was written");
+    };
+    // Page 2 goes, page 6 comes first, and page 4 is turned where it stands then.
+    run(&mut doc, PageOp::Delete { pages: vec![1] }).unwrap();
+    let (pages, insert_at) = (vec![4], 0);
+    run(&mut doc, PageOp::Move { pages, insert_at }).unwrap();
+    let (pages, angle) = (vec![3], 90);
+    run(&mut doc, PageOp::Rotate { pages, angle }).unwrap();
+    let moved = PageMap::delete(6, &[1])
+        .unwrap()
+        .then(&PageMap::move_pages(5, &[4], 0).unwrap())
+        .then(&PageMap::touch(5, &[3]).unwrap());
+    let request = ocr::Request {
+        basis: Arc::new(doc.edits.ocr_basis().unwrap()),
+        pages: crate::ocr::chooser::Pages::All { count: 6 },
+        settings: Default::default(),
+        owner: 1,
+    };
+    let jobs = &recognizer.supervisor;
+    let Ok(outline) = ocr::follow(
+        &mut candidate,
+        &outline,
+        &request,
+        &moved,
+        jobs,
+        &Default::default(),
+    ) else {
+        panic!("the text did not follow");
+    };
+    assert_eq!(outline.changed, [4]);
+    adopt(&mut doc, &request.basis, &candidate);
+    let now = current(&doc);
+    assert_eq!(words(&now), ["word6", "word1", "word3", "", "word5"]);
+    for (text, page) in texts(&now).iter().zip([6, 1, 3, 4, 5]) {
+        assert!(text.contains(&format!("Page number {page}")), "{text}");
+    }
 }

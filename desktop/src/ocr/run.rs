@@ -20,6 +20,7 @@ use super::{
 };
 use crate::{
     engine,
+    history::pages::{PageMap, Slot},
     jobs::{self, Spec, Supervisor},
     store::drill,
 };
@@ -83,14 +84,16 @@ pub struct Outline {
     /// Pages that kept existing text, counted by the engine apart from the capped notice list.
     pub kept_count: u32,
     pub stopped: Option<Stopped>,
+    /// The pages it had read, where these are not simply the pages asked for.
+    pub read: Option<Vec<u32>>,
+    /// Pages read, but turned or cropped before their text was there. They got none.
+    pub changed: Vec<u32>,
 }
 
 /// How far a run came that the reader stopped.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stopped {
-    /// The pages it had read.
-    pub read: Vec<u32>,
-    /// How many of them got text.
+    /// How many of the pages it had read got text.
     pub with_text: u32,
     pub total: u32,
 }
@@ -122,7 +125,7 @@ impl Outline {
             omitted: report["omittedCount"].as_u64().unwrap_or(0) as u32,
             no_text_count: report["noTextPages"].as_u64().unwrap_or(0) as u32,
             kept_count: report["keptPages"].as_u64().unwrap_or(0) as u32,
-            stopped: None,
+            ..Self::default()
         }
     }
 
@@ -573,26 +576,16 @@ fn recognize(
         Some("failed") => return failed("failed", outline),
         _ => return failed("protocol", outline),
     }
-    let (read, files): (Vec<u32>, Vec<PathBuf>) = match finished_pages(&pages.path) {
-        Ok(found) => found.into_iter().unzip(),
+    let finished = match finished_pages(&pages.path) {
+        Ok(found) => found,
         Err(error) => return failed("engine", engine_outline(Some(error.into()))),
     };
-    if stopped && read.is_empty() {
+    if stopped && finished.is_empty() {
         return Finish::Cancelled;
     }
     events(Event::Phase(Phase::Validating));
-    let written = engine_run(
-        supervisor,
-        &handle.job,
-        Spec {
-            owner: *owner,
-            job: json!({"kind": "ocr-write", "options": {
-                "pages": read, "supersessionPolicy": settings.policy.id()}}),
-            inputs: std::iter::once(input.clone()).chain(files).collect(),
-            storage: crate::jobs::Storage::Scratch,
-        },
-        &mut |_, _| {},
-    );
+    let read = finished.keys().copied().collect();
+    let written = write(supervisor, handle, *owner, settings, input, finished);
     let (output, report) = match written {
         Ok(result) => result,
         Err(error) => {
@@ -623,8 +616,8 @@ fn recognize(
         outline.diagnostics.extend(added.diagnostics);
         outline.omitted += added.omitted;
         outline.no_text_count = added.no_text_count;
+        outline.read = Some(read);
         outline.stopped = Some(Stopped {
-            read,
             with_text: report["recognizedPages"].as_u64().unwrap_or(0) as u32,
             total: requested,
         });
@@ -641,6 +634,109 @@ fn recognize(
         _ if handle.cancelled() => Finish::Cancelled,
         _ => failed("invalid-result", outline),
     }
+}
+
+/// Puts finished pages, by the page of `input` each belongs to, onto `input`.
+fn write(
+    supervisor: &Supervisor,
+    handle: &Handle,
+    owner: jobs::OwnerId,
+    settings: &Settings,
+    input: &Path,
+    finished: BTreeMap<u32, PathBuf>,
+) -> Result<(Option<jobs::Output>, Value), Option<engine::Error>> {
+    let (pages, files): (Vec<u32>, Vec<PathBuf>) = finished.into_iter().unzip();
+    engine_run(
+        supervisor,
+        &handle.job,
+        Spec {
+            owner,
+            job: json!({"kind": "ocr-write", "options": {
+                "pages": pages, "supersessionPolicy": settings.policy.id()}}),
+            inputs: std::iter::once(input.to_owned()).chain(files).collect(),
+            storage: crate::jobs::Storage::Scratch,
+        },
+        &mut |_, _| {},
+    )
+}
+
+/// Writes the finished pages of `candidate` again, onto the bytes `request` names now. `moved` tells
+/// where their pages went. Text of
+/// a deleted page is dropped, and a page drawn anew is left out. `Err(None)` when no page is left.
+pub fn follow(
+    candidate: &mut Candidate,
+    outline: &Outline,
+    request: &Request,
+    moved: &PageMap,
+    supervisor: &Supervisor,
+    handle: &Handle,
+) -> Result<Outline, Option<Finish>> {
+    let input = &request.basis.input;
+    let outline = outline.clone();
+    let folder = candidate.pages.as_ref().ok_or(None)?;
+    let mut read = finished_pages(&folder.path)
+        .map_err(|error| Some(failed("engine", engine_outline(Some(error.into())))))?;
+    let mut finished = BTreeMap::new();
+    let mut now = BTreeMap::new();
+    let mut changed = Vec::new();
+    for (page, slot) in (1..).zip(moved.slots()) {
+        let Slot::From(before) = slot else { continue };
+        now.insert(before + 1, page);
+        match read.remove(&(before + 1)) {
+            Some(_) if moved.redrawn(page - 1) => changed.push(page),
+            Some(file) => _ = finished.insert(page, file),
+            None => {}
+        }
+    }
+    if finished.is_empty() {
+        return Err(None);
+    }
+    let read = finished.keys().copied().collect();
+    let (output, report) = match write(
+        supervisor,
+        handle,
+        request.owner,
+        &request.settings,
+        input,
+        finished,
+    ) {
+        Ok(written) => written,
+        Err(_) if handle.cancelled() => return Err(Some(Finish::Cancelled)),
+        Err(Some(error)) if crate::pilot_edit::is_full_disk(&error.message) => {
+            return Err(Some(failed("disk-full", engine_outline(Some(error)))));
+        }
+        Err(error) => return Err(Some(failed("engine", engine_outline(error)))),
+    };
+    let output = output.ok_or(None)?;
+    if validate(input, &output.path, &report, handle).is_none() {
+        return Err(Some(if handle.cancelled() {
+            Finish::Cancelled
+        } else {
+            failed("invalid-result", outline)
+        }));
+    }
+    candidate.output = output;
+    let count = |key: &str| report[key].as_u64().unwrap_or(0) as u32;
+    Ok(Outline {
+        diagnostics: outline
+            .diagnostics
+            .into_iter()
+            .filter_map(|mut notice| {
+                if let Some(page) = notice.page.filter(|page| *page > 0) {
+                    notice.page = Some(*now.get(&page)?);
+                }
+                Some(notice)
+            })
+            .collect(),
+        no_text_count: count("noTextPages"),
+        stopped: outline.stopped.map(|stopped| Stopped {
+            with_text: count("recognizedPages"),
+            ..stopped
+        }),
+        read: Some(read),
+        changed,
+        ..outline
+    })
 }
 
 /// The candidate is the engine's whole report: the digest it names, and the source's pages, each
