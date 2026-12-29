@@ -265,16 +265,13 @@ export const electronE2ETeardownTimeoutMs = 30_000;
 const vitestProjectNames = {
     unitCore: 'unit-core',
     unitApp: 'unit-app',
-    unitElectron: 'unit-electron',
     unitScripts: 'unit-scripts',
     unitPolicy: 'unit-policy',
     browserIntegration: 'browser-integration',
     integrationWasm: 'integration-wasm',
     nativeIntegration: 'native-integration',
-    electronBundleStaticIntegrity: 'electron-bundle-static-integrity',
 } as const;
 
-const electronBundleStaticIntegrityTestFiles = ['tests/unit/electron/bundleIntegrity.test.ts'];
 const browserIntegrationTestFiles = ['tests/integration/browser/**/*.test.ts'];
 const unitPolicyTestFiles = ['tests/unit/scripts/*Policy.test.ts'];
 const unitAppTestFiles =
@@ -451,19 +448,12 @@ function createUnitTestProject(
         fileParallelism !== false &&
         maxWorkers !== 1 &&
         !singleWorkerCliRequested &&
-        (name === vitestProjectNames.unitCore ||
-            name === vitestProjectNames.unitApp ||
-            name === vitestProjectNames.unitElectron ||
-            name === vitestProjectNames.unitScripts);
+        (name === vitestProjectNames.unitCore || name === vitestProjectNames.unitApp || name === vitestProjectNames.unitScripts);
     const effectivePool = useSelectiveIsolation
         ? selectiveIsolationThreadsPool
         : (pool ?? (name.startsWith('unit-') ? ('threads' as const) : undefined));
     const effectiveIsolate = useSelectiveIsolation ? false : isolate;
-    const resolvedExclude = [
-        ...electronBundleStaticIntegrityTestFiles,
-        ...(process.env[WITHOUT_STAGED_WASM_ENV] === '1' ? STAGED_WASM_TESTS : []),
-        ...exclude,
-    ];
+    const resolvedExclude = [...(process.env[WITHOUT_STAGED_WASM_ENV] === '1' ? STAGED_WASM_TESTS : []), ...exclude];
     return {
         plugins: [...(vueComponents ? [Vue()] : []), ...(autoImport ? [createUnitAutoImportPlugin()] : [])],
         resolve: vitestResolveConfig,
@@ -497,21 +487,8 @@ function createUnitTestProject(
                       globalSetup: ['scripts/run-browser-integration.mjs'],
                   }
                 : {}),
-            ...(name === vitestProjectNames.unitElectron ? { globalSetup: ['tests/setupUnitElectronGlobal.ts'] } : {}),
             ...(name === vitestProjectNames.nativeIntegration ? { globalSetup: ['scripts/stagedNativeTools.ts'] } : {}),
             setupFiles: setupFiles ?? unitTestSetupFiles,
-        },
-    } satisfies TestProjectConfiguration;
-}
-
-function createBundleIntegrityTestProject() {
-    return {
-        resolve: vitestResolveConfig,
-        test: {
-            name: vitestProjectNames.electronBundleStaticIntegrity,
-            include: electronBundleStaticIntegrityTestFiles,
-            globals: false,
-            setupFiles: unitTestSetupFiles,
         },
     } satisfies TestProjectConfiguration;
 }
@@ -534,13 +511,10 @@ export const vitestProjects = [
         { autoImport: true },
     ),
     createUnitTestProject(vitestProjectNames.integrationWasm, ['tests/integration/wasm/**/*.test.ts'], {
-        // Default worker parallelism is safe alongside unit-electron and unit-scripts.
+        // Default worker parallelism is safe alongside unit-scripts.
     }),
     // Real document jobs use the staged engine, OCR models and independent PDF readers.
     createUnitTestProject(vitestProjectNames.nativeIntegration, ['tests/integration/native/**/*.test.ts'], {
-        setupFiles:
-            process.platform === 'linux' ? ['tests/e2e/electron/helpers/workerXvfbSetup.ts', ...unitTestSetupFiles] : unitTestSetupFiles,
-        ...(process.platform === 'linux' ? { env: { EVB_E2E_PER_WORKER_XVFB: '1' } } : {}),
         pool: 'forks',
         fileParallelism: hostResourceBudget.nativeIntegrationMaxWorkers > 1,
         maxWorkers: hostResourceBudget.nativeIntegrationMaxWorkers,
@@ -555,8 +529,6 @@ export const vitestProjects = [
         vueComponents: true,
         setupFiles: appUnitTestSetupFiles,
     }),
-    createUnitTestProject(vitestProjectNames.unitElectron, ['tests/unit/electron/**/*.test.ts']),
     createUnitTestProject(vitestProjectNames.unitScripts, ['tests/unit/scripts/**/*.test.ts'], { exclude: [...unitPolicyTestFiles] }),
     createUnitTestProject(vitestProjectNames.unitPolicy, unitPolicyTestFiles),
-    createBundleIntegrityTestProject(),
 ] satisfies TestProjectConfiguration[];

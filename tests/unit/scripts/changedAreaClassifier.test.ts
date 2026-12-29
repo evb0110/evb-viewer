@@ -36,7 +36,6 @@ interface IChangedAreaSelection {
     desktopOnly?: boolean;
     docsOnly: boolean;
     fallback_reasons: { file: string | null; pattern: string; selected: string }[];
-    packaged_smoke: boolean;
     reusedBaseline?: { runId: string; attempt: string; wasmAttempt: string; commit: string } | null;
     rust_crates: string[];
     rust_shards: IRustShard[];
@@ -62,7 +61,6 @@ interface ILocalPrelandPlan {
     needs_wasm: boolean;
     needs_windows_gate: boolean;
     needs_windows_packaging: boolean;
-    packaged_smoke: boolean;
     recommend_linux_host: boolean;
     required_host_gates: { host: string; gates: string[] }[];
     selected_ci_jobs: string[];
@@ -322,7 +320,6 @@ const lanesTable = (await import(pathToFileURL(lanesTablePath).href)) as {
 };
 const BASE_JOBS = ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'unit_wasm', 'build_wasm'];
 const BROWSER_AND_ELECTRON_JOBS = [...BASE_JOBS, 'strict_build', 'browser_integration'];
-const ELECTRON_HELPER_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'browser_integration'];
 const PRODUCT_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement', 'browser_integration'];
 const DESKTOP_PRODUCT_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement'];
 const NATIVE_AND_ARTIFACT_JOBS = [...PRODUCT_JOBS, 'scan_cleanup_oracles'];
@@ -423,7 +420,6 @@ describe('changed-area classifier', () => {
     it('rebuilds the native desktop when the assistant model manifest it embeds changes', () => {
         const selected = classifyChangedFiles(['packages/contracts/t3ModelManifest.json'], COMPLETE_PR).selected;
         expect(selected).toContain('desktop_native');
-        expect(classifyChangedFiles(['electron/features/agent/assistantService.ts'], COMPLETE_PR).selected).not.toContain('desktop_native');
     });
 
     it('runs only desktop_native for a desktop/-only change and adds it to a mixed change', () => {
@@ -441,7 +437,6 @@ describe('changed-area classifier', () => {
             docsOnly: false,
             browser_specs: [],
             rust_shards: [],
-            packaged_smoke: false,
         });
         expect(selectLocalPrelandChecks(desktopFiles).commands).toEqual([
             'cd desktop && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked',
@@ -468,11 +463,10 @@ describe('changed-area classifier', () => {
         expect(classifyChangedFiles([desktopManifest], options)).toMatchObject({
             selected: DESKTOP_PRODUCT_JOBS,
             browser_specs: [],
-            packaged_smoke: true,
         });
-        expect(selectLocalPrelandChecks([desktopManifest]).unit_projects).toEqual(['unit-electron', 'unit-scripts', 'integration-wasm']);
+        expect(selectLocalPrelandChecks([desktopManifest]).unit_projects).toEqual(['unit-scripts', 'integration-wasm']);
         expect(selectLocalPrelandChecks([desktopManifest]).commands).toContain(
-            'node scripts/ensure-wasm-artifacts.mjs && node scripts/build-scan-primitives-simd-oracle.mjs && node scripts/build-native-tool.mjs --all && pnpm run build:electron && pnpm exec vitest run --project unit-electron --project unit-scripts --project integration-wasm',
+            'node scripts/ensure-wasm-artifacts.mjs && node scripts/build-scan-primitives-simd-oracle.mjs && pnpm exec vitest run --project unit-scripts --project integration-wasm',
         );
         expect(classifyChangedFiles([lintPlugin, desktopManifest, 'unknown/new-file.txt'], options).selected).toEqual(ALL_JOBS);
     });
@@ -563,7 +557,6 @@ describe('changed-area classifier', () => {
             'native/.cargo/config.toml',
             'native/.config/nextest.toml',
             'tests/fixtures/electron/pdf-preservation/signed.pdf',
-            'scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs',
         ])('keeps the whole Rust suite and catastrophe for %s', (file) => {
             const result = classifyChangedFiles([pdfSearch, file], RUST_PR);
             expect(result).toMatchObject({ ...fullRust, selected: expect.arrayContaining(['rust', 'scan_cleanup_catastrophe']) });
@@ -584,19 +577,14 @@ describe('changed-area classifier', () => {
     });
 
     it('keeps the real Windows witnesses when edited by themselves', () => {
-        const processWitness = 'tests/unit/electron/utils/nativeChildProcess.test.ts';
-        const sharingWitness = 'tests/integration/native/electron/windowsAtomicPdfReplacement.test.ts';
-        expect(classifyChangedFiles([BOOKMARK_CONTINUATION_SPEC, processWitness], COMPLETE_PR).selected).toContain(
+        const storeWitness = 'tests/unit/packages/documentStore.test.ts';
+        expect(classifyChangedFiles([BOOKMARK_CONTINUATION_SPEC, storeWitness], COMPLETE_PR).selected).toContain(
             'windows_atomic_pdf_replacement',
         );
-        expect(selectLocalPrelandChecks([processWitness])).toMatchObject({
+        expect(selectLocalPrelandChecks([storeWitness])).toMatchObject({
             needs_native_integration: false,
             browser_specs: [],
             required_host_gates: [{ host: 'windows', gates: ['windows_atomic_pdf_replacement'] }],
-        });
-        expect(classifyChangedFiles([sharingWitness], COMPLETE_PR)).toMatchObject({
-            selected: [...BASE_JOBS, 'native_pdf_integration', 'windows_atomic_pdf_replacement'],
-            browser_specs: [],
         });
     });
 
@@ -651,8 +639,6 @@ describe('changed-area classifier', () => {
         { file: 'scripts/native-build-id.mjs', jobs: ALL_JOBS },
         { file: '.tmp/wasm-build-ids.json', jobs: ALL_JOBS },
         { file: 'native/windows-job-launcher/src/windows.rs', jobs: NATIVE_RUNTIME_JOBS },
-        { file: 'scripts/build-electron.mjs', jobs: PRODUCT_JOBS },
-        { file: 'scripts/check-electron-builder-asar-unpack.mjs', jobs: PRODUCT_JOBS },
         { file: 'patches/@electron__asar@3.4.1.patch', jobs: ALL_JOBS },
         { file: 'unknown-folder/new-file.txt', jobs: ALL_JOBS },
     ])('keeps $file broad even when mixed with narrow changes', ({ file, jobs }) => {
@@ -669,12 +655,6 @@ describe('changed-area classifier', () => {
                 required_host_gates: expect.arrayContaining([{ host: 'windows', gates: ['windows_atomic_pdf_replacement'] }]),
             });
         }
-    });
-
-    it('keeps electron/engine.ts scoped to desktop product jobs without dragging in browser specs', () => {
-        const selection = classifyChangedFiles(['electron/engine.ts'], RUST_PR);
-        expect(selection.selected).toEqual(DESKTOP_PRODUCT_JOBS);
-        expect(selection.browser_specs).toEqual([]);
     });
 
     it.concurrent.each(['public/wasm', 'resources/wasm'])(
@@ -746,7 +726,7 @@ describe('changed-area classifier', () => {
             expect(local).toMatchObject({
                 files: null,
                 browser_specs: ALL_BROWSER_SPECS,
-                unit_projects: ['unit-core', 'unit-app', 'unit-electron', 'unit-scripts', 'unit-policy', 'integration-wasm'],
+                unit_projects: ['unit-core', 'unit-app', 'unit-scripts', 'unit-policy', 'integration-wasm'],
                 needs_rust: true,
                 needs_native_integration: true,
                 needs_scan_cleanup_oracles: true,
@@ -759,92 +739,50 @@ describe('changed-area classifier', () => {
 
     it.each([
         'electron-builder.yml',
-        'electron/pdf/pdfPageSizes.ts',
-        'electron/features/search/pdfTextExtraction.ts',
         'app/platform/browser-api/rangePdf.worker.ts',
         'app/platform/browser-api/engine.worker.ts',
         'scripts/run-build-strict.mjs',
-        'scripts/build-electron.mjs',
         'scripts/check-build-warnings.mjs',
         'scripts/build-warning-allowlist.json',
         'scripts/prune-build-artifacts.mjs',
         'scripts/generateBuildArtifacts.ts',
         'scripts/verify-pdfjs-provenance.mjs',
         'scripts/upload-sentry-sourcemaps.mjs',
-        'scripts/check-electron-builder-asar-unpack.mjs',
-        'scripts/check-electron-install.mjs',
     ])('selects the product gates and full real-app selection for %s', (file) => {
         expect(classifyChangedFiles([file], COMPLETE_PR)).toMatchObject({
             selected: PRODUCT_JOBS,
             browser_specs: ALL_BROWSER_SPECS,
-            packaged_smoke: true,
         });
     });
 
-    it.each([
-        'scripts/release/assert-packaged-app-contents.mjs',
-        'scripts/release/verifyPackagedCorePdfSmoke.ts',
-        'scripts/release/assert-linux-glibc-baseline.mjs',
-    ])('routes release packaging validator %s to strict_build + native_pdf_integration + packaged_smoke without browser/E2E', (file) => {
-        expect(classifyChangedFiles([file], COMPLETE_PR)).toMatchObject({
-            selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration'],
-            browser_specs: [],
-            packaged_smoke: true,
-        });
-    });
+    it.each(['scripts/release/assert-linux-glibc-baseline.mjs'])(
+        'routes release packaging validator %s to strict_build + native_pdf_integration without browser/E2E',
+        (file) => {
+            expect(classifyChangedFiles([file], COMPLETE_PR)).toMatchObject({
+                selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration'],
+                browser_specs: [],
+            });
+        },
+    );
 
     it('routes scripts/release/windows-pe-dependencies.mjs to desktop_native as well as strict_build + native_pdf_integration', () => {
         expect(classifyChangedFiles(['scripts/release/windows-pe-dependencies.mjs'], COMPLETE_PR)).toMatchObject({
             selected: [...BASE_JOBS, 'desktop_native', 'strict_build', 'native_pdf_integration'],
             browser_specs: [],
-            packaged_smoke: true,
         });
     });
 
-    it.each([
-        'scripts/release/cut-release.mjs',
-        'scripts/release/wait-for-shared-build.mjs',
-        'scripts/release/verify-release-mirror.mjs',
-        'scripts/run-all-gates.mjs',
-    ])('keeps release orchestration and gate runner script %s on baseline checks only', (file) => {
-        expect(classifyChangedFiles([file], COMPLETE_PR)).toMatchObject({
-            selected: BASE_JOBS,
-            browser_specs: [],
-            packaged_smoke: false,
-        });
-    });
+    it.each(['scripts/release/cut-release.mjs', 'scripts/release/verify-release-mirror.mjs', 'scripts/run-all-gates.mjs'])(
+        'keeps release orchestration and gate runner script %s on baseline checks only',
+        (file) => {
+            expect(classifyChangedFiles([file], COMPLETE_PR)).toMatchObject({
+                selected: BASE_JOBS,
+                browser_specs: [],
+            });
+        },
+    );
 
-    it('requests packaged smoke for packaging changes or an unavailable diff on complete runs, and skips it on reduced PR/push', () => {
-        const packaging = 'app/platform/browser-api/engine.worker.ts';
-        const pullRequest = COMPLETE_PR;
-        expect(classifyChangedFiles(['electron/utils/printHandoff.ts'], pullRequest)).toMatchObject({
-            selected: DESKTOP_PRODUCT_JOBS,
-            browser_specs: [],
-            packaged_smoke: false,
-        });
-        expect(classifyChangedFiles(['unknown-folder/new-file.txt', packaging], pullRequest).packaged_smoke).toBe(true);
-        expect(classifyChangedFiles(null, pullRequest).packaged_smoke).toBe(true);
-        expect(classifyChangedFiles([packaging], { event: 'schedule' }).packaged_smoke).toBe(true);
-        expect(classifyChangedFiles([packaging], { event: 'push', desktopFocus: false }).packaged_smoke).toBe(true);
-        expect(classifyChangedFiles([packaging], { event: 'push' }).packaged_smoke).toBe(false);
-        expect(classifyChangedFiles([packaging], { event: 'pull_request', desktopFocus: true }).packaged_smoke).toBe(false);
-    });
-
-    it('scopes Electron helpers, native, WASM, and unit test helpers without dragging in Rust or Landing', () => {
-        const e2eHelper = 'tests/e2e/electron/helpers/viewerCore.ts';
-        expect(classifyChangedFiles(['app/app.vue', e2eHelper], COMPLETE_PR)).toMatchObject({
-            selected: ELECTRON_HELPER_JOBS,
-            browser_specs: ALL_BROWSER_SPECS,
-        });
-        expect(selectLocalPrelandChecks([e2eHelper])).toMatchObject({
-            unit_projects: ['unit-app', 'unit-electron', 'integration-wasm'],
-            browser_specs: [],
-            needs_desktop_build: true,
-            needs_native_integration: true,
-            needs_rust: false,
-            needs_scan_cleanup_oracles: false,
-        });
-
+    it('scopes native, WASM, and unit test helpers without dragging in Rust or Landing', () => {
         expect(classifyChangedFiles(['tests/integration/native/desktopPdfRasterEngine.test.ts'], COMPLETE_PR)).toMatchObject({
             selected: [...BASE_JOBS, 'native_pdf_integration', 'windows_atomic_pdf_replacement'],
             browser_specs: [],
@@ -886,10 +824,9 @@ describe('changed-area classifier', () => {
         }
     });
 
-    it('keeps every electron module transitively imported by browser, app, or landing covered by its exact browser_integration specs', () => {
+    it('keeps shared packages/scan-cleanup modules broad and scan-cleanup-only modules scoped', () => {
         const importPattern = /(?:from|import|require)\s*\(?\s*['"]([^'"]+)['"]/gu;
         const aliases: readonly (readonly [string, string])[] = [
-            ['@electron/', 'electron/'],
             ['@tests/', 'tests/'],
             ['@scripts/', 'scripts/'],
             ['@contracts/', 'packages/contracts/'],
@@ -960,43 +897,12 @@ describe('changed-area classifier', () => {
             return visited;
         };
 
-        // 1. Neither app/ nor landing/ may transitively import electron/ (keeps electron browser scoping sound).
-        const appAndLandingRoots = runGit(process.cwd(), ['ls-files', 'app', 'landing'])
-            .split('\n')
-            .filter((file) => /\.(?:[cm]?[jt]sx?|vue)$/u.test(file));
-        const appAndLandingReachedElectron = [...walkTransitive(appAndLandingRoots)].filter((file) => file.startsWith('electron/'));
-        expect(appAndLandingReachedElectron).toEqual([]);
-
-        // 2. Neither browser specs nor app/ or landing/ transitively import electron/.
-        const electronToSpecs = new Map<string, Set<string>>();
-        for (const spec of ALL_BROWSER_SPECS) {
-            for (const file of walkTransitive([spec])) {
-                if (!file.startsWith('electron/')) {
-                    continue;
-                }
-                const set = electronToSpecs.get(file) ?? new Set<string>();
-                set.add(spec);
-                electronToSpecs.set(file, set);
-            }
-        }
-        expect([...electronToSpecs.keys()]).toEqual([]);
-
-        // 3. Every packages/scan-cleanup/ file transitively imported outside scan-cleanup must stay broad.
-        const nonScanCleanupRoots = runGit(process.cwd(), [
-            'ls-files',
-            'app',
-            'electron',
-            'landing',
-            'packages',
-            'tests/integration/browser',
-        ])
+        // 1. Every packages/scan-cleanup/ file transitively imported outside scan-cleanup must stay broad.
+        const nonScanCleanupRoots = runGit(process.cwd(), ['ls-files', 'app', 'landing', 'packages', 'tests/integration/browser'])
             .split('\n')
             .filter(
                 (file) =>
-                    /\.(?:[cm]?[jt]sx?|vue)$/u.test(file) &&
-                    !file.startsWith('packages/scan-cleanup/') &&
-                    !file.startsWith('electron/features/scan-cleanup/') &&
-                    !/scan-?cleanup/iu.test(file),
+                    /\.(?:[cm]?[jt]sx?|vue)$/u.test(file) && !file.startsWith('packages/scan-cleanup/') && !/scan-?cleanup/iu.test(file),
             );
         const directSharedScanCleanup = new Set<string>();
         for (const root of nonScanCleanupRoots) {
@@ -1009,13 +915,12 @@ describe('changed-area classifier', () => {
         const sharedScanCleanupClosure = [...walkTransitive([...directSharedScanCleanup])].filter((file) =>
             file.startsWith('packages/scan-cleanup/'),
         );
-        expect(sharedScanCleanupClosure.length).toBeGreaterThan(0);
         for (const sharedFile of sharedScanCleanupClosure) {
             const selection = classifyChangedFiles([sharedFile], COMPLETE_PR);
             expect(selection.browser_specs, `${sharedFile} is imported outside scan-cleanup`).toEqual(ALL_BROWSER_SPECS);
         }
 
-        // 4. Scan-cleanup-only files under packages/scan-cleanup/ stay scoped to scan-cleanup specs and oracles.
+        // 2. Scan-cleanup-only files under packages/scan-cleanup/ stay scoped to scan-cleanup specs and oracles.
         const scanCleanupOnly = classifyChangedFiles(['packages/scan-cleanup/core/formatScanCleanupOutputName.ts'], COMPLETE_PR);
         expect(scanCleanupOnly.selected).toEqual([...BASE_JOBS, 'strict_build', 'browser_integration', 'scan_cleanup_oracles']);
         expect(scanCleanupOnly.browser_specs).toEqual([
@@ -1023,20 +928,6 @@ describe('changed-area classifier', () => {
             'tests/integration/browser/browserScanCleanupMrcAcceptance.test.ts',
             'tests/integration/browser/browserScanCleanupUi.test.ts',
         ]);
-
-        // 5. Desktop-only feature folders under electron/features/{ocr,scan-cleanup,djvu}/ stay scoped.
-        expect(classifyChangedFiles(['electron/features/ocr/main/ocrWorker.ts'], COMPLETE_PR)).toMatchObject({
-            selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration'],
-            browser_specs: [],
-        });
-        expect(classifyChangedFiles(['electron/features/scan-cleanup/main/controller.ts'], COMPLETE_PR)).toMatchObject({
-            selected: [...BASE_JOBS, 'strict_build', 'scan_cleanup_oracles'],
-            browser_specs: [],
-        });
-        expect(classifyChangedFiles(['electron/features/djvu/main/djvuConversion.ts'], COMPLETE_PR)).toMatchObject({
-            selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration'],
-            browser_specs: [],
-        });
     });
 
     it('requires every gated job for unmatched files or null diffs', () => {
@@ -1047,7 +938,6 @@ describe('changed-area classifier', () => {
             'scripts/check-web-deploy-assets.mjs',
             'scripts/lib/build-environment.mjs',
             'scripts/build-browser-extension.mjs',
-            'scripts/afterPack.cjs',
             'scripts/ci/classify-changed-areas.mjs',
             'package.json',
             'pnpm-lock.yaml',
@@ -1317,9 +1207,7 @@ describe('changed-area classifier', () => {
             expect(runOf(unitApp, 'Unit app, core, and policy tests')).toBe(
                 'node scripts/ci/staged-wasm-tests.mjs without --project unit-core --project unit-app --project unit-policy',
             );
-            expect(runOf(unit, 'Unit electron and script tests')).toBe(
-                'node scripts/ci/staged-wasm-tests.mjs without --project unit-electron --project unit-scripts',
-            );
+            expect(runOf(unit, 'Unit script tests')).toBe('node scripts/ci/staged-wasm-tests.mjs without --project unit-scripts');
             expect(runOf(unitWasm, 'Tests that load the staged browser WASM')).toBe('node scripts/ci/staged-wasm-tests.mjs only');
         });
 
@@ -1474,18 +1362,6 @@ describe('changed-area classifier', () => {
             ]);
         });
 
-        it('runs the packaged smoke after restoring build and OCR inputs, keyed to the classifier output', () => {
-            const steps = jobs.strict_build!.steps;
-            const setupStep = steps.find(({ name }) => name === 'Setup CI environment');
-            expect(setupStep?.with).toMatchObject({ 'stage-tessdata': '${{ needs.changed_areas.outputs.packaged_smoke }}' });
-            const smokeIndex = steps.findIndex(({ name }) => name === 'Smoke test unpacked Linux app');
-            expect(steps[smokeIndex]?.if).toBe("${{ needs.changed_areas.outputs.packaged_smoke == 'true' }}");
-            expect(jobs.changed_areas?.outputs?.packaged_smoke).toBe('${{ steps.classify.outputs.packaged_smoke }}');
-            expect(steps.slice(0, smokeIndex).map(({ name }) => name)).toEqual(
-                expect.arrayContaining(['Setup CI environment', 'Strict build']),
-            );
-        });
-
         it('runs the catastrophe baseline once in parallel with Rust', () => {
             const command = 'scripts/ci/scan-cleanup-oracles.sh native "$RUNNER_TEMP/scan-cleanup-oracles"';
             const catastrophe = jobs.scan_cleanup_catastrophe!;
@@ -1627,7 +1503,7 @@ describe('changed-area classifier', () => {
             // 3. Vitest persistent module transform cache enabled in config and wired to main-only CI cache.
             const vitestRootConfig = readFileSync(resolve(process.cwd(), 'vitest.config.ts'), 'utf8');
             expect(vitestRootConfig).toContain('fsModuleCache: true');
-            const cachedProjectNames = ['unit-core', 'unit-app', 'unit-electron', 'unit-scripts', 'unit-policy', 'integration-wasm'];
+            const cachedProjectNames = ['unit-core', 'unit-app', 'unit-scripts', 'unit-policy', 'integration-wasm'];
             for (const projectName of cachedProjectNames) {
                 const project = vitestProjects.find((entry) => entry.test?.name === projectName);
                 const fsModuleCache = project?.test && 'fsModuleCache' in project.test ? project.test.fsModuleCache : undefined;
@@ -1798,7 +1674,7 @@ describe('changed-area classifier', () => {
                     const complete = classifyChangedFiles([file], { ...options, prLabels: [FULL_CI_LABEL] });
                     const reduced = classifyChangedFiles([file], options);
                     expect(complete.complete_set, file).toBe(true);
-                    expect(reduced, file).toMatchObject({ complete_set: false, browser_specs: [], packaged_smoke: false });
+                    expect(reduced, file).toMatchObject({ complete_set: false, browser_specs: [] });
                     expect(reduced.selected, file).toEqual(complete.selected.filter((job) => !AFTER_MERGE_JOBS.includes(job)));
                     expect(reduced.selected, file).toEqual(expect.arrayContaining(BASE_JOBS));
                 }
@@ -1819,7 +1695,6 @@ describe('changed-area classifier', () => {
                     expect(focused.selected, String(files)).toEqual(full.selected);
                     if (event === 'workflow_dispatch') {
                         expect(focused.selected, String(files)).toEqual([...ALL_GATED_JOBS]);
-                        expect(focused.packaged_smoke).toBe(true);
                     }
                     expect(focused.browser_specs, String(files)).toEqual(full.browser_specs);
                 }
@@ -2132,10 +2007,10 @@ describe('changed-area classifier', () => {
             expect(JSON.parse(wasmCacheHitNeeds.changed_areas.outputs.selected!)).not.toContain('build_wasm');
             expect(() => requireWorkflowGates(wasmCacheHitNeeds, 'pull_request')).not.toThrow();
             expect(() => requireWorkflowGates(wasmCacheHitNeeds, 'push')).toThrow('Incomplete changed-area job selection');
-            const electronWasmCacheHitNeeds = makeNeeds(['electron/main.ts'], 'pull_request', { wasmCacheHit: true });
-            expect(JSON.parse(electronWasmCacheHitNeeds.changed_areas.outputs.selected!)).toContain('windows_atomic_pdf_replacement');
-            expect(JSON.parse(electronWasmCacheHitNeeds.changed_areas.outputs.selected!)).not.toContain('build_wasm');
-            expect(() => requireWorkflowGates(electronWasmCacheHitNeeds, 'pull_request')).not.toThrow();
+            const packagingWasmCacheHitNeeds = makeNeeds(['electron-builder.yml'], 'pull_request', { wasmCacheHit: true });
+            expect(JSON.parse(packagingWasmCacheHitNeeds.changed_areas.outputs.selected!)).toContain('windows_atomic_pdf_replacement');
+            expect(JSON.parse(packagingWasmCacheHitNeeds.changed_areas.outputs.selected!)).not.toContain('build_wasm');
+            expect(() => requireWorkflowGates(packagingWasmCacheHitNeeds, 'pull_request')).not.toThrow();
 
             // Fail closed on push event, missing commit, wasmAttempt > attempt, or missing strict_build dependency.
             expect(() => requireWorkflowGates(reusedNeeds, 'push')).toThrow('Incomplete changed-area job selection');
@@ -2271,7 +2146,6 @@ describe('changed-area classifier', () => {
                 `browser_esbuild_shards=${JSON.stringify(expectedSplitBrowser.esbuild)}`,
                 `browser_nuxt_shards=${JSON.stringify(expectedSplitBrowser.nuxt)}`,
                 'packaging_scripts=false',
-                'packaged_smoke=false',
                 'rust_crates=[]',
                 'rust_shards=[]',
                 'rust_catastrophe=true',
@@ -2412,24 +2286,9 @@ describe('changed-area classifier', () => {
             });
         });
 
-        it.each(['electron/features/documents/main/pdfOptimization.ts', 'electron/features/djvu/main/djvuConversion.ts'])(
-            'scopes desktop-only electron changes out of browser_integration for %s',
-            (file) => {
-                expect(selectLocalPrelandChecks([file])).toMatchObject({
-                    browser_specs: [],
-                    needs_desktop_build: true,
-                    recommend_linux_host: true,
-                });
-            },
-        );
-
-        it('maps every tracked tests/unit test file to its owning Vitest project or command from vitest.shared.config.ts', () => {
+        it('maps every tracked tests/unit test file to its owning Vitest project from vitest.shared.config.ts', () => {
             const unitProjectConfigs = vitestProjects
-                .filter(
-                    (project) =>
-                        typeof project.test?.name === 'string' &&
-                        (project.test.name.startsWith('unit-') || project.test.name === 'electron-bundle-static-integrity'),
-                )
+                .filter((project) => typeof project.test?.name === 'string' && project.test.name.startsWith('unit-'))
                 .map((project) => ({
                     name: project.test!.name as string,
                     include: (project.test!.include ?? []) as string[],
@@ -2454,11 +2313,7 @@ describe('changed-area classifier', () => {
                 expect(owners.length, `${testFile} should match a Vitest project`).toBeGreaterThan(0);
                 const plan = selectLocalPrelandChecks([testFile]);
                 for (const owner of owners) {
-                    if (owner === 'electron-bundle-static-integrity') {
-                        expect(plan.commands, `${testFile} must run ${owner}`).toContain('pnpm run test:electron-bundle-static-integrity');
-                    } else {
-                        expect(plan.unit_projects, `${testFile} is owned by ${owner} in vitest.shared.config.ts`).toContain(owner);
-                    }
+                    expect(plan.unit_projects, `${testFile} is owned by ${owner} in vitest.shared.config.ts`).toContain(owner);
                 }
             }
         });
@@ -2595,7 +2450,6 @@ describe('changed-area classifier', () => {
                 needs_android_build: false,
                 needs_windows_gate: true,
                 needs_windows_packaging: true,
-                packaged_smoke: true,
             });
             expect(windowsPackagingPlan.selected_ci_jobs).toEqual(
                 expect.arrayContaining(['strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement']),
@@ -2664,13 +2518,8 @@ describe('changed-area classifier', () => {
             expect(mixedNativeTs.selected).not.toContain('scan_cleanup_oracles');
             expect(mixedNativeTs.selected).not.toContain('android_build');
 
-            // Android, web/renderer, and Electron are deferred off main pushes to daily schedule and Stable candidates.
-            for (const file of [
-                'android/app/build.gradle',
-                '.github/actions/setup-android/action.yml',
-                'app/app.vue',
-                'electron/main.ts',
-            ]) {
+            // Android and web/renderer are deferred off main pushes to daily schedule and Stable candidates.
+            for (const file of ['android/app/build.gradle', '.github/actions/setup-android/action.yml', 'app/app.vue']) {
                 const { selected, complete_set } = classifyChangedFiles([file], mainFocus);
                 expect(complete_set, file).toBe(false);
                 expect(selected, file).not.toContain('strict_build');

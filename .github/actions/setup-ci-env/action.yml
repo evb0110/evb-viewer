@@ -307,9 +307,6 @@ runs:
           install_args+=(--ignore-scripts)
         fi
         node scripts/ci-install-dependencies.mjs "${install_args[@]}"
-        if [ "$SKIP_INSTALL_SCRIPTS" = 'true' ] && [ "$ELECTRON_SKIP_BINARY_DOWNLOAD" != '1' ]; then
-          node scripts/check-electron-install.mjs
-        fi
 
     - name: Save Electron archives on main
       if: inputs.install-dependencies == 'true' && inputs.electron == 'true' && runner.os == 'Linux' && runner.arch == 'X64' && github.ref == 'refs/heads/main' && github.workflow != 'Release' && steps.electron-bin-cache.outputs.cache-hit != 'true'

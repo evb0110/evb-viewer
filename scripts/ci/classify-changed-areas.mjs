@@ -105,8 +105,6 @@ const APP_JOBS = Object.freeze(['build_wasm', 'strict_build', 'browser_integrati
 
 const PRODUCT_JOBS = Object.freeze([...APP_JOBS, 'native_pdf_integration', 'windows_atomic_pdf_replacement']);
 
-const DESKTOP_PRODUCT_JOBS = Object.freeze(['build_wasm', 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement']);
-
 const STRICT_BUILD_CONSUMERS = Object.freeze(['scan_cleanup_oracles']);
 
 // Jobs that load the Linux native tools built once by build_native_linux.
@@ -161,15 +159,6 @@ export const SCAN_CLEANUP_BROWSER_SPECS = Object.freeze([
     'tests/integration/browser/browserScanCleanupUi.test.ts',
 ]);
 
-// Files in packages/scan-cleanup/ transitively imported outside scan-cleanup
-// (by DjVu, OCR, electron/pdf, or printHandoff). All other files under
-// packages/scan-cleanup/** are scan-cleanup-only. Verified by import-graph test.
-export const SHARED_SCAN_CLEANUP_PACKAGE_FILES = new Set([
-    'packages/scan-cleanup/core/pdfPageSizes.ts',
-    'packages/scan-cleanup/core/policy/scanCleanupPagePolicy.ts',
-    'packages/scan-cleanup/core/types.ts',
-]);
-
 // Fuzz crates declare their own [workspace] outside native/Cargo.toml and run only in nightly.
 const NATIVE_FUZZ_PATTERNS = Object.freeze(['native/*/fuzz/**']);
 
@@ -192,14 +181,12 @@ const RUST_EXTERNAL_INPUT_PATTERNS = Object.freeze([
     'public/fonts/annotation/**',
     'tests/fixtures/**',
     'scripts/fixtures/**',
-    'scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs',
     'scripts/lib/cli-error.mjs',
 ]);
 
 const SCAN_CLEANUP_PATTERNS = Object.freeze([
     'app/modules/scan-cleanup/**',
     'packages/scan-cleanup/**',
-    'electron/features/scan-cleanup/**',
     'scripts/scan-cleanup-*',
     'scripts/scan.ts',
     'scripts/pdfOracleTools.ts',
@@ -208,7 +195,6 @@ const SCAN_CLEANUP_PATTERNS = Object.freeze([
     'scripts/scanCleanup*.ts',
     'scripts/diagnostics/**',
     'tests/unit/scripts/scanCleanup*.test.ts',
-    'tests/unit/electron/scanCleanup*.test.ts',
     'tests/fixtures/release/scan-cleanup-*',
     'tests/fixtures/electron/test-scanned.pdf',
 ]);
@@ -290,41 +276,26 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
 const DESKTOP_WASM_MANIFEST = 'scripts/desktopWasmManifest.mjs';
 
 // Release scripts that validate or configure packaged app contents.
-// Editing them triggers strict_build + native_pdf_integration (with packaged_smoke),
-// without dragging in 41 unrelated browser specs or all Electron E2E lanes.
+// Editing them triggers strict_build + native_pdf_integration,
+// without dragging in unrelated browser specs.
 const RELEASE_PACKAGING_VALIDATOR_PATTERNS = Object.freeze([
     'scripts/release/generated-release-targets.cjs',
     'scripts/release/assert-linux-glibc-baseline.mjs',
-    'scripts/release/assert-packaged-*',
-    'scripts/release/assertNoPackagedRendererFailures.ts',
     'scripts/release/build-provenance.mjs',
-    'scripts/release/build-receipt.mjs',
-    'scripts/release/native-tool-smoke-policy.mjs',
-    'scripts/release/packaged-native-root-set.sh',
-    'scripts/release/preparePackagedAutomationLaunch.ts',
-    'scripts/release/printPackagedStartupReadyMarker.ts',
-    'scripts/release/runPackaged*.ts',
-    'scripts/release/verifyPackaged*.ts',
-    'scripts/release/waitForPackagedCdpEndpoint.ts',
     'scripts/release/windows-pe-dependencies.mjs',
 ]);
 
 const BUILD_AND_PACKAGING_PATTERNS = Object.freeze([
     'electron-builder.yml',
-    'electron/pdf/**',
-    'electron/features/search/pdfTextExtraction.ts',
     'app/platform/browser-api/engine.worker.ts',
     'app/platform/browser-api/rangePdf.worker.ts',
     'scripts/run-build-strict.mjs',
-    'scripts/build-electron.mjs',
     'scripts/check-build-warnings.mjs',
     'scripts/build-warning-allowlist.json',
     'scripts/prune-build-artifacts.mjs',
     'scripts/generateBuildArtifacts.ts',
     'scripts/verify-pdfjs-provenance.mjs',
     'scripts/upload-sentry-sourcemaps.mjs',
-    'scripts/check-electron-builder-asar-unpack.mjs',
-    'scripts/check-electron-install.mjs',
 ]);
 
 const WASM_ARTIFACT_PATTERNS = Object.freeze(['public/wasm/**', 'resources/wasm/**']);
@@ -335,23 +306,11 @@ const DESKTOP_NATIVE_LOCAL_CHECK =
 
 const SCOPED_SCRIPT_BROWSER_PATTERNS = Object.freeze(['scripts/run-browser-integration.mjs', 'scripts/lib/browser-integration-shards.mjs']);
 
-const SCOPED_SCRIPT_ELECTRON_RUN_PATTERNS = Object.freeze(['scripts/electron-run/**']);
-
-const WINDOWS_ATOMIC_WITNESS_TEST_PATTERNS = Object.freeze([
-    'tests/unit/electron/atomicReplace.test.ts',
-    'tests/unit/electron/atomicReplaceRealFilesystem.test.ts',
-    'tests/unit/electron/documentStore.test.ts',
-    'tests/unit/electron/utils/nativeChildProcess.test.ts',
-    'tests/unit/packages/documentStore.test.ts',
-]);
+const WINDOWS_ATOMIC_WITNESS_TEST_PATTERNS = Object.freeze(['tests/unit/packages/documentStore.test.ts']);
 
 // Unit-directory helpers imported by browser or native integration tests.
 // Verified by changedAreaClassifier.test.ts against actual imports.
 const CROSS_SUITE_UNIT_HELPERS = Object.freeze(['tests/unit/app/platform/browserPlatformTestDoubles.ts']);
-
-// Electron helpers still imported by release verification and hidden-Electron
-// native integration tests until the Electron shell is removed.
-const ELECTRON_E2E_HELPER_PATTERNS = Object.freeze(['tests/e2e/electron/helpers/**']);
 
 const SCOPED_BROWSER_TEST_PATTERNS = Object.freeze(['tests/integration/browser/**']);
 
@@ -372,12 +331,6 @@ const WASM_INTEGRATION_INPUT_PATTERNS = Object.freeze([
     'packages/wasm-runtime/**',
     'packages/djvu-core/**',
     'packages/contracts/**',
-    'electron/native-tools/**',
-    'electron/image/**',
-    'electron/pdf/**',
-    'electron/features/page-ops/**',
-    'electron/features/djvu/**',
-    'electron/features/image-export/**',
     'app/platform/browser/**/*Wasm*.ts',
     'app/platform/browser-api/**/*Wasm*.ts',
     ...WASM_ARTIFACT_PATTERNS,
@@ -386,7 +339,7 @@ const WASM_INTEGRATION_INPUT_PATTERNS = Object.freeze([
     'tests/setup.ts',
 ]);
 
-const ALL_UNIT_PROJECTS = Object.freeze(['unit-core', 'unit-app', 'unit-electron', 'unit-scripts', 'unit-policy', 'integration-wasm']);
+const ALL_UNIT_PROJECTS = Object.freeze(['unit-core', 'unit-app', 'unit-scripts', 'unit-policy', 'integration-wasm']);
 
 // These test bodies cover PDF contents and independent readers. The Windows
 // gate runs its own publication, process and filesystem witnesses.
@@ -411,9 +364,9 @@ const PRESENTATION_LEAVES = new Map([
 /** @typedef {{rust_crates: string[], rust_catastrophe: boolean}} IRustTestSelection */
 /** @typedef {{file: string | null, pattern: string, selected: string}} IFallbackReason */
 /** @typedef {{os: string, target: string, mode: 'full' | 'check' | 'tests' | 'clippy', label: string}} IDesktopNativeMatrixEntry */
-/** @typedef {IRustTestSelection & {browser_specs: string[], desktop_crates: string[], complete_set: boolean, docsOnly: boolean, fallback_reasons: IFallbackReason[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_shards: IRustShard[], selected: string[], wasmCacheHit: boolean, desktopOnly?: boolean, desktopFocus?: boolean}} IChangedAreaSelection */
+/** @typedef {IRustTestSelection & {browser_specs: string[], desktop_crates: string[], complete_set: boolean, docsOnly: boolean, fallback_reasons: IFallbackReason[], reusedBaseline: IReusedBaseline | null, rust_shards: IRustShard[], selected: string[], wasmCacheHit: boolean, desktopOnly?: boolean, desktopFocus?: boolean}} IChangedAreaSelection */
 /** @typedef {{event?: string, ref?: string, desktopFocus?: boolean, fileExists?: (file: string) => boolean, prLabels?: readonly string[], readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, wasmCacheHit?: boolean}} IClassifyOptions */
-/** @typedef {{unit_projects: string[], browser_specs: string[], selected_ci_jobs: string[], packaged_smoke: boolean, needs_wasm: boolean, needs_rust: boolean, rust_crates: string[], needs_desktop_native: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, needs_scan_cleanup_catastrophe: boolean, needs_landing: boolean, needs_android_build: boolean, needs_android_e2e: boolean, needs_windows_gate: boolean, needs_windows_packaging: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
+/** @typedef {{unit_projects: string[], browser_specs: string[], selected_ci_jobs: string[], needs_wasm: boolean, needs_rust: boolean, rust_crates: string[], needs_desktop_native: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, needs_scan_cleanup_catastrophe: boolean, needs_landing: boolean, needs_android_build: boolean, needs_android_e2e: boolean, needs_windows_gate: boolean, needs_windows_packaging: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
 
 /** @param {string} filePath @returns {string} */
 function normalizePath(filePath) {
@@ -1083,7 +1036,6 @@ export function classifyChangedFiles(files, options = {}) {
             docsOnly,
             ...(desktopFocus ? { desktopFocus } : {}),
             fallback_reasons: [],
-            packaged_smoke: false,
             reusedBaseline: null,
             selected: finalizeSelectedJobs(selected),
             wasmCacheHit: false,
@@ -1111,7 +1063,6 @@ export function classifyChangedFiles(files, options = {}) {
             desktopOnly,
             ...(desktopFocus ? { desktopFocus } : {}),
             fallback_reasons: [],
-            packaged_smoke: false,
             reusedBaseline: null,
             selected: finalizeSelectedJobs(selected),
             wasmCacheHit: false,
@@ -1176,7 +1127,6 @@ export function classifyChangedFiles(files, options = {}) {
             docsOnly: false,
             desktopFocus: true,
             fallback_reasons: [],
-            packaged_smoke: false,
             reusedBaseline: null,
             selected: finalSelected,
             wasmCacheHit: false,
@@ -1192,7 +1142,6 @@ export function classifyChangedFiles(files, options = {}) {
             complete_set: true,
             docsOnly,
             fallback_reasons: [],
-            packaged_smoke: true,
             reusedBaseline: null,
             selected: [...ALL_GATED_JOBS],
             wasmCacheHit: false,
@@ -1202,17 +1151,6 @@ export function classifyChangedFiles(files, options = {}) {
     const activeReusedBaseline =
         event === 'pull_request' && !docsOnly && isValidReusedBaseline(options.reusedBaseline) ? options.reusedBaseline : null;
     const activeWasmCacheHit = event === 'pull_request' && options.wasmCacheHit === true;
-
-    const packagedSmoke =
-        completeSet &&
-        (normalizedFiles?.some(
-            (file) =>
-                !isDocsPath(file) &&
-                (file === DESKTOP_WASM_MANIFEST ||
-                    matchesAny(file, BUILD_AND_PACKAGING_PATTERNS) ||
-                    matchesAny(file, RELEASE_PACKAGING_VALIDATOR_PATTERNS)),
-        ) ??
-            true);
 
     /** @type {IFallbackReason[]} */
     const fallbackReasons = [];
@@ -1241,7 +1179,6 @@ export function classifyChangedFiles(files, options = {}) {
                 docsOnly,
                 ...(desktopFocus ? { desktopFocus } : {}),
                 fallback_reasons: [...fallbackReasons, { file, pattern, selected: 'all_gated_jobs' }],
-                packaged_smoke: packagedSmoke,
                 reusedBaseline: null,
                 selected: closeSelection(selected),
                 wasmCacheHit: false,
@@ -1331,28 +1268,7 @@ export function classifyChangedFiles(files, options = {}) {
             matched = true;
         }
 
-        if (matchesChangedAreaPattern(file, 'electron/**')) {
-            if (matchesChangedAreaPattern(file, 'electron/features/ocr/**')) {
-                addJobs(selected, ['strict_build', 'native_pdf_integration']);
-            } else if (matchesChangedAreaPattern(file, 'electron/features/scan-cleanup/**')) {
-                const isSharedSurface =
-                    matchesChangedAreaPattern(file, 'electron/features/scan-cleanup/public/**') ||
-                    matchesChangedAreaPattern(file, 'electron/features/scan-cleanup/engine/**');
-                addJobs(
-                    selected,
-                    isSharedSurface
-                        ? ['strict_build', 'native_pdf_integration', 'scan_cleanup_oracles']
-                        : ['strict_build', 'scan_cleanup_oracles'],
-                );
-            } else if (matchesChangedAreaPattern(file, 'electron/features/djvu/**')) {
-                addJobs(selected, ['strict_build', 'native_pdf_integration']);
-            } else {
-                addJobs(selected, DESKTOP_PRODUCT_JOBS);
-            }
-            matched = true;
-        }
-
-        if (matchesChangedAreaPattern(file, 'packages/scan-cleanup/**') && !SHARED_SCAN_CLEANUP_PACKAGE_FILES.has(file)) {
+        if (matchesChangedAreaPattern(file, 'packages/scan-cleanup/**')) {
             if (SCAN_CLEANUP_BROWSER_SPECS.some((spec) => !fileExists(spec))) {
                 return selectAll(file, 'scoped_scan_cleanup_package_missing_target');
             }
@@ -1417,11 +1333,6 @@ export function classifyChangedFiles(files, options = {}) {
             matched = true;
         }
 
-        if (matchesAny(file, SCOPED_SCRIPT_ELECTRON_RUN_PATTERNS)) {
-            addJobs(selected, ['strict_build', 'native_pdf_integration']);
-            matched = true;
-        }
-
         if (matchesChangedAreaPattern(file, 'tests/unit/**')) {
             if (matchesAny(file, CROSS_SUITE_UNIT_HELPERS)) {
                 addJobs(selected, ['strict_build', 'browser_integration', 'native_pdf_integration']);
@@ -1458,11 +1369,6 @@ export function classifyChangedFiles(files, options = {}) {
             matched = true;
         }
 
-        if (matchesAny(file, ELECTRON_E2E_HELPER_PATTERNS)) {
-            addJobs(selected, ['strict_build', 'native_pdf_integration']);
-            matched = true;
-        }
-
         if (!matched) {
             return selectAll(file, 'unmatched_path');
         }
@@ -1490,7 +1396,6 @@ export function classifyChangedFiles(files, options = {}) {
             docsOnly,
             ...(desktopFocus ? { desktopFocus } : {}),
             fallback_reasons: fallbackReasons,
-            packaged_smoke: packagedSmoke,
             reusedBaseline: null,
             selected: finalSelected,
             wasmCacheHit: false,
@@ -1521,27 +1426,18 @@ export function selectLocalPrelandChecks(files, options = {}) {
     const needsWindowsGate = jobs.has('windows_atomic_pdf_replacement');
     const needsDesktopBuild = jobs.has('strict_build');
     const normalizedFiles = files?.map(normalizePath).filter((file) => Boolean(file) && !isDocsPath(file)) ?? [];
-    const needsWindowsPackaging = Boolean(
-        ciSelection.packaged_smoke ||
-        normalizedFiles.some((file) =>
-            matchesAny(file, [
-                ...BUILD_AND_PACKAGING_PATTERNS,
-                ...RELEASE_PACKAGING_VALIDATOR_PATTERNS,
-                'native/windows-job-launcher/**',
-                'electron/**',
-            ]),
-        ),
+    const needsWindowsPackaging = normalizedFiles.some((file) =>
+        matchesAny(file, [
+            DESKTOP_WASM_MANIFEST,
+            ...BUILD_AND_PACKAGING_PATTERNS,
+            ...RELEASE_PACKAGING_VALIDATOR_PATTERNS,
+            'native/windows-job-launcher/**',
+        ]),
     );
 
     /** @type {Set<string>} */
     const unitProjects = new Set();
-    const ELECTRON_BUNDLE_STATIC_INTEGRITY_TEST = 'tests/unit/electron/bundleIntegrity.test.ts';
-    let needsElectronBundleStaticIntegrity = false;
     for (const file of normalizedFiles) {
-        if (file === ELECTRON_BUNDLE_STATIC_INTEGRITY_TEST) {
-            needsElectronBundleStaticIntegrity = true;
-            continue;
-        }
         if (matchesAny(file, NATIVE_FUZZ_PATTERNS)) {
             continue;
         }
@@ -1562,22 +1458,8 @@ export function selectLocalPrelandChecks(files, options = {}) {
         ) {
             unitProjects.add('unit-core');
         }
-        if (matchesAny(file, ['app/**', 'landing/**', 'nuxt.config.ts', 'tests/unit/app/**', ...ELECTRON_E2E_HELPER_PATTERNS])) {
+        if (matchesAny(file, ['app/**', 'landing/**', 'nuxt.config.ts', 'tests/unit/app/**'])) {
             unitProjects.add('unit-app');
-        }
-        if (
-            matchesAny(file, [
-                'electron/**',
-                'server/**',
-                'native/**',
-                'packages/node-runtime/**',
-                'packages/document-store/**',
-                DESKTOP_WASM_MANIFEST,
-                'tests/unit/electron/**',
-                ...ELECTRON_E2E_HELPER_PATTERNS,
-            ])
-        ) {
-            unitProjects.add('unit-electron');
         }
         if (
             matchesAny(file, ['scripts/**', '.github/**', 'vitest*.ts', OXLINT_INVARIANTS_PLUGIN]) ||
@@ -1655,15 +1537,7 @@ export function selectLocalPrelandChecks(files, options = {}) {
         if (unitProjects.has('integration-wasm')) {
             preparation.push('node scripts/build-scan-primitives-simd-oracle.mjs');
         }
-        if (unitProjects.has('unit-electron')) {
-            // Process-identity tests query the native supervisor, as CI's unit jobs do.
-            preparation.push('node scripts/build-native-tool.mjs --all');
-            preparation.push('pnpm run build:electron');
-        }
         commands.push([...preparation, `pnpm exec vitest run ${projectFlags}`].join(' && '));
-    }
-    if (needsElectronBundleStaticIntegrity) {
-        commands.push('pnpm run test:electron-bundle-static-integrity');
     }
     if (normalizedFiles.some((file) => matchesAny(file, ANDROID_PATTERNS))) {
         commands.push('pnpm run android:test');
@@ -1698,7 +1572,6 @@ export function selectLocalPrelandChecks(files, options = {}) {
         unit_projects: sortedUnitProjects,
         browser_specs: sortedBrowserSpecs,
         selected_ci_jobs: ciSelection.selected,
-        packaged_smoke: ciSelection.packaged_smoke,
         needs_wasm: needsWasm,
         needs_rust: needsRust,
         rust_crates: ciSelection.rust_crates,
@@ -1905,7 +1778,6 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
         `browser_esbuild_shards=${JSON.stringify(splitBrowserShards.esbuild)}`,
         `browser_nuxt_shards=${JSON.stringify(splitBrowserShards.nuxt)}`,
         `packaging_scripts=${JSON.stringify(packagingScripts)}`,
-        `packaged_smoke=${JSON.stringify(selection.packaged_smoke)}`,
         `rust_crates=${JSON.stringify(selection.rust_crates)}`,
         `rust_shards=${JSON.stringify(selection.rust_shards)}`,
         `rust_catastrophe=${JSON.stringify(selection.rust_catastrophe)}`,

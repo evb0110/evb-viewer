@@ -150,15 +150,6 @@ Options:
         status: statusFromBoolean(isDir(join(projectRoot, 'node_modules', '.pnpm'))),
     });
 
-    const electronResult = run(process.execPath, ['scripts/check-electron-install.mjs']);
-    addCheck({
-        detail: electronResult.ok ? electronResult.stdout.split('\n').at(-1) : electronResult.stderr || electronResult.error,
-        name: 'Electron binary',
-        remedy: 'Run node scripts/ci-install-dependencies.mjs --frozen-lockfile and allow the electron postinstall script.',
-        required: true,
-        status: electronResult.ok ? 'ok' : 'fail',
-    });
-
     if (process.platform === 'linux' && !display.headed) {
         addCheck({
             detail: display.xvfbPath ?? '',

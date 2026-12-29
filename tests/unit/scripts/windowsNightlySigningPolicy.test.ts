@@ -18,9 +18,9 @@ interface IWorkflowStep {
 
 const workflow = cast<{
     env: Record<string, string>;
-    jobs: Record<'gate' | 'package', { steps: IWorkflowStep[] }>;
+    jobs: Record<'gate', { steps: IWorkflowStep[] }>;
 }>(parseYaml(readFileSync('.github/workflows/release.yml', 'utf8')));
-function step(job: 'gate' | 'package', name: string) {
+function step(job: 'gate', name: string) {
     const found = workflow.jobs[job].steps.find((item) => item.name === name);
     if (!found) {
         throw new Error('Missing workflow step: ' + name);
@@ -154,21 +154,6 @@ describe('Windows update publisher continuity', () => {
         ]) {
             expect(() => assertStableReturnFeed(source, selection.version, selection.installer, sha512)).toThrow('exact Stable installer');
         }
-    });
-
-    it('runs the Stable return check only for Nightly and pins all newly packaged enrolled Windows releases', () => {
-        const steps = workflow.jobs.package.steps;
-        const stableReturn = step('package', 'Verify signed Stable return path for Windows');
-        const candidate = step('package', 'Verify Windows update publisher');
-        expect(workflow.env.EVB_WINDOWS_UPDATER_PUBLISHER).toBe('${{ vars.EVB_WINDOWS_UPDATER_PUBLISHER }}');
-        expect(stableReturn?.if).toBe(
-            "runner.os == 'Windows' && needs.gate.outputs.channel == 'nightly' && env.EVB_WINDOWS_UPDATER_PUBLISHER != ''",
-        );
-        expect(stableReturn?.run).toContain('assert-windows-publisher.mjs stable-return');
-        expect(steps.indexOf(stableReturn)).toBeLessThan(steps.findIndex((item) => item.name === 'Configure Windows signing'));
-        expect(candidate?.if).toBe("runner.os == 'Windows' && env.EVB_WINDOWS_UPDATER_PUBLISHER != ''");
-        expect(candidate?.run).toContain('assert-windows-publisher.mjs candidate');
-        expect(steps.indexOf(candidate)).toBeGreaterThan(steps.findIndex((item) => item.name === 'Verify Windows signature'));
     });
 
     it.skipIf(process.platform === 'win32')(

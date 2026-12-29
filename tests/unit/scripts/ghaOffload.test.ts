@@ -681,7 +681,7 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
         }
     });
 
-    it('keeps desktop_native and offload desktop_build in sync and includes unit-policy for macOS policy tests', () => {
+    it('keeps desktop_native and offload desktop_build in sync and includes unit-scripts for macOS print-dialog tests', () => {
         const ciRaw = readFileSync(path.resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
         const offloadRaw = readFileSync(path.resolve(process.cwd(), '.github/workflows/offload.yml'), 'utf8');
         const jobStepSchema = v.object({
@@ -766,8 +766,8 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
         expect(buildExamplesIdx).toBeGreaterThanOrEqual(0);
         expect(cargoTestIdx).toBeGreaterThan(buildExamplesIdx);
 
-        const macosRun = offloadDoc.jobs.macos_headless.steps.find((step) => step.run?.includes('macNightlySigningPolicy.test.ts'))?.run;
-        expect(macosRun).toContain('--project unit-policy');
+        const macosRun = offloadDoc.jobs.macos_headless.steps.find((step) => step.run?.includes('macosPdfPrintDialogCli.test.ts'))?.run;
+        expect(macosRun).toContain('--project unit-scripts');
     });
 
     it.skipIf(process.platform === 'win32').each([

@@ -141,8 +141,6 @@ export const WEB_APP_OWN_INPUTS = [
     'tests/integration/browser/**',
 ] as const satisfies readonly string[];
 
-export const ELECTRON_OWN_INPUTS = ['electron/**', 'electron-builder.yml', 'tests/e2e/electron/**'] as const satisfies readonly string[];
-
 export const LANDING_OWN_INPUTS = [
     'landing/**',
     'packages/contracts/**',
@@ -411,20 +409,20 @@ export const CI_LANES = [
         id: 'unit',
         workflows: [{ file: 'ci.yml', jobId: 'unit' }],
         tier: { full: 'push', 'desktop-focus': 'push' },
-        inputs: ['electron/**', 'scripts/**', 'tests/unit/**'],
+        inputs: ['scripts/**', 'tests/unit/**'],
         platform: 'linux-x64',
-        reason: 'Unit tests for Electron main code and repository/CI scripts',
+        reason: 'Unit tests for repository and CI scripts',
     },
     {
         id: 'unit_wasm',
         workflows: [{ file: 'ci.yml', jobId: 'unit_wasm' }],
         tier: { full: 'push', 'desktop-focus': 'push' },
-        inputs: ['app/**', 'electron/**', 'packages/**', 'scripts/**', 'tests/unit/**', 'tests/integration/wasm/**'],
+        inputs: ['app/**', 'packages/**', 'scripts/**', 'tests/unit/**', 'tests/integration/wasm/**'],
         platform: 'linux-x64',
         reason: 'Tests that load the staged browser WASM (scripts/ci/staged-wasm-tests.mjs), split out so the other unit tests do not wait for it',
     },
 
-    // --- Cross-product Web/Electron/Android lanes (own sources per push; daily + pre-Stable/Android under desktop-focus) ---
+    // --- Cross-product Web/Android lanes (own sources per push; daily + pre-Stable/Android under desktop-focus) ---
     {
         id: 'build_wasm',
         workflows: [{ file: 'ci.yml', jobId: 'build_wasm' }],
@@ -437,34 +435,34 @@ export const CI_LANES = [
         id: 'build_native_linux',
         workflows: [{ file: 'ci.yml', jobId: 'build_native_linux' }],
         tier: { full: 'push', 'desktop-focus': 'daily' },
-        inputs: [...ELECTRON_OWN_INPUTS, 'scripts/build-native-tool.mjs'],
+        inputs: ['scripts/build-native-tool.mjs', 'tests/integration/native/**'],
         platform: 'linux-x64',
-        reason: 'Staged Linux evb-engine for Electron E2E and native PDF save integration',
+        reason: 'Staged Linux evb-engine for native PDF save integration',
     },
     {
         id: 'strict_build',
         workflows: [{ file: 'ci.yml', jobId: 'strict_build' }],
         tier: { full: 'push', 'desktop-focus': 'daily' },
-        inputs: [...WEB_APP_OWN_INPUTS, ...ELECTRON_OWN_INPUTS],
+        inputs: [...WEB_APP_OWN_INPUTS, 'electron-builder.yml'],
         platform: 'linux-x64',
-        reason: 'Renderer + Electron production bundle; on main pushes for app/Electron sources, daily full CI, and before Stable releases',
+        reason: 'Renderer production bundle; on main pushes for app sources, daily full CI, and before Stable releases',
         afterMerge: true,
     },
     {
         id: 'native_pdf_integration',
         workflows: [{ file: 'ci.yml', jobId: 'native_pdf_integration' }],
         tier: { full: 'push', 'desktop-focus': 'daily' },
-        inputs: [...ELECTRON_OWN_INPUTS],
+        inputs: ['tests/integration/native/**'],
         platform: 'linux-x64',
-        reason: 'Native PDF save round-trip integration; per push on Electron sources, daily full CI, and before Stable releases',
+        reason: 'Native PDF save round-trip integration; daily full CI and before Stable releases',
     },
     {
         id: 'windows_atomic_pdf_replacement',
         workflows: [{ file: 'ci.yml', jobId: 'windows_atomic_pdf_replacement' }],
         tier: { full: 'push', 'desktop-focus': 'daily' },
-        inputs: ['electron/utils/atomicReplace.ts', 'electron/file-access/**', 'native/windows-job-launcher/**'],
+        inputs: ['native/windows-job-launcher/**', 'tests/unit/packages/documentStore.test.ts'],
         platform: 'windows-x64',
-        reason: 'Windows atomic PDF save replacement witness; on main pushes for Electron save code, daily full CI, and before Stable releases',
+        reason: 'Windows atomic PDF save replacement witness; daily full CI and before Stable releases',
         afterMerge: true,
     },
     {
@@ -489,9 +487,9 @@ export const CI_LANES = [
         id: 'scan_cleanup_oracles',
         workflows: [{ file: 'ci.yml', jobId: 'scan_cleanup_oracles' }],
         tier: { full: 'push', 'desktop-focus': 'daily' },
-        inputs: ['app/modules/scan-cleanup/**', 'packages/scan-cleanup/**', 'electron/features/scan-cleanup/**'],
+        inputs: ['app/modules/scan-cleanup/**', 'packages/scan-cleanup/**'],
         platform: 'linux-x64',
-        reason: 'Scan cleanup PDF/OCR export oracles; on main pushes for scan-cleanup web/Electron sources, daily full CI, and before Stable releases',
+        reason: 'Scan cleanup PDF/OCR export oracles; on main pushes for scan-cleanup web sources, daily full CI, and before Stable releases',
         afterMerge: true,
     },
     {

@@ -44,7 +44,6 @@ export const OFFLOAD_SUITES = [
     'scan-cleanup-export',
     'scan-cleanup-native',
     'macos-print-dialog',
-    'macos-hidden-bundle',
 ] as const;
 
 export type TOffloadSuite = (typeof OFFLOAD_SUITES)[number];
@@ -109,7 +108,7 @@ export const OFFLOAD_LANE_METADATA = {
     },
     'macos-headless': {
         allowedTargets: ['default', 'macos-arm64'],
-        allowedSuites: ['default', 'macos-print-dialog', 'macos-hidden-bundle'],
+        allowedSuites: ['default', 'macos-print-dialog'],
         defaultTarget: 'macos-arm64',
         peakJobs: 1,
         supportsEmulator: false,

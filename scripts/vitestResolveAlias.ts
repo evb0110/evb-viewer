@@ -7,7 +7,6 @@ export const vitestResolveAlias = {
     // resolved component themes the app runs against instead of a copy of them.
     '#build': resolve(projectRoot, '.nuxt'),
     '@app': resolve(projectRoot, 'app'),
-    '@electron': resolve(projectRoot, 'electron'),
     '@contracts': resolve(projectRoot, 'packages/contracts'),
     '@document-store': resolve(projectRoot, 'packages/document-store'),
     '@node-runtime': resolve(projectRoot, 'packages/node-runtime'),
@@ -30,5 +29,4 @@ export const vitestResolveAlias = {
     '~/i18n': resolve(projectRoot, 'landing/app/i18n'),
     '@tests': resolve(projectRoot, 'tests'),
     '@root-package': resolve(projectRoot, 'package.json'),
-    electron: resolve(projectRoot, 'tests/mocks/electron.ts'),
 } as const;

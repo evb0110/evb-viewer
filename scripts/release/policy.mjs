@@ -2,79 +2,6 @@ export function hasDeveloperIdSigningCredentials(env = process.env) {
     return Boolean(env.CSC_LINK && env.CSC_KEY_PASSWORD);
 }
 
-const GATE_POLICY_MANIFEST = Object.freeze({
-    release: {
-        localChecks: {
-            gateGroups: [
-                {
-                    id: 'lint-static',
-                    owner: 'release',
-                    scripts: ['check:electron:install', 'check:electron-builder:asar-unpack'],
-                },
-            ],
-            owner: 'release',
-        },
-        localVerify: {
-            gates: [
-                {
-                    args: ['run', 'release:verify:checks'],
-                    command: 'pnpm',
-                    id: 'checks',
-                    owner: 'release',
-                },
-                {
-                    args: ['run', 'release:verify:package:local'],
-                    command: 'pnpm',
-                    id: 'package-local',
-                    owner: 'release',
-                },
-            ],
-            owner: 'release',
-        },
-    },
-    schemaVersion: 2,
-});
-
-/** @param {IGateCommand} gate @returns {IGateCommand} */
-function cloneGateCommand(gate) {
-    return {
-        args: [...gate.args],
-        command: gate.command,
-    };
-}
-
-export function getGatePolicyManifest() {
-    return {
-        release: {
-            localChecks: {
-                gateGroups: GATE_POLICY_MANIFEST.release.localChecks.gateGroups.map((group) => ({
-                    id: group.id,
-                    owner: group.owner,
-                    scripts: [...group.scripts],
-                })),
-                owner: GATE_POLICY_MANIFEST.release.localChecks.owner,
-            },
-            localVerify: {
-                gates: GATE_POLICY_MANIFEST.release.localVerify.gates.map((gate) => ({
-                    ...cloneGateCommand(gate),
-                    id: gate.id,
-                    owner: gate.owner,
-                })),
-                owner: GATE_POLICY_MANIFEST.release.localVerify.owner,
-            },
-        },
-        schemaVersion: GATE_POLICY_MANIFEST.schemaVersion,
-    };
-}
-
-export function getLocalReleaseCheckGateScripts() {
-    return GATE_POLICY_MANIFEST.release.localChecks.gateGroups.flatMap((group) => group.scripts);
-}
-
-export function getLocalReleaseVerifyGateCommands() {
-    return GATE_POLICY_MANIFEST.release.localVerify.gates.map(cloneGateCommand);
-}
-
 /** @param {IReleaseTarget} target @param {NodeJS.ProcessEnv} [env] @returns {boolean} */
 export function expectsUpdaterMetadata(target, env = process.env) {
     if (!target.expectsUpdaterMetadata) {
@@ -260,5 +187,4 @@ export function getReleaseAutomationEnv(baseEnv = process.env) {
     return createReleaseVerificationEnvs(baseEnv).releaseAutomationEnv;
 }
 /** @typedef {{arch: string, expectsUpdaterMetadata: boolean, isPrimaryHostTarget: boolean, platform: 'mac' | 'linux' | 'win'}} IReleaseTarget */
-/** @typedef {{args: string[], command: string}} IGateCommand */
 /** @typedef {(metadataFileName: string) => string} TReadMetadata */

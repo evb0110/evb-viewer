@@ -49,7 +49,6 @@ on:
           - scan-cleanup-export
           - scan-cleanup-native
           - macos-print-dialog
-          - macos-hidden-bundle
       filter:
         description: Optional validated workspace crate (rust-native), registered spec/lane (e2e-targeted), registered Windows test file (windows-check), or the MAJOR.MINOR.PATCH version (desktop-package)
         required: false
@@ -775,7 +774,6 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          electron: 'true'
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
           runtime-data-cache: 'false'
@@ -830,9 +828,6 @@ jobs:
               tests/integration/native/*)
                 pnpm exec vitest run --project native-integration "$INPUT_FILTER"
                 ;;
-              tests/unit/electron/*|tests/unit/e2e/*)
-                pnpm exec vitest run --project unit-electron "$INPUT_FILTER"
-                ;;
               tests/unit/scripts/*Policy.test.ts)
                 pnpm exec vitest run --project unit-policy "$INPUT_FILTER"
                 ;;
@@ -847,16 +842,9 @@ jobs:
                 ;;
             esac
           else
-            pnpm exec vitest run --project unit-electron --project unit-core \
-              tests/unit/electron/atomicReplace.test.ts \
-              tests/unit/electron/atomicReplaceRealFilesystem.test.ts \
-              tests/unit/electron/documentStore.test.ts \
-              tests/unit/electron/pageOpsInsert.test.ts \
-              tests/unit/electron/pageOpsRecovery.test.ts \
-              tests/unit/electron/utils/nativeChildProcess.test.ts \
+            pnpm exec vitest run --project unit-core \
               tests/unit/packages/appTempNamespace.test.ts \
               tests/unit/packages/documentStore.test.ts
-            pnpm exec vitest run --project native-integration tests/integration/native/electron/windowsAtomicPdfReplacement.test.ts
           fi
 
   android_build:
@@ -1075,7 +1063,6 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           ubuntu-package-group: ${{ steps.plan.outputs.apt_group }}
           chromium: ${{ steps.plan.outputs.needs_chromium }}
-          electron: ${{ steps.plan.outputs.needs_electron }}
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
           stage-tessdata: ${{ steps.plan.outputs.needs_tessdata }}
@@ -1157,8 +1144,8 @@ jobs:
             *) echo "macos-headless runs on macos-15 (use target=default or macos-arm64; got: $INPUT_TARGET)" >&2; exit 2 ;;
           esac
           case "$INPUT_SUITE" in
-            default|macos-print-dialog|macos-hidden-bundle) ;;
-            *) echo "macos-headless supports suite in {default, macos-print-dialog, macos-hidden-bundle} (got: $INPUT_SUITE)" >&2; exit 2 ;;
+            default|macos-print-dialog) ;;
+            *) echo "macos-headless supports suite in {default, macos-print-dialog} (got: $INPUT_SUITE)" >&2; exit 2 ;;
           esac
           if [ -n "$INPUT_FILTER" ]; then
             echo "macos-headless uses allowlisted suites only and does not accept filter=$INPUT_FILTER" >&2
@@ -1189,18 +1176,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$INPUT_SUITE" in
-            macos-print-dialog)
+            default|macos-print-dialog)
               pnpm exec vitest run --project unit-scripts tests/unit/scripts/macosPdfPrintDialogCli.test.ts
-              ;;
-            macos-hidden-bundle)
-              pnpm exec vitest run --project unit-scripts --project unit-policy \
-                tests/unit/scripts/macOSHiddenAppBundle.test.ts \
-                tests/unit/scripts/macNightlySigningPolicy.test.ts
-              ;;
-            default)
-              pnpm exec vitest run --project unit-scripts --project unit-policy \
-                tests/unit/scripts/macosPdfPrintDialogCli.test.ts \
-                tests/unit/scripts/macOSHiddenAppBundle.test.ts \
-                tests/unit/scripts/macNightlySigningPolicy.test.ts
               ;;
           esac

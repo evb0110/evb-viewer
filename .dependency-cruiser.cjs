@@ -43,37 +43,22 @@ const addZone = (target, from, except = []) =>
     });
 
 for (const [source, target] of [
-    ['electron', 'app'],
-    ['app', 'electron'],
     ['landing', 'app'],
-    ['landing', 'electron'],
-    ['electron', 'landing'],
     ['app', 'landing'],
     ['packages', 'app'],
-    ['packages', 'electron'],
     ['packages', 'landing'],
     ['app/services', 'app/composables'],
-    ['scripts', 'electron'],
     ['scripts', 'app'],
     ['app', 'scripts'],
-    ['electron', 'scripts'],
     ['packages', 'scripts'],
-    ['server', 'electron'],
     ['server', 'landing'],
     ['app', 'server'],
-    ['electron', 'server'],
     ['landing', 'server'],
     ['packages', 'server'],
     ['landing', 'scripts'],
     ['server', 'scripts'],
 ]) {
     addZone(source, target);
-    if (source === 'scripts' && target === 'electron') {
-        // Erased type imports carry no runtime coupling (including menu automation).
-        boundaryRules.at(-1).to.dependencyTypesNot = ['type-only'];
-        // Staging for the Electron exact-PDF lane uses that app's engine process.
-        boundaryRules.at(-1).from.pathNot = '^scripts/ci/stageExactPdfFixture\\.ts$';
-    }
 }
 
 for (const [source, allowed] of [
@@ -112,10 +97,7 @@ addZone(
     'packages/contracts',
 );
 
-for (const [prefix, allowed] of [
-    ['app/modules', moduleEntrypoints],
-    ['electron/features', [...moduleEntrypoints, 'contract.ts']],
-]) {
+for (const [prefix, allowed] of [['app/modules', moduleEntrypoints]]) {
     const owners = readdirSync(prefix, { withFileTypes: true })
         .filter((entry) => entry.isDirectory())
         .map((entry) => entry.name);
@@ -130,17 +112,6 @@ for (const [prefix, allowed] of [
 }
 addZone(['app/modules/pdf-viewer', 'app/modules/document-viewer'], 'app/modules/workspace-shell');
 addZone('app/modules', 'app/platform/browser');
-for (const owner of readdirSync('electron/features', { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)) {
-    for (const importer of readdirSync('electron/features', { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name)) {
-        if (owner !== importer) {
-            addZone(`electron/features/${importer}`, `electron/features/${owner}/main`);
-        }
-    }
-}
 
 for (const ownerRoot of ['app/platform/browser-api', 'app/modules/document-viewer']) {
     const appChildren = readdirSync('app', { withFileTypes: true })
@@ -160,41 +131,6 @@ for (const owner of readdirSync('app/modules', { withFileTypes: true })
     .map((entry) => entry.name)) {
     addZone(['app/pages', 'app/components', 'app/composables'], `app/modules/${owner}`, moduleEntrypoints);
 }
-// Only this composition root assembles private feature main bindings.
-const featureMainBindingEntrypoints = {
-    documents: ['documentsMainBindings.ts'],
-    djvu: ['mainBindings.ts'],
-    ocr: ['mainBindings.ts'],
-    'scan-cleanup': ['scanCleanupMainBindings.ts'],
-    settings: ['createSettingsMainBindings.ts'],
-    shell: ['shellMainBindings.ts'],
-};
-for (const owner of readdirSync('electron/features', { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)) {
-    const featureRoot = `electron/features/${owner}`;
-    const entrypoints = [...moduleEntrypoints, 'contract.ts'];
-    addZone(
-        [
-            'electron/bootstrap',
-            /^electron\/platform-ipc\/(?!featureRegistrationDescriptors\.ts$)[^/]+$/u,
-            /^electron\/platform-ipc\/[^/]+\/.+$/u,
-            /^electron\/preload\/(?!createElectronApi\.ts$)[^/]+$/u,
-            /^electron\/preload\/[^/]+\/.+$/u,
-        ],
-        featureRoot,
-        entrypoints,
-    );
-    addZone('electron/platform-ipc/featureRegistrationDescriptors.ts', featureRoot, [
-        ...entrypoints,
-        ...(featureMainBindingEntrypoints[owner] ?? []),
-    ]);
-    addZone('electron/preload/createElectronApi.ts', featureRoot, [
-        ...entrypoints,
-        // Keep preload stream setup out of the documents main-process barrel.
-        ...(owner === 'documents' ? ['createDocumentsPreloadStreams.ts'] : []),
-    ]);
-}
 for (const [target, from] of [
     ['app/modules/pdf-viewer/runtime/annotations', 'app/modules/pdf-viewer/tools'],
     ['app/modules/pdf-viewer/tools', 'app/modules/pdf-viewer/runtime/annotations'],
@@ -205,7 +141,7 @@ for (const [target, from] of [
 }
 // A glob extglob cannot span "/", so the rest of the app is a regex.
 addZone(/^app\/(?!modules\/pdf-viewer\/)/u, 'app/modules/pdf-viewer/runtime/save');
-for (const target of ['electron', 'packages', 'scripts', 'server', 'landing']) {
+for (const target of ['packages', 'scripts', 'server', 'landing']) {
     addZone(target, 'app/modules/pdf-viewer/runtime/save');
 }
 addZone('app/modules/pdf-viewer/engine', 'app/modules/pdf-viewer', ['./engine', './dom']);
@@ -213,19 +149,6 @@ addZone(['app', 'packages'], 'packages/contracts/platformApi.ts');
 // These aggregate composition roots formerly carried inline exemptions.
 boundaryRules.at(-1).from.pathNot =
     '^(app/utils/platform\\.ts|app/platform/(?:browserPlatformApi|androidPlatformApi)\\.ts|packages/contracts/electronApi\\.ts)$';
-addZone('electron/native-tools', ['electron/pdf', 'electron/features/djvu']);
-const ocrNativeToolPaths = ['electron/features/ocr/main/paths.ts', 'electron/features/ocr/main/resolveOcrResourcesBase.ts'];
-for (const entry of readdirSync('electron/features', { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)) {
-    if (entry !== 'ocr') {
-        addZone(`electron/features/${entry}`, ocrNativeToolPaths);
-    }
-}
-for (const entry of ['pdf', 'djvu', 'native-tools']) {
-    addZone(`electron/${entry}`, ocrNativeToolPaths);
-}
-addZone('electron/native-tools', ocrNativeToolPaths);
 
 const browserCapabilities = /^app\/platform\/(?:browser(?:-api)?|android)\//u;
 const browserComposition = /^app\/platform\/(?:browserPlatformApi|lazyBrowserPlatformApi|androidPlatformApi)\.ts$/u;
@@ -273,7 +196,7 @@ boundaryRules.push(
     {
         name: 'capacitor-only-in-android-platform',
         severity: 'error',
-        from: { path: '^(app|packages|landing|server|electron)/', pathNot: '^app/platform/android/' },
+        from: { path: '^(app|packages|landing|server)/', pathNot: '^app/platform/android/' },
         to: { path: '(^|/)node_modules/@capacitor/' },
     },
 );
@@ -285,7 +208,7 @@ boundaryRules.push(
         comment: 'Keep both PDF.js builds and their types out of production.',
         severity: 'error',
         from: {
-            path: '^(app|electron|landing|packages|scripts|server)/',
+            path: '^(app|landing|packages|scripts|server)/',
             pathNot: '^scripts/generate-interop-corpus\\.mjs$',
         },
         to: { path: '(^|/)node_modules/pdfjs-dist(?:-codex-preview)?(/|$)' },
@@ -325,7 +248,7 @@ boundaryRules.push(
         name: 'wasm-runtime-host-importers',
         severity: 'error',
         from: {
-            path: '^(app|electron|landing|packages|scripts|server)/',
+            path: '^(app|landing|packages|scripts|server)/',
             pathNot:
                 '^(?:packages/wasm-runtime/|packages/djvu-core/djvuEngine\\.ts$|app/platform/browser/nativeWasmTool\\.ts$|app/platform/browser-api/tryRunBrowserPageOpsWithWasm\\.ts$)',
         },
@@ -365,7 +288,7 @@ boundaryRules.push({
 boundaryRules.push({
     name: 'page-ops-argv-cli-only',
     severity: 'error',
-    from: { path: '^(app|electron|landing|packages|scripts|server)/', pathNot: '^scripts/runPdfPageOpsWasmCli\\.ts$' },
+    from: { path: '^(app|landing|packages|scripts|server)/', pathNot: '^scripts/runPdfPageOpsWasmCli\\.ts$' },
     to: { path: '^scripts/desktopPageOpsCliAdapter\\.ts$' },
 });
 module.exports = {
@@ -374,7 +297,7 @@ module.exports = {
         {
             name: 'no-circular-dependencies',
             severity: 'error',
-            from: { path: '^(app|electron|landing|packages|scripts|server)/' },
+            from: { path: '^(app|landing|packages|scripts|server)/' },
             // Preserve the existing runtime cycle check while also cruising erased imports
             // for boundaries. A cycle containing an erased edge has no runtime cycle.
             to: { circular: true, viaOnly: { dependencyTypesNot: ['type-only'] } },

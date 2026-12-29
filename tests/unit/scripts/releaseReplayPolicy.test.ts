@@ -56,8 +56,9 @@ describe.skipIf(process.platform === 'win32')('release continuation', () => {
                             INPUT_TAG: '',
                             INPUT_VERSION: channel.slice(1),
                             MAIN_SHA: sha,
+                            NATIVE_NIGHTLY: 'true',
                             NIGHTLY_READY: 'true',
-                            NIGHTLY_DESKTOP: 'electron',
+                            PLATFORMS: 'mac',
                             REF: 'refs/heads/main',
                             RUN_ID: '111',
                             ...overrides,
@@ -65,12 +66,25 @@ describe.skipIf(process.platform === 'win32')('release continuation', () => {
                     },
                 );
             expect(checked().status).toBe(0);
-            expect(checked({ DRY_RUN: 'true', NIGHTLY_READY: '' }).status).toBe(0);
+            expect(
+                checked({ DRY_RUN: 'true', NATIVE_DRILL: 'true', NATIVE_NIGHTLY: 'false', INPUT_VERSION: '', NIGHTLY_READY: '' }).status,
+            ).toBe(0);
             expect(checked({ NIGHTLY_READY: '' }).status).toBe(1);
             expect(checked({ INPUT_CANDIDATE_SHA: other }).stdout).toContain('exact current protected-main workflow commit');
             expect(checked({ MAIN_SHA: other }).stdout).toContain('exact current protected-main workflow commit');
-            expect(checked({ DRY_RUN: 'true', GITHUB_SHA: other }).stdout).toContain('exact current protected-main workflow commit');
-            expect(checked({ EVB_RELEASE_CHANNEL: 'stable', INPUT_CANDIDATE_SHA: other, INPUT_VERSION: '0.1.606' }).status).toBe(0);
+            expect(
+                checked({ DRY_RUN: 'true', NATIVE_DRILL: 'true', NATIVE_NIGHTLY: 'false', INPUT_VERSION: '', GITHUB_SHA: other }).stdout,
+            ).toContain('exact current protected-main workflow commit');
+            expect(
+                checked({
+                    EVB_RELEASE_CHANNEL: 'stable',
+                    NATIVE_NIGHTLY: 'false',
+                    PLATFORMS: '',
+                    STABLE_DESKTOP: 'native',
+                    INPUT_CANDIDATE_SHA: other,
+                    INPUT_VERSION: '0.1.606',
+                }).status,
+            ).toBe(0);
         } finally {
             rmSync(d, { recursive: true, force: true });
         }
