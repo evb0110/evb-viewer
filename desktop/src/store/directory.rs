@@ -1666,31 +1666,32 @@ impl DocumentDirectory {
     /// `clean_up` for a directory no view holds, without settling or checking it first.
     /// A refused directory stays, however little its manifest says it holds, and so does one with work
     /// whose manifest is not there, or whose manifest cannot be read or is not settled.
-    pub fn remove_leftover(store: &Store, id: &str) -> Result<(), StoreError> {
+    /// Returns true only when this call removed the directory.
+    pub fn remove_leftover(store: &Store, id: &str) -> Result<bool, StoreError> {
         if store.leaves_alone(id) {
-            return Ok(());
+            return Ok(false);
         }
         let dir = store.root().join(DOCUMENTS_DIR).join(id);
         // A file with the name of a document is not the app's.
         if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
-            return Ok(());
+            return Ok(false);
         }
         // Without a manifest nothing says that its work is in its file.
         if inspection::is_unproved(&dir) {
-            return Ok(());
+            return Ok(false);
         }
         if manifest::is_in(&dir).unwrap_or(true) {
             let manifest = dir.join(MANIFEST_NAME);
             if !manifest.symlink_metadata().is_ok_and(|meta| meta.is_file())
                 || !meanwhile::read_manifest(&dir).is_ok_and(|manifest| manifest.is_settled())
             {
-                return Ok(());
+                return Ok(false);
             }
             next::clean_up(store.root(), id);
         }
         fsio::remove(&dir)?;
         signed::clear(store.root(), id);
-        Ok(())
+        Ok(true)
     }
 
     /// Save, or Save As to `save_as`.
