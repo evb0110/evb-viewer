@@ -45,7 +45,6 @@ on:
         type: choice
         options:
           - default
-          - electron-e2e
           - browser-integration
           - scan-cleanup-export
           - scan-cleanup-native
@@ -1015,9 +1014,9 @@ jobs:
             *) echo "e2e-targeted supports target default or linux-x64 (got: $INPUT_TARGET)" >&2; exit 2 ;;
           esac
           case "$INPUT_SUITE" in
-            electron-e2e|browser-integration)
+            browser-integration)
               if [ -z "$INPUT_FILTER" ]; then
-                echo "e2e-targeted with suite=$INPUT_SUITE requires filter (a registered lane or spec path)" >&2
+                echo "e2e-targeted with suite=$INPUT_SUITE requires filter (a registered spec path)" >&2
                 exit 2
               fi
               if ! [[ "$INPUT_FILTER" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$INPUT_FILTER" == -* ]] || [[ "$INPUT_FILTER" == *".."* ]]; then
@@ -1032,7 +1031,7 @@ jobs:
               fi
               ;;
             *)
-              echo "e2e-targeted requires suite in {electron-e2e, browser-integration, scan-cleanup-export, scan-cleanup-native} (got: $INPUT_SUITE)" >&2
+              echo "e2e-targeted requires suite in {browser-integration, scan-cleanup-export, scan-cleanup-native} (got: $INPUT_SUITE)" >&2
               exit 2
               ;;
           esac
@@ -1139,38 +1138,6 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/run-browser-integration.mjs --mode="$BROWSER_MODE" --maxWorkers=1 "$TARGET_SPEC"
-
-      - name: Run targeted Electron E2E lane or spec
-        if: ${{ inputs.suite == 'electron-e2e' }}
-        env:
-          EVB_REQUIRE_PASS_PER_FILE: '1'
-          ELECTRON_PROJECT: ${{ steps.plan.outputs.electron_project }}
-          ELECTRON_SPEC: ${{ steps.plan.outputs.electron_spec }}
-        run: |
-          set -euo pipefail
-          if [ -n "$ELECTRON_SPEC" ]; then
-            exec bash scripts/test-electron-e2e-headless.sh --no-build "$ELECTRON_PROJECT" "$ELECTRON_SPEC" --reporter verbose
-          else
-            exec bash scripts/test-electron-e2e-headless.sh --no-build "$ELECTRON_PROJECT" --reporter verbose \
-              --exclude tests/e2e/electron/save/savePipelineBenchmark.e2e.test.ts
-          fi
-
-      - name: Upload Electron E2E failure diagnostics
-        if: ${{ failure() && inputs.suite == 'electron-e2e' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: offload-electron-e2e-diagnostics-${{ github.run_attempt }}
-          path: |
-            .devkit/sessions/e2e-*/session.log
-            .devkit/sessions/e2e-*/electron-logs/app.ndjson
-            .devkit/sessions/e2e-*/session.json
-            .devkit/sessions/e2e-*/session-starting.json
-            .devkit/sessions/e2e-*/screenshots/**
-            .devkit/test/electron-e2e-artifacts/**
-            .devkit/scratch/dev-server-logs/e2e-*/**
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 1
 
   macos_headless:
     name: Offload macOS Headless (${{ inputs.suite }})

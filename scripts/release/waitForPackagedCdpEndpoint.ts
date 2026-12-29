@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Page } from 'puppeteer-core';
 import { isRecord } from '@contracts/runtimeGuards';
-import { waitForRendererReady } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
 import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 
 interface IPackagedRendererBrowser {
@@ -36,7 +36,17 @@ export async function waitForPackagedRendererReady(page: Page, timeoutMs: number
     const deadline = Date.now() + timeoutMs;
     await waitForFunctionInPage(page, () => document.readyState === 'complete', { timeout: timeoutMs });
     // Puppeteer reads a zero timeout as no deadline.
-    await waitForRendererReady(page, Math.max(1, deadline - Date.now()));
+    await waitForFunctionInPage(
+        page,
+        () => {
+            const nuxtRoot = document.querySelector('#__nuxt');
+            const hasNuxt = Boolean(nuxtRoot && nuxtRoot.children.length > 0);
+            const hasOpenFile = typeof (window as IE2EWindow & { __openFileDirect?: unknown }).__openFileDirect === 'function';
+            const hasElectronApi = typeof (window as IE2EWindow & { electronAPI?: unknown }).electronAPI === 'object';
+            return hasNuxt && hasOpenFile && hasElectronApi;
+        },
+        { timeout: Math.max(1, deadline - Date.now()) },
+    );
 }
 
 /** The open app page, once ready; never a blank or closed page. */

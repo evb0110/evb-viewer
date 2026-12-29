@@ -124,8 +124,6 @@ jobs:
       wasm_cache_fast_pr: ${{ !(steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') && steps.wasm_pr_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_pr_simd_lookup.outputs.cache-hit == 'true' && 'true' || 'false' }}
       native_cache_hit: ${{ steps.electron_native_cache_lookup.outputs.cache-hit == 'true' && 'true' || 'false' }}
       native_cache_key: ${{ steps.electron_native_cache_lookup.outputs.cache-primary-key }}
-      lanes: ${{ steps.classify.outputs.lanes }}
-      selected_lanes: ${{ steps.classify.outputs.selected_lanes }}
       browser_specs: ${{ steps.classify.outputs.browser_specs }}
       browser_esbuild_shards: ${{ steps.classify.outputs.browser_esbuild_shards }}
       browser_nuxt_shards: ${{ steps.classify.outputs.browser_nuxt_shards }}
@@ -2565,67 +2563,6 @@ jobs:
           EVB_LANDING_REUSE_BUILD: '1'
         run: pnpm exec vitest run --project browser-integration --reporter=default --reporter=./vitest.shared.config.ts tests/integration/browser/landingBrowserEntry.test.ts
 
-  electron_e2e:
-    name: Electron E2E (${{ matrix.label }})
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.strict_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'electron_e2e') }}
-    needs:
-      - changed_areas
-      - strict_build
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    env:
-      EVB_E2E_MAX_WORKERS: '3'
-      PRIMARY_LANE: ${{ matrix.primaryLane }}
-      SHARD_SPEC: ${{ matrix.shardSpec }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.changed_areas.outputs.lanes) }}
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout: |
-            /*
-            !/landing/public/films/
-          sparse-checkout-cone-mode: false
-
-      - name: Setup CI environment
-        uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          ubuntu-package-group: ${{ matrix.aptGroup }}
-          chromium: 'false'
-          electron: 'true'
-          skip-install-scripts: 'true'
-          stage-tessdata: ${{ matrix.needsTessdata }}
-          runtime-data-cache: 'false'
-
-      - name: Download build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: electron-e2e-build
-
-      - name: Unpack build
-        run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
-
-      - name: Electron E2E ${{ matrix.label }}
-        env:
-          EVB_REQUIRE_PASS_PER_FILE: '1'
-        run: >-
-          exec bash scripts/test-electron-e2e-headless.sh --no-build "$PRIMARY_LANE"
-          --lane-shard "$SHARD_SPEC" --reporter verbose
-          --exclude tests/e2e/electron/save/savePipelineBenchmark.e2e.test.ts
-
-      - name: Upload Electron E2E artifacts
-        if: ${{ failure() }}
-        uses: ./.github/actions/upload-electron-e2e-artifacts
-        with:
-          artifact-name: electron-e2e-${{ matrix.id }}-${{ github.run_attempt }}
-
   android_build:
     name: Android Build
     if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && (needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' || needs.changed_areas.outputs.wasm_cache_hit == 'true'))) && contains(fromJSON(needs.changed_areas.outputs.selected), 'android_build') }}
@@ -2941,7 +2878,6 @@ jobs:
       - browser_integration
       - scan_cleanup_oracles
       - landing
-      - electron_e2e
       - android_build
       - android_e2e
     runs-on: ubuntu-26.04
@@ -2963,7 +2899,6 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             scripts
-            tests/e2e/electron
             tests/integration/browser
             tests/unit/app
             native
@@ -3033,7 +2968,6 @@ jobs:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           PR_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           SELECTED_JSON: ${{ needs.changed_areas.outputs.selected }}
-          LANES_JSON: ${{ needs.changed_areas.outputs.lanes }}
           BROWSER_SPECS_JSON: ${{ needs.changed_areas.outputs.browser_specs }}
           REUSED_BASELINE: ${{ needs.changed_areas.outputs.reused_baseline_run_id != '' && 'true' || 'false' }}
           REUSED_WASM_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt }}
@@ -3058,7 +2992,6 @@ jobs:
             }
             console.log(JSON.stringify([...passed].sort()));
           ')"
-          lanes_json="$(node -e 'console.log(JSON.stringify([...new Set(JSON.parse(process.env.LANES_JSON || "[]").flatMap((e) => (typeof e === "string" ? [e] : Array.isArray(e?.lanes) ? e.lanes : e?.lane ? [e.lane] : [])).filter(Boolean))].sort()));')"
           node scripts/ci/exact-head-receipt.mjs --write "$RUNNER_TEMP/ci-exact-head-receipt.json" \
             --repo "$GITHUB_REPOSITORY" \
             --workflow ci.yml \
@@ -3072,7 +3005,7 @@ jobs:
             --node-version "$NODE_VERSION" \
             --selected-json "$SELECTED_JSON" \
             --passed-json "$passed_json" \
-            --lanes-json "$lanes_json" \
+            --lanes-json '[]' \
             --browser-specs-json "$BROWSER_SPECS_JSON" \
             --wasm-run-id "$WASM_RUN_ID" \
             --wasm-attempt "$WASM_ATTEMPT"

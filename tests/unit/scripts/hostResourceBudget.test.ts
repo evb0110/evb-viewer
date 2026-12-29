@@ -7,7 +7,6 @@ const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 interface IHostResourceBudget {
     cargoBuildJobs: number | null;
     cpuCount: number;
-    electronE2EMaxWorkers: number;
     isCgroupConstrained: boolean;
     memoryLimitMb: number;
     nativeIntegrationMaxWorkers: number;
@@ -140,7 +139,6 @@ describe('host resource budget detection and tiering', () => {
         expect(sixGbContainer).toEqual({
             cargoBuildJobs: 2,
             cpuCount: 16,
-            electronE2EMaxWorkers: 1,
             isCgroupConstrained: true,
             memoryLimitMb: 6_144,
             nativeIntegrationMaxWorkers: 2,
@@ -190,7 +188,6 @@ describe('host resource budget detection and tiering', () => {
 
         expect(githubRunner.vitestMaxWorkers).toBe(3);
         expect(githubRunner.nativeIntegrationMaxWorkers).toBe(3);
-        expect(githubRunner.electronE2EMaxWorkers).toBe(2);
         expect(githubRunner.verifySerializeHeavyChecks).toBe(false);
         expect(githubRunner.typecheckParallelPhases).toBe(true);
         expect(githubRunner.ts7Workers).toBe(2);

@@ -35,14 +35,7 @@ type TMetafileOutputMap = Metafile['outputs'];
 type TMetafileImportKind = Metafile['outputs'][string]['imports'][number]['kind'];
 
 const BASE_BUILD_OUTPUT_FILES = ['main.js', 'preload.cjs', 'package.json', MAIN_METAFILE, PRELOAD_METAFILE];
-const ALLOWED_DIST_ELECTRON_EXACT = new Set([
-    'main.js',
-    'preload.cjs',
-    'package.json',
-    MAIN_METAFILE,
-    PRELOAD_METAFILE,
-    'ephemeral-session-entry.mjs',
-]);
+const ALLOWED_DIST_ELECTRON_EXACT = new Set(['main.js', 'preload.cjs', 'package.json', MAIN_METAFILE, PRELOAD_METAFILE]);
 const ALLOWED_DIST_ELECTRON_PATTERNS = [/^main-chunk-[^/]+\.js$/u, /^main(?:-chunk-[^/]+)?\.js\.map$/u];
 
 const MAIN_FORBIDDEN_EAGER_INPUT_SUBSTRINGS = [
@@ -263,7 +256,7 @@ describe('Electron bundle static integrity', () => {
     }, 180_000);
 
     describe('dist-electron layout', () => {
-        it('emits only main, preload, package metadata, and harness entry with no worker bundles or pdf-raster directory', async () => {
+        it('emits only main, preload, and package metadata with no worker bundles or pdf-raster directory', async () => {
             const entries = (await readdir(DIST_DIR)).sort();
             const unexpected = entries.filter(
                 (entry) =>

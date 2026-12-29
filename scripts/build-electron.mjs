@@ -137,27 +137,6 @@ const require = __evbCreateRequire(import.meta.url);`,
     },
 ];
 
-const ephemeralSessionEntryPlugins = [
-    {
-        name: 'ephemeral-entry-project-root',
-        setup(build) {
-            build.onResolve({ filter: /^@scripts\/electron-run\/projectRoot$|[/\\]projectRoot(?:\.ts)?$/ }, () => ({
-                path: '@scripts/lib/projectRoot',
-                namespace: 'evb-ephemeral-project-root',
-            }));
-            build.onLoad({ filter: /.*/, namespace: 'evb-ephemeral-project-root' }, () => ({
-                contents: [
-                    "import {join} from 'node:path';",
-                    "import {fileURLToPath} from 'node:url';",
-                    "export const projectRoot = join(fileURLToPath(new URL('.', import.meta.url)), '..');",
-                    '',
-                ].join('\n'),
-                loader: 'js',
-            }));
-        },
-    },
-];
-
 let swappedPrevious = false;
 try {
     await mkdir(stagingDir, { recursive: true });
@@ -174,18 +153,6 @@ try {
         }),
         // Pin dist-electron/*.js to ESM semantics regardless of loader heuristics.
         writeFile(`${stagingDir}/package.json`, `${JSON.stringify({ type: 'module' }, null, 4)}\n`),
-        esbuild.build({
-            entryPoints: ['scripts/electron-run/ephemeralSessionEntry.ts'],
-            bundle: true,
-            packages: 'external',
-            platform: 'node',
-            format: 'esm',
-            target: 'node22',
-            outfile: `${stagingDir}/ephemeral-session-entry.mjs`,
-            tsconfig: 'tsconfig.base.json',
-            legalComments: 'none',
-            plugins: ephemeralSessionEntryPlugins,
-        }),
     ]);
 
     try {

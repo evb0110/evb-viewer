@@ -162,12 +162,7 @@ function newestMtimeInTree(dir) {
     return newest;
 }
 
-const REQUIRED_ELECTRON_BUILD_FILES = [
-    'dist-electron/main.js',
-    'dist-electron/preload.cjs',
-    'dist-electron/package.json',
-    'dist-electron/ephemeral-session-entry.mjs',
-];
+const REQUIRED_ELECTRON_BUILD_FILES = ['dist-electron/main.js', 'dist-electron/preload.cjs', 'dist-electron/package.json'];
 
 /** @param {string} cwd @returns {boolean} */
 export function isElectronBuildStale(cwd) {
@@ -568,9 +563,6 @@ export function buildVerifyPlan({
     const ciGated = [...deferredCiGated];
     if (plan.browser_specs.length > 0) {
         ciGated.push(`browser-integration (${plan.browser_specs.length} spec${plan.browser_specs.length === 1 ? '' : 's'})`);
-    }
-    if (plan.electron_lanes.length > 0) {
-        ciGated.push(`electron-e2e (${plan.electron_lanes.join(', ')})`);
     }
     if (plan.needs_desktop_build) {
         ciGated.push('build:desktop');

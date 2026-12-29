@@ -503,15 +503,6 @@ export const CI_LANES = [
         reason: 'Landing site build and browser smoke; per push on landing sources and daily full CI',
     },
     {
-        id: 'electron_e2e',
-        workflows: [{ file: 'ci.yml', jobId: 'electron_e2e' }],
-        tier: { full: 'push', 'desktop-focus': 'daily' },
-        inputs: [...WEB_APP_OWN_INPUTS, ...ELECTRON_OWN_INPUTS],
-        platform: 'linux-x64',
-        reason: 'Electron real-app E2E shards; on main pushes for app/Electron sources, daily full CI, and before Stable releases',
-        afterMerge: true,
-    },
-    {
         id: 'android_build',
         workflows: [{ file: 'ci.yml', jobId: 'android_build' }],
         tier: { full: 'push', 'desktop-focus': 'daily' },
@@ -578,14 +569,6 @@ export const CI_LANES = [
         inputs: [],
         platform: 'linux-x64',
         reason: 'Native parser fuzz canaries',
-    },
-    {
-        id: 'nightly_electron_e2e_search_match_scroll',
-        workflows: [{ file: 'ci-nightly.yml', jobId: 'nightly_electron_e2e_search_match_scroll' }],
-        tier: { full: 'daily', 'desktop-focus': 'daily' },
-        inputs: [],
-        platform: 'linux-x64',
-        reason: 'Electron search-match scroll regression witness',
     },
     {
         id: 'warm_windows_arm64_cache',

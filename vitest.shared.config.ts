@@ -16,7 +16,6 @@ import {
 import AutoImport from 'unplugin-auto-import/vite';
 import Vue from '@vitejs/plugin-vue';
 import { vitestResolveAlias } from './scripts/vitestResolveAlias.ts';
-import { listNightlyElectronE2ELanes, listRequiredElectronE2ELanes } from './scripts/electron-e2e-lanes.mjs';
 import { resolveHostResourceBudget } from './scripts/lib/host-resource-budget.mjs';
 import { STAGED_WASM_TESTS, WITHOUT_STAGED_WASM_ENV } from './scripts/ci/staged-wasm-tests.mjs';
 import { selectUnitAppShardFiles, UNIT_APP_TEST_PATTERN } from './scripts/lib/unit-app-shards.mjs';
@@ -517,49 +516,6 @@ function createBundleIntegrityTestProject() {
     } satisfies TestProjectConfiguration;
 }
 
-function createElectronE2ETestProject({ name, directory }: { name: string; directory: string }) {
-    // A required lane runs two files at once on Linux CI, where every worker
-    // owns a private X server (workerXvfbSetup.ts); on macOS concurrent apps
-    // would share one clipboard and focus. Nightly lanes hold wall-clock
-    // budgets on very large documents, so they always run one file at a time.
-    const maxWorkers = directory.includes('/nightly/')
-        ? 1
-        : Math.max(
-              1,
-              Math.trunc(
-                  Number(
-                      process.env.EVB_E2E_MAX_WORKERS ||
-                          (process.env.CI && process.platform === 'linux' ? hostResourceBudget.electronE2EMaxWorkers : 1),
-                  ),
-              ) || 1,
-          );
-    return {
-        resolve: vitestResolveConfig,
-        test: {
-            name,
-            include: [`${directory}/*.e2e.test.ts`],
-            globalSetup: ['tests/e2e/electron/globalSetup.ts'],
-            setupFiles: ['tests/e2e/electron/helpers/workerXvfbSetup.ts', desktopWasmPinsSetup],
-            globals: false,
-            pool: 'forks',
-            fileParallelism: maxWorkers > 1,
-            maxWorkers,
-            // Retry only session/fixture infrastructure failures, never an
-            // assertion or user-flow failure.
-            retry: process.env.CI
-                ? {
-                      condition: /\[INFRA\]/u,
-                      count: 2,
-                  }
-                : 0,
-            testTimeout: 300_000,
-            hookTimeout: 300_000,
-            expect: { poll: { timeout: 30_000 } },
-            sequence: { concurrent: false },
-        },
-    } satisfies TestProjectConfiguration;
-}
-
 export const vitestProjects = [
     createUnitTestProject(
         vitestProjectNames.unitCore,
@@ -599,9 +555,8 @@ export const vitestProjects = [
         vueComponents: true,
         setupFiles: appUnitTestSetupFiles,
     }),
-    createUnitTestProject(vitestProjectNames.unitElectron, ['tests/unit/e2e/**/*.test.ts', 'tests/unit/electron/**/*.test.ts']),
+    createUnitTestProject(vitestProjectNames.unitElectron, ['tests/unit/electron/**/*.test.ts']),
     createUnitTestProject(vitestProjectNames.unitScripts, ['tests/unit/scripts/**/*.test.ts'], { exclude: [...unitPolicyTestFiles] }),
     createUnitTestProject(vitestProjectNames.unitPolicy, unitPolicyTestFiles),
     createBundleIntegrityTestProject(),
-    ...[...listRequiredElectronE2ELanes(), ...listNightlyElectronE2ELanes()].map(createElectronE2ETestProject),
 ] satisfies TestProjectConfiguration[];

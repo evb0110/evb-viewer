@@ -449,12 +449,7 @@ describe('verify CLI and plan selection', () => {
             writeFileSync(path.join(root, 'dist-electron', 'main.js'), 'export {};\n');
             expect(verifyModule.isElectronBuildStale(root)).toBe(true);
 
-            const requiredOutputs = [
-                'dist-electron/main.js',
-                'dist-electron/preload.cjs',
-                'dist-electron/package.json',
-                'dist-electron/ephemeral-session-entry.mjs',
-            ];
+            const requiredOutputs = ['dist-electron/main.js', 'dist-electron/preload.cjs', 'dist-electron/package.json'];
             const past = new Date(Date.now() - 60_000);
             const now = new Date();
             writeFileSync(path.join(root, 'electron', 'main.ts'), 'export {};\n');

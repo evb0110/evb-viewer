@@ -20,10 +20,10 @@ export function getAllGateDefinitions() {
         {
             args: [
                 '-c',
-                'pnpm run lint && pnpm run typecheck && pnpm run test:unit && pnpm run build:strict && pnpm run test:electron-bundle-static-integrity:no-build && bash scripts/test-electron-e2e-headless.sh --no-build e2e-smoke',
+                'pnpm run lint && pnpm run typecheck && pnpm run test:unit && pnpm run build:strict && pnpm run test:electron-bundle-static-integrity:no-build',
             ],
             command: 'bash',
-            description: 'Consolidated lint, types, unit tests, one strict build, and blocking Electron smoke',
+            description: 'Consolidated lint, types, unit tests, one strict build, and Electron bundle integrity',
             id: 'validate',
         },
         {

@@ -40,7 +40,6 @@ export type TResolvedTarget = Exclude<TOffloadTarget, 'default'>;
 
 export const OFFLOAD_SUITES = [
     'default',
-    'electron-e2e',
     'browser-integration',
     'scan-cleanup-export',
     'scan-cleanup-native',
@@ -103,7 +102,7 @@ export const OFFLOAD_LANE_METADATA = {
     },
     'e2e-targeted': {
         allowedTargets: ['default', 'linux-x64'],
-        allowedSuites: ['electron-e2e', 'browser-integration', 'scan-cleanup-export', 'scan-cleanup-native'],
+        allowedSuites: ['browser-integration', 'scan-cleanup-export', 'scan-cleanup-native'],
         defaultTarget: 'linux-x64',
         peakJobs: 1,
         supportsEmulator: false,
@@ -512,15 +511,12 @@ export function validateLaneRequest(input: {
             expectedArtifactName = 'offload-android-apks';
             break;
         case 'e2e-targeted':
-            if (input.suite === 'electron-e2e' || input.suite === 'browser-integration') {
+            if (input.suite === 'browser-integration') {
                 if (!filter) {
-                    throw new Error(`e2e-targeted with --suite ${input.suite} requires --filter (registered lane or spec path).`);
+                    throw new Error(`e2e-targeted with --suite ${input.suite} requires --filter (registered spec path).`);
                 }
                 if (!E2E_FILTER_PATTERN.test(filter)) {
                     throw new Error(`Invalid filter "${filter}" for e2e-targeted --suite ${input.suite}.`);
-                }
-                if (filter === 'e2e-visible-window' || filter.includes('/nightly/')) {
-                    throw new Error('Visible-window and nightly E2E specs are not permitted in offload.yml; run those locally on BGK.');
                 }
             } else if (filter) {
                 throw new Error(`e2e-targeted with --suite ${input.suite} does not accept --filter.`);
@@ -912,9 +908,6 @@ function formatLocalSuggestion(request: IValidatedLaneRequest): string {
         case 'e2e-targeted':
             if (request.suite === 'browser-integration') {
                 return `fleet-preland -- node scripts/run-browser-integration.mjs ${request.filter}`;
-            }
-            if (request.suite === 'electron-e2e') {
-                return `fleet-preland -- bash scripts/test-electron-e2e-headless.sh --no-build ${request.filter}`;
             }
             if (request.suite === 'scan-cleanup-export') {
                 return 'fleet-preland -- scripts/ci/scan-cleanup-oracles.sh export';

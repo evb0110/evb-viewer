@@ -23,14 +23,13 @@ import {
     NUXT_VITE_CACHE_DIR_ENV,
     resolveNuxtDevServerArtifactDirs as resolveSharedNuxtDevServerArtifactDirs,
 } from '@scripts/lib/nuxtDevServerEnv';
-import { getCurrentSessionName } from '@scripts/electron-run/electronRunSessionPaths';
 import type { PackageJson } from 'type-fest';
 
 const TRUTHY_ENV_VALUES = new Set(['1', 'true', 'yes', 'on']);
 
 export { NUXT_BUILD_DIR_ENV, NUXT_OUTPUT_DIR_ENV, NUXT_VITE_CACHE_DIR_ENV };
 
-export function resolveNuxtDevServerArtifactDirs(env: NodeJS.ProcessEnv = process.env, sessionName = getCurrentSessionName()) {
+export function resolveNuxtDevServerArtifactDirs(env: NodeJS.ProcessEnv = process.env, sessionName = 'default') {
     return resolveSharedNuxtDevServerArtifactDirs(env, sessionName);
 }
 
@@ -144,7 +143,7 @@ export function sanitizeElectronLaunchEnv(env: NodeJS.ProcessEnv) {
 export function buildNuxtDevServerEnv(
     env: NodeJS.ProcessEnv,
     port: number,
-    sessionName = getCurrentSessionName(),
+    sessionName = 'default',
     platform: NodeJS.Platform = process.platform,
 ) {
     return buildSharedNuxtDevServerEnv(env, port, sessionName, platform);
@@ -248,7 +247,7 @@ export function shouldBootstrapInteractiveDevProfile(options: {
     isTTY?: boolean;
 }) {
     const env = options.env ?? process.env;
-    const sessionName = options.sessionName ?? getCurrentSessionName();
+    const sessionName = options.sessionName ?? 'default';
     const automationWindowEnv =
         options.automationWindowEnv ??
         resolveAutomationWindowEnv(env, { ...(options.isTTY === undefined ? {} : { isTTY: options.isTTY }) });
