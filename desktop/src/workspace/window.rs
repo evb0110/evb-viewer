@@ -492,6 +492,8 @@ enum SplitChoice {
     MoveTab(String),
     /// Close only this side, keeping its tabs open on a surviving side.
     CloseSide,
+    /// Collapse every pane into this pane, keeping unique tabs and closing redundant linked views.
+    JoinPanes,
 }
 
 enum WhiteboardTarget {
@@ -528,6 +530,7 @@ struct TabPlace {
 /// No view is retired until every affected view has agreed to this close.
 struct SideClose {
     pane: String,
+    join_all: bool,
     before: Model,
     asking: String,
     answers: Confirmations,
@@ -3834,6 +3837,14 @@ impl WorkspaceWindow {
                 .icon("ph:x")
                 .into(),
             );
+            entries.push(
+                ui::MenuItem::new(
+                    SplitChoice::JoinPanes,
+                    strings.text("tabs.joinPanes").to_owned(),
+                )
+                .icon("ph:stack-plus")
+                .into(),
+            );
         }
 
         let scale = cx.global::<Settings>().active.scale();
@@ -3946,6 +3957,7 @@ impl WorkspaceWindow {
                 }
             }
             SplitChoice::CloseSide => self.close_side(&pane_id, window, cx),
+            SplitChoice::JoinPanes => self.begin_side_close(&pane_id, true, window, cx),
         }
     }
 
@@ -4046,6 +4058,16 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.begin_side_close(pane_id, false, window, cx);
+    }
+
+    fn begin_side_close(
+        &mut self,
+        pane_id: &str,
+        join_all: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.closing_side.is_some()
             || !self.closing_tabs.is_empty()
             || self
@@ -4058,6 +4080,7 @@ impl WorkspaceWindow {
         self.finish_side_close(
             SideClose {
                 pane: pane_id.to_owned(),
+                join_all,
                 before: self.model.clone(),
                 asking: String::new(),
                 answers: Confirmations::default(),
@@ -4106,17 +4129,32 @@ impl WorkspaceWindow {
         {
             return;
         }
-        let Some(target) = self.model.other_pane(pane_id) else {
-            return;
-        };
-        let Some(pane) = close.before.pane(pane_id).cloned() else {
-            return;
+        let (target, closing_panes): (String, Vec<_>) = if close.join_all {
+            if self.model.panes.len() <= 1 || close.before.pane(pane_id).is_none() {
+                return;
+            }
+            let others = close
+                .before
+                .panes
+                .iter()
+                .filter(|pane| pane.id != pane_id)
+                .cloned()
+                .collect();
+            (pane_id.to_owned(), others)
+        } else {
+            let Some(target) = self.model.other_pane(pane_id) else {
+                return;
+            };
+            let Some(pane) = close.before.pane(pane_id).cloned() else {
+                return;
+            };
+            (target, vec![pane])
         };
         let was_open = self.assistant_open(cx);
         let target_active = self.model.pane(&target).and_then(|p| p.active.clone());
         let mut surviving_keys = BTreeSet::new();
         for other in &self.model.panes {
-            if other.id == pane_id {
+            if closing_panes.iter().any(|pane| pane.id == other.id) {
                 continue;
             }
             for id in &other.tabs {
@@ -4127,19 +4165,26 @@ impl WorkspaceWindow {
         }
         let mut redundant = Vec::new();
         let mut keep = Vec::new();
-        for id in &pane.tabs {
-            let dup = self
-                .tabs
-                .get(id)
-                .and_then(|v| v.read(cx).shared())
-                .is_some_and(|shared| {
-                    let shared = shared.read(cx);
-                    surviving_keys.contains(&shared.key) && shared.views() > 1
-                });
-            if dup {
-                redundant.push(id.clone());
-            } else {
-                keep.push(id.clone());
+        for pane in &closing_panes {
+            for id in &pane.tabs {
+                let dup = self
+                    .tabs
+                    .get(id)
+                    .and_then(|v| v.read(cx).shared())
+                    .is_some_and(|shared| {
+                        let shared = shared.read(cx);
+                        shared.views() > 1
+                            && if close.join_all {
+                                !surviving_keys.insert(shared.key)
+                            } else {
+                                surviving_keys.contains(&shared.key)
+                            }
+                    });
+                if dup {
+                    redundant.push(id.clone());
+                } else {
+                    keep.push(id.clone());
+                }
             }
         }
         for id in &redundant {
@@ -4166,9 +4211,17 @@ impl WorkspaceWindow {
         for id in redundant {
             self.retire_tab(&id, window, cx);
         }
-        // Move inactive unique tabs first, then the side's active tab last so it stays in front
-        // on the surviving side; if every tab was a redundant linked view, keep `target`'s shown tab.
-        let active_from_side = pane.active.as_ref().filter(|id| keep.contains(id)).cloned();
+        // When closing one side, move inactive unique tabs first and the side's active tab last so
+        // it stays in front; when joining all panes, keep `target`'s active tab in front.
+        let active_from_side = (!close.join_all)
+            .then(|| {
+                closing_panes[0]
+                    .active
+                    .as_ref()
+                    .filter(|id| keep.contains(id))
+                    .cloned()
+            })
+            .flatten();
         let ordered_keep = keep
             .iter()
             .filter(|id| active_from_side.as_ref() != Some(*id))

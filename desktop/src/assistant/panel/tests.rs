@@ -1399,11 +1399,26 @@ fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext)
             .clone();
         assert!(render_provider_banner(&owner, dismissed.as_deref(), theme, cx).is_none());
 
+        // Reopening the panel (recheck_on_return) keeps the dismissed banner hidden when the
+        // same failure remains; a changed failure brings it back.
+        runtime::recheck_on_return(cx);
+        cx.global_mut::<Assistant>()
+            .catalogs
+            .insert("codex".into(), Catalog::Failed("CLI exited".into()));
+        let dismissed_after_reopen = cx.global::<Assistant>().panels[&owner]
+            .dismissed_banner
+            .clone();
+        assert!(
+            render_provider_banner(&owner, dismissed_after_reopen.as_deref(), theme, cx).is_none()
+        );
+
         // A new failure detail causes the banner to reappear.
         cx.global_mut::<Assistant>()
             .catalogs
             .insert("codex".into(), Catalog::Failed("Different error".into()));
-        assert!(render_provider_banner(&owner, dismissed.as_deref(), theme, cx).is_some());
+        assert!(
+            render_provider_banner(&owner, dismissed_after_reopen.as_deref(), theme, cx).is_some()
+        );
 
         // Ready state hides the banner and re-enables presets.
         cx.global_mut::<Assistant>()

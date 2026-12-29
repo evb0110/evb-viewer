@@ -747,7 +747,8 @@ pub(super) fn availability(path: &Path) -> Availability {
 
 /// Stricter than `is_missing`, for removing files nobody has chosen: whatever may be an absent
 /// mount is not gone. That is a link that leads nowhere, a desktop share under `/run/user`, or an
-/// empty folder, which is what an unmounted disk leaves at a mount point `volume_root` does not know.
+/// empty folder above a missing subfolder, which is what an unmounted disk leaves at a mount point
+/// `volume_root` does not know. A file's own folder being readable is enough, also when empty.
 pub(crate) fn is_gone(path: &Path) -> bool {
     if !is_missing(path) || path.starts_with("/run/user") {
         return false;
@@ -760,7 +761,9 @@ pub(crate) fn is_gone(path: &Path) -> bool {
                 return fs::metadata(place).is_ok()
                     && (cfg!(windows)
                         || volume_root(path).is_some()
-                        || fs::read_dir(place).is_ok_and(|mut files| files.next().is_some()));
+                        || fs::read_dir(place).is_ok_and(|mut files| {
+                            path.parent() == Some(place) || files.next().is_some()
+                        }));
             }
         }
     }
@@ -1073,12 +1076,15 @@ pub(super) mod tests {
         }
         #[cfg(unix)]
         {
-            // An unmounted disk leaves its mount point empty.
+            // An empty readable folder is enough for its own files; a missing subfolder beneath
+            // an empty folder (like an unmounted disk's mount point) stays unreachable.
             let mount = dir.path().join("mount");
             fs::create_dir(&mount).unwrap();
-            for lost in ["lost.pdf", "books/lost.pdf"] {
-                assert_eq!(availability(&mount.join(lost)), Availability::Unreachable);
-            }
+            assert_eq!(availability(&mount.join("lost.pdf")), Availability::Gone);
+            assert_eq!(
+                availability(&mount.join("books/lost.pdf")),
+                Availability::Unreachable
+            );
             let link = dir.path().join("link");
             std::os::unix::fs::symlink("/Volumes/evb-absent-disk", &link).unwrap();
             assert_eq!(

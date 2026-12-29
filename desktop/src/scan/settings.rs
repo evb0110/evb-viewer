@@ -23,6 +23,16 @@ pub const AUTO_DEWARP_DEPTH_MAX: f64 = 4.0;
 const PAGE_PLAN_EPOCH: u32 = 3;
 const PRINT_FRAME_EPOCH: u32 = 2;
 
+#[cfg(test)]
+thread_local! {
+    static DETECTION_SIGNATURE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub fn detection_signature_calls() -> usize {
+    DETECTION_SIGNATURE_CALLS.with(std::cell::Cell::get)
+}
+
 macro_rules! choice {
     ($(#[$meta:meta])* $name:ident { $($variant:ident = $id:literal),+ $(,)? }) => {
         $(#[$meta])*
@@ -823,6 +833,8 @@ impl Options {
 
     /// `createScanCleanupDetectionSignature`: equal for two option sets detection measures alike.
     pub fn detection_signature(&self) -> String {
+        #[cfg(test)]
+        DETECTION_SIGNATURE_CALLS.with(|calls| calls.set(calls.get() + 1));
         let defaults = self.page_override_defaults.detection_signature();
         let pages: Vec<(u32, Value)> = self
             .page_overrides

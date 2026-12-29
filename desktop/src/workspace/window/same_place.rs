@@ -174,6 +174,9 @@ fn a_split_shows_the_same_place_twice_and_joining_brings_it_back(cx: &mut TestAp
         for directions in [&[Down][..], &[Right], &[Down, Right], &[Right, Down]] {
             for &direction in directions {
                 let source = rig.viewer(first);
+                let source_zoom = rig
+                    .view
+                    .read(|cx| source.read(cx).view_zoom_and_sidebar_for_test().0);
                 let anchor = rig.view.read(|cx| source.read(cx).split_anchor_for_test());
                 let before = rig.seen(first);
                 let new = rig.split(first, direction);
@@ -185,9 +188,8 @@ fn a_split_shows_the_same_place_twice_and_joining_brings_it_back(cx: &mut TestAp
                 let what = format!("{what}, {directions:?}");
                 old.same_place(&before, &format!("{what}: the old view"));
                 assert_eq!(
-                    new_zoom_mode,
-                    Zoom::FitWidth,
-                    "{what}: the new side starts with whole page width in view"
+                    new_zoom_mode, source_zoom,
+                    "{what}: the new side keeps the source pane's zoom mode"
                 );
                 rig.view
                     .read(|cx| new_view.read(cx).assert_split_landing(anchor));
@@ -281,8 +283,8 @@ fn a_narrow_page_at_the_top_edge_leaves_the_place_across(cx: &mut TestAppContext
         assert_eq!(
             rig.view
                 .read(|cx| new_view.read(cx).view_zoom_and_sidebar_for_test().0),
-            Zoom::FitWidth,
-            "{direction:?}: new split side starts in FitWidth"
+            Zoom::Manual(1.5),
+            "{direction:?}: new split side keeps source zoom"
         );
         for pane in [&first, &new] {
             let now = rig.middle(pane);
