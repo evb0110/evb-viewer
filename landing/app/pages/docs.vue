@@ -163,8 +163,30 @@
             <li>{{ t('docs.workspace.li1') }}</li>
             <li>{{ t('docs.workspace.li2') }}</li>
             <li>{{ t('docs.workspace.li3') }}</li>
-            <li>{{ t('docs.workspace.li4') }} {{ t('docs.bookmarksPanelSection.li5') }}</li>
+            <li>{{ t('docs.workspace.li4') }}</li>
+            <li>{{ t('docs.workspace.bookmarksDrag') }}</li>
             <li>{{ t('docs.workspace.li5') }}</li>
+          </ul>
+        </section>
+
+        <section
+          id="pages-panel"
+          class="docs-section"
+        >
+          <h2>{{ t('docs.pagesPanel.heading') }}</h2>
+          <ul class="docs-list">
+            <li>{{ t('docs.pagesPanel.li1') }}</li>
+            <LandingTranslation
+              keypath="docs.pagesPanel.li2"
+              tag="li"
+            >
+              <template #shift><code>Shift</code></template>
+              <template #cmdCtrl><code>Cmd/Ctrl</code></template>
+            </LandingTranslation>
+            <li>{{ t('docs.pagesPanel.li3') }}</li>
+            <li>{{ t('docs.pagesPanel.li4') }}</li>
+            <li>{{ t('docs.pagesPanel.li5') }}</li>
+            <li>{{ t('docs.pagesPanel.li6') }}</li>
           </ul>
         </section>
 
@@ -468,6 +490,10 @@ const bookmarks = computed(() => [
   {
     id: 'workspace-overview',
     title: t('docs.bookmarks.workspaceOverview'),
+  },
+  {
+    id: 'pages-panel',
+    title: t('docs.bookmarks.pagesPanel'),
   },
   {
     id: 'unsigned-installation',
