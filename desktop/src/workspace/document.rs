@@ -1292,9 +1292,10 @@ impl SharedDocument {
         {
             return;
         }
+        let had_changes = self.has_open_note();
         let added = self.notes.replace_tab(tab, notes);
         self.persist_drafts(cx);
-        if added {
+        if added || had_changes != self.has_open_note() {
             cx.notify();
         }
     }
@@ -1549,6 +1550,11 @@ impl SharedDocument {
             || self.review.pending().is_some()
             || self.has_open_note()
             || self.placed_pictures().next().is_some()
+    }
+
+    /// Even when Save has nothing to write, an unconfirmed change cannot be called saved.
+    pub fn shows_unsaved(&self) -> bool {
+        self.unsaved() || self.edits.as_ref().is_some_and(PilotEdit::uncertain)
     }
 
     /// PDF edits and review drafts share one directory. Never retire it for a
