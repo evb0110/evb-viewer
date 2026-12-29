@@ -841,7 +841,6 @@ mod tests {
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let frame = HeldFrame {
                 document_id: viewer.document.as_ref().unwrap().id,
-                view: None,
                 zoom: 1.0,
                 scale_factor: 1.0,
                 origin: (0.0, 0.0),
