@@ -83,7 +83,6 @@ export interface IPageOpsHandlersDeps {
         pageIdentityDelta?: IPageIdentityDelta;
         beforePageIdentityMap?: () => (() => void) | undefined;
     }) => Promise<IPdfSourceJob | null>;
-    clearOcrCache: (path: TDocumentRef) => void;
     resetSearchCache: () => void;
     ensureWorkingCopyFreshForRead?: () => Promise<boolean>;
     runWithDocumentOperationLease?: <T>(kind: TDocumentOperationKind, operation: () => Promise<T>) => Promise<T>;
@@ -106,7 +105,6 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
         ensureHistoryBaselineForMutation,
         saveAnnotationsForPageMutation,
         reloadWorkingCopyIntoHistory,
-        clearOcrCache,
         resetSearchCache,
         ensureWorkingCopyFreshForRead,
         runWithDocumentOperationLease,
@@ -188,7 +186,6 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
             }
             return job !== null;
         },
-        clearOcrCache,
         resetSearchCache,
         ...(ensureWorkingCopyFreshForRead !== undefined ? { ensureWorkingCopyFreshForRead } : {}),
         ...(runWithDocumentOperationLease !== undefined ? { runWithDocumentOperationLease } : {}),

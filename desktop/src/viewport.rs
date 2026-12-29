@@ -609,7 +609,7 @@ impl Opened {
                 };
                 (None, pages, viewport_pages, catalog, session)
             };
-            grant.accept_reader()?;
+            grant.recheck()?;
             let reader = readers.register(
                 grant.clone(),
                 revision.clone(),
@@ -627,7 +627,7 @@ impl Opened {
         let file = matches!(source, Source::Pdf(_))
             .then(|| OpenedFile::open(&path))
             .flatten();
-        grant.accept_reader()?;
+        grant.recheck()?;
         Ok(Self {
             grant,
             lease,
@@ -920,8 +920,6 @@ pub struct Viewer {
     /// `window.drop_image`.
     retired_stand_ins: Vec<Arc<RenderImage>>,
     owner_window: gpui::AnyWindowHandle,
-    /// Keep painted originals until the reader, preview and worker all let go.
-    painted_scan_originals: std::collections::HashMap<gpui::ImageId, Arc<RenderImage>>,
     #[cfg(test)]
     pub(super) dropped_image_ptrs: Vec<usize>,
     multiplied: annotations::Multiplied,
@@ -969,10 +967,10 @@ pub struct Viewer {
     zoom_timer: Option<Task<()>>,
     /// Zoom began without a complete old frame: suppress stretched stand-ins until sharp rows arrive.
     zoom_waiting_sharp: bool,
-    /// Last zoom target rolled back for memory limits so Retry can ask again.
-    failed_zoom: Option<FailedZoom>,
     /// The page area in the frame on screen, which a pinch must be over.
     page_hitbox: Option<Hitbox>,
+    /// The cursor last shown over the page. It stays until the page under a still mouse is read.
+    page_cursor: Cell<Option<gpui::CursorStyle>>,
     entry: page_entry::PageEntry,
     log: Option<Rc<crate::workspace::session::Trace>>,
     observations: interactions::Observations,
@@ -1093,26 +1091,6 @@ enum HoldKind {
     Zoom(HeldBefore),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FailedZoomReason {
-    Watchdog,
-    Memory,
-}
-
-type FailedKey = (
-    ((u64, u64), usize, (usize, usize)),
-    (Zoom, (f64, f64), f32),
-    (u16, layout::ViewMode, bool, bool),
-);
-
-#[derive(Clone, Copy)]
-struct FailedZoom {
-    key: FailedKey,
-    target: Zoom,
-    focus: (f64, f64),
-    reason: FailedZoomReason,
-}
-
 struct PageTurnHold {
     frame: HeldFrame,
     kind: HoldKind,
@@ -1179,22 +1157,8 @@ const SHARPEN_FADE: Duration = Duration::from_millis(120);
 type StretchedImages = Vec<(Bounds<Pixels>, Arc<RenderImage>)>;
 
 #[derive(Clone)]
-struct HeldView {
-    document_id: u64,
-    page: usize,
-    zoom: Zoom,
-    zoom_scale: f64,
-    geometry: Arc<Geometry>,
-    scroll: Scroll,
-    rotation: u16,
-    continuous: bool,
-    view_mode: layout::ViewMode,
-}
-
-#[derive(Clone)]
 struct HeldFrame {
     document_id: u64,
-    view: Option<HeldView>,
     zoom: f32,
     scale_factor: f32,
     origin: (f32, f32),
@@ -1270,7 +1234,6 @@ impl Viewer {
             closing: Vec::new(),
             retired_stand_ins: Vec::new(),
             owner_window: window.window_handle(),
-            painted_scan_originals: std::collections::HashMap::new(),
             #[cfg(test)]
             dropped_image_ptrs: Vec::new(),
             multiplied: Default::default(),
@@ -1302,8 +1265,8 @@ impl Viewer {
             zoom_settles: None,
             zoom_timer: None,
             zoom_waiting_sharp: false,
-            failed_zoom: None,
             page_hitbox: None,
+            page_cursor: Cell::new(None),
             entry: Default::default(),
             log,
             observations: Default::default(),
@@ -1443,8 +1406,7 @@ impl Viewer {
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
             self.rail.cancel_drag();
-            let _ = self.scan_clear_loading_original();
-            let _ = self.scan.clear_caches(false, |_| false);
+            self.scan.demand.clear();
         }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
@@ -1463,9 +1425,7 @@ impl Viewer {
         let document = self.document.as_ref()?;
         let shared = self.shared().map(|s| s.read(cx));
         let document_key = shared.as_ref().map_or(document.id, |s| s.key);
-        let mutating = shared
-            .as_ref()
-            .is_some_and(|s| s.saving || s.paging || s.correcting || s.ocr.active());
+        let mutating = shared.as_ref().is_some_and(|s| s.busy());
         Some(TaskManagerDocInfo {
             document_key,
             name: document.name.clone(),
@@ -1525,17 +1485,10 @@ impl Viewer {
         freed
     }
 
-    fn drain_unused_scan_originals(&mut self) -> impl Iterator<Item = Arc<RenderImage>> + '_ {
-        self.painted_scan_originals
-            .extract_if(|_, image| Arc::strong_count(image) == 1)
-            .map(|(_, image)| image)
-    }
-
     // A detached tab will never paint in this window again. GPUI defers removal
     // of any atlas entry still used by the window's current frame.
     fn retire_tab_images(&mut self, cx: &mut gpui::App) {
-        let mut images = std::mem::take(&mut self.retired_stand_ins);
-        images.extend(self.painted_scan_originals.drain().map(|(_, image)| image));
+        let images = std::mem::take(&mut self.retired_stand_ins);
         self.drop_on_owner_window(images, cx);
     }
 
@@ -1569,7 +1522,6 @@ impl Viewer {
                 retired.extend(h.frame.images.into_iter().map(|(_, i)| i));
             }
             (self.zoom_settles, self.zoom_timer, self.zoom_waiting_sharp) = (None, None, false);
-            freed = freed.saturating_add(self.scan_clear_loading_original());
         }
         self.rail.stretched.clear();
         retired.extend(self.rail.stretched.left.drain(..).map(|(_, i)| i));
@@ -1588,9 +1540,7 @@ impl Viewer {
             retired.append(&mut doc.dropped_stand_ins);
             (doc._preview_warm_task, doc.base_retry_task) = (None, None);
             if keeps_visible {
-                retired.extend(doc.tiles.release_non_visible(&mut self.ledger, |image| {
-                    self.scan.holds_loading_original(image)
-                }));
+                retired.extend(doc.tiles.release_non_visible(&mut self.ledger, |_| false));
                 let mut kept = doc.tiles.viewport_plan().to_vec();
                 kept.extend(doc.tiles.base_plan().iter().cloned());
                 doc.session.plan(&kept, None);
@@ -1612,21 +1562,10 @@ impl Viewer {
                 .saturating_add(before.saturating_sub(self.ledger.used()))
                 .saturating_add(Self::clear_document_preview_caches(doc));
         }
-        freed = freed.saturating_add(self.scan.clear_caches(keeps_visible, |id| {
-            self.painted_scan_originals.contains_key(&id)
-        }));
         retired.append(&mut self.retired_stand_ins);
         let mut seen = std::collections::HashSet::with_capacity(retired.len());
         retired.retain(|img| seen.insert(Arc::as_ptr(img) as usize));
         retired.retain(|img| Arc::strong_count(img) == 1 && !self.holds_picture(img));
-        // A borrowed reader tile already contributed its lease to the ledger delta.
-        for image in self.drain_unused_scan_originals() {
-            if !seen.contains(&(Arc::as_ptr(&image) as usize)) {
-                freed =
-                    freed.saturating_add(image.as_bytes(0).map_or(0, |bytes| bytes.len() as u64));
-            }
-            retired.push(image);
-        }
         (freed, retired)
     }
 
@@ -1797,7 +1736,7 @@ impl Viewer {
                 {
                     return Err(Error::new("revision", "The working revision changed"));
                 }
-                opened.grant.accept_reader()?;
+                opened.grant.recheck()?;
             }
             Ok(Some(opened))
         });
@@ -2824,22 +2763,12 @@ impl Viewer {
                 || (self.zoom_hold_before().is_some() && self.row() != row_before)
         };
         (self.geometry, self.resize_anchor) = (Some(geometry), None);
-        self.sync_failed_zoom();
         if !reversible || turned {
             self.hold_picture(HoldKind::Turn(false));
         } else {
             self.hold_zoom_or_wait(held_before);
         }
         self.rested = false;
-    }
-
-    fn displayed_held_view(&self) -> Option<&HeldView> {
-        let doc = self.document.as_ref()?;
-        self.page_turn_hold
-            .as_ref()
-            .filter(|h| h.interactive())
-            .and_then(|h| h.frame.view.as_ref())
-            .filter(|v| v.document_id == doc.id)
     }
 
     fn zoom_hold_before(&self) -> Option<&HeldBefore> {
@@ -2961,7 +2890,6 @@ impl Viewer {
     }
 
     fn clear_page_turn_hold(&mut self) {
-        self.clear_failed_zoom();
         (self.zoom_settles, self.zoom_timer, self.zoom_waiting_sharp) = (None, None, false);
         self.drop_held_frame();
     }
@@ -2978,7 +2906,6 @@ impl Viewer {
         self.page_turn_hold.as_ref().is_some_and(in_hold)
             || self.rail.stretched.holds(image)
             || self.scan.rail.stretched.holds(image)
-            || self.scan.holds_loading_original(image)
     }
 
     fn end_page_turn_hold(&mut self, cancelled: bool) {
@@ -3034,60 +2961,14 @@ impl Viewer {
         });
     }
 
-    fn failed_key(&self) -> Option<FailedKey> {
-        let d = self.document.as_ref()?;
-        let g = (self.zoom, self.viewport, self.scale_factor);
-        let m = (
-            self.rotation,
-            self.view_mode,
-            self.continuous,
-            self.equalize_widths,
-        );
-        Some((((d.id, d.pages_generation), self.page, self.row()), g, m))
-    }
-
-    fn clear_failed_zoom(&mut self) {
-        let Some(f) = self.failed_zoom.take() else {
-            return;
-        };
-        if f.reason == FailedZoomReason::Watchdog {
-            (self.health.problem, self.health.recovered) = (None, false);
-        } else if self.editor.feedback_state().map(|n| n.key()) == Some("zoom.memoryLimited") {
-            self.editor.feedback_key("");
-        }
-    }
-
-    fn sync_failed_zoom(&mut self) -> Option<FailedZoomReason> {
-        let f = self.failed_zoom?;
-        if self.failed_key() == Some(f.key) {
-            return Some(f.reason);
-        }
-        self.clear_failed_zoom();
-        None
-    }
-
-    fn record_failed_zoom(&mut self, target: Zoom, focus: (f64, f64), reason: FailedZoomReason) {
-        self.clear_failed_zoom();
-        if let Some(key) = self.failed_key() {
-            self.failed_zoom = Some(FailedZoom {
-                key,
-                target,
-                focus,
-                reason,
-            });
-        }
-    }
-
-    fn take_failed_zoom(&mut self, only: Option<FailedZoomReason>) -> Option<(Zoom, (f64, f64))> {
-        let r = self.sync_failed_zoom()?;
-        let f = self.failed_zoom.filter(|_| only.is_none_or(|w| r == w))?;
-        self.clear_failed_zoom();
-        Some((f.target, f.focus))
-    }
-
     fn zoom_to(&mut self, zoom: Zoom, focus: (f64, f64)) {
         self.editor.note_tooltip.dismiss_on_viewport_change();
-        self.clear_failed_zoom();
+        if matches!(
+            self.editor.feedback_state().map(|n| n.key()),
+            Some("zoom.memoryLimited" | "errors.file.renderFailedDescription")
+        ) {
+            self.editor.feedback_key("");
+        }
         (self.zoom_settles, self.zoom_timer) = (None, None);
         match (zoom, self.geometry.clone()) {
             (Zoom::Manual(_), Some(current)) => {
@@ -3166,7 +3047,6 @@ impl Viewer {
         let Some(before) = self.zoom_hold_before().cloned() else {
             return false;
         };
-        let target = self.zoom;
         let hold = self.page_turn_hold.take().expect("checked");
         (self.zoom_settles, self.zoom_timer, self.zoom_waiting_sharp) = (None, None, false);
         self.set_current_page(before.page);
@@ -3200,20 +3080,12 @@ impl Viewer {
         }
         self.retire_unowned(hold.frame.images);
         if memory_limited {
-            self.record_failed_zoom(target, before.focus, FailedZoomReason::Memory);
             self.editor.feedback_key("zoom.memoryLimited");
             if let Some(cx) = cx {
                 cx.notify();
             }
         }
         true
-    }
-
-    pub(in crate::viewport) fn retry_failed_zoom(&mut self, cx: &mut Context<Self>) {
-        if let Some((zoom, focus)) = self.take_failed_zoom(None) {
-            self.zoom_to(zoom, focus);
-            cx.notify();
-        }
     }
 
     fn centre(&self) -> (f64, f64) {
@@ -3272,7 +3144,6 @@ impl Viewer {
     }
 
     fn land(&mut self, page: usize, place: impl FnOnce(&mut Self)) {
-        self.clear_failed_zoom();
         let previous = self.page;
         self.set_current_page(page);
         place(self);
@@ -3918,12 +3789,14 @@ impl Viewer {
         if self.scan_focused(window) {
             return;
         }
-        // Keys in the text review are its own (A25).
+        // Keys in the text review are its own (A25), except PageDown/PageUp outside a text field.
         if self.review_key(event, window, cx) {
             cx.stop_propagation();
             return;
         }
-        if self.review_focused(window, cx) {
+        let review_page_key = self.review_accepts_page_turn(window, cx)
+            && matches!(event.keystroke.key.as_str(), "pagedown" | "pageup");
+        if self.review_focused(window, cx) && !review_page_key {
             return;
         }
         // Only the reading surface turns a page with Space. GPUI turns
@@ -3950,7 +3823,9 @@ impl Viewer {
                 && !self.is_task_manager_page()
                 && !modifiers.modified()
                 && !event.prefer_character_input
-                && (in_list || self.controls.toolbar_focus.contains_focused(window, cx))
+                && (in_list
+                    || self.controls.toolbar_focus.contains_focused(window, cx)
+                    || review_page_key)
             {
                 let key = event.keystroke.key.as_str();
                 match key {
@@ -4181,7 +4056,6 @@ impl Viewer {
         if self.continuous {
             self.set_current_page(self.indicated_page(&geometry, self.scroll));
         }
-        self.sync_failed_zoom();
         geometry
     }
 
@@ -5001,11 +4875,20 @@ impl Viewer {
         {
             return;
         }
-        if self
-            .planned
-            .iter()
-            .any(|key| key.appearance != document.appearance_on(key.page))
-        {
+        if self.planned.iter().any(|key| {
+            if self
+                .scan
+                .result
+                .as_ref()
+                .is_some_and(|r| r.id == key.document)
+            {
+                return false;
+            }
+            let current = key.document == document.id
+                || (key.document == scan::media_id(document.id)
+                    && self.scan.media.is_some_and(|(page, _)| page == key.page));
+            !current || key.appearance != document.appearance_on(key.page)
+        }) {
             // A reply for the old plan raced an edit. Prepare the next frame first.
             return;
         }
@@ -5022,6 +4905,8 @@ impl Viewer {
         let mut failed = None;
         let mut retry_base = false;
         let max_in_flight = asks.pages;
+        let result = self.scan.result.as_ref();
+        let media = self.scan.media;
         let send_tile =
             |document: &mut Document, key: TileKey, next_id: u64| -> Result<bool, String> {
                 let optional = document.tiles.is_base(&key);
@@ -5037,18 +4922,23 @@ impl Viewer {
                     }
                     .map_err(|error| error.to_string());
                 };
-                let Some(page) = document.pages.get(key.page as usize - 1) else {
+                let output = result.filter(|r| r.id == key.document);
+                let pages = output.map_or(&document.pages, |r| &r.pages);
+                let Some(page) = pages.get(key.page as usize - 1) else {
                     return Err("A tile requests an absent page".to_string());
                 };
+                let view_box = media
+                    .filter(|_| key.document == scan::media_id(document.id))
+                    .map_or(page.view_box, |(_, view)| view);
                 let (mut matrix, _, _) = page_transform(
-                    page.view_box,
+                    view_box,
                     page.user_unit,
                     f64::from_bits(key.scale),
                     key.rotation,
                 );
                 matrix[4] -= f64::from(key.rect[0]);
                 matrix[5] -= f64::from(key.rect[1]);
-                let request = TileRequest {
+                let mut request = TileRequest {
                     generation: next_id,
                     page: key.page,
                     matrix,
@@ -5063,6 +4953,14 @@ impl Viewer {
                         .map_or(slice, |(edited, _)| edited)
                         .clone(),
                 };
+                if let Some(result) = output {
+                    request.slice = json!({"intent": "display"});
+                    return result
+                        .session
+                        .render(key, request, Vec::new())
+                        .map(|_| true)
+                        .map_err(|error| error.to_string());
+                }
                 if optional {
                     document
                         .session
@@ -5587,122 +5485,68 @@ impl Viewer {
                 }
                 continue;
             }
-            let already_sharp = summary.has_painted_same_raster;
-            if suppress_missing && !already_sharp {
-                frame.missing += page_keys.len();
-                frame.suppressed_pages.push(page.page);
-                continue;
-            }
-            let damaged = document.tiles.damaged(&probe) || damaged_pictures.contains(&probe.page);
-            enum Resolved {
-                Complete(Vec<(TileKey, Arc<RenderImage>)>),
-                StandIns(Vec<(TileKey, Arc<RenderImage>)>),
-                Shell,
-            }
-            let resolved = match document
-                .tiles
-                .reveal_page_with_summary(&probe, &page_keys, &summary)
-            {
-                PageReveal::Complete(sharp) => Resolved::Complete(
-                    sharp
-                        .into_iter()
-                        .map(|(k, img)| (k.clone(), img.clone()))
-                        .collect(),
-                ),
-                PageReveal::StandIns(stand_ins) => {
-                    if suppress_missing {
-                        frame.missing += page_keys.len();
-                        frame.suppressed_pages.push(page.page);
-                        continue;
-                    }
-                    if self.zoom_waiting_sharp
-                        && stand_ins.iter().any(|(k, _)| !k.same_raster(&probe))
-                    {
-                        Resolved::Shell
-                    } else {
-                        Resolved::StandIns(
-                            stand_ins
-                                .into_iter()
-                                .map(|(k, i)| (k.clone(), i.clone()))
-                                .collect(),
-                        )
-                    }
+            let mut settled = false;
+            let mut partial = false;
+            match document.tiles.reveal_page_with_summary(
+                &probe,
+                &page_keys,
+                &summary,
+                suppress_missing,
+                self.zoom_waiting_sharp,
+            ) {
+                PageReveal::Suppressed => {
+                    frame.missing += page_keys.len();
+                    frame.suppressed_pages.push(page.page);
+                    continue;
                 }
-                PageReveal::Shell => {
-                    if suppress_missing {
-                        frame.missing += page_keys.len();
-                        frame.suppressed_pages.push(page.page);
-                        continue;
-                    }
-                    Resolved::Shell
-                }
-            };
-            match resolved {
-                Resolved::Complete(sharp) => {
+                PageReveal::Complete(sharp) => {
                     frame.missing += page_keys.len() - sharp.len();
-                    if !already_sharp && !sharp.is_empty() {
-                        document.tiles.counts.partial_visible_tile_frames += 1;
-                    }
+                    partial = !summary.has_painted_same_raster && !sharp.is_empty();
                     if count_rows {
                         frame.counts.painted_rows += summary.ready_rows;
                     }
-                    if damaged {
-                        frame.damaged.push((probe.page, page_bounds));
-                    }
-                    if sharp.iter().any(|(key, _)| key.revision == probe.revision) {
-                        document.page_settled(probe.page, generation);
-                    }
                     let mut painted_rects = Vec::with_capacity(sharp.len());
                     for (key, image) in sharp {
+                        settled = settled || key.revision == probe.revision;
                         let [tx, ty, tw, th] = key.rect.map(f64::from);
                         let rect = to_logical(x + tx, y + ty, tw, th);
                         painted_rects.push(rect);
-                        frame.images.push((rect, image, Some(key)));
+                        frame.images.push((rect, image.clone(), Some(key.clone())));
                     }
                     merge_painted_rects(&mut painted_rects);
                     frame.painted_clips.push((page.page, painted_rects));
                 }
-                Resolved::StandIns(stand_ins) => {
+                PageReveal::StandIns(stand_ins) => {
                     frame.missing += page_keys.len();
-                    if damaged {
-                        frame.damaged.push((probe.page, page_bounds));
-                    }
-                    if stand_ins
-                        .iter()
-                        .any(|(key, _)| key.revision == probe.revision)
-                    {
-                        document.page_settled(probe.page, generation);
-                    }
                     for (key, image) in stand_ins {
+                        settled = settled || key.revision == probe.revision;
                         let delta_rot = (360 + page.rotation - key.rotation) % 360;
                         let (rect, (rw, rh)) = tiles::rotate_rect(key.rect, key.raster, delta_rot);
                         let sx = f64::from(page.raster.0) / f64::from(rw.max(1));
                         let sy = f64::from(page.raster.1) / f64::from(rh.max(1));
                         let [tx, ty, tw, th] = rect.map(f64::from);
                         let painted_image = if delta_rot == 0 {
-                            image
+                            image.clone()
                         } else {
                             let cache_key = (key.clone(), delta_rot);
                             document
                                 .rotated_stand_ins
                                 .entry(cache_key)
                                 .or_insert_with(|| {
-                                    rotate_render_image(&image, delta_rot).unwrap_or(image)
+                                    rotate_render_image(image, delta_rot)
+                                        .unwrap_or_else(|| image.clone())
                                 })
                                 .clone()
                         };
                         frame.images.push((
                             to_logical(x + tx * sx, y + ty * sy, tw * sx, th * sy),
                             painted_image,
-                            Some(key),
+                            Some(key.clone()),
                         ));
                     }
                 }
-                Resolved::Shell => {
+                PageReveal::Shell => {
                     frame.missing += page_keys.len();
-                    if damaged {
-                        frame.damaged.push((probe.page, page_bounds));
-                    }
                     let label: gpui::SharedString = document
                         .labels
                         .label(page.page)
@@ -5711,22 +5555,20 @@ impl Viewer {
                     frame.shell_labels.push((page_bounds, label));
                 }
             }
+            if document.tiles.damaged(&probe) || damaged_pictures.contains(&probe.page) {
+                frame.damaged.push((probe.page, page_bounds));
+            }
+            if partial {
+                document.tiles.counts.partial_visible_tile_frames += 1;
+            }
+            if settled {
+                document.page_settled(probe.page, generation);
+            }
         }
         if all_complete && !pressed {
             self.zoom_waiting_sharp = false;
             self.last_complete_frame = (!frame.images.is_empty()).then(|| HeldFrame {
                 document_id: doc_id,
-                view: self.geometry.clone().map(|geometry| HeldView {
-                    document_id: doc_id,
-                    page: self.page,
-                    zoom: self.zoom,
-                    zoom_scale: self.scale(self.viewport),
-                    geometry,
-                    scroll: self.scroll,
-                    rotation: self.rotation,
-                    continuous: self.continuous,
-                    view_mode: self.view_mode,
-                }),
                 zoom: frame.zoom,
                 scale_factor,
                 origin: self.origin,
@@ -5796,15 +5638,7 @@ impl Viewer {
         for tiles in &mut self.closing {
             dropped.extend(tiles.frame_painted(&mut self.ledger));
         }
-        for image in &dropped {
-            if self.scan.holds_loading_original(image) {
-                self.scan_note_painted_original(image);
-            }
-        }
-        dropped.retain(|image| {
-            !self.holds_picture(image) && !self.painted_scan_originals.contains_key(&image.id)
-        });
-        dropped.extend(self.drain_unused_scan_originals());
+        dropped.retain(|image| !self.holds_picture(image));
         let had_closing = !self.closing.is_empty();
         self.closing.retain(|tiles| tiles.draining() > 0);
         if had_closing && self.closing.is_empty() {
@@ -6278,10 +6112,7 @@ impl Viewer {
     }
 
     pub(crate) fn tab_busy_active(&self, cx: &gpui::App) -> bool {
-        self.shared().is_some_and(|shared| {
-            let doc = shared.read(cx);
-            doc.saving || doc.paging || doc.correcting || doc.ocr.active()
-        })
+        self.shared().is_some_and(|shared| shared.read(cx).busy())
     }
 
     pub(crate) fn tab_busy_shown(&self, cx: &gpui::App) -> bool {
@@ -6798,6 +6629,7 @@ impl Render for Viewer {
                         let painted_annotations = {
                             let viewer = entity.read(cx);
                             if let Some(document) = &viewer.document {
+                                viewer.text_pointer(window, &entity, frame.held, cx);
                                 if frame.held {
                                     if let Some(hold) = viewer
                                         .page_turn_hold
@@ -6825,7 +6657,6 @@ impl Render for Viewer {
                                     viewer.with_search_marks(cx, |marks| {
                                         document.text.paint(window, marks);
                                     });
-                                    viewer.text_pointer(window, &entity, cx);
                                     painted
                                 }
                             } else {
@@ -7401,11 +7232,6 @@ impl Viewer {
     #[cfg(test)]
     pub(crate) fn has_page_turn_hold_for_test(&self) -> bool {
         self.page_turn_hold.is_some()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn holds_scan_loading_original_for_test(&self, image: &Arc<RenderImage>) -> bool {
-        self.scan.holds_loading_original(image) && self.holds_picture(image)
     }
 
     #[cfg(test)]
@@ -11271,7 +11097,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn zoom_memory_limit_keeps_old_sharp_zoom_notifies_and_retries(cx: &mut gpui::TestAppContext) {
+    fn zoom_memory_limit_keeps_old_sharp_zoom_until_the_next_zoom(cx: &mut gpui::TestAppContext) {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let mut generation = 1;
@@ -11308,7 +11134,7 @@ mod tests {
                 .saturating_sub(viewer.ledger.used() + 1024);
             let hog = other_window.reserve_required(hog_bytes);
 
-            // Zooming to 4.0x cannot coexist -> rolls back to sharp 1.0x, notifies, stores Retry.
+            // Zooming to 4.0x cannot coexist -> rolls back to sharp 1.0x, and notifies.
             viewer.zoom_to(Zoom::Manual(4.0), viewer.centre());
             let rolled = viewer.prepare(bounds, 2.0, false, cx);
             assert_eq!(viewer.zoom, Zoom::Manual(1.0));
@@ -11318,17 +11144,11 @@ mod tests {
                 viewer.editor.feedback_state().map(|n| n.key()),
                 Some("zoom.memoryLimited")
             );
-            assert_eq!(
-                viewer.failed_zoom.map(|f| f.target),
-                Some(Zoom::Manual(4.0))
-            );
-
-            // Once the other window releases its memory, Retry succeeds and switches cleanly.
+            // Zoom again once the other window releases its memory.
             other_window.release(hog);
             drop(other_window);
-            viewer.retry_failed_zoom(cx);
+            viewer.zoom_to(Zoom::Manual(4.0), viewer.centre());
             assert_eq!(viewer.zoom, Zoom::Manual(4.0));
-            assert!(viewer.failed_zoom.is_none());
             assert!(viewer.editor.feedback_state().is_none());
             let during = viewer.prepare(bounds, 2.0, false, cx);
             assert_eq!(shown(&during), old_1x);
@@ -12212,10 +12032,6 @@ mod tests {
                 layout::ViewMode::Facing,
                 "full memory pool must not roll back a Facing layout switch"
             );
-            assert!(
-                viewer.failed_zoom.is_none(),
-                "layout switch must not record a zoom-only Retry on memory pressure"
-            );
             assert!(!viewer.restore_zoom_hold(true, Some(cx)));
             assert_eq!(viewer.view_mode, layout::ViewMode::Facing);
 
@@ -12233,7 +12049,7 @@ mod tests {
             assert_eq!(viewer.view_mode, layout::ViewMode::Facing);
             assert!(!facing_frame.images.is_empty());
 
-            // 2. Switch continuous -> paged under a full memory pool: bounded Turn(false), no failed_zoom.
+            // 2. Switch continuous -> paged under a full memory pool: bounded Turn(false).
             let hog_bytes2 = pool
                 .policy()
                 .pool_bytes()
@@ -12253,7 +12069,6 @@ mod tests {
             );
             let _ = viewer.prepare(bounds, 2.0, false, cx);
             assert!(!viewer.continuous);
-            assert!(viewer.failed_zoom.is_none());
 
             other.release(hog2);
             let _ = viewer.prepare(bounds, 2.0, false, cx);
@@ -13583,7 +13398,6 @@ mod tests {
             let doc_id = viewer.document.as_ref().unwrap().id;
             viewer.last_complete_frame = Some(HeldFrame {
                 document_id: doc_id,
-                view: None,
                 zoom: 1.0,
                 scale_factor: 1.0,
                 origin: (0.0, 0.0),
@@ -13602,7 +13416,6 @@ mod tests {
             viewer.clear_page_turn_hold();
             viewer.last_complete_frame = Some(HeldFrame {
                 document_id: doc_id,
-                view: None,
                 zoom: 1.0,
                 scale_factor: 1.0,
                 origin: (0.0, 0.0),
@@ -13687,32 +13500,13 @@ mod tests {
             assert!(viewer.search_loading.is_shown());
         });
 
-        // 3. Scan preview loading stays hidden before 300ms and never renders a second ProgressBar under the spinner.
+        // Scan opens the ordinary source reader immediately.
         let (_dir, view, cx) = tab::tests::editable_tab("class2-scan-loading", cx);
         cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.toggle_scan(window, cx);
-            });
+            view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx));
             window.draw(cx).clear(cx);
         });
-        assert!(
-            cx.debug_bounds("scan-preview-loading").is_none(),
-            "scan preview loading must stay plain before 300ms"
-        );
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer
-                    .scan
-                    .preview
-                    .force_waiting_elapsed_for_test(LOADING_REVEAL_DELAY);
-                cx.notify();
-            });
-            window.draw(cx).clear(cx);
-        });
-        assert!(
-            cx.debug_bounds("scan-preview-loading-progress").is_none(),
-            "scan preview loading must not draw a second ProgressBar under the spinner"
-        );
+        assert!(cx.debug_bounds("scan-original").is_some());
     }
 
     #[gpui::test]

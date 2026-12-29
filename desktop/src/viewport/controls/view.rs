@@ -1,6 +1,5 @@
 //! The command snapshot is shared by buttons, the compact menu and the
 //! keyboard. Labels and enabled states are projected on every render.
-use super::super::FailedZoomReason;
 use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
 use crate::bounded_json::shown;
@@ -731,9 +730,7 @@ impl Viewer {
         cx: &App,
     ) -> Option<gpui::Bounds<gpui::Pixels>> {
         if self.scan_open() {
-            return self
-                .button_bounds("scan-split-view")
-                .or_else(|| self.button_bounds("menu"));
+            return self.button_bounds("menu");
         }
         let toolbar = self.toolbar_state(
             crate::ui::content_size(window).width,
@@ -3137,19 +3134,6 @@ impl Viewer {
                     },
                 ));
         }
-        if notice_key == Some("zoom.memoryLimited")
-            && self
-                .failed_zoom
-                .is_some_and(|f| f.reason == FailedZoomReason::Memory)
-        {
-            let retry_viewer = weak.clone();
-            item = item.lifetime(ToastLifetime::Persistent).action(
-                ToastAction::new("zoom-retry", text(cx, "common.retry"), move |_, cx| {
-                    let _ = retry_viewer.update(cx, |viewer, cx| viewer.retry_failed_zoom(cx));
-                })
-                .primary(),
-            );
-        }
         if item.tone == ToastTone::Error && self.missed_reopen(cx) {
             let retry_viewer = weak.clone();
             item = item.lifetime(ToastLifetime::Persistent).action(
@@ -3164,14 +3148,12 @@ impl Viewer {
         Some(
             item.on_dismiss(move |_, cx| {
                 let _ = dismiss_viewer.update(cx, |viewer, cx| {
-                    let _ = viewer.take_failed_zoom(Some(FailedZoomReason::Memory));
                     viewer.editor.feedback_key("");
                     cx.notify();
                 });
             })
             .on_expire(move |cx| {
                 let _ = expire_viewer.update(cx, |viewer, cx| {
-                    let _ = viewer.take_failed_zoom(Some(FailedZoomReason::Memory));
                     viewer.editor.feedback_key("");
                     cx.notify();
                 });
@@ -4452,14 +4434,22 @@ impl Viewer {
             | Panel::StopOcr(_) => {
                 // Cancel and one answer that cannot be taken back.
                 let clear = matches!(dialog.panel, Panel::ClearRecent | Panel::AgentSave(_));
-                let without_save = match &dialog.panel {
-                    Panel::StopOcr(_) => true,
-                    Panel::ConfirmClose { changes, .. } => changes.without_save(),
-                    _ => false,
-                };
+                let recognition = matches!(
+                    &dialog.panel,
+                    Panel::ConfirmClose {
+                        save: super::CloseSave::Recognition,
+                        ..
+                    }
+                );
+                let without_save = recognition
+                    || match &dialog.panel {
+                        Panel::StopOcr(_) => true,
+                        Panel::ConfirmClose { changes, .. } => changes.without_save(),
+                        _ => false,
+                    };
                 let (title, description, rows) = match &dialog.panel {
-                    Panel::StopOcr(question) => {
-                        let (t, d) = self.stop_ocr_copy(question, cx);
+                    Panel::StopOcr(_) => {
+                        let (t, d) = self.stop_ocr_copy(cx);
                         (
                             t,
                             d,
@@ -4479,7 +4469,7 @@ impl Viewer {
                             let (title, description) = self.confirm_close_copy(*scope, cx);
                             let mut rows = vec![text(cx, "common.cancel")];
                             match save {
-                                super::CloseSave::Current => {
+                                super::CloseSave::Current | super::CloseSave::Recognition => {
                                     rows.push(text(cx, "status.saveChanges"))
                                 }
                                 super::CloseSave::Copy { original } => {
@@ -4503,10 +4493,14 @@ impl Viewer {
                             (
                                 title,
                                 description,
-                                vec![
-                                    text(cx, "tabs.keepJobRunning"),
-                                    text(cx, "tabs.closeAndStopJob"),
-                                ],
+                                if recognition {
+                                    vec![text(cx, "ocr.keepOpen"), text(cx, "ocr.saveNow")]
+                                } else {
+                                    vec![
+                                        text(cx, "tabs.keepJobRunning"),
+                                        text(cx, "tabs.closeAndStopJob"),
+                                    ]
+                                },
                             )
                         } else if changes.review.is_some() {
                             (
@@ -4576,6 +4570,9 @@ impl Viewer {
                 let last = rows.len() - 1;
                 for (index, label) in rows.into_iter().enumerate() {
                     let button = match (clear || without_save, index) {
+                        (true, 1) if recognition => {
+                            crate::ui::DialogButton::primary(label, row(index))
+                        }
                         (true, 0) => crate::ui::DialogButton::secondary(label, row(index)),
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
                         (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),

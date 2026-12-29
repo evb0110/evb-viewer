@@ -8,7 +8,7 @@ import * as v from 'valibot';
 import { checkStored, readProfile } from './claim';
 import { cloneProfile } from './cloneProfile';
 import { bytesOf } from './payloads';
-import { isTestBinary, readFixture, writeFixture, type TAdapter } from './runChild';
+import { isTestBinary, prepareLegacy, readFixture, writeFixture, type TAdapter } from './runChild';
 import { createSandbox, createWorkDir, REPO_ROOT, STORE, type TSandbox } from './sandbox';
 import { expectation, isWorkScenario, scenarioSchema, type TScenario } from './scenarios';
 import { diffSnapshots, snapshot } from './treeSnapshot';
@@ -17,8 +17,8 @@ import { canCancel, type TWorkScenario } from './work';
 
 interface IDirection {
     readonly label: string;
-    readonly writer?: TAdapter;
-    readonly reader?: TAdapter;
+    readonly writer: TAdapter;
+    readonly reader: TAdapter;
 }
 
 /** When the native app comes a minute after the last change of the user's file: to write the work, or to take it back. */
@@ -123,7 +123,7 @@ async function handBack(
     }
     const returned = await readFixture(clone, 'recover', writer);
     const back = await readStored(clone);
-    const older = typeof writer === 'object' && 'release' in writer;
+    const older = typeof writer === 'object' && 'release' in writer && writer.release === 'older';
     checkObservation(name, returned, back.files, { work: { readers: [claim.reader, returned.reader], cancelled, older } });
     const noted = checkTakenBack(stored, back, returned.reader);
     if (late !== 'return') {
@@ -234,20 +234,21 @@ export async function runRoundtrip(options: {
         ? v.parse(v.array(scenarioSchema), [...new Set(options.scenarios)])
         : scenarioSchema.options;
     const work = await createWorkDir(options.workDir);
-    const directions: IDirection[] = [{ label: 'legacy-control' }];
+    const legacy = await prepareLegacy(work);
+    const directions: IDirection[] = [{ label: 'legacy-control', reader: legacy, writer: legacy }];
     if (options.nativeStoreTests) {
         const adapter = { testBinary: resolve(options.nativeStoreTests) };
         directions.push(
-            { label: 'native-to-legacy', writer: adapter },
-            { label: 'legacy-to-native', reader: adapter },
-            { label: 'older-to-native', writer: { release: 'older' }, reader: adapter },
+            { label: 'native-to-legacy', reader: legacy, writer: adapter },
+            { label: 'legacy-to-native', writer: legacy, reader: adapter },
+            { label: 'older-to-native', writer: { ...legacy, release: 'older' }, reader: adapter },
         );
     }
     if (options.nativeWriter) {
-        directions.push({ label: 'native-to-legacy', writer: resolve(options.nativeWriter) });
+        directions.push({ label: 'native-to-legacy', reader: legacy, writer: resolve(options.nativeWriter) });
     }
     if (options.nativeReader) {
-        directions.push({ label: 'legacy-to-native', reader: resolve(options.nativeReader) });
+        directions.push({ label: 'legacy-to-native', writer: legacy, reader: resolve(options.nativeReader) });
     }
     const tasks: Array<{ direction: IDirection; scenario: TScenario; late: TLate | null; root: string }> = [];
     for (const direction of directions) {
@@ -275,7 +276,10 @@ export async function runRoundtrip(options: {
     };
     const runs: Array<Awaited<ReturnType<typeof runTask>>> = [];
     let nextTask = 0;
-    const workers = Math.max(1, Math.min(4, availableParallelism(), tasks.length));
+    // Every concurrent scenario launches its own app or Rust test process.
+    const booked = process.env.AGENT_ENV_BOOKED === '1' ? process.env.RUST_TEST_THREADS : undefined;
+    const slots = v.parse(v.fallback(v.pipe(v.number(), v.integer(), v.minValue(1)), 4), Number(booked));
+    const workers = Math.max(1, Math.min(4, slots, availableParallelism(), tasks.length));
     await Promise.all(
         Array.from({ length: workers }, async () => {
             for (;;) {

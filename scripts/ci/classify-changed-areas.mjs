@@ -288,7 +288,6 @@ const RELEASE_PACKAGING_VALIDATOR_PATTERNS = Object.freeze([
 const BUILD_AND_PACKAGING_PATTERNS = Object.freeze([
     'electron-builder.yml',
     'app/platform/browser-api/engine.worker.ts',
-    'app/platform/browser-api/rangePdf.worker.ts',
     'scripts/run-build-strict.mjs',
     'scripts/check-build-warnings.mjs',
     'scripts/build-warning-allowlist.json',
@@ -882,7 +881,7 @@ export function requireWorkflowGates(needs, event) {
                     failures.push(`${companion}: ${companionResult}`);
                 }
             }
-            for (const companion of ['desktop_native_windows_exe', 'desktop_engine_tests_windows']) {
+            for (const companion of ['desktop_native_parts', 'desktop_native_windows_exe', 'desktop_engine_tests_windows']) {
                 const companionResult = needs[companion]?.result ?? 'missing';
                 if (!(companionResult === 'success' || (companionResult === 'skipped' && !desktopCompleteRequired))) {
                     failures.push(`${companion}: ${companionResult}`);

@@ -40,9 +40,6 @@ pub enum Operation {
         selections: Vec<Selection>,
         coalesce: bool,
     },
-    Rotate {
-        rotations: Vec<Rotation>,
-    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -52,15 +49,6 @@ pub enum Operation {
 pub struct Selection {
     pub input: usize,
     pub range: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "bindings", ts(rename = "StructureRotation"))]
-pub struct Rotation {
-    pub degrees: u16,
-    pub range: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -110,9 +98,7 @@ pub fn execute_sources<S: ByteSource>(
         Operation::LosslessRewrite | Operation::OptimizeRewrite { .. } => {
             execute_rewrite_modern(operation, inputs, output)
         }
-        Operation::Rotate { .. } | Operation::Rewrite => {
-            execute_classic_indexed(operation, inputs, output)
-        }
+        Operation::Rewrite => execute_classic_indexed(operation, inputs, output),
         _ => execute_mutating(operation, inputs, output),
     }
 }
@@ -531,12 +517,8 @@ fn execute_classic_indexed<S: ByteSource>(
                 return Err(no_pages_error());
             }
             check_page_count_ceiling(pages.len())?;
-            let pages = pages.to_vec();
             let page_count = u32::try_from(pages.len())?;
             assert_plaintext_base(&pdf.document, "Cannot rewrite an encrypted PDF")?;
-            if let Operation::Rotate { rotations } = operation {
-                pages::rotate(&mut pdf.document, &pages, rotations)?;
-            }
             pdf.document.prune_objects();
             pdf.document.objects.retain(|_, obj| {
                 !matches!(obj.type_name(), Ok(b"XRef" | b"ObjStm" | b"Linearized"))
@@ -710,9 +692,6 @@ fn execute_mutating<S: ByteSource>(
     let page_count = u32::try_from(pages.len())?;
     assert_plaintext_base(&doc, "Cannot rewrite an encrypted PDF")?;
     let reals = write::spellings(&bytes, &doc)?;
-    if let Operation::Rotate { rotations } = operation {
-        pages::rotate(&mut doc, &pages, rotations)?;
-    }
     if !matches!(operation, Operation::ConformanceRepair) {
         doc.prune_objects();
     }
@@ -1549,7 +1528,7 @@ fn inflate(data: &[u8], output: &mut impl Write) -> Result<()> {
 
 #[cfg(all(test, not(target_family = "wasm")))]
 #[test]
-fn rotate_streams_without_eager_full_file_read() {
+fn rewrite_streams_without_eager_full_file_read() {
     // A virtual ByteSource that wraps a real PDF with a 520 MiB zero-filled
     // comment prefix so its apparent length exceeds MAX_EAGER_BYTES (512 MiB),
     // and fails immediately if any caller attempts an eager whole-file read.
@@ -1562,7 +1541,7 @@ fn rotate_streams_without_eager_full_file_read() {
         fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
             assert!(
                 buffer.len() <= 4 * 1024 * 1024,
-                "Rotate must stream instead of eagerly reading {} bytes",
+                "Rewrite must stream instead of eagerly reading {} bytes",
                 buffer.len()
             );
             let total = self.padding + self.tail.len() as u64;
@@ -1630,28 +1609,10 @@ fn rotate_streams_without_eager_full_file_read() {
     let source = SparseLargePdf { padding, tail };
 
     let mut out = Vec::new();
-    let report = execute_sources(
-        &Operation::Rotate {
-            rotations: vec![Rotation {
-                degrees: 90,
-                range: "1".into(),
-            }],
-        },
-        &[(source, total_len)],
-        &mut out,
-    )
-    .unwrap();
+    let report = execute_sources(&Operation::Rewrite, &[(source, total_len)], &mut out).unwrap();
     assert_eq!(report.page_count, 1);
     let doc = Document::load_mem(&out).unwrap();
-    let (_, page_id) = doc.get_pages().into_iter().next().unwrap();
-    let rotate = doc
-        .get_dictionary(page_id)
-        .unwrap()
-        .get(b"Rotate")
-        .unwrap()
-        .as_i64()
-        .unwrap();
-    assert_eq!(rotate, 90);
+    assert_eq!(doc.get_pages().len(), 1);
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]

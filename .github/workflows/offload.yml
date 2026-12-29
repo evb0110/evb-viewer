@@ -359,6 +359,7 @@ jobs:
             /.github/actions/setup-desktop-linux-libs/
             /.github/actions/setup-desktop-cargo-cache/
             /.github/actions/save-desktop-cargo-cache/
+            /.github/actions/setup-windows-runner/
             /desktop/
             /build/shipped-names.nsh
             /public/fonts/annotation/
@@ -367,6 +368,7 @@ jobs:
             /packages/contracts/
             /scripts/checkDesktopLocales.ts
             /scripts/ci/desktop-cargo-cache.mjs
+            /scripts/ci/desktop-test-shards.mjs
             /scripts/win-system-dll-pattern.sh
             /scripts/release/windows-pe-dependencies.mjs
             /scripts/lib/cli-error.mjs
@@ -378,12 +380,15 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
-      - name: Install Linux build libraries and lld
+      - name: Setup desktop Linux build libraries
         if: ${{ runner.os == 'Linux' }}
-        run: |
-          sudo apt-get update -q
-          sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev lld
+        uses: ./.github/actions/setup-desktop-linux-libs
+
+      - name: Setup Windows runner
+        if: ${{ runner.os == 'Windows' }}
+        uses: ./.github/actions/setup-windows-runner
+        with:
+          lld-link: ${{ env.TARGET == 'x86_64-pc-windows-msvc' }}
 
       - name: Install the desktop toolchain
         run: |
@@ -391,20 +396,11 @@ jobs:
           rustup component add llvm-tools
           rustup target add "$TARGET"
 
-      - name: Enable fast linker (lld)
-        if: ${{ runner.os == 'Linux' || runner.os == 'Windows' }}
+      - name: Enable fast linker on Linux
+        if: ${{ runner.os == 'Linux' && env.TARGET == 'x86_64-unknown-linux-gnu' }}
         run: |
-          if [ "${RUNNER_OS:-}" = "Linux" ] && [ "$TARGET" = "x86_64-unknown-linux-gnu" ]; then
-            if command -v ld.lld >/dev/null 2>&1; then
-              echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
-            fi
-          elif [ "${RUNNER_OS:-}" = "Windows" ] && [ "$TARGET" = "x86_64-pc-windows-msvc" ]; then
-            if ! command -v lld-link >/dev/null 2>&1 && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
-              echo "/c/Program Files/LLVM/bin" >> "$GITHUB_PATH"
-            fi
-            if command -v lld-link >/dev/null 2>&1 || [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
-              echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
-            fi
+          if command -v ld.lld >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
           fi
 
       - name: Restore desktop Cargo dependency cache (read-only)

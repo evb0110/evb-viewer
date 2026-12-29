@@ -3,7 +3,7 @@ mod external_tool;
 #[path = "support/requests.rs"]
 mod requests;
 
-use evb_pdf_page_ops::structure::{execute, Operation, Rotation, Selection};
+use evb_pdf_page_ops::structure::{execute, Operation, Selection};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -218,15 +218,6 @@ fn structure_corpus_matches_system_qpdf_and_poppler() {
                 "in.pdf",
                 "oracle.pdf",
             ],
-        ),
-        (
-            Rotate {
-                rotations: vec![Rotation {
-                    degrees: 90,
-                    range: "1-z:odd".into(),
-                }],
-            },
-            &["--rotate=90:1-z:odd", "in.pdf", "oracle.pdf"],
         ),
         (
             AssemblePages {

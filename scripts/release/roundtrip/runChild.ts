@@ -1,23 +1,43 @@
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
 import { childResult, readerSchema, RESULT_PREFIX, writerSchema, type TReaderMode } from './contract';
 import { DRAFT, PAYLOADS, STALE_RECORDS } from './payloads';
 import { childEnvironment, REPO_ROOT, type TSandbox } from './sandbox';
 import { isWorkScenario, type TScenario } from './scenarios';
 import { READ, SAVED, WORK } from './work';
 
-/** An external tool, the native store's test binary or the frozen older Stable. Without one the frozen current Stable runs. */
+/** An external tool, the native store's test binary or one of the two frozen Stable releases. */
 export type TAdapter =
     | string
     | { readonly command: string; readonly args?: readonly string[] }
     | { readonly testBinary: string }
-    | { readonly release: 'older' };
+    | { readonly release: 'current' | 'older'; readonly directory: string };
 
-export const isTestBinary = (adapter?: TAdapter): adapter is { readonly testBinary: string } =>
+export const isTestBinary = (adapter: TAdapter): adapter is { readonly testBinary: string } =>
     typeof adapter === 'object' && 'testBinary' in adapter;
 
-const roleOf = (adapter?: TAdapter) => (adapter && !(typeof adapter === 'object' && 'release' in adapter) ? 'native' : 'legacy');
+const roleOf = (adapter: TAdapter) => (typeof adapter === 'object' && 'release' in adapter ? 'legacy' : 'native');
+
+const child = join(REPO_ROOT, 'tests', 'fixtures', 'release', 'roundtrip');
+
+/** Compile the adapters once. Each fresh process still imports the original frozen app through hooks.mjs. */
+export async function prepareLegacy(work: string) {
+    const directory = join(work, 'adapters');
+    await build({
+        absWorkingDir: REPO_ROOT,
+        entryPoints: [join(child, 'legacyReader.ts'), join(child, 'legacyWriter.ts')],
+        tsconfig: 'tsconfig.base.json',
+        platform: 'node',
+        format: 'esm',
+        bundle: true,
+        external: ['*/old-reader/generated/app.mjs'],
+        outdir: directory,
+        outExtension: { '.js': '.mjs' },
+    });
+    return { release: 'current', directory } as const;
+}
 
 interface IRun {
     readonly stdout: string;
@@ -28,11 +48,10 @@ function run(
     sandbox: TSandbox,
     operation: 'read' | 'write',
     flags: [string, string],
-    adapter?: TAdapter,
+    adapter: TAdapter,
     crashScenario?: TScenario,
     timeoutMs = 30_000,
 ): Promise<IRun> {
-    const child = join(REPO_ROOT, 'tests', 'fixtures', 'release', 'roundtrip');
     let executable = process.execPath;
     let args: string[];
     const env: NodeJS.ProcessEnv = childEnvironment(sandbox);
@@ -56,20 +75,15 @@ function run(
     } else if (typeof adapter === 'string') {
         executable = adapter;
         args = [operation, ...flags];
-    } else if (adapter && 'command' in adapter) {
+    } else if ('command' in adapter) {
         executable = adapter.command;
         args = [...(adapter.args ?? []), operation, ...flags];
     } else {
-        if (adapter) {
-            env.RT_RELEASE = adapter.release;
-        }
-        env.TSX_TSCONFIG_PATH = join(REPO_ROOT, 'tsconfig.base.json');
+        env.RT_RELEASE = adapter.release;
         args = [
             '--import',
             pathToFileURL(join(child, 'hooks.mjs')).href,
-            '--import',
-            'tsx',
-            join(child, operation === 'read' ? 'legacyReader.ts' : 'legacyWriter.ts'),
+            join(adapter.directory, operation === 'read' ? 'legacyReader.mjs' : 'legacyWriter.mjs'),
             ...flags,
         ];
     }
@@ -139,7 +153,7 @@ function run(
     });
 }
 
-export async function writeFixture(sandbox: TSandbox, scenario: TScenario, adapter?: TAdapter, timeoutMs?: number) {
+export async function writeFixture(sandbox: TSandbox, scenario: TScenario, adapter: TAdapter, timeoutMs?: number) {
     const crash = scenario.endsWith('-crash');
     const runResult = await run(sandbox, 'write', ['--scenario', scenario], adapter, crash ? scenario : undefined, timeoutMs);
     const result = childResult(runResult.stdout, writerSchema);
@@ -149,7 +163,7 @@ export async function writeFixture(sandbox: TSandbox, scenario: TScenario, adapt
     return { ...result, signal: runResult.signal, interruptedByParent: runResult.signal === 'SIGKILL' };
 }
 
-export async function readFixture(sandbox: TSandbox, mode: TReaderMode, adapter?: TAdapter) {
+export async function readFixture(sandbox: TSandbox, mode: TReaderMode, adapter: TAdapter) {
     const result = childResult((await run(sandbox, 'read', ['--mode', mode], adapter)).stdout, readerSchema);
     if (result.reader !== roleOf(adapter) || result.mode !== mode) {
         throw new Error('Reader identity or mode mismatch');

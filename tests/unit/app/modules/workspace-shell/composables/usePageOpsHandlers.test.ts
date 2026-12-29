@@ -330,7 +330,6 @@ function createHandlers(leftSelected: number[] | TPageSelection, totalPageCount:
                 settlePdfSourceJob(job, { status: 'presented' });
                 return job;
             },
-            clearOcrCache: vi.fn(),
             resetSearchCache: vi.fn(),
         }),
     )!;

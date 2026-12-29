@@ -44,14 +44,15 @@ setup guide and reconnect it.
 
 ## What the tools cover
 
-Fifteen tools, in five groups.
+Fourteen advertised tools, in five groups, plus resources and prompts.
 
 - **Workspace**: list open documents, snapshot panes and tabs, activate a tab,
   go to a page.
 - **Reading**: read pages, read page text, inspect text coverage, check
   document readiness and preparation hints, read the table of contents.
-- **Search**: search one document, search the open document, find in the
-  current PDF.
+- **Search**: search a document with `evb_search_document`, or use the
+  `document.search` capability. The older open-document search alias is still
+  accepted but no longer advertised separately.
 - **Document structure**: annotations, notes, bookmarks, page labels, opening
   page, rebuild verified bookmarks, number pages from printed page numbers.
 - **Capabilities**: list and describe the semantic actions the viewer exposes,

@@ -351,8 +351,6 @@ pub enum Constraint {
 #[derive(Clone, Debug)]
 pub struct Params {
     vals: Vec<Value>,
-    /// indices of the parameters set by a config file other than Tesseract's own, see [`Params::ignored`]
-    from_files: Vec<usize>,
 }
 
 impl Default for Params {
@@ -362,7 +360,6 @@ impl Default for Params {
                 .iter()
                 .map(|d| Value::parse_default(d.ty, d.default))
                 .collect(),
-            from_files: vec![],
         }
     }
 }
@@ -466,16 +463,6 @@ impl Params {
     /// ParamUtils::ReadParamsFromFp: applies the config contents. Returns: names of parameters not found
     /// (Tesseract writes `"Warning: Parameter not found: <name>"` for each of them).
     pub fn read_config(&mut self, bytes: &[u8], c: Constraint) -> Vec<String> {
-        self.read_config_lines(bytes, c, &mut |_, _, _| {})
-    }
-
-    /// [`Params::read_config`]; `on_set` is called with the name and value of every parameter that was found.
-    fn read_config_lines(
-        &mut self,
-        bytes: &[u8],
-        c: Constraint,
-        on_set: &mut dyn FnMut(&mut Params, &str, &str),
-    ) -> Vec<String> {
         let mut missing = vec![];
         let mut pos = 0;
         while pos < bytes.len() {
@@ -511,9 +498,7 @@ impl Params {
                 }
             }
             let value = String::from_utf8_lossy(&line[v..]).into_owned();
-            if self.set_with(&name, &value, c) {
-                on_set(self, &name, &value);
-            } else {
+            if !self.set_with(&name, &value, c) {
                 missing.push(name);
             }
         }
@@ -531,14 +516,7 @@ impl Params {
         let path = resolve_config(datadir, name);
         match std::fs::read(&path) {
             Ok(b) => self
-                .read_config_lines(&b, c, &mut |p, param, value| {
-                    if let Some(&i) = index().get(param)
-                        && !p.from_files.contains(&i)
-                        && !is_stock_setting(name, param, value)
-                    {
-                        p.from_files.push(i);
-                    }
-                })
+                .read_config(&b, c)
                 .into_iter()
                 .map(|n| format!("Warning: Parameter not found: {n}"))
                 .collect(),
@@ -648,40 +626,6 @@ pub fn resolve_config(datadir: Option<&Path>, name: &str) -> PathBuf {
         }
     }
     PathBuf::from(name)
-}
-
-/// The config files of Tesseract 5.5.4 (`tessdata/configs`, `tessdata/tessconfigs`) that set parameters which are
-/// not implemented here, with those settings as written there. Whoever names such a config asks for its purpose,
-/// not for these values, so [`Params::ignored`] leaves them out.
-const STOCK_CONFIGS: &[(&str, &[(&str, &str)])] = &[
-    ("box.train", STOCK_TRAINING),
-    ("box.train.stderr", STOCK_TRAINING),
-    ("get.images", &[("tessedit_write_images", "T")]),
-    (
-        "kannada",
-        &[
-            ("textord_skewsmooth_offset", "8"),
-            ("textord_skewsmooth_offset2", "8"),
-        ],
-    ),
-    ("linebox", &[("tessedit_resegment_from_line_boxes", "1")]),
-    ("lstm.train", STOCK_TRAINING),
-];
-const STOCK_TRAINING: &[(&str, &str)] = &[
-    ("textord_fast_pitch_test", "T"),
-    ("edges_childarea", "0.65"),
-    ("edges_boxarea", "0.9"),
-    ("tessedit_train_from_boxes", "T"), // box.train, box.train.stderr
-    ("tessedit_init_config_only", "T"), // lstm.train
-];
-
-/// Whether the config `name` is one of Tesseract's own and sets `param` to `value` there.
-fn is_stock_setting(name: &str, param: &str, value: &str) -> bool {
-    let file = Path::new(name).file_name();
-    STOCK_CONFIGS
-        .iter()
-        .filter(|(n, _)| file.is_some_and(|f| f == *n))
-        .any(|(_, set)| set.contains(&(param, value.trim_end())))
 }
 
 /// libc++ `istream >> int`: leading whitespace is skipped, sign + decimal digits; 0 if there are no digits

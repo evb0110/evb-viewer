@@ -43,7 +43,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopiedTarget {
     Message(usize),
-    Code(usize, usize),
+    Code(usize, usize, usize),
 }
 
 /// Exact composer draft bound to a pending send so edits invalidate it (B3).
@@ -244,6 +244,7 @@ impl Assistant {
             let used = panel.instance.as_deref();
             if !panel.choose_again && used.map_or(default_gone, &gone) {
                 panel.instance = None;
+                panel.copied = None;
                 panel.choose_again = true;
             }
         }
@@ -379,6 +380,8 @@ pub struct Guide {
     /// `None` while checking or when Codex is missing.
     pub registration: Option<Registration>,
     pub busy: bool,
+    /// Active background `codex.state(...)` queries.
+    pub checking: usize,
     /// The user switched External MCP off. What is still under way or failed is about Codex's entry.
     pub off: bool,
     pub error: Option<String>,
@@ -894,6 +897,7 @@ fn populate_guide(codex: Option<codex::Codex>, cx: &mut App) {
     let (Some(codex), Some((name, launch, token))) = (codex, update_snippets(assistant)) else {
         return;
     };
+    assistant.guide.checking += 1;
     cx.spawn(async move |cx| {
         let state = cx
             .background_executor()
@@ -901,6 +905,7 @@ fn populate_guide(codex: Option<codex::Codex>, cx: &mut App) {
             .await;
         cx.update(|cx| {
             let guide = &mut cx.global_mut::<Assistant>().guide;
+            guide.checking = guide.checking.saturating_sub(1);
             match state {
                 Ok(state) => guide.registration = Some(state),
                 // A registration query must not hide why the server failed to start.
@@ -1313,6 +1318,7 @@ pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
     for (tab, panel) in &mut assistant.panels {
         if tab == owner {
             panel.instance = Some(id.clone());
+            panel.copied = None;
             panel.choose_again = false;
             panel.pending_send = None;
             panel.checking_requested = false;
@@ -2168,7 +2174,7 @@ pub(crate) fn sync_checking_delay(cx: &mut App) {
             .values()
             .any(|c| matches!(c, Catalog::Checking))
             || assistant.guide.busy
-            || (assistant.guide.codex.is_some() && assistant.guide.registration.is_none());
+            || assistant.guide.checking > 0;
         (active, assistant.checking_delay.needs_sync(active))
     };
     if !needs_sync {

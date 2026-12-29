@@ -258,38 +258,55 @@ pub(crate) fn overlaps(a: &Rect, b: &Rect) -> bool {
 
 /// An axis-aligned union of `rects` whose rectangles never overlap (`unionTextMarkupGeometry`): bands
 /// between successive edges, each split into its covered runs, with equal runs of adjacent bands joined.
-pub(crate) fn union(rects: impl IntoIterator<Item = Rect>) -> Vec<Rect> {
+/// When existing highlights must stay separate, omit their coverage from the new runs.
+pub(crate) fn union(
+    lines: &[Rect],
+    existing: impl IntoIterator<Item = Rect>,
+    separate: bool,
+) -> Vec<Rect> {
     let round = |v: f64| (v * 1e6).round() / 1e6;
-    let rects: Vec<[f64; 4]> = rects
-        .into_iter()
-        .map(|r| {
-            [
-                round(r.left),
-                round(r.top),
-                round(r.left + r.width),
-                round(r.top + r.height),
-            ]
+    let rects: Vec<_> = lines
+        .iter()
+        .copied()
+        .chain(existing)
+        .enumerate()
+        .filter_map(|(i, r)| {
+            let left = round(r.left);
+            let top = round(r.top);
+            let right = round(r.left + r.width);
+            let bottom = round(r.top + r.height);
+            (right > left && bottom > top)
+                .then_some(([left, top, right, bottom], separate && i >= lines.len()))
         })
-        .filter(|[l, t, r, b]| r - l > 1e-9 && b - t > 1e-9)
         .collect();
-    let mut ys: Vec<f64> = rects.iter().flat_map(|r| [r[1], r[3]]).collect();
+    let mut ys: Vec<f64> = rects.iter().flat_map(|(r, _)| [r[1], r[3]]).collect();
     ys.sort_by(f64::total_cmp);
     ys.dedup();
     let mut out: Vec<Rect> = Vec::new();
     let mut open: Vec<usize> = Vec::new();
     for band in ys.windows(2) {
         let (top, bottom) = (band[0], band[1]);
-        let mut runs: Vec<[f64; 2]> = rects
+        let mut edges: Vec<_> = rects
             .iter()
-            .filter(|r| r[1] <= top && bottom <= r[3])
-            .map(|r| [r[0], r[2]])
+            .filter(|(r, _)| r[1] <= top && bottom <= r[3])
+            .flat_map(|(r, exclude)| [(r[0], *exclude, 1), (r[2], *exclude, -1)])
             .collect();
-        runs.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        edges.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut merged: Vec<[f64; 2]> = Vec::new();
-        for run in runs {
-            match merged.last_mut() {
-                Some(last) if run[0] <= last[1] => last[1] = last[1].max(run[1]),
-                _ => merged.push(run),
+        let (mut covered, mut excluded) = (0, 0);
+        for pair in edges.windows(2) {
+            let (left, exclude, delta) = pair[0];
+            let right = pair[1].0;
+            if exclude {
+                excluded += delta;
+            } else {
+                covered += delta;
+            }
+            if covered > 0 && excluded == 0 && left < right {
+                match merged.last_mut() {
+                    Some(last) if left == last[1] => last[1] = right,
+                    _ => merged.push([left, right]),
+                }
             }
         }
         let mut next = Vec::new();
@@ -337,7 +354,7 @@ mod union_tests {
         let first = r(0.1, 0.1, 0.2, 0.02);
         let wider = r(0.1, 0.1, 0.3, 0.02);
         assert!(overlaps(&first, &wider));
-        let joined = union([first, wider]);
+        let joined = union(&[first, wider], [], false);
         assert_eq!(joined.len(), 1);
         let close = |a: &Rect, b: &Rect| {
             (a.left - b.left).abs() < 1e-9
@@ -348,7 +365,7 @@ mod union_tests {
         assert!(close(&joined[0], &wider), "{joined:?}");
         let below = r(0.1, 0.2, 0.2, 0.02);
         assert!(!overlaps(&first, &below));
-        let apart = union([first, below]);
+        let apart = union(&[first, below], [], false);
         assert!(apart.len() == 2 && close(&apart[0], &first) && close(&apart[1], &below));
         // Touching edges are not an overlap.
         assert!(!overlaps(&first, &r(0.5, 0.1, 0.1, 0.02)));
@@ -390,7 +407,7 @@ mod union_tests {
 
     #[test]
     fn crossing_rectangles_split_into_bands_that_never_overlap() {
-        let out = union([r(0.0, 0.0, 0.4, 0.2), r(0.2, 0.1, 0.4, 0.2)]);
+        let out = union(&[r(0.0, 0.0, 0.4, 0.2), r(0.2, 0.1, 0.4, 0.2)], [], false);
         for (i, a) in out.iter().enumerate() {
             for b in &out[i + 1..] {
                 assert!(!overlaps(a, b), "{a:?} {b:?}");

@@ -1,5 +1,4 @@
-// Loaded with `--import` before tsx in every round-trip child: resolves the bare `electron` specifier to the sandbox
-// stub and, when the harness asks for the older release, the frozen app to that one. Every other specifier resolves as usual.
+// Loaded with `--import` in each legacy child. The frozen app uses the sandbox Electron stub.
 import { registerHooks } from 'node:module';
 
 const stubUrl = new URL('./electronStub.mjs', import.meta.url).href;
@@ -9,8 +8,10 @@ registerHooks({
         if (specifier === 'electron') {
             return { url: stubUrl, format: 'module', shortCircuit: true };
         }
-        if (process.env.RT_RELEASE === 'older' && specifier.endsWith('/old-reader/generated/app.mjs')) {
-            return nextResolve(specifier.replace(/app\.mjs$/u, 'older.mjs'), context);
+        if (specifier.endsWith('/old-reader/generated/app.mjs')) {
+            // The external import is relative to the adapter sources here, even when the bundle lives on another drive.
+            const path = process.env.RT_RELEASE === 'older' ? specifier.replace(/app\.mjs$/u, 'older.mjs') : specifier;
+            return nextResolve(new URL(path, import.meta.url).href, context);
         }
         return nextResolve(specifier, context);
     },

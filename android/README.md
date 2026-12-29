@@ -65,9 +65,11 @@ a time.
 Allow document processing notifications to keep native jobs running when you
 switch apps or lock the screen (Android 13+ asks once when you start your first
 long job or update download, never at startup). Tap the progress notification
-to return or choose **Cancel**; completion, review, pause, and failure alerts
-use the separate **Document and update alerts** channel. Removing EVB Viewer
-from Recents while `:engine` is running cancels active or paused document work,
+to return or choose **Cancel**. Completion, review, pause, and failure alerts
+can appear on the separate **Document and update alerts** channel when EVB
+Viewer is not visible and notifications are allowed. Returning to the app
+clears old alerts. Removing EVB Viewer from Recents while `:engine` is running
+cancels active or paused document work,
 deletes job scratch, and stops `:engine` (`START_NOT_STICKY`). If Android has
 already stopped `:engine` after the foreground-service time allowance expires,
 Android does not deliver task-removal to the stopped service, so swiping EVB
@@ -108,10 +110,12 @@ After tapping **Download**, you can switch apps or lock your screen. Android
 progress and cancel from the notification, or use **Settings → Updates →
 Cancel** even if notifications are off. Tap **Download** again to retry.
 When possible the app resumes from the verified release’s partial APK or
-reuses completed web assets. Finishing a download posts an alert notification
-(**Update ready. Tap to install.**, or **Update download failed** on error) on
-the alert channel and never opens the package installer automatically. Tap the
-alert or return to the app to start installation.
+reuses completed web assets. When EVB Viewer is not visible and notifications
+are allowed, finishing a download can post an alert
+(**Update ready. Tap to install.**, or **Update download failed** on error).
+The download result is shown in the app. Finishing a download never opens the
+package installer automatically. Tap the alert or return to the app to start
+installation.
 
 Android can delay transfers during connectivity or system interruptions.
 Force-stopping the app or stopping it in Android’s Task Manager is not the

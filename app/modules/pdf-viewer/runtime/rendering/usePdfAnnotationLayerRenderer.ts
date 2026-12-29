@@ -489,7 +489,6 @@ export const usePdfAnnotationLayerRenderer = (deps: {
             viewport,
             linkService: simpleLinkService,
             annotations: renderableAnnotations,
-            renderForms: false,
         });
         if (!shouldContinueLayerRender(options)) {
             annotationLayer.destroy();

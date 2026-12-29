@@ -1,4 +1,3 @@
-#![allow(dead_code)] // Track D wires ui::Select into settings_page.rs.
 //! Dropdown select: Stable's `AppSelect` with optional leading icons (Phosphor
 //! icons or circular locale flags matching Stable's `circle-flags` set).
 //!
@@ -43,11 +42,8 @@ pub enum SelectIcon {
 pub struct SelectOption<T> {
     pub value: T,
     pub label: SharedString,
-    /// Where the label comes from, after it on the same line.
-    pub note: Option<SharedString>,
     pub description: Option<SharedString>,
     pub icon: Option<SelectIcon>,
-    pub disabled: bool,
 }
 
 impl<T> SelectOption<T> {
@@ -55,59 +51,9 @@ impl<T> SelectOption<T> {
         Self {
             value,
             label: label.into(),
-            note: None,
             description: None,
             icon: None,
-            disabled: false,
         }
-    }
-
-    /// Adds a note that gives way in a narrow control. The label then wraps and is never cut.
-    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
-        self.note = Some(note.into());
-        self
-    }
-
-    /// Everything the option says, for a reader who hears it.
-    fn spoken(&self) -> SharedString {
-        match &self.note {
-            Some(note) => format!("{} · {note}", self.label).into(),
-            None => self.label.clone(),
-        }
-    }
-
-    /// The label and its note as the control and its list show them.
-    fn text(&self, id: &ElementId, whole: bool, theme: &Theme, scale: f32) -> gpui::Div {
-        let Some(note) = &self.note else {
-            return div()
-                .when_else(
-                    whole,
-                    |el| el.min_w_0().whitespace_normal(),
-                    |el| el.truncate(),
-                )
-                .child(self.label.clone());
-        };
-        let id = id.clone();
-        div()
-            .flex()
-            .items_center()
-            .gap(px(SPACE_SM * scale))
-            .child(
-                div()
-                    .debug_selector(move || format!("{id}-value"))
-                    .flex_none()
-                    .max_w_full()
-                    .whitespace_normal()
-                    .child(self.label.clone()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(theme.muted)
-                    .child(format!("· {note}")),
-            )
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
@@ -117,11 +63,6 @@ impl<T> SelectOption<T> {
 
     pub fn icon(mut self, icon: SelectIcon) -> Self {
         self.icon = Some(icon);
-        self
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
         self
     }
 }
@@ -167,6 +108,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         })
     }
 
+    #[cfg(test)]
     pub fn selected(&self) -> Option<&T> {
         self.selected.as_ref()
     }
@@ -242,17 +184,15 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
 
     fn selected_index(&self) -> Option<usize> {
         let selected = self.selected.as_ref()?;
-        self.options
-            .iter()
-            .position(|o| !o.disabled && &o.value == selected)
+        self.options.iter().position(|o| &o.value == selected)
     }
 
     fn first_enabled(&self) -> Option<usize> {
-        self.options.iter().position(|o| !o.disabled)
+        (!self.options.is_empty()).then_some(0)
     }
 
     fn last_enabled(&self) -> Option<usize> {
-        self.options.iter().rposition(|o| !o.disabled)
+        self.options.len().checked_sub(1)
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -264,15 +204,10 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             .highlighted
             .or_else(|| self.selected_index())
             .unwrap_or(0);
-        for step in 1..=len {
-            let idx = ((start as isize + delta * step as isize).rem_euclid(len as isize)) as usize;
-            if !self.options[idx].disabled {
-                self.highlighted = Some(idx);
-                self.scroll.scroll_to_item(idx);
-                cx.notify();
-                return;
-            }
-        }
+        let idx = ((start as isize + delta).rem_euclid(len as isize)) as usize;
+        self.highlighted = Some(idx);
+        self.scroll.scroll_to_item(idx);
+        cx.notify();
     }
 
     pub fn cycle(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -286,9 +221,6 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         let Some(option) = self.options.get(ix) else {
             return;
         };
-        if option.disabled {
-            return;
-        }
         let value = option.value.clone();
         self.selected = Some(value.clone());
         self.open = false;
@@ -316,7 +248,6 @@ pub fn select<T: Clone + PartialEq + 'static>(
         id: id.into(),
         label: label.into(),
         aria_description: None,
-        placeholder: None,
         disabled: false,
         compact: false,
         fit_content: false,
@@ -333,7 +264,6 @@ pub struct SelectElement<T: Clone + PartialEq + 'static> {
     id: ElementId,
     label: SharedString,
     aria_description: Option<SharedString>,
-    placeholder: Option<SharedString>,
     disabled: bool,
     compact: bool,
     fit_content: bool,
@@ -381,11 +311,6 @@ impl<T: Clone + PartialEq + 'static> SelectElement<T> {
         self
     }
 
-    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
-        self.placeholder = Some(placeholder.into());
-        self
-    }
-
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -422,18 +347,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
 
         let (display_text, is_placeholder) = match &selected_opt {
             Some(opt) => (opt.label.clone(), false),
-            None => (
-                self.placeholder
-                    .clone()
-                    .unwrap_or_else(|| SharedString::from("\u{00a0}")),
-                true,
-            ),
+            None => (SharedString::from("\u{00a0}"), true),
         };
-
-        let spoken = selected_opt
-            .as_ref()
-            .map_or_else(|| display_text.clone(), SelectOption::spoken);
-        let noted = selected_opt.as_ref().filter(|opt| opt.note.is_some());
 
         let borderless = self.borderless;
         let held = if is_open { Held::Open } else { Held::Off };
@@ -444,7 +359,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             .when_some(self.aria_description.clone(), |el, desc| {
                 el.aria_description(desc)
             })
-            .when(!is_placeholder, |el| el.aria_value(spoken))
+            .when(!is_placeholder, |el| el.aria_value(display_text.clone()))
             .aria_expanded(is_open)
             .track_focus(&trigger_focus)
             .relative()
@@ -561,12 +476,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                             el.when_else(
                                 self.fit_content && !self.whole_label,
                                 |el| el.whitespace_nowrap(),
-                                |el| {
-                                    el.flex_1()
-                                        .when(noted.is_none() && !self.whole_label, |el| {
-                                            el.truncate()
-                                        })
-                                },
+                                |el| el.flex_1().when(!self.whole_label, |el| el.truncate()),
                             )
                             .text_size(px(if self.compact {
                                 FONT_SIZE_XS
@@ -581,21 +491,22 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     } else {
                         theme.strong
                     })
-                    .map(|el| match noted {
-                        Some(opt) => el.child(opt.text(&self.id, true, &theme, scale)),
-                        None if self.reserve_label_height => el
-                            .grid()
-                            .grid_cols(1)
-                            .items_center()
-                            .children(options.iter().map(|opt| {
-                                div()
-                                    .col_start(1)
-                                    .row_start(1)
-                                    .invisible()
-                                    .child(opt.label.clone())
-                            }))
-                            .child(div().col_start(1).row_start(1).child(display_text.clone())),
-                        None => el.child(display_text.clone()),
+                    .map(|el| {
+                        if self.reserve_label_height {
+                            el.grid()
+                                .grid_cols(1)
+                                .items_center()
+                                .children(options.iter().map(|opt| {
+                                    div()
+                                        .col_start(1)
+                                        .row_start(1)
+                                        .invisible()
+                                        .child(opt.label.clone())
+                                }))
+                                .child(div().col_start(1).row_start(1).child(display_text.clone()))
+                        } else {
+                            el.child(display_text.clone())
+                        }
                     }),
             )
             .child(
@@ -650,7 +561,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             for (ix, opt) in options.iter().enumerate() {
                 let is_selected = selected_val.as_ref() == Some(&opt.value);
                 let is_highlighted = highlighted == Some(ix);
-                let opt_disabled = opt.disabled;
                 let choose_entity = self.entity.clone();
                 let release_entity = self.entity.clone();
                 let hover_entity = self.entity.clone();
@@ -668,11 +578,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     .id((self.id.clone(), SharedString::from(ix.to_string())))
                     .when(wrap_rows, |el| el.w_full().min_w_0())
                     .role(Role::ListBoxOption)
-                    .aria_label(opt.spoken())
+                    .aria_label(opt.label.clone())
                     .aria_selected(is_selected)
-                    .when(is_highlighted && !opt_disabled, |el| {
-                        el.aria_active_descendant()
-                    })
+                    .when(is_highlighted, |el| el.aria_active_descendant())
                     .flex()
                     .when_else(
                         align_first_line,
@@ -684,13 +592,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     .px(px(SPACE_3XL * scale))
                     .py(px(vertical_pad))
                     .rounded(px(CONTROL_RADIUS - 1.))
-                    .when(is_highlighted && !opt_disabled, |el| {
-                        el.bg(theme.raised.hover)
-                    })
-                    .when(opt_disabled, |el| el.opacity(OPACITY_DISABLED))
-                    .when(!opt_disabled, |el| el.control_states(theme.raised, false))
+                    .when(is_highlighted, |el| el.bg(theme.raised.hover))
+                    .control_states(theme.raised, false)
                     .on_hover(move |entered, _, cx| {
-                        if *entered && !opt_disabled {
+                        if *entered {
                             hover_entity.update(cx, |this, cx| {
                                 if this.highlighted != Some(ix) {
                                     this.highlighted = Some(ix);
@@ -702,13 +607,13 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                     // Like Stable, the release picks, so one press can open, drag and choose.
                     .on_mouse_up(MouseButton::Left, move |event, window, cx| {
                         release_entity.update(cx, |this, cx| {
-                            if !opt_disabled && !this.ends_opening_click(event.position) {
+                            if !this.ends_opening_click(event.position) {
                                 this.choose_index(ix, window, cx);
                             }
                         });
                     })
                     .on_click(move |event, window, cx| {
-                        if opt_disabled || !matches!(event, ClickEvent::Keyboard(_)) {
+                        if !matches!(event, ClickEvent::Keyboard(_)) {
                             return;
                         }
                         choose_entity.update(cx, |this, cx| this.choose_index(ix, window, cx));
@@ -738,26 +643,25 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 }
 
                 let mut text_col = div().flex().flex_col().flex_1().min_w_0().child(
-                    opt.text(
-                        &(self.id.clone(), "option").into(),
-                        self.whole_label,
-                        &theme,
-                        scale,
-                    )
-                    .text_size(px(TEXT_SIZE_BODY_SM * scale))
-                    .line_height(relative(LINE_HEIGHT_TEXT))
-                    .font_weight(if is_selected {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_color(if opt_disabled {
-                        theme.muted
-                    } else if is_highlighted {
-                        theme.strong
-                    } else {
-                        theme.text
-                    }),
+                    div()
+                        .when_else(
+                            self.whole_label,
+                            |el| el.min_w_0().whitespace_normal(),
+                            |el| el.truncate(),
+                        )
+                        .child(opt.label.clone())
+                        .text_size(px(TEXT_SIZE_BODY_SM * scale))
+                        .line_height(relative(LINE_HEIGHT_TEXT))
+                        .font_weight(if is_selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if is_highlighted {
+                            theme.strong
+                        } else {
+                            theme.text
+                        }),
                 );
 
                 if let Some(desc) = &opt.description {
@@ -1173,11 +1077,10 @@ mod tests {
 
     impl Render for SelectHarness {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div().p(px(16.)).w(px(300.)).child(
-                select(&self.select, "lang-select", "Language", cx)
-                    .placeholder("Choose language")
-                    .disabled(self.disabled),
-            )
+            div()
+                .p(px(16.))
+                .w(px(300.))
+                .child(select(&self.select, "lang-select", "Language", cx).disabled(self.disabled))
         }
     }
 

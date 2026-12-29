@@ -315,12 +315,6 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
     }
     for op in [
         Operation::Rewrite,
-        Operation::Rotate {
-            rotations: vec![evb_pdf_page_ops::structure::Rotation {
-                degrees: 90,
-                range: "1".into(),
-            }],
-        },
         Operation::LosslessRewrite,
         Operation::OptimizeRewrite { recompress: true },
     ] {
@@ -414,11 +408,6 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
             "optimize-rewrite",
             vec![pdf_path.as_path()],
             json!({ "kind": "pdf-structure", "options": { "kind": "optimize-rewrite", "recompress": true } }),
-        ),
-        (
-            "rotate",
-            vec![pdf_path.as_path()],
-            json!({ "kind": "pdf-structure", "options": { "kind": "rotate", "rotations": [{ "degrees": 90, "range": "1" }] } }),
         ),
         (
             "assemble-pages",

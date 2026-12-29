@@ -144,6 +144,7 @@ function normalizePath(filePath) {
  *   fileExists?: (relativePath: string) => boolean,
  *   memoryBudgetMb?: number,
  *   nuxtPrepareNeeded?: boolean,
+ *   readCargoWorkspace?: () => import('./ci/classify-changed-areas.mjs').ICargoWorkspacePackage[],
  *   env?: NodeJS.ProcessEnv,
  * }} options
  * @returns {IVerifyPlan}
@@ -157,6 +158,7 @@ export function buildVerifyPlan({
     fileExists = (relativePath) => existsSync(path.join(cwd, relativePath)),
     memoryBudgetMb = undefined,
     nuxtPrepareNeeded = undefined,
+    readCargoWorkspace,
     env = process.env,
 }) {
     const resourceBudget = resolveHostResourceBudget({
@@ -167,11 +169,20 @@ export function buildVerifyPlan({
     const vitestGroup = heavyGroup ?? 'vitest';
     const rustGroup = heavyGroup ?? 'rust';
     const normalizedFiles = files === null ? null : files.map(normalizePath).filter(Boolean);
-    const plan = selectLocalPrelandChecks(full ? null : normalizedFiles);
+    const options = readCargoWorkspace ? { readCargoWorkspace } : {};
+    const plan = selectLocalPrelandChecks(full ? null : normalizedFiles, options);
     const changedFiles = normalizedFiles ?? [];
     const isIncremental = !full && normalizedFiles !== null;
-    const rustRelevantFiles = changedFiles.filter((file) => !JS_DEPENDENCY_FILE_PATTERN.test(file) && !TS_CONTRACT_FILE_PATTERN.test(file));
-    const rustPlan = !isIncremental ? plan : rustRelevantFiles.length > 0 ? selectLocalPrelandChecks(rustRelevantFiles) : null;
+    /** @type {typeof plan | null} */
+    let rustPlan = plan;
+    if (isIncremental) {
+        const rustFiles = changedFiles.filter((file) => !JS_DEPENDENCY_FILE_PATTERN.test(file) && !TS_CONTRACT_FILE_PATTERN.test(file));
+        if (rustFiles.length === 0) {
+            rustPlan = null;
+        } else if (rustFiles.length !== changedFiles.length) {
+            rustPlan = selectLocalPrelandChecks(rustFiles, options);
+        }
+    }
     const hasNonRustNonDocsFiles =
         !isIncremental ||
         changedFiles.some(
@@ -216,7 +227,8 @@ export function buildVerifyPlan({
     }
     const hasStagedWasm = WASM_STAGED_SENTINELS.every((sentinel) => fileExists(sentinel));
     const touchesWasmInputs = !isIncremental || changedFiles.some((file) => WASM_INPUT_FILE_PATTERN.test(file));
-    const needsLocalWasmForUnitTests = !noTests && effectiveUnitProjects.some((project) => project !== 'unit-policy') && !hasStagedWasm;
+    const needsTestFixtures = !noTests && effectiveUnitProjects.some((project) => project !== 'unit-policy');
+    const needsLocalWasmForUnitTests = needsTestFixtures && !hasStagedWasm;
     if (plan.needs_wasm) {
         if (
             !hasNonRustNonDocsFiles ||
@@ -232,7 +244,7 @@ export function buildVerifyPlan({
             });
         }
     }
-    if (!noTests && effectiveUnitProjects.length > 0) {
+    if (needsTestFixtures) {
         prerequisites.push({
             name: 'fixture-codec',
             command: 'pnpm',

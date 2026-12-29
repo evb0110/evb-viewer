@@ -101,14 +101,17 @@ for the current tab. Closing the tab, replacing its document, or quitting EVB
 Viewer discards the thread so reopening a document always starts clean. With no
 document open there is nothing to talk about, and the panel says so.
 
-The empty panel offers three presets, which are the tasks the assistant is
-best at: add bookmarks, number pages, and check OCR readiness. They are a good
-way to see how it works before you write your own request.
+The empty panel offers three presets: **Add bookmarks**, **Number pages**, and
+**Do both**. They are a good way to see how it works before you write your own
+request. Changes made by a preset stay unsaved for your review.
 
-While a turn is running you are not locked out. Type and send, and the message
-is queued as a steer: the current turn stops and your correction goes in
-without losing the conversation. **Stop** interrupts outright. Each turn shows
-the tools it called.
+While a turn is running you can still type and send. The current turn is
+interrupted and your message waits above the composer. Expand the list if
+several messages are waiting, or remove an individual waiting message with ×
+(its text and images return to an empty composer or are kept to restore).
+Several waiting messages are combined into the next turn so follow-up
+corrections arrive together. **Stop** interrupts outright. Each turn shows the
+tools it called.
 
 Claude streams each text message incrementally and keeps each completed message
 as a separate item, so progress stays alongside the final answer. Tool activity

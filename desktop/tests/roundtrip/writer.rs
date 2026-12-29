@@ -259,10 +259,11 @@ pub(super) fn write(sandbox: &Sandbox, name: &str) {
                         .unwrap(),
                     RestoreResult::Committed(_)
                 ));
-                // The Rust store splits longer redo prefixes on the next request
-                // for an appendable file. Stop between its copy and manifest commit.
+                // A new append while a longer redo revision shares the file writes
+                // a separate revision file first. Stop before manifest commit so
+                // recovery sees the uncommitted copy and keeps both revisions intact.
                 interrupt(name, "commit");
-                doc.own_current_file().unwrap();
+                edit(&mut doc, Change::Append(inputs.append_b.as_bytes()));
             }
             panic!("missed append interruption");
         }

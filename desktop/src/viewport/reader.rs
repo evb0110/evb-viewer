@@ -2282,13 +2282,6 @@ mod tests {
                 .unwrap();
         let pixels = first_page(&red.reader);
         let next = Grant::acquire(path.clone()).unwrap();
-        let _before = crate::store::witness::reader_proof(
-            &path,
-            next.version(),
-            crate::store::witness::reopen_digests,
-        )
-        .unwrap()
-        .unwrap();
         put("0 0 1");
         let blue = crate::application::open_queued(Ok(next), readers, None)
             .map_err(|e| e.error)
