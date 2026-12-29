@@ -1358,12 +1358,12 @@ fn validate_bookmark_level(
         }
         // An untouched title keeps its own encoding, also when it is blank or missing.
         let title = bookmark.get(b"Title").and_then(Object::as_str).ok();
-        let text = (bookmark.get(b"Title").ok())
-            .and_then(|title| document.resolved(title).ok())
-            .and_then(pdf_string_to_text);
-        if title != Some(&encode_pdf_text_string(&item.title))
-            && text.is_some_and(|text| !text.trim().is_empty() && text.trim() != item.title)
-        {
+        let same = title.is_some_and(|title| *title == encode_pdf_text_string(&item.title));
+        let text = || {
+            let title = document.resolved(bookmark.get(b"Title").ok()?).ok()?;
+            pdf_string_to_text(title).filter(|text| !text.trim().is_empty())
+        };
+        if !same && text().is_some_and(|text| text.trim() != item.title) {
             return Err("Bookmark title did not match the request".into());
         }
 

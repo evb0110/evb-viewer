@@ -159,30 +159,31 @@ struct OutlineLevel {
 }
 
 /// One bookmark of a requested outline, or of the one a file holds.
-struct OutlineItem {
-    /// What Save writes for the item's own fields; equal for an untouched one.
-    fields: Dictionary,
+struct OutlineItem<'a> {
+    entry: &'a BookmarkEntry,
     children: Vec<usize>,
     /// The object in the file; none if that is no bookmark of its own.
     id: Option<ObjectId>,
     open: bool,
 }
 
+/// Which bookmark of the file a requested one is, and the entries to change.
+#[derive(Default)]
+struct Pairing {
+    old: Option<usize>,
+    changes: Vec<(&'static [u8], Option<Object>)>,
+}
+
 /// Lists `items` with parents before children and returns the siblings of
 /// this level. `id` is the object of the first one, if they are in the file.
-fn collect_outline(
+fn collect_outline<'a>(
     document: &impl PdfObjectSource,
-    page_resolver: &PageLookup<'_>,
-    items: &[BookmarkEntry],
+    items: &'a [BookmarkEntry],
     mut id: Option<ObjectId>,
-    output: &mut Vec<OutlineItem>,
-) -> Result<Vec<usize>> {
+    output: &mut Vec<OutlineItem<'a>>,
+) -> Vec<usize> {
     let mut siblings = Vec::with_capacity(items.len());
-    for item in items {
-        let title = encode_pdf_text_string(&item.title);
-        let mut fields = dictionary! {"Title" => Object::String(title, StringFormat::Hexadecimal)};
-        set_bookmark_destination(document, page_resolver, &mut fields, item)?;
-        set_bookmark_style(&mut fields, item);
+    for entry in items {
         let stored = id
             .and_then(|id| document.stored_object(id)?.as_dict().ok())
             .filter(|item| item.has(b"Title"));
@@ -190,7 +191,7 @@ fn collect_outline(
         let index = output.len();
         siblings.push(index);
         output.push(OutlineItem {
-            fields,
+            entry,
             children: Vec::new(),
             id: stored.and(id),
             // A branch without a count is shown folded.
@@ -200,11 +201,10 @@ fn collect_outline(
                     .is_ok_and(|count| count > 0)
             }),
         });
-        output[index].children =
-            collect_outline(document, page_resolver, &item.items, link(b"First"), output)?;
+        output[index].children = collect_outline(document, &entry.items, link(b"First"), output);
         id = link(b"Next");
     }
-    Ok(siblings)
+    siblings
 }
 
 fn visible_count(items: &[OutlineItem], siblings: &[usize]) -> i64 {
@@ -219,11 +219,31 @@ fn visible_count(items: &[OutlineItem], siblings: &[usize]) -> i64 {
     })
 }
 
+/// Whether two bookmarks are the same apart from what is below them. The
+/// ratio only places a bookmark that has no destination of its own.
+fn same_bookmark(old: &BookmarkEntry, new: &BookmarkEntry) -> bool {
+    old.title == new.title
+        && old.page_index == new.page_index
+        && old.named_dest == new.named_dest
+        && old.original_named_dest == new.original_named_dest
+        && old.original_destination == new.original_destination
+        && old.original_action == new.original_action
+        && (old.bold, old.italic, &old.color) == (new.bold, new.italic, &new.color)
+        && (old.page_y_ratio == new.page_y_ratio
+            || old.original_destination.is_some()
+            || old.named_dest.is_some())
+}
+
 /// Finds the bookmark of the file each requested one is. One changed place
 /// leaves everything before and after it paired in order, equal ones too. The
 /// rest pair by all their fields, then as a renamed or as a retargeted one.
-fn match_outline(old: &[OutlineItem], new: &[OutlineItem]) -> Vec<Option<usize>> {
-    let same = |(old, new): &(&OutlineItem, &OutlineItem)| old.fields == new.fields;
+fn match_outline(
+    document: &impl PdfObjectSource,
+    page_resolver: &PageLookup<'_>,
+    old: &[OutlineItem],
+    new: &[OutlineItem],
+) -> Result<Vec<Pairing>> {
+    let same = |(old, new): &(&OutlineItem, &OutlineItem)| same_bookmark(old.entry, new.entry);
     let head = old.iter().zip(new).take_while(same).count();
     let tail = (old[head..].iter().rev())
         .zip(new[head..].iter().rev())
@@ -231,37 +251,69 @@ fn match_outline(old: &[OutlineItem], new: &[OutlineItem]) -> Vec<Option<usize>>
         .count();
     let (old_end, new_end) = (old.len() - tail, new.len() - tail);
     let mut found = (0..new.len())
-        .map(|index| match index {
-            _ if index < head => Some(index),
-            _ if index >= new_end => Some(index - new_end + old_end),
-            _ => None,
+        .map(|index| Pairing {
+            old: match index {
+                _ if index < head => Some(index),
+                _ if index >= new_end => Some(index - new_end + old_end),
+                _ => None,
+            },
+            ..Pairing::default()
         })
         .collect::<Vec<_>>();
-    let mut left = (head..old_end).collect::<Vec<_>>();
+    // What Save writes for the own fields of the changed ones.
+    let fields = |item: &OutlineItem| {
+        let title = encode_pdf_text_string(&item.entry.title);
+        let mut fields = dictionary! {"Title" => Object::String(title, StringFormat::Hexadecimal)};
+        set_bookmark_destination(document, page_resolver, &mut fields, item.entry)?;
+        set_bookmark_style(&mut fields, item.entry);
+        Ok(fields)
+    };
+    // An old target that cannot be written again counts as none.
+    let old = (old[head..old_end].iter())
+        .map(|item| fields(item).unwrap_or_default())
+        .collect::<Vec<_>>();
+    let new = (new[head..new_end].iter())
+        .map(fields)
+        .collect::<Result<Vec<_>>>()?;
+    let changed = &mut found[head..new_end];
+    let mut left = (0..old.len()).collect::<Vec<_>>();
     for keys in [
         &BOOKMARK_KEYS[..],
         &BOOKMARK_KEYS[1..3],
         &BOOKMARK_KEYS[..1],
     ] {
-        let key = |item: &OutlineItem| {
-            let fields = keys.iter().map(|key| item.fields.get(key).ok());
+        let key = |fields: &Dictionary| {
+            let fields = keys.iter().map(|key| fields.get(key).ok());
             format!("{:?}", fields.collect::<Vec<_>>())
         };
         let mut by_key = HashMap::<_, VecDeque<_>>::new();
         for index in left {
             by_key.entry(key(&old[index])).or_default().push_back(index);
         }
-        for index in head..new_end {
-            if found[index].is_none() {
-                found[index] = by_key
-                    .get_mut(&key(&new[index]))
-                    .and_then(VecDeque::pop_front);
+        for (pairing, new) in changed.iter_mut().zip(&new) {
+            if pairing.old.is_none() {
+                pairing.old = by_key.get_mut(&key(new)).and_then(VecDeque::pop_front);
             }
         }
         left = by_key.into_values().flatten().collect();
         left.sort_unstable();
     }
-    found
+    for (pairing, new) in changed.iter_mut().zip(&new) {
+        let old = pairing.old.map(|index| &old[index]);
+        let differs = |key: &[u8]| old.is_none_or(|old| old.get(key).ok() != new.get(key).ok());
+        let target = differs(b"Dest") || differs(b"A");
+        if target {
+            // The structure element is where the old target was.
+            pairing.changes.push((b"SE", None));
+        }
+        for key in BOOKMARK_KEYS {
+            if differs(key) || target && matches!(key, b"Dest" | b"A") {
+                pairing.changes.push((key, new.get(key).ok().cloned()));
+            }
+        }
+        pairing.old = pairing.old.map(|index| index + head);
+    }
+    Ok(found)
 }
 
 /// Sets or removes entries of the object `id`, and leaves an object that
@@ -269,16 +321,20 @@ fn match_outline(old: &[OutlineItem], new: &[OutlineItem]) -> Vec<Option<usize>>
 fn set_entries(
     document: &mut impl PdfObjectStore,
     id: ObjectId,
-    entries: Vec<(&[u8], Option<Object>)>,
+    entries: impl IntoIterator<Item = (&'static [u8], Option<Object>)>,
 ) -> Result<()> {
     let stored = document.dictionary(id)?;
-    if (entries.iter()).any(|(key, value)| stored.get(key).ok() != value.as_ref()) {
-        let stored = document.dictionary_mut(id)?;
-        for (key, value) in entries {
-            match value {
-                Some(value) => stored.set(key, value),
-                None => drop(stored.remove(key)),
-            }
+    let changes = (entries.into_iter())
+        .filter(|(key, value)| stored.get(key).ok() != value.as_ref())
+        .collect::<Vec<_>>();
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let stored = document.dictionary_mut(id)?;
+    for (key, value) in changes {
+        match value {
+            Some(value) => stored.set(key, value),
+            None => drop(stored.remove(key)),
         }
     }
     Ok(())
@@ -290,19 +346,16 @@ fn write_outline(
     document: &mut impl PdfObjectStore,
     old_items: &[OutlineItem],
     mut new: Vec<OutlineItem>,
-    found: &[Option<usize>],
+    mut found: Vec<Pairing>,
     siblings: &[usize],
     parent: ObjectId,
 ) -> Result<OutlineLevel> {
-    let found = |index: usize| Some(&old_items[(*found.get(index)?)?]);
-    for (index, item) in new.iter_mut().enumerate() {
-        let old = found(index);
-        item.id = old.and_then(|old| old.id);
+    for (item, pairing) in new.iter_mut().zip(&found) {
+        let old = pairing.old.map(|index| &old_items[index]);
         item.open = old.is_none_or(|old| old.open || old.children.is_empty());
+        item.id = old.and_then(|old| old.id);
         if item.id.is_none() {
-            let id = document.new_object_id();
-            document.put_object(id, Object::Dictionary(Dictionary::new()));
-            item.id = Some(id);
+            item.id = Some(document.add_object(Dictionary::new()));
         }
     }
     let id = |index: &usize| new[*index].id.map(Object::Reference);
@@ -312,27 +365,16 @@ fn write_outline(
     );
     for (parent, siblings) in levels {
         for (position, &index) in siblings.iter().enumerate() {
-            let (item, old) = (&new[index], found(index));
-            let value = |item: &OutlineItem, key: &[u8]| item.fields.get(key).ok().cloned();
-            let changed = |key: &[u8]| old.is_none_or(|old| value(old, key) != value(item, key));
-            let mut entries: Vec<(&[u8], _)> = Vec::new();
-            if changed(b"Dest") || changed(b"A") {
-                // The structure element is where the old target was.
-                entries.extend([(&b"SE"[..], None), (b"Dest", value(item, b"Dest"))]);
-                entries.push((b"A", value(item, b"A")));
-            }
-            for key in [&b"Title"[..], b"F", b"C"] {
-                if changed(key) {
-                    entries.push((key, value(item, key)));
-                }
-            }
+            let item = &new[index];
+            let pairing = std::mem::take(&mut found[index]);
+            let old_count =
+                (pairing.old).map_or(0, |old| visible_count(old_items, &old_items[old].children));
             let count = visible_count(&new, &item.children);
-            if old.map_or(0, |old| visible_count(old_items, &old.children)) != count {
-                let count = if item.open { count } else { -count };
-                entries.push((b"Count", (count != 0).then_some(Object::Integer(count))));
-            }
-            entries.extend([
-                (&b"Parent"[..], parent.clone()),
+            let signed = Object::Integer(if item.open { count } else { -count });
+            let count =
+                (count != old_count).then_some((&b"Count"[..], (count != 0).then_some(signed)));
+            let links: [(&[u8], _); 5] = [
+                (b"Parent", parent.clone()),
                 (
                     b"Prev",
                     position.checked_sub(1).and_then(|p| id(&siblings[p])),
@@ -340,11 +382,11 @@ fn write_outline(
                 (b"Next", siblings.get(position + 1).and_then(id)),
                 (b"First", item.children.first().and_then(id)),
                 (b"Last", item.children.last().and_then(id)),
-            ]);
+            ];
             set_entries(
                 document,
                 item.id.ok_or("Bookmark without an object")?,
-                entries,
+                pairing.changes.into_iter().chain(count).chain(links),
             )?;
         }
     }
@@ -387,30 +429,31 @@ pub(crate) fn set_bookmarks(
     let page_resolver = PageLookup::new(document, located.as_ref())?;
     let normalized = normalized_bookmarks(document, &page_resolver, bookmarks)?;
     let mut new = Vec::new();
-    let siblings = collect_outline(document, &page_resolver, &normalized, None, &mut new)?;
+    let siblings = collect_outline(document, &normalized, None, &mut new);
     if let Some(continuation) =
         continuation.filter(|value| value.family == NativeMutationContinuationFamily::Bookmarks)
     {
-        return append_bookmarks(document, new, &siblings, &continuation.bookmark_path);
+        let found = match_outline(document, &page_resolver, &[], &new)?;
+        return append_bookmarks(document, new, found, &siblings, &continuation.bookmark_path);
     }
     let catalog_id = document.root_id()?;
     if new.is_empty() {
-        return set_entries(document, catalog_id, vec![(b"Outlines", None)]);
+        return set_entries(document, catalog_id, [(&b"Outlines"[..], None)]);
     }
     let outlines = document.dictionary(catalog_id)?.get(b"Outlines");
     let root = outlines.and_then(Object::as_reference).ok();
     // The reader ends a list at a repeated or missing object and skips none,
     // so its entries follow the links. An outline it cannot read, or with an
     // item that is no bookmark of its own, is replaced.
+    let items = normalize_bookmark_entries(
+        &read_pdf_outline(document, true).unwrap_or_default(),
+        bookmarks.total_pages,
+        &bookmarks.untitled_label,
+    );
     let stored = root.and_then(|root| {
         let first = document.stored_object(root)?.as_dict().ok()?.get(b"First");
-        let items = normalize_bookmark_entries(
-            &read_pdf_outline(document, true).ok()?,
-            bookmarks.total_pages,
-            &bookmarks.untitled_label,
-        );
-        let (first, mut old) = (first.ok()?.as_reference().ok(), Vec::new());
-        let siblings = collect_outline(document, &page_resolver, &items, first, &mut old).ok()?;
+        let mut old = Vec::new();
+        let siblings = collect_outline(document, &items, first.ok()?.as_reference().ok(), &mut old);
         let whole = !old.is_empty() && old.iter().all(|item| item.id.is_some());
         whole.then_some((root, old, siblings))
     });
@@ -418,9 +461,9 @@ pub(crate) fn set_bookmarks(
         let root = document.add_object(dictionary! {"Type" => "Outlines"});
         (root, Vec::new(), Vec::new())
     });
-    let found = match_outline(&old, &new);
-    let level = write_outline(document, &old, new, &found, &siblings, root)?;
-    let mut entries: Vec<(&[u8], _)> = vec![
+    let found = match_outline(document, &page_resolver, &old, &new)?;
+    let level = write_outline(document, &old, new, found, &siblings, root)?;
+    let mut entries: Vec<(&'static [u8], _)> = vec![
         (b"First", level.first.map(Object::Reference)),
         (b"Last", level.last.map(Object::Reference)),
     ];
@@ -428,7 +471,8 @@ pub(crate) fn set_bookmarks(
         entries.push((b"Count", Some(level.visible_count.into())));
     }
     set_entries(document, root, entries)?;
-    set_entries(document, catalog_id, vec![(b"Outlines", Some(root.into()))])
+    let outlines = Some(root.into());
+    set_entries(document, catalog_id, [(&b"Outlines"[..], outlines)])
 }
 
 pub(crate) fn outline_level_item_at(
@@ -447,6 +491,7 @@ pub(crate) fn outline_level_item_at(
 fn append_bookmarks(
     document: &mut impl PdfObjectStore,
     items: Vec<OutlineItem>,
+    found: Vec<Pairing>,
     siblings: &[usize],
     bookmark_path: &[u32],
 ) -> Result<()> {
@@ -468,7 +513,7 @@ fn append_bookmarks(
     if items.is_empty() {
         return Ok(());
     }
-    let tree = write_outline(document, &[], items, &[], siblings, parent_id)?;
+    let tree = write_outline(document, &[], items, found, siblings, parent_id)?;
     let (Some(first), Some(last)) = (tree.first, tree.last) else {
         return Ok(());
     };
