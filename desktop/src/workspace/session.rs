@@ -3576,7 +3576,7 @@ fn claim_reading(
     let root = store.root();
     let mut claim = checkpoints.plan_claim_with(waiting)?;
     // The claim reads the last published destination before a clean private copy is retired.
-    checkpoints.remove_leftovers_but(waiting);
+    checkpoints.remove_leftovers_but(waiting, &mut claim.windows);
     let mut recovered = BTreeMap::new();
     let mut kept_originals = std::mem::take(&mut claim.kept_originals);
     for stored in &claim.windows {
