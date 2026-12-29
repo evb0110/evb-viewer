@@ -1,7 +1,6 @@
 //! Virtualized scan thumbnails and page selection.
 
 use super::super::{Placed, StretchedImages, Viewer, stretched::StretchedPictures, thumbnails};
-use super::{EditScope, SettingsTab};
 use crate::{
     shell::{
         settings::Settings,
@@ -488,12 +487,6 @@ impl Viewer {
     }
 
     fn scan_finish_selection(&mut self, page: u32, cx: &mut Context<Self>) {
-        if self.scan.selected.len() >= 2 {
-            self.scan.scope = EditScope::Selected;
-            self.scan.settings_tab = SettingsTab::Page;
-        } else if self.scan.scope == EditScope::Selected {
-            self.scan.scope = EditScope::Page;
-        }
         if page != self.scan.page {
             self.scan.page = page;
             let _ = self.scan_clear_loading_original();

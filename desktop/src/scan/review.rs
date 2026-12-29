@@ -1764,16 +1764,9 @@ mod tests {
 
     #[test]
     fn turn_restore_explicit_layout_supersedes_only_the_kept_side() {
-        use crate::scan::{
-            findings::{FindingAnswer, apply_override_answer},
-            settings::PageLayout,
-        };
+        use crate::scan::settings::PageLayout;
         let mut page = parked_leaf().options.page(1);
-        assert!(apply_override_answer(
-            FindingAnswer::Spread,
-            None,
-            &mut page
-        ));
+        page.choose_layout(PageLayout::Spread);
         page.rotate_to(0);
         assert_eq!(page.layout_override, PageLayout::Spread);
         assert_eq!(page.manual_split.unwrap().x_normalized, 0.4);

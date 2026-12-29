@@ -8,7 +8,6 @@ use super::{
     Area, Grip, Rendered, Side, ZoneCorner, ZoneKind,
     controls::half_key,
     overlays::{clamp_split_x, cleaned_content_bounds},
-    preview::ordered_cleaned_outputs,
 };
 use crate::{
     ocr::session::fill,
@@ -85,8 +84,6 @@ enum Place {
     At(usize, Area, Grip),
     /// Halfway down the line at this share of the sheet's width.
     Line(f64),
-    /// Halfway down the gap between the two sheets of a spread, which moves with their widths.
-    Gap([f32; 2]),
 }
 
 impl Place {
@@ -101,15 +98,6 @@ impl Place {
             Self::Line(x) => {
                 let sheet = sheets.first()?;
                 point(sheet.left() + sheet.size.width * x as f32, sheet.center().y)
-            }
-            Self::Gap(_) => {
-                let [left, right] = sheets else {
-                    return None;
-                };
-                point(
-                    (left.right() + right.left()) * 0.5,
-                    left.union(right).center().y,
-                )
             }
         };
         Some(ui::handle::catch_bounds(center))
@@ -195,7 +183,7 @@ fn label(target: Target, strings: &Strings) -> String {
 }
 
 /// The rectangle of a zone drawn at the page's current turn.
-fn zone_area(page: &PageOverride, kind: ZoneKind, index: usize) -> Option<Area> {
+pub(super) fn zone_area(page: &PageOverride, kind: ZoneKind, index: usize) -> Option<Area> {
     let polygon = match kind {
         ZoneKind::Picture => &page.manual_zones.picture.get(index)?.polygon,
         ZoneKind::Fill => page.manual_zones.fill.get(index)?,
@@ -223,15 +211,6 @@ impl Viewer {
         };
         if self.scan_showing_original(cx) {
             self.scan_original_places(shown, &options, &page, cx, &mut places);
-        } else if !page.excluded {
-            let outputs = ordered_cleaned_outputs(
-                &shown.outputs,
-                self.scan_display_order(options.reading_order, cx),
-            );
-            if let [left, right] = outputs[..] {
-                let widths = [left, right].map(|output| output.canvas_size.0);
-                places.push((Target::Cutter, Place::Gap(widths)));
-            }
         }
         places
     }
@@ -259,14 +238,14 @@ impl Viewer {
         if let Some(x) = self.scan_cutter_x(options.layout_mode, Some(shown), page, cx) {
             places.push((Target::Cutter, Place::Line(x)));
         }
-        if !self.scan.zone_editing || options.preserve_original_quality {
+        if options.preserve_original_quality {
             return;
         }
         let zones = (0..page.manual_zones.picture.len())
             .map(|index| (ZoneKind::Picture, index))
             .chain((0..page.manual_zones.fill.len()).map(|index| (ZoneKind::Fill, index)));
         let selected = self.scan_selected_zone(cx);
-        for (kind, index) in zones {
+        for (kind, index) in zones.filter(|(kind, _)| Some(*kind) == self.scan.fix_tool.zone()) {
             let Some(area) = zone_area(page, kind, index) else {
                 continue;
             };
@@ -396,10 +375,8 @@ impl Viewer {
     }
 
     pub(super) fn scan_new_zone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = match self.scan.zone_mode {
-            super::ZoneToolMode::Picture => ZoneKind::Picture,
-            super::ZoneToolMode::Fill => ZoneKind::Fill,
-            super::ZoneToolMode::Off => return,
+        let Some(kind) = self.scan.fix_tool.zone() else {
+            return;
         };
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
@@ -532,12 +509,7 @@ impl Viewer {
         ) else {
             return;
         };
-        let sign = if self.scan_showing_original(cx) {
-            1.0
-        } else {
-            self.scan_cleaned_cutter_sign(cx)
-        };
-        let to = clamp_split_x(from + sign * dx);
+        let to = clamp_split_x(from + dx);
         if to != from {
             self.scan_commit_cutter(to, page.rotation_degrees, cx);
         }

@@ -6,7 +6,6 @@ use crate::{
         review::{Ended, Review, RunEnd},
         settings::{Margins, Split},
     },
-    ui::tokens,
     viewport::tab::tests::uneditable_tab,
 };
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, size};
@@ -358,51 +357,6 @@ fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn scan_picture_areas_leave_the_stage_in_place(cx: &mut TestAppContext) {
-    let (dir, view, cx) = open("scan-picture-areas", PAGES, cx);
-    checked(&view, &dir, cx, &[]);
-    preview(&view, cx);
-    click(cx, "scan-fix-page");
-    click(cx, "scan-compare");
-    let stage = cx.debug_bounds("scan-preview-stage").unwrap();
-    let sheet = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scan.image.unwrap());
-    let fit = sheet(cx);
-    click(cx, "scan-preview-zone-toggle");
-    assert_eq!(cx.debug_bounds("scan-preview-stage"), Some(stage));
-    assert_eq!(sheet(cx), fit);
-    let bar = cx.debug_bounds("scan-zone-controls").unwrap();
-    cx.simulate_event(gpui::ScrollEvent {
-        position: stage.center(),
-        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(400.))),
-        touch_phase: gpui::TouchPhase::Moved,
-        ..Default::default()
-    });
-    draw(cx);
-    assert!(sheet(cx).top() > bar.bottom());
-    assert_eq!(sheet(cx).size, fit.size);
-    for dy in [12., -12.] {
-        cx.simulate_event(gpui::ScrollEvent {
-            position: stage.center(),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
-            modifiers: Modifiers {
-                platform: true,
-                ..Default::default()
-            },
-            touch_phase: gpui::TouchPhase::Moved,
-            ..Default::default()
-        });
-        draw(cx);
-        if dy > 0. {
-            assert!(sheet(cx).size.height > fit.size.height);
-        }
-    }
-    click(cx, "icon-button:scan-zone-close");
-    assert!((sheet(cx).top() - fit.top()).abs() < px(0.01));
-    assert!((sheet(cx).size.height - fit.size.height).abs() < px(0.01));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
 fn findings_and_failures_lead_somewhere(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("foot-findings", PAGES, cx);
     checked(&view, &dir, cx, &[3, 5]);
@@ -410,7 +364,7 @@ fn findings_and_failures_lead_somewhere(cx: &mut TestAppContext) {
     click(cx, "scan-findings");
     cx.read(|cx| {
         let viewer = view.read(cx);
-        assert!(viewer.scan.advanced_open);
+        assert_eq!(viewer.scan.settings_tab, SettingsTab::Page);
         assert_eq!(viewer.scan.page, 3);
     });
     let _ = std::fs::remove_dir_all(dir);
@@ -677,7 +631,8 @@ fn a_reader_looks_around_while_cleaning_and_edits_only_after_it(cx: &mut TestApp
         review.end_run(serial, RunEnd::Stopped);
     });
     checked(&view, &dir, cx, &[]);
-    click(cx, "scan-compare");
+    click(cx, "scan-fix-page");
+    click(cx, "scan-fix-crop");
     pull(cx);
     assert_ne!(settings(cx), before);
     let _ = std::fs::remove_dir_all(dir);
@@ -739,10 +694,8 @@ fn a_failed_write_is_reported_in_the_foot_until_a_write_succeeds(cx: &mut TestAp
     ] {
         scan(&view, cx, |review, _| review.not_stored = Some(reason));
         let panel = cx.debug_bounds("scan-settings").unwrap();
-        let tabs = cx.debug_bounds("scan-settings-tab-bar").unwrap();
         let message = cx.debug_bounds("scan-choices-not-saved").unwrap();
         assert!(panel.contains(&message.center()));
-        assert!(message.top() >= tabs.bottom());
         click(cx, "scan-back");
         assert!(!shown(cx, "scan-choices-not-saved"));
         cx.read(|cx| {
@@ -764,46 +717,11 @@ fn a_failed_write_is_reported_in_the_foot_until_a_write_succeeds(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn interaction_compare_waits_for_the_crop_release(cx: &mut TestAppContext) {
-    let (dir, view, cx) = open("scan-compare-drag", PAGES, cx);
-    checked(&view, &dir, cx, &[]);
-    preview(&view, cx);
-    assert!(shown(cx, "scan-cleaned"));
-    cx.simulate_event(KeyDownEvent {
-        keystroke: gpui::Keystroke::parse("c").unwrap(),
-        is_held: false,
-        prefer_character_input: false,
-    });
-    draw(cx);
-    let sheet = cx.read(|cx| view.read(cx).scan.image).unwrap();
-    let at = |x: f32| gpui::point(sheet.left() + sheet.size.width * x, sheet.center().y);
-    cx.simulate_mouse_down(at(0.2), MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_move(at(0.3), MouseButton::Left, Modifiers::none());
-    cx.simulate_event(KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("c").unwrap(),
-    });
-    draw(cx);
-    assert!(
-        shown(cx, "scan-original"),
-        "the pressed surface owns release"
-    );
-    cx.simulate_mouse_up(at(0.3), MouseButton::Left, Modifiers::none());
-    draw(cx);
-    assert!(shown(cx, "scan-cleaned"));
-    assert!(review(&view, cx, |r| r
-        .options
-        .page(1)
-        .manual_content_boxes
-        .full
-        .is_some()));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
 fn interaction_retained_box_cannot_edit_a_different_layout(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("scan-retained-layout", PAGES, cx);
     preview(&view, cx);
-    click(cx, "scan-compare");
+    click(cx, "scan-fix-page");
+    click(cx, "scan-fix-crop");
     let sheet = cx.read(|cx| view.read(cx).scan.image).unwrap();
     let at = |x: f32| gpui::point(sheet.left() + sheet.size.width * x, sheet.center().y);
     scan(&view, cx, |review, _| {
@@ -981,7 +899,8 @@ fn cleaned_page_click_and_drag_leave_the_result_alone(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(corner, MouseButton::Left, none);
     draw(cx);
     assert_eq!(result(cx), before);
-    click(cx, "scan-compare");
+    click(cx, "scan-fix-page");
+    click(cx, "scan-fix-crop");
     assert!(!shown(cx, "scan-crop-legend"));
     checked(&view, &dir, cx, &[]);
     preview(&view, cx);
@@ -994,13 +913,12 @@ fn picture_tools_borrow_the_original_until_closed(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("scan-picture-view", PAGES, cx);
     checked(&view, &dir, cx, &[]);
     preview(&view, cx);
-    click(cx, "scan-fix-page");
-    for tool in ["scan-zone-kind-0", "scan-zone-kind-1"] {
-        click(cx, "scan-preview-zone-toggle");
-        assert!(shown(cx, "scan-cleaned"));
+    for tool in ["scan-fix-picture", "scan-fix-erase"] {
+        click(cx, "scan-fix-page");
+        assert!(shown(cx, "scan-original"));
         click(cx, tool);
         assert!(shown(cx, "scan-original"));
-        click(cx, "icon-button:scan-zone-close");
+        click(cx, "scan-fix-done");
         assert!(shown(cx, "scan-cleaned"));
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -1031,7 +949,7 @@ fn stage_controls_float_below_fitted_page_without_covering_print(cx: &mut TestAp
 
     click(cx, "scan-compare");
     let original = cx.debug_bounds("scan-original").expect("original page");
-    assert!(shown(cx, "scan-crop-legend"));
+    assert!(!shown(cx, "scan-crop-legend"));
     let controls = cx.debug_bounds("scan-stage-controls").unwrap();
     assert!(
         original.bottom() <= controls.top() + px(1.),
@@ -1052,23 +970,8 @@ fn right_panel_controls_alignment_no_dots_divider_menus_and_contrast_themes(
     checked(&view, &dir, cx, &[]);
     preview(&view, cx);
 
-    click(cx, "scan-advanced");
-    let panel = cx.debug_bounds("scan-settings").unwrap();
-    let tab0 = cx.debug_bounds("scan-settings-tabs-0").unwrap();
-    let tab1 = cx.debug_bounds("scan-settings-tabs-1").unwrap();
-    assert!(
-        tab0.left() > panel.left() + px(8.) && tab1.right() < panel.right() - px(8.),
-        "segmented tab switch must sit inside panel padding: panel={panel:?} tab0={tab0:?} tab1={tab1:?}"
-    );
-    assert!(
-        (f32::from(tab0.size.height) - tokens::CONTROL_HEIGHT_SM).abs() <= 2.5,
-        "expected ordinary 32px segmented height, got {:?}",
-        tab0.size.height
-    );
-
-    // 3. Switch to Page tab: unmodified page has no changed banner, shows helper under Output,
-    //    no divider row on single page even if a stale manual_split exists, and Use These Settings For aligns flush.
-    click(cx, "scan-settings-tabs-1");
+    click(cx, "scan-fix-page");
+    click(cx, "scan-fix-settings");
     assert!(!shown(cx, "scan-page-changed-banner"));
     assert!(!shown(cx, "scan-page-customized"));
     assert!(shown(cx, "scan-page-output-helper"));
@@ -2947,19 +2850,20 @@ fn narrow_toolbar_compact_action_fits_at_min_width_large_scale_with_error_in_de_
     let _ = std::fs::remove_dir_all(dir);
 }
 
+pub(super) fn press_enter(cx: &mut VisualTestContext) {
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(KeyUpEvent { keystroke });
+    draw(cx);
+    draw(cx);
+}
+
 #[gpui::test]
 fn disappearing_compact_error_popovers_transfer_focus(cx: &mut TestAppContext) {
-    let press_enter = |cx: &mut VisualTestContext| {
-        let keystroke = gpui::Keystroke::parse("enter").unwrap();
-        cx.simulate_event(KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        cx.simulate_event(KeyUpEvent { keystroke });
-        draw(cx);
-        draw(cx);
-    };
     let (dir, view, cx) = open("foot-popover-focus-arrows", PAGES, cx);
     checked(&view, &dir, cx, &[]);
     preview(&view, cx);
@@ -3209,6 +3113,8 @@ fn uses_halves_single_owner_across_controls_cutter_and_preview(cx: &mut TestAppC
 
     // Switch to the Page tab.
     click(cx, "scan-fix-page");
+    click(cx, "scan-fix-fold");
+    click(cx, "scan-fix-settings");
 
     // 1. Auto page recorded as Single, cut by hand: uses_halves = true ->
     //    settings panel shows "Moved by hand" and "Find Automatically", cutter is shown at

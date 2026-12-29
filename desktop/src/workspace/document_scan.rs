@@ -4786,7 +4786,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::scan::{
-            findings::{self, FindingAnswer, SizeWarnings, flagged_pages},
+            findings::{self, SizeWarnings, flagged_pages},
             job::Records,
             settings::{CopyScope, Half, Rect},
         };
@@ -4854,10 +4854,7 @@ mod tests {
                 );
                 let record = records.page(2);
                 let mark = findings::for_page(&run.options, 2, record, None)[0];
-                assert_eq!(
-                    findings::answers(mark, record, None),
-                    vec![FindingAnswer::CheckCrop(Half::Full)]
-                );
+                assert_eq!(mark, findings::Finding::ParkedCrop(Half::Full));
                 let mut uncropped = run.options.clone();
                 uncropped.crop = false;
                 assert!(
