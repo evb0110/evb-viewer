@@ -2933,7 +2933,9 @@ fn a_recent_large_local_opening_can_checkpoint_scan_choices() {
         .unwrap();
     let edits = PilotEdit::new(source.clone(), None);
     let revision = engine::file_revision(&source).unwrap();
+    store::drill::testing::take_read();
     edits.remember_opening(64 << 20);
+    assert_eq!(store::drill::testing::take_read(), 0);
     let expected = crate::preview_cache::hash_file(&source).unwrap();
     assert_eq!(edits.opened_sha256(true)(&revision), Some(expected));
 }

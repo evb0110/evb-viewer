@@ -1888,14 +1888,17 @@ pub(crate) fn compare_opening(
         cx.background_executor(),
         move || {
             use crate::store::witness;
-            let mut probe = |file: &mut std::fs::File, length: u64| -> std::io::Result<Digests> {
-                let (content, hash) = witness::reopen_digests(file, length)?;
+            let g = opened.grant();
+            let probe = || -> std::io::Result<Digests> {
+                let mut file = File::open(&g.path)?;
+                let length = file.metadata()?.len();
+                let (content, hash) = witness::reopen_digests(&mut file, length)?;
                 let mut hits = Vec::new();
                 for (key, version, check) in &checks {
                     if match check {
                         Ok(known) => known == &content || known == &hash,
                         Err(o) => {
-                            o.check(file, Some(&content))? == crate::pilot_edit::Evidence::Same
+                            o.check(&mut file, Some(&content))? == crate::pilot_edit::Evidence::Same
                         }
                     } {
                         hits.push((*key, version.clone()));
@@ -1903,22 +1906,17 @@ pub(crate) fn compare_opening(
                 }
                 Ok((content, hits))
             };
-            let g = opened.grant();
-            let (content, stamp) = witness::read_once(&g.path, &mut probe).ok()??;
-            if g.lasting && stamp.as_deref() == Some(g.version()) {
-                g.accept_reader().ok()?;
+            let content = probe().ok()?;
+            if witness::file_id(g.version()).is_some() && g.recheck().is_ok() {
                 return Some((opened, content));
             }
-            // A weak approval cannot tie an earlier reader to this comparison.
-            // Open a fresh engine between matching reads instead.
+            // Without a file id, or when the file changed, bind the new reader to matching reads.
             let grant = Grant::acquire(g.path.clone()).ok()?;
             let fresh = Opened::from_grant(grant, None, readers, None).ok()?;
-            let after =
-                witness::reader_proof(&g.path, fresh.grant().version(), &mut probe).ok()??;
-            if content != after {
+            if content != probe().ok()? {
                 return None;
             }
-            fresh.grant().accept_reader().ok()?;
+            fresh.grant().recheck().ok()?;
             Some((fresh, content))
         },
     ))

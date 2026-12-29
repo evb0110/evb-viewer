@@ -282,18 +282,6 @@ fn look<T>(
     Ok((look, keeps_length))
 }
 
-/// Keep even a weak approval with the bytes until the prepared reader is accepted.
-pub(crate) fn reader_proof<T>(
-    path: &Path,
-    approval: &str,
-    mut read: impl FnMut(&mut File, u64) -> io::Result<T>,
-) -> io::Result<Option<T>> {
-    Ok(look(path, &mut read)?
-        .0
-        .filter(|read| read.seen.approval == approval)
-        .map(|read| read.found))
-}
-
 /// The first of the two reads of `holds_after`. Who checks many files looks at all of them first, so the wait
 /// between the reads passes once.
 pub fn first_look(path: &Path) -> Option<Look<String>> {
@@ -611,16 +599,6 @@ impl Seen {
 
     pub(crate) fn approval(&self) -> &str {
         &self.approval
-    }
-
-    /// Keep whole opening evidence for fresh local files if the stamp changes later.
-    pub(crate) fn recent_local(&self, file: &File) -> bool {
-        self.approval
-            .split_once(CHANGED)
-            .and_then(|(_, changed)| changed.parse().ok())
-            .is_some_and(|changed| !old_change(changed))
-            && file_id(self.fact()).is_some()
-            && keeps_our_time(file)
     }
 
     pub fn proves(&self, now: &str) -> bool {

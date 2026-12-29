@@ -107,15 +107,6 @@ impl Grant {
                 || self.lasting && next.lasting)
     }
 
-    pub(crate) fn accept_reader(&self) -> Result<(), Error> {
-        if witness::approval(&self.path)?.as_deref() != Some(self.version())
-            || witness::approval_of_file(&self.handle)? != self.version
-        {
-            return Err(Error::new("revision", "The file changed while opening"));
-        }
-        Ok(())
-    }
-
     pub fn same_document(&self, other: &Grant) -> bool {
         let (own, new) = (self.source.told_ino(), other.source.told_ino());
         if own == 0 || new == 0 {
@@ -142,14 +133,6 @@ impl Grant {
             && !witness::renumbered(Some(&fact), version)
     }
 
-    pub(crate) fn check_picture(&self) -> Result<(), Error> {
-        self.recheck()?;
-        if witness::approval(&self.path)?.as_deref() != Some(self.version()) {
-            return Err(Error::new("revision", "The picture changed while opening."));
-        }
-        Ok(())
-    }
-
     // The engine accepts paths. Give it a private snapshot of the granted revision.
     pub(crate) fn copy_picture(&self, path: &Path, stop: &crate::jobs::Stop) -> Result<(), Error> {
         use std::io::{Read, Seek, Write};
@@ -168,9 +151,11 @@ impl Grant {
             }
             output.write_all(&buffer[..count])?;
         }
-        self.check_picture()
+        self.recheck()
     }
 
+    /// Opening checks file identity, size and modification time. Recording last use can
+    /// change ctime while the reader starts, without changing the document.
     pub fn recheck(&self) -> Result<(), Error> {
         if witness::stat(&self.handle)?.fact() != self.source.fact()
             || witness::path_fact(&self.path)?.as_deref() != Some(&self.source.fact())
@@ -237,13 +222,15 @@ mod tests {
         let input = dir.path().join("engine.tif");
         fs::write(&image, b"granted revision").unwrap();
         let grant = Grant::acquire(image.clone()).unwrap();
+        #[cfg(target_os = "linux")]
+        crate::store::testing::mark_used(&image);
         grant
             .copy_picture(&input, &crate::jobs::Stop::default())
             .unwrap();
         fs::rename(&image, dir.path().join("old.pdf")).unwrap();
         fs::write(&image, b"newer version!!!").unwrap();
         assert_eq!(fs::read(input).unwrap(), b"granted revision");
-        assert_eq!(grant.check_picture().unwrap_err().code, "revision");
+        assert_eq!(grant.recheck().unwrap_err().code, "revision");
     }
 
     #[test]
@@ -312,6 +299,8 @@ mod tests {
         let readers = Readers::default();
         let seeded = readers.inert_pdf_pages(path.clone(), vec![]);
         let grant = Grant::acquire(path).unwrap();
+        #[cfg(target_os = "linux")]
+        crate::store::testing::mark_used(&grant.path);
         let pin = grant.handle.clone();
         let opened = Opened::from_grant(grant, None, readers, None).unwrap();
         assert!(Arc::ptr_eq(&pin, &opened.grant().handle));

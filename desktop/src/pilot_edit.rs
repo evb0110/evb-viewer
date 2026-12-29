@@ -1983,17 +1983,14 @@ impl PilotEdit {
         }
     }
 
-    /// On the opening worker, read the held bytes. Keep a full witness for recent
-    /// local files even when a large book would otherwise be sampled.
+    /// On the opening worker, sample large books and read smaller ones whole.
     pub fn remember_opening(&self, limit: u64) {
         let slot = &self.document;
-        if let Some(before) = &slot.approval
-            && let Some(opened) = &slot.opened
+        if let Some(opened) = &slot.opened
             && let Ok(mut file) = opened.bytes()
             && let Ok(meta) = file.metadata()
         {
-            let sample = meta.len() > limit && !before.recent_local(&file);
-            self.remember(&mut file, sample);
+            self.remember(&mut file, meta.len() > limit);
         }
     }
 
