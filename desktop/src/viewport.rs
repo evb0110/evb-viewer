@@ -969,6 +969,8 @@ pub struct Viewer {
     zoom_waiting_sharp: bool,
     /// The page area in the frame on screen, which a pinch must be over.
     page_hitbox: Option<Hitbox>,
+    /// The cursor last shown over the page. It stays until the page under a still mouse is read.
+    page_cursor: Cell<Option<gpui::CursorStyle>>,
     entry: page_entry::PageEntry,
     log: Option<Rc<crate::workspace::session::Trace>>,
     observations: interactions::Observations,
@@ -1264,6 +1266,7 @@ impl Viewer {
             zoom_timer: None,
             zoom_waiting_sharp: false,
             page_hitbox: None,
+            page_cursor: Cell::new(None),
             entry: Default::default(),
             log,
             observations: Default::default(),
@@ -6671,6 +6674,7 @@ impl Render for Viewer {
                         let painted_annotations = {
                             let viewer = entity.read(cx);
                             if let Some(document) = &viewer.document {
+                                viewer.text_pointer(window, &entity, frame.held, cx);
                                 if frame.held {
                                     if let Some(hold) = viewer
                                         .page_turn_hold
@@ -6698,7 +6702,6 @@ impl Render for Viewer {
                                     viewer.with_search_marks(cx, |marks| {
                                         document.text.paint(window, marks);
                                     });
-                                    viewer.text_pointer(window, &entity, cx);
                                     painted
                                 }
                             } else {

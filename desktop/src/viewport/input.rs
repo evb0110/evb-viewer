@@ -644,6 +644,7 @@ impl Viewer {
         &self,
         window: &mut Window,
         entity: &gpui::Entity<Self>,
+        held: bool,
         cx: &gpui::App,
     ) {
         let Some(area) = &self.page_hitbox else {
@@ -652,16 +653,27 @@ impl Viewer {
         if let Some(cursor) = self.gesture_cursor() {
             window.set_window_cursor_style(cursor);
         }
-        if self.document.is_none()
-            || self.capture.active()
-            || self.area_armed
-            || (self.drag.is_some() && self.form_press.is_none())
-        {
+        let Some(doc) = &self.document else { return };
+        if self.capture.active() || self.area_armed {
             return;
         }
-        let cursor = self.page_cursor_at(window.mouse_position(), cx);
+        let shown = self.page_cursor.get();
+        if held || matches!(self.drag, Some(Drag::HeldPage(_))) {
+            if let Some(cursor) = shown {
+                window.set_cursor_style(cursor, area);
+            }
+            return;
+        }
+        if self.drag.is_some() && self.form_press.is_none() {
+            return;
+        }
+        let position = (doc.text.pressed_link()).unwrap_or_else(|| window.mouse_position());
+        let cursor = shown
+            .filter(|_| doc.text.cursor_pending(position, self.page))
+            .unwrap_or_else(|| self.page_cursor_at(position, cx));
         if self.drag.is_none() {
             window.set_cursor_style(cursor, area);
+            self.page_cursor.set(Some(cursor));
         }
         let bounds = area.bounds;
         let viewer = entity.clone();
@@ -707,6 +719,7 @@ impl Viewer {
                     }
                     cx.notify();
                 } else if inside && viewer.page_cursor_at(event.position, cx) != cursor {
+                    viewer.page_cursor.set(None);
                     cx.notify();
                 }
             });
