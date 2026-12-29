@@ -359,7 +359,6 @@ const BUILD_AND_PACKAGING_PATTERNS = Object.freeze([
     'electron/pdf/**',
     'electron/features/search/pdfTextExtraction.ts',
     'app/platform/browser-api/engine.worker.ts',
-    'app/platform/browser-api/rangePdf.worker.ts',
     'scripts/run-build-strict.mjs',
     'scripts/build-electron.mjs',
     'scripts/check-build-warnings.mjs',
