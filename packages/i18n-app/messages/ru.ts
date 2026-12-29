@@ -539,6 +539,12 @@ export default {
         search: 'Поиск',
         resize: 'Изменить ширину боковой панели',
         panelLabel: 'Боковая панель документа',
+        attachments: 'Вложения',
+        saveAttachments: 'Сохранить все…',
+        savingAttachments: 'Сохранение вложений',
+        attachmentsSaved: 'Сохранено файлов: {count}',
+        attachmentsNotSaved: 'Не сохранены: {names}',
+        attachmentsDamaged: 'Некоторые вложения повреждены, их нельзя показать.',
     },
     annotations: {
         externalLink: 'Ссылка на {url}',

@@ -1183,6 +1183,12 @@ export default {
         search: 'Zoeken',
         resize: 'Zijbalk vergroten/verkleinen',
         panelLabel: 'Documentzijbalk',
+        attachments: 'Bijlagen',
+        saveAttachments: 'Alles opslaan…',
+        savingAttachments: 'Bijlagen opslaan',
+        attachmentsSaved: 'Opgeslagen bestanden: {count}',
+        attachmentsNotSaved: 'Niet opgeslagen: {names}',
+        attachmentsDamaged: 'Sommige bijlagen zijn beschadigd en kunnen niet worden weergegeven.',
     },
     annotations: {
         externalLink: 'Link naar {url}',

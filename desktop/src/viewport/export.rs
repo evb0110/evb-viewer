@@ -34,6 +34,7 @@ use std::{
 };
 
 pub(super) mod annotations;
+pub(super) mod attachments;
 
 static EXPORT_OUTCOME_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -64,6 +65,8 @@ pub(super) struct Export {
     pub(super) outcome: Option<ExportOutcome>,
     /// The outcome of an extraction, whose PDF takes the front in its own tab.
     extracted: Option<u64>,
+    /// The outcome of saving attached files, which can be programs: it offers no Open.
+    attached: Option<u64>,
     /// Outcome of the most recent completed export run, for agent waiters.
     last_result: Option<Result<serde_json::Value, String>>,
     /// Non-blocking print warning toast (omitted annotations / layout warnings, matching Stable).
@@ -78,6 +81,8 @@ enum Running {
     Docx(Stop),
     /// Copying or saving the listed annotations. The total is zero when no page has to be read.
     Annotations(Stop),
+    /// The total is zero for a single file.
+    Attachments(Stop),
     /// Only the read-only destination check can be abandoned immediately.
     Choosing(Stop, output::Format, futures::future::AbortHandle),
     Engine(Stop, output::Format),
@@ -103,6 +108,7 @@ impl Running {
         match self {
             Self::Docx(stop)
             | Self::Annotations(stop)
+            | Self::Attachments(stop)
             | Self::Engine(stop, _)
             | Self::SystemPrint(Some(stop)) => stop.stop(),
             Self::Choosing(stop, _, check) => {
@@ -158,6 +164,7 @@ impl Viewer {
         let (kind, stop) = match running {
             Running::Docx(stop)
             | Running::Annotations(stop)
+            | Running::Attachments(stop)
             | Running::Choosing(stop, ..)
             | Running::Engine(stop, _) => (JobKind::Export, stop),
             Running::PreparingPrint(stop, _) | Running::SystemPrint(Some(stop)) => {
@@ -507,6 +514,7 @@ impl Viewer {
             let event = match cancel {
                 Running::Docx(_) => "docx-cancel-requested",
                 Running::Annotations(_) => "annotations-cancel-requested",
+                Running::Attachments(_) => "attachments-cancel-requested",
                 Running::Choosing(..) | Running::Engine(..) => "output-cancel-requested",
                 Running::PreparingPrint(..) | Running::SystemPrint(Some(_)) => {
                     "print-cancel-requested"
@@ -574,6 +582,7 @@ impl Viewer {
             let label = strings.text(phase.unwrap_or(match active {
                 Running::Docx(_) => "toolbar.exportDocx",
                 Running::Annotations(_) => "annotations.annotations",
+                Running::Attachments(_) => "sidebar.savingAttachments",
                 Running::Choosing(_, format, _) | Running::Engine(_, format) => format.status(),
                 Running::PreparingPrint(..) => "print.preparing",
                 Running::SystemPrint(_) => "print.waitingForSystem",
@@ -667,6 +676,7 @@ impl Viewer {
         if let Some(path) = reveal.clone() {
             // Offer to open the saved file alongside the source, unless it is already open here.
             if !self.extraction_notice()
+                && self.export.attached != Some(seq)
                 && !self.document.as_ref().is_some_and(|doc| doc.path == path)
             {
                 let open_path = path.clone();

@@ -1189,6 +1189,12 @@ export default {
         search: 'Suche',
         resize: 'Breite der Seitenleiste ändern',
         panelLabel: 'Dokument-Seitenleiste',
+        attachments: 'Anhänge',
+        saveAttachments: 'Alle speichern…',
+        savingAttachments: 'Anhänge werden gespeichert',
+        attachmentsSaved: 'Gespeicherte Dateien: {count}',
+        attachmentsNotSaved: 'Nicht gespeichert: {names}',
+        attachmentsDamaged: 'Einige angehängte Dateien sind beschädigt und können nicht aufgeführt werden.',
     },
     annotations: {
         externalLink: 'Link zu {url}',

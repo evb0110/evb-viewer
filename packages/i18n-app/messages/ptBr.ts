@@ -1183,6 +1183,12 @@ export default {
         search: 'Pesquisa',
         resize: 'Redimensionar painel lateral',
         panelLabel: 'Painel lateral do documento',
+        attachments: 'Anexos',
+        saveAttachments: 'Salvar tudo…',
+        savingAttachments: 'Salvando anexos',
+        attachmentsSaved: 'Arquivos salvos: {count}',
+        attachmentsNotSaved: 'Não salvos: {names}',
+        attachmentsDamaged: 'Alguns anexos estão danificados e não podem ser listados.',
     },
     annotations: {
         externalLink: 'Link para {url}',

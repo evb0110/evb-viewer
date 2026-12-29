@@ -1181,6 +1181,12 @@ export default {
         search: 'Buscar',
         resize: 'Redimensionar panel lateral',
         panelLabel: 'Panel lateral del documento',
+        attachments: 'Adjuntos',
+        saveAttachments: 'Guardar todo…',
+        savingAttachments: 'Guardando adjuntos',
+        attachmentsSaved: 'Archivos guardados: {count}',
+        attachmentsNotSaved: 'No guardados: {names}',
+        attachmentsDamaged: 'Algunos archivos adjuntos están dañados y no se pueden mostrar.',
     },
     annotations: {
         externalLink: 'Enlace a {url}',

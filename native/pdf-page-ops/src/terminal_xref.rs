@@ -235,10 +235,20 @@ pub(crate) fn append_admission_of_bytes(bytes: &[u8]) -> Result<AppendAdmission>
     indexed_base_admission(admission, bytes, u64::try_from(bytes.len())?)
 }
 
-struct ByteSourceReadSeek<'a, S> {
+pub(crate) struct ByteSourceReadSeek<'a, S> {
     source: &'a S,
     len: u64,
     pos: u64,
+}
+
+impl<'a, S> ByteSourceReadSeek<'a, S> {
+    pub(crate) fn new(source: &'a S, len: u64) -> Self {
+        Self {
+            source,
+            len,
+            pos: 0,
+        }
+    }
 }
 
 impl<S: ByteSource> Read for ByteSourceReadSeek<'_, S> {
@@ -284,11 +294,7 @@ pub(crate) fn append_admission_of_source<S: ByteSource>(
     source: S,
     len: u64,
 ) -> Result<AppendAdmission> {
-    let mut reader = ByteSourceReadSeek {
-        source: &source,
-        len,
-        pos: 0,
-    };
+    let mut reader = ByteSourceReadSeek::new(&source, len);
     let admission = append_admission_from(&mut reader, len, BROWSER_PDF_LOAD_POLICY, || {
         Ok(AppendAdmission::Limited(
             "PDF exceeds the browser engine's request buffer".to_string(),
@@ -305,11 +311,7 @@ pub(crate) fn append_admission_of_source_desktop<S: ByteSource>(
     source: S,
     len: u64,
 ) -> Result<AppendAdmission> {
-    let mut reader = ByteSourceReadSeek {
-        source: &source,
-        len,
-        pos: 0,
-    };
+    let mut reader = ByteSourceReadSeek::new(&source, len);
     let admission = append_admission_from(&mut reader, len, PDF_PATH_LOAD_POLICY, || {
         Ok(AppendAdmission::Unverified(
             "PDF exceeds eager append-admission ceiling; verified through indexed reader"

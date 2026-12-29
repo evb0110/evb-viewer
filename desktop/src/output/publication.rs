@@ -6,13 +6,13 @@
 use crate::store::kept_notices::{self, KeptCause, KeptOriginal};
 use crate::{
     jobs::scratch::{self, OwnedScratch},
-    store::{drill, fsio, guard, lease, publication, reach, replace, witness},
+    store::{attributes, drill, fsio, guard, lease, publication, reach, replace, witness},
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek as _, Write},
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -39,6 +39,7 @@ enum CancelUntil {
 
 #[derive(Deserialize)]
 pub(super) struct Part {
+    #[serde(default)]
     pub suffix: String,
     pub offset: u64,
     pub length: u64,
@@ -112,7 +113,7 @@ impl From<io::Error> for Failure {
 }
 
 fn check_target(path: &Path, store: &Path) -> io::Result<()> {
-    if !path.is_absolute() || guard::reserved_for_output(path, store)? || !super::supported(path) {
+    if !path.is_absolute() || guard::reserved_for_output(path, store)? {
         return Err(fsio::invalid("Invalid output destination"));
     }
     fsio::assert_no_symlink(path)?;
@@ -173,7 +174,11 @@ impl Destination {
         Ok(Self { path, before })
     }
 
-    fn resolve(&self, suffix: &str, reserved: &mut BTreeSet<String>) -> io::Result<Self> {
+    pub(super) fn resolve(
+        &self,
+        suffix: &str,
+        reserved: &mut BTreeSet<String>,
+    ) -> io::Result<Self> {
         if suffix.is_empty() {
             if !reserved.insert(lease::lookup_key(&self.path)) {
                 return Err(fsio::invalid("Duplicate output destination"));
@@ -184,6 +189,11 @@ impl Destination {
                 before: self.before.clone(),
             });
         }
+        self.unused(suffix, reserved)
+    }
+
+    /// A file of this name with `suffix`, or with a number where that one is there already.
+    fn unused(&self, suffix: &str, reserved: &mut BTreeSet<String>) -> io::Result<Self> {
         let name = self
             .path
             .file_name()
@@ -217,19 +227,47 @@ impl Destination {
         parts: &[Part],
         check: &dyn Fn() -> io::Result<()>,
     ) -> Result<Vec<PathBuf>, Failure> {
-        let mut input = File::open(output)?;
         let mut reserved = BTreeSet::new();
         let targets = parts
             .iter()
             .map(|part| self.resolve(&part.suffix, &mut reserved))
             .collect::<io::Result<Vec<_>>>()?;
+        Self::publish_to(targets, store, output, parts, None, check)
+    }
+
+    /// New files of these names in `folder`. A name that is taken gets a number, so nothing is replaced.
+    pub(super) fn new_files(folder: &Path, names: &[&str]) -> io::Result<Vec<Self>> {
+        let mut reserved = BTreeSet::new();
+        let file = |name: &&str| {
+            let path = fsio::resolve_destination(&folder.join(name))?;
+            Self { path, before: None }.unused("", &mut reserved)
+        };
+        names.iter().map(file).collect()
+    }
+
+    /// Writes each part to its target. Files that came out of `origin` get its mark of the web.
+    pub(super) fn publish_to(
+        targets: Vec<Self>,
+        store: &Path,
+        output: &Path,
+        parts: &[Part],
+        origin: Option<&Path>,
+        check: &dyn Fn() -> io::Result<()>,
+    ) -> Result<Vec<PathBuf>, Failure> {
+        let mut input = File::open(output)?;
         let mut buffer = vec![0; COPY_BLOCK];
         Self::install(
             store,
             targets,
             CancelUntil::CommitRecord,
             check,
-            |entry, i, _| entry.stage(&mut input, parts[i].length, &mut buffer, check),
+            |entry, i, _| {
+                if let Some(origin) = origin {
+                    attributes::carry_origin(origin, &entry.temp);
+                }
+                input.seek(io::SeekFrom::Start(parts[i].offset))?;
+                entry.stage(&mut input, parts[i].length, &mut buffer, check)
+            },
         )
     }
 

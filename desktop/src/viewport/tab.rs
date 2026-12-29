@@ -444,6 +444,8 @@ pub(super) enum Panel {
     Annotations,
     /// The document's outline (M18).
     Bookmarks,
+    /// The files attached to the document. Only a document that has some offers it.
+    Attachments,
     /// Dedicated document search pane (C6, Handoff 12).
     Search,
 }
@@ -476,6 +478,8 @@ pub(super) struct Sidebar {
     pub focuses: super::find::Focuses,
     /// The Bookmarks tab's selection, collapsed entries and rename (M18).
     pub outline: super::bookmarks::Outline,
+    /// The attached files of a revision, read when their tab is shown.
+    pub attachments: super::export::attachments::Listed,
     /// Collapsible "Number Pages" footer disclosure state in `Panel::Pages`.
     pub numbering_open: bool,
     /// Where the Number Pages fields are scrolled to in a low window.
@@ -505,6 +509,7 @@ impl Sidebar {
             all_reveal: false,
             focuses: super::find::Focuses::new(cx),
             outline: Default::default(),
+            attachments: Default::default(),
             numbering_open: false,
             numbering_scroll: Default::default(),
             numbering: None,
@@ -2644,7 +2649,7 @@ impl Viewer {
         if sidebar.open {
             match sidebar.panel {
                 Panel::Pages => window.focus(&sidebar.focuses.rail, cx),
-                Panel::Annotations => window.focus(&self.focus, cx),
+                Panel::Annotations | Panel::Attachments => window.focus(&self.focus, cx),
                 Panel::Bookmarks => window.focus(&sidebar.focuses.outline, cx),
                 Panel::Search => {
                     let text = sidebar.text.clone();
@@ -2912,7 +2917,7 @@ impl Viewer {
                 Some(strings.count("export.pageCount", total))
             }
             Panel::Annotations => None,
-            Panel::Bookmarks => None,
+            Panel::Bookmarks | Panel::Attachments => None,
             Panel::Search => None,
         }
     }
@@ -3179,11 +3184,15 @@ impl Viewer {
     ) -> (Option<AnyElement>, Option<AnyElement>) {
         let pane_width = self.effective_pane_width(window);
         let live_px = ui::Sash::live_size(self.sidebar_sash_id(), cx);
+        let has_attachments = self.has_attachments();
         let Some(sidebar) = self.tab.sidebar.as_mut().filter(|s| s.open) else {
             self.rail.hide();
             self.clear_note_bounds();
             return (None, None);
         };
+        if !has_attachments && sidebar.panel == Panel::Attachments {
+            sidebar.panel = Panel::Pages;
+        }
         let panel = sidebar.panel;
         let numbering_open = sidebar.numbering_open;
         let overlay = sidebar_is_overlay(pane_width);
@@ -3239,6 +3248,10 @@ impl Viewer {
         let outline = (panel == Panel::Bookmarks).then(|| {
             self.rail.hide();
             self.bookmarks_element(column, cx)
+        });
+        let attachments = (panel == Panel::Attachments).then(|| {
+            self.rail.hide();
+            self.attachments_element(cx)
         });
         if panel != Panel::Annotations {
             self.clear_note_bounds();
@@ -3339,7 +3352,7 @@ impl Viewer {
                         .child(notes),
                 )
             })
-            .when_some(outline, |d, outline| {
+            .when_some(outline.or(attachments), |d, outline| {
                 d.child(
                     div()
                         .flex()

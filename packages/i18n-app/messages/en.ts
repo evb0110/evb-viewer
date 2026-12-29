@@ -525,6 +525,12 @@ export default {
         search: 'Search',
         resize: 'Resize sidebar',
         panelLabel: 'Document sidebar',
+        attachments: 'Attachments',
+        saveAttachments: 'Save All…',
+        savingAttachments: 'Saving attachments',
+        attachmentsSaved: 'Files saved: {count}',
+        attachmentsNotSaved: 'Not saved: {names}',
+        attachmentsDamaged: 'Some attached files are damaged and cannot be listed.',
     },
     annotations: {
         externalLink: 'Link to {url}',
