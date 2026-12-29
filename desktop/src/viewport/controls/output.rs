@@ -2858,6 +2858,7 @@ mod tests {
 
     #[gpui::test]
     fn cached_estimates_follow_selected_page_dpi(cx: &mut gpui::TestAppContext) {
+        let _djvu_guard = TEST_DJVU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-dpi", cx);
         cx.update(|w, cx| {
             view.update(cx, |v, cx| {
