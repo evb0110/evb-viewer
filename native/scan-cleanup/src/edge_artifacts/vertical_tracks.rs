@@ -54,6 +54,7 @@ const MIN_DENSE_CORE_TRACK_SHARE: f64 = 0.45;
 const MIN_CLEAR_SHARE: f64 = 0.80;
 const CLEARANCE_MM: f64 = 1.0;
 const CONTACT_MM: f64 = 3.0;
+const THIN_RULE_MM: f64 = 1.0;
 const FLARE_ZONE_FRACTION: f64 = 0.10;
 const FLARE_LATERAL_MM: f64 = 8.0;
 /// Certified book-binding shadows flare wider and start further from the head
@@ -1189,9 +1190,10 @@ fn outer_zones(
     use outer_zone::{outer_zone, Side};
     // The zone measures physical structures in millimetres. A page whose own
     // type measures an implausible x-height has a wrong declared resolution,
-    // and then no millimetre on it can be trusted.
+    // and then no millimetre on it can be trusted. The shortest plausible
+    // type measures four pixels on a 150 dpi grid.
     if search.x_height_px.is_some_and(|x_height| {
-        !(ZONE_X_HEIGHT_MM.0..=ZONE_X_HEIGHT_MM.1).contains(&(x_height / scale.px_per_mm))
+        !(scale.px(ZONE_X_HEIGHT_MM.0) as f64..=scale.mm(ZONE_X_HEIGHT_MM.1)).contains(&x_height)
     }) {
         return Vec::new();
     }
@@ -1202,10 +1204,43 @@ fn outer_zones(
         return Vec::new();
     }
     let sheet = (left, right, top, bottom);
-    let unauthored = vec![false; components.components().len() + 1];
+    // Each side excuses a turn at a sheet corner. Together four such turns
+    // can be a printed frame. Count the nested perimeters of one connected
+    // mark: the outside must be complete, and only the innermost pixel of
+    // the stroke may vary. An open edge or a thick scanner bed still goes.
+    let contact = scale.px(CONTACT_MM);
+    let mut authored = vec![false; components.components().len() + 1];
+    'mark: for c in components.components() {
+        if c.left > left + contact
+            || c.right + contact < right
+            || c.top > top + contact
+            || c.bottom + contact < bottom
+        {
+            continue;
+        }
+        let (w, h) = (c.right + 1 - c.left, c.bottom + 1 - c.top);
+        let thin = (scale.mm(THIN_RULE_MM) as usize).min((w.min(h) - 1) / 2);
+        let mut rings = vec![0; thin];
+        for (x, y) in components.pixels_for(c.label) {
+            let depth = (x - c.left)
+                .min(c.right - x)
+                .min(y - c.top)
+                .min(c.bottom - y);
+            let Some(count) = rings.get_mut(depth) else {
+                continue 'mark;
+            };
+            *count += 1;
+        }
+        if let Some(last) = rings.iter().rposition(|&count| count > 0) {
+            authored[c.label as usize] = rings[..last.max(1)]
+                .iter()
+                .enumerate()
+                .all(|(d, &count)| count == 2 * (w + h - 4 * d - 2));
+        }
+    }
     let fit = |(x0, x1, y0, y1): (usize, usize, usize, usize)| {
         let rows = [(y0, x0, x1), (y1 - 1, x0, x1)];
-        let mut knots = fit_knots(search, color_model, components, &unauthored, &rows).ok()?;
+        let mut knots = fit_knots(search, color_model, components, &authored, &rows).ok()?;
         // Decoding rounds outward. Round the inner edge inward on the wire
         // so the measured strip does not gain a second halo.
         for knot in &mut knots {
@@ -1950,7 +1985,7 @@ fn has_endpoint_branch(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -
 fn has_junction_rule(search: &TrackSearch<'_>, scale: &Scale, track: &Track, trial: bool) -> bool {
     let ink = &search.ink.ink;
     let branch = scale.mm(BRANCH_MM);
-    let thin = scale.mm(1.0);
+    let thin = scale.mm(THIN_RULE_MM);
     let (sheet_top, sheet_bottom) = sheet_vertical_bounds(search.raw);
     let zone = ((sheet_bottom + 1 - sheet_top) as f64 * FLARE_ZONE_FRACTION).round() as usize;
     let branch_has_seed_ink = |y: usize, orig: RowRun, left: f64, right: f64| -> bool {
