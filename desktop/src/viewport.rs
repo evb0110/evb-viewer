@@ -2984,15 +2984,13 @@ impl Viewer {
         let Some(hold) = self.page_turn_hold.take() else {
             return;
         };
-        let retire = hold.zoom_before().is_some()
-            || (f64::from(hold.frame.zoom) - self.scale(self.viewport)).abs() > 1e-4
-            || (hold.frame.scale_factor - self.scale_factor).abs() > 1e-4;
+        let is_zoom = hold.zoom_before().is_some();
         if let Some(doc) = self
             .document
             .as_mut()
             .filter(|d| d.id == hold.frame.document_id)
         {
-            doc.tiles.clear_held(retire, &mut self.ledger);
+            doc.tiles.clear_held(is_zoom, &mut self.ledger);
         }
         // An image only the hold still owns was evicted meanwhile and painted
         // back into the window's atlas: it has to leave it again.
@@ -4140,6 +4138,7 @@ impl Viewer {
                     self.scale_factor,
                     self.scale(self.viewport),
                 );
+                let before = self.held_before(self.centre());
                 let anchor = self.resize_anchor.unwrap_or_else(|| self.live_anchor());
                 (self.resize_anchor, self.viewport, self.scale_factor) =
                     (Some(anchor), viewport, scale_factor);
@@ -4150,7 +4149,7 @@ impl Viewer {
                         && (viewport.1 - old_h).abs() >= 0.01);
                 self.restore_anchor(&anchor);
                 if scale_changed {
-                    self.hold_picture(HoldKind::Turn(false));
+                    self.hold_zoom_or_wait(before);
                 }
                 self.rested = false;
             }
@@ -14657,8 +14656,8 @@ mod tests {
                     "{label}: fullscreen resize must not refuse for memory"
                 );
                 assert!(
-                    during_fs.held,
-                    "{label}: fullscreen resize holds old sharp view non-interactively"
+                    viewer.zoom_hold_before().is_some() && !during_fs.images.is_empty(),
+                    "{label}: fullscreen resize holds old sharp view via zoom hold"
                 );
                 deliver_tiles(viewer, &mut generation);
                 let fs_frame = viewer.prepare(fullscreen_4k, 2.0, false, cx);
@@ -14742,5 +14741,132 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[gpui::test]
+    fn resize_hold_keeps_old_picture_past_page_turn_deadline(cx: &mut gpui::TestAppContext) {
+        let windowed = Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(800.)));
+        let fullscreen_4k = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
+        let (dir, view, cx) = tab::tests::editable_tab("resize-hold-past-deadline", cx);
+        let mut generation = 1u64;
+        let mut old_images = Vec::new();
+        let mut old_zoom = 0.0f32;
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.zoom = Zoom::FitWidth;
+                let _ = viewer.prepare(windowed, 2.0, false, cx);
+                deliver_tiles(viewer, &mut generation);
+                let settled = viewer.prepare(windowed, 2.0, false, cx);
+                assert!(viewer.page_turn_hold.is_none());
+                old_images = settled
+                    .images
+                    .iter()
+                    .map(|(_, img, _)| Arc::as_ptr(img) as usize)
+                    .collect();
+                old_zoom = settled.zoom;
+                assert!(!old_images.is_empty());
+
+                // Resize to 4K fullscreen without delivering the new tiles yet.
+                let during = viewer.prepare(fullscreen_4k, 2.0, false, cx);
+                assert!(
+                    viewer.zoom_hold_before().is_some(),
+                    "resize must enter a zoom hold (not a timed turn hold)"
+                );
+                let during_images: Vec<_> = during
+                    .images
+                    .iter()
+                    .map(|(_, img, _)| Arc::as_ptr(img) as usize)
+                    .collect();
+                assert_eq!(
+                    during_images, old_images,
+                    "resize must paint the old picture"
+                );
+            });
+        });
+
+        // Advance well past PAGE_TURN_HOLD_LIMIT: unlike a page turn, a resize hold must not
+        // expire into empty page shells while slow tiles are still rendering.
+        cx.executor().advance_clock(PAGE_TURN_HOLD_LIMIT * 3);
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(
+                    viewer.zoom_hold_before().is_some(),
+                    "resize hold must survive past PAGE_TURN_HOLD_LIMIT"
+                );
+                let still_waiting = viewer.prepare(fullscreen_4k, 2.0, false, cx);
+                let waiting_images: Vec<_> = still_waiting
+                    .images
+                    .iter()
+                    .map(|(_, img, _)| Arc::as_ptr(img) as usize)
+                    .collect();
+                assert_eq!(
+                    waiting_images, old_images,
+                    "old picture must remain painted until replacement tiles arrive"
+                );
+
+                // Once replacement tiles finally arrive, the resize settles cleanly.
+                deliver_tiles(viewer, &mut generation);
+                let after = viewer.prepare(fullscreen_4k, 2.0, false, cx);
+                assert!(viewer.page_turn_hold.is_none());
+                assert!(after.zoom > old_zoom);
+                assert!(!after.images.is_empty());
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn display_scale_change_at_large_manual_zoom_under_little_memory_ends_sensibly(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let screen = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
+        let a4 = PageBox {
+            view_box: [0.0, 0.0, 595.0, 842.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let floor_policy = crate::ledger::Policy {
+            cpu_bytes: crate::ledger::FLOOR,
+            gpu_bytes: crate::ledger::FLOOR,
+            ..crate::ledger::Policy::CONSTRAINED
+        };
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let mut generation = 1u64;
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.tiles.close(&mut viewer.ledger);
+                doc.pages = vec![a4; 10];
+            }
+            viewer.ledger = crate::ledger::Ledger::new(floor_policy);
+            viewer.view_mode = crate::layout::ViewMode::Facing;
+            viewer.continuous = true;
+            viewer.zoom = Zoom::Manual(8.0);
+
+            // Settle 800% manual zoom on a 1x display.
+            let _ = viewer.prepare(screen, 1.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let at_1x = viewer.prepare(screen, 1.0, false, cx);
+            assert!(viewer.page_turn_hold.is_none());
+            assert!(!at_1x.images.is_empty());
+
+            // Move the window to a 2x display under the same tight 48 MiB floor (1x + 2x tiles
+            // exceed the 96 MiB pool, exercising CannotCoexist -> restore_zoom_hold).
+            let _ = viewer.prepare(screen, 2.0, false, cx);
+            for _ in 0..3 {
+                deliver_tiles(viewer, &mut generation);
+                let _ = viewer.prepare(screen, 2.0, false, cx);
+            }
+            let settled = viewer.prepare(screen, 2.0, false, cx);
+            assert!(
+                viewer.page_turn_hold.is_none(),
+                "display scale change must not leave a stuck hold"
+            );
+            assert!(
+                !settled.images.is_empty(),
+                "display scale change must still show rendered tiles"
+            );
+        });
     }
 }
