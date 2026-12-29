@@ -1186,6 +1186,11 @@ impl Viewer {
             || (self.review_held(cx) && self.review_loading.is_shown())
     }
 
+    fn review_waiting_shown(&self, cx: &App) -> bool {
+        self.review.content.waiting_shown()
+            || (self.review_view_stale(cx) && self.review_loading.is_shown())
+    }
+
     fn review_tools(&self, cx: &App) -> Vec<(Tool, bool)> {
         let ready = match self.review.content.current() {
             Some(Content::Ready {
@@ -2325,7 +2330,7 @@ impl Viewer {
             .child(header_top)
             .children(apply_or_note);
 
-        let waiting_shown = self.review.content.waiting_shown();
+        let waiting_shown = self.review_waiting_shown(cx);
         let content_width = (panel_width - 2.0 * REVIEW_BODY_PADDING_X).max(120.0);
         let previous = self.previous_correction(cx);
         let body = match (self.review.content.shown(), &draft) {
@@ -4998,6 +5003,24 @@ pub(super) mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.set_pane(gpui::size(px(1200.0), px(800.0)));
+                let shared = viewer.shared().unwrap().clone();
+                shared.update(cx, |shared, _| shared.generation += 1);
+                viewer.toggle_review(window, cx);
+                viewer.sync_loading_delays(cx);
+                assert!(viewer.review_view_stale(cx));
+                assert!(viewer.review.content.shown().is_none());
+                assert!(!viewer.review_waiting_shown(cx), "a brief reopen flashed");
+                viewer
+                    .review_loading
+                    .force_elapsed_for_test(ui::motion::LOADING_REVEAL_DELAY);
+                assert!(
+                    viewer.review_waiting_shown(cx),
+                    "a long stale reopen must show the loading message instead of a blank panel"
+                );
+                shared.update(cx, |shared, _| shared.generation -= 1);
+                viewer.sync_loading_delays(cx);
+                assert!(!viewer.review_waiting_shown(cx));
+
                 ready_review_page(viewer, seeded_paragraphs_page(&["Text"]), window, cx);
                 assert!(!viewer.review_controls_dimmed(cx));
                 let shared = viewer.shared().unwrap().clone();

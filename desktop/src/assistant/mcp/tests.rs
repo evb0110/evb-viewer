@@ -144,6 +144,18 @@ fn described_examples_supply_the_required_positions_labels_and_target() {
                 .all(|t| !t.dirty && t.content.as_deref() == Some("r1"))
         );
     }
+    for dry_run in [true, false] {
+        let missing = tool(
+            &cx,
+            "evb_run_action",
+            json!({"id": "view.activate_tab", "dryRun": dry_run}),
+        );
+        assert_eq!(missing["isError"], true, "dryRun={dry_run}: {missing}");
+        assert_eq!(
+            missing["structuredContent"]["message"], "tabId is required.",
+            "dryRun={dry_run}: {missing}"
+        );
+    }
     let activation = tool(&cx, "evb_run_action", example("view.activate_tab"));
     assert_eq!(activation["structuredContent"]["activeTabId"], "b");
 }
@@ -1317,6 +1329,21 @@ fn read_pages_reports_full_text_length_and_truncated_when_page_exceeds_max_chars
     assert_eq!(
         pages[1]["hasText"], true,
         "hasText must reflect the full page text even if the prefix is whitespace"
+    );
+
+    fake.page_texts.lock().unwrap().insert(3, "a".repeat(6005));
+    let resource = call(
+        &cx,
+        "resources/read",
+        json!({"uri": "evb://document/tab-a/page/3"}),
+    );
+    let body = resource["result"]["contents"][0]["text"].as_str().unwrap();
+    assert!(body.starts_with(&"a".repeat(6000)));
+    assert!(
+        body.ends_with(
+            "[Truncated at 6000 of 6005 characters. Call document.read_pages with pages: [3] and charOffset: 6000 to continue.]"
+        ),
+        "truncated page resource must explain how to continue: {body}"
     );
 }
 
