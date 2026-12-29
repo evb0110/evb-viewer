@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { buildWasmArtifact, createWasmToolBuildPlan, runCargo, stageWasmArtifact } from './build-wasm-tool.mjs';
 import { discardCargoBuildFromOtherWrapperFlags, getCargoArtifactPath, resolveCargoTargetDirectory } from './cargo-artifacts.mjs';
 import { getCargoBuildEnvironment, getCargoConfigurationInputs, getCargoFingerprintEnvironment } from './lib/build-environment.mjs';
-import { resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
+import { bookedWorkers, resolveHostResourceBudget } from './lib/host-resource-budget.mjs';
 import {
     ArtifactCacheMissError,
     getArtifactCliExitCode,
@@ -315,7 +315,7 @@ async function buildWasmArtifactBatch(group, cargoTargetDirectory, { jobs = null
 /**
  * Computes whether WASM build lanes should run concurrently and how many Cargo
  * jobs each lane gets, avoiding 2x CPU/memory oversubscription when two target
- * directories compile side-by-side. Respects an explicit `CARGO_BUILD_JOBS`.
+ * directories compile side-by-side. A standalone Cargo override is per lane.
  * @param {number} laneCount
  * @param {{env?: NodeJS.ProcessEnv, budget?: {cargoBuildJobs: number | null, cpuCount: number}}} [options]
  * @returns {{parallel: boolean, jobsPerLane: number | null}}
@@ -324,16 +324,17 @@ export function resolveWasmLaneConcurrency(laneCount, { env = process.env, budge
     if (laneCount <= 1) {
         return { parallel: false, jobsPerLane: env.CARGO_BUILD_JOBS ? null : budget.cargoBuildJobs };
     }
-    if (env.CARGO_BUILD_JOBS) {
+    const slots = bookedWorkers(env, 'CARGO_BUILD_JOBS');
+    if (env.CARGO_BUILD_JOBS && slots === null) {
         return { parallel: true, jobsPerLane: null };
     }
-    const totalJobs = budget.cargoBuildJobs ?? budget.cpuCount;
-    if (totalJobs <= 1) {
-        return { parallel: false, jobsPerLane: 1 };
+    const totalJobs = Math.min(slots ?? budget.cpuCount, budget.cargoBuildJobs ?? budget.cpuCount);
+    if (totalJobs < laneCount) {
+        return { parallel: false, jobsPerLane: totalJobs };
     }
     return {
         parallel: true,
-        jobsPerLane: Math.max(1, Math.floor(totalJobs / laneCount)),
+        jobsPerLane: Math.floor(totalJobs / laneCount),
     };
 }
 
