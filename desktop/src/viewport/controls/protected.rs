@@ -710,6 +710,13 @@ impl Viewer {
         if !saving.current(self, cx) || receipt.as_ref().is_some_and(|r| r.stale(self, cx)) {
             return self.settle_close(false, cx);
         }
+        // The question before a close can have said already that this run stops. Where a file is picked,
+        // `publish_with_receipt` asks once it is chosen, so a cancelled picker leaves the run alone.
+        let picks = match saving {
+            Saving::Save => self.save_picks_a_file(cx),
+            Saving::SaveAs | Saving::NewCopy(_) | Saving::Picked(_) => true,
+            Saving::Repair | Saving::Original(_) | Saving::Retry(_) => false,
+        };
         // A Save that goes to the picker writes a copy, unless the file picked was the document's own.
         let copy = self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
@@ -722,21 +729,15 @@ impl Viewer {
                 Saving::SaveAs | Saving::NewCopy(_) => true,
                 Saving::Repair | Saving::Original(_) | Saving::Retry(_) => false,
                 Saving::Picked(intent) => copies(intent),
-                Saving::Save => self.retained_output(),
+                Saving::Save => picks,
             }
         });
-        // A clean Save writes nothing, so it has nothing to warn about.
-        let writes = self.shared().is_some_and(|shared| {
-            let shared = shared.read(cx);
-            !matches!(saving, Saving::Save) || shared.dirty() || shared.save_failed()
-        });
-        // The question before a close can have said already that this run stops. Where a file is picked,
-        // `publish_with_receipt` asks once it is chosen, so a cancelled picker leaves the run alone.
-        let picks = match saving {
-            Saving::Save => self.save_picks_a_file(cx),
-            Saving::SaveAs | Saving::NewCopy(_) | Saving::Picked(_) => true,
-            Saving::Repair | Saving::Original(_) | Saving::Retry(_) => false,
-        };
+        // A clean Save writes nothing unless it picks a new file, so it has nothing to warn about.
+        let writes = picks
+            || self.shared().is_some_and(|shared| {
+                let shared = shared.read(cx);
+                !matches!(saving, Saving::Save) || shared.dirty() || shared.save_failed()
+            });
         if writes && !picks && self.save_stops_unnamed_ocr(cx) {
             self.controls.after_ocr = Some(AfterOcr::Save(saving, receipt));
             return self.show_stop_ocr(window, cx);

@@ -927,6 +927,15 @@ impl SharedDocument {
         (!self.requires_save_as).then_some(&self.destination)
     }
 
+    /// Whether a plain Save of this document must open Save As rather than writing in place.
+    /// Documents without a published PDF on disk (unplaced documents and opened pictures) always
+    /// need a file name; a signed PDF already on disk needs one only when there is something to save.
+    pub fn save_needs_name(&self) -> bool {
+        self.published_path().is_none()
+            || self.edits.as_ref().is_some_and(PilotEdit::unplaced)
+            || (self.requires_save_as && (self.dirty() || self.save_failed()))
+    }
+
     /// Adopt the exact store authority at the existing edit, draft and publication settlement points.
     /// Returns whether the working revision path changed.
     pub(super) fn adopt_projection(&mut self, projection: DocumentProjection) -> bool {
