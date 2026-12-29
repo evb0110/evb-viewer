@@ -1,5 +1,5 @@
 use super::{
-    Action, BusyKind, Command, FailedSave, NoteDraft, PilotEdit, SaveReceipt, Tool, Viewer,
+    Action, BusyKind, Command, SaveIntent, NoteDraft, PilotEdit, SaveReceipt, Tool, Viewer,
 };
 use crate::pilot_edit::Saved;
 use crate::shell::commands::Origin;
@@ -66,7 +66,7 @@ fn undo_waits_in_every_view_while_a_save_runs(cx: &mut gpui::TestAppContext) {
             viewer.commit_edits(edits, cx);
         });
         shared.update(cx, |doc, cx| {
-            doc.begin_save(FailedSave::Save, &revision, [PAGE; 4].into(), cx)
+            doc.begin_save(SaveIntent::Save, &revision, [PAGE; 4].into(), cx)
                 .unwrap()
                 .unwrap()
         })
@@ -396,7 +396,7 @@ fn save_and_non_annotation_feedback_do_not_open_edit_strip_or_stick_saved_notice
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
             // 1. Clean save (no-op) must not leave a stuck notice.
-            viewer.publish_with_receipt(FailedSave::Save, None, cx);
+            viewer.publish_with_receipt(SaveIntent::Save, None, cx);
             assert_eq!(
                 viewer.editor.notice, None,
                 "clean save must not leave status.allSaved stuck in editor.notice"
@@ -3971,7 +3971,7 @@ fn a_drive_that_dies_after_a_save_as_holds_nothing_back(cx: &mut gpui::TestAppCo
                 view.update(cx, |viewer, cx| {
                     let fact = crate::store::witness::choice(&target).unwrap();
                     fs::write(&target, b"of another program").unwrap();
-                    let intent = FailedSave::SaveAs { path: target, fact };
+                    let intent = SaveIntent::SaveAs { path: target, fact };
                     viewer.publish_with_receipt(intent, None, cx);
                     if is_overtaken {
                         let shared = viewer.shared().unwrap().clone();
@@ -4093,7 +4093,7 @@ fn an_older_save_that_fails_leaves_the_newer_choice_of_a_copy(cx: &mut gpui::Tes
         let copy = dir.join(format!("{case}-copy.pdf"));
         let theirs = cx.update(|_, cx| {
             a.update(cx, |viewer, cx| {
-                viewer.publish_with_receipt(FailedSave::Save, None, cx);
+                viewer.publish_with_receipt(SaveIntent::Save, None, cx);
             });
             assert!(shared.read(cx).saving, "{case}");
             let serial = shared.update(cx, |shared, cx| shared.admit_copy(cx));
@@ -4102,10 +4102,10 @@ fn an_older_save_that_fails_leaves_the_newer_choice_of_a_copy(cx: &mut gpui::Tes
                 let path = copy.clone();
                 match chosen {
                     Some(SaveKind::SaveAs) => {
-                        let intent = FailedSave::SaveAs { path, fact: None };
+                        let intent = SaveIntent::SaveAs { path, fact: None };
                         viewer.publish_with_receipt(intent, None, cx);
                     }
-                    Some(_) => viewer.publish_with_receipt(FailedSave::NewCopy(path), None, cx),
+                    Some(_) => viewer.publish_with_receipt(SaveIntent::NewCopy(path), None, cx),
                     None => {}
                 }
             });
@@ -4239,7 +4239,7 @@ fn an_older_save_that_succeeds_keeps_a_newer_save_as_failure_and_retry(
     cx.update(|_, cx| {
         tx_b.send(Ok(Some(slow_copy.clone()))).unwrap();
         a.update(cx, |viewer, cx| {
-            viewer.publish_with_receipt(FailedSave::Save, Some(receipt_a), cx);
+            viewer.publish_with_receipt(SaveIntent::Save, Some(receipt_a), cx);
         });
         assert!(shared.read(cx).saving);
     });
@@ -4389,7 +4389,7 @@ fn an_older_save_that_fails_while_another_chooser_is_open_asks_nothing_over_it(
     fs::write(&target, b"of another program").unwrap();
     cx.update(|_, cx| {
         a.update(cx, |viewer, cx| {
-            let intent = FailedSave::SaveAs {
+            let intent = SaveIntent::SaveAs {
                 path: target.clone(),
                 fact,
             };
@@ -5023,11 +5023,11 @@ fn an_older_choice_for_a_copy_never_publishes_after_a_newer_one(cx: &mut gpui::T
         });
         let newest = shared.read(cx).failed_save;
         for intent in [
-            FailedSave::SaveAs {
+            SaveIntent::SaveAs {
                 path: dir.join("older.pdf"),
                 fact: None,
             },
-            FailedSave::NewCopy(dir.join("older.pdf")),
+            SaveIntent::NewCopy(dir.join("older.pdf")),
         ] {
             a.update(cx, |viewer, cx| {
                 viewer.editor.feedback_key("");
@@ -5063,7 +5063,7 @@ fn a_chosen_copy_refused_by_a_busy_document_is_told_and_stays_unresolved(
             a.update(cx, |viewer, cx| {
                 viewer.editor.feedback_key("");
                 let path = dir.join("copy.pdf");
-                viewer.publish_with_receipt(FailedSave::SaveAs { path, fact: None }, None, cx);
+                viewer.publish_with_receipt(SaveIntent::SaveAs { path, fact: None }, None, cx);
                 assert!(viewer.editor.notice.is_some());
             });
             shared.update(cx, |shared, _| {

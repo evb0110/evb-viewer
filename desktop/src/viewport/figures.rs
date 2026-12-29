@@ -1008,7 +1008,7 @@ mod tests {
             assert_eq!(b.read(cx).editor.feedback_state().map(|n|n.key()), Some("errors.annotation.finishPicture"));
             assert!(a.read(cx).snapshot(cx).is_none(), "transfer cannot discard the pending picture");
             assert_eq!(a.update(cx, |viewer, cx| viewer.may_close(Scope::Tab, true, &Confirmations::default(), window, cx)), Decision::Blocked);
-            let refused = shared.update(cx, |doc,cx| doc.begin_save(crate::workspace::document::FailedSave::Save, "unused", Arc::from([crate::viewport::tab::tests::PAGE;4]), cx));
+            let refused = shared.update(cx, |doc,cx| doc.begin_save(crate::workspace::document::SaveIntent::Save, "unused", Arc::from([crate::viewport::tab::tests::PAGE;4]), cx));
             assert!(matches!(refused, Some(Err(error)) if error.code=="busy" && error.message=="Finish or cancel the picture being placed first."));
         });
         cx.simulate_path_prompt_response(move |_| Some(vec![file]));

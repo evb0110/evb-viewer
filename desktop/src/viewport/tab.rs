@@ -4464,7 +4464,7 @@ pub(super) mod tests {
             doc.cancel_import(cx);
             assert_eq!(pending.try_recv().unwrap(), Some(false));
             assert!(matches!(
-                doc.begin_save(crate::workspace::document::FailedSave::Save, &revision, Arc::from([PAGE]), cx),
+                doc.begin_save(crate::workspace::document::SaveIntent::Save, &revision, Arc::from([PAGE]), cx),
                 Some(Err(error)) if error.code == "busy"
             ));
             assert!(doc.importing_annotations(), "a Save starts the read it waits for");
@@ -7711,7 +7711,7 @@ pub(super) mod tests {
     #[gpui::test]
     #[ignore = "requires the matching evb-engine beside the test executable and pdftoppm"]
     fn pending_label_reshapes_after_a_save_settles_and_the_view_reopens(cx: &mut TestAppContext) {
-        use crate::{engine, store::Store, workspace::document::FailedSave};
+        use crate::{engine, store::Store, workspace::document::SaveIntent};
         use base64::Engine as _;
         cx.executor().allow_parking();
         let dir = crate::store::testing::scratch("pending-label-after-save");
@@ -7749,7 +7749,7 @@ pub(super) mod tests {
         cx.update(|_, cx| shared.update(cx, |doc, _| doc.set_pages(Arc::from([PAGE]))));
         let ticket = cx.update(|_, cx| {
             shared.update(cx, |doc, cx| {
-                doc.begin_save(FailedSave::Save, &revision, Arc::from([PAGE]), cx)
+                doc.begin_save(SaveIntent::Save, &revision, Arc::from([PAGE]), cx)
                     .unwrap()
                     .unwrap()
             })

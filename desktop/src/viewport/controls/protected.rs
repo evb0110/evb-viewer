@@ -16,7 +16,7 @@ use crate::{
     ui::{self, tokens},
     viewport::{Error, TabEvent},
     workspace::{
-        document::{self, FailedSave, SaveFailure, SaveKind, SharedDocument},
+        document::{self, SaveIntent, SaveFailure, SaveKind, SharedDocument},
         session::Session,
     },
 };
@@ -93,7 +93,7 @@ pub(in crate::viewport) enum Saving {
     /// Explicitly named by the close dialog after a failed copy.
     Original(PathBuf),
     /// A Save As whose file is already picked.
-    Picked(FailedSave),
+    Picked(SaveIntent),
 }
 
 impl Saving {
@@ -720,10 +720,10 @@ impl Viewer {
         // A Save that goes to the picker writes a copy, unless the file picked was the document's own.
         let copy = self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
-            let copies = |intent: &FailedSave| match intent {
-                FailedSave::SaveAs { path, fact } => !shared.is_own_file(path, fact.as_deref()),
-                FailedSave::NewCopy(_) => true,
-                FailedSave::Save | FailedSave::Repair => false,
+            let copies = |intent: &SaveIntent| match intent {
+                SaveIntent::SaveAs { path, fact } => !shared.is_own_file(path, fact.as_deref()),
+                SaveIntent::NewCopy(_) => true,
+                SaveIntent::Save | SaveIntent::Repair => false,
             };
             match &saving {
                 Saving::SaveAs | Saving::NewCopy(_) => true,
@@ -803,18 +803,18 @@ impl Viewer {
         match saving {
             Saving::Retry(failure) => match failure.kind {
                 SaveKind::Save => self.save_with_receipt(receipt, cx),
-                SaveKind::Repair => self.publish_with_receipt(FailedSave::Repair, receipt, cx),
+                SaveKind::Repair => self.publish_with_receipt(SaveIntent::Repair, receipt, cx),
                 SaveKind::SaveAs => self.save_as_with_receipt(receipt, cx),
                 SaveKind::NewCopy => self.save_new_copy(receipt, cx),
             },
-            Saving::Original(_) => self.publish_with_receipt(FailedSave::Save, receipt, cx),
+            Saving::Original(_) => self.publish_with_receipt(SaveIntent::Save, receipt, cx),
             Saving::Save => self.save_with_receipt(receipt, cx),
             Saving::SaveAs => self.save_as_with_receipt(receipt, cx),
             Saving::NewCopy(_) => self.save_new_copy(receipt, cx),
             // Repair PDF and Save (M18): the document's bytes, its pending edits included, rebuilt and
             // validated, then published to its destination like a Save. A copy that fails validation
             // writes nothing and says so.
-            Saving::Repair => self.publish_with_receipt(FailedSave::Repair, receipt, cx),
+            Saving::Repair => self.publish_with_receipt(SaveIntent::Repair, receipt, cx),
             Saving::Picked(intent) => self.publish_with_receipt(intent, receipt, cx),
         }
     }
@@ -823,7 +823,7 @@ impl Viewer {
     /// without a window, so this finds the one that shows the view.
     pub(in crate::viewport) fn ask_unprotected(
         &mut self,
-        intent: FailedSave,
+        intent: SaveIntent,
         mut receipt: Option<super::super::editor::SaveReceipt>,
         cx: &mut Context<Self>,
     ) {

@@ -5,7 +5,7 @@ use crate::{
     ocr::session::Status,
     pilot_edit::{PageOp, StepTicket},
     viewport::{TabEvent, Viewer, agent::PageReceipt, editor::SaveReceipt},
-    workspace::{close::Job, document::FailedSave},
+    workspace::{close::Job, document::SaveIntent},
 };
 use gpui::{Context, Window};
 
@@ -23,7 +23,7 @@ pub(in crate::viewport) enum AfterOcr {
     Optimize,
     Save(Saving, Option<SaveReceipt>),
     /// A save whose destination is chosen already.
-    Publish(FailedSave, Option<SaveReceipt>),
+    Publish(SaveIntent, Option<SaveReceipt>),
 }
 
 pub(in crate::viewport) struct StopOcrDialog {

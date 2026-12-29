@@ -30,7 +30,7 @@ use crate::{
     store::witness::{self, file_witness, is_approved},
     workspace::{
         close::Job,
-        document::{FailedSave, SaveFailure, SaveKind},
+        document::{SaveIntent, SaveFailure, SaveKind},
     },
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
@@ -2269,10 +2269,10 @@ impl Viewer {
             // It has no place of its own that a Save could write to.
             self.save_as_with_receipt(receipt, cx);
         } else if repair {
-            self.publish_with_receipt(FailedSave::Repair, receipt, cx);
+            self.publish_with_receipt(SaveIntent::Repair, receipt, cx);
         } else {
             // Also after a Save As that failed: only one that succeeded gives the document another file.
-            self.publish_with_receipt(FailedSave::Save, receipt, cx);
+            self.publish_with_receipt(SaveIntent::Save, receipt, cx);
         }
     }
 
@@ -2730,7 +2730,7 @@ impl Viewer {
                     .shared()
                     .cloned()
                     .map(|shared| shared.update(cx, |document, cx| document.admit_copy(cx)));
-                self.publish_with_receipt(FailedSave::NewCopy(folder.join(name)), receipt, cx)
+                self.publish_with_receipt(SaveIntent::NewCopy(folder.join(name)), receipt, cx)
             }
             // The refusal stays, with its way out.
             Ok(None) => {
@@ -2749,7 +2749,7 @@ impl Viewer {
     /// hold the edits, at the place it shows.
     pub(super) fn publish_with_receipt(
         &mut self,
-        intent: FailedSave,
+        intent: SaveIntent,
         mut receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
@@ -2761,7 +2761,7 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         };
-        let repair = matches!(intent, FailedSave::Repair);
+        let repair = matches!(intent, SaveIntent::Repair);
         let save_as = intent.chosen().is_some();
         if save_as && self.is_older_copy(cx) {
             return self.drop_older_copy(receipt.take(), cx);
@@ -2892,7 +2892,7 @@ impl Viewer {
                                         .map(|doc| (view.entity_id(), doc.id));
                                 }
                                 if error.code == "conflict"
-                                    && let FailedSave::SaveAs { path, fact } = &intent
+                                    && let SaveIntent::SaveAs { path, fact } = &intent
                                 {
                                     changed = Some((path.clone(), fact.clone()));
                                 } else if error.code == "save-as" && !save_as {
@@ -2933,8 +2933,8 @@ impl Viewer {
                     json!({})
                 };
                 let place = match &intent {
-                    FailedSave::SaveAs { path, .. } => path,
-                    FailedSave::Save | FailedSave::Repair | FailedSave::NewCopy(_) => &own,
+                    SaveIntent::SaveAs { path, .. } => path,
+                    SaveIntent::Save | SaveIntent::Repair | SaveIntent::NewCopy(_) => &own,
                 };
                 let place = json!({"savedPath": place.to_string_lossy()});
                 receipt.finish(Ok(super::agent::completed(place, end)));
@@ -2958,7 +2958,7 @@ impl Viewer {
                             "repair": repair,
                             "partial": partial,
                         }));
-                        viewer.editor.announce_saved = matches!(intent, FailedSave::Save)
+                        viewer.editor.announce_saved = matches!(intent, SaveIntent::Save)
                             && matches!(saved, Saved::Done)
                             && !partial
                             && !later;
@@ -3072,7 +3072,7 @@ fn look_at_choice(
     path: std::path::PathBuf,
     changed: Option<std::path::PathBuf>,
     closed: std::time::SystemTime,
-) -> Result<Option<FailedSave>, Error> {
+) -> Result<Option<SaveIntent>, Error> {
     use crate::store::reach;
     let asked = path.clone();
     let look = move || {
@@ -3087,7 +3087,7 @@ fn look_at_choice(
         if fact.is_some() && witness::came_since(&path, closed) {
             return Err(Error::new("conflict", crate::store::replace::changed()));
         }
-        Ok(Some(FailedSave::SaveAs { path, fact }))
+        Ok(Some(SaveIntent::SaveAs { path, fact }))
     };
     reach::while_it_delivers(&asked, reach::patience_for(&asked), look).unwrap_or_else(|| {
         Err(Error::new(
