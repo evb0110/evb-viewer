@@ -1,4 +1,3 @@
-#![allow(dead_code)] // Track D and Track A wire ui::SearchField / ui::text_field.
 //! Search and icon-equipped text inputs: Stable's `AppSearchInput` / `AppInput`
 //! built on Next's native [`Field`] (no `gpui_component::input`, keeping
 //! `gdiplus.dll` out of the Windows executable).

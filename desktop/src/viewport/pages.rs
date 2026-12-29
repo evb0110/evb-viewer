@@ -953,7 +953,7 @@ impl Viewer {
         // The strip can receive a second press before the view sees the shared edit lock.
         if !self.is_whiteboard(cx)
             || !self.editable()
-            || self.shared().is_some_and(|owner| owner.read(cx).paging)
+            || self.shared().is_some_and(|owner| owner.read(cx).paging())
         {
             return;
         }
@@ -1696,7 +1696,7 @@ mod tests {
         let next = cx.update(|_, cx| {
             let (view, first, second) = (view.clone(), first.clone(), second.clone());
             cx.observe(&shared, move |shared, cx| {
-                if shared.read(cx).paging {
+                if shared.read(cx).paging() {
                     return;
                 }
                 view.update(cx, |viewer, _| {
@@ -2534,7 +2534,7 @@ mod tests {
                         let notice_none = view.update(cx, |viewer, cx| viewer.notice(cx).is_none());
                         let viewer = view.read(cx);
                         assert!(
-                            !viewer.shared().is_some_and(|s| s.read(cx).paging),
+                            !viewer.shared().is_some_and(|s| s.read(cx).paging()),
                             "{label} sel={selected} key must not start paging"
                         );
                         assert!(

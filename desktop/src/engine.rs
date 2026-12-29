@@ -89,7 +89,6 @@ pub enum UserReason {
     SaveReadingAnnotations,
     SignedOriginal,
     AnnotationsUnreadable,
-    SaveApplyingOcr,
     BookmarkDepth(usize),
     RecoveryNoteTooLong,
     OutputNameTaken,
@@ -336,6 +335,7 @@ pub(crate) fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
         &scratch.0,
         &job,
         run_budget(1),
+        None,
         move |event| {
             let _ = sender.send(event);
         },
@@ -633,7 +633,7 @@ impl RunProcess {
         job: &Value,
         events: impl FnMut(RunEvent) + Send + 'static,
     ) -> Result<Self, Error> {
-        Self::spawn_with_budget(engine, inputs, scratch, job, run_budget(1), events)
+        Self::spawn_with_budget(engine, inputs, scratch, job, run_budget(1), None, events)
     }
 
     /// Starts `engine` on one job with an explicit per-job resource `budget` (PR-P08).
@@ -643,9 +643,18 @@ impl RunProcess {
         scratch: &Path,
         job: &Value,
         budget: JobBudget,
+        scratch_limit: Option<u64>,
         events: impl FnMut(RunEvent) + Send + 'static,
     ) -> Result<Self, Error> {
-        Self::spawn_typed_with_budget::<Value>(engine, inputs, scratch, job, budget, events)
+        Self::spawn_typed_with_budget::<Value>(
+            engine,
+            inputs,
+            scratch,
+            job,
+            budget,
+            scratch_limit,
+            events,
+        )
     }
 
     fn spawn_typed_with_budget<R: DeserializeOwned + Send + 'static>(
@@ -654,13 +663,24 @@ impl RunProcess {
         scratch: &Path,
         job: &Value,
         budget: JobBudget,
+        scratch_limit: Option<u64>,
         mut events: impl FnMut(RunEvent<R>) + Send + 'static,
     ) -> Result<Self, Error> {
-        let request = build_run_request(inputs, scratch, job, budget)?;
+        let mut request = build_run_request(inputs, scratch, job, budget)?;
+        let mut launch = launch_options_for_job(job);
+        if let Some(limit) = scratch_limit {
+            let cpus = crate::ledger::resources::Resources::current().cpus;
+            if cpus < 2 {
+                return Err(Error::new("deferred", "No background CPU share"));
+            }
+            launch.below_normal_priority = true;
+            request["cores"] = budget.cores.min(cpus / 2).into();
+            request["scratchLimit"] = limit.into();
+        }
         let mut line =
             serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
         line.push(b'\n');
-        let mut engine = Engine::spawn_with_options(engine, "run", launch_options_for_job(job))?;
+        let mut engine = Engine::spawn_with_options(engine, "run", launch)?;
         engine.probe = matches!(
             job["kind"].as_str(),
             Some("ocr-language" | "ocr-scan-language")

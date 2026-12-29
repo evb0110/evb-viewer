@@ -348,38 +348,51 @@ enum Frame {
     Bad(String),
 }
 
+fn content_length_header(line: &[u8]) -> Option<Option<usize>> {
+    let colon = line.iter().position(|&b| b == b':')?;
+    let name = std::str::from_utf8(&line[..colon]).ok()?.trim();
+    if !name.eq_ignore_ascii_case("content-length") {
+        return None;
+    }
+    let value = std::str::from_utf8(&line[colon + 1..]).ok()?.trim();
+    Some(value.parse::<usize>().ok())
+}
+
 /// Reads one message: a `Content-Length` framed body, or one line.
 fn next_frame(input: &mut impl BufRead) -> io::Result<Option<Frame>> {
-    let peek = input.fill_buf()?;
-    if peek.is_empty() {
+    let mut first = Vec::new();
+    if input
+        .by_ref()
+        .take(MAX_MESSAGE as u64)
+        .read_until(b'\n', &mut first)?
+        == 0
+    {
         return Ok(None);
     }
-    let framed = peek.len() >= 15 && peek[..15].eq_ignore_ascii_case(b"content-length:");
-    if !framed {
+    while matches!(first.last(), Some(b'\n' | b'\r')) {
+        first.pop();
+    }
+    let Some(mut length) = content_length_header(&first) else {
+        return Ok(Some(Frame::Message(first)));
+    };
+    loop {
         let mut line = Vec::new();
-        input
+        if input
             .by_ref()
             .take(MAX_MESSAGE as u64)
-            .read_until(b'\n', &mut line)?;
+            .read_until(b'\n', &mut line)?
+            == 0
+        {
+            return Ok(None);
+        }
         while matches!(line.last(), Some(b'\n' | b'\r')) {
             line.pop();
         }
-        return Ok(Some(Frame::Message(line)));
-    }
-    let mut length = None;
-    loop {
-        let mut line = String::new();
-        if input.read_line(&mut line)? == 0 {
-            return Ok(None);
-        }
-        let line = line.trim_end();
         if line.is_empty() {
             break;
         }
-        if let Some((name, value)) = line.split_once(':')
-            && name.trim().eq_ignore_ascii_case("content-length")
-        {
-            length = value.trim().parse::<usize>().ok();
+        if let Some(parsed) = content_length_header(&line) {
+            length = parsed;
         }
     }
     let Some(length) = length.filter(|n| *n <= MAX_MESSAGE) else {
@@ -577,20 +590,35 @@ mod tests {
 
     #[test]
     fn frames_lines_and_content_length() {
-        let mut input = BufReader::new(
-            &b"{\"a\":1}\r\nContent-Length: 7\r\n\r\n{\"b\":2}Content-Length: x\r\n\r\n"[..],
-        );
-        assert!(
-            matches!(next_frame(&mut input).unwrap(), Some(Frame::Message(m)) if m == b"{\"a\":1}")
-        );
-        assert!(
-            matches!(next_frame(&mut input).unwrap(), Some(Frame::Message(m)) if m == b"{\"b\":2}")
-        );
-        assert!(matches!(
-            next_frame(&mut input).unwrap(),
-            Some(Frame::Bad(_))
-        ));
-        assert!(next_frame(&mut input).unwrap().is_none());
+        struct Chunked<'a> {
+            bytes: &'a [u8],
+            step: usize,
+        }
+        impl Read for Chunked<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = self.bytes.len().min(buf.len()).min(self.step);
+                buf[..n].copy_from_slice(&self.bytes[..n]);
+                self.bytes = &self.bytes[n..];
+                Ok(n)
+            }
+        }
+        let wire = b"{\"a\":1}\r\nContent-Length: 7\r\n\r\n{\"b\":2}Content-Length: x\r\n\r\n";
+        for step in [1, 2, 7, 14, 15, wire.len()] {
+            let mut input = BufReader::new(Chunked { bytes: wire, step });
+            assert!(
+                matches!(next_frame(&mut input).unwrap(), Some(Frame::Message(m)) if m == b"{\"a\":1}"),
+                "step={step}"
+            );
+            assert!(
+                matches!(next_frame(&mut input).unwrap(), Some(Frame::Message(m)) if m == b"{\"b\":2}"),
+                "step={step}"
+            );
+            assert!(
+                matches!(next_frame(&mut input).unwrap(), Some(Frame::Bad(_))),
+                "step={step}"
+            );
+            assert!(next_frame(&mut input).unwrap().is_none(), "step={step}");
+        }
     }
 
     #[test]

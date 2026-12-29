@@ -100,17 +100,6 @@ export interface IPdfAnnotationTextObject {
     readonly dir?: string | undefined;
 }
 
-export interface IPdfAnnotationChoiceOption {
-    readonly exportValue?: string | undefined;
-    readonly displayValue?: string | undefined;
-}
-
-export interface IPdfAnnotationDefaultAppearance {
-    readonly fontSize?: number | undefined;
-    readonly fontName?: string | undefined;
-    readonly fontColor?: TAnnotationColorValue;
-}
-
 export interface IPdfAnnotationFileInfo {
     readonly filename?: string | undefined;
 }
@@ -165,26 +154,10 @@ export interface IRenderablePdfAnnotation extends IPdfAnnotation {
     // Widget / form fields
     readonly fieldType?: string | null | undefined;
     readonly fieldName?: string | null | undefined;
-    readonly fieldValue?: string | readonly string[] | boolean | null | undefined;
-    readonly defaultFieldValue?: string | readonly string[] | null | undefined;
     readonly alternativeText?: string | null | undefined;
     readonly fieldFlags?: number | undefined;
     readonly readOnly?: boolean | undefined;
-    readonly required?: boolean | undefined;
-    readonly multiLine?: boolean | undefined;
-    readonly password?: boolean | undefined;
-    readonly comb?: boolean | undefined;
-    readonly maxLen?: number | undefined;
-    readonly textAlignment?: number | null | undefined;
     readonly pushButton?: boolean | undefined;
-    readonly checkBox?: boolean | undefined;
-    readonly radioButton?: boolean | undefined;
-    readonly buttonValue?: string | null | undefined;
-    readonly exportValue?: string | null | undefined;
-    readonly combo?: boolean | undefined;
-    readonly multiSelect?: boolean | undefined;
-    readonly options?: readonly IPdfAnnotationChoiceOption[] | null | undefined;
-    readonly defaultAppearanceData?: IPdfAnnotationDefaultAppearance | null | undefined;
     readonly textContent?: readonly string[] | null | undefined;
 }
 
@@ -194,7 +167,6 @@ export interface IRenderPdfAnnotationLayerOptions {
     viewport: IPdfViewport;
     linkService: IPdfLinkService;
     annotations: readonly IRenderablePdfAnnotation[];
-    renderForms?: boolean | undefined;
     imageResourcesPath?: string | undefined;
     identityScope?: string | undefined;
 }
@@ -212,7 +184,6 @@ export interface IPdfAnnotationLayer {
 export interface IAnnotationRenderContext {
     readonly doc: Document;
     readonly linkService: IPdfLinkService;
-    readonly renderForms: boolean;
     readonly imageResourcesPath: string | null;
     readonly signal: AbortSignal;
     readonly pageBounds: IPageBounds;

@@ -1,5 +1,5 @@
 use super::{
-    Action, BusyKind, Command, FailedSave, NoteDraft, PilotEdit, SaveReceipt, Tool, Viewer,
+    Action, BusyKind, Command, NoteDraft, PilotEdit, SaveIntent, SaveReceipt, Tool, Viewer,
 };
 use crate::pilot_edit::Saved;
 use crate::shell::commands::Origin;
@@ -66,7 +66,7 @@ fn undo_waits_in_every_view_while_a_save_runs(cx: &mut gpui::TestAppContext) {
             viewer.commit_edits(edits, cx);
         });
         shared.update(cx, |doc, cx| {
-            doc.begin_save(FailedSave::Save, &revision, [PAGE; 4].into(), cx)
+            doc.begin_save(SaveIntent::Save, &revision, [PAGE; 4].into(), cx)
                 .unwrap()
                 .unwrap()
         })
@@ -229,7 +229,7 @@ fn a_file_step_runs_off_the_ui_thread_and_every_view_follows(cx: &mut gpui::Test
     held.with_directory_held_for_test(|| {
         cx.update(|_, cx| {
             a.update(cx, |viewer, cx| viewer.history(false, cx));
-            assert!(shared.read(cx).paging);
+            assert!(shared.read(cx).paging());
             b.update(cx, |viewer, cx| {
                 viewer.history(false, cx);
                 assert_eq!(
@@ -243,7 +243,7 @@ fn a_file_step_runs_off_the_ui_thread_and_every_view_follows(cx: &mut gpui::Test
     let steps = |cx: &mut gpui::VisualTestContext| {
         cx.read(|cx| {
             let doc = shared.read(cx);
-            assert!(!doc.paging);
+            assert!(!doc.paging());
             for view in [&a, &b] {
                 let (_, edits) = view.read(cx).edit_snapshot().unwrap();
                 assert_eq!(edits.generation(), doc.edits.as_ref().unwrap().generation());
@@ -396,7 +396,7 @@ fn save_and_non_annotation_feedback_do_not_open_edit_strip_or_stick_saved_notice
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
             // 1. Clean save (no-op) must not leave a stuck notice.
-            viewer.publish_with_receipt(FailedSave::Save, None, cx);
+            viewer.publish_with_receipt(SaveIntent::Save, None, cx);
             assert_eq!(
                 viewer.editor.notice, None,
                 "clean save must not leave status.allSaved stuck in editor.notice"
@@ -1134,9 +1134,7 @@ fn sticky(text: &str) -> NoteDraft {
 }
 
 #[gpui::test]
-fn draft_commands_use_the_owning_tabs_dot_and_submit_one_shared_edit(
-    cx: &mut gpui::TestAppContext,
-) {
+fn both_tabs_mark_the_draft_and_only_its_owner_can_save_it(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "linked-draft-save");
     let (a, b, dir) = cx.read(|cx| {
         let views = views.read(cx);
@@ -1150,8 +1148,8 @@ fn draft_commands_use_the_owning_tabs_dot_and_submit_one_shared_edit(
         for (tab, dirty) in [(&a, false), (&b, true)] {
             let viewer = tab.read(cx);
             let focus = viewer.focus_state(window, cx);
-            assert_eq!(viewer.unsaved(cx), dirty);
-            assert_eq!(focus.dirty, dirty, "status and tab dot disagree");
+            assert!(viewer.shows_unsaved(cx));
+            assert_eq!(focus.dirty, dirty);
             assert_eq!(save.state(focus).enabled, dirty);
         }
         a.update(cx, |viewer, cx| {
@@ -2940,7 +2938,7 @@ fn an_open_note_takes_no_text_while_its_pages_are_moving(cx: &mut gpui::TestAppC
     for paging in [true, false] {
         cx.update(|_, cx| {
             shared.update(cx, |doc, cx| {
-                doc.paging = paging;
+                doc.edits.as_mut().unwrap().set_paging(paging);
                 cx.notify();
             });
         });
@@ -3789,15 +3787,6 @@ fn a_cancelled_new_picker_disarms_an_ordinary_retry(cx: &mut gpui::TestAppContex
 
 #[gpui::test]
 fn a_superseded_retry_cannot_continue_after_protection(cx: &mut gpui::TestAppContext) {
-    superseded_retry(false, cx);
-}
-
-#[gpui::test]
-fn a_superseded_retry_cannot_stop_ocr(cx: &mut gpui::TestAppContext) {
-    superseded_retry(true, cx);
-}
-
-fn superseded_retry(ocr: bool, cx: &mut gpui::TestAppContext) {
     use crate::viewport::tab::tests::test_tab;
     use gpui::AppContext as _;
     let (dir, view, cx) = editable_tab("save-retry-question", cx);
@@ -3809,20 +3798,7 @@ fn superseded_retry(ocr: bool, cx: &mut gpui::TestAppContext) {
         });
         let shared = view.read(cx).shared().unwrap().clone();
         shared.update(cx, |doc, cx| {
-            if ocr {
-                doc.ocr.begin(crate::ocr::session::Run::new(
-                    Default::default(),
-                    crate::ocr::chooser::Pages::All { count: 4 },
-                    Default::default(),
-                ));
-                doc.ocr.status =
-                    crate::ocr::session::Status::Running(crate::ocr::run::Phase::Processing {
-                        done: 1,
-                        total: 4,
-                    });
-            } else {
-                doc.protected = true;
-            }
+            doc.protected = true;
             cx.notify();
         });
         cx.new(|cx| test_tab("other", shared, &grant, window, cx))
@@ -3841,14 +3817,13 @@ fn superseded_retry(ocr: bool, cx: &mut gpui::TestAppContext) {
             );
         });
         view.update(cx, |viewer, cx| {
-            viewer.activate_row(if ocr { 1 } else { 3 }, 1, window, cx);
+            viewer.activate_row(3, 1, window, cx);
         });
     });
     cx.run_until_parked();
     cx.read(|cx| {
         let viewer = view.read(cx);
         assert_eq!(viewer.editor.last_publish_target, None);
-        assert!(!ocr || viewer.ocr_reading(cx));
         assert_eq!(
             viewer.shared().unwrap().read(cx).failed_save.unwrap().kind,
             SaveKind::SaveAs
@@ -3973,7 +3948,7 @@ fn a_drive_that_dies_after_a_save_as_holds_nothing_back(cx: &mut gpui::TestAppCo
                 view.update(cx, |viewer, cx| {
                     let fact = crate::store::witness::choice(&target).unwrap();
                     fs::write(&target, b"of another program").unwrap();
-                    let intent = FailedSave::SaveAs { path: target, fact };
+                    let intent = SaveIntent::SaveAs { path: target, fact };
                     viewer.publish_with_receipt(intent, None, cx);
                     if is_overtaken {
                         let shared = viewer.shared().unwrap().clone();
@@ -4095,7 +4070,7 @@ fn an_older_save_that_fails_leaves_the_newer_choice_of_a_copy(cx: &mut gpui::Tes
         let copy = dir.join(format!("{case}-copy.pdf"));
         let theirs = cx.update(|_, cx| {
             a.update(cx, |viewer, cx| {
-                viewer.publish_with_receipt(FailedSave::Save, None, cx);
+                viewer.publish_with_receipt(SaveIntent::Save, None, cx);
             });
             assert!(shared.read(cx).saving, "{case}");
             let serial = shared.update(cx, |shared, cx| shared.admit_copy(cx));
@@ -4104,10 +4079,10 @@ fn an_older_save_that_fails_leaves_the_newer_choice_of_a_copy(cx: &mut gpui::Tes
                 let path = copy.clone();
                 match chosen {
                     Some(SaveKind::SaveAs) => {
-                        let intent = FailedSave::SaveAs { path, fact: None };
+                        let intent = SaveIntent::SaveAs { path, fact: None };
                         viewer.publish_with_receipt(intent, None, cx);
                     }
-                    Some(_) => viewer.publish_with_receipt(FailedSave::NewCopy(path), None, cx),
+                    Some(_) => viewer.publish_with_receipt(SaveIntent::NewCopy(path), None, cx),
                     None => {}
                 }
             });
@@ -4241,7 +4216,7 @@ fn an_older_save_that_succeeds_keeps_a_newer_save_as_failure_and_retry(
     cx.update(|_, cx| {
         tx_b.send(Ok(Some(slow_copy.clone()))).unwrap();
         a.update(cx, |viewer, cx| {
-            viewer.publish_with_receipt(FailedSave::Save, Some(receipt_a), cx);
+            viewer.publish_with_receipt(SaveIntent::Save, Some(receipt_a), cx);
         });
         assert!(shared.read(cx).saving);
     });
@@ -4391,7 +4366,7 @@ fn an_older_save_that_fails_while_another_chooser_is_open_asks_nothing_over_it(
     fs::write(&target, b"of another program").unwrap();
     cx.update(|_, cx| {
         a.update(cx, |viewer, cx| {
-            let intent = FailedSave::SaveAs {
+            let intent = SaveIntent::SaveAs {
                 path: target.clone(),
                 fact,
             };
@@ -4699,7 +4674,7 @@ fn open_chooser(viewer: &Viewer, cx: &mut gpui::Context<Viewer>) -> u64 {
         .shared()
         .unwrap()
         .clone()
-        .update(cx, |doc, cx| doc.open_chooser(cx))
+        .update(cx, |doc, cx| doc.open_chooser("editing", cx))
 }
 
 /// The tab showed another document when the folder dialog failed: the window tells of it, and the document still
@@ -4709,7 +4684,7 @@ fn a_folder_dialog_that_fails_without_its_tab_is_told_by_the_window(cx: &mut gpu
     let (dir, view, cx) = editable_tab("folder-copy-detached", cx);
     let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
     cx.update(|_, cx| {
-        let chooser = shared.update(cx, |shared, cx| shared.open_chooser(cx));
+        let chooser = shared.update(cx, |shared, cx| shared.open_chooser("editing", cx));
         let shared = shared.clone();
         cx.spawn(async move |cx| {
             let error = crate::engine::Error::new("dialog", "no dialog");
@@ -4726,8 +4701,8 @@ fn a_folder_dialog_that_fails_without_its_tab_is_told_by_the_window(cx: &mut gpu
     // A late detached error from an older chooser leaves the newer failure untouched.
     let kept = shared.read_with(cx, |shared, _| shared.failed_save);
     cx.update(|_, cx| {
-        let older = shared.update(cx, |shared, cx| shared.open_chooser(cx));
-        let _newer = shared.update(cx, |shared, cx| shared.open_chooser(cx));
+        let older = shared.update(cx, |shared, cx| shared.open_chooser("editing", cx));
+        let _newer = shared.update(cx, |shared, cx| shared.open_chooser("editing", cx));
         let shared = shared.clone();
         cx.spawn(async move |cx| {
             let error = crate::engine::Error::new("drive-silent", "silent");
@@ -5025,11 +5000,11 @@ fn an_older_choice_for_a_copy_never_publishes_after_a_newer_one(cx: &mut gpui::T
         });
         let newest = shared.read(cx).failed_save;
         for intent in [
-            FailedSave::SaveAs {
+            SaveIntent::SaveAs {
                 path: dir.join("older.pdf"),
                 fact: None,
             },
-            FailedSave::NewCopy(dir.join("older.pdf")),
+            SaveIntent::NewCopy(dir.join("older.pdf")),
         ] {
             a.update(cx, |viewer, cx| {
                 viewer.editor.feedback_key("");
@@ -5059,16 +5034,18 @@ fn a_chosen_copy_refused_by_a_busy_document_is_told_and_stays_unresolved(
         cx.update(|_, cx| {
             shared.update(cx, |shared, cx| {
                 shared.clear_save_failure(cx);
-                (shared.saving, shared.paging) = (is_saving, !is_saving);
+                shared.saving = is_saving;
+                shared.edits.as_mut().unwrap().set_paging(!is_saving);
             });
             a.update(cx, |viewer, cx| {
                 viewer.editor.feedback_key("");
                 let path = dir.join("copy.pdf");
-                viewer.publish_with_receipt(FailedSave::SaveAs { path, fact: None }, None, cx);
+                viewer.publish_with_receipt(SaveIntent::SaveAs { path, fact: None }, None, cx);
                 assert!(viewer.editor.notice.is_some());
             });
             shared.update(cx, |shared, _| {
-                (shared.saving, shared.paging) = (false, false);
+                shared.saving = false;
+                shared.edits.as_mut().unwrap().set_paging(false);
                 assert!(shared.unresolved_copy);
                 let kind = shared.failed_save.map(|failed| failed.kind);
                 assert_eq!(kind, Some(SaveKind::SaveAs));

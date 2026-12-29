@@ -452,7 +452,7 @@ impl Manifest {
         };
     }
 
-    /// That note, while it is one of the present baseline. A fresh swap stamp alone never qualifies.
+    /// That note, while it is one of the present baseline.
     pub(crate) fn baseline_approval(&self) -> Option<&str> {
         let approval = self.extra.get(BASELINE_APPROVAL)?.as_str()?;
         witness::same(witness::approved_fact(approval), self.baseline.as_deref())

@@ -2267,7 +2267,7 @@ mod tests {
             })
         });
         assert!(
-            !cx.update(|_, cx| shared.read(cx).paging),
+            !cx.update(|_, cx| shared.read(cx).paging()),
             "nothing is cropped"
         );
         assert_eq!(operated(&log, "tab-a"), [serde_json::json!([2])]);

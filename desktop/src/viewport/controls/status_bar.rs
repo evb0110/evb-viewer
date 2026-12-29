@@ -331,7 +331,7 @@ impl Viewer {
             visual_pending,
             focus.saving,
             focus.save_failed,
-            self.shows_unsaved(cx),
+            self.shows_unsaved(cx) || focus.recognizing,
         );
         if save_state != SaveDotState::Idle {
             if has_metric {

@@ -262,6 +262,12 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
         | Job::ImageExport(_) => identity(&host, request, control)?,
     };
     host.files.prepare(&id)?;
+    #[cfg(not(target_family = "wasm"))]
+    if matches!(request.job, Job::ScanConvert(_)) {
+        if let Some(limit) = request.scratch_limit {
+            host.files.limit_writes(limit)?;
+        }
+    }
     let outcome = match &request.job {
         Job::DjvuToPdf(options) => {
             let components = options.components.as_deref().unwrap_or_default();

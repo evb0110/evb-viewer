@@ -33,13 +33,33 @@ impl Workspace {
                     .ok_or_else(|| io::Error::other("result slot busy"))?
             }
         };
-        let mut bytes = serde_json::to_vec(action)?;
-        bytes.resize(bytes.len().max(65536), b' ');
-        fsio::write_private(&slot.dir.join(PREPARED), &bytes)?;
-        for dir in slot.dir.ancestors().skip(1).take(3) {
-            fsio::sync_dir(dir)?;
+        slot.arm(action)?;
+        Ok(Self::Checkpoint(store, slot))
+    }
+
+    /// Same checkpoint key as the requested job, with no recovery intent.
+    pub(in crate::jobs) fn browse(profile: &Path, id: Identity, attempt: u64) -> io::Result<Self> {
+        let store = Arc::new(DirCheckpoints::new(&profile.join(RESULTS)));
+        let slot = store
+            .claim(&id, attempt)?
+            .ok_or_else(|| io::Error::other("result slot busy"))?;
+        // A previous interrupted explicit request may still own this slot.
+        if slot.dir.join(PREPARED).try_exists()? {
+            return Err(io::Error::other("interrupted result"));
         }
         Ok(Self::Checkpoint(store, slot))
+    }
+}
+
+impl Slot {
+    fn arm(&self, action: &Value) -> io::Result<()> {
+        let mut bytes = serde_json::to_vec(action)?;
+        bytes.resize(bytes.len().max(65536), b' ');
+        fsio::write_private(&self.dir.join(PREPARED), &bytes)?;
+        for dir in self.dir.ancestors().skip(1).take(3) {
+            fsio::sync_dir(dir)?;
+        }
+        Ok(())
     }
 }
 
@@ -111,6 +131,14 @@ fn with_file(dir: &Path, mut receipt: Value) -> io::Result<Value> {
 }
 
 impl Output {
+    pub(crate) fn request_scan(&self, action: &Value) -> io::Result<()> {
+        if let Some(Workspace::Checkpoint(_, slot)) = &self.holder {
+            slot.arm(action)?;
+            slot.finish(&self.path);
+        }
+        Ok(())
+    }
+
     pub fn validated(&self, summary: Value) -> io::Result<()> {
         let Some(dir) = self.result_dir() else {
             return Ok(());
@@ -138,15 +166,18 @@ impl Output {
     }
 
     pub fn recover(profile: &Path, store: &Store) -> Vec<Entry> {
-        let entries = Self::list(profile, store, &mut Default::default());
+        let entries = Self::list(profile, store, None);
         DirCheckpoints::new(&profile.join(RESULTS)).sweep(super::MAX_AGE);
         entries
     }
     pub fn list(
         profile: &Path,
         store: &Store,
-        adoptions: &mut std::collections::BTreeSet<String>,
+        startup: Option<&mut std::collections::BTreeSet<String>>,
     ) -> Vec<Entry> {
+        let on_startup = startup.is_some();
+        let mut ignored = Default::default();
+        let adoptions = startup.unwrap_or(&mut ignored);
         let slots = DirCheckpoints::new(&profile.join(RESULTS));
         let entries = match fs::read_dir(&slots.root) {
             Ok(entries) => entries,
@@ -165,6 +196,16 @@ impl Output {
             };
             let absent = |name: &str| matches!(entry.join(name).try_exists(), Ok(false));
             if absent(WAITING) && absent(PREPARED) {
+                // Only at startup. A later refresh may fall between the two
+                // attempts as Clean up takes over an in-flight conversion.
+                if on_startup
+                    && (entry.join(RECORD_FILE).is_file() || entry.join(RETIRED).is_file())
+                    && let Ok(Some(slot)) = lock(&entry)
+                    && absent(WAITING)
+                    && absent(PREPARED)
+                {
+                    slots.settle(slot, false);
+                }
                 continue;
             }
             // A conversion owns its result through validation and adoption.

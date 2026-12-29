@@ -5,7 +5,7 @@
 use super::annotations::{Binding, Entity, Identity, Kind, RecoveryFile};
 use super::document::{DocumentHistory, PendingSave, Settled};
 use super::ledger::{Direction, Ledger, Outcome, Registration, Source, Ticket};
-use super::plan::{self, Scope};
+use super::plan;
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -424,20 +424,12 @@ fn saved_comparison_tracks_undo_pending_save_and_page_exchange() {
 fn plan_observation(save: &PendingSave) -> Value {
     let plan = &save.plan;
     json!({
-        "steps": plan.steps.iter().map(|step| json!({
-            "id": step.id,
-            "operation": step.operation.name(),
-            "dependsOn": step.depends_on,
-            "pdfRef": step.fields.get("identity").and_then(|identity| identity.get("pdfRef")).cloned().unwrap_or(Value::Null),
-            "knownPdfRefs": step.fields.get("knownPdfRefs").cloned().unwrap_or(Value::Null),
-        })).collect::<Vec<_>>(),
         "expected": plan.expected.iter().map(|entity| json!({
             "id": entity.identity.id,
             "deleted": entity.deleted,
             "persistedRevision": entity.persisted_revision,
             "pdfRef": entity.identity.pdf_ref,
         })).collect::<Vec<_>>(),
-        "changedObjectRefs": plan.changed_object_refs,
     })
 }
 
@@ -466,7 +458,6 @@ fn store_observation(history: &DocumentHistory, op: &str, result: Value) -> Valu
         "dirty".into(),
         store
             .dirty_entities()
-            .iter()
             .map(|entity| Value::from(entity.identity.id.clone()))
             .collect(),
     );
@@ -605,13 +596,8 @@ fn a27_undo_after_save_reverses_the_saved_edit_and_needs_a_new_write() {
     assert_eq!(contents(&history), "before");
     assert!(history.dirty());
     let save = history.begin_save(None);
-    assert!(
-        save.plan
-            .steps
-            .iter()
-            .any(|step| step.operation == plan::Operation::WriteFreeTextContents),
-        "undo after a save writes the inverse, never truncates the file"
-    );
+    assert_eq!(save.plan.expected.len(), 1);
+    assert_eq!(save.plan.expected[0].fields["contents"], "before");
     history.settle(save, Settled::Published(&[])).unwrap();
     assert!(!history.dirty());
     assert!(history.redo());
@@ -675,55 +661,6 @@ fn object_references_normalize_as_the_typescript_patterns_find_them() {
 }
 
 #[test]
-fn identity_reports_are_validated_at_the_engine_boundary() {
-    let ok = json!([{ "annotationId": " a ", "pdfRef": "12 0 R" }, { "annotationId": "b", "pdfRef": " 13 1 R" }]);
-    assert_eq!(
-        plan::normalize_bindings(Some(&ok), Scope::Save).unwrap(),
-        vec![
-            Binding {
-                annotation_id: "a".into(),
-                pdf_ref: "12 0 R".into()
-            },
-            Binding {
-                annotation_id: "b".into(),
-                pdf_ref: "13 1 R".into()
-            },
-        ]
-    );
-    assert_eq!(plan::normalize_bindings(None, Scope::Chunk), Ok(vec![]));
-    let refused = [
-        json!({}),
-        json!([1]),
-        json!([{ "annotationId": "a" }]),
-        json!([{ "annotationId": "a", "pdfRef": "12 0 R", "extra": 1 }]),
-        json!([{ "annotationId": " ", "pdfRef": "12 0 R" }]),
-        json!([{ "annotationId": "a", "pdfRef": "12R" }]),
-        json!([{ "annotationId": "a", "pdfRef": "012 0 R" }]),
-        json!([{ "annotationId": "a", "pdfRef": 12 }]),
-        json!([{ "annotationId": "a", "pdfRef": "12 0 R" }, { "annotationId": "a", "pdfRef": "13 0 R" }]),
-        json!([{ "annotationId": "a", "pdfRef": "12 0 R" }, { "annotationId": "b", "pdfRef": "12 0 R" }]),
-        json!([{ "annotationId": "x".repeat(plan::ANNOTATION_ID_BYTES + 1), "pdfRef": "12 0 R" }]),
-    ];
-    for value in refused {
-        assert!(
-            plan::normalize_bindings(Some(&value), Scope::Save).is_err(),
-            "{value}"
-        );
-    }
-    let many: Vec<Value> = (1..=plan::CHUNK_ITEMS + 1)
-        .map(|n| json!({ "annotationId": format!("a{n}"), "pdfRef": format!("{n} 0 R") }))
-        .collect();
-    let many = Value::Array(many);
-    assert!(plan::normalize_bindings(Some(&many), Scope::Chunk).is_err());
-    assert_eq!(
-        plan::normalize_bindings(Some(&many), Scope::Save)
-            .unwrap()
-            .len(),
-        plan::CHUNK_ITEMS + 1
-    );
-}
-
-#[test]
 fn undo_while_another_view_saves_a_creation_queues_its_deletion() {
     let mut history = DocumentHistory::default();
     history
@@ -739,15 +676,11 @@ fn undo_while_another_view_saves_a_creation_queues_its_deletion() {
         .settle(save, Settled::Published(&[binding]))
         .unwrap();
     assert!(history.dirty());
-    let removed = history.annotations().get("n").unwrap();
+    let removed = history.annotations().get("n").unwrap().clone();
     assert!(removed.deleted && removed.is_dirty());
     assert_eq!(removed.identity.pdf_ref.as_deref(), Some("16 0 R"));
     let inverse = history.begin_save(Some("v2".into()));
-    assert_eq!(inverse.plan.steps.len(), 1);
-    assert_eq!(
-        inverse.plan.steps[0].operation,
-        plan::Operation::DeleteAnnotation
-    );
+    assert_eq!(inverse.plan.expected.as_slice(), &[removed]);
     history.settle(inverse, Settled::Published(&[])).unwrap();
     assert!(!history.dirty());
     assert!(history.redo());

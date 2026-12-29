@@ -1268,6 +1268,24 @@ fn the_way_back_moves_forward_and_refuses_changed_code() {
     case.version(&case.target, OLD);
 }
 
+fn image_creation_busy(code: Option<i32>, stderr: &[u8]) -> bool {
+    code == Some(16)
+        || (code == Some(1) && stderr.trim_ascii() == b"hdiutil: create failed - Resource busy")
+}
+
+#[test]
+fn hdiutil_can_report_a_busy_volume_with_a_generic_exit_code() {
+    assert!(image_creation_busy(Some(16), b""));
+    assert!(image_creation_busy(
+        Some(1),
+        b"hdiutil: create failed - Resource busy\n"
+    ));
+    assert!(!image_creation_busy(
+        Some(1),
+        b"hdiutil: create failed - Permission denied\n"
+    ));
+}
+
 /// A disk image as the release builds it: the app, a link to Applications and
 /// the window's picture.
 fn make_image(dir: &Path, name: &str, version: &str, id: &str) -> PathBuf {
@@ -1289,7 +1307,7 @@ fn make_image(dir: &Path, name: &str, version: &str, id: &str) -> PathBuf {
             break;
         }
         assert!(
-            output.status.code() == Some(16) && attempt < 5,
+            image_creation_busy(output.status.code(), &output.stderr) && attempt < 5,
             "hdiutil create, attempt {attempt}, {}: {}",
             output.status,
             String::from_utf8_lossy(&output.stderr)

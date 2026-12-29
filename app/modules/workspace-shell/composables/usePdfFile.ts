@@ -1,6 +1,5 @@
 import { tryOnScopeDispose } from '@vueuse/core';
 import type { IPdfSourceJob, TPdfSourceJobIntent } from '@app/modules/pdf-viewer/public/documentSession';
-import { useOcrTextContent } from '@app/modules/pdf-viewer/public/viewerState';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getDocumentFilesCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import { createDocumentConformance } from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
@@ -25,8 +24,6 @@ export interface IPdfFileOptions extends IHistoryRevisionSwapOptions {
 export const usePdfFile = (options: IPdfFileOptions) => {
     const { t } = useTypedI18n();
 
-    const { clearCache: clearOcrCache } = useOcrTextContent();
-
     const { isDesktopRuntime } = useRuntimeEnvironment();
     const sessionState = createDocumentSessionState({
         isDesktopRuntime,
@@ -45,7 +42,6 @@ export const usePdfFile = (options: IPdfFileOptions) => {
     const history = createDocumentHistory(sessionState, {
         ...options,
         applyLoadedPdfState: (...args) => documentOpenFlow.applyLoadedPdfState(...args),
-        clearOcrCache,
         documentFiles: getDocumentFilesCapability,
         documentWorkingCopy: getDocumentWorkingCopyCapability,
         readOpenTransactionId,
@@ -77,9 +73,6 @@ export const usePdfFile = (options: IPdfFileOptions) => {
 
     async function closeFile() {
         const pathsToCleanup = [...new Set([workingCopyPath.value, openedWorkingCopyPath.value].flatMap((path) => (path ? [path] : [])))];
-
-        // M4.3: Clear OCR cache for the current file before closing
-        pathsToCleanup.forEach((path) => clearOcrCache(path));
 
         // The views let go of the document before its source clears, as a replacement's do.
         if (sessionState.pdfSrc.value) {

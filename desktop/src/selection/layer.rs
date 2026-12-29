@@ -1009,6 +1009,22 @@ impl Layer {
         gpui::CursorStyle::Arrow
     }
 
+    /// Whether a read still owed can change `cursor(position)`. Beside every page, `current` decides.
+    pub fn cursor_pending(&self, position: Point<Pixels>, current: usize) -> bool {
+        let hit = self.pdf_point(position);
+        let Some(page) = self.pages.get(&hit.map_or(current, |(number, _)| number)) else {
+            return true;
+        };
+        match self.next_read(page) {
+            None => false,
+            Some((Read::Resolve(_), _)) => hit.is_some_and(|(_, at)| {
+                (page.links.iter())
+                    .any(|link| contains(link.rect, at) && link.target.query().is_some())
+            }),
+            Some(_) => true,
+        }
+    }
+
     pub fn selected_at(&self, position: Point<Pixels>) -> bool {
         let Some((page, pdf)) = self.pdf_point(position) else {
             return false;
@@ -1165,6 +1181,14 @@ impl Layer {
 
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
+    }
+
+    /// Where a link is pressed, until the press moves far enough to select.
+    pub fn pressed_link(&self) -> Option<Point<Pixels>> {
+        match self.drag {
+            Some(Drag::Link(start, _)) => Some(start),
+            _ => None,
+        }
     }
 
     /// Extend at the edge of the visible page, then advance by a fraction
@@ -1525,16 +1549,15 @@ impl Layer {
         if selected.utf16.len() > 4 * MAX_PHRASE {
             return None;
         }
-        let text = one_line(selected.text);
+        let (words, at) = page.searchable_span(&selected);
+        let text = one_line(words);
         if text.is_empty() || text.chars().count() > MAX_PHRASE {
             return None;
         }
-        let blank = selected.text.len() - selected.text.trim_start().len();
-        let start = selected.utf16.start + selected.text[..blank].encode_utf16().count();
         Some(Phrase {
             text,
             page: first.page as u32,
-            at: page.searchable_offset(start),
+            at,
         })
     }
 

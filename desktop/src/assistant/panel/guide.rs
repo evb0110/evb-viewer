@@ -48,6 +48,62 @@ pub(crate) fn fallback_snippets(server: &str, url: &str) -> Vec<(&'static str, S
     ]
 }
 
+fn guide_status(
+    g: &runtime::Guide,
+    running: bool,
+    checking_icon: &'static str,
+    warning_color: Hsla,
+    theme: Theme,
+    t: &impl Fn(&'static str) -> String,
+) -> (&'static str, Hsla, String) {
+    let checking = g.busy || g.checking > 0;
+    match (&g.codex, &g.registration, checking) {
+        (_, _, true) => (
+            checking_icon,
+            theme.dimmed,
+            t("settings.agentMcpStatusStarting"),
+        ),
+        (None, ..) => (
+            "ph:warning-circle",
+            warning_color,
+            format!(
+                "{} · {}",
+                t("settings.agentMcpStatusCodexMissing"),
+                t("settings.agentMcpInstallHint")
+            ),
+        ),
+        (Some(_), Some(Registration::Configured), false) => (
+            "ph:check-circle",
+            theme.success,
+            t("settings.agentMcpStatusReady"),
+        ),
+        (Some(_), Some(Registration::Missing), false) => (
+            "ph:warning-circle",
+            warning_color,
+            t("settings.agentMcpStatusMissing"),
+        ),
+        (Some(_), Some(Registration::Mismatched), false) => (
+            "ph:warning-circle",
+            warning_color,
+            format!(
+                "{} · {}",
+                t("settings.agentMcpStatusMismatched"),
+                t("settings.agentMcpStatusMismatchedHint")
+            ),
+        ),
+        (Some(_), None, false) if !running => (
+            "ph:info",
+            theme.dimmed,
+            t("settings.agentMcpStatusDisabled"),
+        ),
+        (Some(_), None, false) => (
+            "ph:warning-circle",
+            warning_color,
+            t("settings.agentMcpStatusError"),
+        ),
+    }
+}
+
 pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
     let assistant = cx.try_global::<Assistant>()?;
     let open = assistant.guides.get(&window_id)?;
@@ -204,47 +260,9 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
     } else {
         "ph:dots-three"
     };
-    let (status_icon, status_color, status) = match (&g.codex, &g.registration, g.busy) {
-        (_, _, true) => (
-            checking_icon,
-            theme.dimmed,
-            t("settings.agentMcpStatusStarting"),
-        ),
-        (None, ..) => (
-            "ph:warning-circle",
-            warning_color,
-            format!(
-                "{} · {}",
-                t("settings.agentMcpStatusCodexMissing"),
-                t("settings.agentMcpInstallHint")
-            ),
-        ),
-        (Some(_), Some(Registration::Configured), _) => (
-            "ph:check-circle",
-            theme.success,
-            t("settings.agentMcpStatusReady"),
-        ),
-        (Some(_), Some(Registration::Missing), _) => (
-            "ph:warning-circle",
-            warning_color,
-            t("settings.agentMcpStatusMissing"),
-        ),
-        (Some(_), Some(Registration::Mismatched), _) => (
-            "ph:warning-circle",
-            warning_color,
-            format!(
-                "{} · {}",
-                t("settings.agentMcpStatusMismatched"),
-                t("settings.agentMcpStatusMismatchedHint")
-            ),
-        ),
-        (Some(_), None, _) => (
-            checking_icon,
-            theme.dimmed,
-            t("settings.agentMcpStatusStarting"),
-        ),
-    };
     let running = assistant.external.is_some();
+    let (status_icon, status_color, status) =
+        guide_status(g, running, checking_icon, warning_color, theme, &t);
     let automatic_setup = div()
         .flex()
         .flex_col()
@@ -521,6 +539,7 @@ mod tests {
             "settings.agentMcpRepair",
             "settings.agentMcpInstallHint",
             "settings.agentMcpStatusReady",
+            "settings.agentMcpStatusDisabled",
             "settings.agentMcpStatusMissing",
             "settings.agentMcpStatusMismatched",
             "settings.agentMcpStatusMismatchedHint",
@@ -662,6 +681,7 @@ mod tests {
             crate::ui::install(cx);
             runtime::install_with(None, false, Vec::new(), cx);
             let assistant = cx.global_mut::<Assistant>();
+            assistant.guide.codex = Some("/usr/bin/codex".into());
             assistant.guide.server = "evb_viewer".into();
             assistant.guide.url = "http://127.0.0.1:38671".into();
             assistant.guide.snippets = vec![
@@ -675,6 +695,37 @@ mod tests {
                 ),
                 ("cursor", "{\"mcpServers\":{}}".into()),
             ];
+            runtime::sync_checking_delay(cx);
+            assert!(
+                !cx.global::<Assistant>().checking_delay.needs_sync(false),
+                "disabled External MCP with Codex present must not spin checking_delay forever"
+            );
+            let theme = Theme::new(false);
+            let id = |key: &'static str| key.to_owned();
+            assert_eq!(
+                guide_status(
+                    &cx.global::<Assistant>().guide,
+                    false,
+                    "ph:dots-three",
+                    theme.muted,
+                    theme,
+                    &id
+                )
+                .2,
+                "settings.agentMcpStatusDisabled"
+            );
+            assert_eq!(
+                guide_status(
+                    &cx.global::<Assistant>().guide,
+                    true,
+                    "ph:dots-three",
+                    theme.muted,
+                    theme,
+                    &id
+                )
+                .2,
+                "settings.agentMcpStatusError"
+            );
         });
         let handle = cx.open_window(size(px(900.), px(800.)), |window, _| GuideHost {
             window_id: window.window_handle().window_id().as_u64(),

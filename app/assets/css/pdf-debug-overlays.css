@@ -1,11 +1,9 @@
 .pdfViewer {
     --app-debug-word-box-bg: rgb(0 100 255 / 10%);
     --app-debug-word-box-current-bg: rgb(0 150 255 / 25%);
-    --app-debug-ocr-box-border: rgb(255 140 0 / 70%);
-    --app-debug-ocr-box-bg: rgb(255 140 0 / 15%);
 }
 
-/* OCR word boxes and debug overlay layers */
+/* Word box overlay layer */
 
 .pdfViewer .pdf-word-boxes-layer {
     position: absolute;
@@ -23,19 +21,4 @@
 
 .pdfViewer .pdf-word-box.pdf-word-box--current {
     background: var(--app-debug-word-box-current-bg);
-}
-
-.pdfViewer .pdf-ocr-debug-layer {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    z-index: var(--app-z-local-sticky);
-}
-
-.pdfViewer .pdf-ocr-debug-box {
-    position: absolute;
-    border: 1px solid var(--app-debug-ocr-box-border);
-    background: var(--app-debug-ocr-box-bg);
-    pointer-events: none;
-    box-sizing: border-box;
 }

@@ -268,10 +268,8 @@ const mutationLimits = [
     ['PLACED_IMAGES_TOTAL_BYTES', 'u64', PDF_NATIVE_MUTATION_LIMITS.placedImagesTotalBytes],
     ['PLACED_IMAGES_INLINE_CHUNK_BYTES', 'usize', PDF_NATIVE_MUTATION_LIMITS.placedImagesInlineChunkBytes],
     ['PLACED_IMAGE_GEOMETRY_UPDATES', 'usize', PDF_NATIVE_MUTATION_LIMITS.placedImageGeometryUpdates],
-    ['ANNOTATION_ID_BYTES', 'usize', PDF_NATIVE_IDENTITY_BINDING_LIMITS.annotationIdBytes],
     ['IDENTITY_CHUNK_ITEMS', 'usize', PDF_NATIVE_IDENTITY_BINDING_LIMITS.chunkItems],
     ['IDENTITY_CHUNK_BYTES', 'usize', PDF_NATIVE_IDENTITY_BINDING_LIMITS.chunkBytes],
-    ['IDENTITY_SAVE_ITEMS', 'usize', PDF_NATIVE_IDENTITY_BINDING_LIMITS.saveItems],
 ];
 for (const [name, , value] of mutationLimits) {
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {

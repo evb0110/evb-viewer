@@ -7447,7 +7447,7 @@ fn recover_with_metadata_only(exchanged: bool, delete: bool) {
         &store,
         Name::File("book.pdf"),
         None,
-        Init::Opened(&doc.source, fact.clone()),
+        Init::Opened(&doc.source, fact.clone(), None),
     )
     .unwrap();
     *doc.edits.document.hold() = Some(directory);
@@ -7530,6 +7530,59 @@ fn recovered_same_name_notes_metadata_only_exchange_withholds_the_delete() {
 fn recovered_same_name_notes_metadata_only_unnamed_note_keeps_its_object() {
     recover_with_metadata_only(false, false);
     recover_with_metadata_only(false, true);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn joining_highlights_preserves_replies_and_undo_restores_both_marks() {
+    for (case, year, other) in [
+        ("newer", 2022, false),
+        ("older", 2020, false),
+        ("both", 2022, true),
+    ] {
+        let mut doc = check_pdf(case, |path| {
+            let extra = if other { "7 0 R" } else { "" };
+            write_pdf(path, vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R 5 0 R 6 0 R {extra}] >>"),
+                "<< /Type /Annot /Subtype /Highlight /P 3 0 R /NM (a) /CreationDate (D:20210101000000Z) /Rect [30 120 90 140] /QuadPoints [30 140 90 140 30 120 90 120] /C [1 0.87451 0.25098] /Contents (First) >>".into(),
+                format!("<< /Type /Annot /Subtype /Highlight /P 3 0 R /NM (b) /CreationDate (D:{year}0101000000Z) /Rect [120 120 180 140] /QuadPoints [120 140 180 140 120 120 180 120] /C [1 0.87451 0.25098] /Contents (Second) >>"),
+                "<< /Type /Annot /Subtype /Text /P 3 0 R /IRT 5 0 R /Rect [120 120 140 140] /Contents (Short answer) >>".into(),
+                "<< /Type /Annot /Subtype /Text /P 3 0 R /IRT 4 0 R /Rect [30 120 50 140] /Contents (Another) >>".into(),
+            ]);
+        });
+        let page = boxes(&doc)[0];
+        let across = [30., 140., 180., 140., 30., 120., 180., 120.];
+        doc.edits.highlight(0, page, &[across]).unwrap();
+        for restored in [false, true] {
+            if restored {
+                doc.revision = engine::file_revision(&doc.source).unwrap();
+                assert!(doc.edits.undo());
+            }
+            save(&mut doc);
+            let marks = PilotEdit::read_annotations(&doc.source).unwrap();
+            let mark = |id: &str| &marks.iter().find(|e| e.identity.id == id).unwrap().fields;
+            assert_eq!(mark("b")["replies"][0]["contents"], "Short answer");
+            if other {
+                assert_eq!(mark("a")["replies"][0]["contents"], "Another");
+            }
+            if restored || other {
+                assert_eq!(mark("a")["contents"], "First");
+                assert_eq!(mark("b")["contents"], "Second");
+            } else {
+                assert_eq!(mark("b")["contents"], "Second\n\nFirst");
+            }
+            let count = if other { 3 } else { 1 };
+            assert_eq!(marks.len(), if restored { 2 } else { count });
+            let width: f64 = marks
+                .iter()
+                .map(|e| e.fields["quadPoints"][0]["width"].as_f64().unwrap())
+                .sum();
+            assert!((width - if restored { 0.4 } else { 0.5 }).abs() < 1e-5);
+        }
+        doc.edits.retire(true).unwrap();
+    }
 }
 
 #[test]

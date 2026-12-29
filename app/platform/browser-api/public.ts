@@ -35,4 +35,3 @@ export async function openBrowserPrintableRevision(ref: string, expectedToken?: 
 }
 
 export { loadBrowserPdfDocument } from './loadBrowserPdfDocument';
-export { openRangePdfDocument } from './openRangePdfDocument';

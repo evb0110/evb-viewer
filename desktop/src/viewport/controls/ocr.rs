@@ -2352,7 +2352,7 @@ impl Viewer {
     /// The run's state while no dialog shows it: progress, or an outcome not seen yet.
     pub(crate) fn ocr_toast(
         &self,
-        open: impl Fn(&mut Window, &mut App) + 'static,
+        open: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
         cx: &App,
     ) -> Option<ui::ToastItem> {
         use ui::{ToastAction, ToastItem, ToastLifetime, ToastTone};
@@ -2361,15 +2361,21 @@ impl Viewer {
         }
         let document = self.shared()?;
         let id = format!("ocr-{}", document.entity_id());
-        let session = &document.read(cx).ocr;
+        let doc = document.read(cx);
+        let session = &doc.ocr;
         let strings = &cx.global::<Settings>().active.strings;
-        let details = ToastAction::new("ocr-status-open", text(cx, "activity.details"), open);
+        let save = open.clone();
+        let details = ToastAction::new(
+            "ocr-status-open",
+            text(cx, "activity.details"),
+            move |w, cx| open(false, w, cx),
+        );
         match &session.status {
             Status::Running(_) | Status::Applying => {
                 let line = match &session.status {
                     Status::Running(Phase::Processing { done, total }) => {
                         let count = session::fill(
-                            strings.text("activity.count"),
+                            strings.text("ocr.pageCount"),
                             &[
                                 ("completed", strings.format_uint(u64::from(*done))),
                                 ("total", strings.format_uint(u64::from(*total))),
@@ -2379,11 +2385,21 @@ impl Viewer {
                     }
                     status => session::progress(status, strings).0,
                 };
-                let mut toast = ToastItem::new(id, ToastTone::Info, text(cx, "ocr.button"))
-                    .description(line)
+                let title = format!("{} · {line}", text(cx, "ocr.recognizing"));
+                let mut toast = ToastItem::new(id, ToastTone::Info, title)
                     .lifetime(ToastLifetime::Persistent)
                     .dismissible(false)
                     .action(details);
+                if let Some((_, intent)) = &doc.ocr_save {
+                    let name = intent
+                        .chosen()
+                        .and_then(|p| p.file_name())
+                        .map_or_else(|| doc.name(), |n| n.to_string_lossy().into_owned());
+                    toast = toast.description(
+                        text(cx, "ocr.willSave")
+                            .replace("{name}", &format!("\u{2068}{name}\u{2069}")),
+                    );
+                }
                 toast.countdown =
                     matches!(session.status, Status::Running(Phase::Processing { .. }))
                         && session.estimate.left().is_some();
@@ -2392,7 +2408,7 @@ impl Viewer {
                     let document = document.downgrade();
                     toast = toast.action(ToastAction::new(
                         "ocr-status-cancel",
-                        text(cx, "common.cancel"),
+                        text(cx, "scanCleanup.stop"),
                         move |_, cx| {
                             let _ = document.update(cx, |document, cx| document.cancel_ocr(cx));
                         },
@@ -2400,8 +2416,23 @@ impl Viewer {
                 }
                 Some(toast)
             }
-            Status::Finished(outcome) if session.unseen && *outcome != Outcome::Cancelled => {
-                let (title, warn, lines) = session::outcome(outcome, strings);
+            Status::Finished(outcome)
+                if session.unseen
+                    && doc.ocr_save.is_none()
+                    && !self.editor.picking()
+                    && !doc.saving
+                    && (*outcome != Outcome::Cancelled || session.saved) =>
+            {
+                let (mut title, warn, lines) = session::outcome(outcome, strings);
+                if session.saved {
+                    title = match outcome {
+                        Outcome::Applied { .. } | Outcome::NothingToDo { .. } => {
+                            text(cx, "localPdf.savedCopy")
+                                .replace("{name}", &format!("\u{2068}{}\u{2069}", doc.name()))
+                        }
+                        _ => text(cx, "ocr.savedWithoutText"),
+                    };
+                }
                 let has_empty = !outcome.empty_pages().is_empty();
                 let first_line = lines
                     .iter()
@@ -2429,6 +2460,13 @@ impl Viewer {
                         item
                     }
                 };
+                if doc.unsaved() {
+                    toast = toast.action(ToastAction::new(
+                        "ocr-save",
+                        text(cx, "toolbar.save"),
+                        move |w, cx| save(true, w, cx),
+                    ));
+                }
                 if warn || has_empty {
                     toast = toast.action(details);
                 }
@@ -2723,7 +2761,7 @@ mod tests {
             });
         };
         finish(Vec::new(), cx);
-        let notice = cx.update(|_, cx| view.read(cx).ocr_toast(|_, _| {}, cx).unwrap());
+        let notice = cx.update(|_, cx| view.read(cx).ocr_toast(|_, _, _| {}, cx).unwrap());
         assert_eq!(notice.tone, ui::ToastTone::Success);
         assert!(notice.description.is_some(), "which pages kept their text");
         open(&view, cx);
@@ -2781,7 +2819,7 @@ mod tests {
         let notice = cx.update(|_, cx| {
             view.read(cx)
                 .ocr_toast(
-                    move |window, cx| {
+                    move |_, window, cx| {
                         let _ = weak.update(cx, |viewer, cx| viewer.open_ocr_details(window, cx));
                     },
                     cx,
@@ -2846,7 +2884,7 @@ mod tests {
             let toast = |cx: &App| {
                 let weak = view.downgrade();
                 view.read(cx).ocr_toast(
-                    move |window, cx| {
+                    move |_, window, cx| {
                         weak.update(cx, |viewer, cx| viewer.open_ocr(window, cx))
                             .unwrap();
                     },
@@ -2859,11 +2897,11 @@ mod tests {
                 ["eng"],
                 "the next file starts with the languages of this run"
             );
-            assert_eq!(running.title.as_ref(), "OCR");
+            assert!(running.title.starts_with("Recognizing text"));
             assert_eq!(running.lifetime, ui::ToastLifetime::Persistent);
             assert!(running.spinning && !running.dismissible);
             assert_eq!(running.actions[0].label.as_ref(), "Details");
-            assert_eq!(running.actions[1].label.as_ref(), "Cancel");
+            assert_eq!(running.actions[1].label.as_ref(), "Stop");
             (running.actions[0].on_click)(window, cx);
             assert!(toast(cx).is_none());
             assert!(!view.read(cx).ocr_targets(cx).contains(&Act::Start));

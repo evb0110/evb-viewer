@@ -163,6 +163,33 @@ fn a_sharing_violation_after_staging_is_identified_only_if_the_original_remains(
 }
 
 #[test]
+fn one_undo_removes_a_129_page_underline_without_losing_the_previous_edit() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let quad = [[20., 60., 100., 60., 20., 50., 100., 50.]];
+    edits.highlight(0, page(), &quad).unwrap();
+    let pages: Vec<_> = (0..129).map(|i| (i, page(), quad.as_slice())).collect();
+    let underlined = |edits: &PilotEdit| {
+        edits
+            .live()
+            .filter(|e| e.fields["subtype"] == "Underline")
+            .map(|e| e.page_index)
+            .collect::<BTreeSet<_>>()
+    };
+    edits
+        .markup_pages("Underline", &pages, "#ffd400", 1.)
+        .unwrap();
+    assert_eq!(underlined(&edits), (0..129).collect());
+    assert!(edits.undo());
+    assert!(underlined(&edits).is_empty());
+    assert!(edits.redo());
+    assert_eq!(underlined(&edits), (0..129).collect());
+    assert!(edits.undo());
+    assert_eq!(edits.live().count(), 1);
+    assert!(edits.undo());
+    assert!(edits.live().next().is_none());
+}
+
+#[test]
 fn a_highlight_over_pages_is_one_step_and_joins_what_it_meets() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let quad = [[20., 60., 100., 60., 20., 50., 100., 50.]];
@@ -2305,7 +2332,10 @@ fn ocr_records_only_a_lasting_baseline_approval() {
                 .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
                 .unwrap();
         }
-        let expected = witness::Seen::at_path(&source).unwrap().unwrap().lasting();
+        let expected = witness::Seen::at_path(&source, false)
+            .unwrap()
+            .unwrap()
+            .lasting();
         assert_eq!(expected.is_none(), weak);
         let adopted = edits.adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false);
         testing::clear();
@@ -2930,7 +2960,9 @@ fn a_recent_large_local_opening_can_checkpoint_scan_choices() {
         .unwrap();
     let edits = PilotEdit::new(source.clone(), None);
     let revision = engine::file_revision(&source).unwrap();
+    store::drill::testing::take_read();
     edits.remember_opening(64 << 20);
+    assert_eq!(store::drill::testing::take_read(), 0);
     let expected = crate::preview_cache::hash_file(&source).unwrap();
     assert_eq!(edits.opened_sha256(true)(&revision), Some(expected));
 }
@@ -3373,8 +3405,7 @@ fn a_start_after_a_crash_reads_an_unchanged_file_not_at_all_and_another_once() {
                 assert!(!edits.changed_since_crash(), "{case}");
                 assert_eq!(edits.on_earlier_version(), !same, "{case}");
             };
-            // A Save has just changed its file, so the first start after it reads it.
-            recover("unchanged", if saved { length } else { 0 }, true);
+            recover("unchanged", 0, true);
             recover("unchanged, again", 0, true);
             touch(&source);
             recover("touched", length, true);
@@ -3409,7 +3440,9 @@ fn a_save_after_a_crash_still_compares_the_bytes() {
         let (source, store, id) = with_known_bytes(root.path(), copy);
         if named {
             let witness = store::witness::file_witness(&source, true).unwrap();
-            let look = store::witness::Seen::at_path(&source).unwrap().unwrap();
+            let look = store::witness::Seen::at_path(&source, false)
+                .unwrap()
+                .unwrap();
             DocumentDirectory::open(&store, &id)
                 .unwrap()
                 .rebaseline_seen(witness.unwrap(), look.lasting())

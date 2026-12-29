@@ -6,8 +6,6 @@
 //! cutoff. Then:
 //! - graceful quit arms its clock only once preservation has settled: the
 //!   20 s cleanup deadline plus a 3 s force margin;
-//! - a fatal shutdown arms 113 s at once: the 90 s preservation term, the
-//!   cleanup deadline and the margin;
 //! - a system shutdown arms 4.5 s at once and drops any relaunch or update
 //!   install that was to follow the quit.
 //!
@@ -31,8 +29,6 @@ pub struct Clocks {
     pub cleanup: Duration,
     /// What a graceful quit adds to the cleanup deadline before it forces exit.
     pub force_margin: Duration,
-    /// The preservation term of the fatal deadline.
-    pub preservation: Duration,
     pub system: Duration,
 }
 
@@ -42,18 +38,12 @@ impl Clocks {
         step: Duration::from_millis(8_000),
         cleanup: Duration::from_millis(20_000),
         force_margin: Duration::from_millis(3_000),
-        preservation: Duration::from_millis(90_000),
         system: Duration::from_millis(4_500),
     };
 
     /// Armed when graceful preservation settles: 23 s at BASE.
     pub fn graceful(&self) -> Duration {
         self.cleanup + self.force_margin
-    }
-
-    /// Armed when a fatal shutdown is asked for: 113 s at BASE.
-    pub fn fatal(&self) -> Duration {
-        self.preservation + self.cleanup + self.force_margin
     }
 }
 
@@ -76,7 +66,6 @@ pub struct Context {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Clock {
     Graceful,
-    Fatal,
     System,
 }
 
@@ -140,11 +129,10 @@ type Held = Box<dyn FnOnce() + Send>;
 struct State {
     context: Option<Context>,
     running: bool,
-    fatal: Option<i32>,
     exited: bool,
     after_cleanup: Option<AfterCleanup>,
     on_held: Option<Held>,
-    deadlines: [Option<Instant>; 3],
+    deadlines: [Option<Instant>; 2],
     watchdog: bool,
     #[cfg(test)]
     clock_override: Option<Instant>,
@@ -177,8 +165,7 @@ pub struct Coordinator {
 fn slot(clock: Clock) -> usize {
     match clock {
         Clock::Graceful => 0,
-        Clock::Fatal => 1,
-        Clock::System => 2,
+        Clock::System => 1,
     }
 }
 
@@ -210,7 +197,7 @@ impl Coordinator {
         on_held: Option<Held>,
     ) {
         let mut state = self.inner.lock();
-        if state.exited || state.fatal.is_some() {
+        if state.exited {
             return;
         }
         let system = state
@@ -234,28 +221,7 @@ impl Coordinator {
                 reason,
                 preserve_recovery_state: system,
             },
-            true,
         );
-    }
-
-    pub fn request_fatal(&self, code: i32) {
-        let mut state = self.inner.lock();
-        if state.exited || state.fatal.is_some() {
-            return;
-        }
-        state.fatal = Some(code);
-        state.after_cleanup = None;
-        let context = Context {
-            reason: Reason::Fatal,
-            preserve_recovery_state: true,
-        };
-        if state.running {
-            state.context = Some(context);
-        } else {
-            self.inner.start(&mut state, context, false);
-        }
-        self.inner
-            .arm(&mut state, Clock::Fatal, self.inner.clocks.fatal());
     }
 
     pub fn request_system_shutdown(&self) {
@@ -266,19 +232,16 @@ impl Coordinator {
         // The process must end: no update install or relaunch follows.
         state.after_cleanup = None;
         if state.running {
-            let fatal = state.fatal.is_some();
-            if let Some(context) = &mut state.context
-                && !fatal
-            {
+            if let Some(context) = &mut state.context {
                 context.reason = Reason::SystemShutdown;
                 context.preserve_recovery_state = true;
             }
-        } else if state.fatal.is_none() {
+        } else {
             let context = Context {
                 reason: Reason::SystemShutdown,
                 preserve_recovery_state: true,
             };
-            self.inner.start(&mut state, context, true);
+            self.inner.start(&mut state, context);
         }
         self.inner
             .arm(&mut state, Clock::System, self.inner.clocks.system);
@@ -297,13 +260,13 @@ impl Inner {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    fn start(self: &Arc<Self>, state: &mut State, context: Context, graceful_clock: bool) {
+    fn start(self: &Arc<Self>, state: &mut State, context: Context) {
         state.running = true;
         state.context = Some(context);
         let inner = self.clone();
         thread::Builder::new()
             .name("evb-shutdown".into())
-            .spawn(move || inner.run(graceful_clock))
+            .spawn(move || inner.run())
             .expect("the shutdown thread starts");
     }
 
@@ -315,7 +278,7 @@ impl Inner {
         retryable && matches!(context.reason, Reason::Graceful | Reason::RecoveryRelaunch)
     }
 
-    fn run(self: Arc<Self>, graceful_clock: bool) {
+    fn run(self: Arc<Self>) {
         // Preservation: sequential, each step bounded on its own.
         let mut failed = false;
         let mut retryable = false;
@@ -340,7 +303,7 @@ impl Inner {
                 (self.phases.log)("Shutdown preservation was incomplete; retaining recovery state");
             }
             let context = *context;
-            if Self::held(context, retryable) && state.fatal.is_none() {
+            if Self::held(context, retryable) {
                 (self.phases.log)("Graceful quit was held for a retryable preservation failure");
                 state.running = false;
                 state.context = None;
@@ -352,9 +315,7 @@ impl Inner {
                 }
                 return;
             }
-            if graceful_clock {
-                self.arm(&mut state, Clock::Graceful, self.clocks.graceful());
-            }
+            self.arm(&mut state, Clock::Graceful, self.clocks.graceful());
         }
 
         // Cleanup: a shared deadline for the ordinary steps, then the rest.
@@ -375,12 +336,8 @@ impl Inner {
         if state.exited {
             return;
         }
-        if let Some(code) = state.fatal {
-            self.finish(state, Exit::Finished { code });
-            return;
-        }
         let until = self.exit_by(&state);
-        state.deadlines = [None; 3];
+        state.deadlines = [None; 2];
         let after_cleanup = state.after_cleanup.take();
         state.exited = true;
         drop(state);
@@ -432,7 +389,7 @@ impl Inner {
     fn finish(&self, mut state: MutexGuard<'_, State>, exit: Exit) {
         let until = self.exit_by(&state);
         state.exited = true;
-        state.deadlines = [None; 3];
+        state.deadlines = [None; 2];
         drop(state);
         self.wake.notify_all();
         (self.exit)(exit, until);
@@ -461,7 +418,7 @@ impl Inner {
                 return;
             }
             let now = state.now();
-            let next = [Clock::Graceful, Clock::Fatal, Clock::System]
+            let next = [Clock::Graceful, Clock::System]
                 .into_iter()
                 .filter_map(|clock| state.deadlines[slot(clock)].map(|at| (at, clock)))
                 .min_by_key(|(at, _)| *at);
@@ -469,8 +426,7 @@ impl Inner {
                 Some((at, clock)) if at <= now => {
                     let code = match clock {
                         Clock::Graceful => 1,
-                        Clock::Fatal => state.fatal.unwrap_or(1),
-                        Clock::System => i32::from(state.fatal.is_some()),
+                        Clock::System => 0,
                     };
                     (self.phases.log)(&format!("Shutdown clock {clock:?} fired; forcing exit"));
                     self.finish(state, Exit::Forced { clock, code });
@@ -503,7 +459,6 @@ mod tests {
         step: Duration::from_millis(80),
         cleanup: Duration::from_millis(200),
         force_margin: Duration::from_millis(30),
-        preservation: Duration::from_millis(900),
         system: Duration::from_millis(45),
     };
 
@@ -512,7 +467,6 @@ mod tests {
         let base = Clocks::BASE;
         assert_eq!(base.step, Duration::from_secs(8));
         assert_eq!(base.graceful(), Duration::from_secs(23));
-        assert_eq!(base.fatal(), Duration::from_secs(113));
         assert_eq!(base.system, Duration::from_millis(4_500));
     }
 
@@ -713,49 +667,6 @@ mod tests {
                 code: 1
             }
         );
-    }
-
-    #[test]
-    fn the_fatal_clock_bounds_a_stalled_preservation() {
-        let (preservation, gated) = Gate::phase(&["p0", "p1", "p2"]);
-        let run = run(preservation, |_| Vec::new());
-        run.freeze_clock();
-        run.coordinator.request_fatal(7);
-        let first = gated.next();
-        let exit = run.fire_clock_during_preservation(gated, Clock::Fatal, SCALED.fatal(), first);
-        assert_eq!(
-            exit,
-            Exit::Forced {
-                clock: Clock::Fatal,
-                code: 7
-            }
-        );
-        assert!(
-            run.log
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|line| line.contains("Fatal"))
-        );
-    }
-
-    #[test]
-    fn a_fatal_shutdown_that_settles_exits_with_its_code() {
-        let run = run(
-            |context| {
-                assert_eq!(
-                    context,
-                    Context {
-                        reason: Reason::Fatal,
-                        preserve_recovery_state: true
-                    }
-                );
-                vec![Step::new("preserve", || Ok(()))]
-            },
-            |_| Vec::new(),
-        );
-        run.coordinator.request_fatal(3);
-        assert_eq!(run.exit().0, Exit::Finished { code: 3 });
     }
 
     #[test]

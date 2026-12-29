@@ -25,6 +25,7 @@ pub enum Source {
     File,
     Metadata,
     Annotation,
+    #[cfg_attr(not(test), allow(dead_code))]
     ScanCleanup,
 }
 
@@ -50,6 +51,7 @@ pub struct Registration<C> {
 }
 
 impl<C> Registration<C> {
+    #[cfg(test)]
     pub fn new(source: Source, command: C) -> Self {
         Self {
             source,
@@ -88,8 +90,10 @@ pub enum Outcome {
     /// It did its work.
     Done,
     /// It found no work: the command is stale and leaves the timeline.
+    #[cfg_attr(not(test), allow(dead_code))]
     NoWork,
     /// It failed: the command stays where it is and can be retried.
+    #[cfg_attr(not(test), allow(dead_code))]
     Failed,
 }
 
@@ -195,32 +199,14 @@ impl<C: Clone> Ledger<C> {
         Some(discarded)
     }
 
-    /// Makes one step of the applied entries that are newer than `after`. `join` puts the second
-    /// command into the first and returns the size of both.
-    pub fn join_applied(&mut self, after: Option<u64>, mut join: impl FnMut(&mut C, C) -> u64) {
-        let applied = &self.entries[..self.applied];
-        let start = applied.partition_point(|entry| after.is_some_and(|key| entry.key <= key));
-        if self.applied - start < 2 {
-            return;
-        }
-        let rest: Vec<_> = self.entries.drain(start + 1..self.applied).collect();
-        self.applied = start + 1;
-        let first = Arc::make_mut(&mut self.entries[start]);
-        for entry in rest {
-            let entry = Arc::unwrap_or_clone(entry);
-            first.bytes = join(&mut first.command, entry.command);
-            if let (Some(ids), Some(more)) = (&mut first.entities, entry.entities) {
-                ids.extend(more);
-            }
-        }
-    }
-
+    #[cfg(test)]
     pub fn next_undo_source(&self) -> Option<Source> {
         self.applied
             .checked_sub(1)
             .map(|index| self.entries[index].source)
     }
 
+    #[cfg(test)]
     pub fn next_redo_source(&self) -> Option<Source> {
         self.entries.get(self.applied).map(|entry| entry.source)
     }
@@ -295,6 +281,7 @@ impl<C: Clone> Ledger<C> {
     }
 
     /// Drops every command.
+    #[cfg(test)]
     #[must_use]
     pub fn reset(&mut self) -> Vec<C> {
         self.applied = 0;
@@ -302,6 +289,7 @@ impl<C: Clone> Ledger<C> {
     }
 
     /// Drops one source's commands; `None` drops every command.
+    #[cfg(test)]
     #[must_use]
     pub fn reset_source(&mut self, source: Option<Source>) -> Vec<C> {
         match source {
@@ -384,22 +372,5 @@ mod tests {
         let command = Counted(copies.clone());
         let _ = ledger.register(Registration::new(Source::Annotation, command));
         assert_eq!(copies.get(), 0);
-    }
-
-    #[test]
-    fn join_applied_leaves_cloned_ledger_intact() {
-        let mut ledger = Ledger::default();
-        let _ = ledger.register(Registration::new(Source::Annotation, vec![1u8]));
-        let _ = ledger.register(Registration::new(Source::Annotation, vec![2u8]));
-        let _ = ledger.register(Registration::new(Source::Annotation, vec![3u8]));
-        let snapshot = ledger.clone();
-        ledger.join_applied(Some(0), |first, next| {
-            first.extend(next);
-            first.len() as u64
-        });
-        let joined: Vec<&Vec<u8>> = ledger.commands().collect();
-        assert_eq!(joined, vec![&vec![1u8], &vec![2u8, 3u8]]);
-        let preserved: Vec<&Vec<u8>> = snapshot.commands().collect();
-        assert_eq!(preserved, vec![&vec![1u8], &vec![2u8], &vec![3u8]]);
     }
 }
