@@ -967,7 +967,14 @@ fn pump(cx: &mut App) {
             let is_local = (grant.as_ref()).is_ok_and(|grant| volume::is_local(&grant.path));
             let missing = recent
                 && matches!(&grant, Err(error) if error.code == "not-found")
-                && crate::workspace::recent::is_gone(&path);
+                && (crate::workspace::recent::is_gone(&path)
+                    || (crate::workspace::recent::is_missing(&path)
+                        && !path.starts_with("/run/user")
+                        && std::fs::symlink_metadata(&path)
+                            .is_err_and(|error| crate::store::fsio::is_missing(&error))
+                        && path
+                            .parent()
+                            .is_some_and(|dir| std::fs::read_dir(dir).is_ok())));
             (grant, is_local, missing)
         });
         cx.spawn(async move |cx| {
