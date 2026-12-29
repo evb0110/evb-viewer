@@ -2290,11 +2290,6 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(crate) fn disk_changed_while_busy(&mut self, cx: &mut Context<Self>) {
-        self.editor.feedback_key("errors.file.changedWhileBusy");
-        cx.notify();
-    }
-
     #[cfg(test)]
     fn save_refused(&mut self, error: Error, cx: &mut Context<Self>) {
         self.save_refused_intent(error, SaveKind::Save, cx);

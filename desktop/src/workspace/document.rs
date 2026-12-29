@@ -233,18 +233,20 @@ pub struct SharedDocument {
     unsaved_pages: Vec<pages::Unsaved>,
     /// The Assistant asked for the step that runs now; its change goes here.
     agent_step: Option<crate::pilot_edit::Commit>,
+    /// Disk version observed on reopen while this tab kept older pages.
+    pub(crate) disk_change: Option<String>,
     /// A protected PDF opened decrypted (M18), and whether this session's saves may drop the protection.
     pub protected: bool,
     unprotected_ok: bool,
     unprotected_copy_ok: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ReopenAction {
-    Same,
-    Reload,
-    Busy { saving: bool },
     Conflict,
+    Busy { saving: bool },
+    Reload,
+    Same,
 }
 
 /// A picture a view is placing. The view owns the lease; the document keeps the picture as it is
@@ -433,6 +435,7 @@ impl SharedDocument {
             moves: Vec::new(),
             forgotten: 0,
             agent_step: None,
+            disk_change: None,
             unprotected_ok: false,
             unprotected_copy_ok: false,
         }
@@ -825,7 +828,6 @@ impl SharedDocument {
         }
     }
 
-    /// Decides what reopening a file that already belongs to this document should do.
     pub(crate) fn reopen_action(
         &self,
         grant: &Grant,
@@ -834,19 +836,23 @@ impl SharedDocument {
         view_busy: bool,
     ) -> ReopenAction {
         if !self.changed_on_disk(grant) || self.matches_content(digests) {
-            return ReopenAction::Same;
+            ReopenAction::Same
+        } else if self.saving {
+            ReopenAction::Busy { saving: true }
+        } else if self.unsaved() || view_unsaved {
+            ReopenAction::Conflict
+        } else if self.runs_a_job() || view_busy {
+            ReopenAction::Busy { saving: false }
+        } else {
+            ReopenAction::Reload
         }
-        // The document's own running Save stays silent; it checks the file itself.
-        if self.saving {
-            return ReopenAction::Busy { saving: true };
+    }
+
+    pub(crate) fn set_disk_change(&mut self, version: Option<&str>, cx: &mut Context<Self>) {
+        if self.disk_change.as_deref() != version {
+            self.disk_change = version.map(str::to_owned);
+            cx.notify();
         }
-        if self.unsaved() || view_unsaved {
-            return ReopenAction::Conflict;
-        }
-        if self.runs_a_job() || view_busy {
-            return ReopenAction::Busy { saving: false };
-        }
-        ReopenAction::Reload
     }
 
     // Save retires the old grant and installs the published version instead.
@@ -903,9 +909,10 @@ impl SharedDocument {
         Some((self.key, version.to_owned(), check))
     }
 
-    pub(super) fn touched(&mut self, grant: &Grant, content: &str) {
+    pub(super) fn touched(&mut self, grant: &Grant, content: &str, cx: &mut Context<Self>) {
         self.version = Some(format!("{} {content}", grant.fact()));
         self.grant = Some(grant.clone());
+        self.set_disk_change(None, cx);
     }
 
     /// Whether `grant` is the file this document saved. A reader that began before the Save can come late: it has
@@ -966,6 +973,7 @@ impl SharedDocument {
             != self.working.as_ref().map(|lease| &lease.path);
         if !projection.published_destination || self.destination != projection.destination {
             self.grant = None;
+            self.disk_change = None;
         }
         self.picture = projection.picture;
         self.destination = projection.destination;
@@ -2149,6 +2157,7 @@ impl SharedDocument {
             if !matches!(saved, crate::pilot_edit::Saved::Unadopted) {
                 // The file it wrote has no protection to lose.
                 self.protected = false;
+                self.disk_change = None;
                 self.unsaved_pages.clear();
                 // The reader has kept the cleanup's result, so its notice has done its work.
                 self.scan.close_notice();

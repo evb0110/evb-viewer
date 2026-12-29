@@ -2992,11 +2992,56 @@ impl Viewer {
             );
         }
 
+        if let Some(shared) = self.shared().filter(|s| s.read(cx).disk_change.is_some()) {
+            let doc = shared.read(cx);
+            let busy = self.busy_for_reopen(cx) || doc.runs_a_job();
+            let (tone, key) = if busy {
+                (ToastTone::Warning, "errors.file.changedWhileBusy")
+            } else if self.shows_unsaved(cx) || doc.unsaved() {
+                (ToastTone::Error, "errors.save.originalChanged")
+            } else {
+                (ToastTone::Error, "errors.save.fileChanged")
+            };
+            let mut item =
+                ToastItem::new(format!("viewer-disk-change-{tab_id}"), tone, text(cx, key))
+                    .lifetime(ToastLifetime::Persistent);
+            if !busy {
+                if !self.editor.busy() {
+                    item = item.action(self.save_as_toast_action(&weak, cx));
+                }
+                let clear = shared.clone();
+                item = item
+                    .on_dismiss(move |_, cx| clear.update(cx, |d, cx| d.set_disk_change(None, cx)));
+            }
+            items.push(item);
+        }
+
         if let Some(toast) = self.editor_toast(tab_id, &weak, cx) {
             items.push(toast);
         }
 
         items
+    }
+
+    fn save_as_toast_action(&self, weak: &gpui::WeakEntity<Viewer>, cx: &App) -> ToastAction {
+        let save_viewer = weak.clone();
+        let target = self.document.as_ref().map(|doc| doc.id);
+        ToastAction::new(
+            "save-refusal-as",
+            text(cx, "toolbar.saveAs"),
+            move |window, cx| {
+                let _ = save_viewer.update(cx, |viewer, cx| {
+                    viewer.dispatch(
+                        Action::Reader(Command::SaveAs),
+                        Origin::Toolbar,
+                        target,
+                        window,
+                        cx,
+                    );
+                });
+            },
+        )
+        .primary()
     }
 
     fn editor_toast(
@@ -3006,19 +3051,6 @@ impl Viewer {
         cx: &App,
     ) -> Option<ToastItem> {
         let notice = self.editor.feedback_state()?;
-        let busy_disk_change = notice.key() == "errors.file.changedWhileBusy";
-        let still_busy = busy_disk_change
-            && (self.busy_for_reopen(cx) || self.shared().is_some_and(|s| s.read(cx).runs_a_job()));
-        let effective_notice = if busy_disk_change && !still_busy {
-            if self.shows_unsaved(cx) || self.shared().is_some_and(|s| s.read(cx).unsaved()) {
-                NoticeText::Key("errors.save.originalChanged")
-            } else {
-                NoticeText::Key("errors.save.fileChanged")
-            }
-        } else {
-            notice.clone()
-        };
-        let notice = &effective_notice;
         let notice_key = Some(notice.key());
         let sticky_draft = self.editor.composing_sticky_note();
         if notice_key == Some("annotations.placeHint")
@@ -3048,9 +3080,7 @@ impl Viewer {
                     .dismissible(false),
             );
         }
-        let mut item = if still_busy {
-            ToastItem::new(id, ToastTone::Warning, title).lifetime(ToastLifetime::Persistent)
-        } else if matches!(
+        let mut item = if matches!(
             notice_key,
             Some("noteWindow.writeNote" | "pageOps.canceled")
         ) {
@@ -3099,26 +3129,7 @@ impl Viewer {
         // A copy that failed is asked for once more, not a Save As.
         let failed_copy = is_refused && self.editor.is_copy_refused();
         if is_refused && !failed_copy && !self.editor.busy() && self.shared().is_some() {
-            let save_viewer = weak.clone();
-            let target = self.document.as_ref().map(|doc| doc.id);
-            item = item.action(
-                ToastAction::new(
-                    "save-refusal-as",
-                    text(cx, "toolbar.saveAs"),
-                    move |window, cx| {
-                        let _ = save_viewer.update(cx, |viewer, cx| {
-                            viewer.dispatch(
-                                Action::Reader(Command::SaveAs),
-                                Origin::Toolbar,
-                                target,
-                                window,
-                                cx,
-                            );
-                        });
-                    },
-                )
-                .primary(),
-            );
+            item = item.action(self.save_as_toast_action(weak, cx));
         }
         if (failed_copy || notice_key == Some("errors.save.otherUnknown")) && !self.editor.busy() {
             let (copy, again) = (weak.clone(), weak.clone());
@@ -3176,23 +3187,18 @@ impl Viewer {
         }
         let dismiss_viewer = weak.clone();
         let expire_viewer = weak.clone();
-        let dismiss_clears = !still_busy;
         Some(
             item.on_dismiss(move |_, cx| {
                 let _ = dismiss_viewer.update(cx, |viewer, cx| {
                     let _ = viewer.take_failed_zoom(Some(FailedZoomReason::Memory));
-                    if dismiss_clears {
-                        viewer.editor.feedback_key("");
-                    }
+                    viewer.editor.feedback_key("");
                     cx.notify();
                 });
             })
             .on_expire(move |cx| {
                 let _ = expire_viewer.update(cx, |viewer, cx| {
                     let _ = viewer.take_failed_zoom(Some(FailedZoomReason::Memory));
-                    if dismiss_clears {
-                        viewer.editor.feedback_key("");
-                    }
+                    viewer.editor.feedback_key("");
                     cx.notify();
                 });
             }),
