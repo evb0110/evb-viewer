@@ -1475,6 +1475,15 @@ impl Viewer {
                 .is_some_and(|select| select.read(cx).is_open())
     }
 
+    /// Whether Text Review has focus outside its text fields and popovers, so PageDown/PageUp
+    /// can fall through to page turning.
+    pub(super) fn review_accepts_page_turn(&self, window: &Window, cx: &App) -> bool {
+        self.review_focused(window, cx)
+            && !self.review_overlay_open(cx)
+            && !matches!(self.review.content.shown(), Some(Content::Ready { fields, .. })
+                if fields.iter().any(|f| f.focus_handle(cx).is_focused(window)))
+    }
+
     /// Whether the panel, its controls or one of its paragraphs has the keyboard.
     pub(super) fn review_focused(&self, window: &Window, cx: &App) -> bool {
         self.review.open
@@ -3706,6 +3715,14 @@ pub(super) mod tests {
             assert!(field.focus_handle(cx).is_focused(window));
             assert_eq!(field.read(cx).caret(), caret);
         });
+        // Inside a paragraph field, PageDown/PageUp do not turn pages.
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(view.read_with(cx, |viewer, _| viewer.page), 1);
+        // Outside a text field (on the panel or its header controls), PageDown/PageUp turn pages.
+        cx.simulate_keystrokes("escape pagedown");
+        assert_eq!(view.read_with(cx, |viewer, _| viewer.page), 2);
+        cx.simulate_keystrokes("pageup");
+        assert_eq!(view.read_with(cx, |viewer, _| viewer.page), 1);
         fs::remove_dir_all(dir).unwrap();
     }
 
