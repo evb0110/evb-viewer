@@ -800,6 +800,7 @@ impl Viewer {
                 Choice::Command {
                     action: Action::PenTabletMode,
                     target,
+                    origin: crate::shell::commands::Origin::Menu,
                     pages: None,
                 },
                 strings.text("annotations.penTabletMode"),
@@ -831,6 +832,7 @@ impl Viewer {
                     Choice::Command {
                         action: Action::AddWhiteboardPage,
                         target,
+                        origin: crate::shell::commands::Origin::Menu,
                         pages: None,
                     },
                     strings.text("annotations.addWhiteboardPage"),

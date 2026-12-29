@@ -5882,7 +5882,7 @@ pub(super) mod tests {
                 let target = viewer.document.as_ref().map(|doc| doc.id);
                 viewer.dispatch(
                     Action::InsertPagesAfter,
-                    crate::shell::commands::Origin::Menu,
+                    crate::shell::commands::Origin::Platform,
                     target,
                     window,
                     cx,
