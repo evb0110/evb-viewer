@@ -430,7 +430,7 @@ pub mod testing {
     fn run_hdiutil(
         arguments: &[&std::ffi::OsStr],
         cleanup_image: Option<&std::path::Path>,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         const PROGRAM: &str = "/usr/bin/hdiutil";
         const EBUSY_EXIT_CODE: i32 = 16;
         const MAX_ATTEMPTS: usize = 8;
@@ -441,7 +441,7 @@ pub mod testing {
                 .output()
                 .map_err(|err| format!("{PROGRAM} {arguments:?} failed to spawn: {err}"))?;
             if done.status.success() {
-                return Ok(());
+                return Ok(String::from_utf8_lossy(&done.stdout).into_owned());
             }
             let busy = done.status.code() == Some(EBUSY_EXIT_CODE);
             last = Some(done);
@@ -467,8 +467,9 @@ pub mod testing {
     /// A macOS disk image created and attached for a test, guaranteed to detach on drop.
     #[cfg(target_os = "macos")]
     pub struct MountedDiskImage {
-        mountpoint: PathBuf,
-        detached: bool,
+        /// The whole disk. Unlike the mount point it stays after a detach that
+        /// unmounts the volume and then finds the disk busy, so a retry finds it.
+        device: String,
     }
 
     #[cfg(target_os = "macos")]
@@ -501,41 +502,26 @@ pub mod testing {
                 mountpoint.as_os_str(),
                 image.as_os_str(),
             ];
-            if let Err(err) = run_hdiutil(&attach, None) {
-                let _ = std::fs::remove_file(image);
-                panic!("{err}");
-            }
-            Self {
-                mountpoint: mountpoint.to_path_buf(),
-                detached: false,
+            match run_hdiutil(&attach, None) {
+                // The first line of the answer starts with the whole disk.
+                Ok(said) => Self {
+                    device: said.split_whitespace().next().unwrap().to_owned(),
+                },
+                Err(err) => {
+                    let _ = std::fs::remove_file(image);
+                    panic!("{err}");
+                }
             }
         }
 
         /// Detaches the mounted image, retrying only on transient exit code 16 (`EBUSY`).
-        pub fn detach(mut self) {
-            self.detached = true;
-            let detach = [
-                std::ffi::OsStr::new("detach"),
-                std::ffi::OsStr::new("-force"),
-                self.mountpoint.as_os_str(),
-            ];
-            if let Err(err) = run_hdiutil(&detach, None) {
-                panic!("{err}");
-            }
-        }
+        pub fn detach(self) {}
     }
 
     #[cfg(target_os = "macos")]
     impl Drop for MountedDiskImage {
         fn drop(&mut self) {
-            if self.detached {
-                return;
-            }
-            let detach = [
-                std::ffi::OsStr::new("detach"),
-                std::ffi::OsStr::new("-force"),
-                self.mountpoint.as_os_str(),
-            ];
+            let detach = ["detach", "-force", &self.device].map(std::ffi::OsStr::new);
             if let Err(err) = run_hdiutil(&detach, None) {
                 if !std::thread::panicking() {
                     panic!("{err}");
