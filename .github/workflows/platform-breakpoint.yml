@@ -160,6 +160,8 @@ jobs:
     env:
       TARGET: aarch64-apple-darwin
       CARGO_PROFILE_DEV_DEBUG: '0'
+      # Leaves the large application test program to macos_desktop_tests.
+      CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER: node ${{ github.workspace }}/scripts/ci/desktop-test-shards.mjs cargo-runner
 
     steps:
       - *bp_checkout
@@ -174,16 +176,19 @@ jobs:
           target: aarch64-apple-darwin
           profile: debug
 
-      - name: Resolve locked dependencies offline
+      - &bp_fetch
+        name: Resolve locked dependencies offline
         if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
         working-directory: desktop
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
 
-      - name: Clippy
+      - &bp_clippy
+        name: Clippy
         working-directory: desktop
         run: cargo clippy --no-deps --locked --offline --target "$TARGET" --workspace --all-targets -- -D warnings
 
-      - name: Tests
+      - &bp_tests
+        name: Tests
         working-directory: desktop
         run: |
           needs_desktop_integration="$(node scripts/needs-integration-tests.mjs . "${RUNNER_OS:-}")"
@@ -197,6 +202,19 @@ jobs:
           else
             cargo test --locked --offline --target "$TARGET" --workspace --no-fail-fast
           fi
+
+      - name: Plan the application test parts
+        working-directory: desktop
+        run: node ../scripts/ci/desktop-test-shards.mjs plan-main "$RUNNER_TEMP/desktop-parts" "$TARGET" 3
+
+      - name: Upload the application test program and its plan
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: desktop-parts-aarch64-apple-darwin
+          path: ${{ runner.temp }}/desktop-parts
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
 
       - name: D09 dependency tree report
         working-directory: desktop
@@ -221,6 +239,18 @@ jobs:
           save-registry: ${{ steps.desktop_cache.outputs.registry-hit != 'true' }}
           target: aarch64-apple-darwin
           profile: debug
+
+  macos_desktop_tests:
+    name: Desktop Native Tests (macOS, ${{ matrix.part }})
+    needs: macos_desktop_native
+    runs-on: macos-15
+    timeout-minutes: 20
+    strategy: { fail-fast: false, matrix: { part: [part-1, part-2, part-3] } }
+    steps:
+      - *bp_checkout
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with: { name: desktop-parts-aarch64-apple-darwin, path: '${{ runner.temp }}/parts' }
+      - run: node scripts/ci/desktop-test-shards.mjs run "${{ matrix.part }}" "$RUNNER_TEMP/parts/plan" desktop "$RUNNER_TEMP/parts/program/desktop-tests" "$RUNNER_TEMP/receipt.json"
 
   windows_desktop_native:
     name: Desktop Native (Windows)
@@ -290,26 +320,11 @@ jobs:
           target: x86_64-pc-windows-msvc
           profile: debug
 
-      - name: Resolve locked dependencies offline
-        if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
-        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+      - *bp_fetch
 
-      - name: Clippy
-        run: cargo clippy --no-deps --locked --offline --target "$TARGET" --workspace --all-targets -- -D warnings
+      - *bp_clippy
 
-      - name: Tests
-        run: |
-          needs_desktop_integration="$(node scripts/needs-integration-tests.mjs . "${RUNNER_OS:-}")"
-          if [ "$needs_desktop_integration" = "false" ]; then
-            cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
-            # Both commands run, so one red test hides no other; the step still ends red.
-            failed=0
-            cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins --no-fail-fast || failed=1
-            cargo test --locked --offline --target "$TARGET" --workspace --exclude evb-desktop --no-fail-fast || failed=1
-            exit "$failed"
-          else
-            cargo test --locked --offline --target "$TARGET" --workspace --no-fail-fast
-          fi
+      - *bp_tests
 
       - name: Save shared desktop Cargo registry cache on main
         if: ${{ github.ref == 'refs/heads/main' && steps.desktop_cache.outputs.registry-hit != 'true' }}
@@ -406,6 +421,7 @@ jobs:
       - select
       - linux_package_dry_run
       - macos_desktop_native
+      - macos_desktop_tests
       - windows_desktop_native
       - windows_desktop_exe
     runs-on: ubuntu-26.04

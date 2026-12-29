@@ -536,11 +536,7 @@ export function startPlatformBreakpointIfNeeded({
             continue;
         }
         if (platform === 'mac') {
-            if (
-                readBreakpointJobs(candidate.id, runCommand).some(
-                    (job) => job.name === MAC_EVIDENCE_JOB_NAME && job.conclusion === 'success',
-                )
-            ) {
+            if (hasMacEvidence(readBreakpointJobs(candidate.id, runCommand))) {
                 stderr.write(`Reusing green macOS platform-breakpoint run ${candidate.id} for ${sha}.\n`);
                 return { breakpointRunId: candidate.id, breakpointUrl: candidate.html_url, breakpointStatus: 'green' };
             }
@@ -581,10 +577,16 @@ export function requireGreenBreakpoint(sha, runCommand = run) {
     throw new Error(`No green ${BREAKPOINT_WORKFLOW} ${BREAKPOINT_GATE_JOB_NAME} run on main for ${sha}`);
 }
 
-// The breakpoint job with macOS Clippy, desktop tests and package dry-run.
-const MAC_EVIDENCE_JOB_NAME = 'Desktop Native & Package Dry-Run (macOS)';
+// The breakpoint jobs with macOS Clippy, package dry-run and all desktop tests.
+const MAC_EVIDENCE_JOB_NAMES = [
+    'Desktop Native & Package Dry-Run (macOS)',
+    ...[1, 2, 3].map((part) => `Desktop Native Tests (macOS, part-${part})`),
+];
+/** @param {ReturnType<typeof parseWorkflowJobs>} jobs */
+const hasMacEvidence = (jobs) =>
+    MAC_EVIDENCE_JOB_NAMES.every((name) => jobs.some((job) => job.name === name && job.conclusion === 'success'));
 const RUST_TEST_JOB_RE = /^(?:Desktop (?:Native|Engine)\b|Rust \()/u;
-// release.yml runs it on the signed package after the draft.
+// release.yml runs it on the signed package beside the draft. GitHub adds the matrix values to the name.
 const MAC_CHECK_JOB_NAME = 'Start, open and save in the signed Nightly';
 const SAVE_JOB_RE = /^(?:Native PDF Save Integration|Windows Atomic PDF Replacement)$/u;
 // Saving and recovery code is mostly shared, so its tests count on every system.
@@ -676,7 +678,7 @@ export function readFailedTests(log) {
 /**
  * The publication gate of a Mac-only native Nightly. Publishing needs:
  *   1. The signed start/open/save check in `release.yml` (`buildRunId`).
- *   2. The macOS job of `platform-breakpoint.yml` on `main` for `sha`.
+ *   2. The macOS jobs of `platform-breakpoint.yml` on `main` for `sha`.
  *   3. The Linux gate (`gates_ok`, including `Desktop Engine Tests (Linux)` when
  *      desktop or engine sources changed) of `ci.yml` push CI on `main` for `sha`.
  * A save or recovery failure blocks on every system. All other red or skipped
@@ -693,14 +695,14 @@ export function requireMacNightlyEvidence(sha, buildRunId, runCommand, readLog =
             runCommand('gh', ['api', '-H', 'Accept: application/vnd.github+json', `${API}/actions/runs/${runId}/jobs?per_page=100`]),
             label,
         );
-    if (!readJobs(buildRunId, 'build jobs').some((job) => job.name === MAC_CHECK_JOB_NAME && job.conclusion === 'success')) {
+    if (!readJobs(buildRunId, 'build jobs').some((job) => job.name.startsWith(MAC_CHECK_JOB_NAME) && job.conclusion === 'success')) {
         throw new Error(`Build run ${buildRunId} has no green job '${MAC_CHECK_JOB_NAME}'`);
     }
     const breakpointJobs = listBreakpointRunsForSha(sha, runCommand)
         .map((item) => readJobs(item.id, 'platform-breakpoint jobs'))
-        .find((jobs) => jobs.some((job) => job.name === MAC_EVIDENCE_JOB_NAME && job.conclusion === 'success'));
+        .find(hasMacEvidence);
     if (!breakpointJobs) {
-        throw new Error(`No green ${BREAKPOINT_WORKFLOW} job '${MAC_EVIDENCE_JOB_NAME}' on main for ${sha}`);
+        throw new Error(`No green ${BREAKPOINT_WORKFLOW} jobs '${MAC_EVIDENCE_JOB_NAMES.join("', '")}' on main for ${sha}`);
     }
     const push = parseWorkflowRuns(
         runCommand('gh', [
@@ -729,9 +731,7 @@ export function requireMacNightlyEvidence(sha, buildRunId, runCommand, readLog =
             continue;
         }
         if (job.status !== 'completed' || job.conclusion === 'cancelled' || job.conclusion === 'skipped') {
-            if (job.name !== MAC_EVIDENCE_JOB_NAME) {
-                missing.push(job.name);
-            }
+            missing.push(job.name);
             continue;
         }
         const { failed, stopped, unfinished } = readFailedTests(readLog(job.id));

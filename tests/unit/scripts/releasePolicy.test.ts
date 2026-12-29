@@ -521,11 +521,10 @@ describe('release policy', () => {
                 gate: IJob;
                 package_native: IJob;
                 build_mac_parts: IJob;
-                package_mac_stable: IJob;
-                check_mac_stable: IJob;
+                package_mac: IJob;
+                check_mac: IJob & { name: string };
                 reserve_next_tag: IJob;
                 draft_next: IJob;
-                check_mac_nightly: IJob & { name: string };
                 native_release: IJob;
                 package_android: IJob;
                 prepare_shared: IJob;
@@ -554,7 +553,7 @@ describe('release policy', () => {
         expect(native.if).toContain("!cancelled() && needs.gate.result == 'success'");
         expect(native.if).toContain("!inputs.publish_next && needs.gate.outputs.drill == 'true'");
         expect(native.if).toContain(
-            "needs.gate.outputs.desktop == 'native' && (inputs.publish_next || inputs.native_nightly) && !inputs.native_drill",
+            "needs.gate.outputs.desktop == 'native' && (inputs.publish_next || inputs.native_nightly && inputs.platforms == 'all') && !inputs.native_drill",
         );
         expect(native.if).toContain("!inputs.dry_run && needs.gate.outputs.drill == 'false'");
         expect(JSON.stringify(native)).not.toMatch(/predecessor|release-shared-build|download-artifact|stable-return/u);
@@ -581,14 +580,18 @@ describe('release policy', () => {
         expect(reserveNextTag.steps[0]?.run).toContain('git/ref/heads/main');
         expect(reserveNextTag.steps[0]?.run).toContain('git/refs');
         expect(JSON.stringify(reserveNextTag)).not.toMatch(/MIRROR_|secrets\.|package_android|shared-build|npm install/u);
-        expect(next.needs).toEqual(['gate', 'reserve_next_tag', 'package_native']);
+        expect(next.needs).toEqual(['gate', 'reserve_next_tag', 'package_native', 'package_mac']);
         expect(next.permissions).toEqual({ actions: 'read', contents: 'write' });
         expect(next.environment).toBe('nightly');
         expect(next.if).toContain('(inputs.publish_next || inputs.native_nightly) && !inputs.native_drill && !inputs.dry_run');
         expect(next.if).toContain("needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly'");
         expect(next.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
         expect(next.if).toContain("needs.reserve_next_tag.result == 'success'");
-        expect(next.if).toContain("needs.package_native.result == 'success'");
+        expect(next.if).toContain('!cancelled()');
+        expect(next.if).toContain("needs.package_mac.result == 'success'");
+        expect(next.if).toContain(
+            "needs.package_native.result == (inputs.native_nightly && inputs.platforms == 'mac' && 'skipped' || 'success')",
+        );
         expect(next.steps.find((step) => step.uses?.startsWith('actions/download-artifact@'))?.with).toMatchObject({
             path: "${{ runner.temp }}/next-release/legs${{ inputs.native_nightly && inputs.platforms == 'mac' && '/native-mac-arm64-single' || '' }}",
             'artifact-ids': '${{ steps.select.outputs.ids }}',
@@ -604,36 +607,36 @@ describe('release policy', () => {
             'if-no-files-found': 'error',
         });
         expect(JSON.stringify(next)).not.toMatch(/MIRROR_|secrets\.|package_android|shared-build|npm install/u);
-        // The tester gets the draft first; a failed check still fails the run that publishing needs.
-        const { check_mac_nightly: check } = workflow.jobs;
-        expect(readFileSync('scripts/release/cut-next.mjs', 'utf8')).toContain(`'${check.name}'`);
-        expect(check.needs).toEqual(['gate', 'package_native', 'draft_next']);
-        expect(check.if).toBe("${{ success() && inputs.native_nightly && inputs.platforms == 'mac' }}");
-        expect(check.permissions).toEqual({ actions: 'read', contents: 'read' });
+        // The check runs beside the draft; its failure still fails the run that publishing needs.
+        const { check_mac: check } = workflow.jobs;
+        const nightlyCheckName = /'(Start, [^']+)'/u.exec(check.name)?.[1];
+        expect(readFileSync('scripts/release/cut-next.mjs', 'utf8')).toContain(`MAC_CHECK_JOB_NAME = '${nightlyCheckName}'`);
+        const start = check.steps.find((step) => step.run?.includes('nightlyCheck.ts'));
+        expect(start?.if).toBe("${{ inputs.native_nightly && inputs.platforms == 'mac' }}");
+        expect(check.permissions).toEqual({ contents: 'read' });
         expect(JSON.stringify(check)).not.toMatch(/secrets\.|continue-on-error/u);
         expect(native.steps.some((step) => step.run?.includes('xvfb-run'))).toBe(true);
         const include = cast<{ include: string }>(native.strategy?.matrix).include;
-        expect(include).toContain("inputs.native_nightly && inputs.platforms == 'mac'");
+        expect(include).toContain("fromJSON(needs.gate.outputs.desktop == 'native' &&");
         const choices = [...include.matchAll(/'(\[.*?\])'/gsu)].map((match) => JSON.parse(match[1] ?? ''));
-        expect(choices[0]).toEqual([{ os: 'macos-15', platform: 'mac', arch: 'arm64' }]);
-        expect(choices[2]).toEqual([
+        expect(choices[1]).toEqual([
             { os: 'macos-15', platform: 'mac', arch: 'arm64' },
             { os: 'windows-2022', platform: 'win', arch: 'x64' },
             { os: 'windows-11-arm', platform: 'win', arch: 'arm64' },
             { os: 'ubuntu-22.04', platform: 'linux', arch: 'x64' },
             { os: 'ubuntu-22.04-arm', platform: 'linux', arch: 'arm64' },
         ]);
-        expect(choices[1]).toEqual(choices[2].slice(1));
-        const { build_mac_parts: builders, package_mac_stable: packer, check_mac_stable: signed } = workflow.jobs;
+        expect(choices[0]).toEqual(choices[1].slice(1));
+        const { build_mac_parts: builders, package_mac: packer, check_mac: signed } = workflow.jobs;
         expect(builders.needs).toEqual(['gate']);
         expect(builders.if).toContain("github.ref == 'refs/heads/main' && github.ref_protected");
         expect(builders.strategy?.matrix).toMatchObject({ part: ['app', 'engine'] });
         expect(packer.needs).toEqual(['gate', 'build_mac_parts']);
-        expect(signed.needs).toEqual(['gate', 'package_mac_stable']);
+        expect(signed.needs).toEqual(['gate', 'package_mac']);
         expect(signed.outputs).toEqual({
             mac_arm64: signed.steps.find((step) => step.uses?.startsWith('actions/download-artifact@'))?.with?.['artifact-ids'],
         });
-        expect(nativeRelease.steps.find((step) => step.id === 'select')?.env?.MAC_ID).toContain('check_mac_stable');
+        expect(nativeRelease.steps.find((step) => step.id === 'select')?.env?.MAC_ID).toContain('check_mac');
         expect(JSON.stringify([builders, signed])).not.toMatch(/CSC_LINK|APPLE_API_KEY|import-macos-codesign/u);
         expect(packer.steps[0]?.with?.ref).toBe('${{ github.sha }}');
         expect(packer.steps.flatMap((step) => (step.uses ? [step.uses.split('@')[0]] : []))).toEqual([
@@ -676,7 +679,9 @@ describe('release policy', () => {
         expect(toolchainsStep?.run).toContain('cd desktop && rustc -Vv');
         expect(toolchainsStep?.run).toContain('profile=release');
         const rustCacheStep = native.steps.find((step) => step.uses?.startsWith('Swatinem/rust-cache@'));
-        expect(rustCacheStep?.with?.['shared-key']).toBe('release-deps-v1-release-${{ steps.toolchains.outputs.triple }}');
+        expect(rustCacheStep?.with?.['shared-key']).toBe(
+            "release-deps-v1-release-${{ steps.toolchains.outputs.triple }}${{ matrix.part == 'engine' && '-engine' || '' }}",
+        );
         expect(rustCacheStep?.with?.['env-vars']).toContain('EVB_RELEASE_CACHE_FINGERPRINT');
         expect(rustCacheStep?.with?.['env-vars']).toContain('EVB_CARGO_RUSTFLAGS');
         expect(rustCacheStep?.with?.['cache-directories']).toBe('.tmp/cargo-wrapper-flags');
@@ -893,7 +898,7 @@ ${publicationCheck?.run}`,
             expect(outputs({ ...pair, ...patch }), JSON.stringify(patch)).toBe('refused');
         }
         const jobs = cast<{ jobs: Record<string, IJob> }>(parseYaml(source)).jobs;
-        for (const id of ['package_native', 'build_mac_parts', 'package_mac_stable', 'check_mac_stable', 'native_release']) {
+        for (const id of ['package_native', 'build_mac_parts', 'package_mac', 'check_mac', 'native_release']) {
             const normal = jobs[id]!;
             const low = jobs['low_' + id]!;
             expect(low.steps).toEqual(normal.steps);
@@ -930,7 +935,7 @@ ${publicationCheck?.run}`,
         ]) {
             expect(outputs(patch), JSON.stringify(patch)).toBe('refused');
         }
-        expect(nativeRelease.needs).toEqual(['gate', 'package_native', 'package_mac_stable', 'check_mac_stable']);
+        expect(nativeRelease.needs).toEqual(['gate', 'package_native', 'package_mac', 'check_mac']);
         expect(nativeRelease.permissions).toEqual({ actions: 'read', contents: 'read' });
         expect(nativeRelease.if).toContain("needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native'");
         expect(JSON.stringify(nativeRelease)).not.toMatch(/MIRROR_|secrets\.|gh release|git\/refs/u);
@@ -947,7 +952,7 @@ ${publicationCheck?.run}`,
                 env: {
                     PATH: process.env.PATH ?? '',
                     GITHUB_OUTPUT: output,
-                    EVB_STABLE_MAC_COMMON: common,
+                    MAC_ONLY: String(common !== ''),
                     MAC_ID: mac,
                     MATRIX: JSON.stringify(matrix),
                 },

@@ -73,9 +73,10 @@ describe('prune-main-caches classification', () => {
         expect(classifyMainRustCacheFamily('v0-rust-arm64-native-test-fast-Linux-arm64-0dd2f6ac-3f846d66')).toBe(
             'native-arm64:arm64-native-test-fast',
         );
-        expect(classifyMainRustCacheFamily('v0-rust-release-deps-v1-release-aarch64-apple-darwin-Darwin-arm64-0dd2f6ac-3f846d66')).toBe(
-            'release-deps:release-deps-v1-release-aarch64-apple-darwin-Darwin-arm64',
-        );
+        for (const part of ['', '-engine']) {
+            const family = `release-deps-v1-release-aarch64-apple-darwin${part}-Darwin-arm64`;
+            expect(classifyMainRustCacheFamily(`v0-rust-${family}-0dd2f6ac-3f846d66`)).toBe('release-deps:' + family);
+        }
         expect(classifyMainRustCacheFamily('v0-rust-release-deps-v1-release-x86_64-pc-windows-msvc-Windows_NT-x64-0dd2f6ac-3f846d66')).toBe(
             'release-deps:release-deps-v1-release-x86_64-pc-windows-msvc-Windows_NT-x64',
         );

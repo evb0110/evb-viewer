@@ -115,7 +115,7 @@ try {
         copyFileSync(input, path.join(payload, destination));
     }
     const app = path.join(payload, executable + plan.extension);
-    const verifiedMac = mac && plan.identity === 'stable' && plan.signed && process.env.EVB_MAC_VERIFIED_PARTS === 'true';
+    const verifiedMac = mac && plan.signed && process.env.EVB_MAC_VERIFIED_PARTS === 'true';
     const checkBinaries = () => {
         // The app builder and a clean runner checking both signed installers
         // own these executions. Never launch the candidate beside signing keys.

@@ -2813,10 +2813,11 @@ describe('changed-area classifier', () => {
             expect(lanesTable.selectBreakpointJobs('desktop-focus')).toEqual([
                 'linux_package_dry_run',
                 'macos_desktop_native',
+                'macos_desktop_tests',
                 'windows_desktop_exe',
                 'windows_desktop_native',
             ]);
-            expect(lanesTable.selectBreakpointJobs('desktop-focus', 'mac')).toEqual(['macos_desktop_native']);
+            expect(lanesTable.selectBreakpointJobs('desktop-focus', 'mac')).toEqual(['macos_desktop_native', 'macos_desktop_tests']);
             expect(lanesTable.selectReleaseGateRequirements('stable', 'desktop-focus').requireFullCi).toBe(true);
             expect(lanesTable.selectReleaseGateRequirements('stable', 'full').requireFullCi).toBe(false);
             expect(lanesTable.selectReleaseGateRequirements('nightly-next', 'desktop-focus').requirePlatformBreakpoint).toBe(true);
