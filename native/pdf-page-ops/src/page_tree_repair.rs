@@ -294,13 +294,11 @@ impl<'a> RepairPlanner<'a> {
             );
         }
         if !self.visited.insert(node_id) {
-            self.in_path.remove(&node_id);
             return PlannerOutcome::Unsupported(
                 "PDF page tree shares a node across multiple branches".to_string(),
             );
         }
         if self.visited.len() > MAX_PDF_OBJECTS {
-            self.in_path.remove(&node_id);
             return PlannerOutcome::TooLarge(format!(
                 "PDF page tree exceeds the {MAX_PDF_OBJECTS}-object admission ceiling"
             ));
@@ -311,14 +309,12 @@ impl<'a> RepairPlanner<'a> {
         let declared_count = match read_branch_declared_count(self.document, dict) {
             Ok(count) => count,
             Err(message) => {
-                self.in_path.remove(&node_id);
                 return PlannerOutcome::Unsupported(message);
             }
         };
         let (kids_owner, kids) = match resolve_kids_with_owner(self.document, dict) {
             Ok(resolved) => resolved,
             Err(message) => {
-                self.in_path.remove(&node_id);
                 return PlannerOutcome::Unsupported(message);
             }
         };
@@ -336,7 +332,6 @@ impl<'a> RepairPlanner<'a> {
                         kids_changed = true;
                     }
                     ResolvedKid::Unsupported(message) => {
-                        self.in_path.remove(&node_id);
                         return PlannerOutcome::Unsupported(message);
                     }
                     ResolvedKid::Dictionary {
@@ -348,14 +343,12 @@ impl<'a> RepairPlanner<'a> {
                         let kid_count = match outcome {
                             PlannerOutcome::Ok(count) => count,
                             other => {
-                                self.in_path.remove(&node_id);
                                 return other;
                             }
                         };
                         actual_count = match actual_count.checked_add(kid_count) {
                             Some(sum) => sum,
                             None => {
-                                self.in_path.remove(&node_id);
                                 return PlannerOutcome::Unsupported(
                                     "PDF page tree page count overflow".to_string(),
                                 );
@@ -367,7 +360,6 @@ impl<'a> RepairPlanner<'a> {
                 },
                 Object::Dictionary(inline_dict) => {
                     if depth + 1 >= PAGE_TREE_DEPTH_LIMIT {
-                        self.in_path.remove(&node_id);
                         return PlannerOutcome::Unsupported(
                             "PDF page tree exceeded the structural depth limit".to_string(),
                         );
@@ -375,7 +367,6 @@ impl<'a> RepairPlanner<'a> {
                     let inline_needs_type = match inline_dict.get(b"Type") {
                         Ok(Object::Name(name)) if name == b"Page" => {
                             if inline_dict.has(b"Kids") {
-                                self.in_path.remove(&node_id);
                                 return PlannerOutcome::Unsupported(
                                     "Inline page dictionary has contradictory /Kids entry"
                                         .to_string(),
@@ -384,14 +375,12 @@ impl<'a> RepairPlanner<'a> {
                             false
                         }
                         Ok(_) => {
-                            self.in_path.remove(&node_id);
                             return PlannerOutcome::Unsupported(
                                 "Inline /Kids dictionary has unsupported /Type".to_string(),
                             );
                         }
                         Err(_) => {
                             if !is_recognizable_untyped_leaf(inline_dict) {
-                                self.in_path.remove(&node_id);
                                 return PlannerOutcome::Unsupported(
                                     "Inline /Kids dictionary is not a recognizable page"
                                         .to_string(),
@@ -402,7 +391,6 @@ impl<'a> RepairPlanner<'a> {
                     };
                     if let Ok(parent_entry) = inline_dict.get(b"Parent") {
                         if parent_entry.as_reference().ok() != Some(node_id) {
-                            self.in_path.remove(&node_id);
                             return PlannerOutcome::Unsupported(
                                 "Inline page dictionary has mismatched /Parent".to_string(),
                             );
@@ -411,12 +399,10 @@ impl<'a> RepairPlanner<'a> {
                     let new_id = match self.allocate_fresh_id() {
                         Ok(id) => id,
                         Err(message) => {
-                            self.in_path.remove(&node_id);
                             return PlannerOutcome::Unsupported(message);
                         }
                     };
                     if self.expected_leaves.len() >= MAX_PATH_INPUT_PDF_PAGES {
-                        self.in_path.remove(&node_id);
                         return PlannerOutcome::TooLarge(format!(
                             "PDF page count exceeds the {MAX_PATH_INPUT_PDF_PAGES}-page ceiling"
                         ));
@@ -454,7 +440,6 @@ impl<'a> RepairPlanner<'a> {
                     actual_count = match actual_count.checked_add(1) {
                         Some(sum) => sum,
                         None => {
-                            self.in_path.remove(&node_id);
                             return PlannerOutcome::Unsupported(
                                 "PDF page tree page count overflow".to_string(),
                             );
@@ -475,7 +460,6 @@ impl<'a> RepairPlanner<'a> {
         let mut running = 0_u64;
         for (repaired_index, &kid_count) in repaired_kid_counts.iter().enumerate() {
             if flat_candidate && kid_count == 1 && running != repaired_index as u64 {
-                self.in_path.remove(&node_id);
                 return PlannerOutcome::Unsupported(format!(
                     "its counts place another page at {}",
                     running + 1
@@ -484,7 +468,6 @@ impl<'a> RepairPlanner<'a> {
             running = match running.checked_add(kid_count) {
                 Some(sum) => sum,
                 None => {
-                    self.in_path.remove(&node_id);
                     return PlannerOutcome::Unsupported(
                         "PDF page tree page count overflow".to_string(),
                     );
@@ -498,7 +481,6 @@ impl<'a> RepairPlanner<'a> {
             if is_root {
                 // Decision D-2: root undercount vetoes the entire plan, including mixed damage.
                 if actual_count > declared_count {
-                    self.in_path.remove(&node_id);
                     return PlannerOutcome::Unsupported(format!(
                         "PDF page tree root /Count ({declared_count}) is smaller than actual leaf count ({actual_count})"
                     ));
@@ -520,7 +502,6 @@ impl<'a> RepairPlanner<'a> {
                 match i64::try_from(actual_count) {
                     Ok(value) => Some(value),
                     Err(_) => {
-                        self.in_path.remove(&node_id);
                         return PlannerOutcome::Unsupported(
                             "PDF page tree /Count exceeds integer range".to_string(),
                         );
@@ -607,19 +588,16 @@ impl<'a> RepairPlanner<'a> {
             );
         }
         if !self.visited.insert(page_id) {
-            self.in_path.remove(&page_id);
             return PlannerOutcome::Unsupported(
                 "PDF page tree shares a node across multiple branches".to_string(),
             );
         }
         if self.visited.len() > MAX_PDF_OBJECTS {
-            self.in_path.remove(&page_id);
             return PlannerOutcome::TooLarge(format!(
                 "PDF page tree exceeds the {MAX_PDF_OBJECTS}-object admission ceiling"
             ));
         }
         if self.expected_leaves.len() >= MAX_PATH_INPUT_PDF_PAGES {
-            self.in_path.remove(&page_id);
             return PlannerOutcome::TooLarge(format!(
                 "PDF page count exceeds the {MAX_PATH_INPUT_PDF_PAGES}-page ceiling"
             ));

@@ -289,12 +289,6 @@ fn desktop_combine_admits_96mp_image_within_memory_budget() {
         fn scratch(&self, _name: &str) -> io::Result<Option<Vec<u8>>> {
             Ok(None)
         }
-        fn scratch_len(&self, _name: &str) -> io::Result<Option<u64>> {
-            Ok(None)
-        }
-        fn read_scratch_at(&self, _name: &str, _offset: u64, _buffer: &mut [u8]) -> io::Result<()> {
-            Err(io::ErrorKind::NotFound.into())
-        }
         fn rename(&self, _from: &str, _to: &str) -> io::Result<()> {
             Ok(())
         }
@@ -372,12 +366,6 @@ fn combine_enforces_live_memory_input_ceiling_before_reading_file() {
         }
         fn scratch(&self, _name: &str) -> io::Result<Option<Vec<u8>>> {
             Ok(None)
-        }
-        fn scratch_len(&self, _name: &str) -> io::Result<Option<u64>> {
-            Ok(None)
-        }
-        fn read_scratch_at(&self, _name: &str, _offset: u64, _buffer: &mut [u8]) -> io::Result<()> {
-            Err(io::ErrorKind::NotFound.into())
         }
         fn rename(&self, _from: &str, _to: &str) -> io::Result<()> {
             Ok(())
@@ -458,12 +446,6 @@ fn combine_polls_live_workers_in_admission_loop_and_drains_in_order() {
         }
         fn scratch(&self, _name: &str) -> io::Result<Option<Vec<u8>>> {
             Ok(None)
-        }
-        fn scratch_len(&self, _name: &str) -> io::Result<Option<u64>> {
-            Ok(None)
-        }
-        fn read_scratch_at(&self, _name: &str, _offset: u64, _buffer: &mut [u8]) -> io::Result<()> {
-            Err(io::ErrorKind::NotFound.into())
         }
         fn rename(&self, _from: &str, _to: &str) -> io::Result<()> {
             Ok(())
@@ -574,12 +556,6 @@ fn combine_checks_cancel_before_reading_next_input() {
         }
         fn scratch(&self, _name: &str) -> io::Result<Option<Vec<u8>>> {
             Ok(None)
-        }
-        fn scratch_len(&self, _name: &str) -> io::Result<Option<u64>> {
-            Ok(None)
-        }
-        fn read_scratch_at(&self, _name: &str, _offset: u64, _buffer: &mut [u8]) -> io::Result<()> {
-            Err(io::Error::from(io::ErrorKind::NotFound))
         }
         fn rename(&self, _from: &str, _to: &str) -> io::Result<()> {
             Ok(())

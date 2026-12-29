@@ -1,6 +1,4 @@
 import { uniq } from 'es-toolkit/array';
-import { range as createRange } from 'es-toolkit/math';
-import type { IPdfPageRange } from '@app/types/pdfUi';
 import type { TPageSelection } from '@pdf-core/pdfPageSelection';
 import {
     createExplicitPageSelection as createCompactExplicitPageSelection,
@@ -74,23 +72,4 @@ export function normalizeSelectedPageNumbers(selectedPages: number[], totalPages
     return uniq(selectedPages)
         .filter((page) => Number.isInteger(page) && page >= 1 && page <= totalPages)
         .sort((left, right) => left - right);
-}
-
-export function arePageNumberListsEqual(left: number[], right: number[]) {
-    if (left.length !== right.length) {
-        return false;
-    }
-    return left.every((value, index) => value === right[index]);
-}
-
-export function expandPageRange(range: IPdfPageRange | null): number[] | null {
-    if (!range) {
-        return null;
-    }
-
-    return createRange(range.startPage, range.endPage + 1);
-}
-
-export function createAllPageNumbers(totalPages: number): number[] {
-    return createRange(1, totalPages + 1);
 }

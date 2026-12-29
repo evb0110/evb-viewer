@@ -17,7 +17,6 @@
       "query": "alpha",
       "options": {},
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -50,7 +49,6 @@
       "query": "café",
       "options": {},
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -83,7 +81,6 @@
       "query": "office",
       "options": {},
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -118,7 +115,6 @@
         "matchCase": true
       },
       "contextChars": 2,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -153,7 +149,6 @@
         "matchCase": true
       },
       "contextChars": 2,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -188,7 +183,6 @@
         "matchCase": true
       },
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 6,
@@ -221,7 +215,6 @@
       "query": "σ",
       "options": {},
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -267,7 +260,6 @@
         "matchCase": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -302,7 +294,6 @@
         "matchCase": true
       },
       "contextChars": 6,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 9,
@@ -326,7 +317,6 @@
         "wholeWord": true
       },
       "contextChars": 3,
-      "nativeSupported": false,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -372,7 +362,6 @@
         "wholeWord": true
       },
       "contextChars": 0,
-      "nativeSupported": false,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -408,7 +397,6 @@
         "wholeWord": true
       },
       "contextChars": 0,
-      "nativeSupported": false,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -444,7 +432,6 @@
         "wholeWord": true
       },
       "contextChars": 0,
-      "nativeSupported": false,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -479,7 +466,6 @@
         "matchCase": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 6,
@@ -504,7 +490,6 @@
         "useRegex": true
       },
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 5,
@@ -540,7 +525,6 @@
         "useRegex": true
       },
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -576,7 +560,6 @@
         "useRegex": true
       },
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 14,
@@ -601,7 +584,6 @@
         "useRegex": true
       },
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -626,7 +608,6 @@
         "useRegex": true
       },
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -651,7 +632,6 @@
         "useRegex": true
       },
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -687,7 +667,6 @@
         "useRegex": true
       },
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 2,
@@ -734,7 +713,6 @@
         "useRegex": true
       },
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -782,7 +760,6 @@
         "useRegex": false
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -810,7 +787,6 @@
     },
     {
       "id": "np-06-lv-decomposed-000",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 가 가",
       "query": "가",
       "options": {
@@ -819,7 +795,6 @@
         "useRegex": false
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -847,7 +822,6 @@
     },
     {
       "id": "np-06-lv-composed-001",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 가 가",
       "query": "가",
       "options": {
@@ -856,7 +830,6 @@
         "useRegex": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -884,7 +857,6 @@
     },
     {
       "id": "np-06-lv-decomposed-001",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 가 가",
       "query": "가",
       "options": {
@@ -893,7 +865,6 @@
         "useRegex": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -921,7 +892,6 @@
     },
     {
       "id": "np-06-lv-composed-010",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 가 가",
       "query": "가",
       "options": {
@@ -930,7 +900,6 @@
         "useRegex": false
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -958,7 +927,6 @@
     },
     {
       "id": "np-06-lv-decomposed-010",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 가 가",
       "query": "가",
       "options": {
@@ -967,7 +935,6 @@
         "useRegex": false
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -995,7 +962,6 @@
     },
     {
       "id": "np-06-lv-composed-011",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 가 가",
       "query": "가",
       "options": {
@@ -1004,7 +970,6 @@
         "useRegex": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1032,7 +997,6 @@
     },
     {
       "id": "np-06-lv-decomposed-011",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 가 가",
       "query": "가",
       "options": {
@@ -1041,7 +1005,6 @@
         "useRegex": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1069,7 +1032,6 @@
     },
     {
       "id": "np-06-lv-composed-100",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 가 가",
       "query": "가",
       "options": {
@@ -1078,7 +1040,6 @@
         "useRegex": false
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1106,7 +1067,6 @@
     },
     {
       "id": "np-06-lv-decomposed-100",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 가 가",
       "query": "가",
       "options": {
@@ -1115,7 +1075,6 @@
         "useRegex": false
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1143,7 +1102,6 @@
     },
     {
       "id": "np-06-lv-composed-101",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 가 가",
       "query": "가",
       "options": {
@@ -1152,7 +1110,6 @@
         "useRegex": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1180,7 +1137,6 @@
     },
     {
       "id": "np-06-lv-decomposed-101",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 가 가",
       "query": "가",
       "options": {
@@ -1189,7 +1145,6 @@
         "useRegex": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1217,7 +1172,6 @@
     },
     {
       "id": "np-06-lv-composed-110",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 가 가",
       "query": "가",
       "options": {
@@ -1226,7 +1180,6 @@
         "useRegex": false
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1254,7 +1207,6 @@
     },
     {
       "id": "np-06-lv-decomposed-110",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 가 가",
       "query": "가",
       "options": {
@@ -1263,7 +1215,6 @@
         "useRegex": false
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1291,7 +1242,6 @@
     },
     {
       "id": "np-06-lv-composed-111",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 가 가",
       "query": "가",
       "options": {
@@ -1300,7 +1250,6 @@
         "useRegex": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1328,7 +1277,6 @@
     },
     {
       "id": "np-06-lv-decomposed-111",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 가 가",
       "query": "가",
       "options": {
@@ -1337,7 +1285,6 @@
         "useRegex": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1374,7 +1321,6 @@
         "useRegex": false
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1413,7 +1359,6 @@
     },
     {
       "id": "np-06-lvt-decomposed-000",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 각 각 각",
       "query": "각",
       "options": {
@@ -1422,7 +1367,6 @@
         "useRegex": false
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1461,7 +1405,6 @@
     },
     {
       "id": "np-06-lvt-composed-001",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 각 각 각",
       "query": "각",
       "options": {
@@ -1470,7 +1413,6 @@
         "useRegex": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1509,7 +1451,6 @@
     },
     {
       "id": "np-06-lvt-decomposed-001",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 각 각 각",
       "query": "각",
       "options": {
@@ -1518,7 +1459,6 @@
         "useRegex": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1557,7 +1497,6 @@
     },
     {
       "id": "np-06-lvt-composed-010",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 각 각 각",
       "query": "각",
       "options": {
@@ -1566,7 +1505,6 @@
         "useRegex": false
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1605,7 +1543,6 @@
     },
     {
       "id": "np-06-lvt-decomposed-010",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 각 각 각",
       "query": "각",
       "options": {
@@ -1614,7 +1551,6 @@
         "useRegex": false
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1653,7 +1589,6 @@
     },
     {
       "id": "np-06-lvt-composed-011",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 각 각 각",
       "query": "각",
       "options": {
@@ -1662,7 +1597,6 @@
         "useRegex": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1701,7 +1635,6 @@
     },
     {
       "id": "np-06-lvt-decomposed-011",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 각 각 각",
       "query": "각",
       "options": {
@@ -1710,7 +1643,6 @@
         "useRegex": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1749,7 +1681,6 @@
     },
     {
       "id": "np-06-lvt-composed-100",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 각 각 각",
       "query": "각",
       "options": {
@@ -1758,7 +1689,6 @@
         "useRegex": false
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1797,7 +1727,6 @@
     },
     {
       "id": "np-06-lvt-decomposed-100",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 각 각 각",
       "query": "각",
       "options": {
@@ -1806,7 +1735,6 @@
         "useRegex": false
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1845,7 +1773,6 @@
     },
     {
       "id": "np-06-lvt-composed-101",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 각 각 각",
       "query": "각",
       "options": {
@@ -1854,7 +1781,6 @@
         "useRegex": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1893,7 +1819,6 @@
     },
     {
       "id": "np-06-lvt-decomposed-101",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 각 각 각",
       "query": "각",
       "options": {
@@ -1902,7 +1827,6 @@
         "useRegex": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1941,7 +1865,6 @@
     },
     {
       "id": "np-06-lvt-composed-110",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 각 각 각",
       "query": "각",
       "options": {
@@ -1950,7 +1873,6 @@
         "useRegex": false
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -1989,7 +1911,6 @@
     },
     {
       "id": "np-06-lvt-decomposed-110",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 각 각 각",
       "query": "각",
       "options": {
@@ -1998,7 +1919,6 @@
         "useRegex": false
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -2037,7 +1957,6 @@
     },
     {
       "id": "np-06-lvt-composed-111",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 각 각 각",
       "query": "각",
       "options": {
@@ -2046,7 +1965,6 @@
         "useRegex": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -2085,7 +2003,6 @@
     },
     {
       "id": "np-06-lvt-decomposed-111",
-      "description": "Canonical NFC matching retains exact original UTF-16 spans and excerpts; unrelated characters do not join the match.",
       "text": "😀 각 각 각",
       "query": "각",
       "options": {
@@ -2094,7 +2011,6 @@
         "useRegex": true
       },
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 3,
@@ -2138,7 +2054,6 @@
       "query": "가",
       "options": {},
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 1,
@@ -2160,7 +2075,6 @@
       "query": "각",
       "options": {},
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -2182,7 +2096,6 @@
       "query": "ẹ́",
       "options": {},
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -2204,7 +2117,6 @@
       "query": "s",
       "options": {},
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -2237,7 +2149,6 @@
       "query": "1",
       "options": {},
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 2,
@@ -2259,7 +2170,6 @@
       "query": "👩",
       "options": {},
       "contextChars": 3,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -2281,7 +2191,6 @@
       "query": "alpha beta",
       "options": {},
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -2325,7 +2234,6 @@
       "query": "scholar's",
       "options": {},
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 4,
@@ -2358,7 +2266,6 @@
       "query": "ba'al",
       "options": {},
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 50,
@@ -2383,7 +2290,6 @@
         "matchCase": true
       },
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -2430,7 +2336,6 @@
         "matchCase": true
       },
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 1,
@@ -2476,7 +2381,6 @@
         "useRegex": true
       },
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 5,
@@ -2493,14 +2397,12 @@
     },
     {
       "id": "regex-property-complement-alias",
-      "description": "Unicode property complement follows Rust case-fold and class set semantics.",
       "text": "Aa Bb",
       "query": "\\P{Lowercase_Letter}+",
       "options": {
         "useRegex": true
       },
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 2,
@@ -2517,7 +2419,6 @@
     },
     {
       "id": "regex-property-complement-sensitive",
-      "description": "Unicode property complement follows Rust case-fold and class set semantics.",
       "text": "Hello WORLD",
       "query": "\\P{Ll}+",
       "options": {
@@ -2525,7 +2426,6 @@
         "matchCase": true
       },
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -2553,7 +2453,6 @@
     },
     {
       "id": "regex-property-complement-alias-sensitive",
-      "description": "Unicode property complement follows Rust case-fold and class set semantics.",
       "text": "Aa Bb",
       "query": "\\P{Lowercase_Letter}+",
       "options": {
@@ -2561,7 +2460,6 @@
         "matchCase": true
       },
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -2589,14 +2487,12 @@
     },
     {
       "id": "regex-property-complement-in-class",
-      "description": "Unicode property complement follows Rust case-fold and class set semantics.",
       "text": "Hello WORLD",
       "query": "[\\P{Ll}]+",
       "options": {
         "useRegex": true
       },
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 5,
@@ -2613,14 +2509,12 @@
     },
     {
       "id": "regex-property-complement-negated-class",
-      "description": "Unicode property complement follows Rust case-fold and class set semantics.",
       "text": "Hello WORLD",
       "query": "[^\\P{Ll}]+",
       "options": {
         "useRegex": true
       },
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -2648,14 +2542,12 @@
     },
     {
       "id": "regex-property-complement-mixed-class",
-      "description": "Unicode property complement follows Rust case-fold and class set semantics.",
       "text": "aX!b x",
       "query": "[X\\P{Ll}]+",
       "options": {
         "useRegex": true
       },
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 1,
@@ -2683,14 +2575,12 @@
     },
     {
       "id": "regex-property-complement-mixed-negated-class",
-      "description": "Unicode property complement follows Rust case-fold and class set semantics.",
       "text": "aX!b x",
       "query": "[^X\\P{Ll}]+",
       "options": {
         "useRegex": true
       },
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -2718,14 +2608,12 @@
     },
     {
       "id": "regex-property-complement-multiple",
-      "description": "Unicode property complement follows Rust case-fold and class set semantics.",
       "text": "Hello WORLD",
       "query": "[\\P{Ll}\\P{Lu}]+",
       "options": {
         "useRegex": true
       },
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 5,
@@ -2742,7 +2630,6 @@
     },
     {
       "id": "regex-property-complement-multiple-sensitive",
-      "description": "Unicode property complement follows Rust case-fold and class set semantics.",
       "text": "Hello WORLD",
       "query": "[\\P{Ll}\\P{Lu}]+",
       "options": {
@@ -2750,7 +2637,6 @@
         "matchCase": true
       },
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -2767,14 +2653,12 @@
     },
     {
       "id": "regex-property-complement-and-nonword",
-      "description": "Unicode property complement follows Rust case-fold and class set semantics.",
       "text": "Aa_ Z9!",
       "query": "[Z\\P{Ll}\\W]+",
       "options": {
         "useRegex": true
       },
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 2,
@@ -2791,14 +2675,12 @@
     },
     {
       "id": "regex-property-complement-and-nonword-negated",
-      "description": "Unicode property complement follows Rust case-fold and class set semantics.",
       "text": "Aa_ Z9!",
       "query": "[^Z\\P{Ll}\\W]+",
       "options": {
         "useRegex": true
       },
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -2815,14 +2697,12 @@
     },
     {
       "id": "regex-property-and-complement-cover-all",
-      "description": "Unicode property complement follows Rust case-fold and class set semantics.",
       "text": "Hello WORLD",
       "query": "[\\p{Ll}\\P{Ll}]+",
       "options": {
         "useRegex": true
       },
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -2839,14 +2719,12 @@
     },
     {
       "id": "regex-property-complement-escaped-literal",
-      "description": "Unicode property complement follows Rust case-fold and class set semantics.",
       "text": "\\P{Ll}",
       "query": "\\\\P\\{Ll\\}",
       "options": {
         "useRegex": true
       },
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -2868,7 +2746,6 @@
       "query": "f",
       "options": {},
       "contextChars": 0,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -2925,7 +2802,6 @@
         "wholeWord": true
       },
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 5,
@@ -2947,7 +2823,6 @@
       "query": "כלהארץ",
       "options": {},
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": []
     },
     {
@@ -2957,7 +2832,6 @@
       "query": "ברא",
       "options": {},
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -3001,7 +2875,6 @@
       "query": "בָּרָא",
       "options": {},
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -3023,7 +2896,6 @@
       "query": "كتاب",
       "options": {},
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -3056,7 +2928,6 @@
       "query": "كِتَابٌ",
       "options": {},
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -3078,7 +2949,6 @@
       "query": "احمد",
       "options": {},
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -3111,7 +2981,6 @@
       "query": "ܟܬܒܐ",
       "options": {},
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -3144,7 +3013,6 @@
       "query": "ܟܬ݂ܳܒܳܐ",
       "options": {},
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -3168,7 +3036,6 @@
         "wholeWord": true
       },
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -3201,7 +3068,6 @@
       "query": "αμαυρος",
       "options": {},
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -3223,7 +3089,6 @@
       "query": "ἀμαυρός",
       "options": {},
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -3247,7 +3112,6 @@
         "wholeWord": true
       },
       "contextChars": 2,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 0,
@@ -3269,7 +3133,6 @@
       "query": "cafe",
       "options": {},
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 11,
@@ -3291,7 +3154,6 @@
       "query": "еж",
       "options": {},
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 7,
@@ -3315,7 +3177,6 @@
         "useRegex": true
       },
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 13,
@@ -3339,7 +3200,6 @@
         "useRegex": true
       },
       "contextChars": 4,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 8,
@@ -3372,7 +3232,6 @@
       "query": "ברא",
       "options": {},
       "contextChars": 56,
-      "nativeSupported": true,
       "expectedMatches": [
         {
           "startOffset": 57,

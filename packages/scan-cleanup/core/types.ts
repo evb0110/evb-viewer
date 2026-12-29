@@ -1,7 +1,3 @@
-import type { TScanCleanupOutputHalf, TScanCleanupPageRotation } from '@contracts/scan-cleanup/domain';
-
-export type TScanCleanupLog = (level: 'debug' | 'warn' | 'error', message: string) => void;
-
 export const SCAN_CLEANUP_ASSEMBLER_BACKENDS = [
     'native-pdf-image-combine',
     'host-wasm-pdf-image-combine',
@@ -17,7 +13,6 @@ export const SCAN_CLEANUP_ASSEMBLER_BACKENDS = [
 export type TScanCleanupAssemblerBackend = (typeof SCAN_CLEANUP_ASSEMBLER_BACKENDS)[number];
 
 export const SCAN_CLEANUP_TRANSPORT_MODES = ['engine', 'file-ppm', 'file-png', 'source-preserved', 'browser-wasm-encoded'] as const;
-export type TScanCleanupTransportMode = (typeof SCAN_CLEANUP_TRANSPORT_MODES)[number];
 
 export interface IPdfPageSize {
     pageNumber: number;
@@ -77,22 +72,4 @@ export interface IPdfPageSizeChunk {
     pages: IPdfPageSize[];
     /** Old JSON/fallback producers omit this header-only capability. */
     dominantImageAnalysis?: TPdfPageSizeDominantImageAnalysis;
-}
-
-export interface IScanCleanupStreamingHandoffLimits {
-    /** Maximum pages simultaneously staged or being rasterized in flight. */
-    maxInFlightPages?: number;
-    /** Maximum estimated/actual disk bytes of staged input rasters in flight. */
-    maxInFlightBytes?: number;
-    /** Maximum pages dispatched to one native render sidecar invocation. */
-    maxChunkPages?: number;
-}
-
-export interface IScanCleanupOutputMapping {
-    sourcePage: number;
-    half: TScanCleanupOutputHalf;
-    outputOrdinal: number | null;
-    rotationDegrees: TScanCleanupPageRotation;
-    excluded: boolean;
-    blank: boolean;
 }

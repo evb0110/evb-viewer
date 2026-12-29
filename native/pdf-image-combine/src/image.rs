@@ -102,40 +102,17 @@ pub(crate) fn estimate_image_bytes_decode_bytes(
         // the reservation covers the chunk copies and assembled profile that
         // `parse_jpeg_metadata` allocates during preparation. JPEGs without
         // ICC data keep their decode-only estimate.
-        "jpg" | "jpeg" => {
-            #[cfg(not(target_family = "wasm"))]
-            {
-                preflight_jpeg_metadata(bytes)
-                    .ok()
-                    .filter(|meta| {
-                        u64::from(meta.width).saturating_mul(u64::from(meta.height)) <= max_pixels
-                    })
-                    .map_or(0, |meta| {
-                        u64::from(meta.width)
-                            .saturating_mul(u64::from(meta.height))
-                            .saturating_mul(u64::from(meta.components))
-                            .saturating_add(meta.icc_profile_working_bytes())
-                    })
-            }
-            #[cfg(target_family = "wasm")]
-            {
-                parse_jpeg_metadata(bytes)
-                    .ok()
-                    .filter(|meta| {
-                        u64::from(meta.width).saturating_mul(u64::from(meta.height)) <= max_pixels
-                    })
-                    .map_or(0, |meta| {
-                        let icc_bytes = meta
-                            .icc_profile
-                            .as_ref()
-                            .map_or(0, |profile| (profile.len() as u64).saturating_mul(2));
-                        u64::from(meta.width)
-                            .saturating_mul(u64::from(meta.height))
-                            .saturating_mul(u64::from(meta.components))
-                            .saturating_add(icc_bytes)
-                    })
-            }
-        }
+        "jpg" | "jpeg" => preflight_jpeg_metadata(bytes)
+            .ok()
+            .filter(|meta| {
+                u64::from(meta.width).saturating_mul(u64::from(meta.height)) <= max_pixels
+            })
+            .map_or(0, |meta| {
+                u64::from(meta.width)
+                    .saturating_mul(u64::from(meta.height))
+                    .saturating_mul(u64::from(meta.components))
+                    .saturating_add(meta.icc_profile_working_bytes())
+            }),
         "jp2" => parse_jpx_metadata(bytes)
             .ok()
             .filter(|meta| {

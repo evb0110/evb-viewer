@@ -283,58 +283,6 @@ export interface IResolvedSearchMatchOptions {
     regexBudgetMs?: number;
 }
 
-/** Exhaustive option semantics; consumers must not invent additional combinations. */
-export const SEARCH_OPTION_SEMANTICS = [
-    {
-        matchCase: false,
-        wholeWord: false,
-        useRegex: false,
-        matcher: 'literal-unicode-fold',
-    },
-    {
-        matchCase: true,
-        wholeWord: false,
-        useRegex: false,
-        matcher: 'literal-exact',
-    },
-    {
-        matchCase: false,
-        wholeWord: true,
-        useRegex: false,
-        matcher: 'literal-unicode-fold-boundary',
-    },
-    {
-        matchCase: true,
-        wholeWord: true,
-        useRegex: false,
-        matcher: 'literal-exact-boundary',
-    },
-    {
-        matchCase: false,
-        wholeWord: false,
-        useRegex: true,
-        matcher: 'regex-unicode-fold',
-    },
-    {
-        matchCase: true,
-        wholeWord: false,
-        useRegex: true,
-        matcher: 'regex-exact',
-    },
-    {
-        matchCase: false,
-        wholeWord: true,
-        useRegex: true,
-        matcher: 'regex-unicode-fold-boundary',
-    },
-    {
-        matchCase: true,
-        wholeWord: true,
-        useRegex: true,
-        matcher: 'regex-exact-boundary',
-    },
-] as const;
-
 /** Zero-based first result, or the final bounded window for reverse wrap. */
 export type TSearchResultOffset = number | 'last';
 export const searchResultOffsetSchema = v.union([v.literal('last'), safeNonNegativeInteger]);

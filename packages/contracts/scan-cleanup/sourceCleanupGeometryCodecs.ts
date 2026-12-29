@@ -29,7 +29,6 @@ const CUTTER_CERTIFICATIONS = ['kept', 'fold-collapsed', 'repaired'] as const sa
 >['certification'][];
 /** Native's tolerance on certified leaf boundaries. */
 const LEAF_BOUNDARY_EPSILON = 1e-6;
-const OWNERSHIP_UNIT = 0xffff;
 const KNOT_BYTES = 6;
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const BASE64_VALUES = new Map([...BASE64_ALPHABET].map((character, index) => [character, index] as const));
@@ -115,13 +114,6 @@ function decodeBase64(encoded: string) {
     return bytes;
 }
 
-/** One decoded ribbon knot, as fractions of the upright sheet. */
-export interface IScanCleanupOwnershipKnot {
-    yNormalized: number;
-    leftNormalized: number;
-    rightNormalized: number;
-}
-
 function decodeKnotWords(encoded: string) {
     const bytes = decodeBase64(encoded);
     if (bytes === null || bytes.length % KNOT_BYTES !== 0) {
@@ -141,21 +133,6 @@ function decodeKnotWords(encoded: string) {
         return null;
     }
     return knots;
-}
-
-/**
- * One ribbon's knots, or null when the ribbon breaks the packet's invariants:
- * valid base64, whole 6-byte knots, 2 to 32 of them, `left <= right` and
- * strictly increasing `y`.
- */
-export function decodeScanCleanupOwnershipRibbon(encoded: string): IScanCleanupOwnershipKnot[] | null {
-    return (
-        decodeKnotWords(encoded)?.map((knot) => ({
-            yNormalized: knot.y / OWNERSHIP_UNIT,
-            leftNormalized: knot.left / OWNERSHIP_UNIT,
-            rightNormalized: knot.right / OWNERSHIP_UNIT,
-        })) ?? null
-    );
 }
 
 function ribbonsAreValidAndOrdered(ribbons: ReadonlyArray<{ knots: string }>) {

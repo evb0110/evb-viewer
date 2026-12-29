@@ -16,30 +16,6 @@ export const PDF_COMBINE_MAX_OUTPUT_BYTES = PDF_COMBINE_OUTPUT_POLICY.maxBytes;
 /** Target width in PDF points (210 mm, A4 width) for image pages when matching Combine image page widths. */
 export const PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS = 595.276;
 
-/** Native output mode for a combine that writes a file path and never returns its bytes. */
-export const PDF_COMBINE_FILE_BACKED_OUTPUT_MODE = 'file-backed';
-
-/**
- * Environment for a native combine whose output stays a file. The byte cap
- * above protects values returned into JavaScript; outside file-backed mode the
- * combiner clamps any larger cap back to it, so a file writer that omits the
- * mode fails on ordinary book-length output. Disk admission, not this cap,
- * bounds such a file unless the caller has a budget of its own.
- */
-export function createFileBackedPdfCombineEnv({
-    maxPages,
-    maxOutputBytes = Number.MAX_SAFE_INTEGER,
-}: {
-    maxPages: number;
-    maxOutputBytes?: number;
-}) {
-    return {
-        EVB_PDF_COMBINE_MAX_PAGES: String(Math.max(maxPages, 1)),
-        EVB_PDF_COMBINE_MAX_OUTPUT_BYTES: String(maxOutputBytes),
-        EVB_PDF_COMBINE_OUTPUT_MODE: PDF_COMBINE_FILE_BACKED_OUTPUT_MODE,
-    };
-}
-
 export function normalizePdfCombineOutputLimit(value: number | undefined) {
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
         ? Math.min(value, PDF_COMBINE_MAX_OUTPUT_BYTES)

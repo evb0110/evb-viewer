@@ -47,18 +47,9 @@ export interface ICompactCatalogBand {
     readonly hasInlineMcids: boolean;
 }
 
-export interface IPdfTableTextSpan {
-    readonly y: number;
-    readonly xMin: number;
-    readonly xMax: number;
-    readonly tableId: number;
-}
-
 export interface ITaggedTableBandCoverageTracker {
-    readonly hasInlineMcids: boolean;
     checkInlineMcids(): boolean;
     observeSpan(y: number, xMin: number, xMax: number, tableIds: readonly number[]): boolean;
-    isVetoed(): boolean;
 }
 
 const ROW_BASELINE_TOLERANCE_EM = 0.55;
@@ -408,7 +399,6 @@ export function createTaggedTableBandCoverageTracker(
     };
 
     return {
-        hasInlineMcids: band.hasInlineMcids,
         checkInlineMcids() {
             if (vetoed || tableMcids.size === 0 || !band.hasInlineMcids) {
                 return vetoed;
@@ -460,39 +450,7 @@ export function createTaggedTableBandCoverageTracker(
             }
             return vetoed;
         },
-        isVetoed() {
-            return vetoed;
-        },
     };
-}
-
-/**
- * Checks whether an admitted column band is covered across multiple columns by
- * a single tagged `Table`, using inline marked-content IDs and/or geometric
- * spans tagged with their owning `Table` identity.
- */
-export function isBandCoveredByTaggedTable(
-    band: IAdmittedCatalogColumnBand,
-    tableMcids: ReadonlyMap<string, number>,
-    tableSpans?: readonly IPdfTableTextSpan[],
-): boolean {
-    if (tableMcids.size === 0) {
-        return false;
-    }
-    const tracker = createTaggedTableBandCoverageTracker(compactCatalogColumnBand(band), tableMcids);
-    if (tracker.checkInlineMcids()) {
-        return true;
-    }
-    if (tableSpans !== undefined) {
-        const singleTableId = [0];
-        for (const span of tableSpans) {
-            singleTableId[0] = span.tableId;
-            if (tracker.observeSpan(span.y, span.xMin, span.xMax, singleTableId)) {
-                return true;
-            }
-        }
-    }
-    return tracker.isVetoed();
 }
 
 export function collectBandItemsInColumnOrder(band: IAdmittedCatalogColumnBand): IPdfRawTextItem[] {

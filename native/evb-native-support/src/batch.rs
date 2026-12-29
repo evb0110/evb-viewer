@@ -756,16 +756,6 @@ where
                             if worker_panicked {
                                 return Ok(());
                             }
-                            flush_ready(
-                                &mut next_finish_seq,
-                                &mut in_flight,
-                                &mut in_flight_weight,
-                                &mut done_buf,
-                                &mut buffered_bytes,
-                                &mut worker_panicked,
-                                &mut worker_errored,
-                                &mut finish,
-                            )?;
                             if worker_errored {
                                 break 'admit;
                             }
@@ -804,16 +794,6 @@ where
                             break 'admit;
                         }
                         if limit == 1 {
-                            flush_ready(
-                                &mut next_finish_seq,
-                                &mut in_flight,
-                                &mut in_flight_weight,
-                                &mut done_buf,
-                                &mut buffered_bytes,
-                                &mut worker_panicked,
-                                &mut worker_errored,
-                                &mut finish,
-                            )?;
                             let out = run_solo(&mut solo_pool, 1, input)?;
                             next_finish_seq += 1;
                             finish(BatchOutput::Worked(out))?;
@@ -901,18 +881,6 @@ where
 
             while !in_flight.is_empty() && !worker_panicked {
                 wait_one_done(
-                    &mut next_finish_seq,
-                    &mut in_flight,
-                    &mut in_flight_weight,
-                    &mut done_buf,
-                    &mut buffered_bytes,
-                    &mut worker_panicked,
-                    &mut worker_errored,
-                    &mut finish,
-                )?;
-            }
-            if !worker_panicked {
-                flush_ready(
                     &mut next_finish_seq,
                     &mut in_flight,
                     &mut in_flight_weight,

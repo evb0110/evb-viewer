@@ -5,7 +5,6 @@ import {
     inspectBrowserPdfForOptimization,
     prepareBrowserOptimizedPdfCandidate,
     renderBrowserOptimizedPdfPreviewPair,
-    saveBrowserOptimizedPdfCandidate,
 } from '@app/platform/browser-api/optimizeBrowserPdfAsCopy';
 import { browserDocumentsMenuCapability } from '@app/platform/browser-api/documentsMenuCapability';
 import { createRequestId } from '@contracts/shared';
@@ -249,39 +248,6 @@ const scenarios = {
                 : null,
             wholeReads: [...wholeReads],
         };
-    },
-    /** Saves a ready candidate as a copy into the OPFS file `name`, as Save Copy does into a picked file. */
-    async save(ref: string, candidateId: string, name: string) {
-        wholeReads.length = 0;
-        const started = performance.now();
-        try {
-            const result = await saveBrowserOptimizedPdfCandidate(ref as never, candidateId, undefined, {
-                canceled: false,
-                fileName: name,
-                handle: await opfsFile(name),
-            });
-            return {
-                result,
-                size: (await (await opfsFile(name)).getFile()).size,
-                ms: Math.round(performance.now() - started),
-                wholeReads: [...wholeReads],
-            };
-        } catch (error) {
-            return { error: serializeError(error), wholeReads: [...wholeReads] };
-        }
-    },
-    /** Starts a download of the OPFS file `name`, for readers outside the browser. */
-    async download(name: string) {
-        const link = document.createElement('a');
-        link.href = URL.createObjectURL(await (await opfsFile(name)).getFile());
-        link.download = name;
-        link.click();
-    },
-    async removeFile(name: string) {
-        await (await navigator.storage.getDirectory()).removeEntry(name).catch(() => undefined);
-    },
-    async remove(ref: string) {
-        await browserDocumentStore.remove(ref);
     },
 };
 Reflect.set(globalThis, '__evbOptimize', scenarios);
