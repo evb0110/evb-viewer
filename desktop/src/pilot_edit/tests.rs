@@ -2305,7 +2305,10 @@ fn ocr_records_only_a_lasting_baseline_approval() {
                 .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
                 .unwrap();
         }
-        let expected = witness::Seen::at_path(&source).unwrap().unwrap().lasting();
+        let expected = witness::Seen::at_path(&source, false)
+            .unwrap()
+            .unwrap()
+            .lasting();
         assert_eq!(expected.is_none(), weak);
         let adopted = edits.adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false);
         testing::clear();
@@ -3373,8 +3376,7 @@ fn a_start_after_a_crash_reads_an_unchanged_file_not_at_all_and_another_once() {
                 assert!(!edits.changed_since_crash(), "{case}");
                 assert_eq!(edits.on_earlier_version(), !same, "{case}");
             };
-            // A Save has just changed its file, so the first start after it reads it.
-            recover("unchanged", if saved { length } else { 0 }, true);
+            recover("unchanged", 0, true);
             recover("unchanged, again", 0, true);
             touch(&source);
             recover("touched", length, true);
@@ -3409,7 +3411,9 @@ fn a_save_after_a_crash_still_compares_the_bytes() {
         let (source, store, id) = with_known_bytes(root.path(), copy);
         if named {
             let witness = store::witness::file_witness(&source, true).unwrap();
-            let look = store::witness::Seen::at_path(&source).unwrap().unwrap();
+            let look = store::witness::Seen::at_path(&source, false)
+                .unwrap()
+                .unwrap();
             DocumentDirectory::open(&store, &id)
                 .unwrap()
                 .rebaseline_seen(witness.unwrap(), look.lasting())

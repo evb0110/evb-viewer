@@ -206,9 +206,8 @@ pub enum Init<'a> {
     /// A document opened from a file: its bytes stay there until an edit needs a copy. The destination is
     /// kept with its folder resolved (`fsio::resolve_destination`); read it back from `state().destination`.
     Destination(&'a Path),
-    /// As `Destination`, for a file whose drive does not answer now: the resolved path, and the fact of the
-    /// version that was opened there.
-    Opened(&'a Path, String),
+    /// The resolved path, fact and approval captured at opening, even if the drive no longer answers.
+    Opened(&'a Path, String, Option<&'a witness::Seen>),
     /// The first working revision will be a decrypted or repaired copy of this destination.
     Prepared(&'a Path, manifest::PreparedOpen),
     #[allow(
@@ -475,7 +474,7 @@ impl DocumentDirectory {
         let created = (|| match init {
             Init::Destination(destination) | Init::Prepared(destination, _) => {
                 let destination = &fsio::resolve_destination(destination)?;
-                let look = witness::Seen::at_path(destination)?.ok_or_else(|| {
+                let look = witness::Seen::at_path(destination, true)?.ok_or_else(|| {
                     StoreError::Invalid("the destination has no readable content".into())
                 })?;
                 let mut initial = Manifest {
@@ -491,16 +490,19 @@ impl DocumentDirectory {
                 initial.require_proof();
                 doc.commit_with(initial, true, None)
             }
-            Init::Opened(destination, fact) => doc.commit_with(
-                Manifest {
+            Init::Opened(destination, fact, opened) => {
+                let mut initial = Manifest {
                     destination: Some(destination.to_string_lossy().into_owned()),
                     baseline: Some(fact),
                     destination_text_identity: Some(manifest::mint_text_identity()),
                     ..base
-                },
-                true,
-                None,
-            ),
+                };
+                if let Some(seen) = opened {
+                    initial.require_proof();
+                    initial.note_approval(seen.clone().lasting());
+                }
+                doc.commit_with(initial, true, None)
+            }
             Init::Source {
                 source,
                 imported,
