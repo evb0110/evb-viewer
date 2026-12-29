@@ -229,7 +229,7 @@ fn a_file_step_runs_off_the_ui_thread_and_every_view_follows(cx: &mut gpui::Test
     held.with_directory_held_for_test(|| {
         cx.update(|_, cx| {
             a.update(cx, |viewer, cx| viewer.history(false, cx));
-            assert!(shared.read(cx).paging);
+            assert!(shared.read(cx).paging());
             b.update(cx, |viewer, cx| {
                 viewer.history(false, cx);
                 assert_eq!(
@@ -243,7 +243,7 @@ fn a_file_step_runs_off_the_ui_thread_and_every_view_follows(cx: &mut gpui::Test
     let steps = |cx: &mut gpui::VisualTestContext| {
         cx.read(|cx| {
             let doc = shared.read(cx);
-            assert!(!doc.paging);
+            assert!(!doc.paging());
             for view in [&a, &b] {
                 let (_, edits) = view.read(cx).edit_snapshot().unwrap();
                 assert_eq!(edits.generation(), doc.edits.as_ref().unwrap().generation());
@@ -2938,7 +2938,7 @@ fn an_open_note_takes_no_text_while_its_pages_are_moving(cx: &mut gpui::TestAppC
     for paging in [true, false] {
         cx.update(|_, cx| {
             shared.update(cx, |doc, cx| {
-                doc.paging = paging;
+                doc.edits.as_mut().unwrap().set_paging(paging);
                 cx.notify();
             });
         });
@@ -5057,7 +5057,8 @@ fn a_chosen_copy_refused_by_a_busy_document_is_told_and_stays_unresolved(
         cx.update(|_, cx| {
             shared.update(cx, |shared, cx| {
                 shared.clear_save_failure(cx);
-                (shared.saving, shared.paging) = (is_saving, !is_saving);
+                shared.saving = is_saving;
+                shared.edits.as_mut().unwrap().set_paging(!is_saving);
             });
             a.update(cx, |viewer, cx| {
                 viewer.editor.feedback_key("");
@@ -5066,7 +5067,8 @@ fn a_chosen_copy_refused_by_a_busy_document_is_told_and_stays_unresolved(
                 assert!(viewer.editor.notice.is_some());
             });
             shared.update(cx, |shared, _| {
-                (shared.saving, shared.paging) = (false, false);
+                shared.saving = false;
+                shared.edits.as_mut().unwrap().set_paging(false);
                 assert!(shared.unresolved_copy);
                 let kind = shared.failed_save.map(|failed| failed.kind);
                 assert_eq!(kind, Some(SaveKind::SaveAs));

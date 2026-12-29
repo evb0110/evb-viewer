@@ -637,15 +637,9 @@ impl Viewer {
                 .as_ref()
                 .is_some_and(|dialog| !matches!(dialog.panel, Panel::Updates { .. }))
                 && !self.waiting_for_password())
-            || self.owner().is_some_and(|shared| {
-                let doc = shared.read(cx);
-                doc.saving
-                    || doc.paging
-                    || doc.correcting
-                    || doc.ocr.active()
-                    || doc.scan.detecting.is_some()
-                    || doc.scan.run.is_some()
-            })
+            || self
+                .owner()
+                .is_some_and(|shared| shared.read(cx).runs_a_job())
             || crate::assistant::runtime::working(&self.tab.id, self, cx);
         if busy {
             RestartState::Busy
@@ -1188,33 +1182,7 @@ impl Viewer {
         {
             return Decision::Prompted;
         }
-        let blocked = if scope == Scope::UpdateRestart {
-            !self.can_restart(cx) || cx.global::<Settings>().saving
-        } else {
-            !update::accepting(cx)
-                || (if leaves_save {
-                    self.editor.busy_non_save()
-                } else {
-                    self.editor.busy()
-                })
-                || self.controls.picker
-                || self.converting()
-                || self.dialog_holds_close(cx)
-                || (self.review_applying(cx)
-                    && self
-                        .shared()
-                        .is_none_or(|s| !s.read(cx).correction_queued()))
-                || cx.global::<Settings>().saving
-                || self.shared().is_some_and(|shared| {
-                    let doc = shared.read(cx);
-                    !survives
-                        && (doc.saving && !leaves_save
-                            || (doc.paging && !doc.paging_queued())
-                            || (doc.correcting && !doc.correction_queued())
-                            || doc.ocr.applying())
-                })
-        };
-        if blocked || !self.finish_image(true, cx) {
+        if self.close_blocked(scope, survives, leaves_save, cx) || !self.finish_image(true, cx) {
             return Decision::Blocked;
         }
         if scope != Scope::UpdateRestart && (scope == Scope::Tab || !self.waiting_for_password()) {
@@ -1266,7 +1234,7 @@ impl Viewer {
                     if !survives {
                         d.cancel_paging(cx);
                     }
-                    d.correcting || (!survives && d.paging)
+                    d.correcting || (!survives && d.paging())
                 });
                 if blocked {
                     return Decision::Blocked;
@@ -1381,28 +1349,32 @@ impl Viewer {
         {
             return false;
         }
+        (scope != Scope::UpdateRestart && self.controls.closing.is_some())
+            || self.close_blocked(scope, survives, false, cx)
+    }
+
+    fn close_blocked(&self, scope: Scope, survives: bool, leaves_save: bool, cx: &App) -> bool {
         if scope == Scope::UpdateRestart {
             !self.can_restart(cx) || cx.global::<Settings>().saving
         } else {
             !update::accepting(cx)
-                || self.editor.busy()
+                || (if leaves_save {
+                    self.editor.busy_non_save()
+                } else {
+                    self.editor.busy()
+                })
                 || self.controls.picker
                 || self.converting()
-                || self.controls.closing.is_some()
                 || self.dialog_holds_close(cx)
                 || (self.review_applying(cx)
                     && self
                         .shared()
                         .is_none_or(|s| !s.read(cx).correction_queued()))
                 || cx.global::<Settings>().saving
-                || self.shared().is_some_and(|shared| {
-                    let doc = shared.read(cx);
-                    !survives
-                        && (doc.saving
-                            || (doc.paging && !doc.paging_queued())
-                            || (doc.correcting && !doc.correction_queued())
-                            || doc.ocr.applying())
-                })
+                || (!survives
+                    && self
+                        .shared()
+                        .is_some_and(|s| s.read(cx).blocks_close(leaves_save)))
         }
     }
 
