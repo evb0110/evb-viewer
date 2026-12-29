@@ -129,13 +129,15 @@ const ENGINE_PANIC: &str = "NATIVE_ENGINE_PANIC";
 const ENGINE_CRASH: &str = "NATIVE_ENGINE_CRASH";
 
 /// Every job an engine is given. One that is missing here is reported without its name.
-const JOBS: [&str; 10] = [
+const JOBS: [&str; 12] = [
     "combine",
     "djvu-read",
     "djvu-to-pdf",
     "image-export",
     "images-to-pdf",
     "ocr",
+    "ocr-pages",
+    "ocr-write",
     "pdf-operation",
     "pdf-structure",
     "scan-convert",

@@ -566,7 +566,7 @@ impl Viewer {
             (Status::Running(_), _) => {
                 // The first one is what Enter does in a window that was only opened to look.
                 targets.push(Act::Hide);
-                if !session.stopping {
+                if session.stoppable() {
                     targets.push(Act::Stop);
                 }
             }
@@ -895,7 +895,7 @@ impl Viewer {
             }
             Act::Stop => {
                 if let Some(document) = self.ocr_document() {
-                    document.update(cx, |document, cx| document.cancel_ocr(cx));
+                    document.update(cx, |document, cx| document.stop_ocr(cx));
                 }
             }
             Act::ExportDocx => {
@@ -1489,9 +1489,9 @@ impl Viewer {
                             .child(t("ocr.keepReading")),
                     );
                     footer_buttons.push(
-                        FooterAction::new(Act::Stop, ButtonKind::Ghost, t("ocr.cancel"))
+                        FooterAction::new(Act::Stop, ButtonKind::Ghost, t("scanCleanup.stop"))
                             .icon("ph:x")
-                            .enabled(!session.stopping),
+                            .enabled(session.stoppable()),
                     );
                 }
             }
@@ -2404,13 +2404,13 @@ impl Viewer {
                     matches!(session.status, Status::Running(Phase::Processing { .. }))
                         && session.estimate.left().is_some();
                 toast.spinning = true;
-                if matches!(session.status, Status::Running(_)) && !session.stopping {
+                if session.stoppable() {
                     let document = document.downgrade();
                     toast = toast.action(ToastAction::new(
                         "ocr-status-cancel",
                         text(cx, "scanCleanup.stop"),
                         move |_, cx| {
-                            let _ = document.update(cx, |document, cx| document.cancel_ocr(cx));
+                            let _ = document.update(cx, |document, cx| document.stop_ocr(cx));
                         },
                     ));
                 }
@@ -2423,8 +2423,12 @@ impl Viewer {
                     && !doc.saving
                     && (*outcome != Outcome::Cancelled || session.saved) =>
             {
-                let (mut title, warn, lines) = session::outcome(outcome, strings);
+                let (mut title, warn, mut lines) = session::outcome(outcome, strings);
                 if session.saved {
+                    if matches!(outcome, Outcome::Applied { outline } if outline.stopped.is_some())
+                    {
+                        lines.insert(0, title);
+                    }
                     title = match outcome {
                         Outcome::Applied { .. } | Outcome::NothingToDo { .. } => {
                             text(cx, "localPdf.savedCopy")

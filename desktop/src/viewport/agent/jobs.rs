@@ -256,6 +256,7 @@ fn ocr_snapshot(
         Status::Running(crate::ocr::run::Phase::Preparing) => ("preparing", 0, 0),
         Status::Running(crate::ocr::run::Phase::Models(_)) => ("models", 0, 0),
         Status::Running(crate::ocr::run::Phase::FinishPicture) => ("waiting", 0, 0),
+        Status::Running(crate::ocr::run::Phase::Stopping) => ("stopping", 0, 0),
         Status::Running(crate::ocr::run::Phase::Validating) => ("validating", 0, 0),
         Status::Applying => ("applying", 0, 0),
         _ => ("idle", 0, 0),
@@ -587,25 +588,44 @@ impl Viewer {
         Ok(Run::Change(wait, commit))
     }
 
-    /// `cancelOcrForAgent`.
-    fn agent_ocr_cancel(&mut self, cx: &mut Context<Self>) -> Value {
+    /// Stops OCR as the reader's Stop does and answers what became of the finished pages.
+    fn agent_ocr_cancel(&mut self, cx: &mut Context<Self>) -> Run {
         let Some(shared) = self.shared().cloned() else {
-            return json!({"ok": false});
+            return Run::Done(json!({"ok": false}));
         };
-        let running = shared.read(cx).ocr.assistant_may_cancel();
-        if running {
-            shared.update(cx, |document, cx| document.cancel_ocr(cx));
-        }
-        let cancel = if running {
-            json!({"canceled": true})
-        } else {
-            json!({"canceled": false, "reason": "not-running"})
+        let ocr = &shared.read(cx).ocr;
+        let Some(run) = ocr.run.clone().filter(|_| ocr.assistant_may_cancel()) else {
+            return Run::Done(json!({
+                "ok": false,
+                "error": strings(cx).text("errors.ocr.cancel"),
+                "cancel": {"canceled": false, "reason": "not-running"},
+                "ocr": self.agent_ocr_snapshot(cx),
+            }));
         };
-        let mut out = json!({"ok": running, "cancel": cancel, "ocr": self.agent_ocr_snapshot(cx)});
-        if !running {
-            out["error"] = strings(cx).text("errors.ocr.cancel").into();
-        }
-        out
+        shared.update(cx, |document, cx| document.stop_ocr(cx));
+        let commit = run.commit.clone();
+        let viewer = cx.entity();
+        let wait = Wait {
+            poll: Box::new(move |cx| {
+                let outcome = run.outcome()?;
+                let stopped = match outcome {
+                    Outcome::Applied { outline } => outline.stopped.as_ref(),
+                    _ => None,
+                };
+                let mut cancel = json!({
+                    "canceled": stopped.is_some() || *outcome == Outcome::Cancelled,
+                    "pagesWithText": stopped.map_or(0, |stopped| stopped.with_text),
+                    "result": ocr_session::outcome(outcome, strings(cx)).0,
+                });
+                if matches!(outcome, Outcome::Applied { .. }) {
+                    cancel["undo"] = "history.undo removes the added text in one step.".into();
+                }
+                let ocr = viewer.read(cx).agent_ocr_snapshot(cx);
+                Some(Ok(json!({"ok": true, "cancel": cancel, "ocr": ocr})))
+            }),
+            timeout: OCR_TIMEOUT,
+        };
+        Run::Change(wait, commit)
     }
 
     /// `captureAgentPageImage`: the page, or a part of it, rendered from the tab's revision at the
@@ -688,7 +708,7 @@ impl Viewer {
             }
             "ocr.status" => done(self.agent_ocr_status(cx)),
             "ocr.start" => self.agent_ocr_start(input, window, cx),
-            "ocr.cancel" => done(self.agent_ocr_cancel(cx)),
+            "ocr.cancel" => Ok(self.agent_ocr_cancel(cx)),
             "document.capture_page_image" => self.agent_capture(input, cx),
             "file.save_as" => Ok(Run::Wait(self.agent_save_wait(
                 Action::Reader(Reader::SaveAs),
@@ -1851,7 +1871,8 @@ mod tests {
                 view.update(cx, |viewer, cx| {
                     match viewer.agent_action("ocr.cancel", &Map::new(), false, window, cx) {
                         Ok(Run::Done(answer)) => answer,
-                        _ => panic!("expected Done"),
+                        Ok(Run::Change(..)) => json!({"ok": true}),
+                        _ => panic!("expected an answer or a run to wait for"),
                     }
                 })
             };

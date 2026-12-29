@@ -23,7 +23,7 @@ if "holdUntilReleased" in options:
         fcntl.flock(gate, fcntl.LOCK_SH)
     if options.get("failAfterGate"):
         sys.exit(3)
-if request["job"]["kind"] == "ocr":
+if request["job"]["kind"] in ("ocr", "ocr-pages"):
     if options.get("selectOnly"):
         print(json.dumps({"type": "result", "result": {"kind": "ocr", "report": {"outcome": "selected"}}}))
         sys.exit(0)
@@ -1131,7 +1131,7 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
     assert_eq!(cx.active_idle_sleep_preventions(), 0);
 
     cx.set_idle_sleep_prevention_delay(Duration::from_secs(60));
-    let (_stop, d, did) = submit("ocr", 4, json!({"pages":{"pageCount": 2}}));
+    let (_stop, d, did) = submit("ocr-pages", 4, json!({"pages":{"pageCount": 2}}));
     cx.run_until_parked();
     assert!(supervisor.cancel(did));
     assert!(matches!(ending(&d).report, Report::Cancelled));

@@ -555,7 +555,9 @@ pub fn job_budget_for(
 
 pub(crate) fn is_background_job(job: &Value) -> bool {
     match job["kind"].as_str() {
-        Some("ocr") => !job["options"]["selectOnly"].as_bool().unwrap_or(false),
+        Some("ocr" | "ocr-pages" | "ocr-write") => {
+            !job["options"]["selectOnly"].as_bool().unwrap_or(false)
+        }
         Some("scan-convert") => {
             job["options"]["preview"].is_null() && job["options"]["calibrate"].is_null()
         }

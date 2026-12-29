@@ -204,7 +204,30 @@ impl Session {
         self.status == Status::Applying
     }
 
-    /// Stops a run before its result is committed; a committed result stays and says so.
+    /// Whether pages are still being read. Later there is nothing left to stop.
+    pub fn stoppable(&self) -> bool {
+        !self.stopping
+            && matches!(
+                self.status,
+                Status::Running(Phase::Preparing | Phase::Models(_) | Phase::Processing { .. })
+            )
+    }
+
+    /// Stops reading. The pages finished until now still join the document.
+    pub fn stop(&mut self) {
+        if !self.stoppable() {
+            return;
+        }
+        match (&self.status, &self.run) {
+            (Status::Running(Phase::Processing { .. }), Some(run)) => {
+                run.handle.finish();
+                self.status = Status::Running(Phase::Stopping);
+            }
+            _ => self.cancel(),
+        }
+    }
+
+    /// Throws a run away before its result is committed; a committed result stays and says so.
     pub fn cancel(&mut self) {
         if self.active()
             && let Some(run) = &self.run
@@ -291,6 +314,7 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
         _ => return (String::new(), None),
     };
     match phase {
+        Phase::Stopping => (strings.text("ocr.stopping").to_owned(), None),
         Phase::FinishPicture => (
             strings.text("errors.annotation.finishPicture").to_owned(),
             None,
@@ -505,12 +529,18 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
                 ));
             }
             lines.dedup();
-            let title = if warn {
-                "ocr.partialComplete"
-            } else {
-                "ocr.complete"
+            let title = match &outline.stopped {
+                Some(stopped) => fill(
+                    strings.text("ocr.stopped"),
+                    &[
+                        ("done", strings.format_uint(u64::from(stopped.with_text))),
+                        ("total", strings.format_uint(u64::from(stopped.total))),
+                    ],
+                ),
+                None if warn => strings.text("ocr.partialComplete").to_owned(),
+                None => strings.text("ocr.complete").to_owned(),
             };
-            (strings.text(title).to_owned(), warn, lines)
+            (title, warn, lines)
         }
         Outcome::NothingToDo { outline } => {
             // `formatOcrNoPagesToProcessDescription`.

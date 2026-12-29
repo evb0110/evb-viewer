@@ -15613,7 +15613,13 @@ fn local_ocr_adoption_finishes_behind_three_held_folder_calls_and_allows_quit(
     let output = crate::jobs::Output::for_test(&store_root);
     std::fs::write(&output.path, crate::whiteboard::build_blank_pdf(1)).unwrap();
     crate::ocr::run::NEXT_WRITTEN.with(|slot| {
-        *slot.borrow_mut() = Some((crate::ocr::run::Candidate { output }, Default::default()));
+        *slot.borrow_mut() = Some((
+            crate::ocr::run::Candidate {
+                output,
+                pages: None,
+            },
+            Default::default(),
+        ));
     });
     cx.update(|cx| {
         shared.update(cx, |doc, cx| {

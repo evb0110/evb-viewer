@@ -264,11 +264,22 @@ pub struct OcrOptions {
     pub select_only: Option<bool>,
 }
 
+/// Writes finished pages of an `ocr-pages` job onto the PDF in `inputs[0]`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OcrWriteOptions {
+    /// The page of that PDF for each `page-N.json` in `inputs[1..]`.
+    pub pages: Vec<u32>,
+    pub supersession_policy: OcrSupersessionPolicy,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum OcrOutcome {
     Written,
+    Recognized,
     Selected,
     NoPagesToProcess,
     NoTextRecognized,
@@ -424,6 +435,11 @@ fn checkpoint_name(page_number: u32) -> String {
 
 /// Runs the S9 searchable-PDF OCR job against `host`.
 pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
+    recognize(host, options, true)
+}
+
+/// Without `writes`, the finished `page-N.json` files are left for an `ocr-write` job.
+pub(crate) fn recognize(host: &impl Host, options: &OcrOptions, writes: bool) -> Result<OcrReport> {
     validate_options(host, options)?;
 
     let mut pdf = OcrPdfSession::open(host)?;
@@ -935,28 +951,33 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
     let recognized_pages = u32::try_from(accepted_pages.len())
         .map_err(|_| invalid_request("Recognized page count exceeds u32 range"))?;
 
-    let (written_page_count, sha256) = write_searchable_pdf(
-        host,
-        &accepted_pages,
-        strip_hidden_mode(supersession_policy),
-        |index| {
-            let page_number = accepted_pages[index];
-            let checkpoint = restore_checkpoint(host, page_number)?
-                .ok_or_else(|| format!("Missing OCR checkpoint for page {page_number}"))?;
-            let layer = checkpoint
-                .layer
-                .ok_or_else(|| format!("Empty OCR checkpoint layer for page {page_number}"))?;
-            Ok(serde_json::to_vec(&layer)?)
-        },
-    )?;
+    let written = if !writes {
+        None
+    } else {
+        Some(write_searchable_pdf(
+            host,
+            &accepted_pages,
+            strip_hidden_mode(supersession_policy),
+            |index| {
+                let page_number = accepted_pages[index];
+                let checkpoint = restore_checkpoint(host, page_number)?
+                    .ok_or_else(|| format!("Missing OCR checkpoint for page {page_number}"))?;
+                layer_bytes(checkpoint)
+            },
+        )?)
+    };
 
     host.progress(requested_pages, requested_pages)?;
 
     let (completion_messages, omitted_count) =
         collect_completion_messages(warnings, errors, &diagnostics);
     Ok(OcrReport {
-        outcome: OcrOutcome::Written,
-        page_count: written_page_count,
+        outcome: if written.is_some() {
+            OcrOutcome::Written
+        } else {
+            OcrOutcome::Recognized
+        },
+        page_count: written.as_ref().map_or(page_count, |(pages, _)| *pages),
         requested_pages,
         recognized_pages,
         no_text_pages: nonzero(outcomes.no_text_pages),
@@ -966,6 +987,81 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         errors: completion_messages,
         diagnostics: diagnostics.items,
         omitted_count,
+        result_sha256: written.map(|(_, sha256)| sha256),
+    })
+}
+
+fn layer_bytes(checkpoint: OcrCheckpoint) -> Result<Vec<u8>> {
+    let layer = checkpoint.layer.ok_or_else(|| {
+        format!(
+            "Empty OCR checkpoint layer for page {}",
+            checkpoint.page_number
+        )
+    })?;
+    Ok(serde_json::to_vec(&layer)?)
+}
+
+/// Runs an `ocr-write` job: recognizes nothing.
+pub fn write(host: &impl Host, options: &OcrWriteOptions) -> Result<OcrReport> {
+    let finished = |index: usize| -> Result<OcrCheckpoint> {
+        let len = host.input_len(index + 1)?;
+        let mut bytes = vec![0; usize::try_from(len)?];
+        host.read_at(index + 1, 0, &mut bytes)?;
+        read_checkpoint(&bytes).ok_or_else(|| {
+            invalid_request(format!("Unreadable finished page at input {}", index + 1))
+        })
+    };
+    let requested_pages = u32::try_from(options.pages.len())?;
+    host.progress(0, requested_pages)?;
+    let mut diagnostics = MessageCollector::<OcrDiagnostic>::default();
+    let mut outcomes = PageOutcomes::default();
+    let mut with_text = Vec::new();
+    for (index, &page) in options.pages.iter().enumerate() {
+        let checkpoint = finished(index)?;
+        diagnostics.extend(checkpoint.diagnostics.into_iter().map(|d| OcrDiagnostic {
+            page_number: Some(page),
+            ..d
+        }));
+        if checkpoint.layer.is_some() {
+            with_text.push(index);
+        } else {
+            outcomes.no_text_pages += 1;
+        }
+    }
+    let pages: Vec<u32> = with_text
+        .iter()
+        .map(|&index| options.pages[index])
+        .collect();
+    if pages.is_empty() {
+        return Ok(build_empty_report(
+            0,
+            requested_pages,
+            true,
+            outcomes,
+            MessageCollector::default(),
+            MessageCollector::default(),
+            diagnostics,
+        ));
+    }
+    let (page_count, sha256) = write_searchable_pdf(
+        host,
+        &pages,
+        strip_hidden_mode(options.supersession_policy.into()),
+        |index| layer_bytes(finished(with_text[index])?),
+    )?;
+    host.progress(requested_pages, requested_pages)?;
+    Ok(OcrReport {
+        outcome: OcrOutcome::Written,
+        page_count,
+        requested_pages,
+        recognized_pages: u32::try_from(pages.len())?,
+        no_text_pages: nonzero(outcomes.no_text_pages),
+        kept_pages: None,
+        needed_models: Vec::new(),
+        optional_models: Vec::new(),
+        errors: Vec::new(),
+        omitted_count: u32::try_from(diagnostics.omitted).unwrap_or(u32::MAX),
+        diagnostics: diagnostics.items,
         result_sha256: Some(sha256),
     })
 }
@@ -1452,16 +1548,13 @@ fn restore_checkpoint(host: &impl Host, page_number: u32) -> Result<Option<OcrCh
     let Some(bytes) = host.scratch(&checkpoint_name(page_number))? else {
         return Ok(None);
     };
-    let Ok(checkpoint) = serde_json::from_slice::<OcrCheckpoint>(&bytes) else {
-        return Ok(None);
-    };
-    if checkpoint.version != CHECKPOINT_VERSION
-        || checkpoint.recognizer != evb_ocr::REVISION
-        || checkpoint.page_number != page_number
-    {
-        return Ok(None);
-    }
-    Ok(Some(checkpoint))
+    Ok(read_checkpoint(&bytes).filter(|checkpoint| checkpoint.page_number == page_number))
+}
+
+fn read_checkpoint(bytes: &[u8]) -> Option<OcrCheckpoint> {
+    serde_json::from_slice::<OcrCheckpoint>(bytes)
+        .ok()
+        .filter(|c| c.version == CHECKPOINT_VERSION && c.recognizer == evb_ocr::REVISION)
 }
 
 fn order_pages_by_recipe(pages: Vec<PolicyPageRequest>) -> Vec<PolicyPageRequest> {

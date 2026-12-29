@@ -905,6 +905,8 @@ export default {
         start: 'Start OCR',
         keepReading: 'You can close this and keep reading or adding notes.',
         cancel: 'Cancel OCR',
+        stopping: 'Stopping. Adding the finished pages…',
+        stopped: 'Text added to {done} of {total} pages',
         recognizing: 'Recognizing text',
         pageCount: '{completed} of {total}',
         willSave: 'Will be saved to {name}',

@@ -115,7 +115,7 @@ fn row_icon(kind: ProcessKind) -> &'static str {
 /// The row, its title and whether `End` may stop it.
 fn classify_job(kind: &str) -> (ProcessKind, &'static str, bool) {
     match kind {
-        "ocr" => (ProcessKind::OcrJob, "taskManager.jobOcr", true),
+        "ocr" | "ocr-pages" | "ocr-write" => (ProcessKind::OcrJob, "taskManager.jobOcr", true),
         "scan-detect" | "scan-convert" => (
             ProcessKind::ScanCleanupJob,
             "taskManager.jobScanCleanup",

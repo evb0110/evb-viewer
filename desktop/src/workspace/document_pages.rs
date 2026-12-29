@@ -1401,7 +1401,13 @@ mod draft_receipts {
         let path = output.path.clone();
         std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
         run::NEXT_WRITTEN.with(|slot| {
-            *slot.borrow_mut() = Some((run::Candidate { output }, Default::default()))
+            *slot.borrow_mut() = Some((
+                run::Candidate {
+                    output,
+                    pages: None,
+                },
+                Default::default(),
+            ))
         });
         let run = cx.update(|cx| {
             shared.update(cx, |doc, cx| {
@@ -1461,7 +1467,13 @@ mod draft_receipts {
         let path = output.path.clone();
         fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
         run::NEXT_WRITTEN.with(|slot| {
-            *slot.borrow_mut() = Some((run::Candidate { output }, Default::default()))
+            *slot.borrow_mut() = Some((
+                run::Candidate {
+                    output,
+                    pages: None,
+                },
+                Default::default(),
+            ))
         });
         let run = cx.update(|cx| {
             shared.update(cx, |doc, cx| {
@@ -1765,7 +1777,13 @@ mod draft_receipts {
         let path = output.path.clone();
         std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
         run::NEXT_WRITTEN.with(|slot| {
-            *slot.borrow_mut() = Some((run::Candidate { output }, Default::default()))
+            *slot.borrow_mut() = Some((
+                run::Candidate {
+                    output,
+                    pages: None,
+                },
+                Default::default(),
+            ))
         });
         let (run, lease) = cx.update(|cx| {
             shared.update(cx, |doc, cx| {

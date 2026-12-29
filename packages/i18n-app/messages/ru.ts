@@ -930,6 +930,8 @@ export default {
         start: 'Запустить OCR',
         keepReading: 'Можно закрыть это окно и продолжать читать и добавлять заметки.',
         cancel: 'Отменить OCR',
+        stopping: 'Остановка. Добавляются готовые страницы…',
+        stopped: 'Текст добавлен на страницы: {done} из {total}',
         recognizing: 'Распознавание текста',
         pageCount: '{completed} из {total}',
         willSave: 'Будет сохранено в {name}',

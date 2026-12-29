@@ -539,7 +539,8 @@ export const AGENT_CAPABILITY_TEMPLATES = [
         id: 'ocr.cancel',
         domain: 'ocr',
         title: 'Cancel OCR',
-        summary: 'Cancel the currently running OCR job for the target document when one is active.',
+        summary:
+            'Stop the OCR job running for the target document. Text of the pages finished so far is added as one change; the answer says how many, and history.undo removes it.',
         risk: 'write',
         inputSchema: EMPTY_INPUT_SCHEMA,
         outputSchema: OBJECT_OUTPUT_SCHEMA,
