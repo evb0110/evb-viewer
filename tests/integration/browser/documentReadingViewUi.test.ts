@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
-import { PDFDocument, PDFName, type PDFRawStream } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, type PDFRawStream } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
 import {
@@ -2551,3 +2551,133 @@ it(
         }
     },
 );
+
+it('navigates case-sensitive lowercase vs uppercase Roman, offset, and prefixed page labels without clipping or width jitter', async () => {
+    const buildLabelPdf = async (
+        pageCount: number,
+        ranges: Array<{ start: number; style: 'D' | 'R' | 'r'; prefix?: string; first: number }>,
+    ) => {
+        const pdf = await PDFDocument.create();
+        const font = await pdf.embedFont(StandardFonts.Helvetica);
+        for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
+            pdf.addPage([612, 792]).drawText(`Page ${String(pageNumber)} sample text`, { x: 48, y: 720, font, size: 18 });
+        }
+        const nums = ranges.flatMap((range) => [
+            range.start,
+            pdf.context.obj({
+                S: PDFName.of(range.style),
+                ...(range.prefix ? { P: PDFString.of(range.prefix) } : {}),
+                St: PDFNumber.of(range.first),
+            }),
+        ]);
+        pdf.catalog.set(PDFName.of('PageLabels'), pdf.context.register(pdf.context.obj({ Nums: nums })));
+        return Buffer.from(await pdf.save());
+    };
+
+    const readFieldGeometry = (page: Awaited<ReturnType<typeof lifecycle.browser.newPage>>) =>
+        page.evaluate(() => {
+            const display = document.querySelector<HTMLElement>('#editor-global-toolbar-host .page-controls-display');
+            if (!display) {
+                throw new Error('Missing .page-controls-display in active toolbar');
+            }
+            const displayRect = display.getBoundingClientRect();
+            const primary = display.querySelector<HTMLElement>('.page-controls-current-primary');
+            const secondary = display.querySelector<HTMLElement>('.page-controls-current-secondary');
+            const current = display.querySelector<HTMLElement>('.page-controls-current');
+            const total = display.querySelector<HTMLElement>('.page-controls-total');
+            const clippedParts: string[] = [];
+            for (const [name, element] of [
+                ['display', display],
+                ['current', current],
+                ['primary', primary],
+                ['secondary', secondary],
+                ['total', total],
+            ] as const) {
+                if (!element) {
+                    continue;
+                }
+                const rect = element.getBoundingClientRect();
+                const style = getComputedStyle(element);
+                if (element.scrollWidth > element.clientWidth + 1) {
+                    clippedParts.push(`${name}:scroll(${element.scrollWidth}>${element.clientWidth})`);
+                }
+                if (name !== 'display' && (rect.left < displayRect.left - 1 || rect.right > displayRect.right + 1)) {
+                    clippedParts.push(`${name}:bounds`);
+                }
+                if (style.textOverflow === 'ellipsis' && style.overflowX === 'hidden') {
+                    clippedParts.push(`${name}:ellipsis`);
+                }
+            }
+            return {
+                displayWidth: displayRect.width,
+                primaryText: primary?.textContent?.trim() ?? '',
+                secondaryText: secondary?.textContent?.trim() ?? '',
+                totalText: total?.textContent?.trim() ?? '',
+                clippedParts,
+            };
+        });
+
+    const enterLabel = async (page: Awaited<ReturnType<typeof lifecycle.browser.newPage>>, value: string) => {
+        await page.locator('#editor-global-toolbar-host .page-controls-display:not([disabled])').click();
+        const input = page.locator('#editor-global-toolbar-host .page-controls-inline-input');
+        await input.waitFor({ state: 'visible' });
+        await input.fill(value);
+        await input.press('Enter');
+    };
+
+    const caseSensitivePdf = await buildLabelPdf(20, [
+        { start: 0, style: 'R', first: 1 },
+        { start: 10, style: 'r', first: 1 },
+    ]);
+    const prefixedPdf = await buildLabelPdf(20, [{ start: 0, style: 'D', prefix: 'Appendix-', first: 100 }]);
+
+    const context = await lifecycle.browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    const problems = collectConsoleProblems(page);
+    try {
+        await openPdfFromChooser(page, { name: 'page-label-case.pdf', mimeType: 'application/pdf', buffer: caseSensitivePdf });
+        await settleActiveOpen(page);
+        // Page 4 is uppercase "IV"; page 14 is lowercase "iv". Typing "iv" must land on page 14.
+        await enterLabel(page, 'iv');
+        await expect.poll(async () => (await readFieldGeometry(page)).primaryText).toBe('iv');
+        const romanMetrics = await readFieldGeometry(page);
+        expect(romanMetrics.secondaryText).toBe('(14)');
+        expect(romanMetrics.totalText).toBe('20');
+        expect(romanMetrics.clippedParts).toEqual([]);
+        await expect.poll(() => page.locator('.page_container[data-page="14"] .text-layer').innerText()).toContain('Page 14 sample text');
+
+        await enterLabel(page, 'IV');
+        await expect.poll(async () => (await readFieldGeometry(page)).primaryText).toBe('IV');
+        const upperMetrics = await readFieldGeometry(page);
+        expect(upperMetrics.secondaryText).toBe('(4)');
+        expect(Math.abs(upperMetrics.displayWidth - romanMetrics.displayWidth)).toBeLessThanOrEqual(1);
+
+        await page.locator('#editor-global-toolbar-host .page-controls-display:not([disabled])').click();
+        await page.locator('#editor-global-toolbar-host .page-controls-inline-input').waitFor({ state: 'visible' });
+        const editingWidth = await page
+            .locator('#editor-global-toolbar-host .page-controls-display.is-editing')
+            .evaluate((node) => node.getBoundingClientRect().width);
+        expect(Math.abs(editingWidth - upperMetrics.displayWidth)).toBeLessThanOrEqual(1);
+        await page.keyboard.press('Escape');
+
+        const prefixedPage = await context.newPage();
+        try {
+            await openPdfFromChooser(prefixedPage, { name: 'page-label-prefixed.pdf', mimeType: 'application/pdf', buffer: prefixedPdf });
+            await settleActiveOpen(prefixedPage);
+            await enterLabel(prefixedPage, 'Appendix-119');
+            await expect.poll(async () => (await readFieldGeometry(prefixedPage)).primaryText).toBe('Appendix-119');
+            const prefixedMetrics = await readFieldGeometry(prefixedPage);
+            expect(prefixedMetrics.secondaryText).toBe('(20)');
+            expect(prefixedMetrics.totalText).toBe('20');
+            expect(prefixedMetrics.clippedParts).toEqual([]);
+            await expect
+                .poll(() => prefixedPage.locator('.page_container[data-page="20"] .text-layer').innerText())
+                .toContain('Page 20 sample text');
+        } finally {
+            await prefixedPage.close();
+        }
+        expect(problems).toEqual([]);
+    } finally {
+        await context.close();
+    }
+});

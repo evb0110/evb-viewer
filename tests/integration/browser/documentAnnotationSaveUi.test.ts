@@ -5,10 +5,13 @@ import { PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString, Stand
 import { freeTextAppearanceFixture } from '@tests/helpers/freeTextAppearanceFixture';
 import { describe, expect, it } from 'vitest';
 import {
+    addNote,
+    noteTexts,
     openPdfFromChooser,
     readDownloadBytes,
     readRecoveries,
     lifecycle,
+    settleActiveOpen,
     waitForOpenFileReady,
     collectConsoleProblems,
 } from './documentLifecycleTestHelpers';
@@ -320,6 +323,180 @@ describe('browser document lifecycle UI', () => {
             );
             await context.close();
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
+        }
+    });
+
+    it('preserves notes, drawn ink, and cross-page replies across Save As and reopen', async () => {
+        const pdf = await PDFDocument.load(readFileSync(resolve('tests/fixtures/electron/reader-highlight-replies.pdf')));
+        const firstPage = pdf.getPage(0);
+        const annots = firstPage.node.lookup(PDFName.of('Annots'), PDFArray).asArray();
+        const replyRef = annots.find(
+            (ref) =>
+                pdf.context.lookup(ref, PDFDict).lookupMaybe(PDFName.of('Contents'), PDFString)?.decodeText() ===
+                'Reader reply on highlight',
+        )!;
+        const secondPage = pdf.addPage([612, 792]);
+        firstPage.node.set(PDFName.of('Annots'), pdf.context.obj(annots.filter((ref) => ref !== replyRef)));
+        secondPage.node.set(PDFName.of('Annots'), pdf.context.obj([replyRef]));
+        pdf.context.lookup(replyRef, PDFDict).set(PDFName.of('P'), secondPage.ref);
+        const statusRef = pdf.context.register(
+            pdf.context.obj({
+                Type: 'Annot',
+                Subtype: 'Text',
+                IRT: pdf.context.lookup(replyRef, PDFDict).get(PDFName.of('IRT'))!,
+                P: firstPage.ref,
+                Rect: [100, 100, 120, 120],
+                Contents: PDFString.of(''),
+                T: PDFString.of('Status reviewer'),
+                State: PDFString.of('Accepted'),
+                StateModel: PDFString.of('Review'),
+            }),
+        );
+        firstPage.node.lookup(PDFName.of('Annots'), PDFArray).push(statusRef);
+        const source = Buffer.from(await pdf.save({ useObjectStreams: false }));
+
+        const context = await lifecycle.browser.newContext({ viewport: { width: 1280, height: 800 } });
+        const page = await context.newPage();
+        const problems = collectConsoleProblems(page);
+        let reopened: Awaited<ReturnType<typeof context.newPage>> | undefined;
+        try {
+            await openPdfFromChooser(page, {
+                name: 'notes-ink-replies.pdf',
+                mimeType: 'application/pdf',
+                buffer: source,
+            });
+            await settleActiveOpen(page);
+            await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+            await page.getByRole('tab', { name: /Annotations/u }).click();
+            const replyLocator = page.locator('[data-testid="annotation-note-reply"]');
+            await expect.poll(() => replyLocator.count()).toBe(3);
+            const initialReplies = await replyLocator.allTextContents();
+            expect(initialReplies.join('\n')).toContain('Reader reply on highlight');
+            expect(initialReplies.join('\n')).toContain('Reader reply on square');
+            expect(initialReplies.join('\n')).toContain('Accepted');
+
+            const noteText = 'Saved note with ink and replies';
+            await addNote(page, noteText, { x: 160, y: 260 });
+
+            const shapes = page.locator('.page_container[data-page="1"] [data-annotation-kind="shape"]');
+            const shapesBeforeDraw = await shapes.count();
+            await page.locator('.notes-panel [data-tool="draw"]').click();
+            const pageBox = (await page.locator('.page_container--rendered[data-page="1"]').first().boundingBox())!;
+            await page.mouse.move(pageBox.x + 120, pageBox.y + 380);
+            await page.mouse.down();
+            await page.mouse.move(pageBox.x + 220, pageBox.y + 420, { steps: 6 });
+            await page.mouse.move(pageBox.x + 280, pageBox.y + 390, { steps: 6 });
+            await page.mouse.up();
+            await expect.poll(() => shapes.count()).toBe(shapesBeforeDraw + 1);
+
+            await page.locator('#editor-global-toolbar-host button[aria-label^="Undo"]:not([disabled])').first().click();
+            await expect.poll(() => shapes.count()).toBe(shapesBeforeDraw);
+            await page.locator('#editor-global-toolbar-host button[aria-label^="Redo"]:not([disabled])').first().click();
+            await expect.poll(() => shapes.count()).toBe(shapesBeforeDraw + 1);
+
+            await page.getByRole('button', { name: 'Save options', exact: true }).click();
+            const [download] = await Promise.all([
+                page.waitForEvent('download'),
+                page.getByRole('menuitem', { name: /^Save As/u }).click(),
+            ]);
+            const savedBytes = await readDownloadBytes(download);
+            const saved = await PDFDocument.load(savedBytes);
+            expect(saved.getPageCount()).toBe(2);
+            expect(noteTexts(saved, '/Text')).toContain(noteText);
+            const page1Dicts = saved
+                .getPage(0)
+                .node.lookup(PDFName.of('Annots'), PDFArray)
+                .asArray()
+                .map((ref) => saved.context.lookup(ref, PDFDict));
+            const inkAnnot = page1Dicts.find((dict) => dict.lookupMaybe(PDFName.of('Subtype'), PDFName)?.asString() === '/Ink');
+            expect(inkAnnot?.lookupMaybe(PDFName.of('InkList'), PDFArray)?.size() ?? 0).toBeGreaterThan(0);
+            expect(page1Dicts.some((dict) => dict.lookupMaybe(PDFName.of('State'), PDFString)?.decodeText() === 'Accepted')).toBe(true);
+            const page2Dicts = saved
+                .getPage(1)
+                .node.lookup(PDFName.of('Annots'), PDFArray)
+                .asArray()
+                .map((ref) => saved.context.lookup(ref, PDFDict));
+            expect(
+                page2Dicts.some(
+                    (dict) =>
+                        dict.has(PDFName.of('IRT')) &&
+                        dict.lookupMaybe(PDFName.of('Contents'), PDFString, PDFHexString)?.decodeText() === 'Reader reply on highlight',
+                ),
+            ).toBe(true);
+
+            reopened = await context.newPage();
+            await openPdfFromChooser(reopened, {
+                name: 'notes-ink-replies-reopened.pdf',
+                mimeType: 'application/pdf',
+                buffer: savedBytes,
+            });
+            await settleActiveOpen(reopened);
+            await reopened.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+            await reopened.getByRole('tab', { name: /Annotations/u }).click();
+            await expect.poll(() => reopened!.locator('[data-testid="annotation-note-reply"]').count()).toBe(3);
+            const reopenedText = await reopened.locator('.notes-panel').innerText();
+            expect(reopenedText).toContain(noteText);
+            expect(reopenedText).toContain('Reader reply on highlight');
+            expect(reopenedText).toContain('Reader reply on square');
+            expect(reopenedText).toContain('Accepted');
+            expect(problems).toEqual([]);
+        } finally {
+            await reopened?.close();
+            await context.close();
+        }
+    });
+
+    it('opens an encrypted PDF with password, saves a password-free edited copy, and reopens without a password', async () => {
+        const encryptedBytes = Buffer.from(
+            readFileSync(resolve('tests/fixtures/electron/password-protected.pdf.b64'), 'utf8').trim(),
+            'base64',
+        );
+        const context = await lifecycle.browser.newContext({ viewport: { width: 1280, height: 800 } });
+        const page = await context.newPage();
+        const problems = collectConsoleProblems(page);
+        let reopened: Awaited<ReturnType<typeof context.newPage>> | undefined;
+        try {
+            await openPdfFromChooser(page, {
+                name: 'encrypted-input.pdf',
+                mimeType: 'application/pdf',
+                buffer: encryptedBytes,
+            });
+            const passwordInput = page.locator('[role="dialog"] input[type="password"]');
+            await passwordInput.waitFor({ state: 'visible', timeout: 30_000 });
+            await passwordInput.fill('frame-secret');
+            await passwordInput.press('Enter');
+            await settleActiveOpen(page);
+            await page.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
+
+            const noteText = 'Note saved on decrypted PDF';
+            await addNote(page, noteText, { x: 180, y: 200 });
+
+            await page.getByRole('button', { name: 'Save options', exact: true }).click();
+            await page.getByRole('menuitem', { name: /^Save As/u }).click();
+            const continueButton = page.locator('[data-testid="unencrypted-save-continue"]');
+            await continueButton.waitFor({ state: 'visible', timeout: 15_000 });
+            const [download] = await Promise.all([page.waitForEvent('download'), continueButton.click()]);
+            const savedBytes = await readDownloadBytes(download);
+            const saved = await PDFDocument.load(savedBytes);
+            expect(saved.getPageCount()).toBeGreaterThanOrEqual(1);
+            expect(noteTexts(saved, '/Text')).toContain(noteText);
+
+            reopened = await context.newPage();
+            await openPdfFromChooser(reopened, {
+                name: 'decrypted-output.pdf',
+                mimeType: 'application/pdf',
+                buffer: savedBytes,
+            });
+            await settleActiveOpen(reopened);
+            await reopened.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
+            expect(await reopened.locator('input[type="password"]').count()).toBe(0);
+            await reopened.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+            await reopened.getByRole('tab', { name: /Annotations/u }).click();
+            await expect.poll(() => reopened!.locator('.notes-panel').innerText()).toContain(noteText);
+            expect(problems).toEqual([]);
+        } finally {
+            await reopened?.close();
+            await context.close();
         }
     });
 });
