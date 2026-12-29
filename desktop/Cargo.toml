@@ -151,8 +151,9 @@ print_stderr = "deny"
 [profile.dev]
 debug = "line-tables-only"
 
-# Keep full-size file and recovery fixtures affordable in the test harness.
-[profile.test.package.sha2]
+# Speed up full-size recovery tests. The test profile inherits this so building
+# examples first does not compile a second copy of sha2 and its dependents.
+[profile.dev.package.sha2]
 opt-level = 2
 
 [profile.release]
