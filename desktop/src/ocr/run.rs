@@ -197,7 +197,7 @@ impl Candidate {
 }
 
 pub enum Finish {
-    Written(Candidate, Outline),
+    Written(Box<Candidate>, Outline),
     /// Every requested page kept its own text.
     NothingToDo(Outline),
     /// The engine read no words, failed, or a step refused; `code` names it for the interface.
@@ -359,7 +359,10 @@ pub fn start(
     #[cfg(test)]
     if let Some((candidate, outline)) = NEXT_WRITTEN.with(|slot| slot.borrow_mut().take()) {
         // Deliver the scripted reply before GPUI polls the receiver.
-        events(Event::Finished(Finish::Written(candidate, outline)));
+        events(Event::Finished(Finish::Written(
+            Box::new(candidate),
+            outline,
+        )));
         return Ok(handle);
     }
     thread::Builder::new()
@@ -629,10 +632,10 @@ fn recognize(
     drill::delay_at("ocr-validation");
     match validate(input, &output.path, &report, handle) {
         Some(()) if !handle.cancelled() => Finish::Written(
-            Candidate {
+            Box::new(Candidate {
                 output,
                 pages: Some(pages),
-            },
+            }),
             outline,
         ),
         _ if handle.cancelled() => Finish::Cancelled,

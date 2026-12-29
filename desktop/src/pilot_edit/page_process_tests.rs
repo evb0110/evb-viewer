@@ -7913,7 +7913,7 @@ if job["kind"] == "ocr-pages":
             text = {"bbox": box, "direction": "ltr", "words": [word]}
             layer = {"rasterWidthPx": 300, "rasterHeightPx": 200, "blocks": [{"lines": [text]}]}
             with open(path + ".part", "w") as f:
-                json.dump({"version": 1, "recognizer": REVISION, "pageNumber": page, "text": "", "layer": layer}, f)
+                json.dump({"version": 1, "recognizer": 0, "pageNumber": page, "text": "", "layer": layer}, f)
             os.rename(path + ".part", path)
             with open(os.path.join(here, "read"), "a") as f:
                 f.write("%d " % page)
@@ -7936,18 +7936,8 @@ impl Recognizer {
     fn new() -> Self {
         let folder = tempfile::tempdir().unwrap();
         let script = folder.path().join("recognizer");
-        let revision = include_str!("../../../native/evb-ocr/src/lib.rs")
-            .split_once("pub const REVISION: u32 = ")
-            .and_then(|(_, rest)| rest.split_once(';'))
-            .unwrap()
-            .0;
         let engine = serde_json::to_string(&engine::engine_path().unwrap()).unwrap();
-        crate::test_exec::write_script(
-            &script,
-            &RECOGNIZER
-                .replace("REVISION", revision)
-                .replace("ENGINE", &engine),
-        );
+        crate::test_exec::write_script(&script, &RECOGNIZER.replace("ENGINE", &engine));
         Self {
             supervisor: crate::jobs::Supervisor::new(crate::jobs::Config {
                 engine: script,

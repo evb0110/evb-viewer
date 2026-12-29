@@ -1001,7 +1001,8 @@ fn layer_bytes(checkpoint: OcrCheckpoint) -> Result<Vec<u8>> {
     Ok(serde_json::to_vec(&layer)?)
 }
 
-/// Runs an `ocr-write` job: recognizes nothing.
+/// Runs an `ocr-write` job: recognizes nothing. Only pages that this engine build read come here:
+/// the host keeps no others for it.
 pub fn write(host: &impl Host, options: &OcrWriteOptions) -> Result<OcrReport> {
     let finished = |index: usize| -> Result<OcrCheckpoint> {
         let len = host.input_len(index + 1)?;
@@ -1548,13 +1549,14 @@ fn restore_checkpoint(host: &impl Host, page_number: u32) -> Result<Option<OcrCh
     let Some(bytes) = host.scratch(&checkpoint_name(page_number))? else {
         return Ok(None);
     };
-    Ok(read_checkpoint(&bytes).filter(|checkpoint| checkpoint.page_number == page_number))
+    Ok(read_checkpoint(&bytes)
+        .filter(|c| c.recognizer == evb_ocr::REVISION && c.page_number == page_number))
 }
 
 fn read_checkpoint(bytes: &[u8]) -> Option<OcrCheckpoint> {
     serde_json::from_slice::<OcrCheckpoint>(bytes)
         .ok()
-        .filter(|c| c.version == CHECKPOINT_VERSION && c.recognizer == evb_ocr::REVISION)
+        .filter(|c| c.version == CHECKPOINT_VERSION)
 }
 
 fn order_pages_by_recipe(pages: Vec<PolicyPageRequest>) -> Vec<PolicyPageRequest> {
