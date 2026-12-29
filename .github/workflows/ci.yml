@@ -24,7 +24,7 @@ on:
     # commits it cannot release from.
   schedule:
     # Daily full cross-product run on main (ignores DESKTOP_FOCUS): verifies
-    # Android Build + AOSP E2E, Electron E2E, Browser Integration, Scan Cleanup
+    # Android Build + AOSP E2E, Browser Integration, Scan Cleanup
     # Oracles, Windows Atomic PDF Replacement, WASM, Rust, and Desktop Native.
     - cron: '15 3 * * *'
   workflow_dispatch:
@@ -34,7 +34,7 @@ on:
 #   lanes and Linux engine tests for the changed paths (PRs also run a Windows
 #   cargo check). The `full-ci` label asks for the complete set;
 # - on schedule (daily) and workflow_dispatch (Stable candidate), it requires
-#   the complete cross-OS set (macOS, Windows, Windows engine, Electron, browser,
+#   the complete cross-OS set (macOS, Windows, Windows engine, browser,
 #   Android). The gate refuses a reduced set there.
 
 permissions:
@@ -1631,11 +1631,10 @@ jobs:
           target: x86_64-pc-windows-msvc
           profile: release
 
-  # The one desktop production build of a run: the strict build, held to the
-  # warning allowlist, of the renderer the packaged app loads, the Nitro server
-  # for Browser Integration UI shards, the Electron bundle, and the Linux native
-  # tools. Electron E2E shards, Browser Integration UI shards, native PDF
-  # integration, and scan-cleanup oracles all download and unpack it.
+  # The one web production build of a run: the strict build, held to the warning
+  # allowlist, the Nitro server for Browser Integration UI shards, and the Linux
+  # native tools. Browser Integration UI shards, native PDF integration, and
+  # scan-cleanup oracles all download and unpack it.
   strict_build:
     name: Strict Build
     if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && (needs.changed_areas.outputs.reused_baseline_run_id != '' || needs.changed_areas.outputs.wasm_cache_hit == 'true'))) && (needs.build_native_linux.result == 'success' || (needs.build_native_linux.result == 'skipped' && needs.changed_areas.outputs.native_cache_hit == 'true')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') }}
