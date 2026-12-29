@@ -157,13 +157,14 @@ pub(crate) struct ChoiceRow {
 
 /// Keep the choices stable while a close question is on screen.
 enum CloseSave {
+    Recognition,
     Current,
     Copy { original: Option<PathBuf> },
 }
 
 impl CloseSave {
     fn discard_row(&self, changes: &Changes) -> usize {
-        if changes.without_save() {
+        if matches!(self, Self::Recognition) || changes.without_save() {
             1
         } else if matches!(self, Self::Copy { original: Some(_) }) {
             3
@@ -188,7 +189,7 @@ enum Panel {
     },
     /// A12 (M20): OCR of the document.
     Ocr(Box<ocr::OcrDialog>),
-    /// A page change or a Save would waste the OCR that runs.
+    /// A page change would waste the OCR that runs.
     StopOcr(stop_ocr::StopOcrDialog),
     /// A03 (M18): crop margins and the pages they apply to.
     Crop(crop::CropDialog),
@@ -1119,6 +1120,7 @@ impl Viewer {
                 .shared()
                 .is_some_and(|shared| shared.read(cx).save_failed()),
             save_needs_name: !kept && self.save_picks_a_file(cx),
+            recognizing: self.shared().is_some_and(|s| s.read(cx).ocr.active()),
             exporting_docx: self.exporting_docx(),
             target_pages: self.rail.selection.pages.len(),
             total_pages: self.pages().len(),
@@ -1266,7 +1268,9 @@ impl Viewer {
         }
         self.show_panel(
             Panel::ConfirmClose {
-                save: if unresolved {
+                save: if !survives && self.shared().is_some_and(|s| s.read(cx).ocr_save.is_some()) {
+                    CloseSave::Recognition
+                } else if unresolved {
                     CloseSave::Copy {
                         original: self.file(cx),
                     }
@@ -2000,7 +2004,7 @@ impl Viewer {
                 Panel::Ocr(_) => self.acknowledge_ocr(cx),
                 Panel::Password(_) => self.password_cancelled(cx),
                 Panel::Unprotected(notice) => self.unprotected_cancelled(notice, window, cx),
-                Panel::StopOcr(question) => self.stop_ocr_cancelled(question, cx),
+                Panel::StopOcr(question) => self.stop_ocr_cancelled(question),
                 Panel::Optimize(ref optimize) if optimize.running() => {
                     self.controls.parked.optimize = Some(dialog);
                 }
@@ -3247,9 +3251,12 @@ impl Viewer {
             } => {
                 let current = self.next_document == *target;
                 let close = save.discard_row(changes);
-                if (1..close).contains(&index) && current {
+                if current
+                    && ((1..close).contains(&index)
+                        || (index == 1 && matches!(save, CloseSave::Recognition)))
+                {
                     let saving = match save {
-                        CloseSave::Current => protected::Saving::Save,
+                        CloseSave::Current | CloseSave::Recognition => protected::Saving::Save,
                         CloseSave::Copy {
                             original: Some(path),
                         } if index == 2 => protected::Saving::Original(path.clone()),

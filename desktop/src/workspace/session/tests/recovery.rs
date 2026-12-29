@@ -1176,7 +1176,7 @@ fn wait_until_kept_beside_save(
 /// button does the same, and so does a second Quit when the first one waits for the Save the reader chose.
 #[gpui::test]
 fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
-    use crate::workspace::{close::Scope, document::FailedSave};
+    use crate::workspace::{close::Scope, document::SaveIntent};
     for (case, point, closing) in [
         ("proof", "whole-read", None),
         ("early", "s2a-committed", None),
@@ -1210,7 +1210,7 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
             crate::store::ROOM.set(None);
             crate::store::fsio::NO_CLONE.set(false);
         }
-        let intent = FailedSave::SaveAs {
+        let intent = SaveIntent::SaveAs {
             path: root.join("Copy.pdf"),
             fact: None,
         };
@@ -1306,7 +1306,7 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
 /// quit takes the new words along, or, if they cannot be written, stays and says so.
 #[gpui::test]
 fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppContext) {
-    use crate::{application::shutdown::QuitPreserve, workspace::document::FailedSave};
+    use crate::{application::shutdown::QuitPreserve, workspace::document::SaveIntent};
     for (case, is_kept) in [
         ("written", true),
         ("hangs", true),
@@ -1326,7 +1326,7 @@ fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppConte
             shared
         });
         disk.settle(cx);
-        let intent = FailedSave::SaveAs {
+        let intent = SaveIntent::SaveAs {
             path: root.join("Copy.pdf"),
             fact: None,
         };
@@ -1436,7 +1436,7 @@ fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppConte
 fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut TestAppContext) {
     use crate::{
         history::annotations::{Entity, Identity, Kind},
-        workspace::document::FailedSave,
+        workspace::document::SaveIntent,
     };
     cx.executor().allow_parking();
     let root = crate::store::testing::scratch("long-save-honest-notice");
@@ -1456,7 +1456,7 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
     let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
     // Begin Save, then type a newer note before the Save worker acquires the directory, so
     // `DuringSave` has no place or receipt yet when the 10-second notice appears.
-    let intent = FailedSave::SaveAs {
+    let intent = SaveIntent::SaveAs {
         path: root.join("Copy.pdf"),
         fact: None,
     };
@@ -2120,7 +2120,7 @@ fn reviewed_book(
     if save {
         let ticket = cx.update(|cx| {
             shared.update(cx, |doc, cx| {
-                doc.begin_save(document::FailedSave::Save, &revision, Arc::from([PAGE]), cx)
+                doc.begin_save(document::SaveIntent::Save, &revision, Arc::from([PAGE]), cx)
                     .unwrap()
                     .unwrap()
             })
@@ -2958,7 +2958,7 @@ fn a_failed_save_does_not_grant_a_second_unverified_copy(cx: &mut TestAppContext
     assert!(lease::is_left_locked(&path));
     let ticket = cx.update(|cx| {
         shared.update(cx, |doc, cx| {
-            let intent = document::FailedSave::SaveAs {
+            let intent = document::SaveIntent::SaveAs {
                 path: path.clone(),
                 fact: None,
             };
@@ -3135,7 +3135,7 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
         |cx: &mut TestAppContext| cx.read(|cx| shared.read(cx).recovery_failure().is_some());
     let ticket = cx.update(|cx| {
         shared.update(cx, |document, cx| {
-            let choice = document::FailedSave::SaveAs {
+            let choice = document::SaveIntent::SaveAs {
                 path: root.join("Copy.pdf"),
                 fact: None,
             };
@@ -3574,11 +3574,11 @@ fn a_held_quit_calls_a_picture_in_its_record_safe(cx: &mut TestAppContext) {
 /// The same picture, placed while a Save runs and still there when it is over.
 #[gpui::test]
 fn a_held_quit_warns_about_a_picture_left_out_during_a_save(cx: &mut TestAppContext) {
-    use crate::workspace::document::FailedSave;
+    use crate::workspace::document::SaveIntent;
     let root = crate::store::testing::scratch("quit-held-picture-save");
     let disk = Disk::open(&root, cx);
     let (_, document) = stored_note(&disk, "kept", cx);
-    let intent = FailedSave::SaveAs {
+    let intent = SaveIntent::SaveAs {
         path: root.join("Copy.pdf"),
         fact: None,
     };

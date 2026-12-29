@@ -9,7 +9,7 @@
 //! chips, Compare Presets strip, and an Inspect sample page preview compare toolbar
 //! and fixed-height stage; Save Copy… writes it to a new file that this tab then
 //! opens, leaving the source unchanged.
-use super::{AfterOcr, Dialog, Panel, Viewer};
+use super::{Dialog, Panel, Viewer};
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::{
@@ -1171,9 +1171,6 @@ impl Viewer {
         }
         let dirty = self.shared().is_some_and(|shared| shared.read(cx).dirty());
         if dirty {
-            if self.ocr_reading(cx) {
-                return self.ask_after_ocr(AfterOcr::Optimize, cx);
-            }
             if let Some((_, dialog)) = self.optimize_dialog() {
                 dialog.state = State::Saving;
                 dialog.save_error = None;

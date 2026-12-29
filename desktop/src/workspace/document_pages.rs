@@ -536,7 +536,7 @@ mod draft_receipts {
     use crate::{
         pilot_edit::{DocumentProjection, NoteDraft, NoteDrafts, PilotEdit},
         store::Store,
-        workspace::document::FailedSave,
+        workspace::document::SaveIntent,
     };
     use gpui::{AppContext, Entity, TestAppContext};
     use std::{path::Path, sync::Weak};
@@ -683,7 +683,7 @@ mod draft_receipts {
                 doc.persist = true;
                 doc.set_note("a", Some(note("before the Save")), cx);
                 let target = root.path().join("copy.pdf");
-                let intent = FailedSave::SaveAs {
+                let intent = SaveIntent::SaveAs {
                     path: target,
                     fact: None,
                 };
@@ -951,7 +951,7 @@ mod draft_receipts {
                 note.text = "After the page change".into();
                 doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
                 let revision = doc.revision.clone();
-                let intent = FailedSave::SaveAs {
+                let intent = SaveIntent::SaveAs {
                     path: target.clone(),
                     fact: None,
                 };
@@ -1294,7 +1294,7 @@ mod draft_receipts {
         let ticket = cx.update(|cx| {
             shared.update(cx, |doc, cx| {
                 doc.begin_save(
-                    FailedSave::SaveAs {
+                    SaveIntent::SaveAs {
                         path: target.clone(),
                         fact: None,
                     },

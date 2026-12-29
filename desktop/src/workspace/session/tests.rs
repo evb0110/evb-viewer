@@ -9531,13 +9531,13 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
         shared.update(cx, |doc, cx| {
             let mut clean = doc.edits.as_ref().unwrap().clone();
             clean.undo();
-            let first = doc.begin_save(document::FailedSave::Save, &revision, pages.clone(), cx);
+            let first = doc.begin_save(document::SaveIntent::Save, &revision, pages.clone(), cx);
             assert!(
                 matches!(first, Some(Ok(_))),
                 "first Save on shared document starts"
             );
             assert!(
-                doc.begin_save(document::FailedSave::Save, &revision, pages.clone(), cx)
+                doc.begin_save(document::SaveIntent::Save, &revision, pages.clone(), cx)
                     .is_none(),
                 "second view cannot start a concurrent Save on the same SharedDocument"
             );
@@ -9993,7 +9993,7 @@ fn saved_as(
         let ticket = shared
             .update(cx, |doc, cx| {
                 doc.begin_save(
-                    document::FailedSave::SaveAs {
+                    document::SaveIntent::SaveAs {
                         path: b.clone(),
                         fact: None,
                     },
@@ -14638,7 +14638,7 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
 ) {
     use crate::store::directory::{Change, Init, Mutation, MutationResult, Name};
     use crate::store::drill::{Forced, testing as hooks};
-    use crate::workspace::document::FailedSave;
+    use crate::workspace::document::SaveIntent;
 
     cx.executor().allow_parking();
     const ORIG: &[u8] = b"%PDF-1.7\n% original\n%%EOF\n";
@@ -14694,7 +14694,7 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
         .update(|cx| {
             doc_a.update(cx, |doc, cx| {
                 doc.begin_save(
-                    FailedSave::SaveAs {
+                    SaveIntent::SaveAs {
                         path: copy_b.clone(),
                         fact: None,
                     },
@@ -14803,7 +14803,7 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
         .update(|cx| {
             doc_c.update(cx, |doc, cx| {
                 doc.begin_save(
-                    FailedSave::SaveAs {
+                    SaveIntent::SaveAs {
                         path: copy_b2.clone(),
                         fact: None,
                     },
@@ -14839,7 +14839,7 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
         .update(|cx| {
             doc_d.update(cx, |doc, cx| {
                 doc.begin_save(
-                    FailedSave::SaveAs {
+                    SaveIntent::SaveAs {
                         path: copy_b3.clone(),
                         fact: None,
                     },
@@ -17006,7 +17006,7 @@ fn combined_suggestion_never_matches_a_disk_grant_and_save_as_establishes_the_de
     let ticket = cx.update(|cx| {
         shared.update(cx, |doc, cx| {
             doc.begin_save(
-                document::FailedSave::SaveAs {
+                document::SaveIntent::SaveAs {
                     path: target.clone(),
                     fact: None,
                 },
@@ -17106,9 +17106,9 @@ fn a_recovered_incomplete_copy_says_so_and_never_replaces_its_file(cx: &mut gpui
         );
     });
     for (intent, code) in [
-        (document::FailedSave::Save, "save-as"),
+        (document::SaveIntent::Save, "save-as"),
         (
-            document::FailedSave::SaveAs {
+            document::SaveIntent::SaveAs {
                 path: source.clone(),
                 fact: crate::store::witness::approval(&source).unwrap(),
             },

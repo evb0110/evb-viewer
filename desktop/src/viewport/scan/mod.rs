@@ -3409,7 +3409,7 @@ mod tests {
     fn the_notice_of_what_a_cleanup_lost_stays_until_its_result_is_saved(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::{pilot_edit::Saved, workspace::document::FailedSave};
+        use crate::{pilot_edit::Saved, workspace::document::SaveIntent};
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("scan-loss-notice", cx);
         let shared = cx.read(|cx| view.read(cx).shared().cloned().unwrap());
         let mut save = |saved: Option<fn() -> Saved>| {
@@ -3425,7 +3425,7 @@ mod tests {
                         edits.fake_publish_as_for_test(saved);
                     }
                 });
-                let copy = FailedSave::SaveAs {
+                let copy = SaveIntent::SaveAs {
                     path: dir.join("copy.pdf"),
                     fact: None,
                 };

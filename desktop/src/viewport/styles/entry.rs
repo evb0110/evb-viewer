@@ -1063,7 +1063,7 @@ mod tests {
 
     #[gpui::test]
     fn refused_colour_edit_is_not_recorded_in_used_lately(cx: &mut TestAppContext) {
-        use crate::{viewport::tab::tests::PAGE, workspace::document::FailedSave};
+        use crate::{viewport::tab::tests::PAGE, workspace::document::SaveIntent};
 
         let (dir, view, cx) = editable_tab("picker-refused-recents", cx);
         cx.simulate_resize(size(px(1200.0), px(760.0)));
@@ -1119,7 +1119,7 @@ mod tests {
         // viewer's own `editor.busy()` is still false) while the colour picker is open.
         let ticket = cx.update(|_, cx| {
             shared.update(cx, |doc, cx| {
-                doc.begin_save(FailedSave::Save, "rev-1", [PAGE; 4].into(), cx)
+                doc.begin_save(SaveIntent::Save, "rev-1", [PAGE; 4].into(), cx)
                     .unwrap()
                     .unwrap()
             })

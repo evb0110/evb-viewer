@@ -221,7 +221,6 @@ impl NoticeText {
             UserReason::AnnotationsUnreadable => {
                 Self::Key("annotations.inventoryIncompleteDocumentParseFailure")
             }
-            UserReason::SaveApplyingOcr => Self::Key("errors.save.applyingOperation"),
             UserReason::BookmarkDepth(limit) => {
                 Self::Limit("errors.annotation.bookmarkDepth", *limit)
             }
@@ -762,7 +761,6 @@ mod tests {
             UserReason::SignedOriginal,
             UserReason::SaveReadingAnnotations,
             UserReason::AnnotationsUnreadable,
-            UserReason::SaveApplyingOcr,
             UserReason::BookmarkDepth(128),
             UserReason::RecoveryNoteTooLong,
             UserReason::OutputNameTaken,

@@ -3339,7 +3339,7 @@ mod tests {
     /// Another program can write the file between the end of a Save and its news reaching the window.
     #[gpui::test]
     fn a_file_replaced_right_after_a_save_gets_no_choices(cx: &mut gpui::TestAppContext) {
-        use crate::{pilot_edit::NoteDraft, workspace::document::FailedSave};
+        use crate::{pilot_edit::NoteDraft, workspace::document::SaveIntent};
 
         let page = crate::layout::PageBox {
             view_box: [0., 0., 595., 842.],
@@ -3379,7 +3379,7 @@ mod tests {
                         |options| options.edit_page(1, |page| page.excluded = true),
                         cx,
                     );
-                    doc.begin_save(FailedSave::Save, &revision, Arc::from([page]), cx)
+                    doc.begin_save(SaveIntent::Save, &revision, Arc::from([page]), cx)
                         .unwrap()
                         .unwrap()
                 })
@@ -3819,7 +3819,7 @@ mod tests {
     /// Scan Cleanup need not be opened for a Save to take the stored choices along to the new file.
     #[gpui::test]
     fn a_save_takes_the_stored_choices_along(cx: &mut gpui::TestAppContext) {
-        use crate::{history::pages::PageMap, workspace::document::FailedSave};
+        use crate::{history::pages::PageMap, workspace::document::SaveIntent};
 
         for case in [
             "new divider",
@@ -3865,7 +3865,7 @@ mod tests {
                         doc.open_scan(3, cx);
                     }
                     let ticket = doc
-                        .begin_save(FailedSave::Save, &revision, Arc::from([page]), cx)
+                        .begin_save(SaveIntent::Save, &revision, Arc::from([page]), cx)
                         .unwrap()
                         .unwrap();
                     // The Save puts a new file in the place of the opened one.
@@ -4287,7 +4287,7 @@ mod tests {
         });
         let ticket = cx.update(|cx| {
             document.update(cx, |doc, cx| {
-                let save = crate::workspace::document::FailedSave::Save;
+                let save = crate::workspace::document::SaveIntent::Save;
                 doc.begin_save(save, &revision, Arc::from([page]), cx)
                     .unwrap()
                     .unwrap()
@@ -4315,7 +4315,7 @@ mod tests {
         let (document, revision, page) = annotated(&profile, &pdf, cx);
         let ticket = cx.update(|cx| {
             document.update(cx, |doc, cx| {
-                let save = crate::workspace::document::FailedSave::Save;
+                let save = crate::workspace::document::SaveIntent::Save;
                 doc.begin_save(save, &revision, Arc::from([page]), cx)
                     .unwrap()
                     .unwrap()
@@ -4503,7 +4503,7 @@ mod tests {
                     doc.flush_scan_preferences_sync(cx);
                     assert!(doc.scan.choices_due.is_some());
                 }
-                let save = crate::workspace::document::FailedSave::Save;
+                let save = crate::workspace::document::SaveIntent::Save;
                 let ticket = doc
                     .begin_save(save, &revision, Arc::from([page]), cx)
                     .unwrap()

@@ -2790,10 +2790,21 @@ impl WorkspaceWindow {
                 let tab = tab.clone();
                 let target = viewer.downgrade();
                 if let Some(item) = viewer.read(cx).ocr_toast(
-                    move |window, cx| {
+                    move |save, window, cx| {
                         let _ = workspace
                             .update(cx, |workspace, cx| workspace.activate_tab(&tab, window, cx));
-                        let _ = target.update(cx, |viewer, cx| viewer.open_ocr_details(window, cx));
+                        let _ = target.update(cx, |viewer, cx| {
+                            if save {
+                                viewer.run_action(
+                                    Action::Reader(Command::Save),
+                                    Origin::StatusBar,
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                viewer.open_ocr_details(window, cx);
+                            }
+                        });
                     },
                     cx,
                 ) {
