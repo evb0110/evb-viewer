@@ -3956,7 +3956,7 @@ impl WorkspaceWindow {
                     cx.notify();
                 }
             }
-            SplitChoice::CloseSide => self.begin_side_close(&pane_id, false, window, cx),
+            SplitChoice::CloseSide => self.close_side(&pane_id, window, cx),
             SplitChoice::JoinPanes => self.begin_side_close(&pane_id, true, window, cx),
         }
     }
