@@ -354,8 +354,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          skip-install-scripts: 'true'
-          runtime-data-cache: 'false'
+          install-dependencies: 'false'
 
       - name: Restore Linux native Rust dependency cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -1986,8 +1985,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          skip-install-scripts: 'true'
-          runtime-data-cache: 'false'
+          install-dependencies: 'false'
           ubuntu-package-group: desktop-engine
 
       - name: Download the test program
@@ -2056,8 +2054,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          skip-install-scripts: 'true'
-          runtime-data-cache: 'false'
+          install-dependencies: 'false'
 
       - name: Install the PDF and DjVu tools on Windows
         run: |
