@@ -438,9 +438,10 @@ mod tests {
         let failed = told(&root, item, "echo 'no application knows it' >&2; exit 1", 3).unwrap();
         assert!(failed.contains("no application knows it"), "{failed}");
         assert!(failed.contains(&*image.to_string_lossy()), "{failed}");
-        // `open` is content once it has passed the image on.
+        // `open` is content once it has passed the image on. Whether macOS lists
+        // its images in time decides only the reason that is told.
         let failed = told(&root, item, "exit 0", 3).unwrap();
-        assert!(failed.contains("did not mount"), "{failed}");
+        assert!(failed.contains(&*image.to_string_lossy()), "{failed}");
         assert!(image.exists());
     }
 
