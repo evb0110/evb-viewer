@@ -61,16 +61,14 @@ fn carried_cutter_preserves_a_legacy_one_column_fold_band() {
 }
 
 /// The left and right edge of both leaves' content on a public scan.
-fn content_edges(file: &str) -> [(f64, f64); 2] {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/split");
-    let scan = decode_image(&fs::read(root.join(file)).unwrap(), 10_000_000, 3_000).unwrap();
+fn content_edges(scan: &GrayImage) -> [(f64, f64); 2] {
     let options = CleanupOptions {
         dpi: 113.6,
         crop_content: true,
         ..CleanupOptions::default()
     };
-    let page = analyze_page(&scan.gray, &options).unwrap();
-    assert_eq!(page.outputs.len(), 2, "{file} is a spread");
+    let page = analyze_page(scan, &options).unwrap();
+    assert_eq!(page.outputs.len(), 2);
     [0, 1].map(|leaf| {
         let output = &page.outputs[leaf];
         let content = output.content_box.expect("the leaf has text");
@@ -81,17 +79,37 @@ fn content_edges(file: &str) -> [(f64, f64); 2] {
 
 #[test]
 fn marks_beside_a_leaf_stay_out_of_its_content_box() {
+    use evb_scan_cleanup::{engine::render::clean_page, OutputMode};
+    let scan = |file: &str| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/split");
+        decode_image(&fs::read(root.join(file)).unwrap(), 10_000_000, 3_000)
+            .unwrap()
+            .gray
+    };
     // Broken lines of the sheet's edge stand between the scan's border and
     // the text: left at x 14 and right at x 1114 on the first scan, right up
     // to x 1143 on the second.
-    let [left, right] = content_edges("spread-bilevel-edge-03.png");
+    let first = scan("spread-bilevel-edge-03.png");
+    let [left, right] = content_edges(&first);
     assert!((95.0..=112.0).contains(&left.0), "first scan: {left:?}");
     assert!(
         (1_020.0..=1_045.0).contains(&right.1),
         "first scan: {right:?}"
     );
 
-    let [_, right] = content_edges("spread-bilevel-edge-05.png");
+    // The scanner bed joins the side rail below the tilted left page.
+    let options = CleanupOptions {
+        dpi: 113.6,
+        output_mode: OutputMode::Auto,
+        match_page_size: false,
+        ..Default::default()
+    };
+    let cleaned = clean_page(&first, &options, 0).unwrap();
+    let leaf = &cleaned.outputs[0].metadata;
+    assert!(leaf.crop_rect.bottom() < 780.0, "{:?}", leaf.crop_rect);
+    assert!((leaf.detected_skew_degrees + 0.8).abs() < 0.2);
+
+    let [_, right] = content_edges(&scan("spread-bilevel-edge-05.png"));
     assert!(
         (1_015.0..=1_040.0).contains(&right.1),
         "second scan: {right:?}"

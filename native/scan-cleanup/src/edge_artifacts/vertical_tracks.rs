@@ -1261,7 +1261,12 @@ fn outer_zones(
         .filter_map(|(side, _)| outer_zone(search, scale, components, sheet, side, &[]))
         .collect();
     let column = |value: u16| (f64::from(value) / f64::from(u16::MAX) * width as f64) as usize;
-    let mut crossing: Vec<(usize, usize)> = sides.iter().map(|zone| (zone.0, zone.1)).collect();
+    // Allow the same one-pixel rounding as `inside` at a rail junction.
+    // This affects the crossing test only, never the strip we erase.
+    let mut crossing: Vec<(usize, usize)> = sides
+        .iter()
+        .map(|zone| (zone.0.saturating_sub(1), zone.1 + 1))
+        .collect();
     crossing.extend(tracks.iter().map(|(_, knots)| {
         let low = knots.iter().map(|knot| knot.left).min().unwrap_or(0);
         let high = knots.iter().map(|knot| knot.right).max().unwrap_or(0);
