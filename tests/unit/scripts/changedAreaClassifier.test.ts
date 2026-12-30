@@ -1770,7 +1770,7 @@ describe('changed-area classifier', () => {
                     'shard-2',
                     'shard-3',
                     'shard-4',
-                    'layout',
+                    'shard-5',
                 ]);
                 expect(jobs.desktop_native_linux_roundtrip?.needs).toEqual(['changed_areas', 'desktop_native_linux_build']);
                 expect(jobs.desktop_native_parts?.needs).toEqual(['changed_areas', 'desktop_native']);
