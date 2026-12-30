@@ -19,7 +19,7 @@ fn reader_win(
     });
     cx.run_until_parked();
     let h = cx.read(|cx| workspaces(cx)[0]);
-    let mut v = gpui::VisualTestContext::from_window(h.window(), cx);
+    let v = gpui::VisualTestContext::from_window(h.window(), cx);
     v.simulate_resize(size(px(1200.), px(3000.)));
     v.run_until_parked();
     (h, v)
