@@ -1659,6 +1659,20 @@ pub(super) fn add_held_to_combine(tab: &str, cx: &mut App) {
     });
 }
 
+pub fn show_updates_without_status_bar(cx: &mut App) {
+    if front(cx).is_none() {
+        return show_updates(cx);
+    }
+    in_front_window(
+        |workspace, window, cx| {
+            if crate::shell::fullscreen(window) || workspace.active_viewer().is_none() {
+                workspace.show_updates(window, cx);
+            }
+        },
+        cx,
+    );
+}
+
 pub fn show_updates(cx: &mut App) {
     in_front_window(WorkspaceWindow::show_updates, cx);
 }

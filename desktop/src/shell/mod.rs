@@ -35,7 +35,7 @@ pub fn install(cx: &mut App) {
     commands::bind_keys(cx);
     if update::supported(cx) {
         cx.on_action(|_: &CheckForUpdates, cx| {
-            session::show_updates(cx);
+            session::show_updates_without_status_bar(cx);
             update::perform(update::Command::Check, cx);
         });
     }
