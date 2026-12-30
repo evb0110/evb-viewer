@@ -232,7 +232,7 @@ pub struct ViewState {
     sidebar: Option<(bool, String, Panel, super::search_all::SearchScope)>,
     /// A split or transfer keeps the submitted search separate from unsubmitted field edits.
     search: Option<super::find::Repeat>,
-    /// The scan cleanup workspace stands in for the pages (`surfaceMode: 'scan-cleanup'`).
+    /// Only live views carry the open workspace across a move or split.
     scan: bool,
     scan_review: Option<ScanCheckpoint>,
 }
@@ -306,7 +306,7 @@ impl ViewState {
             sidebar: None,
             search: None,
             scan_review: tab.scan_review.clone(),
-            scan: tab.surface_mode.as_deref() == Some("scan-cleanup"),
+            scan: false,
         }
     }
 
@@ -1698,7 +1698,6 @@ impl Viewer {
                     hide_margins: cold.view.hide_margins,
                     view_rotation: Some(cold.view.rotation),
                     anchor: cold.view.anchor,
-                    surface_mode: cold.view.scan.then(|| "scan-cleanup".to_owned()),
                     ..TabState::default()
                 };
             }
@@ -1746,7 +1745,6 @@ impl Viewer {
             hide_margins: v.hide_margins,
             view_rotation: Some(v.rotation),
             anchor: v.anchor.filter(|_| self.geometry.is_some()),
-            surface_mode: self.scan_open().then(|| "scan-cleanup".to_owned()),
             ..TabState::default()
         }
     }
@@ -6501,7 +6499,7 @@ pub(super) mod tests {
     fn a_scan_review_follows_the_open_tab_but_not_a_new_open(cx: &mut gpui::TestAppContext) {
         let (dir, path, viewer, cx) = open_remembering("scan-review", cx);
         let owner = cx.read(|cx| viewer.read(cx).shared().unwrap().clone());
-        cx.update(|_, cx| owner.update(cx, |d, cx| d.open_scan(6, cx)));
+        cx.update(|window, cx| viewer.update(cx, |v, cx| v.toggle_scan(window, cx)));
         cx.run_until_parked();
         let (checkpoint, linked) = cx.update(|window, cx| {
             owner.update(cx, |d, cx| {
@@ -6527,14 +6525,18 @@ pub(super) mod tests {
             (serde_json::to_vec(&cp).unwrap(), linked)
         });
         cx.run_until_parked();
-        let (resume, upgraded, fresh) = cx.update(|_, cx| {
+        let (resume, upgraded, fresh) = cx.update(|window, cx| {
             let shared = linked.read(cx).shared().unwrap().read(cx);
             assert!(shared.scan.options.page(2).excluded);
-            let cp: TabState = serde_json::from_slice(&checkpoint).unwrap();
-            let resume = ViewState::from_checkpoint(&cp);
             let mut legacy: serde_json::Value = serde_json::from_slice(&checkpoint).unwrap();
+            assert!(legacy.get("surfaceMode").is_none());
+            legacy["surfaceMode"] = json!("scan-cleanup");
+            let resume =
+                ViewState::from_checkpoint(&serde_json::from_value(legacy.clone()).unwrap());
             legacy.as_object_mut().unwrap().remove("scanReview");
             let upgraded = ViewState::from_checkpoint(&serde_json::from_value(legacy).unwrap());
+            assert!(linked.read(cx).scan_open());
+            linked.update(cx, |v, cx| v.toggle_scan(window, cx));
             let fresh = linked.read(cx).closed_tab_record(cx).unwrap().view;
             linked.update(cx, |v, cx| v.detach(false, cx));
             (resume, upgraded, fresh)
@@ -6560,12 +6562,15 @@ pub(super) mod tests {
                 cx.new(|cx| Viewer::tab(test_options(), seed, window, cx))
             });
             cx.run_until_parked();
-            cx.update(|_, cx| {
-                tab.read(cx)
-                    .shared()
-                    .unwrap()
-                    .clone()
-                    .update(cx, |d, cx| d.open_scan(6, cx))
+            cx.update(|window, cx| {
+                let v = tab.read(cx);
+                assert!(!v.scan_open());
+                assert!(v.shared().unwrap().read(cx).scan.detecting.is_none());
+                assert_eq!(
+                    v.checkpoint_tab("review", "pane", cx).scan_review.is_some(),
+                    expected
+                );
+                tab.update(cx, |v, cx| v.toggle_scan(window, cx));
             });
             cx.run_until_parked();
             cx.update(|_, cx| {

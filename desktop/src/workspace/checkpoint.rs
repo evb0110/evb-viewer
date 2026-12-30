@@ -100,9 +100,6 @@ pub struct TabState {
     /// Native: the directory of this tab's unsaved work, which the last start could not open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lost_directory: Option<String>,
-    /// `reader` or `scan-cleanup`: the workspace the tab shows (M21, `workspaceCheckpoint.ts`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub surface_mode: Option<String>,
     #[serde(
         default,
         deserialize_with = "bounded_json::usable",
