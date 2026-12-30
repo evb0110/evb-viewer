@@ -499,9 +499,6 @@ describe('tag release cutter', () => {
         expect(() => assertReleaseCandidate({ candidateSha, version: 'v1.10.0' }, { runCommand: makeRunCommand() })).toThrow(
             'Invalid release candidate version',
         );
-        expect(() => assertReleaseCandidate({ candidateSha, version: '999.0.1' }, { runCommand: makeRunCommand() })).toThrow(
-            'Invalid release candidate version',
-        );
         expect(() => assertReleaseCandidate({ candidateSha, version: '0.01.573' }, { runCommand: makeRunCommand() })).toThrow(
             'Invalid release candidate version',
         );

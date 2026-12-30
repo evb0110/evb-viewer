@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { isPrivateDrillVersion, isReleaseTagForChannel, parseNightlyTag } from '../../../packages/contracts/releaseChannels.mjs';
+import { isReleaseTagForChannel, parseNightlyTag } from '../../../packages/contracts/releaseChannels.mjs';
 
 const protectedRelease = v.object({
     GITHUB_WORKFLOW_REF: v.literal('evb0110/evb-viewer/.github/workflows/release.yml@refs/heads/main'),
@@ -12,8 +12,7 @@ const protectedRelease = v.object({
     RUNNER_OS: v.picklist(['macOS', 'Windows', 'Linux']),
     EVB_RELEASE_CHANNEL: v.picklist(['nightly', 'stable']),
     EVB_RELEASE_DRY_RUN: v.picklist(['true', 'false']),
-    EVB_NATIVE_DRILL: v.picklist(['true', 'false']),
-    EVB_RELEASE_DESKTOP: v.picklist(['rehearsal', 'native']),
+    EVB_RELEASE_DESKTOP: v.literal('native'),
 });
 
 // Node also loads this directly in the package signing scripts. Each caller
@@ -30,14 +29,9 @@ export function requireSigningRunner(env: NodeJS.ProcessEnv, os: string, identit
         // same package a release would: an installed app accepts no other.
         if (
             channel !== 'stable' ||
-            result.output.EVB_NATIVE_DRILL !== 'false' ||
-            result.output.EVB_RELEASE_DESKTOP !== 'native' ||
             !/^[0-9a-f]{40}$/u.test(target) ||
             !isReleaseTagForChannel('v' + version, 'stable') ||
-            isPrivateDrillVersion(version) ||
-            version !== env.EVB_RELEASE_VERSION ||
-            env.EVB_REHEARSAL_ORIGIN ||
-            env.EVB_REHEARSAL_CA_DER
+            version !== env.EVB_RELEASE_VERSION
         ) {
             throw new Error('The package identity does not match the selected stable delivery path');
         }
@@ -46,21 +40,14 @@ export function requireSigningRunner(env: NodeJS.ProcessEnv, os: string, identit
     if (channel !== 'nightly' || result.output.GITHUB_SHA !== target) {
         throw new Error('Native signing requires the exact protected Nightly checkout on a hosted runner');
     }
-    const { EVB_RELEASE_DRY_RUN: dry, EVB_NATIVE_DRILL: drill, EVB_RELEASE_DESKTOP: desktop, GITHUB_SHA: sha } = result.output;
-    if (identity === 'rehearsal' && dry === 'true' && drill === 'true' && desktop === 'rehearsal') {
-        return sha;
-    }
+    const { EVB_RELEASE_DRY_RUN: dry, GITHUB_SHA: sha } = result.output;
     const slot = parseNightlyTag('v' + version);
     if (
         identity === env.EVB_RELEASE_IDENTITY &&
         dry === 'false' &&
-        drill === 'false' &&
-        desktop === 'native' &&
         slot &&
         slot.baseVersion !== '0.0.1' &&
-        version === env.EVB_RELEASE_VERSION &&
-        !env.EVB_REHEARSAL_ORIGIN &&
-        !env.EVB_REHEARSAL_CA_DER
+        version === env.EVB_RELEASE_VERSION
     ) {
         return sha;
     }

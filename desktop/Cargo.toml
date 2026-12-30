@@ -32,9 +32,6 @@ publish = false
 name = "evb-viewer-next"
 path = "src/main.rs"
 
-[features]
-rehearsal-feed = ["evb-updater/rehearsal-feed"]
-
 [dependencies]
 evb-pointer = { path = "vendor/evb_pointer" }
 evb-updater = { path = "updater" }

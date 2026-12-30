@@ -50,7 +50,7 @@ export function nativeInstallerNames({ platform, arch }: INativeTarget, version:
 }
 
 export interface INativeBuild {
-    readonly identity: 'native-nightly' | 'nightly' | 'rehearsal' | 'stable';
+    readonly identity: 'native-nightly' | 'nightly' | 'stable';
     readonly version: string;
     readonly commit: string;
 }
@@ -58,9 +58,7 @@ export interface INativeBuild {
 async function binding(target: INativeTarget, build: INativeBuild, directory: string) {
     const slot = parseNightlyTag('v' + build.version);
     const versionFits =
-        build.identity === 'stable'
-            ? isReleaseTagForChannel('v' + build.version, 'stable')
-            : slot && (slot.baseVersion === '0.0.1') === (build.identity === 'rehearsal');
+        build.identity === 'stable' ? isReleaseTagForChannel('v' + build.version, 'stable') : slot && slot.baseVersion !== '0.0.1';
     if (!versionFits || !/^[0-9a-f]{40}$/u.test(build.commit)) {
         throw new Error('Invalid native release version, identity or commit');
     }
@@ -111,7 +109,7 @@ export async function verifyNativeMatrix(
     version: string,
     assets: string,
     receipts: string,
-    identity: Exclude<INativeBuild['identity'], 'rehearsal'> = 'nightly',
+    identity: INativeBuild['identity'] = 'nightly',
     platforms: TNativePlatforms = 'all',
 ) {
     const installers = new Set<string>();

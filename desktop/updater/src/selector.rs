@@ -220,24 +220,12 @@ impl Updater {
     /// The same updater for a process that does not share the environment of
     /// the user's session. A proxy only carries TLS to the pinned endpoints.
     pub fn for_this_build_through(proxy: Option<&str>) -> Result<Self, Refusal> {
-        #[cfg(not(feature = "rehearsal-feed"))]
         let transport = Transport::through(proxy).map_err(unavailable)?;
-        #[cfg(feature = "rehearsal-feed")]
-        let transport = {
-            let _ = proxy;
-            Self::direct()
-        };
         Self::with_transport(transport)
     }
 
-    #[cfg(not(feature = "rehearsal-feed"))]
     fn direct() -> Transport {
         Transport::production()
-    }
-
-    #[cfg(feature = "rehearsal-feed")]
-    fn direct() -> Transport {
-        Transport::loopback(include_bytes!(env!("EVB_REHEARSAL_CA_DER")))
     }
 
     fn with_transport(transport: Transport) -> Result<Self, Refusal> {
@@ -268,10 +256,7 @@ impl Updater {
             .ok_or(Refusal::UnsupportedTarget("unknown system or architecture"))?;
         target.supported()?;
         let policy = PublisherPolicy::for_this_build(target)?.of_product(product);
-        #[cfg(not(feature = "rehearsal-feed"))]
         let endpoints = Endpoints::production();
-        #[cfg(feature = "rehearsal-feed")]
-        let endpoints = Endpoints::loopback(env!("EVB_REHEARSAL_ORIGIN"));
         Ok(Self {
             transport,
             endpoints,
@@ -450,12 +435,6 @@ impl Updater {
 
     fn authenticate(&self, selected: &Selected) -> Result<Option<Asset>, Refusal> {
         let tag = &selected.tag;
-        #[cfg(feature = "rehearsal-feed")]
-        if !tag.is_rehearsal() {
-            return Err(Refusal::Metadata(
-                "release is outside the private rehearsal series".into(),
-            ));
-        }
         let feed = self.target.feed(tag, self.channel)?;
         let record = match self.release_record(tag) {
             // Never after an answer that GitHub gave and this updater refused.

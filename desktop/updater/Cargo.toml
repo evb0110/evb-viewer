@@ -12,11 +12,6 @@ build = "tests/selector/build.rs"
 # Lets the integration tests trust a generated loopback CA and fixture
 # endpoints. Refused in optimized builds; production has no trust override.
 fixture = []
-# U3 builds pin a private HTTPS origin and DER root. Publisher checks stay on.
-rehearsal-feed = ["dep:rustls-webpki"]
-
-[build-dependencies]
-rustls-webpki = { version = "0.103", optional = true, default-features = false }
 
 [dependencies]
 base64 = "0.23"

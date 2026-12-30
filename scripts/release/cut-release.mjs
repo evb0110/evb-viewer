@@ -13,7 +13,7 @@ import {
     waitForExactShaCiGates,
 } from './wait-for-exact-sha-ci.mjs';
 import { assertNightlyAncestry } from './nightly-releases.mjs';
-import { isPrivateDrillVersion, RELEASE_TAG_PATTERN } from './releaseTag.mjs';
+import { RELEASE_TAG_PATTERN } from './releaseTag.mjs';
 
 /** @type {Set<'patch'|'minor'|'major'>} */
 const LEVELS = new Set(['patch', 'minor', 'major']);
@@ -413,7 +413,7 @@ export function assertReleaseCandidate({ candidateSha, version }, { runCommand =
     if (!SHA_PATTERN.test(candidateSha)) {
         throw new Error(`Invalid release candidate SHA: ${candidateSha}`);
     }
-    if (!VERSION_PATTERN.test(version) || isPrivateDrillVersion(version)) {
+    if (!VERSION_PATTERN.test(version)) {
         throw new Error(`Invalid release candidate version: ${version}`);
     }
     runCommand('git', ['fetch', '--tags', 'origin']);

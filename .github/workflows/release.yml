@@ -557,7 +557,6 @@ jobs:
       JOB_PREFIX: ''
       EVB_RELEASE_DRY_RUN: ${{ needs.gate.outputs.drill }}
       EVB_RELEASE_IDENTITY: ${{ needs.gate.outputs.channel == 'stable' && 'stable' || inputs.native_nightly && 'native-nightly' || 'nightly' }}
-      EVB_NATIVE_DRILL: 'false'
       EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
       EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
@@ -1059,7 +1058,6 @@ jobs:
       JOB_PREFIX: low_
       EVB_RELEASE_DRY_RUN: ${{ needs.gate.outputs.drill }}
       EVB_RELEASE_IDENTITY: ${{ needs.gate.outputs.channel == 'stable' && 'stable' || inputs.native_nightly && 'native-nightly' || 'nightly' }}
-      EVB_NATIVE_DRILL: 'false'
       EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
       EVB_RELEASE_VERSION: '0.1.999'
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
