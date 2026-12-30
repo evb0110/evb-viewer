@@ -88,11 +88,11 @@ fn an_enlarged_rectangle_can_be_stopped_while_its_page_is_decoded() {
             x: 37,
             y: 29,
             width: 16,
-            height: 16,
+            height: 256,
         }),
         ..Default::default()
     };
-    // One band of rows asks a handful of times. The decoder asks far more
+    // Four bands of rows ask a handful of times. The decoder asks far more
     // often, unless it runs where the question does not reach it.
     let asked = Arc::new(AtomicUsize::new(0));
     let count = asked.clone();
