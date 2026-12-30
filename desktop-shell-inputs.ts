@@ -2,6 +2,7 @@
 // Keep this at the root so both scripts-only and desktop-only checkouts include it.
 export const shellInputs = [
     'desktop-shell-inputs.ts',
+    'LICENSE',
     'packages/i18n-app/messages/**',
     'packages/i18n-app/locales.ts',
     'packages/i18n-core/**',

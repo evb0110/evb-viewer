@@ -509,7 +509,8 @@ pub(crate) const PROFILE_FILES: [&str; 7] = [
 ];
 
 /// Settings that Next has and `import_settings` does not take from Stable.
-const NEXT_SETTINGS: [&str; 5] = [
+const NEXT_SETTINGS: [&str; 6] = [
+    "reopenWhereLeft",
     "agentMcpEnabled",
     "usageCountEnabled",
     "suppressDefaultViewerPrompt",
@@ -852,7 +853,6 @@ fn import_shared_settings(stable_dir: &Path, next_dir: &Path, from_next: bool) -
     // Booleans with Next defaults
     let bool_fields: &[(&str, bool)] = &[
         ("defaultContinuousScroll", true),
-        ("rememberDocumentView", false),
         ("equalizePageWidths", false),
         ("systemTitleBar", false),
         ("optimizePdfOnSaveAs", false),

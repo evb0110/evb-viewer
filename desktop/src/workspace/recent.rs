@@ -3,7 +3,7 @@
 //! in the profile, newest first. Electron trims that file to ten on its next open, so
 //! it holds the newest ten and `recentFiles.older.json`, which Electron never reads,
 //! the ones before them. An open moves its file to the front
-//! and keeps its stored view. With `rememberDocumentView` on, a later normal open of
+//! and keeps its stored view. Unless `reopenWhereLeft` is off, a later normal open of
 //! the same bytes (same size and modification time) starts at that view. Fit modes
 //! are recomputed against the new window, so only a custom zoom value is used.
 //!

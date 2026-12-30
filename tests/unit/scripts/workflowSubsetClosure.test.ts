@@ -593,7 +593,12 @@ describe('workflow sparse-checkout and archive import closure', () => {
                 }
                 checkouts += 1;
                 for (const file of included) {
-                    if (!entries.some((entry) => file === entry || (entry.endsWith('/') && file.startsWith(entry)))) {
+                    if (
+                        !entries.some(
+                            (entry) =>
+                                file === entry || (entry === '*' && !file.includes('/')) || (entry.endsWith('/') && file.startsWith(entry)),
+                        )
+                    ) {
                         missing.push(`${name}: ${file}`);
                     }
                 }

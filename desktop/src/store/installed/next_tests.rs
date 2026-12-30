@@ -852,7 +852,8 @@ fn choices_of_next_fill_what_evb_viewer_has_not_decided() {
     };
     settings(
         &pair.next,
-        json!({"version": 2, "usageCountEnabled": false, "agentMcpEnabled": true}),
+        json!({"version": 2, "usageCountEnabled": false, "agentMcpEnabled": true,
+            "reopenWhereLeft": false}),
     );
     settings(
         &pair.profile,
@@ -875,6 +876,7 @@ fn choices_of_next_fill_what_evb_viewer_has_not_decided() {
     let settings = json(&pair.profile.join("settings.json"));
     assert_eq!(settings["usageCountEnabled"], false);
     assert_eq!(settings["agentMcpEnabled"], false);
+    assert_eq!(settings["reopenWhereLeft"], false);
     let models = json(&pair.profile.join("assistant/preferences.json"));
     assert_eq!(models["choices"]["one"]["model"], "ours");
     assert_eq!(models["choices"]["two"]["model"], "theirs");

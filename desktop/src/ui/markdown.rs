@@ -28,7 +28,7 @@ use std::{
 
 /// Caller-supplied localized labels for Markdown controls (zero library
 /// `rust-i18n` text).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MarkdownLabels {
     pub copy_code: SharedString,
     pub copied_code: SharedString,

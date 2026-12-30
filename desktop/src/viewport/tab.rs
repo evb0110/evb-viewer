@@ -3680,7 +3680,6 @@ pub(super) mod tests {
         fs::write(&source, b"%PDF-1.4\n").unwrap();
         fs::write(&working, b"%PDF-1.4\n").unwrap();
         install(cx, Some(dir.path().to_owned()), None);
-        cx.update(|cx| cx.global_mut::<Settings>().active.remember_view = true);
         let (view, cx) = cx.add_window_view(|window, cx| {
             Viewer::new(test_options(), "prepared".into(), window, cx)
         });
@@ -6508,9 +6507,7 @@ pub(super) mod tests {
         fs::write(&path, b"%PDF-1.4\n%%EOF\n").unwrap();
         let options = test_options();
         cx.update(|cx| {
-            let mut settings = Settings::load(None);
-            settings.active.remember_view = true;
-            cx.set_global(settings);
+            cx.set_global(Settings::load(None));
             crate::application::install_test_workspace(cx);
             let store = crate::store::Store::open(&dir.join("store")).unwrap();
             let recent = Recent::load(Some(&dir), false).unwrap();
