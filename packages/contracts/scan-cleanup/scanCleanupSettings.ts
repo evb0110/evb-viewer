@@ -18,11 +18,9 @@ import {
     SCAN_CLEANUP_DESPECKLE_LEVELS,
     SCAN_CLEANUP_LAYOUT_MODES,
     SCAN_CLEANUP_OUTPUT_MODE_SETTINGS,
-    SCAN_CLEANUP_READING_ORDERS,
 } from '@contracts/scan-cleanup/domain';
 import { isOneOf, isRecord } from '@contracts/runtimeGuards';
 import {
-    createScanCleanupInputBudget,
     decodeBoundedScanCleanupString,
     SCAN_CLEANUP_INPUT_MAX_PATH_BYTES,
     SCAN_CLEANUP_LEGACY_STORAGE_MAX_BYTES,
@@ -33,17 +31,12 @@ import {
     decodeScanCleanupPageOverrideEdits,
     decodeScanCleanupPageOverrides,
 } from '@contracts/scan-cleanup/ipcRequestCodecs';
-import { stringifyJson } from '@contracts/stringifyJson';
 import { attachScanCleanupPageOverrideDefaults } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 
 export const SCAN_CLEANUP_SETTINGS_SCHEMA_VERSION = 2 as const;
 // Schema 1 predates the `ink` alignment: a stored `top-center` was the
 // un-chosen default of that era, so it migrates to the current default.
-const PRE_INK_SETTINGS_SCHEMA_VERSION = 1;
 const PRE_INK_DEFAULT_ALIGNMENT = 'top-center';
-export const SCAN_CLEANUP_SETTINGS_FILE_NAME = 'scan-cleanup-settings.json';
-export const SCAN_CLEANUP_DOCUMENT_OVERRIDE_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000;
-export const SCAN_CLEANUP_DOCUMENT_OVERRIDE_MAX_ENTRIES = 50;
 
 function isScanCleanupGlobalPreferenceKey(value: string): value is keyof IScanCleanupGlobalPreferences {
     return Object.hasOwn(DEFAULT_SCAN_CLEANUP_PREFERENCES, value);
@@ -110,11 +103,6 @@ export interface IScanCleanupSettingsResult extends IScanCleanupSettingsFile {
     repaired?: true;
 }
 
-export interface IScanCleanupSettingsFileDecodeResult {
-    settingsFile: IScanCleanupSettingsFile;
-    repaired: boolean;
-}
-
 /**
  * Renderer-side export of the old origin-scoped storage. The main process
  * intentionally receives values only; it never reaches into renderer storage.
@@ -144,11 +132,6 @@ export interface IScanCleanupDocumentPreferencePatch {
 }
 
 export type IScanCleanupGlobalPreferencePatch = Partial<IScanCleanupGlobalPreferences>;
-
-export interface IScanCleanupSettingsChange {
-    settings: IScanCleanupGlobalPreferences;
-    requestId?: TRequestId;
-}
 
 export interface IScanCleanupSettingsUpdateRequest {
     requestId?: TRequestId;
@@ -565,224 +548,8 @@ function decodeOutputMode(value: unknown): TScanCleanupOutputModeSetting | undef
     return isOneOf(SCAN_CLEANUP_OUTPUT_MODE_SETTINGS, value) ? value : undefined;
 }
 
-const SCAN_CLEANUP_SETTINGS_RESULT_GLOBAL_KEYS = [
-    'preserveOriginalQuality',
-    'binarization',
-    'normalizeIllumination',
-    'readingOrder',
-    'thickness',
-    'crop',
-    'matchPageSize',
-    'pageAlignment',
-    'marginsMm',
-    'despeckleLevel',
-    'autoDewarp',
-    'autoDewarpDepth',
-    'skipBlankPages',
-] as const;
-
-const SCAN_CLEANUP_DOCUMENT_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
-    'overrides',
-    'pageOverrideDefaults',
-    'marginsMm',
-    'layoutMode',
-    'outputMode',
-    'lastUsedAtMs',
-]);
-
-function hasStoredScanCleanupMarginRepair(value: unknown): boolean {
-    const stored = scanCleanupPreferenceRecord(value);
-    if (!stored) {
-        return true;
-    }
-    const allowedKeys = new Set(['leftMm', 'topMm', 'rightMm', 'bottomMm']);
-    if (Object.keys(stored).some((key) => !allowedKeys.has(key))) {
-        return true;
-    }
-    return ['leftMm', 'topMm', 'rightMm', 'bottomMm'].some((key) => {
-        const candidate = stored[key];
-        return (
-            candidate !== undefined &&
-            (typeof candidate !== 'number' || !Number.isFinite(candidate) || candidate < 0 || candidate > SCAN_CLEANUP_MARGIN_MAX_MM)
-        );
-    });
-}
-
-function hasStoredScanCleanupGlobalRepair(value: unknown): boolean {
-    const stored = scanCleanupPreferenceRecord(value);
-    if (!stored) {
-        return true;
-    }
-    // Retired fields older files may still carry: `marginMm` and `despeckle` are
-    // read into their successors, and `firstRunGuidanceDismissed` and
-    // `layoutMode` are ignored.
-    const allowedKeys = new Set<string>([
-        ...SCAN_CLEANUP_SETTINGS_RESULT_GLOBAL_KEYS,
-        'marginMm',
-        'despeckle',
-        'firstRunGuidanceDismissed',
-        'layoutMode',
-    ]);
-    if (Object.keys(stored).some((key) => !allowedKeys.has(key))) {
-        return true;
-    }
-    if (stored.binarization !== undefined && !isOneOf(SCAN_CLEANUP_BINARIZATION_METHODS, stored.binarization)) {
-        return true;
-    }
-    if (stored.normalizeIllumination !== undefined && typeof stored.normalizeIllumination !== 'boolean') {
-        return true;
-    }
-    if (stored.preserveOriginalQuality !== undefined && typeof stored.preserveOriginalQuality !== 'boolean') {
-        return true;
-    }
-    if (stored.readingOrder !== undefined && !isOneOf(SCAN_CLEANUP_READING_ORDERS, stored.readingOrder)) {
-        return true;
-    }
-    if (
-        stored.thickness !== undefined &&
-        (typeof stored.thickness !== 'number' || !Number.isSafeInteger(stored.thickness) || stored.thickness < -5 || stored.thickness > 5)
-    ) {
-        return true;
-    }
-    if (stored.crop !== undefined && typeof stored.crop !== 'boolean') {
-        return true;
-    }
-    if (stored.matchPageSize !== undefined && typeof stored.matchPageSize !== 'boolean') {
-        return true;
-    }
-    if (stored.pageAlignment !== undefined && !isOneOf(SCAN_CLEANUP_ALIGNMENTS, stored.pageAlignment)) {
-        return true;
-    }
-    if (stored.marginsMm !== undefined && hasStoredScanCleanupMarginRepair(stored.marginsMm)) {
-        return true;
-    }
-    if (
-        stored.marginMm !== undefined &&
-        (typeof stored.marginMm !== 'number' ||
-            !Number.isFinite(stored.marginMm) ||
-            stored.marginMm < 0 ||
-            stored.marginMm > SCAN_CLEANUP_MARGIN_MAX_MM)
-    ) {
-        return true;
-    }
-    if (stored.despeckleLevel !== undefined && !isOneOf(SCAN_CLEANUP_DESPECKLE_LEVELS, stored.despeckleLevel)) {
-        return true;
-    }
-    if (stored.despeckle !== undefined && typeof stored.despeckle !== 'boolean') {
-        return true;
-    }
-    if (stored.autoDewarp !== undefined && typeof stored.autoDewarp !== 'boolean') {
-        return true;
-    }
-    if (
-        stored.autoDewarpDepth !== undefined &&
-        (typeof stored.autoDewarpDepth !== 'number' ||
-            !Number.isFinite(stored.autoDewarpDepth) ||
-            stored.autoDewarpDepth < SCAN_CLEANUP_AUTO_DEWARP_DEPTH_MIN ||
-            stored.autoDewarpDepth > SCAN_CLEANUP_AUTO_DEWARP_DEPTH_MAX)
-    ) {
-        return true;
-    }
-    if (stored.skipBlankPages !== undefined && typeof stored.skipBlankPages !== 'boolean') {
-        return true;
-    }
-    return false;
-}
-
-function decodeDocumentOverrideEntryWithRepair(value: unknown): {
-    entry: IScanCleanupDocumentOverrideEntry | null;
-    repaired: boolean;
-} {
-    const stored = scanCleanupPreferenceRecord(value);
-    const lastUsedAtMs = stored?.lastUsedAtMs;
-    if (!stored || typeof lastUsedAtMs !== 'number' || !Number.isFinite(lastUsedAtMs) || lastUsedAtMs < 0) {
-        return { entry: null, repaired: true };
-    }
-    const repaired =
-        Object.keys(stored).some((key) => !SCAN_CLEANUP_DOCUMENT_OVERRIDE_KEYS.has(key)) ||
-        (stored.layoutMode !== undefined && !isOneOf(SCAN_CLEANUP_LAYOUT_MODES, stored.layoutMode)) ||
-        (stored.outputMode !== undefined && !isOneOf(SCAN_CLEANUP_OUTPUT_MODE_SETTINGS, stored.outputMode)) ||
-        (stored.marginsMm !== undefined && hasStoredScanCleanupMarginRepair(stored.marginsMm));
-    const layoutMode = decodeLayoutMode(stored.layoutMode);
-    const outputMode = decodeOutputMode(stored.outputMode);
-    const marginsMm = stored.marginsMm === undefined ? undefined : decodeScanCleanupMarginsMm(stored.marginsMm);
-    const budget = createScanCleanupInputBudget();
-    let overrides: TScanCleanupPageOverrides | undefined;
-    let pageOverrideDefaults: IScanCleanupPageOverride | undefined;
-    try {
-        if (stored.overrides !== undefined) {
-            if (scanCleanupPreferenceRecord(stored.overrides) === null) {
-                return { entry: null, repaired: true };
-            }
-            overrides = decodeScanCleanupPageOverrides(stored.overrides, budget);
-        }
-        if (stored.pageOverrideDefaults !== undefined) {
-            pageOverrideDefaults = decodeScanCleanupPageOverride(stored.pageOverrideDefaults, budget);
-        }
-    } catch {
-        return { entry: null, repaired: true };
-    }
-    return {
-        entry: {
-            ...(overrides === undefined ? {} : { overrides }),
-            ...(pageOverrideDefaults === undefined ? {} : { pageOverrideDefaults }),
-            ...(marginsMm === undefined ? {} : { marginsMm }),
-            ...(layoutMode === undefined ? {} : { layoutMode }),
-            ...(outputMode === undefined ? {} : { outputMode }),
-            lastUsedAtMs,
-        },
-        repaired,
-    };
-}
-
 export function isScanCleanupSourceSha256(value: unknown): value is string {
     return typeof value === 'string' && /^[a-f\d]{64}$/iu.test(value);
-}
-
-export function decodeScanCleanupSettingsFileWithDiagnostics(value: unknown): IScanCleanupSettingsFileDecodeResult {
-    const stored = scanCleanupPreferenceRecord(value);
-    const schemaVersion = stored?.schemaVersion;
-    if (!stored || (schemaVersion !== SCAN_CLEANUP_SETTINGS_SCHEMA_VERSION && schemaVersion !== PRE_INK_SETTINGS_SCHEMA_VERSION)) {
-        throw new Error(`Unsupported scan-cleanup settings schema version: ${stringifyJson(schemaVersion) ?? 'missing'}`);
-    }
-    const storedOverrides = scanCleanupPreferenceRecord(stored.documentOverrides);
-    if (!storedOverrides) {
-        throw new Error('Invalid scan-cleanup settings documentOverrides');
-    }
-    if (Object.keys(storedOverrides).length > SCAN_CLEANUP_DOCUMENT_OVERRIDE_MAX_ENTRIES) {
-        throw new Error('Too many scan-cleanup settings documentOverrides');
-    }
-    let repaired = Object.keys(stored).some((key) => !['schemaVersion', 'settings', 'documentOverrides'].includes(key));
-    repaired ||= hasStoredScanCleanupGlobalRepair(stored.settings);
-    const documentOverrides: Record<string, IScanCleanupDocumentOverrideEntry> = {};
-    for (const [key, entry] of Object.entries(storedOverrides)) {
-        if (!isScanCleanupSourceSha256(key)) {
-            repaired = true;
-            continue;
-        }
-        const normalizedKey = key.toLowerCase();
-        if (normalizedKey !== key) {
-            repaired = true;
-        }
-        if (Object.hasOwn(documentOverrides, normalizedKey)) {
-            repaired = true;
-        }
-        const decoded = decodeDocumentOverrideEntryWithRepair(entry);
-        repaired ||= decoded.repaired;
-        if (decoded.entry) {
-            documentOverrides[normalizedKey] = decoded.entry;
-        }
-    }
-    return {
-        settingsFile: {
-            schemaVersion: SCAN_CLEANUP_SETTINGS_SCHEMA_VERSION,
-            settings: decodeScanCleanupGlobalPreferences(stored.settings, {
-                preInkAlignment: schemaVersion === PRE_INK_SETTINGS_SCHEMA_VERSION,
-            }),
-            documentOverrides,
-        },
-        repaired,
-    };
 }
 
 export function createDefaultScanCleanupSettingsFile(): IScanCleanupSettingsFile {

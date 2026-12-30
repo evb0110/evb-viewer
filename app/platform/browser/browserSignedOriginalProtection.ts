@@ -85,18 +85,6 @@ export function getBrowserProtectedSignedOriginal(workingPath: string): IBrowser
     return browserProtectedSignedOriginals.get(workingPath) ?? null;
 }
 
-export function clearBrowserProtectedSignedOriginal(workingPath: string): void {
-    browserProtectedSignedOriginals.delete(workingPath);
-    const directoryId = tryBrowserDocumentRefId(workingPath);
-    const path = directoryId ? signedOriginalRecordPath(directoryId) : null;
-    if (!path) {
-        return;
-    }
-    void getDurablePort()
-        .then((port) => port?.remove(path))
-        .catch(() => undefined);
-}
-
 export function resetInMemoryBrowserProtectedSignedOriginalsForTests(): void {
     browserProtectedSignedOriginals.clear();
 }

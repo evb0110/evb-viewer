@@ -39,16 +39,6 @@ function clampNormalized(value: number) {
     return Math.min(1, Math.max(0, value));
 }
 
-export function normalizedZonePointToPreviewPx(
-    point: IScanCleanupNormalizedZonePoint,
-    frame: IScanCleanupZonePreviewFrame,
-): IScanCleanupZonePreviewPoint {
-    return {
-        xPx: frame.left + point.xNormalized * frame.width,
-        yPx: frame.top + point.yNormalized * frame.height,
-    };
-}
-
 export function previewPxToNormalizedZonePoint(
     point: IScanCleanupZonePreviewPoint,
     frame: IScanCleanupZonePreviewFrame,

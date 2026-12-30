@@ -1,4 +1,3 @@
-import type { preparePdfPrintAppearances } from '@app/platform/browser-api/browserPageOpsCore';
 import type { prepareBrowserPdfForPrint } from '@app/platform/browser-api/browserPrintLayout';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 export { isSupportedBrowserOpenFileName } from '@app/platform/browser-api/browserFileName';
@@ -20,11 +19,6 @@ export type { TPreparedBrowserPrintPdf } from '@app/platform/browser-api/browser
 export async function preparePdfForBrowserPrint(...args: Parameters<typeof prepareBrowserPdfForPrint>) {
     const printLayout = await import('@app/platform/browser-api/browserPrintLayout');
     return printLayout.prepareBrowserPdfForPrint(...args);
-}
-
-export async function prepareBrowserPdfPrintAppearances(...args: Parameters<typeof preparePdfPrintAppearances>) {
-    const core = await import('@app/platform/browser-api/browserPageOpsCore');
-    return core.preparePdfPrintAppearances(...args);
 }
 
 export async function openBrowserPrintableRevision(ref: string, expectedToken?: TDocumentRevisionToken | null) {

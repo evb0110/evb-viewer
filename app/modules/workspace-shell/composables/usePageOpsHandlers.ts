@@ -560,5 +560,3 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
         forView,
     };
 };
-
-export type TViewPageOps = ReturnType<ReturnType<typeof usePageOpsHandlers>['forView']>;
