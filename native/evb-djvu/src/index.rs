@@ -31,6 +31,8 @@ pub struct Document {
     shared_metadata: Vec<([u8; 4], Vec<u8>)>,
     source: Option<DjVuDocument>,
     current: Option<(usize, DjVuDocument)>,
+    /// The bundled page asked for last and the one before it, from one.
+    shown: [usize; 2],
 }
 
 fn read_directory(data: &[u8]) -> Result<(Vec<File>, Vec<usize>)> {
@@ -259,6 +261,7 @@ impl Document {
             shared_metadata: vec![],
             source: None,
             current: None,
+            shown: [0; 2],
             outline: vec![],
             doc_type: "old-bundled",
         })
@@ -329,6 +332,7 @@ impl Document {
             shared_metadata,
             source,
             current: None,
+            shown: [0; 2],
             page_count,
             outline,
         })
@@ -354,7 +358,12 @@ impl Document {
             return Err(Error::Invalid("DjVu page out of bounds"));
         }
         if let Some(doc) = &self.source {
-            doc.retain_render_caches(&[page - 1]);
+            // Two pages on screen take turns.
+            if self.shown[0] != page {
+                self.shown = [page, self.shown[0]];
+            }
+            let shown = self.shown.map(|page| page.saturating_sub(1));
+            doc.retain_render_caches(&shown);
             return Ok(doc.page(page - 1)?);
         }
         if !matches!(&self.current,Some((number,_)) if *number==page) {
