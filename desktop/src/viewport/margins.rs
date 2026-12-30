@@ -131,12 +131,12 @@ impl Margins {
         (0..count).map(move |i| i * (total - 1) / (count - 1).max(1) + 1)
     }
 
-    /// The page to measure next: of the sample, then ahead of the reader, then just behind.
+    /// The page to measure next: this one, the sample, then ahead of the reader and just behind.
     fn next(&self, page: usize, forward: isize) -> Option<usize> {
         let unknown = |page: &usize| self.prints.get(page.wrapping_sub(1)) == Some(&None);
         match self.crop {
             _ if !self.on || self.asked.is_some() => None,
-            None => self.sample().find(unknown),
+            None => std::iter::once(page).chain(self.sample()).find(unknown),
             Some(None) => None,
             Some(Some(_)) => [0, 1, 2, 3, 4, 5, 6, 7, 8, -1, -2]
                 .map(|by| page.wrapping_add_signed(by * forward))
@@ -275,16 +275,15 @@ mod tests {
             viewer.prepare(area, 1., false, cx);
             viewer.restore_anchor(&viewer.destination_anchor(20, 0.4, 0.5));
             viewer.set_hide_margins(true, cx);
-            let sample: Vec<_> = viewer.margins.sample().collect();
-            for page in sample.into_iter().chain(1..=40) {
+            while let Some(page) = (viewer.margins.asked).or_else(|| viewer.margins.next(20, 1)) {
                 // Left and right pages, and one with a note in its margin.
-                let left = [0.1, 0.2, 0.02][if page == 30 { 2 } else { page % 2 }];
+                let left = [0.1, 0.2, 0.02][if page == 25 { 2 } else { page % 2 }];
                 viewer.margins.asked = Some(page);
                 viewer.margins_measured(Some([[left, 0.1, 0.3 - left.max(0.1), 0.1]; 2]), cx);
                 let shown = viewer.sheet(page).map_or([0., 0., 1., 1.], |sheet| sheet.0);
                 assert!(shown[0] + left * shown[2] >= 0., "page {page}");
             }
-            assert!(viewer.sheet(30).unwrap().1 < 1.);
+            assert!(viewer.sheet(25).unwrap().1 < 1.);
             let geometry = viewer.geometry.clone().unwrap();
             let place =
                 viewer.turn_anchor(geometry.anchor_from_scroll(viewer.scroll, (0.5, 0.5)), true);
