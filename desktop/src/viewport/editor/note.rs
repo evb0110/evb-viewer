@@ -337,16 +337,6 @@ impl Viewer {
                                 let top = Some(d.id()) == active;
                                 let card = viewer.floating_note(index, &mut occupied, window, cx);
                                 if top {
-                                    if card.is_none()
-                                        && viewer.editor.cards[index]
-                                            .field
-                                            .focus_handle(cx)
-                                            .is_focused(window)
-                                    {
-                                        viewer.editor.active = None;
-                                        viewer.editor.select(None);
-                                        window.focus(&viewer.focus, cx);
-                                    }
                                     raised = card;
                                 } else {
                                     layer = layer.children(card);
@@ -590,14 +580,34 @@ impl Viewer {
         let field_id = draft.id();
         let doc = self.document.as_ref()?;
         let pane = self.page_hitbox.as_ref()?.bounds;
-        let missing = draft.note.page() > doc.pages.len();
+        let number = draft.note.page();
+        let missing = number > doc.pages.len();
+        let focused = draft.field.focus_handle(cx).is_focused(window);
+        let left_pane = |viewer: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if active && focused && viewer.page_turn_hold.is_none() {
+                viewer.editor.active = None;
+                viewer.editor.select(None);
+                window.focus(&viewer.focus, cx);
+            }
+            None
+        };
         let page = if missing {
             pane
+        } else if let Some(place) = doc.text.placement(number) {
+            place.bounds
         } else {
-            doc.text.placement(draft.note.page())?.bounds
+            // An absent placement alone says nothing during a reload or a turn.
+            let g = self.geometry.as_ref()?;
+            let rect = g.page_rects.get(self.geometry_page(number) - 1)?;
+            if g.visible_area(rect, self.scroll, 0.) == 0.
+                || !self.navigation_rows().same(self.page, number) && !self.continuous
+            {
+                return left_pane(self, window, cx);
+            }
+            return None;
         };
         if !page.intersects(&pane) {
-            return None;
+            return left_pane(self, window, cx);
         }
         let existing_note = doc
             .edits
@@ -674,12 +684,9 @@ impl Viewer {
         };
         // The one exception to staying put while typing: on growth, lift the
         // card just enough to keep the caret visible. Scrolling still moves it with the page.
+        let old = draft.window.last_height.replace(frame.size.height);
         if draft.window.size.is_none()
-            && draft
-                .window
-                .last_height
-                .replace(frame.size.height)
-                .is_some_and(|old| frame.size.height > old)
+            && old.is_some_and(|h| frame.size.height > h)
             && origin.y + frame.size.height > pane.bottom() - px(8.)
         {
             origin.y = frame.clamp(origin).y;
@@ -695,10 +702,9 @@ impl Viewer {
         }
         let card_bounds = Bounds::new(origin, frame.size);
         if !card_bounds.intersects(&pane) {
-            return None;
+            return left_pane(self, window, cx);
         }
         occupied.push(card_bounds);
-        let focused = draft.field.focus_handle(cx).is_focused(window);
         let linked = focused
             || draft.window.hovered
             || self.editor.note_tooltip.hovered.as_deref() == Some(draft.note.id());
