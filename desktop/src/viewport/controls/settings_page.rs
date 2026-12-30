@@ -6,6 +6,8 @@
 //! `Switch`, `text_field`) persisting through the single `Settings` writer.
 #[path = "settings_assistant.rs"]
 mod settings_assistant;
+#[path = "settings_legal.rs"]
+mod settings_legal;
 #[path = "settings_providers.rs"]
 mod settings_providers;
 
@@ -35,6 +37,7 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement as _;
 use icu_normalizer::DecomposingNormalizerBorrowed;
+use settings_legal::{LICENSE, NOTICES, PRIVACY};
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
@@ -75,11 +78,6 @@ const SETTINGS_TWO_COL_MIN_WIDTH: f32 = 544.0;
 /// beside a side rail (e.g. `1024 px @ 1.25x` or `1280 px @ 1.5x`).
 const SETTINGS_SINGLE_COL_MIN_WIDTH: f32 = 360.0;
 
-// The destinations of Stable's `about.vue`.
-const LICENSE_URL: &str = "https://github.com/evb0110/evb-viewer/blob/main/LICENSE";
-const NOTICES_URL: &str = "https://github.com/evb0110/evb-viewer/blob/main/THIRD_PARTY_NOTICES.md";
-const PRIVACY_URL: &str = "https://evb-viewer.com/privacy";
-
 fn is_nightly_version(version: &str) -> bool {
     evb_updater::ReleaseTag::parse_version(version)
         .is_some_and(|tag| tag.channel() == evb_updater::Channel::Nightly)
@@ -101,19 +99,6 @@ fn packaged_notices(executable: &Path) -> Option<PathBuf> {
         directory.join("resources")
     };
     Some(resources.join("THIRD-PARTY-NOTICES.txt"))
-}
-
-/// Opens the notices that ship with this installation; an unpackaged build has
-/// none, so it opens the published list.
-fn open_third_party_notices(cx: &mut App) {
-    let shipped = std::env::current_exe()
-        .ok()
-        .and_then(|exe| packaged_notices(&exe))
-        .filter(|path| path.is_file());
-    match shipped {
-        Some(path) => cx.open_with_system(&path),
-        None => cx.open_url(NOTICES_URL),
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -321,6 +306,8 @@ pub(super) struct SettingsPage {
     pub(super) shortcuts_open: bool,
     /// About and Acknowledgements is open in place of the settings, from here.
     pub(super) about: Option<AboutFrom>,
+    /// The legal text open above About or the settings.
+    legal: Option<settings_legal::LegalText>,
     /// The next frame scrolls to Keyboard Shortcuts, once its place is known.
     show_shortcuts: Cell<bool>,
     /// The next frame scrolls to EVB Assistant, once its place is known.
@@ -464,6 +451,7 @@ impl SettingsPage {
             observed_scroll: Cell::new(None),
             shortcuts_open: false,
             about: None,
+            legal: None,
             show_shortcuts: Cell::new(false),
             show_assistant: Cell::new(false),
             synced_language: lang_idx,
@@ -702,7 +690,7 @@ impl Viewer {
             self.controls.settings_page = Some(SettingsPage::new(window, cx));
             crate::default_app::settings_page_opened(cx);
         } else if let Some(page) = &mut self.controls.settings_page {
-            page.about = None;
+            (page.about, page.legal) = (None, None);
             window.focus(&page.search.focus_handle(cx), cx);
         }
         self.record(serde_json::json!({"event": "settings-page", "open": true}));
@@ -713,7 +701,7 @@ impl Viewer {
     #[cfg(test)]
     pub(crate) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.controls.settings_page {
-            page.about = None;
+            (page.about, page.legal) = (None, None);
             page.search.update(cx, |s, cx| s.clear(window, cx));
             page.scroll.scroll_to_bottom();
             cx.notify();
@@ -723,7 +711,7 @@ impl Viewer {
     /// Opens About and Acknowledgements on the open Settings page.
     pub(crate) fn show_acknowledgements(&mut self, from: AboutFrom, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.controls.settings_page {
-            page.about = Some(from);
+            (page.about, page.legal) = (Some(from), None);
             cx.notify();
         }
     }
@@ -731,7 +719,7 @@ impl Viewer {
     /// Unfolds Keyboard Shortcuts on the open Settings page and brings it to the top.
     pub(crate) fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.controls.settings_page {
-            page.about = None;
+            (page.about, page.legal) = (None, None);
             page.shortcuts_open = true;
             page.search.update(cx, |s, cx| s.clear(window, cx));
             page.show_shortcuts.set(true);
@@ -742,7 +730,7 @@ impl Viewer {
     /// Brings the open Settings page to EVB Assistant.
     pub(crate) fn show_assistant_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.controls.settings_page {
-            page.about = None;
+            (page.about, page.legal) = (None, None);
             page.search.update(cx, |s, cx| s.clear(window, cx));
             page.show_assistant.set(true);
             cx.notify();
@@ -777,8 +765,14 @@ impl Viewer {
         }
     }
 
-    /// Back, or Escape, on About and Acknowledgements. False when it is not open.
+    /// Back, or Escape, on a legal text or About. False when neither is open.
     pub(super) fn leave_about(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let page = self.controls.settings_page.as_mut();
+        if page.is_some_and(|page| page.legal.take().is_some()) {
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return true;
+        }
         let Some(from) = self
             .controls
             .settings_page
@@ -1274,7 +1268,8 @@ impl Viewer {
         } else {
             SETTINGS_LIST_MIN_PANE_HEIGHT + 2.0 * START_RAIL_ITEM_HEIGHT
         };
-        height < needed * scale
+        let page = self.controls.settings_page.as_ref();
+        height < needed * scale && page.is_none_or(|page| page.legal.is_none())
     }
 
     /// What the wheel moves on this page: the list of settings, or the list of recent files.
@@ -1284,7 +1279,7 @@ impl Viewer {
                 .controls
                 .settings_page
                 .as_ref()
-                .filter(|page| page.about.is_none())
+                .filter(|page| page.about.is_none() && page.legal.is_none())
                 .map(|page| page.scroll.clone()),
             StartRailSection::Recent => Some(self.controls.recent_scroll.clone()),
             StartRailSection::Combine => None,
@@ -1402,6 +1397,46 @@ impl Viewer {
                 .child(label)
         };
 
+        let back = |name: String| {
+            let label = t("about.backTo").replace("{name}", &name);
+            settings_button(
+                "settings-about-back",
+                label.clone(),
+                true,
+                theme,
+                &palette,
+                scale,
+            )
+            .map(crate::ui::navigation_cursor)
+            .max_w_full()
+            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                viewer.leave_about(window, cx);
+            }))
+            .child(
+                svg()
+                    .path("ph:arrow-left")
+                    .size(px(tokens::CONTROL_ICON_SM * scale))
+                    .flex_none()
+                    .text_color(theme.text),
+            )
+            .child(div().min_w_0().truncate().child(label))
+            .into_any_element()
+        };
+        let legal_link = |id, label, title| {
+            link(id, label).on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                viewer.open_legal_text(title, window, cx);
+            }))
+        };
+        if let Some(legal) = &page.legal {
+            let back = back(t(if page.about.is_some() {
+                "about.title"
+            } else {
+                "toolbar.settings"
+            }));
+            let main = settings_legal::element(legal, back, scale);
+            return self.start_shell(StartRailSection::Settings, main, window, cx);
+        }
+
         // Dedicated About & Acknowledgements view matching Stable's `/about` page
         // (`app/pages/about.vue`).
         if let Some(from) = &page.about {
@@ -1433,7 +1468,6 @@ impl Viewer {
                             ),
                     )
                 });
-            let back_label = t("about.backTo").replace("{name}", &self.about_back_name(from, cx));
             let bleed = ui::focus_ring_bleed(scale);
             let main = div()
                 .id("settings-about-page")
@@ -1501,29 +1535,15 @@ impl Viewer {
                                         .text_color(theme.strong)
                                         .child(t("about.legalHeading")),
                                 )
-                                .child(
-                                    div().flex().child(
-                                        link("settings-about-license", t("about.licenseLinkLabel"))
-                                            .on_click(|_, _, cx| cx.open_url(LICENSE_URL)),
-                                    ),
-                                )
-                                .child(
-                                    div().flex().child(
-                                        link(
-                                            "settings-about-notices",
-                                            t("about.thirdPartyNoticesLinkLabel"),
-                                        )
-                                        .on_click(|_, _, cx| open_third_party_notices(cx)),
-                                    ),
-                                )
-                                .child(
-                                    div().flex().child(
-                                        link(
-                                            "settings-about-privacy",
-                                            t("about.privacyPolicyLinkLabel"),
-                                        )
-                                        .on_click(|_, _, cx| cx.open_url(PRIVACY_URL)),
-                                    ),
+                                .children(
+                                    [
+                                        ("settings-about-license", LICENSE),
+                                        ("settings-about-notices", NOTICES),
+                                        ("settings-about-privacy", PRIVACY),
+                                    ]
+                                    .map(|(id, title)| {
+                                        div().flex().child(legal_link(id, t(title), title))
+                                    }),
                                 ),
                         )
                         .child(
@@ -1532,29 +1552,7 @@ impl Viewer {
                                 .border_t_1()
                                 .border_color(theme.border)
                                 .flex()
-                                .child(
-                                    settings_button(
-                                        "settings-about-back",
-                                        back_label.clone(),
-                                        true,
-                                        theme,
-                                        &palette,
-                                        scale,
-                                    )
-                                    .map(crate::ui::navigation_cursor)
-                                    .max_w_full()
-                                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                        viewer.leave_about(window, cx);
-                                    }))
-                                    .child(
-                                        svg()
-                                            .path("ph:arrow-left")
-                                            .size(px(tokens::CONTROL_ICON_SM * scale))
-                                            .flex_none()
-                                            .text_color(theme.text),
-                                    )
-                                    .child(div().min_w_0().truncate().child(back_label)),
-                                ),
+                                .child(back(self.about_back_name(from, cx))),
                         ),
                 )
                 .overflow_y_scrollbar()
@@ -2199,10 +2197,7 @@ impl Viewer {
             rows.push(
                 div()
                     .flex()
-                    .child(
-                        link("settings-privacy-policy", policy_label)
-                            .on_click(|_, _, cx| cx.open_url(PRIVACY_URL)),
-                    )
+                    .child(legal_link("settings-privacy-policy", policy_label, PRIVACY))
                     .into_any_element(),
             );
             sections.push(section_band(
@@ -2938,7 +2933,7 @@ mod tests {
         });
     }
 
-    fn open_on_empty_tab(view: &Entity<Viewer>, cx: &mut gpui::VisualTestContext) {
+    pub(super) fn open_on_empty_tab(view: &Entity<Viewer>, cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.document = None;

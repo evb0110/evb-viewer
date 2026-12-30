@@ -3383,6 +3383,10 @@ impl Viewer {
         if self.controls.task_manager_page.is_some() && self.task_manager_key(event, window, cx) {
             return true;
         }
+        if !m.modified() && self.legal_text_key(key) {
+            cx.notify();
+            return true;
+        }
         if key == "escape" && !m.modified() {
             if self.controls.zoom_popover.is_some() {
                 self.close_zoom_popover(FocusReturn::Button, window, cx);
