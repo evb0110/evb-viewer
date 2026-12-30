@@ -5,6 +5,7 @@ use crate::shell::{
     catalog::Strings,
     settings::{Settings, UpdateEdit},
 };
+use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone};
 use crate::workspace::session;
 use evb_desktop::updates::{
     self, Administrator, Disabled, Event, InstallStep, Job, Launch, PreviousHandoff, State,
@@ -256,7 +257,15 @@ enum LaunchHealth {
     Quit,
 }
 
+#[derive(PartialEq, Eq)]
+enum Notice {
+    Off,
+    Pending,
+    Shown,
+}
+
 struct Owner {
+    notice: Notice,
     source: Source,
     check_origin: Origin,
     check_result: Option<gpui::Task<()>>,
@@ -373,6 +382,7 @@ impl Owner {
     }
 
     fn dismiss_offer(&mut self) {
+        self.notice = Notice::Off;
         match &mut self.source {
             Source::Live(updates) => updates.dismiss_offer(),
             #[cfg(test)]
@@ -638,6 +648,7 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
     let look = updates.look_again();
     let check_now = updates.startup_report().is_some_and(wants_check) || updates.has_own_copy();
     let mut owner = Owner {
+        notice: Notice::Off,
         source: Source::Live(updates),
         check_origin: Origin::Auto,
         check_result: None,
@@ -855,6 +866,9 @@ pub(crate) fn page_ready(cx: &mut App) {
         return;
     }
     cx.global_mut::<Owner>().confirm_page();
+    if cx.global::<Owner>().notice != Notice::Off {
+        cx.refresh_windows();
+    }
     if let Some(cleanup) = cx.global_mut::<Owner>().next_cleanup.take() {
         cleanup(cx);
     }
@@ -998,9 +1012,63 @@ pub(crate) fn progress(cx: &App) -> Option<u8> {
 
 pub(crate) fn background_download(cx: &App) -> bool {
     cx.try_global::<Owner>().is_some_and(|owner| {
-        owner.check_origin != Origin::Continue
+        owner.check_origin == Origin::Auto
             && matches!(owner.summary(), StateSummary::Downloading { version, .. } if owner.automatic(&version))
     })
+}
+
+fn dismiss_notice(cx: &mut App) {
+    cx.global_mut::<Owner>().notice = Notice::Off;
+    cx.refresh_windows();
+}
+
+pub(crate) fn update_notice(window: &gpui::Window, cx: &App) -> Option<ToastItem> {
+    let owner = cx.try_global::<Owner>()?;
+    if owner.notice == Notice::Off || owner.health != LaunchHealth::Page {
+        return None;
+    }
+    let shown = offer_frame(cx);
+    let (version, restart) = match shown.as_ref()? {
+        StateSummary::Ready { version } => (version, owner.automatic(version)),
+        StateSummary::Available { version } if !owner.automatic(version) => (version, false),
+        _ => return None,
+    };
+    let settings = cx.global::<Settings>();
+    let pending = owner.notice == Notice::Pending;
+    if pending && (!window.is_window_active() || settings.update_offered_today()) {
+        return None;
+    }
+    let strings = &settings.active.strings;
+    let (title, action) = if restart {
+        ("updates.readyNotice", "updates.restartNow")
+    } else {
+        ("updates.offerDescription", "settings.updates")
+    };
+    let title = strings.text(title).replace("{version}", version);
+    let action = strings.text(action).to_owned();
+    let accept = ToastAction::new("update-accept", action, move |_, cx| {
+        if restart {
+            perform_shown(Command::Install, &shown, cx);
+        } else if shown == offer_frame(cx) {
+            dismiss_notice(cx);
+            session::show_updates(cx);
+        }
+    });
+    let defer = strings.text("updates.deferAction").to_owned();
+    let mut item = ToastItem::new("update-offer", ToastTone::Success, title)
+        .lifetime(ToastLifetime::Persistent)
+        .dismissible(false)
+        .action(accept.primary())
+        .action(ToastAction::new("update-later", defer, |_, cx| {
+            dismiss_notice(cx)
+        }));
+    if pending {
+        item = item.on_shown(|cx| {
+            cx.global_mut::<Owner>().notice = Notice::Shown;
+            Settings::remember_update_offer(cx);
+        });
+    }
+    Some(item)
 }
 
 pub(crate) fn status_presentation(cx: &App) -> Option<StatusPresentation> {
@@ -1060,7 +1128,7 @@ pub(crate) fn status_presentation(cx: &App) -> Option<StatusPresentation> {
             item.tone = StatusTone::Primary;
             "updates.availableTitle"
         }
-        StateSummary::Downloading { percent, .. } if owner.check_origin == Origin::Continue => {
+        StateSummary::Downloading { percent, .. } if owner.check_origin != Origin::Auto => {
             item.action = Some(StatusAction::Run(Command::Cancel));
             item.percent_label = Some(strings.format_percent(i64::from(*percent)));
             item.tooltip = strings.text("common.cancel").to_owned();
@@ -1429,6 +1497,11 @@ fn handle_event(
     });
     let owner = cx.global_mut::<Owner>();
     owner.check_result = result;
+    if origin != Origin::Auto || skipped {
+        owner.notice = Notice::Off;
+    } else if owner.notice == Notice::Off && matches!(event, Event::Available | Event::Ready) {
+        owner.notice = Notice::Pending;
+    }
     let state = owner.summary();
     if !owner.unread_failure
         && matches!(event, Event::Available | Event::Ready | Event::UpToDate(_))
@@ -1680,6 +1753,9 @@ pub(crate) fn perform_shown(command: Command, shown: &Option<StateSummary>, cx: 
 pub(crate) fn perform(command: Command, cx: &mut App) {
     if !command.enabled(cx) {
         return;
+    }
+    if command.way().is_some() || matches!(command, Command::Install | Command::DownloadPage) {
+        cx.global_mut::<Owner>().notice = Notice::Off;
     }
     // Keep following Nightly after crossing to a Stable with no previous choice.
     if command == Command::Install
@@ -2257,6 +2333,7 @@ pub(crate) mod test_support {
 
     pub(crate) fn install_mock(state: StateSummary, cx: &mut App) {
         cx.set_global(Owner {
+            notice: Notice::Off,
             source: Source::Mock(MockUpdates {
                 native_build: None,
                 state,
@@ -2937,11 +3014,14 @@ mod tests {
                     true,
                     cx,
                 );
-                assert!(status_presentation(cx).unwrap().idle);
+                assert_eq!(
+                    status_presentation(cx).unwrap().idle,
+                    origin == Origin::Auto
+                );
                 assert_eq!(progress(cx).is_some(), origin == Origin::Manual);
             }
-            assert!(background_download(cx));
-            assert!(can_choose(cx));
+            assert!(!background_download(cx));
+            assert!(!can_choose(cx));
             simulate_event(
                 Event::Ready,
                 ready,
@@ -3043,7 +3123,9 @@ mod tests {
                     false,
                     cx,
                 );
-                assert!(status_presentation(cx).unwrap().idle);
+                let status = status_presentation(cx).unwrap();
+                assert_eq!(status.idle, origin == Origin::Auto);
+                assert_eq!(status.percent_label.is_some(), origin == Origin::Manual);
                 assert_eq!(performed(cx), [Command::Download]);
             }
             simulate_event(

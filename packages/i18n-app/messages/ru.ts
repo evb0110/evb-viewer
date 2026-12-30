@@ -2820,6 +2820,8 @@ export default {
         toolbarReadyTooltip: 'Версия {version} готова к установке. Нажмите, чтобы установить и перезапустить.',
         downloadingTitle: 'Загрузка обновления',
         downloadingDescription: 'Загружается {version}: {percent} %',
+        readyNotice: 'Версия {version} готова к установке',
+        restartNow: 'Перезапустить сейчас',
         readyTitle: 'Обновление готово к установке',
         readyDescription: 'Версия {version} загружена. Перезапустите приложение для установки.',
         successorDescription: 'Скачайте EVB Viewer. В него перейдут открытые документы, несохранённые изменения, доски и настройки.',

@@ -904,6 +904,9 @@ impl WorkspaceWindow {
                 let settings_shown = workspace.has_visible_settings_page(cx);
                 crate::default_app::refresh_on_activation(settings_shown, cx);
                 session::set_front(window.window_handle(), cx);
+                if crate::application::update::update_notice(window, cx).is_some() {
+                    cx.refresh_windows();
+                }
                 // Refresh the snapshot and defer menu rebuilding until this
                 // `&mut WorkspaceWindow` borrow ends; calling `shell::menus`
                 // synchronously here fails `front_handle.read(cx)` with a
@@ -1182,7 +1185,7 @@ impl WorkspaceWindow {
             move |workspace, _, window, cx| {
                 workspace.check_kept_notice(&id, cx);
                 workspace.check_missing_pages(&id, cx);
-                workspace.sync_toasts(cx);
+                workspace.sync_toasts(window, cx);
                 if workspace
                     .model
                     .active_tab()
@@ -2660,15 +2663,18 @@ impl WorkspaceWindow {
         });
         let has_other_notice_or_dialog = !self.notices.is_empty()
             || !self.toasts.read(cx).is_empty()
-            || self
-                .tabs
-                .values()
-                .any(|viewer| viewer.read(cx).dialog_kind().is_some())
+            || self.has_dialog(window, cx);
+        (has_rested_document, has_other_notice_or_dialog)
+    }
+
+    fn has_dialog(&self, window: &Window, cx: &App) -> bool {
+        self.tabs
+            .values()
+            .any(|viewer| viewer.read(cx).dialog_kind().is_some())
             || crate::assistant::panel::has_open_guide(
                 window.window_handle().window_id().as_u64(),
                 cx,
-            );
-        (has_rested_document, has_other_notice_or_dialog)
+            )
     }
 
     /// Shows the non-intrusive default-app offer toast with Set as Default (primary),
@@ -2747,9 +2753,15 @@ impl WorkspaceWindow {
         });
     }
 
-    fn sync_toasts(&self, cx: &mut Context<Self>) {
+    fn sync_toasts(&self, window: &Window, cx: &mut Context<Self>) {
         let labels = toast_labels(cx);
         let mut items = session::finished::items(cx);
+        if let Some(item) = crate::application::update::update_notice(window, cx)
+            && session::front(cx).is_some_and(|front| front.window_id() == self.window)
+            && !self.has_dialog(window, cx)
+        {
+            items.push(item);
+        }
         let mut seen_ids: std::collections::HashSet<gpui::SharedString> =
             std::collections::HashSet::new();
         let mut seen_tabs = BTreeSet::new();
@@ -6739,7 +6751,7 @@ impl Render for WorkspaceWindow {
         }
         self.sync_chrome(window, cx);
         self.sync_menus(window, cx);
-        self.sync_toasts(cx);
+        self.sync_toasts(window, cx);
         let sealed = crate::application::update::sealed(cx);
         let can_cancel_seal = sealed && crate::application::update::Command::Cancel.enabled(cx);
         if sealed {

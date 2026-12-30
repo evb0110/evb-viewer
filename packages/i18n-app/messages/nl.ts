@@ -2727,6 +2727,8 @@ export default {
         toolbarReadyTooltip: 'Versie {version} is gereed. Klik om te installeren en te herstarten.',
         downloadingTitle: 'Update downloaden',
         downloadingDescription: 'Downloaden van {version}: {percent}%',
+        readyNotice: 'Versie {version} staat klaar',
+        restartNow: 'Nu opnieuw opstarten',
         readyTitle: 'Update klaar om te installeren',
         readyDescription: 'Versie {version} is gedownload. Herstart nu om te installeren.',
         successorDescription:

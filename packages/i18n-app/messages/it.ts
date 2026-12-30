@@ -2726,6 +2726,8 @@ export default {
         toolbarReadyTooltip: 'La versione {version} è pronta. Fai clic per installare e riavviare.',
         downloadingTitle: 'Download aggiornamento',
         downloadingDescription: 'Download di {version}: {percent}%',
+        readyNotice: 'La versione {version} è pronta',
+        restartNow: 'Riavvia ora',
         readyTitle: 'Aggiornamento pronto da installare',
         readyDescription: 'La versione {version} è stata scaricata. Riavvia ora per installarla.',
         successorDescription: 'Scarica EVB Viewer. Riprende i documenti aperti, le modifiche non salvate, le lavagne e le impostazioni.',

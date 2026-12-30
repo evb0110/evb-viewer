@@ -2727,6 +2727,8 @@ export default {
         toolbarReadyTooltip: 'A versão {version} está pronta. Clique para instalar e reiniciar.',
         downloadingTitle: 'A transferir atualização',
         downloadingDescription: 'A transferir {version}: {percent}%',
+        readyNotice: 'A versão {version} está pronta',
+        restartNow: 'Reiniciar agora',
         readyTitle: 'Atualização pronta para instalar',
         readyDescription: 'A versão {version} foi transferida. Reinicie agora para instalar.',
         successorDescription:

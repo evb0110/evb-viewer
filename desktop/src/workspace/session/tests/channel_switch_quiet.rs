@@ -145,3 +145,107 @@ fn clicking_the_version_checks_in_place(cx: &mut gpui::TestAppContext) {
     v.run_until_parked();
     assert_eq!(v.read(status), idle);
 }
+
+#[gpui::test]
+fn automatic_offer_waits_for_a_page_and_remembers_the_day(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (h, mut v) = reader_win(dir.path(), false, StateSummary::Idle, cx);
+    v.update(|window, cx| {
+        window.activate_window();
+        test_support::install_mock(StateSummary::Idle, cx);
+    });
+    let event = |event, state, v: &gpui::VisualTestContext| {
+        v.cx.update(|cx| {
+            test_support::simulate_event(event, state, Origin::Auto, false, false, false, cx);
+        });
+        v.run_until_parked();
+    };
+    let ready = |version: &str| StateSummary::Ready {
+        version: version.into(),
+    };
+    let available = |version: &str| StateSummary::Available {
+        version: version.into(),
+    };
+    let bounds = |v: &mut gpui::VisualTestContext| v.debug_bounds("toast-update-offer");
+    event(Event::Ready, ready("0.2.5"), &v);
+    assert!(bounds(&mut v).is_none());
+    v.cx.update(update::page_ready);
+    v.run_until_parked();
+    let card = bounds(&mut v).unwrap();
+    v.deactivate_window();
+    v.cx.update(|cx| cx.refresh_windows());
+    v.run_until_parked();
+    assert_eq!(bounds(&mut v), Some(card));
+    v.update(|window, _| window.activate_window());
+    v.run_until_parked();
+    assert_eq!(bounds(&mut v), Some(card));
+    event(
+        Event::Refused(Refusal::Unavailable("offline".into())),
+        ready("0.2.5"),
+        &v,
+    );
+    assert_eq!(bounds(&mut v), Some(card));
+    v.cx.executor()
+        .advance_clock(std::time::Duration::from_secs(60));
+    event(Event::Ready, ready("0.2.6"), &v);
+    assert_eq!(bounds(&mut v), Some(card));
+    v.read(|cx| {
+        let host = h.read(cx).unwrap().toasts();
+        assert!(
+            host.read(cx)
+                .item_for_test("update-offer")
+                .unwrap()
+                .title
+                .contains("0.2.6")
+        );
+    });
+    event(Event::Available, available("0.2.7"), &v);
+    assert!(bounds(&mut v).is_none());
+    event(Event::Ready, ready("0.2.7"), &v);
+    let later = v.debug_bounds("toast-action-update-later").unwrap();
+    v.simulate_click(later.center(), Modifiers::default());
+    v.run_until_parked();
+    assert!(bounds(&mut v).is_none());
+    assert!(v.read(|cx| Command::Install.enabled(cx)));
+    event(Event::Available, available("0.2.8"), &v);
+    event(Event::Ready, ready("0.2.8"), &v);
+    assert!(bounds(&mut v).is_none());
+    v.cx.update(|cx| {
+        cx.set_global(Settings::load(Some(dir.path())));
+        test_support::install_mock(StateSummary::Idle, cx);
+        update::page_ready(cx);
+    });
+    event(Event::Ready, ready("0.2.9"), &v);
+    assert!(bounds(&mut v).is_none());
+}
+
+#[gpui::test]
+fn only_automatic_unskipped_offers_can_restart_from_the_notice(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut v) = reader_win(dir.path(), false, StateSummary::Idle, cx);
+    v.update(|window, cx| {
+        window.activate_window();
+        update::page_ready(cx);
+    });
+    for (origin, skipped) in [
+        (Origin::Manual, false),
+        (Origin::Auto, true),
+        (Origin::Auto, false),
+    ] {
+        v.cx.update(|cx| {
+            let ready = StateSummary::Ready {
+                version: "0.2.6".into(),
+            };
+            test_support::simulate_event(Event::Ready, ready, origin, true, false, skipped, cx);
+        });
+        v.run_until_parked();
+        let button = v.debug_bounds("toast-action-update-accept");
+        assert_eq!(button.is_some(), origin == Origin::Auto && !skipped);
+        if let Some(button) = button {
+            v.simulate_click(button.center(), Modifiers::default());
+            v.run_until_parked();
+            assert_eq!(v.read(test_support::performed), [Command::Install]);
+            assert!(v.debug_bounds("toast-update-offer").is_none());
+        }
+    }
+}
