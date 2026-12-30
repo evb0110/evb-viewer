@@ -159,8 +159,11 @@ Linux uses the installed DEB and a real polkit prompt on a disposable display.
      --version "$candidate_version" --receipt "evidence/$system.json"
    ```
 
-   The installed 0.1.999 reader checks the public feed, defers the offer,
-   checks again, downloads, installs and restarts. A second session is
+   The installed 0.1.999 reader checks the public feed and downloads in the
+   background. Before clicking the versioned restart button, the drill verifies
+   the staged package and both unsaved notes in the original process. Public
+   readers through 0.2.4 still defer the offer, check again and confirm the
+   download and restart in a dialog. A second session is
    interrupted with unsaved edits and the exact candidate installer replaces
    the public build. This tests recovery into a draft that the public feed
    cannot offer yet. On Mac the same checks cover the Nightly choice, plus a
