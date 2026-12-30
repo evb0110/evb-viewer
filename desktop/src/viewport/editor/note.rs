@@ -39,6 +39,7 @@ pub(super) struct Position {
     pub(super) anchor: Option<Point<f32>>,
     pub(super) size: Option<Size<Pixels>>,
     automatic: Option<(PageLayout, Point<Pixels>)>,
+    last_height: Option<Pixels>,
     hovered: bool,
     grab: Option<Point<Pixels>>,
     resize: Option<ResizeGrab>,
@@ -579,14 +580,34 @@ impl Viewer {
         let field_id = draft.id();
         let doc = self.document.as_ref()?;
         let pane = self.page_hitbox.as_ref()?.bounds;
-        let missing = draft.note.page() > doc.pages.len();
+        let number = draft.note.page();
+        let missing = number > doc.pages.len();
+        let focused = draft.field.focus_handle(cx).is_focused(window);
+        let left_pane = |viewer: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if active && focused && viewer.page_turn_hold.is_none() {
+                viewer.editor.active = None;
+                viewer.editor.select(None);
+                window.focus(&viewer.focus, cx);
+            }
+            None
+        };
         let page = if missing {
             pane
+        } else if let Some(place) = doc.text.placement(number) {
+            place.bounds
         } else {
-            doc.text.placement(draft.note.page())?.bounds
+            // An absent placement alone says nothing during a reload or a turn.
+            let g = self.geometry.as_ref()?;
+            let rect = g.page_rects.get(self.geometry_page(number) - 1)?;
+            if g.visible_area(rect, self.scroll, 0.) == 0.
+                || !self.navigation_rows().same(self.page, number) && !self.continuous
+            {
+                return left_pane(self, window, cx);
+            }
+            return None;
         };
         if !page.intersects(&pane) {
-            return None;
+            return left_pane(self, window, cx);
         }
         let existing_note = doc
             .edits
@@ -631,7 +652,7 @@ impl Viewer {
             let [a, _, c, _] = doc.note_marker_corners(&draft.note)?;
             a + (c - a) * 0.5
         };
-        let origin = if let Some(anchor) = draft.window.anchor {
+        let mut origin = if let Some(anchor) = draft.window.anchor {
             frame.resolve(anchor)
         } else {
             let key = (page.size, pane.size, self.view_mode);
@@ -661,12 +682,29 @@ impl Viewer {
             }
             origin
         };
+        // The one exception to staying put while typing: on growth, lift the
+        // card just enough to keep the caret visible. Scrolling still moves it with the page.
+        let old = draft.window.last_height.replace(frame.size.height);
+        if draft.window.size.is_none()
+            && old.is_some_and(|h| frame.size.height > h)
+            && origin.y + frame.size.height > pane.bottom() - px(8.)
+        {
+            origin.y = frame.clamp(origin).y;
+            if draft.window.anchor.is_some() {
+                let anchor = frame.anchor(origin);
+                draft.window.anchor = Some(anchor);
+                self.editor
+                    .note_placements
+                    .insert(draft.note.id().to_owned(), (anchor, None));
+            } else if let Some((_, offset)) = &mut draft.window.automatic {
+                *offset = origin - page.origin;
+            }
+        }
         let card_bounds = Bounds::new(origin, frame.size);
         if !card_bounds.intersects(&pane) {
-            return None;
+            return left_pane(self, window, cx);
         }
         occupied.push(card_bounds);
-        let focused = draft.field.focus_handle(cx).is_focused(window);
         let linked = focused
             || draft.window.hovered
             || self.editor.note_tooltip.hovered.as_deref() == Some(draft.note.id());
@@ -3269,6 +3307,118 @@ mod tests {
                 restored.fields.get("contents").and_then(|v| v.as_str()),
                 Some("Original note unsaved edit")
             );
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn open_sticky(view: &gpui::Entity<Viewer>, cx: &mut VisualTestContext, zoom: Zoom, y: f64) {
+        cx.update(|w, cx| {
+            w.activate_window();
+            view.update(cx, |v, cx| {
+                v.tab.sidebar = None;
+                v.zoom = zoom;
+                let draft = NoteDraft::sticky(0, v.pages()[0], [300., y], "#f59e0b");
+                v.open_draft(draft, w, cx);
+            });
+            w.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    fn typing_keeps_new_and_dragged_notes_above_the_bottom(cx: &mut gpui::TestAppContext) {
+        use gpui::MouseButton::Left;
+        for (name, y, drag) in [
+            ("middle", 400., false),
+            ("low", 90., false),
+            ("dragged", 400., true),
+        ] {
+            let (dir, view, cx) = editable_tab(name, cx);
+            cx.simulate_resize(size(px(1200.), px(820.)));
+            open_sticky(&view, cx, Zoom::FitHeight, y);
+            if drag {
+                let from = cx.debug_bounds("note-window").unwrap().origin + point(px(60.), px(12.));
+                let to = from + point(px(0.), px(2000.));
+                cx.simulate_mouse_down(from, Left, Modifiers::none());
+                cx.simulate_mouse_move(to, Left, Modifiers::none());
+                cx.simulate_mouse_up(to, Left, Modifiers::none());
+                cx.update(|window, cx| {
+                    window.focus(&view.read(cx).editor.draft_focus(cx).unwrap(), cx)
+                });
+            }
+            let start = cx.debug_bounds("note-window").unwrap();
+            for _ in 0..6 {
+                cx.simulate_input(&"reading ".repeat(10));
+                cx.run_until_parked();
+                cx.update(|w, cx| w.draw(cx).clear(cx));
+                let card = cx.debug_bounds("note-window").unwrap();
+                let pane = cx.read(|cx| view.read(cx).page_hitbox.as_ref().unwrap().bounds);
+                assert!(
+                    card.top() >= pane.top() && card.bottom() <= pane.bottom(),
+                    "{name}: {card:?}"
+                );
+                if name == "middle" {
+                    assert_eq!(card.top(), start.top());
+                }
+            }
+            assert!(cx.debug_bounds("note-window").unwrap().size.height > start.size.height);
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[gpui::test]
+    fn scrolling_a_note_away_returns_keys_to_the_page(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("note-away", cx);
+        cx.simulate_resize(size(px(1200.), px(620.)));
+        open_sticky(&view, cx, Zoom::Manual(2.5), 700.);
+        cx.simulate_input("Keep me");
+        cx.run_until_parked();
+        let minimize = cx.debug_bounds("note-minimize").unwrap().center();
+        cx.simulate_click(minimize, Modifiers::none());
+        cx.run_until_parked();
+        let saved = cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let edits = v.edit_snapshot().unwrap().1;
+                let saved = edits.live().find(|e| e.kind == Kind::Note).unwrap().clone();
+                v.open_draft(Ok(NoteDraft::editing(&saved).unwrap()), window, cx);
+                saved
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" more");
+        let scroll = |cx: &mut VisualTestContext, top| {
+            cx.update(|w, cx| {
+                view.update(cx, |v, cx| {
+                    v.scroll.top = top;
+                    cx.notify();
+                });
+                w.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|w, cx| w.draw(cx).clear(cx));
+        };
+        scroll(cx, 900.);
+        assert!(cx.debug_bounds("note-window").is_none());
+        let top = cx.read(|cx| view.read(cx).scroll.top);
+        cx.simulate_keystrokes("down backspace");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.scroll.top > top);
+            let edits = v.edit_snapshot().unwrap().1;
+            assert_eq!(
+                edits.get(&saved.identity.id).unwrap().fields["position"],
+                saved.fields["position"]
+            );
+        });
+        scroll(cx, 0.);
+        assert!(cx.debug_bounds("note-window").is_some());
+        cx.update(|w, cx| {
+            let v = view.read(cx);
+            assert!(v.focus.is_focused(w));
+            assert!(v.editor.selected().is_none());
+            assert!(v.editor.cards[0].field.read(cx).text().contains(" more"));
         });
         let _ = fs::remove_dir_all(dir);
     }
