@@ -22,7 +22,8 @@ export const LAYOUT_TESTS = Object.freeze([
     'workspace::window::same_place::a_split_shows_the_same_place_twice_and_joining_brings_it_back',
     'workspace::window::same_place::closing_a_pane_and_moving_a_divider_keep_the_place',
 ]);
-/** Real Linux per-test times (ms) for the slowest single tests; unlisted tests use DEFAULT_TEST_MS. */
+/** Real Linux per-test times (ms) for the slowest single tests; a test program can name one for all its
+ * tests, and unlisted tests use DEFAULT_TEST_MS. */
 const DEFAULT_TEST_MS = 150;
 /** @type {Readonly<Record<string, number>>} */
 const WEIGHTS_MS = Object.freeze({
@@ -30,6 +31,7 @@ const WEIGHTS_MS = Object.freeze({
     [LAYOUT_TESTS[1]]: 79_000,
     [LAYOUT_TESTS[2]]: 60_800,
     [LAYOUT_TESTS[3]]: 55_100,
+    'evb-updater:test:macos_handoff': 3_800,
     'viewport::controls::view::chrome_layout_tests::settled_chrome_controls_fit': 44_800,
     'print::raster::tests::only_a_page_that_would_fill_the_queue_loses_resolution': 27_600,
     'viewport::scan::tests::scan_progress_throttles_repaints_skips_shared_reprojection_and_cancels_immediately': 20_100,
@@ -114,13 +116,13 @@ export function planShards(testsByBinary, options = {}) {
     const mainTests = [];
     const shards = shardIds.map((id) => ({ id, ms: 0, items: /** @type {string[]} */ ([]) }));
     const s1 = /** @type {(typeof shards)[number]} */ (shards[0]);
-    const weight = (/** @type {string} */ name) => WEIGHTS_MS[name] ?? DEFAULT_TEST_MS;
+    const weight = (/** @type {string} */ name, binId = '') => WEIGHTS_MS[name] ?? WEIGHTS_MS[binId] ?? DEFAULT_TEST_MS;
     for (const binId of Object.keys(testsByBinary).sort()) {
         const list = [...new Set(testsByBinary[binId] ?? [])].sort();
         list.forEach((n) => allTests.push(`${binId}::${n}`));
         if (binId !== MAIN_BIN_ID) {
             for (const name of list) {
-                s1.ms += weight(name);
+                s1.ms += weight(name, binId);
                 s1.items.push(`${binId}::${name}`);
             }
             continue;
@@ -270,7 +272,8 @@ function cmdPlan(args) {
             bins.set(`${test}:${pkg}:${kind}:${name}`, { id: `${pkg}:${kind}:${name}`, kind, name, abs, rel, test });
         }
     }
-    return stageTests(desktopDir, stageDir, ghOut, [...bins.values()]);
+    // With PARTS, the parts of one run and no Linux lanes. The roundtrip is not in them.
+    return stageTests(desktopDir, stageDir, ghOut, [...bins.values()], { partCount: Number(process.env.PARTS ?? 0), roundtripWeightMs: 0 });
 }
 
 /** @param {string} desktopDir @param {string} stageDir @param {string} ghOut
