@@ -3300,3 +3300,26 @@ fn an_unverified_kept_export_survives_acknowledging_its_verified_sibling() {
         b"old one.png"
     );
 }
+
+#[test]
+fn new_files_in_a_folder_replace_nothing_and_skip_what_belongs_to_no_part() {
+    let b = Batch::new();
+    fs::write(b.path("setup.exe"), b"reader").unwrap();
+    let folder = b.dir.path();
+    let targets = Destination::new_files(folder, &["setup.exe", "setup.exe"]).unwrap();
+    let part = |offset, length| Part {
+        suffix: String::new(),
+        offset,
+        length,
+    };
+    let parts = [part(0, 3), part(5, 6)];
+    let written =
+        Destination::publish_to(targets, &b.store, &b.output, &parts, None, &|| Ok(())).unwrap();
+    let read = |path: &PathBuf| fs::read(path).unwrap();
+    assert_eq!(
+        written.iter().map(read).collect::<Vec<_>>(),
+        [b"fir".to_vec(), b"second".to_vec()]
+    );
+    assert_eq!(written, [b.path("setup-1.exe"), b.path("setup-2.exe")]);
+    assert_eq!(fs::read(b.path("setup.exe")).unwrap(), b"reader");
+}

@@ -19,8 +19,8 @@ pub(crate) use evb_pdf_reader::pdf_source::{
     check_indexed_page_count, check_page_count_ceiling, collect_document_pages,
     collect_document_pages_bounded, collect_object_references, collect_references, corrupt,
     index_has_object, load_page_geometry_source, object_value_count, open_append_base_index,
-    path_first_key, path_index, path_key, verify_written, written_real, ByteSource,
-    IndexedXrefBudget, RangeCacheSource, ReadPolicy, Reader, RealSpellings,
+    open_report_index, path_first_key, path_index, path_key, verify_written, written_real,
+    ByteSource, IndexedXrefBudget, RangeCacheSource, ReadPolicy, Reader, RealSpellings,
     ScanCleanupSourceSession, SourcePdf, TargetedLoader, XrefIndex, MAX_OBJECT_ELEMENTS,
 };
 #[cfg(test)]
@@ -45,6 +45,10 @@ pub(crate) use viewer::{viewer_page_needs_appearance, ViewerSourceSession};
 /// loading to `evb_pdf_reader::pdf_source::SourcePdf`.
 pub(crate) trait SourcePdfPageOpsExt<S: ByteSource>: Sized {
     fn open_catalog_projection(bytes: S, len: u64, include_bookmarks: bool) -> Result<Self>;
+
+    /// Loads only what the files attached to the document need, without their streams.
+    /// A damaged object stays absent, so that the other files can be read.
+    fn open_attachments(bytes: S, len: u64) -> Result<Self>;
 
     fn open_for_annotations_tolerant(
         bytes: S,
@@ -297,6 +301,29 @@ fn failed_annotation_objects<S: ByteSource + ?Sized>(
 }
 
 impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
+    fn open_attachments(bytes: S, len: u64) -> Result<Self> {
+        let parts = {
+            let (reader, index) = open_report_index(&bytes, len)?;
+            let mut target = TargetedLoader::new(&reader, &index);
+            let root = target.document.trailer.get(b"Root")?.as_reference()?;
+            target.ensure_object(root)?;
+            let mut pending = Vec::new();
+            let catalog = target.document.catalog()?.clone();
+            if let Ok(files) = catalog.get(b"AF") {
+                collect_object_references(files, &mut pending);
+            }
+            let names = catalog.get(b"Names").cloned().unwrap_or(Object::Null);
+            if let Ok(Object::Dictionary(names)) = target.ensure_resolved_object(names) {
+                if let Ok(tree) = names.get(b"EmbeddedFiles") {
+                    collect_object_references(tree, &mut pending);
+                }
+            }
+            failed_annotation_objects(&mut target, pending)?;
+            target.into_parts()
+        };
+        Ok(SourcePdf::from_targeted_parts_pub(parts, bytes, len))
+    }
+
     fn open_for_annotations_tolerant(
         bytes: S,
         len: u64,

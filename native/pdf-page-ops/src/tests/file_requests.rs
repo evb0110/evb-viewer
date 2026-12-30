@@ -20,7 +20,7 @@ use std::{
 };
 
 #[derive(Clone)]
-struct MemoryHost {
+pub(crate) struct MemoryHost {
     sources: Rc<Vec<Vec<u8>>>,
     sink: Rc<RefCell<Vec<u8>>>,
     sink_writes: Rc<Cell<usize>>,
@@ -30,7 +30,7 @@ struct MemoryHost {
 }
 
 impl MemoryHost {
-    fn new(sources: Vec<Vec<u8>>) -> Self {
+    pub(crate) fn new(sources: Vec<Vec<u8>>) -> Self {
         Self {
             sources: Rc::new(sources),
             sink: Rc::new(RefCell::new(Vec::new())),
@@ -41,7 +41,7 @@ impl MemoryHost {
         }
     }
 
-    fn sink_bytes(&self) -> Vec<u8> {
+    pub(crate) fn sink_bytes(&self) -> Vec<u8> {
         self.sink.borrow().clone()
     }
 }

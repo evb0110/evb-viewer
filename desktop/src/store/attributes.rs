@@ -79,6 +79,53 @@ impl Attributes {
     }
 }
 
+/// Gives the new file at `to` the mark that says `from`, which it came out of, is from the internet. The
+/// system then warns before it opens a program. Best effort, as not every volume holds marks.
+pub fn carry_origin(from: &Path, to: &Path) {
+    #[cfg(target_os = "macos")]
+    let result = (|| {
+        let name = c"com.apple.quarantine";
+        match sys::get(&std::fs::File::open(from)?, name) {
+            Ok(mark) => sys::set(&std::fs::File::open(to)?, name, &unapproved(mark)),
+            Err(error) if error.raw_os_error() == Some(libc::ENOATTR) => Ok(()),
+            Err(error) => Err(error),
+        }
+    })();
+    #[cfg(windows)]
+    let result = {
+        let stream = |path: &Path| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(":Zone.Identifier");
+            name
+        };
+        match std::fs::read(stream(from)) {
+            Ok(mark) => std::fs::write(stream(to), mark),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let result = {
+        let _ = (from, to);
+        std::io::Result::Ok(())
+    };
+    if let Err(error) = result {
+        log::warn!("Cannot mark a saved file as one from the internet: {error}");
+    }
+}
+
+/// The reader's consent to open the PDF (0x40 in the flags, which come first) is none for what is in it.
+#[cfg(target_os = "macos")]
+fn unapproved(mut mark: Vec<u8>) -> Vec<u8> {
+    let flags = mark
+        .get(..4)
+        .and_then(|flags| std::str::from_utf8(flags).ok());
+    if let Some(flags) = flags.and_then(|flags| u16::from_str_radix(flags, 16).ok()) {
+        mark[..4].copy_from_slice(format!("{:04x}", flags & !0x40).as_bytes());
+    }
+    mark
+}
+
 /// Gives the staged file at `temp` the reader's attributes of the file at `destination`, and no other
 /// ones: a copy of an earlier revision can carry tags the reader has removed since. Best effort, as a
 /// volume without attributes must not fail the Save. Answers what it read, for `follow` to complete.

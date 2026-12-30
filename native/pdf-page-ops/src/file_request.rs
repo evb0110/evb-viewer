@@ -18,6 +18,9 @@ pub enum FileOperation {
     OcrTextLayer,
     ParseAnnotationsToSink,
     AnnotationNameIndex,
+    /// Lists the files attached to the document. With `pages`, writes the files at
+    /// those places of the list, counted from one, behind each other.
+    AttachedFiles,
     ReadPageSizesSidecar,
     DecryptFile,
     RecompressImagesFile,
@@ -415,6 +418,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             AnnotationNameIndex => {
                 return self.annotation_name_index_to_sink(pages, tail, source_count)
             }
+            AttachedFiles => return self.attached_files(pages, tail, source_count),
             ReadPageSizesSidecar => {
                 return self.read_page_sizes_sidecar_to_sink(
                     after_page != 0,
@@ -1005,6 +1009,36 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             self.sink().write_all(bytes).map_err(io_domain_error)
         })?;
         Ok(written_response(page_count))
+    }
+
+    fn attached_files(&self, places: &[u32], tail: &[u8], sources: u32) -> Result<FileReport> {
+        if sources != 1 || !tail.is_empty() {
+            return Err("Attached files take one source and no payload".into());
+        }
+        let pdf = SourcePdf::open_attachments(self.source(0), self.source_len(0)?)?;
+        let (files, damaged) = crate::page_structure_edit::listed_attachments(&pdf.document)?;
+        if places.is_empty() {
+            return FileReport::json(serde_json::to_vec(
+                &serde_json::json!({ "files": files, "damaged": damaged }),
+            )?);
+        }
+        // Every file can be empty. The output is there all the same.
+        self.sink().write(&[]).map_err(io_domain_error)?;
+        let mut parts = Vec::with_capacity(places.len());
+        for (done, &place) in places.iter().enumerate() {
+            let file = (place as usize).checked_sub(1).and_then(|at| files.get(at));
+            let file = file.ok_or("No attached file at this place")?;
+            let offset = self.sink_len.get();
+            let whole = crate::page_structure_edit::write_attachment(&pdf, file, |bytes| {
+                self.host.progress(done as u32, places.len() as u32)?;
+                self.sink().write_all(bytes)
+            })?;
+            // What a damaged file left behind belongs to no part.
+            parts.push(whole.then(
+                || serde_json::json!({"offset": offset, "length": self.sink_len.get() - offset}),
+            ));
+        }
+        FileReport::json(serde_json::to_vec(&parts)?)
     }
 
     fn read_page_sizes_sidecar_to_sink(
@@ -1613,14 +1647,11 @@ fn catalog_extras(document: &Document) -> Result<(bool, bool)> {
                 }
                 files |= !entries.is_empty();
             }
-            if !files
-                && value(document, tree, b"Kids")?
-                    .map(Object::as_array)
-                    .transpose()?
-                    .is_some_and(|a| !a.is_empty())
-            {
-                return Err("Nested attachment directory was not read".into());
-            }
+            // A long list is split into nodes. The panel reads them when it is shown.
+            files |= value(document, tree, b"Kids")?
+                .map(Object::as_array)
+                .transpose()?
+                .is_some_and(|nodes| !nodes.is_empty());
         }
     }
     let metadata = value(document, catalog, b"Metadata")?.is_some()

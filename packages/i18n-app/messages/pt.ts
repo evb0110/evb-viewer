@@ -1185,6 +1185,12 @@ export default {
         search: 'Pesquisa',
         resize: 'Redimensionar painel lateral',
         panelLabel: 'Painel lateral do documento',
+        attachments: 'Anexos',
+        saveAttachments: 'Guardar tudo…',
+        savingAttachments: 'A guardar anexos',
+        attachmentsSaved: 'Ficheiros guardados: {count}',
+        attachmentsNotSaved: 'Não guardados: {names}',
+        attachmentsDamaged: 'Alguns anexos estão danificados e não podem ser listados.',
     },
     annotations: {
         externalLink: 'Ligação para {url}',

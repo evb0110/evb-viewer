@@ -1183,6 +1183,12 @@ export default {
         search: 'Cerca',
         resize: 'Ridimensiona barra laterale',
         panelLabel: 'Barra laterale del documento',
+        attachments: 'Allegati',
+        saveAttachments: 'Salva tutto…',
+        savingAttachments: 'Salvataggio degli allegati',
+        attachmentsSaved: 'File salvati: {count}',
+        attachmentsNotSaved: 'Non salvati: {names}',
+        attachmentsDamaged: 'Alcuni allegati sono danneggiati e non possono essere elencati.',
     },
     annotations: {
         externalLink: 'Collegamento a {url}',

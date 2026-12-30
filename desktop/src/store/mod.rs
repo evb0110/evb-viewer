@@ -15,7 +15,7 @@
 //! - `held`: the user's files that stay open with their document.
 
 mod access;
-mod attributes;
+pub(crate) mod attributes;
 pub mod directory;
 pub mod drill;
 pub mod fsio;

@@ -1716,6 +1716,7 @@ impl Viewer {
                         "sidebar-pages",
                         "sidebar-bookmarks",
                         "sidebar-search",
+                        "sidebar-attachments",
                     ]
                     .into_iter()
                     .zip(bounds)
@@ -1766,6 +1767,14 @@ impl Viewer {
                 "sidebar.search",
                 "ph:magnifying-glass",
             ))
+            .children(self.has_attachments().then(|| {
+                tab(
+                    "sidebar-attachments",
+                    Panel::Attachments,
+                    "sidebar.attachments",
+                    "ph:paperclip",
+                )
+            }))
             .into_any_element()
     }
 
@@ -1785,6 +1794,7 @@ impl Viewer {
             Panel::Annotations => "sidebar.annotations",
             Panel::Bookmarks => "sidebar.bookmarks",
             Panel::Search => "sidebar.search",
+            Panel::Attachments => "sidebar.attachments",
         };
         let scale = cx.global::<Settings>().active.scale();
         let annotations_more = (panel == Panel::Annotations).then(|| {
@@ -1889,7 +1899,7 @@ impl Viewer {
                 window.focus(&sidebar.focuses.rail, cx);
                 None
             }
-            Panel::Annotations => {
+            Panel::Annotations | Panel::Attachments => {
                 window.focus(&self.focus, cx);
                 None
             }

@@ -144,8 +144,9 @@ const JOBS: [&str; 12] = [
     "scan-detect",
 ];
 /// What a `pdf-operation` or a `pdf-structure` does.
-const OPERATIONS: [&str; 31] = [
+const OPERATIONS: [&str; 32] = [
     "annotationNameIndex",
+    "attachedFiles",
     "check",
     "conformance",
     "conformance-repair",

@@ -1,5 +1,7 @@
 use super::*;
 use crate::internal_destinations::walk_name_tree;
+use crate::terminal_xref::ByteSourceReadSeek;
+use std::io::{self, Read};
 
 /// A name tree entry: the name and its file specification.
 type Entry<'a> = (&'a Object, &'a Object);
@@ -150,6 +152,98 @@ fn attached_files<'a>(
     });
     let walked = matches!(walked, Ok(true));
     Ok((entries, associated, whole && walked))
+}
+
+/// A file attached to the whole document. Name and size are what the document says.
+#[derive(serde::Serialize)]
+pub(crate) struct AttachedFile {
+    name: String,
+    size: Option<i64>,
+    #[serde(skip)]
+    stream: ObjectId,
+}
+
+/// The files attached to the whole document, and whether some of the list is damaged.
+pub(crate) fn listed_attachments(source: &Document) -> Result<(Vec<AttachedFile>, bool)> {
+    let (entries, associated, whole) = attached_files(source, &[], |_| {}, |_| true)?;
+    let named = entries.into_iter().map(|(key, file)| (Some(key), file));
+    let files = named.chain(associated.into_iter().map(|(_, file)| (None, file)));
+    let mut seen = HashSet::new();
+    let listed = files.filter_map(|(key, file)| {
+        let specification = deref_local(source, file)?.as_dict().ok()?;
+        // Without /EF it only names a file elsewhere.
+        let streams = action_dictionary(source, specification, b"EF")?;
+        let stream = [b"UF".as_slice(), b"F", b"Unix", b"Mac", b"DOS"]
+            .into_iter()
+            .find_map(|entry| streams.get(entry).ok())?;
+        let (id, stream) = deref_local_with_id(source, stream)?;
+        let name = shown_name(source, specification).or_else(|| key.map(text));
+        let name = name.unwrap_or_default();
+        let id = id.filter(|&id| seen.insert((id, name.clone())))?;
+        let size = action_dictionary(source, &stream.as_stream().ok()?.dict, b"Params")
+            .and_then(|params| {
+                deref_local(source, params.get(b"Size").ok()?)?
+                    .as_i64()
+                    .ok()
+            })
+            .filter(|&size| size >= 0);
+        Some(AttachedFile {
+            name,
+            size,
+            stream: id,
+        })
+    });
+    Ok((listed.collect(), !whole))
+}
+
+/// Hands the content of `file` to `write` in blocks. `false`: it is damaged, and what was written is no
+/// file. The usual encoding is decoded as it is read; any other one within a limit.
+pub(crate) fn write_attachment<S: ByteSource>(
+    pdf: &SourcePdf<S>,
+    file: &AttachedFile,
+    mut write: impl FnMut(&[u8]) -> io::Result<()>,
+) -> Result<bool> {
+    const MAX_DECODED: usize = 256 << 20;
+    let source = &pdf.document;
+    let stream = source.get_object(file.stream)?.as_stream()?;
+    let Some((bytes, start, length)) = pdf.stream_range(file.stream) else {
+        return Ok(false);
+    };
+    let mut range = ByteSourceReadSeek::new(bytes, start.saturating_add(length));
+    range.seek(io::SeekFrom::Start(start))?;
+    let entry = |key: &[u8]| {
+        let value = stream.dict.get(key).ok();
+        match value.and_then(|value| deref_local(source, value)) {
+            Some(Object::Array(values)) if values.len() == 1 => deref_local(source, &values[0]),
+            value => value,
+        }
+        .filter(|value| !value.is_null())
+    };
+    let decoded;
+    let mut reader: Box<dyn Read + '_> = match (entry(b"Filter"), entry(b"DecodeParms")) {
+        (None, _) => Box::new(range),
+        (Some(Object::Name(name)), None) if name == b"FlateDecode" => {
+            Box::new(flate2::read::ZlibDecoder::new(range))
+        }
+        _ => {
+            let read = pdf.with_bytes(file.stream, stream, MAX_DECODED);
+            let Ok(all) = read.and_then(|stream| {
+                decompressed_stream_with_limit_in_document(source, &stream, MAX_DECODED)
+            }) else {
+                return Ok(false);
+            };
+            decoded = all;
+            Box::new(decoded.as_slice())
+        }
+    };
+    let mut buffer = vec![0; 1 << 18];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => return Ok(true),
+            Ok(count) => write(&buffer[..count]).map_err(crate::types::io_domain_error)?,
+            Err(_) => return Ok(false),
+        }
+    }
 }
 
 /// Reuse Combine's admission and keep source identities for the final catalog import.

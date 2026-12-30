@@ -1220,3 +1220,57 @@ fn insert_outline_places_the_chapter_between_children_of_the_same_heading() {
     pdf.get_dictionary_mut(root).unwrap().set("Count", 2);
     check(&pdf, &["Parent", "B"], 1);
 }
+
+#[test]
+fn attached_files_are_listed_and_written_whatever_their_encoding() {
+    let (plain, large) = ("plain".to_owned(), "large ".repeat(1 << 20));
+    let mut document = with_attachments(&[
+        ("a", "plain.txt", &plain), ("b", "large.txt", &large), ("c", "hex.txt", "6869>"),
+        ("d", "broken.txt", &large), ("e", "empty.txt", ""),
+    ]);
+    let specs: Vec<_> = document.objects.iter().filter_map(|(&id, object)| {
+        let file = object.as_dict().ok()?;
+        let stream = file.get(b"EF").ok()?.as_dict().unwrap().get(b"F").unwrap();
+        let name = lopdf::decode_text_string(file.get(b"UF").unwrap()).unwrap();
+        Some((name, id, stream.as_reference().unwrap()))
+    }).collect();
+    for (name, spec, stream) in specs {
+        let stream = document.get_object_mut(stream).unwrap().as_stream_mut().unwrap();
+        match name.as_str() {
+            "large.txt" | "broken.txt" => stream.compress().unwrap(),
+            "hex.txt" => stream.dict.set("Filter", "ASCIIHexDecode"),
+            _ => stream.dict.set("Params", dictionary! {"Size" => 5}),
+        }
+        if name == "broken.txt" {
+            let half = stream.content.len() / 2;
+            stream.set_content(stream.content[..half].to_vec());
+        }
+        // An invoice also names its file here. It is the same file.
+        if name == "plain.txt" {
+            document.catalog_mut().unwrap().set("AF", vec![Object::Reference(spec)]);
+        }
+    }
+    let bytes = saved(document);
+    let run = |pages: &[u32]| {
+        let host = crate::file_request_tests::MemoryHost::new(vec![bytes.clone()]);
+        let request = FileRequest {
+            operation: FileOperation::AttachedFiles, source_count: 1, after_page: 0, pages, payload: b"",
+        };
+        let report = FileRequestRunner::new(host.clone()).execute(request).unwrap();
+        (serde_json::from_slice::<serde_json::Value>(&report.data).unwrap(), host.sink_bytes())
+    };
+    let (list, _) = run(&[]);
+    assert_eq!(list["damaged"], false);
+    let names: Vec<_> = list["files"].as_array().unwrap().iter()
+        .map(|file| file["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["plain.txt", "large.txt", "hex.txt", "broken.txt", "empty.txt"]);
+    assert_eq!(list["files"][0]["size"], 5);
+    let (parts, written) = run(&[4, 1, 2, 3, 5]);
+    let content = |at: usize| {
+        let start = parts[at]["offset"].as_u64()? as usize;
+        let end = start + parts[at]["length"].as_u64()? as usize;
+        Some(std::str::from_utf8(&written[start..end]).unwrap())
+    };
+    let expected = [None, Some(plain.as_str()), Some(large.as_str()), Some("hi"), Some("")];
+    assert_eq!([0, 1, 2, 3, 4].map(content), expected);
+}

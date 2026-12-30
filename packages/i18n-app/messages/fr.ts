@@ -1188,6 +1188,12 @@ export default {
         search: 'Recherche',
         resize: 'Redimensionner le panneau latéral',
         panelLabel: 'Panneau latéral du document',
+        attachments: 'Pièces jointes',
+        saveAttachments: 'Tout enregistrer…',
+        savingAttachments: 'Enregistrement des pièces jointes',
+        attachmentsSaved: 'Fichiers enregistrés : {count}',
+        attachmentsNotSaved: 'Non enregistrés : {names}',
+        attachmentsDamaged: 'Certaines pièces jointes sont endommagées et ne peuvent pas être affichées.',
     },
     annotations: {
         externalLink: 'Lien vers {url}',
