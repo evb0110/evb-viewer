@@ -1695,11 +1695,11 @@ fn truncated_coverage_and_empty_requested_pages_never_report_complete() {
         wordless: false,
         missing_text_page_sample: Vec::new(),
     };
-    let status = super::search_text_status(&truncated_last_page);
+    let status = super::text_status(&truncated_last_page, None, &[]);
     assert_eq!(status["status"], "partial");
     assert_eq!(status["scanComplete"], false);
 
-    let empty_requested = super::requested_pages_text_status(&[], &[]);
+    let empty_requested = super::text_status(&Default::default(), Some(&[]), &[]);
     assert_eq!(empty_requested["status"], "unknown");
 }
 
