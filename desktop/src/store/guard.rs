@@ -1,7 +1,7 @@
 //! No write to a live profile (M12, D12). The native store opens a root for writing only outside every
 //! folder where an installed EVB Viewer keeps its state: the Electron user-data folders of the shipping and
-//! development identities, the per-user app state folder that holds their document stores
-//! (`packages/node-runtime/appTempNamespace.ts`), and the temp-folder namespaces of earlier releases.
+//! development identities, the per-user app state folder that holds their document stores, and the
+//! temp-folder namespaces of earlier releases.
 //! Copies of a profile made elsewhere are writable; reading a live profile is `--inspect-profile`'s job.
 
 use std::path::{Component, Path, PathBuf};

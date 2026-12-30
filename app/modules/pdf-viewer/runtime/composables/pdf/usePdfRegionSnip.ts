@@ -25,7 +25,6 @@ import {
 import type { ICapturePlan } from '@app/modules/pdf-viewer/engine/pdf-region-capture/pdfRegionCaptureTypes';
 import { writePngBlobToClipboard } from '@app/modules/pdf-viewer/engine/pdf-region-clipboard/writePngBlobToClipboard';
 import { getImageExportCapability } from '@app/utils/platformDocuments';
-import { hasElectronAPI } from '@app/utils/platform';
 import type { IPdfViewerProps } from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
 import type { TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import { useFailureToast, isFailurePresentation } from '@app/composables/useFailureToast';
@@ -336,7 +335,7 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
         };
         try {
             assertCurrent();
-            setState(value, hasElectronAPI() ? 'capturing' : 'permission');
+            setState(value, 'permission');
             const read = () => {
                 const region = {
                     x: rect.left,
@@ -348,20 +347,15 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
                     pixelRatio: window.devicePixelRatio,
                 };
                 const capability = getImageExportCapability();
-                return hasElectronAPI()
-                    ? prepareFrame().then(() => {
-                          assertCurrent();
-                          return capability.captureCurrentView(region);
-                      })
-                    : capability.captureCurrentView(region, {
-                          target,
-                          signal: value.abort.signal,
-                          prepareFrame,
-                          assertCurrent,
-                          cancel: () => {
-                              void cancelCapture();
-                          },
-                      });
+                return capability.captureCurrentView(region, {
+                    target,
+                    signal: value.abort.signal,
+                    prepareFrame,
+                    assertCurrent,
+                    cancel: () => {
+                        void cancelCapture();
+                    },
+                });
             };
             return await capturePdfRegionAsPngBlob({
                 plan,

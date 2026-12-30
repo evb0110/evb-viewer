@@ -85,7 +85,6 @@ import { ScanCleanupScissorsIcon } from '@app/modules/scan-cleanup/public/runtim
 import { isReaderPrintCommandDisabled } from '@app/utils/isReaderPrintCommandDisabled';
 import { isReaderCommandInMenu, type IReaderCommandSurface } from '@app/utils/readerCommandSurface';
 import { getReaderCommandMenuIcon } from '@app/utils/readerCommandIcons';
-import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
 import { useMenuFocusPreservation } from '@app/composables/useMenuFocusPreservation';
 import { useBackDismissal } from '@app/composables/androidBackStack';
 import { keepMovedFocus } from '@app/utils/menuFocus';
@@ -163,7 +162,6 @@ const emit = defineEmits<{
     'set-annotation-tool': [tool: TAnnotationTool];
     'quick-note': [];
     'toggle-fullscreen': [];
-    'open-settings': [];
     'combine-files': [];
     'print-current-page': [];
     'convert-to-pdf': [];
@@ -176,7 +174,6 @@ interface ICommand extends IBrowserMenuCommandItem {
 type TMenu = 'annotate' | 'scan' | 'directory';
 type TSection = (typeof COMPACT_MENU_PARTITION.documentSections)[number];
 const { t } = useTypedI18n();
-const { isBrowserRuntime } = useRuntimeEnvironment();
 const { isCompactViewport } = useCompactViewport();
 const { menuState, createMenuEventItem, sharePdfItems } = useBrowserMenuItems(close);
 
@@ -404,11 +401,7 @@ function fileItems(): ICommand[] {
             }),
         );
     }
-    if (isBrowserRuntime.value) {
-        items.push(
-            createMenuEventItem('onMenuCloseTab', t('menu.closeTab'), 'i-ph-x', { disabled: menuState.value?.canCloseTab !== true }),
-        );
-    }
+    items.push(createMenuEventItem('onMenuCloseTab', t('menu.closeTab'), 'i-ph-x', { disabled: menuState.value?.canCloseTab !== true }));
     return items;
 }
 

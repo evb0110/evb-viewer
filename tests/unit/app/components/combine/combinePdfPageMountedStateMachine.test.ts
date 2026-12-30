@@ -16,7 +16,6 @@ import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronP
 const mocks = vi.hoisted(() => ({
     combinePdfFiles: vi.fn(),
     isCombineCancellationSupported: vi.fn(),
-    hasElectronAPI: vi.fn(() => false),
     savePdfAs: vi.fn(),
     getDocumentRevision: vi.fn(),
     cleanupFile: vi.fn(async () => {}),
@@ -59,7 +58,6 @@ const platformApi = createElectronPlatformApiFixture({
 });
 vi.mock('@app/utils/platform', () => ({
     getPlatformAPI: () => platformApi,
-    hasElectronAPI: mocks.hasElectronAPI,
 }));
 vi.mock('@app/composables/useTypedI18n', () => ({
     useTypedI18n: () => ({

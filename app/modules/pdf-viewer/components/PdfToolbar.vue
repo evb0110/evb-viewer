@@ -106,7 +106,6 @@
                     <ToolbarButton
                         :icon="getReaderCommandToolbarIcon('navigate-back')"
                         :tooltip="t('toolbar.navigateBack')"
-                        :shortcut="shortcutLabels.navigateBack"
                         :disabled="isNavigateBackCommandDisabled"
                         variant="segmented"
                         @click="handleToolbarCommand('navigate-back')"
@@ -119,7 +118,6 @@
                     <ToolbarButton
                         :icon="getReaderCommandToolbarIcon('navigate-forward')"
                         :tooltip="t('toolbar.navigateForward')"
-                        :shortcut="shortcutLabels.navigateForward"
                         :disabled="isNavigateForwardCommandDisabled"
                         variant="segmented"
                         @click="handleToolbarCommand('navigate-forward')"
@@ -259,18 +257,6 @@
                         @click="handleToolbarCommand('toggle-fullscreen')"
                     />
                 </span>
-                <span
-                    v-if="!isBrowserRuntime"
-                    class="toolbar-collapsible"
-                    data-collapse-at="edges"
-                >
-                    <ToolbarButton
-                        v-if="isCommandInline('settings')"
-                        :icon="getReaderCommandToolbarIcon('settings')"
-                        :tooltip="t('toolbar.settings')"
-                        @click="handleToolbarCommand('open-settings')"
-                    />
-                </span>
             </div>
         </div>
         <slot name="persistent-actions" />
@@ -283,7 +269,6 @@ import type { TAnnotationTool } from '@app/types/annotations';
 import ToolbarButton from '@app/components/ToolbarButton.vue';
 import ToolbarSaveSplitButton from '@app/components/toolbar/ToolbarSaveSplitButton.vue';
 import { useShortcutLabels } from '@app/constants/shortcuts';
-import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
 import { getReaderCommandToolbarIcon } from '@app/utils/readerCommandIcons';
 import { isReaderPrintCommandDisabled } from '@app/utils/isReaderPrintCommandDisabled';
 import { isReaderCommandInline, type TReaderCommandId, type IReaderCommandSurface } from '@app/utils/readerCommandSurface';
@@ -343,7 +328,6 @@ const {
 }>();
 
 const emit = defineEmits<{
-    'open-settings': [];
     'open-search': [];
     save: [];
     'save-as': [];
@@ -363,7 +347,6 @@ const emit = defineEmits<{
 }>();
 
 type TToolbarCommand =
-    | 'open-settings'
     | 'save'
     | 'save-as'
     | 'print'
@@ -406,10 +389,8 @@ const isPrintCommandDisabled = computed(() =>
 const showFileActionsCluster = computed(() => isCommandInline('save') || isCommandInline('print'));
 const showHistoryCluster = computed(() => isCommandInline('undo') || isCommandInline('redo'));
 const showNavigationHistoryCluster = computed(() => isCommandInline('navigate-back') || isCommandInline('navigate-forward'));
-const { isBrowserRuntime } = useRuntimeEnvironment();
 
 const toolbarCommandHandlers = {
-    'open-settings': () => emit('open-settings'),
     save: () => emit('save'),
     'save-as': () => emit('save-as'),
     print: () => emit('print'),
@@ -600,14 +581,6 @@ function handleToolbarCommand(command: TToolbarCommand) {
 
 @container (width < 31em) {
     [data-collapse-at='interaction'] {
-        display: none;
-    }
-}
-
-/* Desktop also keeps Assistant and Settings at the end of this row.
-   Move the task menus into More tools before giving up Undo and Redo. */
-@container (width < 28.5em) {
-    html[data-shell-runtime='desktop'] [data-collapse-at='tasks'] {
         display: none;
     }
 }

@@ -2262,7 +2262,6 @@ export default {
         columnLocation: 'Locatie',
         columnOpened: 'Geopend',
         fileUnavailable: 'Niet beschikbaar',
-        locationBrowser: 'Browseropslag',
         itemsCount: plural({
             one: '{count} item',
             other: '{count} items',

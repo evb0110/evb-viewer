@@ -1,7 +1,6 @@
 <template>
     <Teleport
         defer
-        v-if="isBrowserRuntime"
         to="#editor-global-menubar-host"
         :disabled="!showMenubar"
     >
@@ -144,7 +143,6 @@ import { useManagedLibrary } from '@app/composables/useManagedLibrary';
 import { useShortcutLabels } from '@app/constants/shortcuts';
 import PrintCurrentPageIcon from '@app/components/icons/PrintCurrentPageIcon.vue';
 import { isReaderPrintCommandDisabled } from '@app/utils/isReaderPrintCommandDisabled';
-import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
 import { getReaderCommandMenuIcon, getReaderCommandToolbarIcon } from '@app/utils/readerCommandIcons';
 import { useMenuFocusPreservation } from '@app/composables/useMenuFocusPreservation';
 import { keepMovedFocus } from '@app/utils/menuFocus';
@@ -156,7 +154,6 @@ import { useRecentFiles } from '@app/composables/useRecentFiles';
 import { dispatchBrowserMenuEvent } from '@app/platform/browserMenuBar';
 
 const { t } = useTypedI18n();
-const { isBrowserRuntime } = useRuntimeEnvironment();
 const appVersion = resolveRendererAppVersion();
 const { recentFiles } = useRecentFiles();
 const openLibrary = useManagedLibrary();
@@ -950,9 +947,7 @@ function buildViewItems(): TToolbarAppMenuItem[] {
             checked: state?.penTabletMode === true,
             shortcut: shortcutLabels.value.togglePenTabletMode,
         }),
-        createMenuEventItem('onMenuNewWhiteboard', t('menu.newWhiteboard'), 'i-ph-chalkboard-simple', {
-            shortcut: shortcutLabels.value.newWhiteboard,
-        }),
+        createMenuEventItem('onMenuNewWhiteboard', t('menu.newWhiteboard'), 'i-ph-chalkboard-simple'),
     );
     items.push(
         { type: 'separator' },

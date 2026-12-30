@@ -45,22 +45,11 @@ vi.mock('@app/modules/workspace-shell/components/DocumentWorkspace.vue', () => {
 const recentOpen = vi.hoisted(() => ({ followed: null as Promise<boolean> | null }));
 vi.mock('@app/modules/pdf-viewer/public/component-exports/pdfEmptyState', () => ({
     PdfEmptyState: defineComponent({
-        emits: ['reveal-recent', 'open-recent'],
+        emits: ['open-recent'],
         setup:
             (_props, { emit }) =>
             () =>
                 h('div', [
-                    h(
-                        'button',
-                        {
-                            onClick: () =>
-                                emit('reveal-recent', {
-                                    originalPath: '/docs/recent.pdf',
-                                    fileName: 'recent.pdf',
-                                }),
-                        },
-                        'Reveal recent',
-                    ),
                     h(
                         'button',
                         {
@@ -201,68 +190,6 @@ describe('document workspace failure presentation (C4)', () => {
         expect(errorToasts).toHaveLength(1);
         expect(errorToasts[0]?.textContent).toContain('errors.runtime.copy');
     });
-});
-
-it('#1608 explains a failed Recent show-in-folder action', async () => {
-    const messages: string[] = [];
-    vi.stubGlobal('useToast', () => ({
-        add: (notice: { title: string; description?: string }) => {
-            messages.push([notice.title, notice.description].filter(Boolean).join(' '));
-        },
-    }));
-    setBrowserPlatformApi(
-        createPlatformApiFixture({
-            backend: 'browser',
-            overrides: {
-                documentWindow: {
-                    showItemInFolder: async () => {
-                        throw new Error('Recent file manager unavailable');
-                    },
-                },
-            },
-        }),
-    );
-    const state = new Map<string, unknown>();
-    vi.stubGlobal('useState', (key: string, initial: () => unknown) => {
-        if (!state.has(key)) {
-            state.set(key, ref(initial()));
-        }
-        return state.get(key);
-    });
-    const { createWorkspaceDocumentController } =
-        await import('@app/modules/workspace-shell/document-sessions/workspaceDocumentController');
-    const { default: DocumentWorkspaceTab } = await import('@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue');
-    host = document.createElement('div');
-    document.body.append(host);
-    const recentSession = createWorkspaceDocumentController({ tabId: 'recent' });
-    app = createApp({
-        render: () =>
-            h(DocumentWorkspaceTab, {
-                tabId: 'recent',
-                documentSession: recentSession,
-                isActive: true,
-                isRenderActive: true,
-                isTabTransitionBusy: false,
-                startSection: 'recent',
-                isWorkspaceLayoutResizing: false,
-            }),
-    });
-    app.component(
-        'ClientOnly',
-        defineComponent({
-            setup:
-                (_props, { slots }) =>
-                () =>
-                    slots.default?.(),
-        }),
-    );
-    app.mount(host);
-    try {
-        host.querySelector('button')!.click();
-        await vi.waitFor(() => expect(messages.join(' ')).toMatch(/folder|reveal/i));
-    } finally {
-        setBrowserPlatformApi(null);
-    }
 });
 
 it('ends a cold Start Recent open whose claim another open took while its workspace mounts', async () => {

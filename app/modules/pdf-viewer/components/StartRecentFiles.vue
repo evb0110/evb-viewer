@@ -38,7 +38,6 @@
         <div
             v-if="shouldShowRecentTable"
             class="recent-table app-scrollbar app-scroll-region--balanced"
-            :class="{ 'recent-table--compact': !shouldShowRecentLocationColumn }"
             role="table"
             :aria-busy="!recentFilesResolved"
         >
@@ -51,13 +50,6 @@
                     class="recent-col recent-col--name"
                     >{{ t('emptyState.columnName') }}</span
                 >
-                <span
-                    v-if="shouldShowRecentLocationColumn"
-                    role="columnheader"
-                    class="recent-col recent-col--location"
-                >
-                    {{ t('emptyState.columnLocation') }}
-                </span>
                 <span
                     role="columnheader"
                     class="recent-col recent-col--time"
@@ -85,16 +77,6 @@
                         />
                         <span
                             class="recent-skeleton-line recent-skeleton-line--name"
-                            aria-hidden="true"
-                        />
-                    </span>
-                    <span
-                        v-if="shouldShowRecentLocationColumn"
-                        class="recent-col recent-col--location"
-                        role="cell"
-                    >
-                        <span
-                            class="recent-skeleton-line recent-skeleton-line--location"
                             aria-hidden="true"
                         />
                     </span>
@@ -165,43 +147,6 @@
                                 </span>
                             </span>
                         </button>
-                    </AppTooltip>
-                </span>
-                <span
-                    v-if="shouldShowRecentLocationColumn"
-                    class="recent-col recent-col--location"
-                    role="cell"
-                >
-                    <button
-                        v-if="row.canReveal"
-                        type="button"
-                        class="recent-location recent-location--reveal"
-                        :aria-label="`${t('status.showInFolder')}: ${row.source}`"
-                        :title="row.source"
-                        @click.stop="revealRecent(row.file)"
-                    >
-                        <AppIcon
-                            name="i-ph-folder"
-                            class="recent-location-icon"
-                            aria-hidden="true"
-                        />
-                        <span class="recent-location-path recent-location-path--folder">
-                            <bdi dir="ltr">{{ row.parentFolder }}</bdi>
-                        </span>
-                    </button>
-                    <AppTooltip
-                        v-else
-                        :text="t('emptyState.locationBrowser')"
-                        usefulness="overflow"
-                    >
-                        <span class="recent-location recent-location--static">
-                            <AppIcon
-                                name="i-ph-globe"
-                                class="recent-location-icon"
-                                aria-hidden="true"
-                            />
-                            <span class="recent-location-path">{{ t('emptyState.locationBrowser') }}</span>
-                        </span>
                     </AppTooltip>
                 </span>
                 <span
@@ -334,8 +279,6 @@
 import { useDocumentVisibility, useEventListener, useIntervalFn, useMounted } from '@vueuse/core';
 import type { IRecentFile } from '@contracts/shared';
 import { formatRelativeTime } from '@app/utils/formatters';
-import { isBrowserDocumentRef } from '@app/utils/documentRef';
-import { isBrowserPlatformActive } from '@app/utils/platform';
 import FileTypeIcon from '@app/components/icons/FileTypeIcon.vue';
 import { getDocumentKindFromPath } from '@app/utils/supportedDocumentPaths';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
@@ -361,7 +304,6 @@ const emit = defineEmits<{
     /** `follow` takes the open the host started, which ends the row's pending state. */
     'open-recent': [file: IRecentFile, pressed: boolean, follow: (opening: Promise<unknown>) => void];
     'remove-recent': [file: IRecentFile];
-    'reveal-recent': [file: IRecentFile];
     'clear-recent': [];
     'retry-recent': [];
 }>();
@@ -403,7 +345,6 @@ const filteredRecentFiles = computed(() => {
     });
 });
 const shouldShowRecentTable = computed(() => !recentFilesResolved || filteredRecentFiles.value.length > 0);
-const shouldShowRecentLocationColumn = computed(() => !isBrowserPlatformActive());
 const recentItemsLabel = computed(() =>
     recentFilesResolved ? t('emptyState.itemsCount', { count: filteredRecentFiles.value.length }) : t('common.loading'),
 );
@@ -456,17 +397,6 @@ function formatRelativeTimeLocalized(timestamp: number, at: number) {
     );
 }
 
-function getParentFolder(filePath: string) {
-    const parts = filePath.split(/[\\/]/);
-    parts.pop();
-    const folderParts = parts.slice(-2);
-    return folderParts.join('/');
-}
-
-function canRevealInFolder(file: IRecentFile) {
-    return !isBrowserDocumentRef(file.originalPath);
-}
-
 function getFileKind(file: IRecentFile): ReturnType<typeof getDocumentKindFromPath> {
     return getDocumentKindFromPath(file.fileName);
 }
@@ -481,8 +411,6 @@ interface IRenderedRecentFile {
     fileKind: ReturnType<typeof getDocumentKindFromPath>;
     namePrefix: string;
     nameSuffix: string;
-    canReveal: boolean;
-    parentFolder: string;
     relativeTime: string;
 }
 
@@ -491,7 +419,6 @@ const renderedRecentFiles = computed<IRenderedRecentFile[]>(() =>
         // The host predicate owns transaction conflicts, not a disabled-command gate.
         const ready = isRecentOpenReady(file);
         const nameParts = displayRecentFileName(file.fileName);
-        const canReveal = canRevealInFolder(file);
         return {
             file,
             key: file.originalPath,
@@ -502,8 +429,6 @@ const renderedRecentFiles = computed<IRenderedRecentFile[]>(() =>
             fileKind: getFileKind(file),
             namePrefix: nameParts.prefix,
             nameSuffix: nameParts.suffix,
-            canReveal,
-            parentFolder: canReveal ? getParentFolder(file.originalPath) : '',
             relativeTime: formatRelativeTimeLocalized(file.timestamp, now.value),
         };
     }),
@@ -545,10 +470,6 @@ function openRecentFromRow(file: IRecentFile, event: MouseEvent) {
     }
 }
 
-function revealRecent(file: IRecentFile) {
-    emit('reveal-recent', file);
-}
-
 function removeRecent(file: IRecentFile) {
     emit('remove-recent', file);
 }
@@ -573,11 +494,8 @@ function confirmClearRecent() {
     --app-start-row-action-hover-bg: color-mix(in oklab, var(--app-bg) 86%, var(--app-text) 14%);
     --app-start-row-remove-hover-bg: color-mix(in oklab, var(--app-bg) 78%, var(--app-text) 22%);
     --app-start-row-padding: var(--app-space-8xl) 0 var(--app-space-8xl) var(--app-space-13xl);
-    --app-start-location-margin: calc(var(--app-space-2xl) * -1);
-    --app-start-location-padding: var(--app-space-xs) var(--app-space-2xl);
     --app-start-empty-min-height: 14rem;
     --app-start-skeleton-name-width: min(25rem, 78%);
-    --app-start-skeleton-location-width: 7.5rem;
     --app-start-skeleton-time-width: 5.75rem;
 }
 
@@ -662,7 +580,7 @@ html.dark .start-recent {
     --recent-actions-width: calc(var(--app-action-size-sm) + var(--app-space-8xl));
 
     display: grid;
-    grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr) var(--app-start-table-time-width) var(--recent-actions-width);
+    grid-template-columns: minmax(0, 1fr) var(--app-start-table-time-width) var(--recent-actions-width);
     column-gap: var(--app-space-12xl);
     grid-auto-rows: min-content;
     align-content: start;
@@ -671,10 +589,6 @@ html.dark .start-recent {
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-}
-
-.recent-table--compact {
-    grid-template-columns: minmax(0, 1fr) var(--app-start-table-time-width) var(--recent-actions-width);
 }
 
 .recent-row {
@@ -725,7 +639,7 @@ html.dark .start-recent {
 }
 
 @media (hover: hover) {
-    .recent-row--data:hover:not(.is-disabled, :has(.recent-action:hover), :has(.recent-location--reveal:hover)) {
+    .recent-row--data:hover:not(.is-disabled, :has(.recent-action:hover)) {
         background: var(--app-start-row-hover-bg);
     }
 }
@@ -772,71 +686,6 @@ html.dark .start-recent {
 
 .recent-open:disabled {
     cursor: default;
-}
-
-.recent-col--location {
-    display: flex;
-    align-items: center;
-    min-width: 0;
-}
-
-.recent-row--data .recent-col--location {
-    color: var(--app-text-muted);
-    font-size: var(--app-text-size-secondary);
-}
-
-.recent-location {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--app-space-2xl);
-    min-width: 0;
-    max-width: 100%;
-    margin-left: var(--app-start-location-margin);
-    padding: var(--app-start-location-padding);
-    border: 0;
-    border-radius: var(--app-control-radius);
-    background: transparent;
-    color: var(--app-text-muted);
-}
-
-.recent-location--reveal {
-    cursor: pointer;
-    transition:
-        background-color var(--app-transition-quick),
-        color var(--app-transition-quick);
-}
-
-@media (hover: hover) {
-    .recent-location--reveal:hover {
-        background: var(--app-start-row-action-hover-bg);
-        color: var(--app-text);
-    }
-}
-
-.recent-location--reveal:focus-visible {
-    outline: 2px solid var(--app-toolbar-focus-ring);
-    outline-offset: 1px;
-}
-
-.recent-location-icon {
-    width: var(--app-icon-size-md);
-    height: var(--app-icon-size-md);
-    flex: 0 0 auto;
-    color: currentcolor;
-}
-
-.recent-location-path {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-/* Clip the beginning, not the folder that distinguishes two locations.
-   The isolated path inside keeps its own reading order. */
-.recent-location-path--folder {
-    direction: rtl;
-    text-align: left;
 }
 
 .recent-col--time {
@@ -969,10 +818,6 @@ html[data-shell-layout='compact'] .recent-file-details {
     width: var(--app-start-skeleton-name-width);
 }
 
-.recent-skeleton-line--location {
-    width: var(--app-start-skeleton-location-width);
-}
-
 .recent-skeleton-line--time {
     width: var(--app-start-skeleton-time-width);
     margin-left: auto;
@@ -1101,14 +946,6 @@ html.app-low-graphics .recent-skeleton-line::after {
         column-gap: var(--app-space-8xl);
     }
 
-    .recent-col--location {
-        display: none;
-    }
-
-    .recent-row--head .recent-col--location {
-        display: none;
-    }
-
     /* On a phone or tablet Start scrolls as one page (PdfEmptyState): the list
        takes the height of its rows instead of scrolling inside the page. The
        same rules repeat below for coarse pointers and a short Start pane. */
@@ -1141,8 +978,7 @@ html.app-low-graphics .recent-skeleton-line::after {
         white-space: nowrap;
     }
 
-    .recent-table,
-    .recent-table--compact {
+    .recent-table {
         grid-template-columns: minmax(0, 1fr) var(--recent-actions-width);
     }
 

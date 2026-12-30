@@ -52,7 +52,6 @@ import type { TPdfPageImageResult } from '@contracts/pdfPageImage';
 import type { TPdfViewerData } from '@contracts/pdfViewerData';
 import type { IPdfDataPrintOptions, IPdfNativePrintDialogOpenedEvent, IPdfPathPrintOptions } from '@contracts/pdfPathPrintOptions';
 import type { IPdfPathValidationOptions as TPlatformPdfPathValidationOptions } from '@contracts/pdfValidationPathArgs';
-import type { IPdfNativeStagedCommitOptions, IPdfSaveAsOptions, IPdfSerializedSaveOptions } from '@contracts/documentsPersistenceSchemas';
 export type { IPdfNativeTextBoxSourceDescriptor };
 export type {
     IOpenDjvuResult,
@@ -96,7 +95,23 @@ export type {
 export type { TPdfPageImageRequest, TPdfPageImageResult } from '@contracts/pdfPageImage';
 export type { IPdfDataPrintOptions, IPdfNativePrintDialogOpenedEvent, IPdfPathPrintOptions } from '@contracts/pdfPathPrintOptions';
 export type { IPdfPathValidationOptions } from '@contracts/pdfValidationPathArgs';
-export type { IPdfNativeStagedCommitOptions, IPdfSaveAsOptions, IPdfSerializedSaveOptions } from '@contracts/documentsPersistenceSchemas';
+
+export interface IPdfSerializedSaveOptions {
+    expectedDocumentRevisionToken: TDocumentRevisionToken;
+    changedObjectRefs?: string[];
+    workingCopyOnly?: true;
+}
+
+export interface IPdfSaveAsOptions {
+    optimizeLossless?: boolean;
+    stagedOutput?: ITypedStagedArtifact;
+    forbidOverwriteOriginal?: true;
+    preferDirectCopy?: true;
+}
+
+export interface IPdfNativeStagedCommitOptions extends IPdfSerializedSaveOptions {
+    identityBindings?: IPdfNativeAnnotationIdentityBinding[];
+}
 
 export type TOpenBatchProgressOperation = 'document-open' | 'page-insert';
 export { PDF_ANNOTATION_PARSE_MAX_LINE_BYTES } from '@contracts/pdfAnnotationParseTypes';

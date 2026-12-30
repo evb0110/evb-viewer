@@ -14,7 +14,7 @@
             class="editor-global-toolbar-shell"
             :role="isCompactViewport && shellMenusShown ? 'banner' : undefined"
             :data-shell-menus="shellMenusShown"
-            :data-inline-menu="isBrowserShellRoute && shellMenusShown && !wideMenus"
+            :data-inline-menu="shellMenusShown && !wideMenus"
             :data-shell-document="shellToolbarHasPdf"
             :class="{ 'is-immersive-chrome-hidden': hideImmersiveToolbar || isCompactSidebarOverlay }"
             :inert="hideImmersiveToolbar || isCompactSidebarOverlay"
@@ -24,9 +24,7 @@
                 v-show="shellMenusShown && !wideMenus"
                 class="shell-toolbar-menu shell-toolbar-menu--start"
             >
-                <!-- The desktop window menu replaces it; mounting it there would only load recent files. -->
                 <ToolbarAppMenu
-                    v-if="isBrowserShellRoute"
                     v-model:open="shellToolbarAppMenuOpen"
                     :wide="wideMenus"
                     :fullscreen-supported="fullscreenSupported"
@@ -60,14 +58,13 @@
                 />
             </div>
             <PdfDocumentIdentity
-                v-if="isBrowserShellRoute"
                 :has-document="shellToolbarHasPdf"
                 :title="shellToolbarSnapshot.documentTitle"
                 :save-state="shellToolbarSnapshot.saveDotState"
                 :save-label="shellToolbarSnapshot.saveDotAriaLabel"
             />
             <button
-                v-if="isBrowserShellRoute && shellToolbarHasPdf"
+                v-if="shellToolbarHasPdf"
                 type="button"
                 class="compact-shell-button"
                 data-compact-search-trigger
@@ -96,7 +93,6 @@
                     :fullscreen-supported="fullscreenSupported"
                     v-on="readerToolbarListeners"
                     @open-search="windowMenuListeners['open-search']"
-                    @open-settings="openSettingsPage"
                     @toggle-fullscreen="handleToggleFullscreen"
                 />
             </div>
@@ -119,7 +115,6 @@
                     :fullscreen-supported="fullscreenSupported"
                     v-on="windowMenuListeners"
                     @open-file="handleFallbackToolbarOpenFile"
-                    @open-settings="openSettingsPage"
                     @combine-files="openCombinePage"
                     @toggle-fullscreen="handleToggleFullscreen"
                 />
@@ -308,7 +303,6 @@ import { describeTabDocument, snapshotOccupiesTab } from '@app/modules/workspace
 import { useTabsShellBindings } from '@app/modules/workspace-shell/composables/useTabsShellBindings';
 import type { IBrowserMenuCommandItem } from '@app/composables/useBrowserMenuItems';
 import { provideAppUpdates } from '@app/composables/useAppUpdates';
-import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
 import { useEditorPanesManager } from '@app/modules/workspace-shell/composables/useEditorPanesManager';
 import { useWorkspaceRestoreTracker } from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
 import { installAppShellE2EHooks } from '@app/modules/workspace-shell/automation/installAppShellE2EHooks';
@@ -334,7 +328,6 @@ import { resolveTabRow, startTabLabelKey } from '@app/modules/workspace-shell/co
 import { hasRunningDocumentActivity } from '@app/modules/workspace-shell/documentActivity';
 import type { IHostZenModeState } from '@contracts/hostPlatformFeature';
 import { getHostCapability } from '@app/utils/getHostCapability';
-import { getDocumentWindowCapability } from '@app/utils/platformDocuments';
 traceRendererStartup('index.vue script setup start');
 useDirectOpenAutomationDispatcherShell();
 const editorPanesManager = useEditorPanesManager({
@@ -524,10 +517,7 @@ const startPresentationByTabId = ref<Record<string, IStartPresentation>>({});
 // Start tabs running a combine: unmounting one would cancel the run.
 const startBusyTabIds = shallowRef<ReadonlySet<string>>(new Set());
 const isStartupOpenClaimPending = ref(true);
-const { isBrowserRuntime, isDesktopRuntime } = useRuntimeEnvironment();
-const { browserInstallUrl, dismissBrowserInstallHint, handleBrowserInstallHintClick, showBrowserInstallHint } = useBrowserInstallHint({
-    isBrowserRuntime,
-});
+const { browserInstallUrl, dismissBrowserInstallHint, handleBrowserInstallHintClick, showBrowserInstallHint } = useBrowserInstallHint();
 const isFullscreen = ref(false);
 // A divider drag and a split or collapse fence the views apart: one ending does not end the other.
 const isEditorDividerResizing = ref(false);
@@ -652,9 +642,7 @@ const changeWorkspaceLayout = createWorkspaceLayoutChange({
     documentSessionsByTabId,
 });
 const documentContexts = provideDocumentContextRegistry();
-useBrowserDirtyUnloadGuard(
-    () => isBrowserRuntime.value && Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty),
-);
+useBrowserDirtyUnloadGuard(() => Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty));
 const cleanupExtensionAutoHandBackGuard = setBrowserExtensionAutoHandBackGuard(
     () => tabs.value.length <= 1 && !Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty),
 );
@@ -823,7 +811,7 @@ backStack.register(dirtyTabCloseDialogOpen, () => handleDirtyTabCloseDialogOpenU
 backStack.register(unencryptedSaveNoticeOpen, cancelUnencryptedSaveNotice);
 backStack.register(updatesDialogOpen, closeUpdatesDialog);
 
-const readerToolbarSurface = useReaderToolbarSurface(isDesktopRuntime);
+const readerToolbarSurface = useReaderToolbarSurface();
 const shellScanCleanupTrigger = computed(() =>
     describeScanCleanupTrigger(shellToolbarOcrWorkingCopyPath.value, shellToolbarSnapshot.value.totalPages, t),
 );
@@ -908,7 +896,6 @@ const hideImmersiveToolbar = computed(
         !shellToolbarSnapshot.value.showSidebar &&
         !shellToolbarSnapshot.value.compactSearchOpen,
 );
-const isBrowserShellRoute = computed(() => true);
 const { isCompactViewport } = useCompactViewport();
 // Phone chrome scales its icons with Android's system text size.
 useTextZoom();
@@ -931,7 +918,6 @@ const mounted = useMounted();
 const wideMenus = computed(
     () =>
         mounted.value &&
-        isBrowserShellRoute.value &&
         shellMenusShown.value &&
         panes.value.length === 1 &&
         !isFullscreen.value &&
@@ -983,7 +969,6 @@ const { loadRecentFiles, clearRecentFiles } = useRecentFiles();
 
 const { persistCheckpointNow } = useAppShellResilience(
     {
-        enabled: isDesktopRuntime,
         editorPanesManager,
         documentSessionsByTabId,
     },
@@ -1086,32 +1071,18 @@ const windowTitle = computed(() =>
         appTitle: t('app.title'),
         webTitle: t('app.webTitle'),
         fileName: activeTabDocument.value?.fileName ?? null,
-        isBrowserRuntime: isBrowserRuntime.value,
     }),
 );
 
 watch(
     windowTitle,
     (nextTitle) => {
-        if (!import.meta.client) {
+        if (!import.meta.client || typeof document === 'undefined' || document.title === nextTitle) {
             return;
         }
 
-        if (isBrowserRuntime.value) {
-            if (typeof document === 'undefined' || document.title === nextTitle) {
-                return;
-            }
-
-            document.title = nextTitle;
-            syncBrowserWindowTitle();
-            return;
-        }
-
-        guardAsync(getDocumentWindowCapability().setWindowTitle(nextTitle), {
-            category: 'background-diagnostic',
-            scope: 'window-title',
-            message: 'Failed to sync window title',
-        });
+        document.title = nextTitle;
+        syncBrowserWindowTitle();
     },
     { immediate: true },
 );

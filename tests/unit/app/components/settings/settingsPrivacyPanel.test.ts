@@ -150,7 +150,6 @@ vi.mock('@app/composables/useSettings', () => ({
         updateSetting: vi.fn(),
     }),
 }));
-vi.mock('@app/composables/useRuntimeEnvironment', () => ({ useRuntimeEnvironment: () => ({ isDesktopRuntime: ref(true) }) }));
 const clearRuntimeErrorReports = vi.fn();
 vi.mock('@app/composables/useRuntimeErrorReports', () => ({
     useRuntimeErrorReports: () => ({

@@ -1,10 +1,6 @@
-import { hasElectronAPI } from '@app/utils/platform';
 import { buildUmamiPayload, parseUsageAnalyticsConfig, sendUsageEvent } from '@usageAnalytics';
 
 function resolveClientUsageConfig() {
-    if (hasElectronAPI()) {
-        return null;
-    }
     const pub = useRuntimeConfig().public;
     return parseUsageAnalyticsConfig({
         enabled: pub.analyticsEnabled,

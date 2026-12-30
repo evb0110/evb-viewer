@@ -38,26 +38,6 @@ export function setBrowserPlatformApi(platformApi: IPlatformApi | null) {
     browserPlatformApi = platformApi;
 }
 
-export function hasElectronAPI() {
-    return false;
-}
-
-export function isDesktopPlatformActive(electronApiAvailable = hasElectronAPI()) {
-    return electronApiAvailable;
-}
-
-export function isBrowserPlatformActive(electronApiAvailable = hasElectronAPI()) {
-    return !isDesktopPlatformActive(electronApiAvailable);
-}
-
-export function shouldPreferDesktopPlatform(
-    _routePath: string | null | undefined,
-    desktopRuntime = false,
-    electronApiAvailable = hasElectronAPI(),
-) {
-    return electronApiAvailable || desktopRuntime;
-}
-
 export function getPlatformAPI(): IPlatformApi {
     if (!browserPlatformApi) {
         throw new Error('The browser platform API is used before the browser-platform plugin loaded it');
@@ -67,7 +47,7 @@ export function getPlatformAPI(): IPlatformApi {
 
 /** The workspace fetches the engines a browser PDF open waits on once it is interactive; see `warmBrowserPdfOpenEngines`. */
 export function requestBrowserPdfOpenEnginePrewarm() {
-    if (typeof window === 'undefined' || shouldPreferDesktopPlatform(window.location.pathname)) {
+    if (typeof window === 'undefined') {
         return;
     }
     void import('@app/platform/browserPlatformApi').then((platform) => platform.warmBrowserPdfOpenEngines()).catch(() => undefined);

@@ -24,9 +24,7 @@ export interface IPdfFileOptions extends IHistoryRevisionSwapOptions {
 export const usePdfFile = (options: IPdfFileOptions) => {
     const { t } = useTypedI18n();
 
-    const { isDesktopRuntime } = useRuntimeEnvironment();
     const sessionState = createDocumentSessionState({
-        isDesktopRuntime,
         document: options.document,
         admitPdfSource: options.admitPdfSource,
     });

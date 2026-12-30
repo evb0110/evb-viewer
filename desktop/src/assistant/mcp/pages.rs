@@ -1,4 +1,4 @@
-//! Bounded page reads with continuation fields, ported from `mcpPageSelection.ts`.
+//! Bounded page reads with continuation fields.
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 

@@ -143,16 +143,9 @@ function forwardToMain(entry: IRendererLogEntry) {
     }
 
     try {
-        const electronAPI: unknown = Reflect.get(window, 'electronAPI');
-        const settings: unknown = typeof electronAPI === 'object' && electronAPI !== null ? Reflect.get(electronAPI, 'settings') : null;
-        const rendererLog: unknown = typeof settings === 'object' && settings !== null ? Reflect.get(settings, 'rendererLog') : null;
-        if (typeof rendererLog === 'function') {
-            Reflect.apply(rendererLog, settings, [entry]);
-            return;
-        }
         browserLogSink?.(entry);
     } catch {
-        // Ignore IPC bridge failures in browser logger
+        // Ignore log sink failures in browser logger
     }
 }
 

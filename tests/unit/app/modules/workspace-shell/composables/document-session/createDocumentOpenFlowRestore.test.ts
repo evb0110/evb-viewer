@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ref } from 'vue';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import { requireDocumentRef } from '@contracts/documentRef';
 import type { TTranslateFn } from '@i18n-app';
@@ -75,7 +74,6 @@ interface IResetHistoryTestOptions {
 function createOpenFlowHarness() {
     const controller = createWorkspaceDocumentController({ tabId: 'tab-1' });
     const state = createDocumentSessionState({
-        isDesktopRuntime: ref(true),
         document: controller,
         admitPdfSource: (intent) => createPdfSourceJob(intent, {}),
     });

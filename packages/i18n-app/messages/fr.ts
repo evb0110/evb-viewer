@@ -2269,7 +2269,6 @@ export default {
         columnLocation: 'Emplacement',
         columnOpened: 'Ouvert',
         fileUnavailable: 'Indisponible',
-        locationBrowser: 'Stockage du navigateur',
         itemsCount: plural({
             one: '{count} élément',
             other: '{count} éléments',

@@ -1,5 +1,5 @@
 //! The installed document store is separate from the roaming settings
-//! profile. Follow packages/node-runtime/appTempNamespace.ts exactly. The
+//! profile (`evb-viewer-state` under the per-user app-state directory). The
 //! profile comes from a live Instance, never a command-line argument.
 pub(super) mod inspection;
 pub(crate) mod left_out;
