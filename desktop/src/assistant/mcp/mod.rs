@@ -14,8 +14,9 @@ mod schema;
 use super::{
     http::Cancel,
     scope::{Binding, Turn},
-    workspace::{Command, Kind, TabView, Workspace, WorkspaceView},
+    workspace::{Command, Kind, PageTextRead, TabView, Workspace, WorkspaceView},
 };
+use crate::search::Coverage;
 use flate2::read::GzDecoder;
 use serde_json::{Map, Value, json};
 use std::sync::OnceLock;
@@ -658,62 +659,34 @@ impl Context<'_> {
         let (_, tab) = self.target(params)?;
         require_pdf(&tab)?;
         let total = tab.total_pages.unwrap_or(0);
-        let pages: Vec<u64> = (1..=total).collect();
-        let mut missing = Vec::new();
+        let mut coverage = Coverage::default();
         let mut unavailable = Vec::new();
-        let mut any_incomplete = false;
-        let mut with_text = 0u64;
-        for chunk in pages.chunks(pages::MAX_PAGES) {
-            for entry in self.workspace.read_pages(&tab, chunk, self.cancel)? {
-                if entry.text_unavailable {
-                    unavailable.push(entry.page);
-                }
-                any_incomplete |= entry.incomplete_text || entry.text_unavailable;
-                if entry.text.trim().is_empty() {
-                    missing.push(entry.page);
-                } else {
-                    with_text += 1;
-                }
-            }
+        for first in (1..=total).step_by(pages::MAX_PAGES) {
+            let chunk: Vec<_> = (first..=total).take(pages::MAX_PAGES).collect();
+            let texts = self.workspace.read_pages(&tab, &chunk, self.cancel)?;
+            record_pages(&mut coverage, &mut unavailable, &texts);
             self.check_live()?;
         }
-        let status = match (total, with_text) {
-            (0, _) => "unknown",
-            (_, 0) => "none",
-            (t, w) if t == w && !any_incomplete => "complete",
-            _ => "partial",
+        let status = text_status(&coverage, None, &unavailable);
+        let missing = matches!(status["status"].as_str(), Some("none" | "partial"));
+        let recommendations = if total > 0
+            && self
+                .workspace
+                .needs_ocr(&tab, self.cancel)
+                .unwrap_or(missing)
+        {
+            vec![
+                json!({"id": "ocr_all_pages", "title": "OCR pages without usable text",
+                "reason": "OCR can recover text from page images, even when a page already has a searchable stamp or label. Use missing-only to preserve usable text.",
+                "toolName": "ocr.start"}),
+            ]
+        } else {
+            Vec::new()
         };
-        let recommendations = match status {
-            "none" | "partial" => vec![json!({"id": "ocr_all_pages", "title": "OCR all pages",
-                "reason": if !unavailable.is_empty() || any_incomplete {
-                    "Text on some pages could not be read, so search results may be incomplete. OCR can recover text from page images."
-                } else if status == "none" {
-                    "No searchable page text was found, so document search and page reading will be unreliable until OCR is run."
-                } else {
-                    "Some text could not be searched. OCR can recover text from page images."
-                },
-                "toolName": "ocr.start"})],
-            _ => Vec::new(),
-        };
-        let mut text_status = json!({
-            "status": status, "pageCount": total, "textPageCount": with_text,
-            "missingTextPageCount": missing.len(),
-            "missingTextPageSample": missing.iter().take(80).collect::<Vec<_>>(),
-            "scanComplete": true, "pagesScanned": total,
-            "coverage": if total > 0 { with_text as f64 / total as f64 } else { 0.0 },
-            "coverageScope": "document",
-        });
-        if any_incomplete {
-            text_status["incompleteText"] = true.into();
-        }
-        if !unavailable.is_empty() {
-            text_status["unavailableTextPageCount"] = unavailable.len().into();
-            text_status["unavailableTextPageSample"] =
-                json!(unavailable.iter().take(80).copied().collect::<Vec<_>>());
-        }
+        self.check_live()?;
         let mut response = json!({
             "tabId": tab.tab_id, "fileName": tab.file_name,
-            "textStatus": text_status,
+            "textStatus": status,
             "recommendations": recommendations,
         });
         add_read_paths(&tab, &mut response);
@@ -752,7 +725,10 @@ impl Context<'_> {
             .map_or(0, |n| n.trunc() as usize);
         let texts = self.workspace.read_pages(&tab, &plan.pages, self.cancel)?;
         self.check_live()?;
-        let text_status = requested_pages_text_status(&texts, &plan.pages);
+        let mut coverage = Coverage::default();
+        let mut unavailable = Vec::new();
+        record_pages(&mut coverage, &mut unavailable, &texts);
+        let text_status = text_status(&coverage, Some(&plan.pages), &unavailable);
         let mut result = Map::new();
         result.insert("tabId".into(), tab.tab_id.clone().into());
         result.insert(
@@ -893,7 +869,7 @@ impl Context<'_> {
         });
         add_read_paths(&tab, &mut response);
         if let Some(coverage) = &window.coverage {
-            response["textStatus"] = search_text_status(coverage);
+            response["textStatus"] = text_status(coverage, None, &[]);
         }
         Ok(response)
     }
@@ -908,81 +884,60 @@ fn add_read_paths(tab: &TabView, response: &mut Value) {
     }
 }
 
-fn search_text_status(coverage: &crate::search::Coverage) -> Value {
-    let page_count = coverage.page_count;
-    let scanned = coverage.pages_scanned.min(page_count);
-    let with_text = coverage.pages_written.min(scanned);
-    let scan_complete = !coverage.truncated && coverage.pages_scanned >= page_count;
-    let status = if page_count == 0 {
-        "unknown"
-    } else if scan_complete && with_text == page_count && !coverage.incomplete_text {
-        "complete"
-    } else if with_text == 0 {
-        "none"
-    } else {
-        "partial"
-    };
-    let mut text_status = json!({
-        "status": status,
-        "pageCount": page_count,
-        "textPageCount": with_text,
-        "missingTextPageCount": scanned.saturating_sub(with_text),
-        "missingTextPageSample": coverage.missing_text_page_sample,
-        "scanComplete": scan_complete,
-        "pagesScanned": coverage.pages_scanned,
-        "coverage": if page_count > 0 { f64::from(with_text) / f64::from(page_count) } else { 0.0 },
-        "coverageScope": "document",
-    });
-    if coverage.incomplete_text {
-        text_status["incompleteText"] = true.into();
+fn record_pages(coverage: &mut Coverage, unavailable: &mut Vec<u64>, pages: &[PageTextRead]) {
+    for entry in pages {
+        if entry.text_unavailable {
+            unavailable.push(entry.page);
+        }
+        coverage.incomplete_text |= entry.incomplete_text || entry.text_unavailable;
+        if !entry.text.trim().is_empty() {
+            coverage.pages_written += 1;
+        } else if coverage.missing_text_page_sample.len() < 80 {
+            coverage.missing_text_page_sample.push(entry.page as u32);
+        }
     }
-    text_status
+    coverage.pages_scanned += pages.len() as u32;
+    coverage.page_count = coverage.pages_scanned;
 }
 
-fn requested_pages_text_status(
-    pages: &[crate::assistant::workspace::PageTextRead],
-    requested: &[u64],
-) -> Value {
-    let missing: Vec<u64> = pages
-        .iter()
-        .filter(|entry| entry.text.trim().is_empty())
-        .map(|entry| entry.page)
-        .collect();
-    let unavailable: Vec<u64> = pages
-        .iter()
-        .filter(|entry| entry.text_unavailable)
-        .map(|entry| entry.page)
-        .collect();
-    let has_incomplete = pages
-        .iter()
-        .any(|entry| entry.incomplete_text || entry.text_unavailable);
-    let with_text = pages.len().saturating_sub(missing.len());
-    let status = if pages.is_empty() {
-        "unknown"
-    } else if with_text == pages.len() && !has_incomplete {
-        "complete"
-    } else if with_text == 0 {
-        "none"
-    } else {
-        "partial"
+fn text_status(c: &Coverage, requested: Option<&[u64]>, unavailable: &[u64]) -> Value {
+    let total = c.page_count;
+    let scanned = c.pages_scanned.min(total);
+    let written = c.pages_written.min(scanned);
+    let complete = !c.truncated && c.pages_scanned >= total;
+    let status = match (total, written) {
+        (0, _) => "unknown",
+        (_, 0) => "none",
+        (t, w) if complete && t == w && !c.incomplete_text => "complete",
+        _ => "partial",
     };
-    let mut text_status = json!({
-        "status": status,
-        "textPageCount": with_text,
-        "missingTextPages": missing,
-        "missingTextPageSample": missing.iter().take(80).copied().collect::<Vec<_>>(),
-        "coverage": if pages.is_empty() { 0.0 } else { with_text as f64 / pages.len() as f64 },
-        "coverageScope": "requested-pages",
-        "inspectedPages": requested,
-        "recommendation": "This is a bounded page probe. Treat it as local evidence, not full-document OCR coverage.",
+    let mut result = json!({
+        "status": status, "textPageCount": written, "missingTextPageSample": c.missing_text_page_sample,
+        "coverage": if total > 0 { f64::from(written) / f64::from(total) } else { 0.0 },
     });
-    if !unavailable.is_empty() {
-        text_status["unavailableTextPages"] = json!(unavailable);
+    if c.incomplete_text {
+        result["incompleteText"] = true.into();
     }
-    if has_incomplete {
-        text_status["incompleteText"] = true.into();
+    if let Some(pages) = requested {
+        result["coverageScope"] = "requested-pages".into();
+        result["inspectedPages"] = json!(pages);
+        result["missingTextPages"] = json!(c.missing_text_page_sample);
+        result["recommendation"] = "This is a bounded page probe. Treat it as local evidence, not full-document OCR coverage.".into();
+        if !unavailable.is_empty() {
+            result["unavailableTextPages"] = json!(unavailable);
+        }
+    } else {
+        result["coverageScope"] = "document".into();
+        result["pageCount"] = total.into();
+        result["missingTextPageCount"] = (scanned - written).into();
+        result["scanComplete"] = complete.into();
+        result["pagesScanned"] = c.pages_scanned.into();
+        if !unavailable.is_empty() {
+            result["unavailableTextPageCount"] = unavailable.len().into();
+            result["unavailableTextPageSample"] = json!(&unavailable[..unavailable.len().min(80)]);
+        }
     }
-    text_status
+    result
 }
 
 fn require_pdf(tab: &TabView) -> Result<(), String> {

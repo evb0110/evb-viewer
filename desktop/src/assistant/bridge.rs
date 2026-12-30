@@ -14,6 +14,11 @@ use super::{
     },
 };
 use crate::{
+    engine,
+    ocr::{
+        chooser::{Pages, Policy, Settings},
+        run::engine_options,
+    },
     pilot_edit::Commit,
     viewport::{
         AgentSaveAnswer,
@@ -605,6 +610,31 @@ impl Workspace for Bridge {
                 }
             }
         }
+    }
+
+    fn needs_ocr(&self, tab: &TabView, cancel: &Cancel) -> Result<bool, String> {
+        let pages = Pages::All {
+            count: tab.total_pages.unwrap_or(0) as u32,
+        };
+        let settings = Settings {
+            policy: Policy::MissingOnly,
+            ..Default::default()
+        };
+        self.read(tab, cancel, |path, revision| {
+            let scratch = engine::Scratch::create().map_err(|e| e.to_string())?;
+            let job = engine_options(&pages, &settings, &[], true);
+            let stopped = || cancel.is_cancelled();
+            let result = engine::run_cancellable(&[&path], &scratch, job, &stopped, |_, _| {})
+                .map_err(|e| e.to_string())?;
+            if engine::file_revision(&path).map_err(|e| e.to_string())? != revision {
+                return Err("The document changed during OCR inspection.".into());
+            }
+            match result.report["outcome"].as_str() {
+                Some("selected") => Ok(true),
+                Some("no-pages-to-process") => Ok(false),
+                _ => Err("Could not determine which pages need OCR.".into()),
+            }
+        })
     }
 
     fn read_pages(

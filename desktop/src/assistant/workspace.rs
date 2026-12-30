@@ -387,6 +387,7 @@ pub trait Workspace: Send + Sync {
         turn: &Turn,
         cancel: &Cancel,
     ) -> Result<Outcome, Failure>;
+    fn needs_ocr(&self, tab: &TabView, cancel: &Cancel) -> Result<bool, String>;
     /// Extracted text of one-based pages of the tab's document, at its revision.
     fn read_pages(
         &self,
@@ -591,6 +592,10 @@ pub mod double {
             };
             self.applied.lock().unwrap().push(applied);
             Ok(outcome)
+        }
+
+        fn needs_ocr(&self, _: &TabView, _: &Cancel) -> Result<bool, String> {
+            Err("OCR preflight unavailable".into())
         }
 
         fn read_pages(
