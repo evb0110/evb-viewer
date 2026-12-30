@@ -3600,6 +3600,7 @@ pub(super) mod tests {
             appearance: 0,
             edits,
             changed_pages: Default::default(),
+            font_redraws: Default::default(),
             previews: Vec::new(),
             hidden: Vec::new(),
             pictures: Default::default(),
@@ -3769,6 +3770,7 @@ pub(super) mod tests {
                 width,
                 height,
                 reused: false,
+                fonts: None,
                 pixels: vec![200; (width * height * 4) as usize],
             };
             viewer.reply(
@@ -4766,6 +4768,7 @@ pub(super) mod tests {
                     appearance: 0,
                     edits: None,
                     changed_pages: Default::default(),
+                    font_redraws: Default::default(),
                     previews: Vec::new(),
                     hidden: Vec::new(),
                     pictures: Default::default(),

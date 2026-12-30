@@ -13,6 +13,8 @@ mod page;
 mod pdf;
 mod protocol;
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+pub mod system_fonts;
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub mod view;
 #[cfg(target_family = "wasm")]
 mod wasm;

@@ -87,6 +87,10 @@ impl Live {
         let requests = self.requests.as_mut().unwrap();
         writeln!(requests, "{line}").unwrap();
         requests.flush().unwrap();
+        self.reply()
+    }
+
+    fn reply(&mut self) -> Reply {
         let mut header = Vec::new();
         self.replies.read_until(b'\n', &mut header).unwrap();
         let header: Value = serde_json::from_slice(&header).unwrap();
@@ -766,4 +770,36 @@ fn cancel_skips_queued_djvu_renders_without_restarting_the_session() {
     );
     assert_eq!(replies[3].header["generation"], 3);
     assert_eq!(replies[4].header["type"], "closed");
+}
+
+/// The only installed font is `boxes.ttf`, which the pages name. It has the character of page 1 and
+/// not that of page 2. Page 3 has a Latin letter.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_page_without_its_font_comes_at_once_and_is_complete_when_the_fonts_are_listed() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let config = std::env::temp_dir().join(format!("evb-fonts-{}.conf", std::process::id()));
+    let folder = format!("<fontconfig><dir>{}</dir></fontconfig>", fixtures.display());
+    fs::write(&config, folder).unwrap();
+    std::env::set_var("FONTCONFIG_FILE", &config);
+    evb_engine::system_fonts::install(false);
+    let mut live = Live::start();
+    live.send(&open(&fixtures.join("no-font.pdf"), &[]));
+    // Whether the page says that it waits for the fonts, and whether it has ink.
+    let draw = |live: &mut Live, page: u32| {
+        let reply = live.send(&json!({"render": {
+            "generation": 1, "page": page, "matrix": [1, 0, 0, -1, 0, 200], "width": 200,
+            "height": 200, "opaque": true, "slice": {"intent": "display"},
+        }}));
+        let ink = reply.payload.chunks_exact(4).any(|pixel| pixel[0] < 128);
+        (reply.header["awaitsFonts"].as_bool().unwrap(), ink)
+    };
+    // A page that lacks nothing starts no list, whose message would come before the next tile.
+    assert_eq!(draw(&mut live, 3), (false, true));
+    assert_eq!(draw(&mut live, 1), (true, false));
+    assert_eq!(live.reply().header["type"], "fonts-ready");
+    assert_eq!(draw(&mut live, 1), (false, true));
+    // No font has this one, so the page does not wait again.
+    assert_eq!(draw(&mut live, 2), (false, false));
+    fs::remove_file(config).unwrap();
 }

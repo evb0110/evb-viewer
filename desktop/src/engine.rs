@@ -3,6 +3,7 @@
 //! serves one open document. Every reply is checked once, here at the pipe
 //! (W2). The UI process never parses document bytes or pixels (D09).
 use crate::jobs::scratch::OwnedScratch;
+use futures::{FutureExt, channel::oneshot, future::Shared};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -1243,6 +1244,7 @@ pub enum Reply {
     /// A tile of a page that draws a damaged picture: its last rows are blank.
     /// Only a view that tells the reader so may take it. Nothing stores it.
     PartialTile(Tile),
+    FontsReady,
     DjvuTile(DjvuTile),
     Data {
         generation: u64,
@@ -1258,6 +1260,9 @@ pub enum Reply {
     },
 }
 
+/// Done once the engine has listed the installed fonts, or has ended.
+pub type FontsReady = Shared<oneshot::Receiver<()>>;
+
 /// Straight RGBA rows of one rendered tile.
 #[derive(Clone, Debug)]
 pub struct Tile {
@@ -1266,6 +1271,8 @@ pub struct Tile {
     pub height: u32,
     /// The engine reused its prepared page instead of preparing one.
     pub reused: bool,
+    /// Characters are missing until this is done. Then the page has to be asked for again.
+    pub fonts: Option<FontsReady>,
     pub pixels: Vec<u8>,
 }
 
@@ -1338,7 +1345,10 @@ enum WireReply {
         height: u32,
         reused: bool,
         partial: bool,
+        #[serde(default)]
+        awaits_fonts: bool,
     },
+    FontsReady,
     Data {
         generation: u64,
         data: Option<Value>,
@@ -1373,7 +1383,7 @@ fn tile_bytes(width: u32, height: u32) -> Option<usize> {
 /// The trust boundary for view replies (W2): the header, the declared
 /// payload length against the tile size and limits, and the payload itself
 /// are checked here once. A failure leaves the stream unusable.
-fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
+fn read_reply(reader: &mut impl BufRead, fonts: &FontsReady) -> Result<Reply, Error> {
     let protocol = |message: String| Error::new("protocol", message);
     let mut line = Vec::new();
     reader
@@ -1417,6 +1427,7 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
     Ok(match reply {
         WireReply::Opened { djvu: None } => Reply::Opened,
         WireReply::Interned { digest } => Reply::Interned(digest),
+        WireReply::FontsReady => Reply::FontsReady,
         WireReply::Opened {
             djvu: Some(document),
         } => {
@@ -1436,12 +1447,14 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
             height,
             reused,
             partial,
+            awaits_fonts,
         } => {
             let tile = Tile {
                 generation,
                 width,
                 height,
                 reused,
+                fonts: awaits_fonts.then(|| fonts.clone()),
                 pixels: payload,
             };
             if partial {
@@ -1513,8 +1526,14 @@ impl ViewProcess {
             .name("evb-view-replies".into())
             .spawn(move || {
                 let mut reader = BufReader::with_capacity(1 << 16, stdout);
+                let (listed, fonts) = oneshot::channel();
+                let (mut listed, fonts) = (Some(listed), fonts.shared());
                 loop {
-                    let reply = read_reply(&mut reader);
+                    let reply = read_reply(&mut reader, &fonts);
+                    if let Ok(Reply::FontsReady) = reply {
+                        listed.take().map(|listed| listed.send(()));
+                        continue;
+                    }
                     if reply.is_ok() {
                         ANSWERED.store(true, Ordering::Relaxed);
                     }
@@ -1670,6 +1689,10 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read_test_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
+        read_reply(reader, &oneshot::channel().1.shared())
+    }
 
     #[test]
     fn only_a_run_of_the_ignored_tests_uses_the_engine_beside_the_test_program() {
@@ -1850,7 +1873,7 @@ mod tests {
         let stdout = engine.child.stdout.take().unwrap();
         let (send, receive) = mpsc::channel();
         thread::spawn(move || {
-            let _ = send.send(read_reply(&mut BufReader::new(stdout)));
+            let _ = send.send(read_test_reply(&mut BufReader::new(stdout)));
         });
         assert!(matches!(
             receive.recv_timeout(Duration::from_secs(10)),
@@ -2101,7 +2124,7 @@ mod tests {
         let header = r#"{"type":"tile","generation":3,"width":1,"height":1,"reused":true,"partial":true,"bytes":4}"#;
         let bytes = frame(header, &[7; 4]);
         assert!(matches!(
-            read_reply(&mut bytes.as_slice()),
+            read_test_reply(&mut bytes.as_slice()),
             Ok(Reply::PartialTile(Tile { generation: 3, .. }))
         ));
     }
@@ -2110,10 +2133,10 @@ mod tests {
     fn appearance_acks_carry_only_the_digest() {
         let bytes = frame(r#"{"type":"interned","digest":"abc","bytes":0}"#, &[]);
         assert!(
-            matches!(read_reply(&mut bytes.as_slice()), Ok(Reply::Interned(digest)) if digest == "abc")
+            matches!(read_test_reply(&mut bytes.as_slice()), Ok(Reply::Interned(digest)) if digest == "abc")
         );
         let extra = frame(r#"{"type":"interned","digest":"abc","bytes":1}"#, &[0]);
-        assert!(read_reply(&mut extra.as_slice()).is_err());
+        assert!(read_test_reply(&mut extra.as_slice()).is_err());
     }
 
     #[test]
@@ -2132,7 +2155,7 @@ mod tests {
         ]
         .concat();
         let mut reader = stream.as_slice();
-        let Reply::Tile(tile) = read_reply(&mut reader).unwrap() else {
+        let Reply::Tile(tile) = read_test_reply(&mut reader).unwrap() else {
             panic!("a tile")
         };
         assert_eq!((tile.generation, tile.width, tile.height), (3, 2, 1));
@@ -2141,24 +2164,24 @@ mod tests {
             generation,
             data,
             payload,
-        } = read_reply(&mut reader).unwrap()
+        } = read_test_reply(&mut reader).unwrap()
         else {
             panic!("data")
         };
         assert_eq!((generation, payload.as_slice()), (4, &b"abc"[..]));
         assert_eq!(data.unwrap()["pageCount"], 4);
-        let Reply::Failed { generation, error } = read_reply(&mut reader).unwrap() else {
+        let Reply::Failed { generation, error } = read_test_reply(&mut reader).unwrap() else {
             panic!("an engine error")
         };
         assert_eq!((generation, error), (Some(5), Error::new("io", "gone")));
-        assert!(matches!(read_reply(&mut reader), Ok(Reply::Closed)));
-        assert_eq!(read_reply(&mut reader).unwrap_err().code, "exited");
+        assert!(matches!(read_test_reply(&mut reader), Ok(Reply::Closed)));
+        assert_eq!(read_test_reply(&mut reader).unwrap_err().code, "exited");
     }
 
     #[test]
     fn rejects_a_truncated_payload() {
         let stream = tile_frame(2, 1, 8, &[7; 5]);
-        let error = read_reply(&mut stream.as_slice()).unwrap_err();
+        let error = read_test_reply(&mut stream.as_slice()).unwrap_err();
         assert_eq!(
             error,
             Error::new("protocol", "a reply payload is truncated")
@@ -2181,7 +2204,7 @@ mod tests {
             ),
             frame(r#"{"type":"opened","bytes":1}"#, b"x"),
         ] {
-            let error = read_reply(&mut stream.as_slice()).unwrap_err();
+            let error = read_test_reply(&mut stream.as_slice()).unwrap_err();
             assert_eq!(error.code, "protocol", "{error}");
             assert!(error.message.ends_with("payload bytes"), "{error}");
         }
@@ -2207,13 +2230,13 @@ mod tests {
         ]
         .concat();
         let mut reader = stream.as_slice();
-        let Reply::DjvuOpened(document) = read_reply(&mut reader).unwrap() else {
+        let Reply::DjvuOpened(document) = read_test_reply(&mut reader).unwrap() else {
             panic!("a DjVu document")
         };
         assert_eq!((document.epoch, document.page_count), (2, 2));
         assert_eq!(document.pages[0].as_ref().unwrap().dpi, 100);
         assert!(document.pages[1].is_none());
-        let Reply::DjvuTile(tile) = read_reply(&mut reader).unwrap() else {
+        let Reply::DjvuTile(tile) = read_test_reply(&mut reader).unwrap() else {
             panic!("a DjVu tile")
         };
         assert_eq!(
@@ -2222,8 +2245,8 @@ mod tests {
         );
         assert_eq!(tile.counters.decodes, 1);
         assert_eq!(tile.pixels, vec![9; 8]);
-        assert!(matches!(read_reply(&mut reader), Ok(Reply::Released)));
-        assert!(matches!(read_reply(&mut reader), Ok(Reply::Opened)));
+        assert!(matches!(read_test_reply(&mut reader), Ok(Reply::Released)));
+        assert!(matches!(read_test_reply(&mut reader), Ok(Reply::Opened)));
     }
 
     #[test]
@@ -2233,7 +2256,7 @@ mod tests {
             djvu_tile_frame(8, "rgb8", 8),
             djvu_tile_frame(8, "rgba8", 7),
         ] {
-            let error = read_reply(&mut stream.as_slice()).unwrap_err();
+            let error = read_test_reply(&mut stream.as_slice()).unwrap_err();
             assert!(error.message.ends_with("payload bytes"), "{error}");
         }
         for document in [
@@ -2244,7 +2267,7 @@ mod tests {
                 &format!(r#"{{"type":"opened","djvu":{document},"bytes":0}}"#),
                 b"",
             );
-            let error = read_reply(&mut stream.as_slice()).unwrap_err();
+            let error = read_test_reply(&mut stream.as_slice()).unwrap_err();
             assert_eq!(
                 error,
                 Error::new("protocol", "inconsistent DjVu page sizes")
