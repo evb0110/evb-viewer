@@ -823,7 +823,7 @@ fn a_long_image_opened_at_launch_shows_its_pages_and_cancels(cx: &mut gpui::Test
             let item = host.item_for_test(&id)?;
             assert_eq!(item.title, "Opening scan.tif...");
             Some((
-                item.description.clone().unwrap().to_string(),
+                item.phase.clone().unwrap().1.to_string(),
                 item.progress_percent,
                 item.actions[0].on_click.clone(),
             ))
