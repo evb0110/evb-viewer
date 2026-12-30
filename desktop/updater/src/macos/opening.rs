@@ -566,6 +566,9 @@ main=$1/Contents/MacOS/viewer
         let mut proxy = Command::new("/bin/bash")
             .args(["-c", "exec -a \"$0\" /bin/bash -c 'sleep 60; :' \"$1\""])
             .args([copies.main.as_os_str(), NATIVE_ARG.as_ref()])
+            // Its `sleep` outlives it, and would hold the output of the test program open.
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let ends = format!("{RUN}run \"$main\" 2");

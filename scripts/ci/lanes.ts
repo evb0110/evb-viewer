@@ -692,7 +692,7 @@ export function selectBreakpointLanes(mode: TCiPolicyMode = CI_POLICY_MODE, plat
             lane.id !== 'breakpoint_select' &&
             lane.id !== 'breakpoint_ok' &&
             (getLaneTier(lane, mode) === 'breakpoint' || lane.id.startsWith('package_dry_run_')) &&
-            (platform === 'all' || lane.platform === 'macos-arm64'),
+            (platform === 'all' || (lane.platform === 'macos-arm64' && !lane.id.startsWith('package_dry_run_'))),
     );
 }
 
