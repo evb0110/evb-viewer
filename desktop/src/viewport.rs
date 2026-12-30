@@ -1314,7 +1314,7 @@ impl Viewer {
             scroll: Scroll::default(),
             last_scroll: Scroll::default(),
             jump_landing: None,
-            scroll_dir: (0, 1),
+            scroll_dir: (0, 0),
             page: 1,
             layout_cache: std::cell::RefCell::new(layout::LayoutCache::default()),
             geometry: None,
@@ -3243,6 +3243,7 @@ impl Viewer {
     fn jump(&mut self, page: usize) {
         self.clear_quiet();
         self.wheel.fence();
+        self.scroll_dir.1 = 0;
         self.position_page(page);
     }
 
@@ -3322,13 +3323,7 @@ impl Viewer {
             let Some(range) = geometry.visibility(geometry.settled(self.scroll), 0.).range else {
                 return;
             };
-            // Withdraw pages we passed. The next frame decides exactly which
-            // of the tiles ahead still meet the new view.
-            if self.page > previous {
-                (range.0, total)
-            } else {
-                (1, range.1)
-            }
+            range
         } else {
             let row = self.view_mode.row_bounds(self.page, total);
             if self.view_mode.row_bounds(previous, total) == row {
@@ -3336,9 +3331,16 @@ impl Viewer {
             }
             row
         };
+        // Drop the rows we passed. Only the next layout knows which
+        // rectangles beyond the landing still belong to the new plan.
+        let keep_pages = if self.page > previous {
+            next.0 as u32..=total as u32
+        } else {
+            1..=next.1 as u32
+        };
         let keep = document
             .tiles
-            .invalidate_for_turn(next.0 as u32..=next.1 as u32, &mut self.ledger);
+            .invalidate_for_turn(keep_pages, &mut self.ledger);
         document.session.plan(&keep, None);
     }
 
@@ -4817,17 +4819,25 @@ impl Viewer {
         let mut ahead = Vec::new();
         let dir_y = if self.scroll_dir.1 < 0 { -1 } else { 1 };
 
+        let turns = |page| {
+            let (prev, next) = self.view_mode.turn_targets(page, self.pages().len());
+            if dir_y < 0 {
+                (prev, next)
+            } else {
+                (next, prev)
+            }
+        };
         if !self.continuous {
-            // Paged mode: at rest, prepare both adjacent turn rows (direction of
-            // travel first, then the opposite neighbour) at the exact geometry
-            // `position_page()` will lay out so Next/Prev paints complete on Frame 1.
+            // At a jump either neighbour is likely. After a turn the row
+            // behind us was just on screen, so spend the lead going forward.
             let pages = self.layout_pages();
             let (doc_id, pages_gen) = self.layout_identity();
-            let (previous, next) = self.view_mode.turn_targets(self.page, pages.len());
-            let targets = if dir_y < 0 {
-                [previous, next]
+            let (next, back) = turns(self.page);
+            let second = next.and_then(|page| turns(page).0);
+            let targets = if self.scroll_dir.1 == 0 {
+                [next, back.or(second)]
             } else {
-                [next, previous]
+                [next, second.or(back)]
             };
             let limit = self.ledger.policy().read_ahead_views();
             let mut primary = 0usize;
@@ -4896,8 +4906,7 @@ impl Viewer {
         if self.jump_landing == Some(self.page) && !active_motion {
             let mut page = self.page;
             for step in 0..self.ledger.policy().read_ahead_views() {
-                let (prev, next) = self.view_mode.turn_targets(page, self.pages().len());
-                let Some(target) = (if dir_y < 0 { prev } else { next }) else {
+                let Some(target) = turns(page).0 else {
                     break;
                 };
                 page = target;
@@ -13860,40 +13869,42 @@ mod tests {
     fn two_turns_use_the_original_read_ahead_even_when_the_middle_page_is_late(
         cx: &mut gpui::TestAppContext,
     ) {
-        tab::tests::with_reader(cx, |viewer, _, cx| {
-            close_tiles(viewer);
-            set_pages(viewer, vec![sheet(400., 480.); 5]);
-            viewer.ledger = Pool::for_memory(Some(8 << 30)).join();
-            viewer.continuous = true;
-            viewer.view_mode = layout::ViewMode::Single;
-            viewer.zoom = Zoom::Manual(1.);
-            let area = Bounds::new(point(px(0.), px(0.)), size(px(440.), px(450.)));
-            viewer.jump(1);
-            viewer.prepare(area, 1., false, cx);
-            deliver_tiles(viewer, &mut 100);
-            let doc = viewer.document.as_mut().unwrap();
-            let (wake, _asked) = std::sync::mpsc::sync_channel(1);
-            doc.reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
-            doc.session = doc.reader.subscribe().0;
-            let reader = doc.reader.clone();
-            doc.text = crate::selection::layer::Layer::default();
-            viewer.send_requests(cx);
-            let (key, id) = tiles_of(viewer)
-                .in_flight_entries()
-                .into_iter()
-                .find(|(key, _)| key.page == 3)
-                .expect("both following pages fit in the two read-ahead slots");
-            for _ in 0..2 {
-                viewer.turn(true);
+        for continuous in [false, true] {
+            tab::tests::with_reader(cx, |viewer, _, cx| {
+                close_tiles(viewer);
+                set_pages(viewer, vec![sheet(400., 480.); 5]);
+                viewer.ledger = Pool::for_memory(Some(8 << 30)).join();
+                viewer.continuous = continuous;
+                viewer.view_mode = layout::ViewMode::Single;
+                viewer.zoom = Zoom::Manual(1.);
+                let area = Bounds::new(point(px(0.), px(0.)), size(px(440.), px(450.)));
+                viewer.jump(1);
                 viewer.prepare(area, 1., false, cx);
-                assert!(reader.queued_tiles().contains(&(3, false)));
-            }
-            let doc = viewer.document.as_mut().unwrap();
-            assert_eq!(
-                doc.tiles.delivered(id, true, &mut viewer.ledger),
-                Delivery::Ready(key)
-            );
-        });
+                deliver_tiles(viewer, &mut 100);
+                let doc = viewer.document.as_mut().unwrap();
+                let (wake, _asked) = std::sync::mpsc::sync_channel(1);
+                doc.reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
+                doc.session = doc.reader.subscribe().0;
+                let reader = doc.reader.clone();
+                doc.text = crate::selection::layer::Layer::default();
+                viewer.send_requests(cx);
+                let (key, id) = tiles_of(viewer)
+                    .in_flight_entries()
+                    .into_iter()
+                    .find(|(key, _)| key.page == 3)
+                    .expect("both following pages fit in the two read-ahead slots");
+                for _ in 0..2 {
+                    viewer.turn(true);
+                    viewer.prepare(area, 1., false, cx);
+                    assert!(reader.queued_tiles().contains(&(3, false)));
+                }
+                let doc = viewer.document.as_mut().unwrap();
+                assert_eq!(
+                    doc.tiles.delivered(id, true, &mut viewer.ledger),
+                    Delivery::Ready(key)
+                );
+            });
+        }
     }
 
     #[gpui::test]
