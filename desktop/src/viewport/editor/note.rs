@@ -317,7 +317,9 @@ impl Viewer {
                             cx.on_focus(&draft.field.focus_handle(cx), window, |v, window, cx| {
                                 if v.target_focused_note(window, cx) {
                                     v.sync_note(cx);
-                                    cx.notify();
+                                    // GPUI dispatches focus after painting and suppresses
+                                    // redraws until the frame ends. Refresh the inspector then.
+                                    cx.defer_in(window, |_, _, cx| cx.notify());
                                 }
                             })
                         });
