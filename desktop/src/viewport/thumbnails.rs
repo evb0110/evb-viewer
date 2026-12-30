@@ -25,7 +25,7 @@ use gpui::{
     canvas, div, fill, hsla, point, prelude::*, px, rgb, rgba, size, svg,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -426,6 +426,29 @@ impl SectionIndex {
     }
 }
 
+impl StretchedPictures<TileKey> {
+    pub(super) fn fade_rows<'a>(
+        &mut self,
+        document: Option<&'a super::Document>,
+        items: impl Iterator<Item = (usize, Bounds<Pixels>, Option<&'a TileKey>)>,
+        scale_factor: f32,
+        cx: &gpui::App,
+    ) -> Vec<(f32, StretchedImages)> {
+        let Some(document) = document else {
+            return Vec::new();
+        };
+        let rows = items.filter_map(|(page, bounds, key)| {
+            let key = key?;
+            let (shown, image) = document.tiles.thumbnail_image(key)?;
+            let width = f32::from(bounds.size.width) * scale_factor;
+            let enlarged = shown.raster != key.raster && width > shown.raster.0 as f32;
+            let same = shown.same_picture(key) && !cx.reduce_motion();
+            same.then_some((page, (bounds, shown, image, enlarged)))
+        });
+        self.fade_thumbnails(rows.collect(), cx.background_executor().now())
+    }
+}
+
 #[derive(Clone)]
 struct Item {
     page: usize,
@@ -819,9 +842,49 @@ impl Viewer {
         self.rail.layout_key = Some(key);
     }
 
+    pub(super) fn thumbnail_requests<T>(
+        &self,
+        scroll: f64,
+        height: f64,
+        bucket: u32,
+        range: impl Fn(f64, f64) -> std::ops::Range<usize>,
+        mut mount: impl FnMut(&mut Vec<T>, usize, Option<u32>) -> Option<(bool, u64, TileKey)>,
+    ) -> (Vec<T>, Vec<TileKey>, Vec<TileKey>) {
+        let policy = self.ledger.policy();
+        let band = |px| range(scroll - f64::from(px), scroll + height + f64::from(px));
+        let render = band(policy.thumbnail_render_overscan_px);
+        let mut visible = Vec::new();
+        let mut overscan = Vec::new();
+        let rows = band(policy.thumbnail_virtual_overscan_px);
+        let mut items = Vec::with_capacity(rows.len());
+        for index in rows {
+            if let Some((shown, priority, key)) =
+                mount(&mut items, index, render.contains(&index).then_some(bucket))
+            {
+                let queue = if shown { &mut visible } else { &mut overscan };
+                queue.push((priority, key));
+            }
+        }
+        // Stable sorting preserves reading order for ties.
+        let sorted = |mut queue: Vec<(u64, TileKey)>| {
+            queue.sort_by_key(|(priority, _)| *priority);
+            queue.into_iter().map(|(_, key)| key).collect()
+        };
+        (items, sorted(visible), sorted(overscan))
+    }
+
     pub(super) fn thumbnail_key_for(&self, index: usize, bucket_w: u32) -> Option<TileKey> {
+        self.rotated_thumbnail_key(index, bucket_w, self.rotation)
+    }
+
+    pub(super) fn rotated_thumbnail_key(
+        &self,
+        index: usize,
+        bucket_w: u32,
+        rotation: u16,
+    ) -> Option<TileKey> {
         let page_box = self.pages().get(index)?;
-        let (turned_w, turned_h) = page_box.turned_size(self.rotation);
+        let (turned_w, turned_h) = page_box.turned_size(rotation);
         if turned_w <= 0.0 || turned_h <= 0.0 {
             return None;
         }
@@ -841,7 +904,7 @@ impl Viewer {
             origin: (0, 0),
             raster: (pixel_w, pixel_h),
             scale,
-            rotation: (page_box.rotation + self.rotation) % 360,
+            rotation: (page_box.rotation + rotation) % 360,
             part: None,
         };
         let full = [0, 0, i64::from(pixel_w), i64::from(pixel_h)];
@@ -953,95 +1016,66 @@ impl Viewer {
             0.0
         };
         let scroll = f64::from(self.rail.scroll);
-        let policy = self.ledger.policy();
-        let virtual_overscan = f64::from(policy.thumbnail_virtual_overscan_px);
-        let render_overscan = f64::from(policy.thumbnail_render_overscan_px);
-
-        let virtual_range = self.rail.range_for_band(
-            scroll - virtual_overscan,
-            scroll + visible + virtual_overscan,
-        );
-        let render_range = self
-            .rail
-            .range_for_band(scroll - render_overscan, scroll + visible + render_overscan);
-
-        let mut items = Vec::with_capacity(virtual_range.len());
-        // Visible demand: current page first, then visible pages in reading order.
-        let mut visible_demand: Vec<(bool, usize, TileKey)> = Vec::new();
-        // Overscan demand: closest offscreen pages to the visible band first, strictly after visible.
-        let mut overscan_demand: Vec<(u64, usize, TileKey)> = Vec::new();
-
         let total_h = layout.row_h;
         let slot_w = layout.slot_thumb_w;
         let slot_h = layout.slot_thumb_h;
         let left = f64::from(RAIL_INSET_LEFT);
-        for index in virtual_range {
-            let Some(page_box) = self.pages().get(index) else {
-                continue;
-            };
-            let (pw, ph) = page_box.turned_size(self.rotation);
-            if pw <= 0.0 || ph <= 0.0 {
-                continue;
-            }
-            let top = self.rail.row_top(index);
-            let is_visible = top + total_h >= scroll && top <= scroll + visible;
-            let in_render_band = render_range.contains(&index);
-            let key = if in_render_band {
-                self.thumbnail_key_for(index, request_bucket_w)
-            } else {
-                None
-            };
-            if let Some(tile_key) = &key {
-                if is_visible {
-                    visible_demand.push((index + 1 != self.page, index, tile_key.clone()));
-                } else if !resizing {
-                    let dist_px = if top + total_h < scroll {
-                        scroll - (top + total_h)
-                    } else {
-                        (top - (scroll + visible)).max(0.0)
-                    };
-                    let dist = (dist_px * 100.0).round() as u64;
-                    overscan_demand.push((dist, index, tile_key.clone()));
+        let (items, wanted_visible, wanted_overscan) = self.thumbnail_requests(
+            scroll,
+            visible,
+            request_bucket_w,
+            |lo, hi| self.rail.range_for_band(lo, hi),
+            |items, index, bucket| {
+                let page_box = self.pages().get(index)?;
+                let (pw, ph) = page_box.turned_size(self.rotation);
+                if pw <= 0.0 || ph <= 0.0 {
+                    return None;
                 }
-            }
-            let card_y = top - scroll;
-            // Fit each page inside the uniform picture frame preserving aspect ratio,
-            // centred horizontally within the full row.
-            let contain = (slot_w / pw).min(slot_h / ph);
-            let thumb_w = (pw * contain).max(1.0);
-            let thumb_h = (ph * contain).max(1.0);
-            let thumb_offset_x = ((layout.row_w - thumb_w) / 2.0).max(0.0);
-            let thumb_offset_y = layout.pad + ((slot_h - thumb_h) / 2.0).max(0.0);
-            let row_bounds = Bounds::new(
-                point(
-                    bounds.origin.x + px(left as f32),
-                    bounds.origin.y + px(card_y as f32),
-                ),
-                size(px(layout.row_w as f32), px(total_h as f32)),
-            );
-            let thumb_bounds = Bounds::new(
-                point(
-                    row_bounds.origin.x + px(thumb_offset_x as f32),
-                    row_bounds.origin.y + px(thumb_offset_y as f32),
-                ),
-                size(px(thumb_w as f32), px(thumb_h as f32)),
-            );
-            items.push(Item {
-                page: index + 1,
-                row_bounds,
-                bounds: thumb_bounds,
-                slot_width: px(slot_w as f32),
-                slot_height: px(slot_h as f32),
-                visible: is_visible,
-                key,
-            });
-        }
-
-        visible_demand.sort_by_key(|(not_current, idx, _)| (*not_current, *idx));
-        overscan_demand.sort_by_key(|(dist, idx, _)| (*dist, *idx));
-        let wanted_visible: Vec<TileKey> = visible_demand.into_iter().map(|(_, _, k)| k).collect();
-        let wanted_overscan: Vec<TileKey> =
-            overscan_demand.into_iter().map(|(_, _, k)| k).collect();
+                let top = self.rail.row_top(index);
+                let is_visible = top + total_h >= scroll && top <= scroll + visible;
+                let key = bucket.and_then(|w| self.thumbnail_key_for(index, w));
+                let card_y = top - scroll;
+                // Fit each page inside the uniform picture frame preserving aspect ratio,
+                // centred horizontally within the full row.
+                let contain = (slot_w / pw).min(slot_h / ph);
+                let thumb_w = (pw * contain).max(1.0);
+                let thumb_h = (ph * contain).max(1.0);
+                let thumb_offset_x = ((layout.row_w - thumb_w) / 2.0).max(0.0);
+                let thumb_offset_y = layout.pad + ((slot_h - thumb_h) / 2.0).max(0.0);
+                let row_bounds = Bounds::new(
+                    point(
+                        bounds.origin.x + px(left as f32),
+                        bounds.origin.y + px(card_y as f32),
+                    ),
+                    size(px(layout.row_w as f32), px(total_h as f32)),
+                );
+                let thumb_bounds = Bounds::new(
+                    point(
+                        row_bounds.origin.x + px(thumb_offset_x as f32),
+                        row_bounds.origin.y + px(thumb_offset_y as f32),
+                    ),
+                    size(px(thumb_w as f32), px(thumb_h as f32)),
+                );
+                items.push(Item {
+                    page: index + 1,
+                    row_bounds,
+                    bounds: thumb_bounds,
+                    slot_width: px(slot_w as f32),
+                    slot_height: px(slot_h as f32),
+                    visible: is_visible,
+                    key: key.clone(),
+                });
+                let priority = if is_visible {
+                    u64::from(index + 1 != self.page)
+                } else if resizing {
+                    return None;
+                } else {
+                    let gap = (scroll - (top + total_h)).max(top - (scroll + visible));
+                    (gap * 100.).round() as u64
+                };
+                Some((is_visible, priority, key?))
+            },
+        );
 
         // Hydrate visible thumbnails from the #2926 preview cache on Frame 1 so a
         // sidebar opened at rest paints the pre-warmed first screen immediately.
@@ -1179,20 +1213,14 @@ impl Viewer {
 
     /// The stretched pictures to paint over the sharp ones that replaced them, with opacity.
     fn fade_rail(&mut self, scale_factor: f32, cx: &gpui::App) -> Vec<(f32, StretchedImages)> {
-        let Some(document) = &self.document else {
-            return Vec::new();
-        };
-        let rows = self.rail.items.iter().filter_map(|item| {
-            let key = item.key.as_ref().filter(|_| item.visible)?;
-            let (shown, image) = document.tiles.thumbnail_image(key)?;
-            let width = f32::from(item.bounds.size.width) * scale_factor;
-            let enlarged = shown.raster != key.raster && width > shown.raster.0 as f32;
-            let same = shown.same_picture(key) && !cx.reduce_motion();
-            same.then_some((item.page, (item.bounds, shown, image, enlarged)))
-        });
-        let rows: HashMap<_, _> = rows.collect();
-        let now = cx.background_executor().now();
-        self.rail.stretched.fade_thumbnails(rows, now)
+        let rail = &mut self.rail;
+        let items = rail
+            .items
+            .iter()
+            .filter(|i| i.visible)
+            .map(|i| (i.page, i.bounds, i.key.as_ref()));
+        rail.stretched
+            .fade_rows(self.document.as_ref(), items, scale_factor, cx)
     }
 
     fn schedule_rail_follow_settle(&mut self, cx: &mut Context<Self>) {

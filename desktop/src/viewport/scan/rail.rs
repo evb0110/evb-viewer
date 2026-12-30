@@ -1,12 +1,12 @@
 //! Virtualized scan thumbnails and page selection.
 
-use super::super::{Placed, StretchedImages, Viewer, stretched::StretchedPictures, thumbnails};
+use super::super::{StretchedImages, Viewer, stretched::StretchedPictures, thumbnails};
 use crate::{
     shell::{
         settings::Settings,
         theme::{KeyboardControl as _, Theme},
     },
-    tiles::{self, TileKey},
+    tiles::TileKey,
     ui::{self, tokens},
 };
 use gpui::{
@@ -102,69 +102,20 @@ impl Viewer {
         self.scan.open && self.scan.rail.wanted_visible.contains(key)
     }
 
-    pub(super) fn scan_thumbnail_key_for(
-        &self,
-        page: u32,
-        extra_rotation: u16,
-        bucket_w: u32,
-    ) -> Option<TileKey> {
-        let index = page.checked_sub(1)? as usize;
-        let page_box = self.pages().get(index)?;
-        let (turned_w, turned_h) = page_box.turned_size(extra_rotation);
-        if turned_w <= 0.0 || turned_h <= 0.0 {
-            return None;
-        }
-        let max_w = thumbnails::MAX_THUMBNAIL_RASTER_PX.max(self.options.tile);
-        let max_h = thumbnails::MAX_THUMBNAIL_RASTER_HEIGHT_PX.max(self.options.tile);
-        let bucket_w = bucket_w.clamp(thumbnails::RASTER_WIDTH_BUCKET, max_w);
-        let mut scale = f64::from(bucket_w) / turned_w;
-        let mut pixel_w = bucket_w;
-        let mut pixel_h = (turned_h * scale).round().max(1.0) as u32;
-        if pixel_h > max_h {
-            scale = f64::from(max_h) / turned_h;
-            pixel_h = max_h;
-            pixel_w = (turned_w * scale).round().max(1.0) as u32;
-        }
-        let placed = Placed {
-            page: page as usize,
-            origin: (0, 0),
-            raster: (pixel_w, pixel_h),
-            scale,
-            rotation: (page_box.rotation + extra_rotation) % 360,
-            part: None,
-        };
-        let full = [0, 0, i64::from(pixel_w), i64::from(pixel_h)];
-        let single_tile = pixel_w.max(pixel_h).max(self.options.tile);
-        tiles::grid(pixel_w, pixel_h, full, single_tile)
-            .first()
-            .and_then(|rect| self.key(&placed, *rect))
-    }
-
     /// Stretched scan-rail thumbnails to cross-fade over sharp replacements.
     pub(in crate::viewport) fn fade_scan_rail(
         &mut self,
         scale_factor: f32,
         cx: &App,
     ) -> Vec<(f32, StretchedImages)> {
-        let Some(document) = &self.document else {
-            return Vec::new();
-        };
-        let rows: std::collections::HashMap<_, _> = self
-            .scan
-            .rail
+        let rail = &mut self.scan.rail;
+        let items = rail
             .items
             .iter()
-            .filter_map(|item| {
-                let key = item.key.as_ref().filter(|_| item.visible)?;
-                let (shown, image) = document.tiles.thumbnail_image(key)?;
-                let width = f32::from(item.bounds.size.width) * scale_factor;
-                let enlarged = shown.raster != key.raster && width > shown.raster.0 as f32;
-                let same = shown.same_picture(key) && !cx.reduce_motion();
-                same.then_some((item.page as usize, (item.bounds, shown, image, enlarged)))
-            })
-            .collect();
-        let now = cx.background_executor().now();
-        self.scan.rail.stretched.fade_thumbnails(rows, now)
+            .filter(|i| i.visible)
+            .map(|i| (i.page as usize, i.bounds, i.key.as_ref()));
+        rail.stretched
+            .fade_rows(self.document.as_ref(), items, scale_factor, cx)
     }
 
     /// Virtualizes the scan-cleanup thumbnail rail and plans its thumbnails onto B4's
@@ -222,15 +173,17 @@ impl Viewer {
         let mut y = f64::from(SCAN_RAIL_TOP);
         let mut tops = Vec::with_capacity(total as usize);
         let shared = self.shared().cloned();
-        for page in 1..=total {
-            let extra_rot = shared.as_ref().map_or(0, |s| {
+        let rotation = |page| {
+            shared.as_ref().map_or(0, |s| {
                 s.read(cx).scan.options.page_ref(page).rotation_degrees
-            });
+            })
+        };
+        for page in 1..=total {
             let thumb_h = self
                 .pages()
                 .get(page.saturating_sub(1) as usize)
                 .map(|page_box| {
-                    let (w, h) = page_box.turned_size(extra_rot);
+                    let (w, h) = page_box.turned_size(rotation(page));
                     if w > 0.0 {
                         (h * (inner / w)).max(1.0)
                     } else {
@@ -300,65 +253,33 @@ impl Viewer {
         let max_scroll = (content - visible).max(0.0) as f32;
         self.scan.rail.scroll = self.scan.rail.scroll.clamp(0.0, max_scroll);
         let scroll = f64::from(self.scan.rail.scroll);
-        let policy = self.ledger.policy();
-        let virtual_overscan = f64::from(policy.thumbnail_virtual_overscan_px);
-        let render_overscan = f64::from(policy.thumbnail_render_overscan_px);
-
-        let virtual_range = self.scan.rail.range_for_band(
-            scroll - virtual_overscan,
-            scroll + visible + virtual_overscan,
-        );
-        let render_range = self
-            .scan
-            .rail
-            .range_for_band(scroll - render_overscan, scroll + visible + render_overscan);
-
-        let centre_y = scroll + visible / 2.0;
-        let mut items = Vec::with_capacity(virtual_range.len());
-        let mut visible_demand: Vec<(u64, usize, TileKey)> = Vec::new();
-        let mut overscan_demand: Vec<(u64, usize, TileKey)> = Vec::new();
-
-        for position in virtual_range {
-            let (page, top, height) = self.scan.rail.tops[position];
-            let total_h = self.scan.rail.row_total_height(height);
-            let is_visible = top + total_h >= scroll && top <= scroll + visible;
-            let in_render_band = render_range.contains(&position);
-            let extra_rot = shared.as_ref().map_or(0, |s| {
-                s.read(cx).scan.options.page_ref(page).rotation_degrees
-            });
-            let key = if in_render_band {
-                self.scan_thumbnail_key_for(page, extra_rot, request_bucket_w)
-            } else {
-                None
-            };
-            if let Some(tile_key) = &key {
-                let mid = top + total_h / 2.0;
-                let dist = ((mid - centre_y).abs() * 100.0).round() as u64;
-                if is_visible {
-                    visible_demand.push((dist, position, tile_key.clone()));
-                } else {
-                    overscan_demand.push((dist, position, tile_key.clone()));
-                }
-            }
-            items.push(ScanRailItem {
-                page,
-                bounds: Bounds::new(
-                    point(
-                        bounds.origin.x + (bounds.size.width - px(inner as f32)) / 2.,
-                        bounds.origin.y + px((top - scroll) as f32),
+        let (items, wanted_visible, wanted_overscan) = self.thumbnail_requests(
+            scroll,
+            visible,
+            request_bucket_w,
+            |lo, hi| self.scan.rail.range_for_band(lo, hi),
+            |items, position, bucket| {
+                let (page, top, height) = self.scan.rail.tops[position];
+                let total_h = self.scan.rail.row_total_height(height);
+                let is_visible = top + total_h >= scroll && top <= scroll + visible;
+                let key =
+                    bucket.and_then(|w| self.rotated_thumbnail_key(position, w, rotation(page)));
+                items.push(ScanRailItem {
+                    page,
+                    bounds: Bounds::new(
+                        point(
+                            bounds.origin.x + (bounds.size.width - px(inner as f32)) / 2.,
+                            bounds.origin.y + px((top - scroll) as f32),
+                        ),
+                        size(px(inner as f32), px(height as f32)),
                     ),
-                    size(px(inner as f32), px(height as f32)),
-                ),
-                visible: is_visible,
-                key,
-            });
-        }
-
-        visible_demand.sort_by_key(|(dist, pos, _)| (*dist, *pos));
-        overscan_demand.sort_by_key(|(dist, pos, _)| (*dist, *pos));
-        let wanted_visible: Vec<TileKey> = visible_demand.into_iter().map(|(_, _, k)| k).collect();
-        let wanted_overscan: Vec<TileKey> =
-            overscan_demand.into_iter().map(|(_, _, k)| k).collect();
+                    visible: is_visible,
+                    key: key.clone(),
+                });
+                let distance = (top + total_h / 2.0 - (scroll + visible / 2.0)).abs();
+                Some((is_visible, (distance * 100.).round() as u64, key?))
+            },
+        );
 
         let changed =
             self.scan.rail.origin != bounds.origin
