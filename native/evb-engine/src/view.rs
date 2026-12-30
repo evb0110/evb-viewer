@@ -6,7 +6,7 @@
 //! appearance document. A DjVu document is served by [`djvu`] instead.
 mod djvu;
 
-use crate::{djvu_read::DjvuReadTask, Result};
+use crate::{djvu_read::DjvuReadTask, system_fonts, Result};
 use evb_native_support::{NativeError, NativeErrorCode, NativeErrorEnvelope};
 use evb_pdf_page_ops::{
     evb_read_viewer_data, evb_read_viewer_slice_with_prefix, release_held_tile_pictures,
@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     error::Error,
     fmt,
     fs::File,
@@ -139,7 +139,11 @@ enum Reply {
         reused: bool,
         /// The page draws a damaged picture. Its last rows are blank.
         partial: bool,
+        /// Characters are missing until `FontsReady`.
+        awaits_fonts: bool,
     },
+    /// The installed fonts are listed. Answers no request, and comes at most once.
+    FontsReady,
     Data {
         generation: u64,
         data: Option<Box<RawValue>>,
@@ -255,6 +259,8 @@ struct View {
     djvu_opens: u64,
     memory_mb: Option<usize>,
     cancelled_before: Arc<AtomicU64>,
+    /// The prepared pages that asked for an installed font before the list was there.
+    awaiting_fonts: RefCell<HashSet<u32>>,
 }
 
 impl View {
@@ -287,6 +293,15 @@ impl View {
         let mut host = Host::new(self.document()?, &self.interned, limit, Some(images));
         host.pages_bytes = crate::page::image_cache_bytes(self.memory_mb.unwrap_or(2048));
         Ok(host)
+    }
+
+    /// Draws or prepares a page. One that stops half way may be kept too.
+    fn draw(&self, host: &Host<'_>, page: u32, payload: &[u8]) -> Result<()> {
+        let drawn = host.execute(FileOperation::RenderPageTile, &[page], payload);
+        if system_fonts::ASKED_EARLY.swap(false, Ordering::Relaxed) {
+            self.awaiting_fonts.borrow_mut().insert(page);
+        }
+        drawn.map(|_| ())
     }
 
     /// The open revision and its DjVu session.
@@ -364,6 +379,7 @@ impl View {
                 self.djvu = session;
                 self.memory_mb = memory_mb;
                 self.document = Some(document);
+                self.awaiting_fonts.borrow_mut().clear();
                 Ok((Reply::Opened { djvu: opened }, Vec::new()))
             }
             Request::DjvuRender(request) => {
@@ -427,13 +443,14 @@ impl View {
                     view,
                     slice: &slice,
                 })?;
-                host.execute(FileOperation::RenderPageTile, &[page], payload.as_slice())?;
+                self.draw(&host, page, &payload)?;
                 let pixels = host.sink.into_inner();
                 if pixels.len() != size {
                     return Err("The tile does not cover its rectangle".into());
                 }
                 let reused = !host.expanded.get();
                 let partial = host.partial.get();
+                let awaits_fonts = self.awaiting_fonts.borrow().contains(&page);
                 Ok((
                     Reply::Tile {
                         generation,
@@ -441,6 +458,7 @@ impl View {
                         height,
                         reused,
                         partial,
+                        awaits_fonts,
                     },
                     pixels,
                 ))
@@ -462,7 +480,7 @@ impl View {
                     view: None,
                     slice: &slice,
                 })?;
-                host.execute(FileOperation::RenderPageTile, &[page], payload.as_slice())?;
+                self.draw(&host, page, &payload)?;
                 Ok((
                     Reply::Data {
                         generation,
@@ -752,6 +770,7 @@ enum Incoming {
         std::result::Result<Request, String>,
         Option<mpsc::SyncSender<()>>,
     ),
+    FontsListed,
     IoError(io::Error),
 }
 
@@ -770,6 +789,12 @@ pub fn serve_with_idle_hook(
     let mut view = View::default();
     let cancelled_before = view.cancelled_before.clone();
     let (tx, rx) = mpsc::channel::<Incoming>();
+    // The font list must not keep the loop alive after the end of input.
+    let tx = Arc::new(tx);
+    let mut fonts_listed = Some({
+        let tx = Arc::downgrade(&tx);
+        move || drop(tx.upgrade().map(|tx| tx.send(Incoming::FontsListed)))
+    });
     thread::scope(|scope| {
         let cancelled = &cancelled_before;
         scope.spawn(move || {
@@ -829,6 +854,12 @@ pub fn serve_with_idle_hook(
             let Some(incoming) = incoming else { break };
             let (request, open_ack) = match incoming {
                 Incoming::IoError(error) => return Err(error),
+                Incoming::FontsListed => {
+                    release_prepared_tile_pages();
+                    view.awaiting_fonts.borrow_mut().clear();
+                    write_reply(&mut output, Reply::FontsReady, &[])?;
+                    continue;
+                }
                 Incoming::Request(request, ack) => (request, ack),
             };
             let generation = match &request {
@@ -878,23 +909,25 @@ pub fn serve_with_idle_hook(
                     Vec::new(),
                 ),
             };
-            serde_json::to_writer(
-                &mut output,
-                &Header {
-                    reply,
-                    bytes: payload.len(),
-                },
-            )?;
-            output.write_all(b"\n")?;
-            output.write_all(&payload)?;
-            output.flush()?;
+            write_reply(&mut output, reply, &payload)?;
             drop(open_ack);
+            if !view.awaiting_fonts.borrow().is_empty() {
+                fonts_listed.take().into_iter().for_each(system_fonts::list);
+            }
             if close {
                 break;
             }
         }
         Ok(())
     })
+}
+
+fn write_reply(output: &mut impl Write, reply: Reply, payload: &[u8]) -> io::Result<()> {
+    let bytes = payload.len();
+    serde_json::to_writer(&mut *output, &Header { reply, bytes })?;
+    output.write_all(b"\n")?;
+    output.write_all(payload)?;
+    output.flush()
 }
 
 #[cfg(test)]

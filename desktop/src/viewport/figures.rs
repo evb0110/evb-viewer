@@ -1253,6 +1253,7 @@ mod tests {
                 width: 4,
                 height: 2,
                 reused: false,
+                fonts: None,
                 pixels: vec![200; 4 * 2 * 4],
             });
             viewer.picture_read(id, key, picture_pixels(reply), cx);

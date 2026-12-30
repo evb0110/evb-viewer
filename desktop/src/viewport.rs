@@ -264,6 +264,9 @@ struct Document {
     appearance: u64,
     edits: Option<PilotEdit>,
     changed_pages: std::collections::BTreeMap<u32, (Value, u64)>,
+    /// How often a page was asked for again when the engine had listed the installed fonts: more
+    /// than once only if the engine started again.
+    font_redraws: std::collections::HashMap<u32, u64>,
     /// The FreeText previews `changed_pages` names.
     previews: Vec<Arc<crate::pilot_edit::Appearance>>,
     /// The annotations a gesture holds, which this view paints alone.
@@ -315,6 +318,31 @@ impl Document {
         self.changed_pages
             .get(&page)
             .map_or(self.appearance, |(_, digest)| *digest)
+            .wrapping_add(self.font_redraws.get(&page).copied().unwrap_or(0))
+    }
+
+    /// Asks for a page once more when the engine has the installed fonts. Its picture stays until
+    /// then. Other tiles of that picture, or an edit, find another one wanted by now.
+    fn redraw_with_fonts(
+        &self,
+        key: &TileKey,
+        fonts: crate::engine::FontsReady,
+        cx: &mut Context<Viewer>,
+    ) {
+        let (id, page, lacking) = (self.id, key.page, key.appearance);
+        cx.spawn(async move |this, cx| {
+            let _ = fonts.await;
+            let _ = this.update(cx, |viewer, cx| {
+                if let Some(doc) = viewer.document.as_mut().filter(|doc| doc.id == id)
+                    && doc.appearance_on(page) == lacking
+                {
+                    *doc.font_redraws.entry(page).or_default() += 1;
+                    doc.preview_warm_failed_pages.remove(&page);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn idle_preview_key(&self, page: u32) -> Option<TileKey> {
@@ -1985,6 +2013,7 @@ impl Viewer {
             appearance,
             edits,
             changed_pages: Default::default(),
+            font_redraws: Default::default(),
             previews: Vec::new(),
             hidden: Vec::new(),
             pictures: Default::default(),
@@ -2134,10 +2163,11 @@ impl Viewer {
         // before `Tiles` sees them: zero ledger impact, zero repaint churn.
         match &reply {
             Ok(Reply::Tile(tile))
-                if document
-                    .idle_preview_in_flight
-                    .as_ref()
-                    .is_some_and(|(gen_id, _)| *gen_id == tile.generation) =>
+                if tile.fonts.is_none()
+                    && document
+                        .idle_preview_in_flight
+                        .as_ref()
+                        .is_some_and(|(gen_id, _)| *gen_id == tile.generation) =>
             {
                 let (_, key) = document.idle_preview_in_flight.take().expect("matched");
                 let page = key.page;
@@ -2188,8 +2218,8 @@ impl Viewer {
                 }
                 return;
             }
-            // The disk cache cannot say that rows are missing.
-            Ok(Reply::PartialTile(tile))
+            // The disk cache cannot say that rows or characters are missing.
+            Ok(Reply::PartialTile(tile) | Reply::Tile(tile))
                 if document
                     .idle_preview_in_flight
                     .as_ref()
@@ -2197,6 +2227,9 @@ impl Viewer {
             {
                 let (_, key) = document.idle_preview_in_flight.take().expect("matched");
                 document.preview_warm_failed_pages.insert(key.page);
+                if let Some(fonts) = &tile.fonts {
+                    document.redraw_with_fonts(&key, fonts.clone(), cx);
+                }
                 if self.can_warm_preview_cache(cx) {
                     self.schedule_preview_warm(crate::preview_cache::PAGE_PACE_DELAY, cx);
                 }
@@ -2231,6 +2264,7 @@ impl Viewer {
                 if matches!(document.source, Source::Pdf(_)) =>
             {
                 tile_reply = true;
+                let fonts = tile.fonts;
                 document
                     .upload(
                         tile.generation,
@@ -2241,6 +2275,9 @@ impl Viewer {
                         &mut self.ledger,
                     )
                     .map(|key| {
+                        if let (Some(key), Some(fonts)) = (&key, fonts) {
+                            document.redraw_with_fonts(key, fonts, cx);
+                        }
                         uploaded_tile = key;
                     })
             }
@@ -7390,6 +7427,7 @@ impl Viewer {
                 height: 4,
                 pixels: vec![0xff; 4 * 4 * 4],
                 reused: false,
+                fonts: None,
             };
             self.reply(
                 doc_id,
@@ -8743,6 +8781,7 @@ mod tests {
                     width,
                     height,
                     reused: false,
+                    fonts: None,
                     pixels: vec![200; (width * height * 4) as usize],
                 };
                 viewer.reply(
@@ -12542,6 +12581,7 @@ mod tests {
                     width: 128,
                     height: 192,
                     reused: false,
+                    fonts: None,
                     pixels: lossless_bgra.clone(),
                 })),
                 None,
@@ -12595,6 +12635,34 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_page_without_its_characters_is_asked_for_once_more_with_the_fonts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, view, cx) = tab::tests::editable_tab("system-fonts", cx);
+        let (listed, fonts) = futures::channel::oneshot::channel();
+        let fonts = futures::FutureExt::shared(fonts);
+        let keys = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |viewer, _| {
+                let doc = viewer.document.as_ref().unwrap();
+                [doc.appearance_on(1), doc.appearance_on(2)]
+            })
+        };
+        let [first, second] = keys(cx);
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_ref().unwrap();
+            let key = doc.idle_preview_key(1).unwrap();
+            // Two tiles of one page.
+            doc.redraw_with_fonts(&key, fonts.clone(), cx);
+            doc.redraw_with_fonts(&key, fonts, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(keys(cx), [first, second]);
+        listed.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(keys(cx), [first.wrapping_add(1), second]);
+    }
+
+    #[gpui::test]
     fn warmed_preview_membership_publishes_only_after_write_success_and_suppresses_refused_writes(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -12645,6 +12713,7 @@ mod tests {
                         width: 128,
                         height: 166,
                         reused: false,
+                        fonts: None,
                         pixels: bgra.clone(),
                     })),
                     None,
@@ -12709,6 +12778,7 @@ mod tests {
                     width: 128,
                     height: 166,
                     reused: false,
+                    fonts: None,
                     pixels: bgra.clone(),
                 };
                 viewer.reply(
@@ -12760,6 +12830,7 @@ mod tests {
                         width: 128,
                         height: 166,
                         reused: false,
+                        fonts: None,
                         pixels: bgra.clone(),
                     })),
                     None,
@@ -12800,6 +12871,7 @@ mod tests {
                         width: 128,
                         height: 166,
                         reused: false,
+                        fonts: None,
                         pixels: bgra.clone(),
                     })),
                     None,
