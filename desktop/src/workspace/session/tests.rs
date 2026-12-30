@@ -5044,15 +5044,14 @@ fn escape_on_a_finished_ocr_run_acknowledges_it(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn five_separate_clicks_close_five_tabs_and_double_clicks_spare_neighbors(
-    cx: &mut gpui::TestAppContext,
-) {
+fn five_quick_clicks_close_five_tabs(cx: &mut gpui::TestAppContext) {
     use gpui::MouseButton::{Left, Middle};
     let root = crate::store::testing::scratch("tab-close-clicks");
     let (handle, tabs) = named_tabs(
         &root,
         [
-            "A.pdf", "B.pdf", "C.pdf", "D.pdf", "E.pdf", "F.pdf", "G.pdf", "H.pdf",
+            "A.pdf", "B.pdf", "C.pdf", "D.pdf", "E.pdf", "F.pdf", "G.pdf", "H.pdf", "J.pdf",
+            "K.pdf", "L.pdf",
         ],
         cx,
     );
@@ -5063,11 +5062,9 @@ fn five_separate_clicks_close_five_tabs_and_double_clicks_spare_neighbors(
     let selector = Box::leak(format!("icon-button:close-{}", tabs[0]).into_boxed_str());
     let position = view.debug_bounds(selector).unwrap().center();
     view.simulate_mouse_move(position, None, Default::default());
-    for (index, button) in [Left, Middle, Left, Left, Left, Left, Left]
-        .into_iter()
-        .enumerate()
-    {
-        for click_count in 1..=if index < 2 { 2 } else { 1 } {
+    let mut remaining = tabs.as_slice();
+    for button in [Left, Middle] {
+        for click_count in 1..=5 {
             settle_and_draw(&mut view);
             view.simulate_event(gpui::MouseDownEvent {
                 button,
@@ -5082,7 +5079,8 @@ fn five_separate_clicks_close_five_tabs_and_double_clicks_spare_neighbors(
                 ..Default::default()
             });
             view.run_until_parked();
-            assert_eq!(panes(handle, &mut view), [tabs[index + 1..].to_vec()]);
+            remaining = &remaining[1..];
+            assert_eq!(panes(handle, &mut view), [remaining.to_vec()]);
         }
     }
     std::fs::remove_dir_all(root).unwrap();
