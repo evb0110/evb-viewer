@@ -388,7 +388,7 @@ impl RenderOnce for WorkGroupTrigger {
             .min_h(px(tokens::SPACE_16XL))
             .gap(px(tokens::SPACE_LG))
             .rounded(px(tokens::RADIUS_MD))
-            .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+            .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
             .text_color(theme.muted)
             .hover(move |s| s.text_color(hover_fg))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -423,7 +423,7 @@ impl RenderOnce for WorkGroupTrigger {
                         .debug_selector(move || format!("assistant-work-elapsed-{group_id}"))
                         .flex_none()
                         .font_family(self.mono)
-                        .text_size(px(tokens::TEXT_SIZE_KICKER))
+                        .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
                         .text_color(theme.dimmed)
                         .child(elapsed),
                 )
@@ -605,7 +605,7 @@ pub(super) fn render_active_turn_work(
             .min_h(px(tokens::SPACE_16XL))
             .pb(px(tokens::SPACE_3XL))
             .gap(px(tokens::SPACE_LG))
-            .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+            .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
             .text_color(theme.muted)
             .child(crate::ui::motion::icon(
                 WorkState::Running.icon(),
@@ -618,7 +618,7 @@ pub(super) fn render_active_turn_work(
                     div()
                         .flex_none()
                         .font_family(mono)
-                        .text_size(px(tokens::TEXT_SIZE_KICKER))
+                        .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
                         .text_color(theme.dimmed)
                         .child(elapsed),
                 )
@@ -751,7 +751,7 @@ fn render_work_entries(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                                .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
                                 .text_color(theme.muted)
                                 .child(entry_label),
                         )
@@ -759,7 +759,7 @@ fn render_work_entries(
                             row.child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                                    .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
                                     .text_color(status_color)
                                     .child(status),
                             )
@@ -787,7 +787,7 @@ fn render_work_entries(
                             })
                             .mt(px(tokens::SPACE_SM))
                             .font_family(mono)
-                            .text_size(px(tokens::TEXT_SIZE_MICRO))
+                            .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_MICRO))
                             .text_color(theme.dimmed)
                             .whitespace_normal()
                             .child(tool_name.to_owned()),
@@ -801,7 +801,7 @@ fn render_work_entries(
                             })
                             .mt(px(tokens::SPACE_SM))
                             .mb(px(tokens::SPACE_3XL))
-                            .text_size(px(tokens::TEXT_SIZE_KICKER))
+                            .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
                             .text_color(theme.muted)
                             .whitespace_normal()
                             .child(detail.to_owned()),

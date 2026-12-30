@@ -20,7 +20,6 @@ const NOTE_MIN_WIDTH: f32 = 260.0;
 const NOTE_MIN_HEIGHT: f32 = 240.0;
 const NOTE_HEADER_ACTION_SIZE: f32 = 23.0;
 const NOTE_TEXTAREA_FONT_SIZE: f32 = 16.32;
-const NOTE_TEXTAREA_LINE_HEIGHT: f32 = 1.35 * NOTE_TEXTAREA_FONT_SIZE;
 
 #[derive(Clone, Copy)]
 struct ResizeGrab {
@@ -591,19 +590,19 @@ impl Viewer {
         let note_notice = note_notice_key.map(|key| active.strings.text(key).to_owned());
 
         let field_w = (frame.size.width - px(48.)).max(px(1.));
-        let header_est = 60.0;
-        let notice_est = if note_notice.is_some() { 22.0 } else { 0.0 };
-        let raw_field_h = (f32::from(frame.size.height) - header_est - notice_est - 16.)
-            .max(NOTE_TEXTAREA_LINE_HEIGHT);
-        let snapped_lines = (raw_field_h / NOTE_TEXTAREA_LINE_HEIGHT).floor().max(1.0);
-        let field_h = snapped_lines * NOTE_TEXTAREA_LINE_HEIGHT;
+        let em = f32::from(ui::font_px(cx, NOTE_TEXTAREA_FONT_SIZE));
+        let line = 1.35 * em;
+        let header_est = f32::from(ui::font_px(cx, 60.));
+        let notice_est = if note_notice.is_some() {
+            f32::from(ui::font_px(cx, 22.))
+        } else {
+            0.0
+        };
+        let raw_field_h = (f32::from(frame.size.height) - header_est - notice_est - 16.).max(line);
+        let snapped_lines = (raw_field_h / line).floor().max(1.0);
+        let field_h = snapped_lines * line;
         draft.field.update(cx, |field, _| {
-            field.set_note_width(frame.size.width);
-            field.set_label_layout(
-                size(field_w, px(field_h)),
-                NOTE_TEXTAREA_FONT_SIZE,
-                note_theme.text,
-            );
+            field.set_label_layout(size(field_w, px(field_h)), em, note_theme.text);
         });
         let field_focus = draft.field.focus_handle(cx);
 
@@ -697,7 +696,7 @@ impl Viewer {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(px(15.68))
+                            .text_size(ui::font_px(cx, 15.68))
                             .font_weight(FontWeight::BOLD)
                             .text_color(note_theme.text_heading)
                             .truncate()
@@ -705,7 +704,7 @@ impl Viewer {
                     )
                     .child(
                         div()
-                            .text_size(px(14.08))
+                            .text_size(ui::font_px(cx, 14.08))
                             .text_color(note_theme.text_secondary)
                             .truncate()
                             .child(author),
@@ -721,7 +720,7 @@ impl Viewer {
                     .child(header_actions)
                     .child(
                         div()
-                            .text_size(px(13.76))
+                            .text_size(ui::font_px(cx, 13.76))
                             .text_color(note_theme.text_dim)
                             .whitespace_nowrap()
                             .child(date),
@@ -821,7 +820,7 @@ impl Viewer {
                         .flex_none()
                         .px(px(10.))
                         .pb(px(4.))
-                        .text_xs()
+                        .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                         .text_color(note_theme.text_status)
                         .truncate()
                         .child(message),

@@ -829,7 +829,12 @@ impl Viewer {
                 .flex()
                 .flex_col()
                 .gap(px(2. * scale))
-                .child(div().text_xs().text_color(theme.muted).child(label))
+                .child(
+                    div()
+                        .text_size(ui::font_px(cx, ui::tokens::FONT_SIZE_XS))
+                        .text_color(theme.muted)
+                        .child(label),
+                )
                 .child(control)
         };
 
@@ -851,7 +856,7 @@ impl Viewer {
             .h(px(ui::tokens::CONTROL_HEIGHT_SM * scale))
             .rounded_md()
             .bg(theme.primary)
-            .text_xs()
+            .text_size(ui::font_px(cx, ui::tokens::FONT_SIZE_XS))
             .font_weight(FontWeight::MEDIUM)
             .text_color(primary_fg)
             .when(!target_valid, |btn| {
@@ -886,7 +891,7 @@ impl Viewer {
                             .message(Voice::Status, summary.clone())
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
+                            .text_size(ui::font_px(cx, ui::tokens::FONT_SIZE_XS))
                             .whitespace_normal()
                             .text_color(if target_valid {
                                 theme.muted
@@ -902,7 +907,7 @@ impl Viewer {
                             .aria_label(SharedString::from(clear_label.clone()))
                             .keyboard_control(theme)
                             .flex_none()
-                            .text_xs()
+                            .text_size(ui::font_px(cx, ui::tokens::FONT_SIZE_XS))
                             .text_color(theme.primary)
                             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                                 window.prevent_default()

@@ -3002,7 +3002,7 @@ impl Viewer {
                                 )
                                 .child(
                                     div()
-                                        .text_sm()
+                                        .text_size(ui::font_px(cx, tokens::FONT_SIZE_SM))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if open { theme.primary } else { theme.text })
                                         .truncate()
@@ -3042,9 +3042,15 @@ impl Viewer {
                                     .justify_between()
                                     .gap_1()
                                     .child(
-                                        div().text_xs().text_color(theme.muted).truncate().child(
-                                            strings.text("pageNumbering.openingPage").to_owned(),
-                                        ),
+                                        div()
+                                            .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
+                                            .text_color(theme.muted)
+                                            .truncate()
+                                            .child(
+                                                strings
+                                                    .text("pageNumbering.openingPage")
+                                                    .to_owned(),
+                                            ),
                                     )
                                     .when(opening_page.is_some(), |row| {
                                         row.child(
@@ -3057,7 +3063,7 @@ impl Viewer {
                                                         .to_owned(),
                                                 )
                                                 .keyboard_control(theme)
-                                                .text_xs()
+                                                .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                                                 .text_color(theme.primary)
                                                 .child(
                                                     strings

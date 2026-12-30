@@ -442,8 +442,7 @@ impl Field {
     pub fn composer(width: f32, cx: &mut Context<Self>) -> Self {
         let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Composer, width);
         field.bare = true;
-        field.font_size = tokens::TEXT_SIZE_BODY;
-        field.line_height = (tokens::TEXT_SIZE_BODY * tokens::LINE_HEIGHT_BODY).round();
+        field.set_composer_layout(width, cx);
         field.visible_lines = 1;
         field.min_visible_lines = 1;
         field.max_visible_lines = Some(8);
@@ -461,27 +460,18 @@ impl Field {
         field
     }
 
-    /// The containing note window reserves the space for its own controls.
-    pub(crate) fn set_note_width(&mut self, available: Pixels) {
-        self.width = (f32::from(available) - 12.).max(1.);
+    pub(crate) fn set_composer_layout(&mut self, width: f32, cx: &App) {
+        let size = f32::from(crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY));
+        self.set_paragraph_layout(width, size, (size * tokens::LINE_HEIGHT_BODY).round());
     }
 
-    /// Updates the composer's layout width when its panel is resized.
-    pub(crate) fn set_composer_width(&mut self, width: f32) {
+    pub(crate) fn set_paragraph_layout(&mut self, width: f32, font_size: f32, line_height: f32) {
         let width = width.max(1.);
-        if (self.width - width).abs() > f32::EPSILON {
-            self.width = width;
-            self.layout = None;
-            self.laid_out.clear();
-            self.goal_x = None;
-        }
-    }
-
-    /// Updates the typography of a frameless Text Review paragraph field.
-    pub(crate) fn set_paragraph_typography(&mut self, font_size: f32, line_height: f32) {
-        if (self.font_size - font_size).abs() > f32::EPSILON
+        if (self.width - width).abs() > f32::EPSILON
+            || (self.font_size - font_size).abs() > f32::EPSILON
             || (self.line_height - line_height).abs() > f32::EPSILON
         {
+            self.width = width;
             self.font_size = font_size;
             self.line_height = line_height;
             self.layout = None;
@@ -504,7 +494,6 @@ impl Field {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn paragraph_line_height(&self) -> f32 {
         self.line_height
     }
@@ -632,9 +621,9 @@ impl Field {
     pub(crate) fn hex(initial: &str, label: String, cx: &mut Context<Self>) -> Self {
         let mut field = Self::search(initial, cx);
         field.label = Some(label);
-        field.width = 112.;
-        field.font_size = tokens::FONT_SIZE_SM;
-        field.line_height = tokens::CONTROL_LINE_HEIGHT_SM;
+        field.width = f32::from(crate::ui::font_px(cx, 112.));
+        field.font_size = f32::from(crate::ui::font_px(cx, tokens::FONT_SIZE_SM));
+        field.line_height = f32::from(crate::ui::font_px(cx, tokens::CONTROL_LINE_HEIGHT_SM));
         field
     }
 
@@ -691,15 +680,27 @@ impl Field {
     ) -> Self {
         let mut field = Self::search(text, cx).with_inline_style();
         field.label = Some(label);
-        field.font_size = tokens::TEXT_SIZE_BODY_SM * scale;
-        field.line_height = tokens::CONTROL_LINE_HEIGHT_SM * scale;
+        (field.font_size, field.line_height, field.align) =
+            Self::number_metrics(centered, false, scale);
         field.font_family = Some(tokens::FONT_MONO[0]);
-        field.align = if centered {
-            TextAlign::Center
-        } else {
-            TextAlign::Left
-        };
         field
+    }
+
+    fn number_metrics(centered: bool, compact: bool, scale: f32) -> (f32, f32, TextAlign) {
+        let (font, line) = if compact {
+            (tokens::FONT_SIZE_XS, tokens::CONTROL_LINE_HEIGHT_XS)
+        } else {
+            (tokens::TEXT_SIZE_BODY_SM, tokens::CONTROL_LINE_HEIGHT_SM)
+        };
+        (
+            font * scale,
+            line * scale,
+            if centered {
+                TextAlign::Center
+            } else {
+                TextAlign::Left
+            },
+        )
     }
 
     /// Updates scale, density, and text alignment of an inline numeric field in place.
@@ -710,21 +711,7 @@ impl Field {
         scale: f32,
         cx: &mut Context<Self>,
     ) {
-        let font_size = if compact {
-            tokens::FONT_SIZE_XS * scale
-        } else {
-            tokens::TEXT_SIZE_BODY_SM * scale
-        };
-        let line_height = if compact {
-            tokens::CONTROL_LINE_HEIGHT_XS * scale
-        } else {
-            tokens::CONTROL_LINE_HEIGHT_SM * scale
-        };
-        let align = if centered {
-            TextAlign::Center
-        } else {
-            TextAlign::Left
-        };
+        let (font_size, line_height, align) = Self::number_metrics(centered, compact, scale);
         if (self.font_size - font_size).abs() > 1e-3
             || (self.line_height - line_height).abs() > 1e-3
             || self.align != align
@@ -743,21 +730,7 @@ impl Field {
         compact: bool,
         scale: f32,
     ) -> bool {
-        let font_size = if compact {
-            tokens::FONT_SIZE_XS * scale
-        } else {
-            tokens::TEXT_SIZE_BODY_SM * scale
-        };
-        let line_height = if compact {
-            tokens::CONTROL_LINE_HEIGHT_XS * scale
-        } else {
-            tokens::CONTROL_LINE_HEIGHT_SM * scale
-        };
-        let align = if centered {
-            TextAlign::Center
-        } else {
-            TextAlign::Left
-        };
+        let (font_size, line_height, align) = Self::number_metrics(centered, compact, scale);
         (self.font_size - font_size).abs() > 1e-3
             || (self.line_height - line_height).abs() > 1e-3
             || self.align != align

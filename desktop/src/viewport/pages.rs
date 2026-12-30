@@ -915,7 +915,7 @@ impl Viewer {
             .rounded_md()
             .border_1()
             .border_color(theme.border)
-            .text_sm()
+            .text_size(ui::font_px(cx, ui::tokens::FONT_SIZE_SM))
             .text_color(theme.muted)
             .bg(theme.canvas)
             .when(enabled, |el| {

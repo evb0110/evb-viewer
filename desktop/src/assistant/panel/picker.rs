@@ -456,6 +456,11 @@ pub(super) fn open_picker(owner: &DocumentTab, window: &mut Window, cx: &mut App
     };
     search_field.update(cx, |field, cx| {
         field.set_accessible_label(text(cx, "assistant.searchModels"));
+        field.set_inline_text_layout(
+            ui::font_px(cx, tokens::FONT_SIZE_SM).into(),
+            ui::font_px(cx, tokens::CONTROL_LINE_HEIGHT_SM).into(),
+            cx,
+        );
         field.clear_text(cx);
     });
     popover_entity.update(cx, |pop, cx| pop.open(window, cx));
@@ -807,7 +812,7 @@ pub(super) fn render_picker_control(
         .px(px(tokens::SPACE_3XL))
         .py(px(tokens::SPACE_SM))
         .rounded(px(tokens::RADIUS_2XL))
-        .text_size(px(tokens::TEXT_SIZE_BODY))
+        .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY))
         .text_color(theme.text)
         .control_states(theme.bar, if is_open { Held::Open } else { Held::Off })
         .on_click(move |_: &ClickEvent, window, cx| {
@@ -837,7 +842,7 @@ pub(super) fn render_picker_control(
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(tokens::TEXT_SIZE_BODY))
+                .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY))
                 .text_color(theme.text)
                 .child(model_label),
         );
@@ -854,7 +859,7 @@ pub(super) fn render_picker_control(
                 .when(!effort_label.is_empty(), |el| {
                     el.child(
                         div()
-                            .text_size(px(tokens::TEXT_SIZE_BODY))
+                            .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY))
                             .child(effort_label),
                     )
                 })
@@ -957,7 +962,8 @@ fn render_picker_content(
         tokens::ASSISTANT_PICKER_HEIGHT
     };
     let max_total_h = (viewport_h - 96.0).max(220.0);
-    let total_height = (desired_body_h + FOOTER_HEIGHT).min(max_total_h);
+    let total_height =
+        (desired_body_h + f32::from(ui::font_px(cx, FOOTER_HEIGHT))).min(max_total_h);
 
     let bg_rail = Hsla::from(rgba(palette.bg_muted)).opacity(0.30);
     let bg_column = Hsla::from(rgba(palette.bg_muted)).opacity(0.40);
@@ -1297,7 +1303,7 @@ fn render_picker_content(
                             .flex()
                             .items_center()
                             .overflow_hidden()
-                            .text_size(px(tokens::TEXT_SIZE_BODY))
+                            .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY))
                             .text_color(theme.dimmed)
                             .whitespace_nowrap()
                             .child(text(cx, "assistant.searchModels")),
@@ -1372,13 +1378,13 @@ fn render_picker_content(
                         .aria_label(SharedString::from(label))
                         .aria_selected(is_active)
                         .flex_none()
-                        .min_h(px(tokens::ASSISTANT_PICKER_ROW_HEIGHT))
+                        .min_h(ui::font_px(cx, tokens::ASSISTANT_PICKER_ROW_HEIGHT))
                         .px(px(tokens::SPACE_3XL))
                         .rounded(px(tokens::RADIUS_XS))
                         .flex()
                         .items_center()
                         .gap(px(tokens::SPACE_3XL))
-                        .text_size(px(tokens::TEXT_SIZE_BODY))
+                        .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY))
                         .text_color(theme.text)
                         .when(is_highlighted, |el| el.bg(theme.raised.hover))
                         .control_states(theme.raised, false)
@@ -1466,7 +1472,7 @@ fn render_picker_content(
                                             .rounded(px(tokens::RADIUS_XS))
                                             .bg(rgba(palette.bg_accented))
                                             .text_color(theme.muted)
-                                            .text_size(px(tokens::TEXT_SIZE_CAPTION))
+                                            .text_size(ui::font_px(cx, tokens::TEXT_SIZE_CAPTION))
                                             .child(shortcut),
                                     )
                                 }),
@@ -1500,12 +1506,12 @@ fn render_picker_content(
                         .aria_label(SharedString::from(label.clone()))
                         .aria_expanded(*expanded)
                         .flex_none()
-                        .min_h(px(tokens::ASSISTANT_PICKER_ROW_HEIGHT))
+                        .min_h(ui::font_px(cx, tokens::ASSISTANT_PICKER_ROW_HEIGHT))
                         .px(px(tokens::SPACE_3XL))
                         .rounded(px(tokens::RADIUS_XS))
                         .flex()
                         .items_center()
-                        .text_size(px(tokens::TEXT_SIZE_BODY))
+                        .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY))
                         .text_color(if is_highlighted {
                             theme.text
                         } else {
@@ -1555,7 +1561,7 @@ fn render_picker_content(
                         .items_center()
                         .gap(px(tokens::SPACE_LG))
                         .p(px(tokens::SPACE_3XL))
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                        .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
                         .text_color(theme.muted)
                         .child(crate::ui::motion::icon(
                             "ph:circle-notch",
@@ -1587,7 +1593,7 @@ fn render_picker_content(
                         .border_1()
                         .border_color(theme.error.opacity(0.28))
                         .bg(theme.error.opacity(0.08))
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                        .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
                         .child(
                             div()
                                 .flex()
@@ -1631,7 +1637,7 @@ fn render_picker_content(
                                         .border_1()
                                         .border_color(theme.border)
                                         .bg(theme.chrome)
-                                        .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                        .text_size(ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
                                         .text_color(theme.text)
                                         .control_states(theme.raised, false)
                                         .on_click(move |_: &ClickEvent, _, cx| {
@@ -1669,7 +1675,7 @@ fn render_picker_content(
                     div()
                         .id("assistant-picker-empty")
                         .p(px(tokens::SPACE_3XL))
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                        .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
                         .text_color(theme.muted)
                         .child(text(cx, empty_key)),
                 );
@@ -1741,7 +1747,7 @@ fn render_picker_content(
         .child(
             div()
                 .flex_none()
-                .text_size(px(tokens::TEXT_SIZE_BODY))
+                .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY))
                 .child(text(cx, "assistant.reasoning")),
         )
         .child(
@@ -1750,7 +1756,7 @@ fn render_picker_content(
                 .min_w_0()
                 .text_right()
                 .truncate()
-                .text_size(px(tokens::TEXT_SIZE_CAPTION))
+                .text_size(ui::font_px(cx, tokens::TEXT_SIZE_CAPTION))
                 .child(effort_model_label),
         );
 
@@ -1759,7 +1765,7 @@ fn render_picker_content(
             .id("assistant-picker-effort-empty")
             .px(px(tokens::SPACE_9XL))
             .py(px(tokens::SPACE_3XL))
-            .text_size(px(tokens::TEXT_SIZE_BODY))
+            .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY))
             .text_color(theme.muted)
             .child(text(cx, "assistant.noEffortLevels"))
             .into_any_element()
@@ -1801,13 +1807,13 @@ fn render_picker_content(
                     .when_some(fh, |el, h| el.track_focus(&h))
                     .keyboard_control(theme)
                     .flex_none()
-                    .min_h(px(tokens::ASSISTANT_PICKER_ROW_HEIGHT))
+                    .min_h(ui::font_px(cx, tokens::ASSISTANT_PICKER_ROW_HEIGHT))
                     .px(px(tokens::SPACE_3XL))
                     .rounded(px(tokens::RADIUS_XS))
                     .flex()
                     .items_center()
                     .gap(px(tokens::SPACE_3XL))
-                    .text_size(px(tokens::TEXT_SIZE_BODY))
+                    .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY))
                     .text_color(theme.text)
                     .control_states(theme.raised, false)
                     .on_click(move |_: &ClickEvent, _, cx| {
@@ -1837,7 +1843,7 @@ fn render_picker_content(
                         el.child(
                             div()
                                 .flex_none()
-                                .text_size(px(tokens::TEXT_SIZE_CAPTION))
+                                .text_size(ui::font_px(cx, tokens::TEXT_SIZE_CAPTION))
                                 .text_color(theme.dimmed)
                                 .child(default_text),
                         )
@@ -1919,7 +1925,7 @@ fn render_picker_content(
     let footer = div()
         .id("assistant-picker-footer")
         .flex_none()
-        .h(px(FOOTER_HEIGHT))
+        .h(ui::font_px(cx, FOOTER_HEIGHT))
         .flex()
         .items_center()
         .gap(px(tokens::SPACE_3XL))
@@ -1971,12 +1977,12 @@ fn render_picker_content(
                             })
                             .track_focus(&std_focus)
                             .keyboard_control(theme)
-                            .h(px(tokens::CONTROL_HEIGHT_XS))
+                            .h(ui::font_px(cx, tokens::CONTROL_HEIGHT_XS))
                             .px(px(tokens::SPACE_3XL))
                             .rounded_l(px(tokens::RADIUS_MD))
                             .flex()
                             .items_center()
-                            .text_size(px(tokens::TEXT_SIZE_CAPTION))
+                            .text_size(ui::font_px(cx, tokens::TEXT_SIZE_CAPTION))
                             .text_color(theme.muted)
                             .control_states(theme.raised.lifting(theme.text), !is_fast)
                             .on_click(move |_: &ClickEvent, _, cx| {
@@ -1996,13 +2002,13 @@ fn render_picker_content(
                             })
                             .track_focus(&fast_focus)
                             .keyboard_control(theme)
-                            .h(px(tokens::CONTROL_HEIGHT_XS))
+                            .h(ui::font_px(cx, tokens::CONTROL_HEIGHT_XS))
                             .px(px(tokens::SPACE_3XL))
                             .rounded_r(px(tokens::RADIUS_MD))
                             .flex()
                             .items_center()
                             .gap(px(tokens::SPACE_SM))
-                            .text_size(px(tokens::TEXT_SIZE_CAPTION))
+                            .text_size(ui::font_px(cx, tokens::TEXT_SIZE_CAPTION))
                             .text_color(theme.muted)
                             .control_states(theme.raised.lifting(theme.text), is_fast)
                             .on_click(move |_: &ClickEvent, _, cx| {

@@ -139,7 +139,7 @@ pub(crate) fn tooltip_body(
                     tip.child(
                         div()
                             .flex_none()
-                            .text_xs()
+                            .text_size(super::font_px(cx, super::tokens::FONT_SIZE_XS))
                             .text_color(muted)
                             .child(shortcut),
                     )
@@ -148,7 +148,7 @@ pub(crate) fn tooltip_body(
         .when(!detail.is_empty(), |tip| {
             tip.child(
                 div()
-                    .text_xs()
+                    .text_size(super::font_px(cx, super::tokens::FONT_SIZE_XS))
                     .text_color(muted)
                     .whitespace_normal()
                     .child(detail),
@@ -328,12 +328,15 @@ fn attach<E: TooltipExt>(
             let inner = Tooltip::element({
                 let spec = build_spec.clone();
                 move |_, cx| {
-                    tooltip_body(
-                        spec.label.clone(),
-                        spec.shortcut.clone(),
-                        spec.detail.clone(),
-                        cx,
-                    )
+                    div()
+                        .text_size(super::font_px(cx, super::tokens::FONT_SIZE_SM))
+                        .child(tooltip_body(
+                            spec.label.clone(),
+                            spec.shortcut.clone(),
+                            spec.detail.clone(),
+                            cx,
+                        ))
+                        .into_any_element()
                 }
             })
             .build(window, cx);
@@ -378,7 +381,7 @@ pub fn focus_tooltip_overlay(
                         .border_color(theme.border)
                         .bg(theme.popover)
                         .text_color(theme.popover_foreground)
-                        .text_xs()
+                        .text_size(super::font_px(cx, super::tokens::FONT_SIZE_XS))
                         .shadow_md()
                         .child(tooltip_body(label, shortcut, detail, cx)),
                 ),
@@ -427,7 +430,7 @@ pub fn note_tooltip_overlay(
                     .border_color(border)
                     .bg(background)
                     .text_color(foreground)
-                    .text_xs()
+                    .text_size(super::font_px(cx, super::tokens::FONT_SIZE_XS))
                     .shadow_md()
                     .child(div().min_w_0().whitespace_normal().child(label))
                     .into_any_element();

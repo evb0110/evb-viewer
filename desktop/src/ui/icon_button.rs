@@ -427,7 +427,7 @@ impl RenderOnce for IconButton {
                                 .border_color(theme_c.border)
                                 .bg(theme_c.overlay)
                                 .text_color(theme_c.text)
-                                .text_xs()
+                                .text_size(super::font_px(cx, tokens::FONT_SIZE_XS))
                                 .shadow_md()
                                 .child(super::tooltip::tooltip_body(
                                     tip_label,
