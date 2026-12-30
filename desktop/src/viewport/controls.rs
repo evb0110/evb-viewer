@@ -976,12 +976,29 @@ impl Viewer {
         }
     }
 
-    /// Running work that may show: a Save or a text-label commit. A system file
+    /// Running work that may show: a Save, a page operation or a text-label commit. A system file
     /// dialog is not work, so nothing behind it changes its look; `accepts_input`
     /// and `focus_state` still refuse commands meanwhile.
     pub(super) fn raw_busy_or_saving(&self, cx: &App) -> bool {
         (self.editor.busy() && !self.editor.picking())
-            || self.shared().is_some_and(|shared| shared.read(cx).saving)
+            || self.shared().is_some_and(|shared| {
+                let shared = shared.read(cx);
+                shared.saving || shared.paging()
+            })
+    }
+
+    /// The command whose work runs, as the owner of that work knows it.
+    pub(super) fn working(&self, cx: &App) -> Option<Action> {
+        use crate::history::ledger::Direction;
+        let shared = self.shared().map(|shared| shared.read(cx));
+        if let Some(shared) = shared.filter(|shared| shared.saving) {
+            return Some(status_bar::status_save_action(shared.saving_intent()));
+        }
+        match shared.and_then(|shared| shared.stepping(self.shown_generation())) {
+            Some(Direction::Undo) => Some(Action::Reader(Command::Undo)),
+            Some(Direction::Redo) => Some(Action::Reader(Command::Redo)),
+            None => self.margins.finding().then_some(Action::HideMargins),
+        }
     }
 
     /// True only once `busy` or `saving` has lasted at least 300 ms (`LOADING_REVEAL_DELAY`),
@@ -999,6 +1016,8 @@ impl Viewer {
         if !self.visual_busy_shown(cx) {
             focus.saving = false;
             focus.busy = false;
+            // A page operation holds every edit.
+            focus.editable = self.can_edit_after_paging(cx);
         }
         focus.modal = false;
         focus
@@ -1102,6 +1121,7 @@ impl Viewer {
                 .as_ref()
                 .is_some_and(|s| s.open && s.panel == super::tab::Panel::Annotations),
             saving: self.shared().is_some_and(|shared| shared.read(cx).saving),
+            working: self.working(cx).filter(|_| !kept),
             save_failed: self
                 .shared()
                 .is_some_and(|shared| shared.read(cx).save_failed()),
@@ -1115,6 +1135,7 @@ impl Viewer {
 
     pub(crate) fn menu_focus(&self, window: &Window, cx: &App) -> (Focus, bool, bool) {
         let mut focus = self.visual_focus_state(window, cx);
+        focus.working = None;
         focus.modal = self.modal_open(cx);
         let (scan_undo, scan_redo) = if self.scan_focused(window) {
             self.scan_history_available(cx)
@@ -2683,6 +2704,7 @@ impl Viewer {
         if !state.enabled || state.target != target {
             // Keep short saves from flashing the buttons grey, but answer a refused click.
             if state.target == target
+                && !state.working
                 && !focus.modal
                 && (focus.saving || focus.busy)
                 && source != Origin::Agent

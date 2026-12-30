@@ -428,7 +428,9 @@ pub fn request_make_default(cx: &mut App) {
         .spawn(move || {
             let result = std::panic::catch_unwind(platform_make_default)
                 .unwrap_or_else(|_| Err("default-app registration panicked".to_owned()));
-            let _ = tx.send(result);
+            // The button stays held until what became of it is known.
+            let status = std::panic::catch_unwind(platform_status).unwrap_or(Status::Unknown);
+            let _ = tx.send((result, status));
         });
     if let Err(error) = spawn_result {
         let detail = format!("cannot spawn default-app worker: {error}");
@@ -442,12 +444,15 @@ pub fn request_make_default(cx: &mut App) {
     }
 
     cx.spawn(async move |cx| {
-        let result = rx
-            .await
-            .unwrap_or_else(|_| Err("default-app worker exited unexpectedly".to_owned()));
+        let (result, status) = rx.await.unwrap_or_else(|_| {
+            let error = "default-app worker exited unexpectedly".to_owned();
+            (Err(error), Status::Unknown)
+        });
         cx.update(|cx| {
             if cx.has_global::<DefaultApp>() {
-                cx.global_mut::<DefaultApp>().setting = false;
+                let state = cx.global_mut::<DefaultApp>();
+                state.setting = false;
+                state.status = status;
             }
             match result {
                 Ok(MakeDefaultOutcome::Done) => {}

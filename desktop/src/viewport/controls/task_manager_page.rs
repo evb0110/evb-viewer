@@ -4,7 +4,7 @@
 //! a hidden tab or a window that draws no frames therefore samples nothing.
 
 use super::{Viewer, settings_page};
-use crate::ui::ControlStates as _;
+use crate::ui::{ControlStates as _, Held};
 use crate::{
     assistant, jobs,
     ledger::{host_available_memory, host_memory},
@@ -48,6 +48,8 @@ pub(super) struct TaskManagerPage {
     sort: SortState,
     pointer_over_table: bool,
     selected_row: Option<String>,
+    /// The process of the page reader that a Restart replaces.
+    restarting: Option<u32>,
     notice: Option<(String, Instant)>,
     #[cfg(test)]
     sample_ticks: usize,
@@ -610,6 +612,7 @@ impl Viewer {
         match action {
             EndAction::RestartReader { document_key } => {
                 // Deferred: this window's `Workspace` is borrowed until the click ends.
+                let page = cx.entity();
                 cx.defer(move |cx| {
                     // Views of one document share the reader, so the first one is enough.
                     let shown = all_workspaces(cx).into_iter().find_map(|workspace| {
@@ -624,6 +627,13 @@ impl Viewer {
                     });
                     if let Some(viewer) = shown {
                         viewer.restart_page_reader();
+                        let pid = viewer.document.as_ref().and_then(|doc| doc.reader.pid());
+                        page.update(cx, |viewer, cx| {
+                            if let Some(page) = viewer.task_manager_page_mut() {
+                                page.restarting = pid;
+                                cx.notify();
+                            }
+                        });
                     }
                 });
             }
@@ -705,6 +715,7 @@ impl Viewer {
             sort_desc,
             pointer_over_table,
             selected_row,
+            restarting,
             notice,
             scroll_handle,
             measured,
@@ -727,6 +738,7 @@ impl Viewer {
                 page.sort.descending,
                 page.pointer_over_table,
                 page.selected_row.clone(),
+                page.restarting,
                 page.current_notice().map(str::to_owned),
                 page.scroll.clone(),
                 page.snapshot.shown().is_some() || page.snapshot.waiting_shown(),
@@ -1010,6 +1022,13 @@ impl Viewer {
                 }
                 let row_id = row.descriptor.id.clone();
                 let is_selected = selected_row.as_deref() == Some(row_id.as_str());
+                // The next sample finds another process.
+                let restarts = restarting.is_some() && row.descriptor.root_pid == restarting;
+                let activity = if restarts {
+                    text(cx, "taskManager.pageReaderRestarting")
+                } else {
+                    row.descriptor.activity.clone()
+                };
                 let icon = row_icon(row.descriptor.kind);
 
                 let mem_text = if row.descriptor.in_process {
@@ -1038,6 +1057,7 @@ impl Viewer {
                             strings.text("taskManager.end").to_owned()
                         };
                         let enabled = row.descriptor.can_end;
+                        let held = if restarts { Held::Open } else { Held::Off };
                         let tip = if is_restart {
                             if enabled {
                                 strings.text("taskManager.restartTooltip").to_owned()
@@ -1071,7 +1091,7 @@ impl Viewer {
                             .justify_center()
                             .when(enabled, |b| {
                                 if is_restart {
-                                    b.control_states(theme.row, false)
+                                    b.control_states(theme.row, held)
                                 } else {
                                     b.hover(move |st| {
                                         st.bg(danger_bg)
@@ -1084,7 +1104,9 @@ impl Viewer {
                             .app_tooltip(SharedString::from(tip), "");
                         if enabled {
                             el.on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
-                                if crate::ui::icon_button::first_click(event.click_count()) {
+                                if crate::ui::icon_button::first_click(event.click_count())
+                                    && !restarts
+                                {
                                     viewer.execute_end_action(end_action.clone(), cx);
                                 }
                             }))
@@ -1096,11 +1118,11 @@ impl Viewer {
 
                 let row_el_id = SharedString::from(format!("tm-row-{row_id}"));
                 let select_id = row_id;
-                let subtitle_line = if narrow && !row.descriptor.activity.is_empty() {
+                let subtitle_line = if narrow && !activity.is_empty() {
                     if row.descriptor.subtitle.is_empty() {
-                        row.descriptor.activity.clone()
+                        activity.clone()
                     } else {
-                        format!("{} · {}", row.descriptor.subtitle, row.descriptor.activity)
+                        format!("{} · {}", row.descriptor.subtitle, activity)
                     }
                 } else {
                     row.descriptor.subtitle.clone()
@@ -1216,7 +1238,7 @@ impl Viewer {
                                 .text_size(s(tokens::FONT_SIZE_XS))
                                 .text_color(theme.muted)
                                 .line_clamp(2)
-                                .child(row.descriptor.activity.clone()),
+                                .child(activity),
                         )
                     })
                     .child(

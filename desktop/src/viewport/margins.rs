@@ -94,6 +94,10 @@ impl Crop {
 #[derive(Default)]
 pub(super) struct Margins {
     pub(super) on: bool,
+    /// The reader asked for it and waits for the box.
+    asked_for: bool,
+    /// The zoom number of the picture that stays until the page in its new size is there.
+    pub(super) zoom_before: Option<i64>,
     /// What is known of each page: nothing yet, its print, or that it is to be shown whole.
     prints: Vec<Option<Option<Print>>>,
     /// Decided once, by the sample.
@@ -109,6 +113,7 @@ impl Margins {
     /// The view shows `pages` now. `again` if they are the same book, saved or changed.
     pub(super) fn opened(&mut self, pages: &[PageBox], again: bool) {
         self.crop.take_if(|_| !again);
+        self.asked_for &= again;
         let before = std::mem::take(&mut self.boxes);
         self.fit_boxes(pages);
         let moved = std::mem::take(&mut self.moved) || !again || before != self.boxes;
@@ -121,6 +126,10 @@ impl Margins {
     fn fit_boxes(&mut self, pages: &[PageBox]) {
         let crop = self.crop.flatten().filter(|_| !pages.is_empty());
         self.boxes = crop.map_or(Vec::new(), |crop| crop.boxes(pages));
+    }
+
+    pub(super) fn finding(&self) -> bool {
+        self.asked_for && self.on
     }
 
     pub(super) fn boxes(&self) -> Option<&[PageBox]> {
@@ -182,8 +191,27 @@ impl Margins {
 
 impl Viewer {
     pub(super) fn set_hide_margins(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.relayout_around(self.centre(), false, |viewer| viewer.margins.on = on);
+        self.change_margins(|viewer| viewer.margins.on = on);
+        self.margins.asked_for = on;
+        self.end_finding();
         cx.notify();
+    }
+
+    fn change_margins(&mut self, change: impl FnOnce(&mut Self)) {
+        let before = self.shown_zoom_percent();
+        self.relayout_around(self.centre(), false, change);
+        self.margins.zoom_before = self.page_turn_hold.is_some().then_some(before);
+    }
+
+    /// Once the box is decided. Without one there is nothing to hide, and the reader is told.
+    fn end_finding(&mut self) {
+        let Some(crop) = self.margins.crop else {
+            return;
+        };
+        if std::mem::take(&mut self.margins.asked_for) && crop.is_none() {
+            self.margins.on = false;
+            self.editor.feedback_key("zoom.noMargins");
+        }
     }
 
     pub(super) fn sheet(&self, page: usize) -> Option<([f64; 4], f64)> {
@@ -267,11 +295,12 @@ impl Viewer {
             .map(|page| self.margins.prints[page - 1])
             .collect();
         if let Some(sample) = sample.filter(|_| self.margins.crop.is_none()) {
-            self.relayout_around(self.centre(), false, |viewer| {
+            self.change_margins(|viewer| {
                 viewer.margins.crop = Some(Crop::of(&sample));
                 let pages = viewer.pages().to_vec();
                 viewer.margins.fit_boxes(&pages);
             });
+            self.end_finding();
         }
         cx.notify();
         self.measure_margins();
@@ -325,6 +354,32 @@ mod tests {
                 place.page == 20 && (place.page_y_fraction - 0.4).abs() < 0.02,
                 "{place:?}"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn a_book_without_wide_margins_says_so(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, window, cx| {
+            let document = viewer.document.as_mut().unwrap();
+            document.pages = vec![document.pages[0]; 40];
+            viewer.margins.opened(&document.pages, false);
+            let mut press = |viewer: &mut Viewer| {
+                viewer.platform(crate::shell::commands::Action::HideMargins, window, cx);
+                (viewer.margins.on, viewer.margins.finding())
+            };
+            assert_eq!(
+                [press(viewer), press(viewer)],
+                [(true, true), (false, false)]
+            );
+            assert!(viewer.margins.next(1, 1).is_none(), "the search ends too");
+            assert_eq!(press(viewer), (true, true));
+            while let Some(page) = (viewer.margins.asked).or_else(|| viewer.margins.next(1, 1)) {
+                viewer.margins.asked = Some(page);
+                viewer.margins_measured(Some([[0.01; 4]; 2]), cx);
+            }
+            assert!(!viewer.margins.on && !viewer.margins.finding());
+            let notice = viewer.editor.feedback_state().map(|notice| notice.key());
+            assert_eq!(notice, Some("zoom.noMargins"));
         });
     }
 }
