@@ -309,19 +309,19 @@ function createSettingsPageAppModel(options: {
 }
 
 describe('installed-update rehearsal driver (R14.2)', () => {
-    it('keeps every rehearsal key mapped across Linux, macOS Swift, and Windows PowerShell drivers', () => {
+    it('keeps every rehearsal key mapped across Linux, macOS Swift, and Windows C# drivers', () => {
         const readerSrc = readFileSync('scripts/release/rehearsal/installedReader.ts', 'utf8');
         const swiftSrc = readFileSync('scripts/release/rehearsal/installedWindow.swift', 'utf8');
-        const psSrc = readFileSync('scripts/release/rehearsal/installedWindow.ps1', 'utf8');
+        const csSrc = readFileSync('scripts/release/rehearsal/installedWindow.cs', 'utf8');
 
         for (const key of [...new Set([...SETTINGS_UPDATES_ACTION, 'escape', 'close', 'down', 'up'])]) {
             expect(readerSrc, `installedReader.ts missing ${key}`).toMatch(new RegExp(`['"]?${key}['"]?\\s*:`, 'u'));
             expect(swiftSrc, `installedWindow.swift missing ${key}`).toContain(`"${key}":`);
-            expect(psSrc, `installedWindow.ps1 missing ${key}`).toMatch(new RegExp(`['"]?${key}['"]?\\s*=`, 'u'));
+            expect(csSrc, `installedWindow.cs missing ${key}`).toContain(`"${key}"`);
         }
         // `select-all` must carry Cmd/Ctrl while plain filter letters and `tab` stay unmodified.
         expect(swiftSrc).toMatch(/\["settings",\s*"select-all"[^\]]*\]\.contains\(name\)\s*\?\s*\.maskCommand/u);
-        expect(psSrc).toMatch(/@\('settings',\s*'select-all'/u);
+        expect(csSrc).toMatch(/\{\s*"settings",\s*"select-all"/u);
     });
 
     it('stages a successor, cancels a held restart, and installs via the Settings page', async () => {
