@@ -306,7 +306,6 @@ pub(super) struct SettingsPage {
     pub(super) shortcuts_open: bool,
     /// About and Acknowledgements is open in place of the settings, from here.
     pub(super) about: Option<AboutFrom>,
-    /// The legal text open above About or the settings.
     legal: Option<settings_legal::LegalText>,
     /// The next frame scrolls to Keyboard Shortcuts, once its place is known.
     show_shortcuts: Cell<bool>,

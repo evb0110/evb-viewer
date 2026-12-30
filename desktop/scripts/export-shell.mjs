@@ -144,9 +144,9 @@ for (const { code, name } of LOCALE_DEFINITIONS) {
         throw new Error(`Missing Next About description for ${code}`);
     }
     values['settings.aboutDescription'] = aboutDescription;
-    // The website shows the same sections. The app reads `=== Name ===` as a heading.
+    // Unused here, so it carries the website's privacy policy, with `=== Name ===` as a heading.
     const { seo: _, hero, ...sections } = PRIVACY_MESSAGES[code];
-    values['about.privacyText'] = [
+    values['about.sentryAcknowledgement.privacyNotice'] = [
         `=== ${hero.title} ===`,
         hero.subtitle,
         hero.effectiveDate,

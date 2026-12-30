@@ -82,7 +82,8 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let privacy = text(cx, "about.privacyText");
+        // `export-shell.mjs` puts the whole policy here.
+        let privacy = text(cx, "about.sentryAcknowledgement.privacyNotice");
         let read = cx.background_spawn(async move {
             let text = match title {
                 LICENSE => include_str!("../../../../LICENSE").to_owned(),
@@ -97,8 +98,8 @@ impl Viewer {
         cx.spawn_in(window, async move |viewer, cx| {
             let read = read.await;
             let _ = viewer.update_in(cx, |viewer, window, cx| {
+                // An unpackaged build ships no notices.
                 let Some(pieces) = read else {
-                    // An unpackaged build ships no notices.
                     return cx.open_url(NOTICES_URL);
                 };
                 if let Some(page) = &mut viewer.controls.settings_page {
