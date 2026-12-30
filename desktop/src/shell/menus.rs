@@ -331,6 +331,9 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         )
         .checked(focus.equalize_widths)
         .disabled(!enabled(Action::EqualizePageWidths)),
+        MenuItem::action(label("zoom.hideMargins"), commands::HideMargins)
+            .checked(focus.hide_margins)
+            .disabled(!enabled(Action::HideMargins)),
     ];
     view_items.extend([
         MenuItem::separator(),

@@ -2010,7 +2010,7 @@ impl Viewer {
             let (first, last) = self.row();
             (first..=last).contains(&number).then(|| number - first)?
         };
-        let rect = g.page_rects.get(local)?;
+        let rect = self.sheet_rect(number, *g.page_rects.get(local)?);
         let x = (self.scroll.left - rect.left) / rect.width;
         let y = (self.scroll.top + g.physical_scroll_origin - rect.top) / rect.height;
         let turned = self.displayed_box(number)?;

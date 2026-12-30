@@ -56,6 +56,8 @@ pub struct ReadingMode {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub right_to_left: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_margins: bool,
 }
 
 impl From<&str> for ReadingMode {
@@ -63,6 +65,7 @@ impl From<&str> for ReadingMode {
         Self {
             name: mode.into(),
             right_to_left: None,
+            hide_margins: false,
         }
     }
 }

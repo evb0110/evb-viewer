@@ -462,6 +462,7 @@ dependencies = [
  "jpeg-encoder",
  "png",
  "rayon",
+ "scan-primitives",
  "serde",
  "serde_json",
  "sha2",
