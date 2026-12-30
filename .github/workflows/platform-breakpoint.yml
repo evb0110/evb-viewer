@@ -203,7 +203,7 @@ jobs:
           else
             build_tests --workspace
           fi > "$RUNNER_TEMP/tests.jsonl"
-          node ../scripts/ci/desktop-test-shards.mjs plan . "$RUNNER_TEMP/desktop-parts" '' "$RUNNER_TEMP/examples.jsonl" "$RUNNER_TEMP/tests.jsonl"
+          node ../scripts/ci/desktop-test-shards.mjs plan . "$RUNNER_TEMP/desktop-parts" "$RUNNER_TEMP/examples.jsonl" "$RUNNER_TEMP/tests.jsonl"
 
       - name: Upload the test programs and their plan
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -250,7 +250,7 @@ jobs:
       - *bp_checkout
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with: { name: desktop-parts-aarch64-apple-darwin, path: '${{ runner.temp }}/parts' }
-      - run: node scripts/ci/desktop-test-shards.mjs run "${{ matrix.part }}" "$RUNNER_TEMP/parts/plan" desktop "$RUNNER_TEMP/parts/program/desktop-tests" "$RUNNER_TEMP/receipt.json" '' "$RUNNER_TEMP/parts/extras"
+      - run: node scripts/ci/desktop-test-shards.mjs run "${{ matrix.part }}" "$RUNNER_TEMP/parts/plan" desktop "$RUNNER_TEMP/parts/program/desktop-tests" "$RUNNER_TEMP/receipt.json" "$RUNNER_TEMP/parts/extras"
 
   windows_desktop_native:
     name: Desktop Native (Windows)
