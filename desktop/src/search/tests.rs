@@ -367,16 +367,29 @@ fn every_mapped_unit_points_at_its_source_character() {
             page.name,
             page.page
         );
+        // A second coincident layer can still occur in the index when
+        // search inserts a gap between copies. Its source is the raw item.
+        let mut printed = vec![None; content.items.len()];
+        content
+            .printed(|i, _, _, text| {
+                printed[i] = Some(text.to_owned());
+                Ok(())
+            })
+            .unwrap();
         for (unit, source) in units.iter().zip(&mapped.sources) {
             let Entry::Item(item) = &content.items[source.entry as usize] else {
                 panic!("{} maps to a marker", page.name);
             };
-            let original: Vec<u16> = item.str.encode_utf16().collect();
-            assert!(source.start <= source.end && source.end as usize <= original.len());
-            // A unit copied unchanged names exactly itself; a repaired item
-            // or a generated separator names a span of the item.
-            if source.end == source.start + 1 && original.len() > 1 {
-                let read = original[source.start as usize];
+            let original = printed[source.entry as usize]
+                .as_deref()
+                .unwrap_or(&item.str);
+            assert!(
+                source.start <= source.end
+                    && source.end as usize <= item.str.encode_utf16().count()
+            );
+            // A generated separator names an empty range.
+            if source.end == source.start + 1 {
+                let read = original.encode_utf16().nth(source.start as usize).unwrap();
                 let broken = read == u16::from(b'-') && *unit == text::BROKEN_LINE as u16;
                 assert!(read == *unit || broken, "{} {}", page.name, page.page);
             }
