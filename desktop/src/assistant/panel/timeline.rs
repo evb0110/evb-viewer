@@ -853,7 +853,8 @@ fn render_timeline_contents(
         .panels
         .get(owner)
         .is_some_and(|p| p.pending_send.is_some());
-    let follow_mode = timeline_state.read(cx).scroll_follow.mode;
+    let show_scroll_end = timeline_state.read(cx).scroll_follow.mode == FollowMode::Released
+        && conversation.is_some_and(|c| !c.messages.is_empty());
     let open_work_groups = timeline_state.read(cx).open_work_groups.clone();
     let active_phase_key = timeline_state.read(cx).active_phase.map(|(_, key, _)| key);
 
@@ -1375,7 +1376,7 @@ fn render_timeline_contents(
         })
         .child(content);
 
-    let scroll_to_end_pill = (follow_mode == FollowMode::Released).then(|| {
+    let scroll_to_end_pill = show_scroll_end.then(|| {
         let scroll_label = strings.text("assistant.scrollToEnd").to_owned();
         let click_scroll = scroll.clone();
         let click_state = timeline_state.clone();
