@@ -1924,7 +1924,6 @@ impl Viewer {
                 return;
             }
         };
-        self.controls.recent_click = None;
         self.planned.clear();
         if crate::workspace::session::logging(cx) {
             crate::workspace::session::log(

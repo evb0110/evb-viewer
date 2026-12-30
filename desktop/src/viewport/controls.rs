@@ -309,7 +309,7 @@ pub(super) struct Controls {
     recent_search: Option<(Entity<ui::SearchField>, Subscription)>,
     recent_scroll: gpui::ScrollHandle,
     pub(super) start_page_shown: bool,
-    pub(super) recent_click: Option<(PathBuf, std::time::Instant)>,
+    pub(super) recent_click: Option<(PathBuf, u64)>,
     /// Persistent focus handle for the status-bar update control so keyboard
     /// focus is preserved across idle/checking/available/ready swaps.
     update_status_focus: FocusHandle,
@@ -520,6 +520,7 @@ impl Controls {
     pub(super) fn dismiss_start_after_open(&mut self) {
         if self.start_page_shown {
             self.start_page_shown = false;
+            self.recent_click = None;
             self.recent_search = None;
             self.recent_scroll = gpui::ScrollHandle::new();
         }

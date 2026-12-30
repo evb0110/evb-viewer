@@ -586,6 +586,15 @@ pub fn pending(cx: &App) -> usize {
     cx.global::<Workspace>().queue.items.len()
 }
 
+pub(crate) fn pending_recent(path: &Path, cx: &App) -> Option<u64> {
+    cx.global::<Workspace>()
+        .queue
+        .items
+        .iter()
+        .find(|item| item.recent && item.path == path)
+        .map(|item| item.id)
+}
+
 pub fn pending_file(cx: &App) -> Option<&std::ffi::OsStr> {
     cx.global::<Workspace>().queue.single_file()
 }

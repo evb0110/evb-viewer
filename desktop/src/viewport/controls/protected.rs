@@ -308,6 +308,7 @@ impl Viewer {
             }
             Ok(Unlock::NeedsPassword) => {
                 self.status = Status::Empty;
+                self.controls.recent_click = None;
                 let retry = self.has_password_dialog();
                 self.record(json!({"event": "password-needed", "incorrect": retry}));
                 cx.emit(TabEvent::PasswordQuestion);
