@@ -5919,7 +5919,9 @@ impl WorkspaceWindow {
                         cx.listener(move |workspace, event: &MouseUpEvent, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
-                            if workspace.take_middle_click(&middle_up_id, event.position) {
+                            if workspace.take_middle_click(&middle_up_id, event.position)
+                                && ui::icon_button::first_click(event.click_count)
+                            {
                                 workspace.close_tab(&middle_up_id, window, cx);
                             }
                         }),
@@ -6092,7 +6094,7 @@ impl WorkspaceWindow {
                                 .size(close_size)
                                 .radius(px(tokens::RADIUS_XS))
                                 .states(theme.row)
-                                .on_click(cx.listener(
+                                .on_remove(cx.listener(
                                     move |workspace, _: &ClickEvent, window, cx| {
                                         cx.stop_propagation();
                                         workspace.close_tab(&close_id, window, cx)

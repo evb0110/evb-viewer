@@ -2939,9 +2939,17 @@ pub(crate) fn three_tabs(
     root: &std::path::Path,
     cx: &mut gpui::TestAppContext,
 ) -> (WorkspaceHandle, Vec<String>) {
+    named_tabs(root, ["One.pdf", "Two.pdf", "Three.pdf"], cx)
+}
+
+fn named_tabs(
+    root: &std::path::Path,
+    names: impl IntoIterator<Item = &'static str>,
+    cx: &mut gpui::TestAppContext,
+) -> (WorkspaceHandle, Vec<String>) {
     cx.update(|cx| {
         let options = test_session(cx);
-        let seeds = ["One.pdf", "Two.pdf", "Three.pdf"]
+        let seeds = names
             .into_iter()
             .map(|name| {
                 let path = root.join(name);
@@ -2996,8 +3004,8 @@ fn a_tab_menu_acts_on_its_tab_only_when_a_command_is_chosen(cx: &mut gpui::TestA
         "dismissing acted"
     );
     open_menu(cx);
-    // The first Down selects New Tab, as in Stable's menu opened by the pointer.
-    cx.simulate_keystrokes(handle.window(), "down down down enter");
+    // Reopened from the keyboard, New Tab is already marked.
+    cx.simulate_keystrokes(handle.window(), "down down enter");
     cx.run_until_parked();
     assert_eq!(shown(handle, cx), (Some(tabs[1].clone()), 1));
     std::fs::remove_dir_all(root).unwrap();
@@ -4502,13 +4510,7 @@ fn f10_bare_alt_and_alt_letter_open_application_menu_and_restore_focus(
 
     view.simulate_accessibility_activation();
     // 1. Plain F10 opens the application menu; arrows navigate; Escape closes and returns focus.
-    let f10 = gpui::Keystroke::parse("f10").unwrap();
-    let handled = handle
-        .update(&mut view, |w, window, cx| {
-            w.handle_menu_key(&f10, window, cx)
-        })
-        .unwrap();
-    assert!(handled, "F10 must open the application menu");
+    view.simulate_keystrokes("f10");
     settle_and_draw(&mut view);
     let is_open = handle
         .update(&mut view, |w, _, cx| {
@@ -5037,6 +5039,51 @@ fn escape_on_a_finished_ocr_run_acknowledges_it(cx: &mut gpui::TestAppContext) {
         cx.run_until_parked();
         assert_eq!(dialog_of(&viewer, cx), None);
         assert_eq!(cx.read(|cx| shared.read(cx).ocr.status.clone()), after);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn five_separate_clicks_close_five_tabs_and_double_clicks_spare_neighbors(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::MouseButton::{Left, Middle};
+    let root = crate::store::testing::scratch("tab-close-clicks");
+    let (handle, tabs) = named_tabs(
+        &root,
+        [
+            "A.pdf", "B.pdf", "C.pdf", "D.pdf", "E.pdf", "F.pdf", "G.pdf", "H.pdf",
+        ],
+        cx,
+    );
+    activate(handle, &tabs[0], cx);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
+    settle_and_draw(&mut view);
+    let selector = Box::leak(format!("icon-button:close-{}", tabs[0]).into_boxed_str());
+    let position = view.debug_bounds(selector).unwrap().center();
+    view.simulate_mouse_move(position, None, Default::default());
+    for (index, button) in [Left, Middle, Left, Left, Left, Left, Left]
+        .into_iter()
+        .enumerate()
+    {
+        for click_count in 1..=if index < 2 { 2 } else { 1 } {
+            settle_and_draw(&mut view);
+            view.simulate_event(gpui::MouseDownEvent {
+                button,
+                position,
+                click_count,
+                ..Default::default()
+            });
+            view.simulate_event(gpui::MouseUpEvent {
+                button,
+                position,
+                click_count,
+                ..Default::default()
+            });
+            view.run_until_parked();
+            assert_eq!(panes(handle, &mut view), [tabs[index + 1..].to_vec()]);
+        }
     }
     std::fs::remove_dir_all(root).unwrap();
 }

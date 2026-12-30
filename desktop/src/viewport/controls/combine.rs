@@ -1578,8 +1578,9 @@ impl Viewer {
                     !locked,
                 )
                 .when(!locked, |b| {
-                    b.on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                        if let Some(page) = viewer.controls.combine_page.as_mut()
+                    b.on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
+                        if crate::ui::icon_button::first_click(event.click_count())
+                            && let Some(page) = viewer.controls.combine_page.as_mut()
                             && page.remove_file(index)
                         {
                             cx.notify();
