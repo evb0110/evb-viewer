@@ -211,18 +211,27 @@ impl Document {
     /// The top right of the annotation as painted, including the view rotation.
     #[cfg(test)]
     pub(super) fn note_anchor(&self, draft: &NoteDraft) -> Option<Point<Pixels>> {
-        self.note_marker_corners(draft)?
+        self.note_marker_corners(draft, None)?
             .into_iter()
             .reduce(|a, b| point(a.x.max(b.x), a.y.min(b.y)))
     }
 
     /// The four corners of the note's page marker in window pixels, including view rotation.
-    pub(super) fn note_marker_corners(&self, draft: &NoteDraft) -> Option<[Point<Pixels>; 4]> {
+    pub(super) fn note_marker_corners(
+        &self,
+        draft: &NoteDraft,
+        carry: Option<&Carry>,
+    ) -> Option<[Point<Pixels>; 4]> {
         let placed = Placed {
             placement: self.text.placement(draft.page())?,
             page: *self.pages.get(draft.page() - 1)?,
         };
-        Some(placed.corners(draft.marker()?))
+        let mut rect = draft.marker()?;
+        if let Some(carry) = carry.filter(|c| c.id == draft.id()) {
+            let (dx, dy) = carry.offset();
+            rect = rect.translated(dx, dy);
+        }
+        Some(placed.corners(rect))
     }
 
     /// Four logical pixels at the current zoom, in fractions of the page.
@@ -248,19 +257,20 @@ impl Document {
         Some(point(px(cx_sum * 0.25), px(cy_sum * 0.25)))
     }
 
+    pub(super) fn hits_pin(&self, entity: &Entity, position: Point<Pixels>) -> bool {
+        self.note_pin_center(entity).is_some_and(|center| {
+            distance(position, center) <= crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5
+        })
+    }
+
     /// Topmost live sticky-note marker (`Kind::Note`) under a window pixel position,
     /// using the fixed screen-size circular pin so hit testing stays constant across zooms.
     pub(super) fn note_entity_at(&self, position: Point<Pixels>) -> Option<&Entity> {
         let edits = self.edits.as_ref()?;
         let (page_index, _) = self.marker_at(position)?;
-        let pin_radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5;
         edits
             .on_page(page_index)
-            .filter(|entity| entity.kind == Kind::Note)
-            .filter(|entity| {
-                self.note_pin_center(entity)
-                    .is_some_and(|center| distance(position, center) <= pin_radius)
-            })
+            .filter(|entity| self.hits_pin(entity, position))
             .last()
     }
 
@@ -285,13 +295,10 @@ impl Document {
         let placement = self.text.placement(page_index as usize + 1)?;
         let placed = Placed { placement, page };
         let slop = self.annotation_slop(page_index as usize + 1);
-        let pin_radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5;
         edits
             .on_page(page_index)
             .filter(|entity| match entity.kind {
-                Kind::Note => self
-                    .note_pin_center(entity)
-                    .is_some_and(|center| distance(position, center) <= pin_radius),
+                Kind::Note => self.hits_pin(entity, position),
                 Kind::TextMarkup => {
                     serde_json::from_value::<Vec<Rect>>(entity.fields["quadPoints"].clone())
                         .is_ok_and(|lines| lines.iter().any(|line| line.contains(at)))
@@ -308,7 +315,7 @@ impl Document {
     }
 
     /// The page and marker point under a window position.
-    fn marker_at(&self, position: Point<Pixels>) -> Option<(u32, [f64; 2])> {
+    pub(super) fn marker_at(&self, position: Point<Pixels>) -> Option<(u32, [f64; 2])> {
         let (number, pdf) = self.text.pdf_point(position)?;
         let page = *self.pages.get(number - 1)?;
         Some((number as u32 - 1, marker_point(page, pdf)))
@@ -593,24 +600,35 @@ impl Viewer {
             return true;
         }
         if movable || is_note {
-            self.document.as_mut().unwrap().text.clear();
-            self.editor.carry = Some(Carry {
-                id,
-                page_index,
-                start: at,
-                last: at,
-                press: Some(position),
-                grip: Grip::Move,
-                cursor: CursorStyle::ClosedHand,
-                shift: false,
-                inline: None,
-                open_on_click: is_note,
-                movable,
-                scroll: None,
-            });
+            self.start_move(id, (page_index, at), position, is_note, movable);
             return true;
         }
         false
+    }
+
+    pub(super) fn start_move(
+        &mut self,
+        id: String,
+        (page_index, at): (u32, [f64; 2]),
+        position: Point<Pixels>,
+        open_on_click: bool,
+        movable: bool,
+    ) {
+        self.document.as_mut().unwrap().text.clear();
+        self.editor.carry = Some(Carry {
+            id,
+            page_index,
+            start: at,
+            last: at,
+            press: Some(position),
+            grip: Grip::Move,
+            cursor: CursorStyle::ClosedHand,
+            shift: false,
+            inline: None,
+            open_on_click,
+            movable,
+            scroll: None,
+        });
     }
 
     /// Follows a carry with the pointer, within its page.
@@ -666,17 +684,22 @@ impl Viewer {
                 && carry.inline.is_none()
                 && let Some(edits) = &doc.edits
             {
+                let offset = carry.offset();
+                let draft = self.editor.sticky_draft();
                 let (dx, dy) = self
                     .editor
                     .image
                     .iter()
-                    .chain(self.editor.selected.iter().filter_map(|id| edits.get(id)))
+                    .chain(self.editor.selected.iter().filter_map(|id| {
+                        edits
+                            .get(id)
+                            .or_else(|| draft.filter(|d| d.id() == id).map(NoteDraft::annotation))
+                    }))
                     .filter_map(|entity| {
                         Some(Frame::of(entity, doc.pages[entity.page_index as usize])?.visible())
                     })
-                    .fold(carry.offset(), |delta, bounds| {
-                        kinds::clamp_delta(bounds, delta)
-                    });
+                    .fold(offset, |delta, bounds| kinds::clamp_delta(bounds, delta));
+                let carry = self.editor.carry.as_mut().unwrap();
                 carry.last = [carry.start[0] + dx, carry.start[1] + dy];
             }
         }
@@ -860,7 +883,20 @@ impl Viewer {
             }
             return true;
         }
+        let open_pin = self
+            .editor
+            .sticky_draft()
+            .is_some_and(|d| d.id() == carry.id);
+        if open_pin {
+            if !self.flush_cards(false, Some(&carry.id), window, cx) {
+                return true;
+            }
+            window.focus(&self.focus, cx);
+        }
         self.move_selection(|_| (dx, dy), cx);
+        if open_pin {
+            self.follow_note_draft(None, cx);
+        }
         true
     }
 

@@ -314,19 +314,19 @@ impl Viewer {
                 if !viewer.hand && viewer.consume_held_page_press(event, window, cx) {
                     return;
                 }
-                // The text of the page can be selected and copied while a note stays open.
-                if !modifier && viewer.text_beside_note(event.position) {
-                    window.focus(&viewer.focus, cx);
-                    viewer.press_text(event, cx);
-                    cx.notify();
-                    return;
-                }
                 if (tool.is_some() || viewer.editor.composing())
                     && viewer.note_pointer(event.position, event.modifiers.shift, window, cx)
                 {
                     // The reader's focusable ancestor receives this mouse-down
                     // next. Let the newly opened field keep keyboard focus.
                     window.prevent_default();
+                    return;
+                }
+                // The text of the page can be selected and copied while a note stays open.
+                if !modifier && viewer.text_beside_note(event.position) {
+                    window.focus(&viewer.focus, cx);
+                    viewer.press_text(event, cx);
+                    cx.notify();
                     return;
                 }
                 window.focus(&viewer.focus, cx);
