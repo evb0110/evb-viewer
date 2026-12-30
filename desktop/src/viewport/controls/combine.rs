@@ -89,8 +89,6 @@ pub(in crate::viewport) struct CombinePage {
     /// The files being checked now.
     checking: Option<gpui::Task<()>>,
     match_widths: bool,
-    /// Another page of the tab is shown over the list.
-    is_away: bool,
     /// The active run and where it is.
     running: Option<(Stop, Progress)>,
     /// Selected row index for keyboard reordering (`Alt+Up`/`Alt+Down`) and removal (`Delete`).
@@ -211,7 +209,6 @@ impl CombinePage {
             probing: None,
             checking: None,
             match_widths: true,
-            is_away: false,
             running: None,
             selected: None,
             reordered: false,
@@ -518,7 +515,7 @@ impl Viewer {
     }
 
     pub(crate) fn is_combine_page(&self) -> bool {
-        (self.controls.combine_page.as_ref()).is_some_and(|page| !page.is_away)
+        matches!(self.controls.tool, Some(super::Tool::Combine))
     }
 
     /// Whether files wait or are combined here, also behind another page of the tab.
@@ -529,9 +526,6 @@ impl Viewer {
     /// Another page takes the place of Combine. Its list stays with the tab.
     pub(super) fn leave_combine_page(&mut self) {
         self.controls.combine_page.take_if(|page| !page.has_files());
-        if let Some(page) = &mut self.controls.combine_page {
-            page.is_away = true;
-        }
     }
 
     pub(crate) fn combine_busy(&self) -> bool {
@@ -560,13 +554,10 @@ impl Viewer {
 
     pub(crate) fn open_combine_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
-        self.controls.settings_page = None;
-        self.controls.task_manager_page = None;
-        let page = self
-            .controls
+        self.controls.tool = Some(super::Tool::Combine);
+        self.controls
             .combine_page
             .get_or_insert_with(CombinePage::new);
-        page.is_away = false;
         crate::application::update::combine_shown(cx);
         window.focus(&self.focus, cx);
         cx.notify();
@@ -577,6 +568,7 @@ impl Viewer {
             return;
         }
         if self.is_combine_page() {
+            self.controls.tool = None;
             self.leave_combine_page();
             window.focus(&self.focus, cx);
             cx.notify();
@@ -3244,12 +3236,12 @@ mod tests {
             input: Some(0),
             pages: Some(2280),
         };
-        counter.engine(&event, Instant::now());
+        counter.engine(&event, &mut Default::default(), Instant::now());
         for (page, line) in [(412, "Page 412 of 2,280"), (1800, "Page 1,800 of 2,280")] {
             event.phase = Some("pages".into());
             event.pages = None;
             event.page = Some(page);
-            let at = counter.engine(&event, Instant::now());
+            let at = counter.engine(&event, &mut Default::default(), Instant::now());
             cx.update(|_, cx| {
                 view.update(cx, |viewer, cx| {
                     viewer.combine_event(Ran::Progress(at), cx);

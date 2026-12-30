@@ -850,7 +850,7 @@ pub fn convert(
             storage,
         },
         stop,
-        progress,
+        &mut |event, _| progress(event),
     )?;
     let mut output = output.ok_or_else(|| protocol("no output"))?;
     let validate = || {

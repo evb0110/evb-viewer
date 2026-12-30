@@ -3949,9 +3949,7 @@ impl Viewer {
                 && self.controls.zoom_popover_field().is_none()
                 && !self.controls.menu_open(cx)
                 && self.controls.dialog_kind().is_none()
-                && !self.is_settings_page()
-                && !self.is_combine_page()
-                && !self.is_task_manager_page()
+                && !self.is_tool_page()
                 && !modifiers.modified()
                 && !event.prefer_character_input
                 && (in_list

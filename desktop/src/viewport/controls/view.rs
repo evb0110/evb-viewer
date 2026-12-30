@@ -2434,9 +2434,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let over_page_surface = self.controls.settings_page.is_some()
-            || self.is_combine_page()
-            || self.controls.task_manager_page.is_some();
+        let over_page_surface = self.is_tool_page();
         let status = opening_status(label, application::pending(cx) != 0, theme, scale, cx)
             .max_w_full()
             .when(over_page_surface, |el| {
@@ -4070,16 +4068,21 @@ impl Viewer {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
         let scale = settings.active.scale();
-        if let Some(page) = &self.controls.settings_page {
-            return Some(self.settings_page_element(page, theme, scale, window, cx));
-        }
-        if self.is_combine_page()
-            && let Some(page) = &self.controls.combine_page
-        {
-            return Some(self.combine_page_element(page, theme, scale, window, cx));
-        }
-        if self.controls.task_manager_page.is_some() {
-            return Some(self.task_manager_page_element(theme, scale, window, cx));
+        match &self.controls.tool {
+            Some(super::Tool::Settings(page)) => {
+                return Some(self.settings_page_element(page, theme, scale, window, cx));
+            }
+            Some(super::Tool::Combine) => {
+                return self
+                    .controls
+                    .combine_page
+                    .as_ref()
+                    .map(|page| self.combine_page_element(page, theme, scale, window, cx));
+            }
+            Some(super::Tool::TaskManager(_)) => {
+                return Some(self.task_manager_page_element(theme, scale, window, cx));
+            }
+            None => {}
         }
         let idle_empty = matches!(self.status, Status::Empty) && application::pending(cx) == 0;
         let opening_in_start = self.keeping_start_while_opening(cx);

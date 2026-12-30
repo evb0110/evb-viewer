@@ -842,7 +842,7 @@ fn a_long_image_opened_at_launch_shows_its_pages_and_cancels(cx: &mut gpui::Test
             input: Some(0),
             pages,
         };
-        reporter.progress(counter.engine(&event, Instant::now()));
+        reporter.progress(counter.engine(&event, &mut Default::default(), Instant::now()));
     };
     say("reading-pages", None, Some(2280));
     say("pages", Some(570), None);
@@ -17863,6 +17863,12 @@ fn a_moved_combine_tab_keeps_its_files(cx: &mut gpui::TestAppContext) {
             });
         })
         .unwrap();
+    let settings = view
+        .debug_bounds("start-rail-settings-label")
+        .unwrap()
+        .center();
+    view.simulate_click(settings, gpui::Modifiers::default());
+    view.run_until_parked();
     move_shown_tab(handle, cx);
     assert!(
         !cx.read(can_restart),
@@ -17874,6 +17880,10 @@ fn a_moved_combine_tab_keeps_its_files(cx: &mut gpui::TestAppContext) {
         assert_eq!(windows.len(), 2);
         let moved = windows.into_iter().find(|w| *w != handle).unwrap();
         let viewer = moved.read(cx).unwrap().active_viewer().unwrap().read(cx);
+        assert!(
+            viewer.is_settings_page(),
+            "the list must not cover Settings"
+        );
         assert_eq!(viewer.combine_names_for_test(), ["one.pdf", "two.pdf"]);
         assert_eq!(handle.read(cx).unwrap().agent_tabs().1.len(), 2);
     });

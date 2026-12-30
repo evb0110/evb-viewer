@@ -303,13 +303,10 @@ pub(super) struct Controls {
     copy_task: Option<gpui::Task<()>>,
     /// A close waiting on the Save its question chose: it goes on once the Save publishes.
     pub(super) closing: Option<(Scope, Changes)>,
-    /// Settings rendered as a page inside this tab (C8, W25).
-    settings_page: Option<settings_page::SettingsPage>,
+    tool: Option<Tool<settings_page::SettingsPage, task_manager_page::TaskManagerPage>>,
     shown_update: Option<update::StateSummary>,
-    /// Combine Files to PDF rendered as a page inside this tab.
+    /// The list stays with the tab even when another page is shown.
     combine_page: Option<combine::CombinePage>,
-    /// Task Manager rendered as a page inside this tab.
-    task_manager_page: Option<task_manager_page::TaskManagerPage>,
     /// Completion toast state for D49 Make Pages the Same Size.
     equalize_notice: Option<equalize::EqualizeNotice>,
     pub(super) undo_notice: Option<UndoNotice>,
@@ -404,10 +401,9 @@ impl Controls {
             copy_notice: None,
             copy_task: None,
             closing: None,
-            settings_page: None,
+            tool: None,
             shown_update: None,
             combine_page: None,
-            task_manager_page: None,
             equalize_notice: None,
             undo_notice: None,
             recent_search: None,
@@ -481,7 +477,7 @@ impl Controls {
         // Typed text belongs to the inline page/zoom field, dialog field, or settings page.
         self.page_editor.is_some()
             || self.zoom_popover.is_some()
-            || self.settings_page.is_some()
+            || matches!(self.tool, Some(Tool::Settings(_)))
             || matches!(
                 self.dialog.as_ref().map(|d| &d.panel),
                 Some(Panel::Ocr(_) | Panel::Output(_) | Panel::MoreTools(_) | Panel::Equalize(_))
@@ -581,13 +577,17 @@ impl Choice {
     }
 }
 
-/// The page of a tab without a document, for a move to another window.
-pub struct ToolPage(Tool);
+enum Tool<S, T> {
+    Combine,
+    Settings(S),
+    TaskManager(T),
+}
 
-enum Tool {
-    Combine(Box<combine::CombinePage>),
-    Settings,
-    TaskManager,
+/// A move rebuilds window-bound controls and keeps the list independently of the page.
+#[derive(Default)]
+pub struct ToolPage {
+    shown: Option<Tool<(), ()>>,
+    list: Option<Box<combine::CombinePage>>,
 }
 
 /// Higher priority blockers supply the reason shown across all windows.
@@ -721,21 +721,22 @@ impl Viewer {
 
     /// Whether the tab shows Settings, Combine or the Task Manager.
     pub(crate) fn is_tool_page(&self) -> bool {
-        self.is_settings_page() || self.is_combine_page() || self.is_task_manager_page()
+        self.controls.tool.is_some()
     }
 
-    /// The page a moved tab opens again in its new window.
-    pub(super) fn tool_page(&self) -> Option<ToolPage> {
-        let page = if let Some(page) = &self.controls.combine_page {
-            Tool::Combine(Box::new(page.moved()))
-        } else if self.is_settings_page() {
-            Tool::Settings
-        } else if self.is_task_manager_page() {
-            Tool::TaskManager
-        } else {
-            return None;
-        };
-        Some(ToolPage(page))
+    pub(super) fn tool_page(&self) -> ToolPage {
+        ToolPage {
+            shown: self.controls.tool.as_ref().map(|tool| match tool {
+                Tool::Combine => Tool::Combine,
+                Tool::Settings(_) => Tool::Settings(()),
+                Tool::TaskManager(_) => Tool::TaskManager(()),
+            }),
+            list: self
+                .controls
+                .combine_page
+                .as_ref()
+                .map(|page| Box::new(page.moved())),
+        }
     }
 
     pub(super) fn open_tool_page(
@@ -744,16 +745,17 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match page.0 {
-            Tool::Combine(page) => {
-                // Reads already in flight answer the old viewer.
-                self.read_combine_sizes(page.pending_sizes(), 0, cx);
-                self.controls.combine_page = Some(*page);
-                self.open_combine_page(window, cx);
-                self.check_combine_files(cx);
-            }
-            Tool::Settings => self.open_settings_page(window, cx),
-            Tool::TaskManager => self.open_task_manager_page(window, cx),
+        if let Some(list) = page.list {
+            // Reads already in flight answer the old viewer.
+            self.read_combine_sizes(list.pending_sizes(), 0, cx);
+            self.controls.combine_page = Some(*list);
+            self.check_combine_files(cx);
+        }
+        match page.shown {
+            Some(Tool::Combine) => self.open_combine_page(window, cx),
+            Some(Tool::Settings(())) => self.open_settings_page(window, cx),
+            Some(Tool::TaskManager(())) => self.open_task_manager_page(window, cx),
+            None => {}
         }
     }
 
@@ -778,9 +780,8 @@ impl Viewer {
         self.controls.copy_notice = None;
         self.controls.copy_task = None;
         self.controls.undo_notice = None;
-        self.controls.settings_page = None;
+        self.controls.tool = None;
         self.controls.combine_page = None;
-        self.controls.task_manager_page = None;
         if !self.controls.start_page_shown {
             self.controls.recent_search = None;
             self.controls.recent_scroll = gpui::ScrollHandle::new();
@@ -1016,9 +1017,7 @@ impl Viewer {
         self.controls.dialog.is_some()
             || self.converting()
             || self
-                .controls
-                .settings_page
-                .as_ref()
+                .settings_page()
                 .is_some_and(|page| page.provider_modal_open(cx))
     }
 
@@ -2013,9 +2012,7 @@ impl Viewer {
     /// editor over the pages in fullscreen. No-op when no document pages are loaded.
     pub(super) fn open_page_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages().is_empty()
-            || self.controls.settings_page.is_some()
-            || self.controls.combine_page.is_some()
-            || self.controls.task_manager_page.is_some()
+            || self.is_tool_page()
             || self.scan_open()
             || self.controls.dialog.is_some()
         {
@@ -2150,9 +2147,7 @@ impl Viewer {
     pub(crate) fn open_zoom_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.is_none()
             || shell::fullscreen(window)
-            || self.controls.settings_page.is_some()
-            || self.controls.combine_page.is_some()
-            || self.controls.task_manager_page.is_some()
+            || self.is_tool_page()
             || self.scan_open()
             || self.controls.dialog.is_some()
         {
@@ -2355,22 +2350,14 @@ impl Viewer {
             if editor.fullscreen != shell::fullscreen(window) {
                 // Escape left fullscreen: a half-typed page goes nowhere.
                 self.cancel_page_editor(FocusReturn::Page, window, cx);
-            } else if self.pages().is_empty()
-                || self.controls.settings_page.is_some()
-                || self.controls.task_manager_page.is_some()
-                || self.scan_open()
-            {
+            } else if self.pages().is_empty() || self.is_tool_page() || self.scan_open() {
                 self.commit_page_editor(FocusReturn::None, window, cx);
             } else {
                 self.sync_page_editor_text(Some(window), cx);
             }
         }
         if self.controls.zoom_popover.is_some() {
-            if self.document.is_none()
-                || self.controls.settings_page.is_some()
-                || self.controls.task_manager_page.is_some()
-                || self.scan_open()
-            {
+            if self.document.is_none() || self.is_tool_page() || self.scan_open() {
                 self.commit_zoom_popover(FocusReturn::None, window, cx);
             } else {
                 let percent = self.zoom_percent().to_string();
@@ -3379,7 +3366,7 @@ impl Viewer {
         if self.is_combine_page() && self.combine_key(event, window, cx) {
             return true;
         }
-        if self.controls.task_manager_page.is_some() && self.task_manager_key(event, window, cx) {
+        if self.is_task_manager_page() && self.task_manager_key(event, window, cx) {
             return true;
         }
         if !m.modified() && self.legal_text_key(key) {
@@ -3405,7 +3392,7 @@ impl Viewer {
             self.clear_error(cx);
         } else if application::pending(cx) != 0 {
             application::cancel(cx);
-        } else if self.controls.settings_page.is_some() {
+        } else if self.is_settings_page() {
             if !self.leave_about(window, cx) {
                 self.close_settings_page(window, cx);
             }

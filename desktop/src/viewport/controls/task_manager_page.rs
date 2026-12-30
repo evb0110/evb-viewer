@@ -469,12 +469,26 @@ fn collect_sampling_inputs(
 }
 
 impl Viewer {
+    fn task_manager_page(&self) -> Option<&TaskManagerPage> {
+        match &self.controls.tool {
+            Some(super::Tool::TaskManager(page)) => Some(page),
+            _ => None,
+        }
+    }
+
+    fn task_manager_page_mut(&mut self) -> Option<&mut TaskManagerPage> {
+        match &mut self.controls.tool {
+            Some(super::Tool::TaskManager(page)) => Some(page),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_task_manager_page(&self) -> bool {
-        self.controls.task_manager_page.is_some()
+        self.task_manager_page().is_some()
     }
 
     pub(crate) fn pause_task_manager_sampling(&mut self) {
-        if let Some(page) = self.controls.task_manager_page.as_mut() {
+        if let Some(page) = self.task_manager_page_mut() {
             page.snapshot.cancel_pending();
         }
     }
@@ -482,16 +496,16 @@ impl Viewer {
     pub(crate) fn open_task_manager_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
         self.commit_inline_editors(window, cx);
-        self.controls.settings_page = None;
         self.leave_combine_page();
-        if self.controls.task_manager_page.is_none() {
-            self.controls.task_manager_page = Some(TaskManagerPage::default());
+        if !self.is_task_manager_page() {
+            self.controls.tool = Some(super::Tool::TaskManager(TaskManagerPage::default()));
         }
         cx.notify();
     }
 
     pub(super) fn close_task_manager_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.controls.task_manager_page.take().is_some() {
+        if self.is_task_manager_page() {
+            self.controls.tool = None;
             window.focus(&self.focus, cx);
             cx.notify();
         }
@@ -499,7 +513,7 @@ impl Viewer {
 
     /// Asks for the next sample. Drawing the page calls it, so each sample needs a frame of the last.
     fn request_task_manager_sample(&mut self, cx: &mut Context<Self>) {
-        let Some(page) = self.controls.task_manager_page.as_mut() else {
+        let Some(super::Tool::TaskManager(page)) = &mut self.controls.tool else {
             return;
         };
         if !self.pane_visible || page.snapshot.is_waiting() {
@@ -513,18 +527,12 @@ impl Viewer {
             delay,
             None,
             cx,
-            |viewer| {
-                viewer
-                    .controls
-                    .task_manager_page
-                    .as_mut()
-                    .map(|p| &mut p.snapshot)
-            },
+            |viewer| viewer.task_manager_page_mut().map(|p| &mut p.snapshot),
             |viewer, _, cx| {
                 let self_info = (cx.entity_id(), viewer.task_manager_doc_info(cx));
                 let (descriptors, caches, report_context, files) =
                     collect_sampling_inputs(cx, Some(self_info));
-                let Some(page) = viewer.controls.task_manager_page.as_mut() else {
+                let Some(page) = viewer.task_manager_page_mut() else {
                     return crate::ui::kept::Stage::Cancel;
                 };
                 let sampler = std::mem::take(&mut page.sampler);
@@ -535,7 +543,7 @@ impl Viewer {
                 (sampler, report_context, snapshot)
             },
             |viewer, _, (sampler, report_context, snapshot), _| {
-                let page = viewer.controls.task_manager_page.as_mut()?;
+                let page = viewer.task_manager_page_mut()?;
                 page.sampler = sampler;
                 page.report_context = report_context;
                 #[cfg(test)]
@@ -564,7 +572,7 @@ impl Viewer {
                 true
             }
             "up" | "down" => {
-                let Some(page) = self.controls.task_manager_page.as_mut() else {
+                let Some(page) = self.task_manager_page_mut() else {
                     return false;
                 };
                 let Some(snapshot) = page.snapshot.shown() else {
@@ -645,7 +653,7 @@ impl Viewer {
                 } else {
                     strings.text("taskManager.nothingToFree").to_owned()
                 };
-                if let Some(page) = viewer.controls.task_manager_page.as_mut() {
+                if let Some(page) = viewer.task_manager_page_mut() {
                     page.notice = Some((msg, Instant::now()));
                 }
                 cx.notify();
@@ -656,7 +664,7 @@ impl Viewer {
 
     fn copy_task_manager_report(&mut self, window: &Window, cx: &mut Context<Self>) {
         let strings = cx.global::<Settings>().active.strings.clone();
-        let Some(page) = self.controls.task_manager_page.as_mut() else {
+        let Some(page) = self.task_manager_page_mut() else {
             return;
         };
         let Some(snapshot) = page.snapshot.shown() else {
@@ -702,9 +710,7 @@ impl Viewer {
             measured,
         ) = {
             let page = self
-                .controls
-                .task_manager_page
-                .as_mut()
+                .task_manager_page_mut()
                 .expect("task_manager_page present");
             let ordered = page
                 .snapshot
@@ -865,7 +871,7 @@ impl Viewer {
                     el.child(svg().path(icon).size(s(11.0)).text_color(theme.primary))
                 })
                 .on_click(cx.listener(move |viewer, _, _, cx| {
-                    if let Some(page) = viewer.controls.task_manager_page.as_mut()
+                    if let Some(page) = viewer.task_manager_page_mut()
                         && let Some(snap) = page.snapshot.shown()
                     {
                         page.sort.toggle_column(col, Instant::now(), &snap.rows);
@@ -979,7 +985,7 @@ impl Viewer {
             .flex()
             .flex_col()
             .on_hover(cx.listener(|viewer, hovered: &bool, _, cx| {
-                if let Some(page) = viewer.controls.task_manager_page.as_mut()
+                if let Some(page) = viewer.task_manager_page_mut()
                     && page.pointer_over_table != *hovered
                 {
                     page.pointer_over_table = *hovered;
@@ -1124,7 +1130,7 @@ impl Viewer {
                     })
                     .control_states(theme.raised, is_selected)
                     .on_click(cx.listener(move |viewer, _, _, cx| {
-                        if let Some(page) = viewer.controls.task_manager_page.as_mut() {
+                        if let Some(page) = viewer.task_manager_page_mut() {
                             page.selected_row = Some(select_id.clone());
                             cx.notify();
                         }
@@ -1681,7 +1687,7 @@ mod tests {
         let state = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
             viewer.read_with(cx, |v, _| {
-                let page = v.controls.task_manager_page.as_ref().unwrap();
+                let page = v.task_manager_page().unwrap();
                 (page.sample_ticks, page.snapshot.is_waiting())
             })
         };
@@ -1746,9 +1752,7 @@ mod tests {
 
         // Wait until the background sample lands.
         assert!(viewer.read_with(&cx, |v, _| {
-            v.controls
-                .task_manager_page
-                .as_ref()
+            v.task_manager_page()
                 .and_then(|page| page.snapshot.shown())
                 .is_some()
         }));

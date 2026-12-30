@@ -114,7 +114,7 @@ pub struct TabSeed {
     /// The drive of the file does not answer: nothing opens it before the reader asks for it.
     pub silent: Option<Silent>,
     /// The Settings, Combine or Task Manager page of a moved tab.
-    pub tool: Option<super::controls::ToolPage>,
+    pub tool: super::controls::ToolPage,
 }
 
 /// Unsaved work of this tab that the last start could not open. A later start brings it back into the
@@ -881,9 +881,7 @@ impl Viewer {
             }
             viewer.start_open(path, cx);
         } else {
-            if let Some(tool) = tool {
-                viewer.open_tool_page(tool, window, cx);
-            }
+            viewer.open_tool_page(tool, window, cx);
             viewer.tab.settled = true;
         }
         viewer
