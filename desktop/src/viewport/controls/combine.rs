@@ -3213,7 +3213,6 @@ mod tests {
                 "combinePdf.progressWriting",
                 "combinePdf.outputHint",
                 "combinePdf.discardPending",
-                "combinePdf.leaveWhileRunning",
                 "combinePdf.matchImagePageWidths",
                 "combinePdf.matchImagePageWidthsHint",
                 "dialogs.combineFiles",

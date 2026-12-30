@@ -19,8 +19,8 @@ use crate::{
     crash_report::Consent,
     field::{self, Field},
     shell::{
-        catalog::LANGUAGES,
-        commands::shortcut_reference,
+        catalog::{Command, LANGUAGES},
+        commands::{Action, Origin, shortcut_reference},
         settings::{PerformanceMode, PreferenceEdit, Settings, TabMemoryPolicy, ViewMode, ZOOMS},
         theme::{KeyboardControl, Theme},
     },
@@ -908,7 +908,6 @@ impl Viewer {
         let rail_item = |id: &'static str,
                          icon: &'static str,
                          label: String,
-                         disabled_reason: Option<String>,
                          badge: Option<usize>,
                          is_active: bool| {
             let icon_color = if is_active {
@@ -936,8 +935,7 @@ impl Viewer {
                 .absolute()
                 .inset_0()
             };
-            let disabled = disabled_reason.is_some();
-            let tip = disabled_reason.map_or_else(|| label.clone(), SharedString::from);
+            let tip = label.clone();
             div()
                 .id(id)
                 .role(Role::Button)
@@ -953,10 +951,7 @@ impl Viewer {
                 .rounded(px(tokens::CONTROL_RADIUS))
                 .text_size(px(tokens::TEXT_SIZE_UI * scale))
                 .font_weight(FontWeight::MEDIUM)
-                .when(
-                    !disabled && id != "start-rail-combine",
-                    crate::ui::navigation_cursor,
-                )
+                .when(id != "start-rail-combine", crate::ui::navigation_cursor)
                 .text_color(rail_item_fg)
                 .when(is_active, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .control_states(theme.bar.lifting(theme.text), is_active)
@@ -986,37 +981,29 @@ impl Viewer {
                         .text_color(theme.muted)
                         .child(count.to_string())
                 }))
-                .app_tooltip_when(tip, "", "", ui::TOOLTIP_DELAY, move || {
-                    disabled || clipped.get()
-                })
+                .app_tooltip_when(tip, "", "", ui::TOOLTIP_DELAY, move || clipped.get())
         };
 
-        let combine_busy = self.combine_busy();
-        let leave_tip = text(cx, "combinePdf.leaveWhileRunning");
         let recent_btn = rail_item(
             "start-rail-recent",
             "ph:clock",
             recent_label,
-            combine_busy.then(|| leave_tip.clone()),
             Some(recent_count),
             active == StartRailSection::Recent,
         )
-        .when(combine_busy, |b| {
-            b.opacity(tokens::OPACITY_DISABLED)
-                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-        })
-        .when(!combine_busy, |b| {
-            b.on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                viewer.close_settings_page(window, cx);
-                viewer.close_combine_page(window, cx);
-            }))
-        });
+        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+            if !viewer.takes_page() {
+                viewer.dispatch(Action::NewTab, Origin::Toolbar, None, window, cx);
+                return;
+            }
+            viewer.close_settings_page(window, cx);
+            viewer.close_combine_page(window, cx);
+        }));
 
         let combine_btn = rail_item(
             "start-rail-combine",
             "ph:stack-plus",
             combine_label,
-            None,
             None,
             active == StartRailSection::Combine,
         )
@@ -1028,20 +1015,18 @@ impl Viewer {
             "start-rail-settings",
             "ph:gear",
             settings_label,
-            combine_busy.then_some(leave_tip),
             None,
             active == StartRailSection::Settings,
         )
-        .when(combine_busy, |b| {
-            b.opacity(tokens::OPACITY_DISABLED)
-                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-        })
-        .when(!combine_busy, |b| {
-            b.on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                viewer.close_combine_page(window, cx);
-                viewer.open_settings_page(window, cx);
-            }))
-        });
+        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+            viewer.dispatch(
+                Action::Reader(Command::Settings),
+                Origin::Toolbar,
+                None,
+                window,
+                cx,
+            );
+        }));
 
         let rail = div()
             .id("start-rail")
