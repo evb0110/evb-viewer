@@ -146,8 +146,8 @@ pub enum RunEnd {
     /// Its output opened as a new document.
     Opened(Summary),
     Stopped,
-    /// The interface key of why, and what the engine said about it.
-    Failed(&'static str, Option<String>),
+    /// The reason and the affected page, when known.
+    Failed(&'static str, Option<u32>),
 }
 
 /// A cleanup run queued while detection is in flight (PR-S04).
@@ -1513,9 +1513,9 @@ impl Review {
     }
 
     /// Returns `(serial, key, detail)` if the recorded cleanup outcome is a failure.
-    pub fn ran_failure(&self) -> Option<(u64, &'static str, Option<&str>)> {
+    pub fn ran_failure(&self) -> Option<(u64, &'static str, Option<u32>)> {
         match &self.ran {
-            Some(RunEnd::Failed(key, detail)) => Some((self.ran_serial, *key, detail.as_deref())),
+            Some(RunEnd::Failed(key, detail)) => Some((self.ran_serial, *key, *detail)),
             _ => None,
         }
     }

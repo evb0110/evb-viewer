@@ -87,17 +87,12 @@ impl Request {
         let snapshot = match self.source.snapshot(stop) {
             Ok(snapshot) => snapshot,
             Err(_) if stop.stopped() => return Ok(Outcome::Cancelled),
-            Err(error) if error.code == "revision" => {
-                return Err(OutputNotice::diagnostic(
-                    strings.text("errors.export.documentChanged").to_owned(),
-                    error,
-                )
-                .with_receipt(strings.text("errors.save.documentChanged").to_owned()));
-            }
             Err(error) => {
-                let title = strings.text("errors.ocr.exportDocx");
-                let receipt = format!("{title} · {}", error.message);
-                return Err(OutputNotice::diagnostic(title.to_owned(), error).with_receipt(receipt));
+                return Err(OutputNotice::failed(
+                    error,
+                    "errors.ocr.exportDocx",
+                    strings,
+                ));
             }
         };
         let input = &snapshot.inputs[0];

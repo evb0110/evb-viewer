@@ -2944,6 +2944,9 @@ export default {
             invalidDjvu:
                 'Dieses DjVu-Dokument ist unvollständig oder beschädigt. Laden Sie das vollständige Dokument erneut herunter oder kopieren Sie es erneut.',
 
+            changed: 'Die Datei wurde außerhalb von EVB Viewer geändert. Öffnen Sie sie erneut.',
+            busy: 'Ein anderes Programm verwendet die Datei. Schließen Sie es und versuchen Sie es erneut.',
+            accessDenied: 'Das System hat den Zugriff auf die Datei verweigert.',
             openPermissionDenied: 'Das System hat den Zugriff auf „{name}“ verweigert.',
             openLimit: plural({
                 one: 'Sie haben {count} Datei ausgewählt. Das überschreitet das Limit von {limit} Dateien. Es wurde keine Datei geöffnet.',

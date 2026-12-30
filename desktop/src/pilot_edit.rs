@@ -4968,15 +4968,12 @@ pub(crate) fn scratch_error(error: std::io::Error) -> Error {
 /// the system gave.
 pub(crate) fn is_full_disk(message: &str) -> bool {
     use std::io::{Error, ErrorKind::*};
-    message
-        .rsplit_once("(os error ")
-        .and_then(|(_, number)| number.split_once(')')?.0.parse().ok())
-        .is_some_and(|number| {
-            matches!(
-                Error::from_raw_os_error(number).kind(),
-                StorageFull | QuotaExceeded
-            )
-        })
+    crate::application::online::os_error_code(message).is_some_and(|number| {
+        matches!(
+            Error::from_raw_os_error(number).kind(),
+            StorageFull | QuotaExceeded
+        )
+    })
 }
 
 /// Whether Undo brought this picture back after a Save had deleted it.

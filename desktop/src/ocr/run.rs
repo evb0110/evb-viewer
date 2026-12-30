@@ -391,15 +391,16 @@ pub fn start(
     Ok(handle)
 }
 
-/// An engine refusal or crash, as the reader sees it: its code and message, never a path.
-fn engine_outline(error: Option<engine::Error>) -> Outline {
-    Outline {
-        errors: error
-            .map(|error| format!("{}: {}", error.code, error.message))
-            .into_iter()
-            .collect(),
-        ..Outline::default()
-    }
+fn engine_failed(fallback: &str, error: Option<engine::Error>) -> Finish {
+    let code = error.as_ref().map(|error| {
+        crate::app_log::error(&format!("OCR failed: {error}"));
+        crate::shell::catalog::file_code(error)
+    });
+    failed(
+        code.filter(|code| crate::shell::catalog::file_key(code).is_some())
+            .unwrap_or(fallback),
+        Outline::default(),
+    )
 }
 
 fn pinned<'a>(
@@ -409,10 +410,8 @@ fn pinned<'a>(
     basis.pin(|| !handle.cancelled()).map_err(|error| {
         Box::new(if handle.cancelled() {
             Finish::Cancelled
-        } else if error.code == "temporary-disk-full" {
-            failed("temporary-disk-full", engine_outline(Some(error)))
         } else {
-            failed("start", engine_outline(Some(error)))
+            engine_failed("start", Some(error))
         })
     })
 }
@@ -466,10 +465,7 @@ fn recognize(
     let report = match preflight {
         Ok((_, report)) => report,
         Err(_) if handle.cancelled() => return Finish::Cancelled,
-        Err(Some(error)) if crate::pilot_edit::is_full_disk(&error.message) => {
-            return failed("disk-full", engine_outline(Some(error)));
-        }
-        Err(error) => return failed("start", engine_outline(error)),
+        Err(error) => return engine_failed("start", error),
     };
     let outline = Outline::from_report(&report);
     match report["outcome"].as_str() {
@@ -565,10 +561,7 @@ fn recognize(
         Ok((Some(pages), report)) => (pages, report),
         Ok((None, _)) => return failed("protocol", outline),
         Err(_) if handle.cancelled() || handle.recognition.stopped() => return Finish::Cancelled,
-        Err(Some(error)) if crate::pilot_edit::is_full_disk(&error.message) => {
-            return failed("disk-full", engine_outline(Some(error)));
-        }
-        Err(error) => return failed("engine", engine_outline(error)),
+        Err(error) => return engine_failed("engine", error),
     };
     if handle.cancelled() {
         return Finish::Cancelled;
@@ -589,7 +582,7 @@ fn recognize(
     }
     let finished = match finished_pages(&pages.path) {
         Ok(found) => found,
-        Err(error) => return failed("engine", engine_outline(Some(error.into()))),
+        Err(error) => return engine_failed("engine", Some(error.into())),
     };
     if stopped && finished.is_empty() {
         return Finish::Cancelled;
@@ -607,10 +600,7 @@ fn recognize(
             pages.keep();
             return match error {
                 None => Finish::Cancelled,
-                Some(error) if crate::pilot_edit::is_full_disk(&error.message) => {
-                    failed("disk-full", engine_outline(Some(error)))
-                }
-                error => failed("engine", engine_outline(error)),
+                error => engine_failed("engine", error),
             };
         }
     };
@@ -686,7 +676,7 @@ pub fn follow(
     let outline = outline.clone();
     let folder = candidate.pages.as_ref().ok_or(None)?;
     let mut read = finished_pages(&folder.path)
-        .map_err(|error| Box::new(failed("engine", engine_outline(Some(error.into())))))?;
+        .map_err(|error| Box::new(engine_failed("engine", Some(error.into()))))?;
     let mut finished = BTreeMap::new();
     let mut now = BTreeMap::new();
     let mut changed = Vec::new();
@@ -719,13 +709,7 @@ pub fn follow(
     ) {
         Ok(written) => written,
         Err(_) if handle.cancelled() => return Err(Some(Box::new(Finish::Cancelled))),
-        Err(Some(error)) if crate::pilot_edit::is_full_disk(&error.message) => {
-            return Err(Some(Box::new(failed(
-                "disk-full",
-                engine_outline(Some(error)),
-            ))));
-        }
-        Err(error) => return Err(Some(Box::new(failed("engine", engine_outline(error))))),
+        Err(error) => return Err(Some(Box::new(engine_failed("engine", error)))),
     };
     let output = output.ok_or(None)?;
     if validate(input, &output.path, &report, handle).is_none() {

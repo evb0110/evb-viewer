@@ -65,11 +65,12 @@ fn windows_cloud_code(_: i32) -> Option<&'static str> {
     None
 }
 
+#[cfg(test)]
 fn is_windows_cloud_error(code: i32) -> bool {
     windows_cloud_code(code) == Some("online-only")
 }
 
-fn os_error_code(message: &str) -> Option<i32> {
+pub(crate) fn os_error_code(message: &str) -> Option<i32> {
     message
         .rsplit_once("(os error ")
         .and_then(|(_, number)| number.split_once(')')?.0.parse().ok())
@@ -77,7 +78,8 @@ fn os_error_code(message: &str) -> Option<i32> {
 
 /// Whether an OS error text from a child process ends in a Windows cloud recall
 /// error code `(os error N)`.
-pub(crate) fn is_windows_cloud_error_message(message: &str) -> bool {
+#[cfg(test)]
+fn is_windows_cloud_error_message(message: &str) -> bool {
     os_error_code(message).is_some_and(is_windows_cloud_error)
 }
 
@@ -103,12 +105,6 @@ pub(crate) fn cloud_io_code(error: &io::Error) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-/// Whether `message` from an external process carries a platform cloud-provider
-/// recall error code.
-pub(crate) fn is_cloud_error_message(message: &str) -> bool {
-    cfg!(windows) && is_windows_cloud_error_message(message)
 }
 
 /// Checks whether `path` is marked online-only directly on the current thread without opening or

@@ -489,17 +489,19 @@ impl Export {
                 strings,
             ),
             Err(e) if stop.stopped() || e.code == "cancelled" => super::Outcome::Cancelled,
-            Err(e) => super::Outcome::Warning(super::OutputNotice::plain(if e.code == "omitted" {
-                strings
-                    .text(if layout.combine {
-                        "print.missingCombined"
-                    } else {
-                        "print.missing"
-                    })
-                    .replace("{page}", &e.message)
-            } else {
-                e.message
-            })),
+            Err(e) if e.code == "omitted" => {
+                let key = if layout.combine {
+                    "print.missingCombined"
+                } else {
+                    "print.missing"
+                };
+                super::Outcome::Warning(super::OutputNotice::plain(
+                    strings.text(key).replace("{page}", &e.message),
+                ))
+            }
+            Err(e) => {
+                super::Outcome::Warning(super::OutputNotice::failed(e, "print.planFailed", strings))
+            }
         }
     }
 }

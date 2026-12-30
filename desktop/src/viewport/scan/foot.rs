@@ -66,10 +66,15 @@ impl FailureToken {
         }
     }
 
-    fn message(self, strings: &Strings, detail: Option<&str>) -> String {
+    fn message(self, strings: &Strings, detail: Option<u32>) -> String {
         let reason = strings.text(self.key()).to_owned();
         match detail {
-            Some(detail) => format!("{reason} ({detail})"),
+            Some(page) => format!(
+                "{reason} ({})",
+                strings
+                    .text("scanCleanup.settings.tabs.page")
+                    .replace("{page}", &strings.format_uint(page.into()))
+            ),
             None => reason,
         }
     }
@@ -106,7 +111,7 @@ enum TopBarState {
     },
     CheckFailed,
     /// A cleanup was refused or failed: the exact failure instance shown to the user and any page detail.
-    Failed(FailureToken, Option<String>),
+    Failed(FailureToken, Option<u32>),
     Running {
         serial: u64,
         filled: f32,
@@ -913,9 +918,8 @@ impl Viewer {
                 )
             })
             .or_else(|| {
-                scan.ran_failure().map(|(serial, key, detail)| {
-                    (FailureToken::Run { serial, key }, detail.map(str::to_owned))
-                })
+                scan.ran_failure()
+                    .map(|(serial, key, detail)| (FailureToken::Run { serial, key }, detail))
             });
         if let Some((failure, detail)) = failed {
             TopBarState::Failed(failure, detail)
@@ -1171,7 +1175,7 @@ impl Viewer {
                 let (alert_id, error_text, failure_token) = match &state {
                     TopBarState::Failed(token, detail) => (
                         "scan-run-failed",
-                        token.message(&strings, detail.as_deref()),
+                        token.message(&strings, *detail),
                         Some(*token),
                     ),
                     TopBarState::CheckFailed => (
@@ -1440,7 +1444,7 @@ impl Viewer {
                                 "scan-run-failed",
                                 Voice::Alert,
                                 theme.error,
-                                token.message(&strings, detail.as_deref()),
+                                token.message(&strings, *detail),
                             ))
                             .child(
                                 div()

@@ -1034,8 +1034,7 @@ fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
         .unwrap();
         let finish = rx.recv_timeout(Duration::from_secs(20)).unwrap();
         if count == 1 {
-            assert!(matches!(finish, run::Finish::Failed { code, outline }
-                if code == "engine" && !outline.errors.is_empty()));
+            assert!(matches!(finish, run::Finish::Failed { code, .. } if code == "engine"));
         } else {
             assert!(matches!(finish, run::Finish::Cancelled));
         }

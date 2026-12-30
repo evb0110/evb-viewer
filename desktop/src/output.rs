@@ -135,7 +135,7 @@ use crate::{
     jobs::{self, Output, Spec, Stop},
     ocr::session::fill,
     pilot_edit::combine::Lost,
-    shell::catalog::Strings,
+    shell::catalog::{self, Strings},
 };
 use serde_json::{Value, json};
 pub use snapshot::{PreviewSource, Source};
@@ -322,12 +322,11 @@ pub enum Outcome {
     Warning(OutputNotice),
 }
 
-/// The localized output notice is distinct from diagnostics and the agent receipt.
+/// The window and the agent receive the same localized explanation.
 #[derive(Clone, Debug)]
 pub struct OutputNotice {
     pub line: String,
     pub detail: Option<String>,
-    receipt: Option<String>,
 }
 /// Refuses a file that took the chosen name after the chooser `closed`, while the worker still waited or its drive
 /// was slow. Nobody was asked whether to replace it.
@@ -350,30 +349,33 @@ impl OutputNotice {
     }
 
     fn plain(line: String) -> Self {
-        Self {
-            line,
-            detail: None,
-            receipt: None,
-        }
+        Self { line, detail: None }
     }
     pub(crate) fn diagnostic(line: String, detail: impl std::fmt::Display) -> Self {
         Self {
             line,
             detail: Some(detail.to_string()),
-            receipt: None,
         }
     }
-    fn with_receipt(mut self, receipt: String) -> Self {
-        self.receipt = Some(receipt);
-        self
+    pub(crate) fn preparation_key(error: Error, fallback: &'static str) -> &'static str {
+        crate::app_log::error(&format!("output preparation failed: {error}"));
+        match catalog::file_code(&error) {
+            "pages" => "export.invalidRange",
+            "revision" | "stale-revision" | "file-changed" => "errors.export.documentChanged",
+            code => catalog::file_key(code).unwrap_or(fallback),
+        }
+    }
+    fn failed(error: Error, fallback: &'static str, strings: &Strings) -> Self {
+        Self::plain(
+            strings
+                .text(Self::preparation_key(error, fallback))
+                .to_owned(),
+        )
     }
     pub fn diagnostic_text(&self) -> String {
         self.detail
             .as_ref()
             .map_or_else(|| self.line.clone(), |d| format!("{} · {d}", self.line))
-    }
-    pub fn receipt_text(&self) -> String {
-        self.receipt.clone().unwrap_or_else(|| self.line.clone())
     }
 }
 
@@ -549,27 +551,6 @@ impl Export {
             .map_err(|error| OutputNotice::selection_failure(path, error, strings))
     }
 
-    fn failed(&self, error: Error, strings: &Strings) -> OutputNotice {
-        let title = strings.text(match self.format {
-            Format::Pdf => "errors.djvu.convert",
-            Format::MultipageTiff => "errors.export.multiPageTiff",
-            _ => "errors.export.images",
-        });
-        let line = match error.code.as_str() {
-            "pages" => strings.text("export.invalidRange"),
-            "revision" => strings.text("errors.export.documentChanged"),
-            "online-only" => strings.text("errors.file.onlineOnly"),
-            _ if crate::application::online::is_cloud_error_message(&error.message) => {
-                strings.text("errors.file.onlineOnly")
-            }
-            _ => {
-                crate::shell::catalog::disk_full_key(&error).map_or(title, |key| strings.text(key))
-            }
-        };
-        let receipt = format!("{title} · {}", error.message);
-        OutputNotice::diagnostic(line.to_owned(), error).with_receipt(receipt)
-    }
-
     pub fn run(
         &self,
         source: Source,
@@ -625,7 +606,14 @@ impl Export {
         let (output, parts, notices) = match prepared {
             Ok(result) => result,
             Err(error) if stop.stopped() || error.code == "cancelled" => return Outcome::Cancelled,
-            Err(error) => return Outcome::Warning(self.failed(error, strings)),
+            Err(error) => {
+                let fallback = match format {
+                    Format::Pdf => "errors.djvu.convert",
+                    Format::MultipageTiff => "errors.export.multiPageTiff",
+                    _ => "errors.export.images",
+                };
+                return Outcome::Warning(OutputNotice::failed(error, fallback, strings));
+            }
         };
         let published = destination.publish(source.store.root(), &output.path, &parts, &|| {
             snapshot::check(stop)
@@ -729,19 +717,116 @@ fn failure_key(reason: &io::Error) -> &'static str {
         return "errors.export.alreadyRunning";
     }
     match crate::pilot_edit::write_error_code(reason) {
-        "online-only" => "errors.file.onlineOnly",
         "file-busy" => "errors.export.fileBusy",
         "permission-denied" => "errors.export.permissionDenied",
         "disk-full" if crate::store::fsio::folder_of(reason).is_some() => "errors.disk.appFull",
-        // An untagged refusal can come from either the recovery journal or the destination.
-        "disk-full" => "errors.disk.full",
-        _ => "errors.export.writeFailed",
+        code => catalog::file_key(code).unwrap_or("errors.export.writeFailed"),
     }
 }
 
 #[cfg(test)]
 mod failure_tests {
     use super::*;
+
+    #[test]
+    fn file_failures_use_the_same_words_across_areas() {
+        use crate::ocr::session::{Outcome, outcome};
+        let strings = Strings::new(catalog::language("de"));
+        let export = "errors.export.writeFailed";
+        for (code, common, opening, exporting) in [
+            ("disk-full", "errors.disk.full", None, None),
+            ("app-disk-full", "errors.disk.appFull", None, None),
+            (
+                "temporary-disk-full",
+                "errors.disk.temporaryFull",
+                None,
+                None,
+            ),
+            ("online-only", "errors.file.onlineOnly", None, None),
+            (
+                "online-only-part",
+                "errors.file.partDownloadFailed",
+                None,
+                None,
+            ),
+            ("file-busy", "errors.file.busy", None, None),
+            (
+                "permission-denied",
+                "errors.file.accessDenied",
+                Some("errors.file.openPermissionDenied"),
+                None,
+            ),
+            (
+                "revision",
+                "errors.file.changed",
+                Some("errors.file.changedWhileOpening"),
+                Some("errors.export.documentChanged"),
+            ),
+            (
+                "busy",
+                "errors.ocr.createSearchablePdf",
+                Some("errors.file.open"),
+                Some(export),
+            ),
+            (
+                "unknown",
+                "errors.ocr.createSearchablePdf",
+                Some("errors.file.open"),
+                Some(export),
+            ),
+        ] {
+            let (title, _, lines) = outcome(
+                &Outcome::Failed {
+                    code: format!("adopt:{code}"),
+                    outline: Default::default(),
+                },
+                &strings,
+            );
+            assert_eq!(title, strings.text(common), "OCR {code}");
+            assert!(lines.is_empty());
+            assert_eq!(
+                crate::application::open_error_key(code, None),
+                opening.unwrap_or(common),
+                "open {code}"
+            );
+            let notice =
+                OutputNotice::failed(Error::new(code, "ENGINE_SENTINEL"), export, &strings);
+            assert_eq!(
+                notice.diagnostic_text(),
+                strings.text(exporting.unwrap_or(common)),
+                "export {code}"
+            );
+        }
+        for (error, key) in [
+            (
+                Error::new(
+                    "io",
+                    if cfg!(windows) {
+                        "write (os error 112)"
+                    } else {
+                        "write (os error 28)"
+                    },
+                ),
+                "errors.disk.full",
+            ),
+            (
+                Error::new("io", "write")
+                    .with_reason(crate::engine::UserReason::AppDiskFull(Default::default())),
+                "errors.disk.appFull",
+            ),
+            (
+                Error::new("io", "write").with_reason(
+                    crate::engine::UserReason::TemporaryDiskFull(Default::default()),
+                ),
+                "errors.disk.temporaryFull",
+            ),
+        ] {
+            assert_eq!(
+                OutputNotice::failed(error, export, &strings).line,
+                strings.text(key)
+            );
+        }
+    }
 
     #[test]
     fn export_failure_classification_matches_save_for_busy_quota_readonly_and_temp_full() {
@@ -781,28 +866,6 @@ mod failure_tests {
             failure_key(&io::Error::from_raw_os_error(32)),
             "errors.export.fileBusy"
         );
-
-        let strings = Strings::default();
-        let export = Export {
-            format: Format::Png,
-            pages: vec![1],
-            conversion: Conversion::Original,
-            bookmarks: false,
-        };
-        #[cfg(unix)]
-        let enospc = io::Error::from_raw_os_error(28);
-        #[cfg(windows)]
-        let enospc = io::Error::from_raw_os_error(112);
-        let notice = export.failed(
-            Error::new("io", format!("write failed: {enospc}")),
-            &strings,
-        );
-        assert_eq!(notice.line, strings.text("errors.disk.full"));
-        let temp_notice =
-            export.failed(Error::new("temporary-disk-full", "scratch full"), &strings);
-        assert_eq!(temp_notice.line, strings.text("errors.disk.temporaryFull"));
-        let app_notice = export.failed(Error::new("app-disk-full", "store full"), &strings);
-        assert_eq!(app_notice.line, strings.text("errors.disk.appFull"));
     }
 
     #[test]
