@@ -595,7 +595,7 @@ pub mod double {
         }
 
         fn needs_ocr(&self, _: &TabView, _: &Cancel) -> Result<bool, String> {
-            Ok(false)
+            Err("OCR preflight unavailable".into())
         }
 
         fn read_pages(

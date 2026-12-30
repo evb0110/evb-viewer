@@ -668,7 +668,14 @@ impl Context<'_> {
             record_pages(&mut coverage, &mut unavailable, &texts);
             self.check_live()?;
         }
-        let recommendations = if total > 0 && self.workspace.needs_ocr(&tab, self.cancel)? {
+        let status = text_status(&coverage, None, &unavailable);
+        let missing = matches!(status["status"].as_str(), Some("none" | "partial"));
+        let recommendations = if total > 0
+            && self
+                .workspace
+                .needs_ocr(&tab, self.cancel)
+                .unwrap_or(missing)
+        {
             vec![
                 json!({"id": "ocr_all_pages", "title": "OCR pages without usable text",
                 "reason": "OCR can recover text from page images, even when a page already has a searchable stamp or label. Use missing-only to preserve usable text.",
@@ -680,7 +687,7 @@ impl Context<'_> {
         self.check_live()?;
         let mut response = json!({
             "tabId": tab.tab_id, "fileName": tab.file_name,
-            "textStatus": text_status(&coverage, None, &unavailable),
+            "textStatus": status,
             "recommendations": recommendations,
         });
         add_read_paths(&tab, &mut response);

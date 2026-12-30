@@ -1665,6 +1665,7 @@ fn unreadable_and_incomplete_pages_report_honest_search_and_read_status() {
     let inspected = tool(&cx, "evb_inspect_document_text", json!({}))["structuredContent"].clone();
     assert_eq!(inspected["textStatus"]["status"], "partial");
     assert_eq!(inspected["textStatus"]["incompleteText"], true);
+    assert_eq!(inspected["recommendations"][0]["id"], "ocr_all_pages");
     assert_eq!(
         inspected["textStatus"]["unavailableTextPageSample"],
         json!([1])
