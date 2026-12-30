@@ -838,6 +838,7 @@ export default {
         statusAuthenticated: 'Aangemeld',
         statusAuthenticatedWith: 'Aangemeld · {method}',
         statusAvailable: 'Beschikbaar',
+        statusUnchecked: 'Nog niet gecontroleerd',
         authCustomEndpoint: 'Aangepast API-eindpunt',
         addProvider: 'Provider toevoegen',
         addProviderDescription: 'Voeg een account toe of configureer een aangepaste Codex- of Claude-instantie.',
@@ -2135,6 +2136,9 @@ export default {
         writeNote: 'Notitie schrijven',
         saving: 'Opslaan…',
         deleteNote: 'Notitie verwijderen',
+        placeholder: 'Schrijf een notitie…',
+        emptyHint: 'Een lege notitie vervalt bij het sluiten.',
+        deleted: 'Notitie verwijderd',
         minimizeNote: 'Notitie minimaliseren',
     },
     mobile: {

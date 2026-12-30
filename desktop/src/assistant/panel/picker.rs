@@ -740,12 +740,8 @@ pub(super) fn render_picker_control(
         .selected_instance
         .as_ref()
         .and_then(|inst| runtime::choice_for(owner, &inst.id, cx).model);
-    let is_checking = snapshot.selected_instance.as_ref().is_some_and(|inst| {
-        matches!(
-            cx.global::<Assistant>().catalogs.get(&inst.id),
-            None | Some(Catalog::Checking)
-        )
-    });
+    let selected = snapshot.selected_instance.as_ref();
+    let is_checking = selected.is_some_and(|inst| !cx.global::<Assistant>().is_checked(inst));
 
     // While checking with no resolved/saved model yet, show icon-only (matching Stable).
     let model_label = snapshot

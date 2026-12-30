@@ -2606,11 +2606,14 @@ impl Viewer {
                 }
             };
             let (id, title) = match notice.pages {
-                Some((key, count)) => (
+                Some(count) => (
                     "page-op",
-                    cx.global::<Settings>().active.strings.count(key, count),
+                    cx.global::<Settings>()
+                        .active
+                        .strings
+                        .count(notice.key, count),
                 ),
-                None => ("annotation-removed", text(cx, "annotations.removed")),
+                None => ("annotation-removed", text(cx, notice.key)),
             };
             let dismiss = weak.clone();
             let expire = weak.clone();
@@ -4064,7 +4067,7 @@ impl Viewer {
     /// Rendered beneath modal dialogs so opening a dialog never blanks the page behind its scrim.
     pub(in crate::viewport) fn page_surface(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let settings = cx.global::<Settings>();

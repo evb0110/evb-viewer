@@ -839,6 +839,7 @@ export default {
         statusAuthenticated: 'Autenticado',
         statusAuthenticatedWith: 'Autenticado · {method}',
         statusAvailable: 'Disponível',
+        statusUnchecked: 'Ainda não verificado',
         authCustomEndpoint: 'Endpoint de API personalizado',
         addProvider: 'Adicionar provedor',
         addProviderDescription: 'Adicione uma conta ou configure uma instância personalizada de Codex ou Claude.',
@@ -2132,6 +2133,9 @@ export default {
         writeNote: 'Escrever uma nota',
         saving: 'Salvando…',
         deleteNote: 'Excluir nota',
+        placeholder: 'Escreva uma nota…',
+        emptyHint: 'Uma nota vazia é descartada ao fechar.',
+        deleted: 'Nota excluída',
         minimizeNote: 'Minimizar nota',
     },
     mobile: {

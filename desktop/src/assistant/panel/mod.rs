@@ -503,6 +503,9 @@ fn mount_with_state(
         ),
         _ => return None,
     };
+    let assistant = cx.global::<Assistant>();
+    let first_found = candidates.first().is_some_and(|i| assistant.is_found(i));
+    let empty = composer::empty_message(assistant.panels.get(&owner)?.field.read(cx));
     let extra: Vec<(String, gpui::FocusHandle)> = missing_ids
         .into_iter()
         .map(|id| (id, cx.focus_handle().tab_stop(true)))
@@ -519,7 +522,11 @@ fn mount_with_state(
                 .any(|(id, fh)| !live(id) && fh.is_focused(window));
             p.chooser_focus.retain(|id, _| live(id));
             p.chooser_focus.extend(extra);
-            let want = std::mem::take(&mut p.focus_chooser);
+            // The wish waits for the check, but never takes the keyboard from a reader at work.
+            p.focus_chooser &=
+                composer_focus.is_focused(window) && (p.pending_send.is_some() || empty);
+            let want = p.focus_chooser && first_found;
+            p.focus_chooser &= !want;
             if focused_gone {
                 Some(composer_focus)
             } else if want {

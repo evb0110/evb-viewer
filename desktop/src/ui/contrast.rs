@@ -396,13 +396,11 @@ pub(crate) mod tests {
                         ("hover", note.button_states.hover),
                         ("pressed", note.button_states.pressed),
                     ] {
-                        for (kind, fg) in [("button", note.button_fg), ("delete", note.delete_fg)] {
-                            let c = ratio(hex(fg), hex(fill));
-                            assert!(
-                                c >= 4.5,
-                                "{kind} {state} contrast {c:.2} < 4.5 in {colors:x?}"
-                            );
-                        }
+                        let c = ratio(hex(note.button_fg), hex(fill));
+                        assert!(
+                            c >= 4.5,
+                            "button {state} contrast {c:.2} < 4.5 in {colors:x?}"
+                        );
                     }
                     // Pin edges, dashed connectors, and card outer edge stay >= 3.0 on white/cream paper.
                     let blend = |fg: Hsla, bg: u32| {

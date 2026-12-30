@@ -203,7 +203,7 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'push' },
         inputs: DESKTOP_NATIVE_INPUTS,
         platform: 'linux-x64',
-        reason: 'Four time-balanced parallel Linux test shards plus the parallel full layout-matrix lane from the single build',
+        reason: 'Five parallel Linux test shards, balanced by measured times, from the single build',
     },
     {
         id: 'desktop_native_linux_roundtrip',

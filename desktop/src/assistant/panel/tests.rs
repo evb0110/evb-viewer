@@ -7,8 +7,102 @@ use super::{
     timeline::{busy_status_text, copy_transcript_text, render_markdown},
     *,
 };
-use crate::assistant::{chat::Status, models, runtime::CopiedTarget};
+use crate::assistant::{
+    chat::Status,
+    models,
+    providers::{Driver, Instance},
+    runtime::CopiedTarget,
+};
 use gpui::{EntityInputHandler, FocusHandle};
+
+fn plain_options() -> crate::viewport::Options {
+    crate::viewport::Options {
+        pilot: false,
+        file: None,
+        tile: 512,
+        log: None,
+        cycles: None,
+        script: Vec::new(),
+        pause: std::time::Duration::ZERO,
+        edits: None,
+        memory: None,
+    }
+}
+
+fn tab_of(tab: &str, document: Option<u64>) -> DocumentTab {
+    DocumentTab {
+        tab: tab.into(),
+        document,
+    }
+}
+
+/// An enabled provider with nothing else set.
+fn provider(id: &str, driver: Driver, name: &str) -> Instance {
+    Instance {
+        id: id.into(),
+        driver,
+        display_name: name.into(),
+        accent_color: None,
+        enabled: true,
+        binary_path: None,
+        home_path: None,
+        shadow_home_path: None,
+        launch_args: None,
+        launch_args_secret: false,
+        launch_args_blob: false,
+        environment: Vec::new(),
+        custom_models: Vec::new(),
+        hidden_models: Vec::new(),
+        customized: true,
+    }
+}
+
+fn small_png() -> Vec<u8> {
+    let mut png = Vec::new();
+    image::RgbImage::new(2, 2)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    png
+}
+
+fn copy_picture(cx: &mut gpui::App) {
+    let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, small_png());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&picture));
+}
+
+fn blank_tab(
+    options: crate::viewport::Options,
+    tab: &str,
+    window: &mut Window,
+    cx: &mut Context<Viewer>,
+) -> Viewer {
+    let seed = crate::viewport::TabSeed {
+        tab_id: Some(tab.into()),
+        ..Default::default()
+    };
+    Viewer::tab(options, seed, window, cx)
+}
+
+fn field_of<'a>(owner: &DocumentTab, cx: &'a gpui::App) -> &'a Field {
+    cx.global::<Assistant>().panels[owner].field.read(cx)
+}
+
+/// The panel of one tab at the right edge of a window.
+struct PanelHost {
+    viewer: Entity<Viewer>,
+    tab: &'static str,
+}
+
+impl gpui::Render for PanelHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mounted = mount(Some(self.tab.into()), Some(self.viewer.clone()), window, cx);
+        div()
+            .size_full()
+            .flex()
+            .justify_end()
+            .children(mounted.map(|(element, _)| element))
+    }
+}
 
 #[gpui::test]
 fn unsent_text_belongs_to_one_view_of_one_document(cx: &mut gpui::TestAppContext) {
@@ -18,10 +112,7 @@ fn unsent_text_belongs_to_one_view_of_one_document(cx: &mut gpui::TestAppContext
     });
     let (_, cx) = cx.add_window_view(|_, cx| Field::probe(cx));
     cx.update(|window, cx| {
-        let owner = DocumentTab {
-            tab: "a".into(),
-            document: Some(17),
-        };
+        let owner = tab_of("a", Some(17));
         ensure(&owner, cx);
         set_open(&owner, None, true, window, cx);
         let field = cx.global::<Assistant>().panels[&owner].field.clone();
@@ -59,16 +150,10 @@ fn a_pasted_image_attaches_and_is_removed_before_sending(cx: &mut gpui::TestAppC
     });
     let (_, cx) = cx.add_window_view(|_, cx| Field::probe(cx));
     cx.update(|window, cx| {
-        let owner = DocumentTab {
-            tab: "a".into(),
-            document: Some(17),
-        };
+        let owner = tab_of("a", Some(17));
         ensure(&owner, cx);
         set_open(&owner, None, true, window, cx);
-        let mut png = Vec::new();
-        image::RgbImage::new(2, 2)
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
+        let png = small_png();
         let clip = |bytes: Vec<u8>, format| {
             gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format, bytes))
         };
@@ -189,10 +274,7 @@ fn presets_leave_document_unsaved_and_do_both_runs_numbering_then_bookmarks() {
 
 #[gpui::test]
 fn assistant_markdown_renders_via_ui_markdown_wrapper(cx: &mut gpui::TestAppContext) {
-    let owner = DocumentTab {
-        tab: "tab-md".into(),
-        document: Some(1),
-    };
+    let owner = tab_of("tab-md", Some(1));
     cx.update(|cx| {
         cx.set_global(Settings::load(None));
         crate::ui::install(cx);
@@ -225,10 +307,7 @@ fn assistant_markdown_renders_via_ui_markdown_wrapper(cx: &mut gpui::TestAppCont
 #[gpui::test]
 fn choosing_a_provider_in_one_tab_leaves_the_other_tabs_alone(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let tab = |name: &str, document| DocumentTab {
-        tab: name.into(),
-        document: Some(document),
-    };
+    let tab = |name: &str, document| tab_of(name, Some(document));
     let (a, b, later) = (tab("tab-a", 1), tab("tab-b", 2), tab("tab-c", 3));
     cx.update(|cx| {
         cx.set_global(Settings::load(None));
@@ -260,14 +339,8 @@ fn choosing_a_provider_in_one_tab_leaves_the_other_tabs_alone(cx: &mut gpui::Tes
 fn per_tab_model_choice_and_favorites_persist_across_reload(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path().to_path_buf();
-    let tab_a = DocumentTab {
-        tab: "tab-a".into(),
-        document: Some(1),
-    };
-    let tab_b = DocumentTab {
-        tab: "tab-b".into(),
-        document: Some(2),
-    };
+    let tab_a = tab_of("tab-a", Some(1));
+    let tab_b = tab_of("tab-b", Some(2));
     cx.update(|cx| {
         cx.set_global(Settings::load(None));
         runtime::install_with(Some(profile.clone()), false, Vec::new(), cx);
@@ -329,10 +402,7 @@ fn damaged_assistant_preferences_are_not_overwritten_on_favorite_toggle(
     std::fs::create_dir_all(prefs_path.parent().unwrap()).unwrap();
     let original = b"{damaged assistant preferences";
     std::fs::write(&prefs_path, original).unwrap();
-    let tab = DocumentTab {
-        tab: "tab-damaged".into(),
-        document: Some(10),
-    };
+    let tab = tab_of("tab-damaged", Some(10));
     cx.update(|cx| {
         cx.set_global(Settings::load(None));
         runtime::install_with(Some(profile.clone()), false, Vec::new(), cx);
@@ -364,10 +434,7 @@ fn newer_version_assistant_preferences_are_not_overwritten_on_favorite_toggle(
     std::fs::create_dir_all(prefs_path.parent().unwrap()).unwrap();
     let original = br#"{"version":2,"choices":{},"favorites":{"codex":["future-model"]}}"#;
     std::fs::write(&prefs_path, original).unwrap();
-    let tab = DocumentTab {
-        tab: "tab-newer".into(),
-        document: Some(11),
-    };
+    let tab = tab_of("tab-newer", Some(11));
     cx.update(|cx| {
         cx.set_global(Settings::load(None));
         runtime::install_with(Some(profile.clone()), false, Vec::new(), cx);
@@ -399,10 +466,7 @@ fn unreadable_assistant_preferences_are_not_overwritten_on_favorite_toggle(
     let original = br#"{"version":1,"choices":{},"favorites":{"codex":["saved-model"]}}"#;
     std::fs::write(&prefs_path, original).unwrap();
     std::fs::set_permissions(&prefs_path, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let tab = DocumentTab {
-        tab: "tab-unreadable".into(),
-        document: Some(12),
-    };
+    let tab = tab_of("tab-unreadable", Some(12));
     cx.update(|cx| {
         cx.set_global(Settings::load(None));
         runtime::install_with(Some(profile.clone()), false, Vec::new(), cx);
@@ -424,10 +488,7 @@ fn unreadable_assistant_preferences_are_not_overwritten_on_favorite_toggle(
 
 #[gpui::test]
 fn copy_message_writes_transcript_text_to_clipboard(cx: &mut gpui::TestAppContext) {
-    let tab = DocumentTab {
-        tab: "tab-copy".into(),
-        document: Some(3),
-    };
+    let tab = tab_of("tab-copy", Some(3));
     cx.update(|cx| {
         cx.set_global(Settings::load(None));
         runtime::install_with(None, false, Vec::new(), cx);
@@ -478,17 +539,7 @@ fn stopping_status_uses_ongoing_copy_instead_of_past_tense_interrupted(
 #[gpui::test]
 fn composer_width_tracks_saved_and_resized_panel_width(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let options = crate::viewport::Options {
-        pilot: false,
-        file: None,
-        tile: 512,
-        log: None,
-        cycles: None,
-        script: Vec::new(),
-        pause: std::time::Duration::ZERO,
-        edits: None,
-        memory: None,
-    };
+    let options = plain_options();
     let viewer_options = options.clone();
     cx.update(|cx| {
         cx.set_global(Settings::load(None));
@@ -501,66 +552,27 @@ fn composer_width_tracks_saved_and_resized_panel_width(cx: &mut gpui::TestAppCon
         assert!(runtime::enabled(cx));
     });
 
-    struct MountHost {
-        viewer: Entity<Viewer>,
-    }
-    impl gpui::Render for MountHost {
-        fn render(
-            &mut self,
-            window: &mut gpui::Window,
-            cx: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            let mounted = mount(
-                Some("tab-resize".into()),
-                Some(self.viewer.clone()),
-                window,
-                cx,
-            );
-            div()
-                .size_full()
-                .flex()
-                .justify_end()
-                .children(mounted.map(|(element, _)| element))
-        }
-    }
-
     let (_, visual) = cx.add_window_view(move |window, cx| {
-        let viewer = cx.new(|cx| {
-            Viewer::tab(
-                viewer_options,
-                crate::viewport::TabSeed {
-                    tab_id: Some("tab-resize".into()),
-                    ..Default::default()
-                },
-                window,
-                cx,
-            )
-        });
-        MountHost { viewer }
+        let viewer = cx.new(|cx| blank_tab(viewer_options, "tab-resize", window, cx));
+        PanelHost {
+            viewer,
+            tab: "tab-resize",
+        }
     });
 
-    let owner = DocumentTab {
-        tab: "tab-resize".into(),
-        document: None,
-    };
+    let owner = tab_of("tab-resize", None);
     visual.update(|window, cx| {
         ensure(&owner, cx);
         // Created at the saved 520 px width instead of hardcoded 384 px.
         assert_eq!(
-            cx.global::<Assistant>().panels[&owner]
-                .field
-                .read(cx)
-                .layout_width(),
+            field_of(&owner, cx).layout_width(),
             composer_field_width(520.0)
         );
 
         set_open(&owner, None, true, window, cx);
         window.draw(cx).clear(cx);
         assert_eq!(
-            cx.global::<Assistant>().panels[&owner]
-                .field
-                .read(cx)
-                .layout_width(),
+            field_of(&owner, cx).layout_width(),
             composer_field_width(520.0)
         );
 
@@ -568,10 +580,7 @@ fn composer_width_tracks_saved_and_resized_panel_width(cx: &mut gpui::TestAppCon
         Settings::set_preference(PreferenceEdit::AssistantWidth(ASSISTANT_WIDTH_MIN), cx);
         window.draw(cx).clear(cx);
         assert_eq!(
-            cx.global::<Assistant>().panels[&owner]
-                .field
-                .read(cx)
-                .layout_width(),
+            field_of(&owner, cx).layout_width(),
             composer_field_width(ASSISTANT_WIDTH_MIN as f32)
         );
 
@@ -579,10 +588,7 @@ fn composer_width_tracks_saved_and_resized_panel_width(cx: &mut gpui::TestAppCon
         Settings::set_preference(PreferenceEdit::AssistantWidth(ASSISTANT_WIDTH_MAX), cx);
         window.draw(cx).clear(cx);
         assert_eq!(
-            cx.global::<Assistant>().panels[&owner]
-                .field
-                .read(cx)
-                .layout_width(),
+            field_of(&owner, cx).layout_width(),
             composer_field_width(*width_limits(window).end())
         );
 
@@ -608,17 +614,7 @@ fn closed_panel_mounts_no_strip_and_toggle_updates_open_state_and_focus(
     cx: &mut gpui::TestAppContext,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let options = crate::viewport::Options {
-        pilot: false,
-        file: None,
-        tile: 512,
-        log: None,
-        cycles: None,
-        script: Vec::new(),
-        pause: std::time::Duration::ZERO,
-        edits: None,
-        memory: None,
-    };
+    let options = plain_options();
     let viewer_options = options.clone();
     cx.update(|cx| {
         cx.set_global(Settings::load(None));
@@ -656,17 +652,7 @@ fn closed_panel_mounts_no_strip_and_toggle_updates_open_state_and_focus(
     }
 
     let (host, visual) = cx.add_window_view(move |window, cx| {
-        let viewer = cx.new(|cx| {
-            Viewer::tab(
-                viewer_options,
-                crate::viewport::TabSeed {
-                    tab_id: Some("tab-no-strip".into()),
-                    ..Default::default()
-                },
-                window,
-                cx,
-            )
-        });
+        let viewer = cx.new(|cx| blank_tab(viewer_options, "tab-no-strip", window, cx));
         ToggleHost {
             viewer,
             last_mounted_width: None,
@@ -797,7 +783,6 @@ fn control_focus_ring_does_not_shift_bounds(cx: &mut gpui::TestAppContext) {
 #[test]
 fn provider_initials_and_badge_match_stable() {
     use super::provider_icon::{icon_path, instance_badge, instance_initials};
-    use crate::assistant::providers::{Driver, Instance};
     use gpui::AssetSource;
 
     for driver in Driver::ALL {
@@ -816,21 +801,8 @@ fn provider_initials_and_badge_match_stable() {
     assert_eq!(instance_initials("~/personal"), "PE");
 
     let mk = |id: &str, driver: Driver, name: &str, enabled: bool| Instance {
-        id: id.into(),
-        driver,
-        display_name: name.into(),
-        accent_color: None,
         enabled,
-        binary_path: None,
-        home_path: None,
-        shadow_home_path: None,
-        launch_args: None,
-        launch_args_secret: false,
-        launch_args_blob: false,
-        environment: Vec::new(),
-        custom_models: Vec::new(),
-        hidden_models: Vec::new(),
-        customized: true,
+        ..provider(id, driver, name)
     };
     let single = vec![
         mk("codex", Driver::Codex, "Codex", true),
@@ -852,25 +824,7 @@ fn model_search_ranking_and_jump_shortcuts_match_stable() {
     use super::picker::{
         PickerItem, model_jump_index, model_jump_label, model_picker_key, rank_model_search,
     };
-    use crate::assistant::providers::{Driver, Instance};
-
-    let mk_inst = |id: &str, driver: Driver, name: &str| Instance {
-        id: id.into(),
-        driver,
-        display_name: name.into(),
-        accent_color: None,
-        enabled: true,
-        binary_path: None,
-        home_path: None,
-        shadow_home_path: None,
-        launch_args: None,
-        launch_args_secret: false,
-        launch_args_blob: false,
-        environment: Vec::new(),
-        custom_models: Vec::new(),
-        hidden_models: Vec::new(),
-        customized: true,
-    };
+    let mk_inst = |id: &str, driver: Driver, name: &str| provider(id, driver, name);
     let codex = mk_inst("codex", Driver::Codex, "Codex");
     let claude = mk_inst("claude", Driver::Claude, "Claude");
     let items = vec![
@@ -994,23 +948,10 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
         composer::{close_image_preview, open_image_preview, step_image_preview},
         picker::{close_picker, open_picker, pick_model},
     };
-    use crate::assistant::{
-        providers::{Driver, Instance},
-        runtime::Catalog,
-    };
+    use crate::assistant::{providers::Driver, runtime::Catalog};
 
     let dir = tempfile::tempdir().unwrap();
-    let options = crate::viewport::Options {
-        pilot: false,
-        file: None,
-        tile: 512,
-        log: None,
-        cycles: None,
-        script: Vec::new(),
-        pause: std::time::Duration::ZERO,
-        edits: None,
-        memory: None,
-    };
+    let options = plain_options();
     let viewer_options = options.clone();
     cx.update(|cx| {
         cx.set_global(Settings::load(None));
@@ -1021,40 +962,8 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
         runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
         let assistant = cx.global_mut::<Assistant>();
         assistant.instances = Some(vec![
-            Instance {
-                id: "codex".into(),
-                driver: Driver::Codex,
-                display_name: "Codex".into(),
-                accent_color: None,
-                enabled: true,
-                binary_path: None,
-                home_path: None,
-                shadow_home_path: None,
-                launch_args: None,
-                launch_args_secret: false,
-                launch_args_blob: false,
-                environment: Vec::new(),
-                custom_models: Vec::new(),
-                hidden_models: Vec::new(),
-                customized: true,
-            },
-            Instance {
-                id: "claude".into(),
-                driver: Driver::Claude,
-                display_name: "Claude".into(),
-                accent_color: None,
-                enabled: true,
-                binary_path: None,
-                home_path: None,
-                shadow_home_path: None,
-                launch_args: None,
-                launch_args_secret: false,
-                launch_args_blob: false,
-                environment: Vec::new(),
-                custom_models: Vec::new(),
-                hidden_models: Vec::new(),
-                customized: true,
-            },
+            provider("codex", Driver::Codex, "Codex"),
+            provider("claude", Driver::Claude, "Claude"),
         ]);
         assistant.selected = Some("codex".into());
         assistant.catalogs.insert(
@@ -1111,48 +1020,15 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
         );
     });
 
-    struct PickerHost {
-        viewer: Entity<Viewer>,
-    }
-    impl gpui::Render for PickerHost {
-        fn render(
-            &mut self,
-            window: &mut gpui::Window,
-            cx: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            let mounted = mount(
-                Some("tab-picker".into()),
-                Some(self.viewer.clone()),
-                window,
-                cx,
-            );
-            div()
-                .size_full()
-                .flex()
-                .justify_end()
-                .when_some(mounted, |d, (el, _)| d.child(el))
-        }
-    }
-
     let (_, visual) = cx.add_window_view(move |window, cx| {
-        let viewer = cx.new(|cx| {
-            Viewer::tab(
-                viewer_options,
-                crate::viewport::TabSeed {
-                    tab_id: Some("tab-picker".into()),
-                    ..Default::default()
-                },
-                window,
-                cx,
-            )
-        });
-        PickerHost { viewer }
+        let viewer = cx.new(|cx| blank_tab(viewer_options, "tab-picker", window, cx));
+        PanelHost {
+            viewer,
+            tab: "tab-picker",
+        }
     });
 
-    let owner = DocumentTab {
-        tab: "tab-picker".into(),
-        document: None,
-    };
+    let owner = tab_of("tab-picker", None);
 
     visual.update(|window, cx| {
         ensure(&owner, cx);
@@ -1197,10 +1073,7 @@ fn model_picker_popover_and_image_lightbox_work_with_shared_controls(
         );
 
         // Image lightbox opens, steps circularly across multiple attachments, and closes cleanly.
-        let mut png = Vec::new();
-        image::RgbImage::new(2, 2)
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
+        let png = small_png();
         let clip =
             gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Png, png));
         cx.write_to_clipboard(clip.clone());
@@ -1325,7 +1198,7 @@ fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext)
     use super::header::{dismiss_banner, render_provider_banner};
     use crate::assistant::{
         providers::{
-            Driver, Instance,
+            Driver,
             account::{Auth, Status as AccountStatus},
         },
         runtime::Catalog,
@@ -1336,30 +1209,11 @@ fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext)
         crate::ui::install(cx);
         runtime::install_with(None, false, Vec::new(), cx);
         let assistant = cx.global_mut::<Assistant>();
-        assistant.instances = Some(vec![Instance {
-            id: "codex".into(),
-            driver: Driver::Codex,
-            display_name: "Codex".into(),
-            accent_color: None,
-            enabled: true,
-            binary_path: None,
-            home_path: None,
-            shadow_home_path: None,
-            launch_args: None,
-            launch_args_secret: false,
-            launch_args_blob: false,
-            environment: Vec::new(),
-            custom_models: Vec::new(),
-            hidden_models: Vec::new(),
-            customized: true,
-        }]);
+        assistant.instances = Some(vec![provider("codex", Driver::Codex, "Codex")]);
         assistant.selected = Some("codex".into());
     });
 
-    let owner = DocumentTab {
-        tab: "tab-banner".into(),
-        document: Some(1),
-    };
+    let owner = tab_of("tab-banner", Some(1));
     cx.update(|cx| {
         ensure(&owner, cx);
         let theme = Theme::new(false);
@@ -1489,17 +1343,7 @@ fn send_and_preset_wait_for_hidden_check_then_deliver_or_show_failure_and_retry(
         rotation: 0,
         user_unit: 1.,
     };
-    let options = crate::viewport::Options {
-        pilot: false,
-        file: None,
-        tile: 512,
-        log: None,
-        cycles: None,
-        script: Vec::new(),
-        pause: std::time::Duration::ZERO,
-        edits: None,
-        memory: None,
-    };
+    let options = plain_options();
     let viewer_options = options.clone();
     cx.update(|cx| {
         crate::field::install(cx);
@@ -1717,10 +1561,7 @@ fn send_and_preset_wait_for_hidden_check_then_deliver_or_show_failure_and_retry(
 fn start_screen_presets_wrap_at_320_in_german_and_expose_do_both_accessible_name(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::assistant::{
-        providers::{Driver, Instance},
-        runtime::Catalog,
-    };
+    use crate::assistant::{providers::Driver, runtime::Catalog};
 
     let dir = tempfile::tempdir().unwrap();
     let pdf_path = dir.path().join("book.pdf");
@@ -1730,17 +1571,7 @@ fn start_screen_presets_wrap_at_320_in_german_and_expose_do_both_accessible_name
         rotation: 0,
         user_unit: 1.,
     };
-    let options = crate::viewport::Options {
-        pilot: false,
-        file: None,
-        tile: 512,
-        log: None,
-        cycles: None,
-        script: Vec::new(),
-        pause: std::time::Duration::ZERO,
-        edits: None,
-        memory: None,
-    };
+    let options = plain_options();
     let viewer_options = options.clone();
     cx.update(|cx| {
         crate::field::install(cx);
@@ -1756,23 +1587,7 @@ fn start_screen_presets_wrap_at_320_in_german_and_expose_do_both_accessible_name
         Settings::set_preference(PreferenceEdit::Locale(de), cx);
         runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
         let assistant = cx.global_mut::<Assistant>();
-        assistant.instances = Some(vec![Instance {
-            id: "codex".into(),
-            driver: Driver::Codex,
-            display_name: "Codex".into(),
-            accent_color: None,
-            enabled: true,
-            binary_path: None,
-            home_path: None,
-            shadow_home_path: None,
-            launch_args: None,
-            launch_args_secret: false,
-            launch_args_blob: false,
-            environment: Vec::new(),
-            custom_models: Vec::new(),
-            hidden_models: Vec::new(),
-            customized: true,
-        }]);
+        assistant.instances = Some(vec![provider("codex", Driver::Codex, "Codex")]);
         assistant.selected = Some("codex".into());
         assistant
             .catalogs
@@ -1784,23 +1599,6 @@ fn start_screen_presets_wrap_at_320_in_german_and_expose_do_both_accessible_name
             .readers
             .inert_pdf(pdf_path.clone(), page)
     });
-    struct StartHost {
-        viewer: Entity<Viewer>,
-    }
-    impl gpui::Render for StartHost {
-        fn render(
-            &mut self,
-            window: &mut Window,
-            cx: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            let mounted = mount(Some("tab-de".into()), Some(self.viewer.clone()), window, cx);
-            div()
-                .size_full()
-                .flex()
-                .justify_end()
-                .children(mounted.map(|(el, _)| el))
-        }
-    }
     let (host, visual) = cx.add_window_view(move |window, cx| {
         let seed = crate::viewport::TabSeed {
             tab_id: Some("tab-de".into()),
@@ -1808,7 +1606,10 @@ fn start_screen_presets_wrap_at_320_in_german_and_expose_do_both_accessible_name
             ..Default::default()
         };
         let viewer = cx.new(|cx| Viewer::tab(viewer_options, seed, window, cx));
-        StartHost { viewer }
+        PanelHost {
+            viewer,
+            tab: "tab-de",
+        }
     });
     visual.simulate_resize(gpui::size(px(1000.), px(700.)));
     visual.simulate_accessibility_activation();
@@ -1857,10 +1658,7 @@ fn start_screen_presets_wrap_at_320_in_german_and_expose_do_both_accessible_name
 
 /// One start of the app on `profile`, with a tab of a new window.
 fn start(profile: &std::path::Path, cx: &mut gpui::TestAppContext) -> DocumentTab {
-    let owner = DocumentTab {
-        tab: "tab".into(),
-        document: Some(1),
-    };
+    let owner = tab_of("tab", Some(1));
     cx.update(|cx| {
         cx.set_global(Settings::load(None));
         crate::ui::install(cx);
@@ -1934,10 +1732,7 @@ fn without_a_known_choice_the_user_is_asked(cx: &mut gpui::TestAppContext) {
     let owner = start(dir.path(), cx);
     assert_eq!(receiver(&owner, cx), Err(ASKED.into()));
     // A tab of another window takes the first answer too.
-    let other = DocumentTab {
-        tab: "other window".into(),
-        document: Some(2),
-    };
+    let other = tab_of("other window", Some(2));
     cx.update(|cx| {
         ensure(&other, cx);
         runtime::select_instance(&owner, "claude".into(), cx);
@@ -2016,10 +1811,7 @@ fn another_account_under_a_removed_id_is_not_the_chosen_one(cx: &mut gpui::TestA
     for by_itself in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let owner = start(dir.path(), cx);
-        let other = DocumentTab {
-            tab: "other".into(),
-            document: Some(2),
-        };
+        let other = tab_of("other", Some(2));
         add_work_account(cx);
         cx.update(|cx| ensure(&other, cx));
         if by_itself {
@@ -2046,10 +1838,7 @@ fn another_account_under_a_removed_id_is_not_the_chosen_one(cx: &mut gpui::TestA
     // must not redirect A's next message, even before it has a pending send.
     let dir = tempfile::tempdir().unwrap();
     let a = start(dir.path(), cx);
-    let b = DocumentTab {
-        tab: "other".into(),
-        document: Some(2),
-    };
+    let b = tab_of("other", Some(2));
     add_work_account(cx);
     cx.update(|cx| {
         ensure(&b, cx);
@@ -2063,10 +1852,7 @@ fn another_account_under_a_removed_id_is_not_the_chosen_one(cx: &mut gpui::TestA
     // The tab used another one than the last chosen: it asks, and the last choice stays.
     let dir = tempfile::tempdir().unwrap();
     let owner = start(dir.path(), cx);
-    let other = DocumentTab {
-        tab: "other".into(),
-        document: Some(2),
-    };
+    let other = tab_of("other", Some(2));
     add_work_account(cx);
     cx.update(|cx| {
         ensure(&other, cx);
@@ -2100,17 +1886,7 @@ fn focused_composer_paste_keeps_cell_text_and_offers_explicit_image_paste(
     use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, Image, ImageFormat};
 
     let dir = tempfile::tempdir().unwrap();
-    let options = crate::viewport::Options {
-        pilot: false,
-        file: None,
-        tile: 512,
-        log: None,
-        cycles: None,
-        script: Vec::new(),
-        pause: std::time::Duration::ZERO,
-        edits: None,
-        memory: None,
-    };
+    let options = plain_options();
     let viewer_options = options.clone();
     cx.update(|cx| {
         cx.set_global(Settings::load(None));
@@ -2121,55 +1897,16 @@ fn focused_composer_paste_keeps_cell_text_and_offers_explicit_image_paste(
         runtime::install_with(Some(dir.path().to_path_buf()), true, Vec::new(), cx);
     });
 
-    struct ComposerHost {
-        viewer: Entity<Viewer>,
-    }
-    impl gpui::Render for ComposerHost {
-        fn render(
-            &mut self,
-            window: &mut gpui::Window,
-            cx: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            let mounted = mount(
-                Some("tab-paste".into()),
-                Some(self.viewer.clone()),
-                window,
-                cx,
-            );
-            div()
-                .size_full()
-                .flex()
-                .justify_end()
-                .when_some(mounted, |d, (el, _)| d.child(el))
-        }
-    }
-
     let (_, visual) = cx.add_window_view(move |window, cx| {
-        let viewer = cx.new(|cx| {
-            Viewer::tab(
-                viewer_options,
-                crate::viewport::TabSeed {
-                    tab_id: Some("tab-paste".into()),
-                    ..Default::default()
-                },
-                window,
-                cx,
-            )
-        });
-        ComposerHost { viewer }
+        let viewer = cx.new(|cx| blank_tab(viewer_options, "tab-paste", window, cx));
+        PanelHost {
+            viewer,
+            tab: "tab-paste",
+        }
     });
 
-    let owner = DocumentTab {
-        tab: "tab-paste".into(),
-        document: None,
-    };
-    let mut valid_png = Vec::new();
-    image::RgbImage::new(2, 2)
-        .write_to(
-            &mut std::io::Cursor::new(&mut valid_png),
-            image::ImageFormat::Png,
-        )
-        .unwrap();
+    let owner = tab_of("tab-paste", None);
+    let valid_png = small_png();
     let mixed = |text: &str, bytes: Vec<u8>| ClipboardItem {
         entries: vec![
             ClipboardEntry::String(ClipboardString::new(text.into())),
@@ -2334,10 +2071,7 @@ fn focused_composer_paste_keeps_cell_text_and_offers_explicit_image_paste(
 }
 
 fn open_test_picker(owner: &DocumentTab, visual: &mut gpui::VisualTestContext, enabled: bool) {
-    use crate::assistant::{
-        providers::{Driver, Instance},
-        runtime::Catalog,
-    };
+    use crate::assistant::runtime::Catalog;
     visual.simulate_accessibility_activation();
     visual.update(|window, cx| {
         let assistant = cx.global_mut::<Assistant>();
@@ -2425,13 +2159,7 @@ fn chooser_arrows_announce_the_model_enter_will_pick(cx: &mut gpui::TestAppConte
     });
     visual.simulate_keystrokes("enter");
     visual.update(|_, cx| {
-        assert_eq!(
-            cx.global::<Assistant>().panels[&owner]
-                .field
-                .read(cx)
-                .text(),
-            "unsent draft"
-        );
+        assert_eq!(field_of(&owner, cx).text(), "unsent draft");
         assert_eq!(
             runtime::choice_for(&owner, "codex", cx).model.as_deref(),
             Some("second")
@@ -2465,14 +2193,7 @@ fn chooser_paste_leaves_the_draft_alone(cx: &mut gpui::TestAppContext) {
     let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "picker-paste");
     open_test_picker(&owner, visual, true);
     visual.update(|_, cx| {
-        let mut png = Vec::new();
-        image::RgbImage::new(2, 2)
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
-        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            png,
-        )));
+        copy_picture(cx);
     });
     let paste = if cfg!(target_os = "macos") {
         "cmd-v"
@@ -2568,7 +2289,6 @@ fn setup_send_harness<'a>(
 ) {
     use crate::assistant::{
         chat::{Chats, Environment},
-        providers::Driver,
         scope::Scopes,
         secrets,
         shell_environment::ShellEnvironment,
@@ -2579,17 +2299,7 @@ fn setup_send_harness<'a>(
     let pdf_path = dir.path().join("sample.pdf");
     std::fs::write(&pdf_path, crate::whiteboard::build_blank_pdf(1)).unwrap();
     let revision = crate::engine::file_revision(&pdf_path).unwrap();
-    let options = crate::viewport::Options {
-        pilot: false,
-        file: None,
-        tile: 512,
-        log: None,
-        cycles: None,
-        script: Vec::new(),
-        pause: std::time::Duration::ZERO,
-        edits: None,
-        memory: None,
-    };
+    let options = plain_options();
     let viewer_options = options.clone();
     cx.update(|cx| {
         crate::field::install(cx);
@@ -2776,14 +2486,7 @@ fn waiting_revisions_share_the_image_limit_and_leave_excess_in_the_composer(
         let (_, mut earlier) = key_of(&target, cx).unwrap();
         earlier.content = Some("before edit".into());
         let instance = selected_instance(&owner, cx).unwrap();
-        let mut png = Vec::new();
-        image::RgbImage::new(2, 2)
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
-        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            png,
-        )));
+        copy_picture(cx);
         assert!(paste_image(&owner, cx));
         let panel = &cx.global::<Assistant>().panels[&owner];
         let field = panel.field.clone();
@@ -2835,14 +2538,7 @@ fn enter_during_ime_preserves_the_draft_and_attachment(cx: &mut gpui::TestAppCon
         let conversation = chats.open_for_test(&key, crate::assistant::providers::Driver::Codex);
         conversation.status = Status::Streaming;
 
-        let mut png = Vec::new();
-        image::RgbImage::new(2, 2)
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
-        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            png,
-        )));
+        copy_picture(cx);
         assert!(paste_image(&owner, cx));
         let field = cx.global::<Assistant>().panels[&owner].field.clone();
         let field_focus = field.read(cx).focus_handle(cx);
@@ -2955,10 +2651,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
     visual.simulate_keystrokes("enter");
     visual.update(|window, cx| {
         window.draw(cx).clear(cx);
-        let field_focus = cx.global::<Assistant>().panels[&owner]
-            .field
-            .read(cx)
-            .focus_handle(cx);
+        let field_focus = field_of(&owner, cx).focus_handle(cx);
         assert_eq!(
             host.read(cx).focus_lost.get(),
             0,
@@ -2988,10 +2681,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
         conversation.status = Status::Idle;
         window.draw(cx).clear(cx);
 
-        let field_focus = cx.global::<Assistant>().panels[&owner]
-            .field
-            .read(cx)
-            .focus_handle(cx);
+        let field_focus = field_of(&owner, cx).focus_handle(cx);
         assert_eq!(
             host.read(cx).focus_lost.get(),
             0,
@@ -3022,10 +2712,7 @@ fn action_button_focus_stays_in_panel_and_mouse_send_preserves_other_focus(
     visual.simulate_keystrokes("enter");
     visual.update(|window, cx| {
         window.draw(cx).clear(cx);
-        let field_focus = cx.global::<Assistant>().panels[&owner]
-            .field
-            .read(cx)
-            .focus_handle(cx);
+        let field_focus = field_of(&owner, cx).focus_handle(cx);
         assert_eq!(host.read(cx).focus_lost.get(), 0);
         assert!(
             field_focus.is_focused(window),
@@ -3099,13 +2786,15 @@ fn choose_inline_from_legacy_profile_with_same_names_and_persist_across_restart(
                     Ok(g.as_ref().unwrap().url())
                 }),
             });
-            cx.global_mut::<Assistant>().chats = Some(Chats::new(scopes, env, send));
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.chats = Some(Chats::new(scopes, env, send));
+            for id in ["codex_b", "claude_b"] {
+                let found = runtime::Catalog::Ready(Vec::new());
+                assistant.catalogs.insert(id.into(), found);
+            }
             w.draw(cx).clear(cx);
         });
-        let other = DocumentTab {
-            tab: "other-waiting".into(),
-            document: Some(9),
-        };
+        let other = tab_of("other-waiting", Some(9));
         let set_msg = |v: &mut gpui::VisualTestContext, msg: &str| {
             v.update(|w, cx| {
                 let f = cx.global::<Assistant>().panels[&owner].field.clone();
@@ -3142,13 +2831,7 @@ fn choose_inline_from_legacy_profile_with_same_names_and_persist_across_restart(
                     runtime::selected_for(&other, cx).as_deref(),
                     Some("codex_b")
                 );
-                assert!(
-                    cx.global::<Assistant>().panels[&owner]
-                        .field
-                        .read(cx)
-                        .focus_handle(cx)
-                        .is_focused(w)
-                );
+                assert!(field_of(&owner, cx).focus_handle(cx).is_focused(w));
             });
         } else {
             assert!(visual.debug_bounds("assistant-choose-codex_b").is_none());
@@ -3335,6 +3018,10 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         a.instances = Some(vec![c1.clone(), c2.clone()]);
         a.statuses = statuses.clone();
         a.statuses.get_mut("c1").unwrap().auth = Auth::Endpoint;
+        for id in ["c1", "c2"] {
+            let found = runtime::Catalog::Ready(Vec::new());
+            a.catalogs.insert(id.into(), found);
+        }
         assert!(!providers::clear_label(&c1, &pool, &a.statuses, true).contains("a@example.test"));
         w.draw(cx).clear(cx);
         let nodes = crate::ui::a11y_nodes(w);
@@ -3376,20 +3063,20 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         let viewer = host.read(cx).viewer.clone();
         set_open(&owner, Some(&viewer), true, w, cx);
         w.draw(cx).clear(cx);
-        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].is_focused(w));
+        let hinted = cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].clone();
+        assert!(!hinted.is_focused(w), "not found yet");
+        let found = runtime::Catalog::Ready(Vec::new());
+        let catalogs = &mut cx.global_mut::<Assistant>().catalogs;
+        catalogs.insert("cl1".into(), found);
+        w.draw(cx).clear(cx);
+        assert!(hinted.is_focused(w));
     });
     assert!(visual.debug_bounds("assistant-choose-c1").is_some());
     visual.simulate_keystrokes("enter");
     visual.update(|w, cx| {
         w.draw(cx).clear(cx);
         assert_eq!(runtime::selected_for(&owner, cx).as_deref(), Some("cl1"));
-        assert!(
-            cx.global::<Assistant>().panels[&owner]
-                .field
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(w)
-        );
+        assert!(field_of(&owner, cx).focus_handle(cx).is_focused(w));
         picker::open_picker(&owner, w, cx);
         w.draw(cx).clear(cx);
         assert!(
@@ -3496,14 +3183,7 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         a.panels.get_mut(&owner).unwrap().instance = Some("codex".into());
         a.catalogs
             .insert("codex".into(), runtime::Catalog::Checking);
-        let mut png = Vec::new();
-        image::RgbImage::new(2, 2)
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
-        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            png,
-        )));
+        copy_picture(cx);
         assert!(paste_image(&owner, cx));
         let f = cx.global::<Assistant>().panels[&owner].field.clone();
         f.update(cx, |f, cx| {
@@ -3555,13 +3235,7 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
             runtime::Catalog::Ready(Vec::new()),
             cx,
         );
-        assert_eq!(
-            cx.global::<Assistant>().panels[&owner]
-                .field
-                .read(cx)
-                .text(),
-            "Question B"
-        );
+        assert_eq!(field_of(&owner, cx).text(), "Question B");
         assert!(
             cx.global::<Assistant>()
                 .chats
@@ -3683,14 +3357,8 @@ fn two_pending_sends_keep_second_tab_chooser_until_chosen_or_edited(cx: &mut gpu
         r#"{"version":1,"instances":[{"id":"codex","driver":"codex","displayName":"Codex","enabled":false},{"id":"claude","driver":"claude","displayName":"Claude","enabled":false},{"id":"c1","driver":"codex","displayName":"B","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"},{"id":"cl1","driver":"claude","displayName":"B","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"}]}"#,
     )
     .unwrap();
-    let owner2 = DocumentTab {
-        tab: "tab-pending-2".into(),
-        document: owner1.document,
-    };
-    let owner3 = DocumentTab {
-        tab: "tab-pending-3".into(),
-        document: owner1.document,
-    };
+    let owner2 = tab_of("tab-pending-2", owner1.document);
+    let owner3 = tab_of("tab-pending-3", owner1.document);
     visual1.update(|w, cx| {
         runtime::load_instances(cx);
         let viewer = host1.read(cx).viewer.clone();
@@ -3790,13 +3458,7 @@ fn two_pending_sends_keep_second_tab_chooser_until_chosen_or_edited(cx: &mut gpu
                 .pending_send
                 .is_none()
         );
-        assert_eq!(
-            cx.global::<Assistant>().panels[&owner3]
-                .field
-                .read(cx)
-                .text(),
-            "Question 3 edited"
-        );
+        assert_eq!(field_of(&owner3, cx).text(), "Question 3 edited");
         assert_eq!(runtime::selected_for(&owner3, cx).as_deref(), Some("cl1"));
         assert!(!header::awaiting_choice(&owner3, cx));
         let sent3 = cx
@@ -3981,13 +3643,7 @@ fn chooser_focus_follows_provider_id_and_never_sends_to_replacement_candidate(
         );
         assert!(!cx.global::<Assistant>().panels[&owner].chooser_focus["c"].is_focused(w));
         assert!(!cx.global::<Assistant>().panels[&owner].chooser_focus["d"].is_focused(w));
-        assert!(
-            cx.global::<Assistant>().panels[&owner]
-                .field
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(w)
-        );
+        assert!(field_of(&owner, cx).focus_handle(cx).is_focused(w));
     });
     // Pressing Enter and Space after the focused candidate was disabled must send nothing.
     visual.simulate_keystrokes("enter");
@@ -4023,13 +3679,7 @@ fn chooser_focus_follows_provider_id_and_never_sends_to_replacement_candidate(
         );
         assert!(!cx.global::<Assistant>().panels[&owner].chooser_focus["a"].is_focused(w));
         assert!(!cx.global::<Assistant>().panels[&owner].chooser_focus["d"].is_focused(w));
-        assert!(
-            cx.global::<Assistant>().panels[&owner]
-                .field
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(w)
-        );
+        assert!(field_of(&owner, cx).focus_handle(cx).is_focused(w));
     });
     visual.simulate_keystrokes("enter");
     visual.simulate_keystrokes("space");
@@ -4042,13 +3692,7 @@ fn chooser_focus_follows_provider_id_and_never_sends_to_replacement_candidate(
         header::choose_inline(&owner, "c".into(), w, cx);
         assert_eq!(runtime::selected_for(&owner, cx), None);
         assert_eq!(user_msgs(cx), 0);
-        assert!(
-            cx.global::<Assistant>().panels[&owner]
-                .field
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(w)
-        );
+        assert!(field_of(&owner, cx).focus_handle(cx).is_focused(w));
     });
 }
 
@@ -4181,10 +3825,7 @@ fn probe_blocked_uses_localized_notice_and_secret_paste_failure_reports_error(
             .insert("claude".into(), Catalog::Ready(Vec::new()));
     });
 
-    let owner = DocumentTab {
-        tab: "tab-b8a".into(),
-        document: Some(7),
-    };
+    let owner = tab_of("tab-b8a", Some(7));
     let secret_owner = owner.clone();
     struct SecretHost {
         owner: DocumentTab,
@@ -4472,11 +4113,7 @@ fn fixed_send_and_stop_never_shift_when_typing_and_waiting_strip_recovers_drafts
 
 #[gpui::test]
 fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui::TestAppContext) {
-    use crate::assistant::{
-        chat::Outgoing,
-        providers::{Driver, Instance},
-        runtime::Catalog,
-    };
+    use crate::assistant::{chat::Outgoing, runtime::Catalog};
 
     let (_tmp, owner, codex_key, host, visual) = setup_send_harness(cx, "waiting-bound");
     let claude_key = Key {
@@ -4615,10 +4252,7 @@ fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui
             "clicking stale X for the started message must NOT cancel Second waiting"
         );
         assert_eq!(
-            cx.global::<Assistant>().panels[&owner]
-                .field
-                .read(cx)
-                .text(),
+            field_of(&owner, cx).text(),
             "",
             "composer must remain empty when stale X does nothing"
         );
@@ -4684,10 +4318,7 @@ fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui
             "stale X from codex must NEVER cancel claude's waiting message"
         );
         assert_eq!(
-            cx.global::<Assistant>().panels[&owner]
-                .field
-                .read(cx)
-                .text(),
+            field_of(&owner, cx).text(),
             "",
             "stale X from codex must NOT inject codex draft into claude's composer"
         );
@@ -4698,11 +4329,7 @@ fn waiting_cancel_is_bound_to_exact_conversation_and_submission_id(cx: &mut gpui
 fn stop_is_bound_to_conversation_and_turn_and_waiting_can_cancel_while_stopping(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::assistant::{
-        chat::Outgoing,
-        providers::{Driver, Instance},
-        runtime::Catalog,
-    };
+    use crate::assistant::{chat::Outgoing, runtime::Catalog};
 
     let (_tmp, owner, codex_key, host, visual) = setup_send_harness(cx, "stop-bound");
     let claude_key = Key {
@@ -4864,13 +4491,7 @@ fn stop_is_bound_to_conversation_and_turn_and_waiting_can_cancel_while_stopping(
             c.queued().is_empty(),
             "waiting message must be removable while Stopping"
         );
-        assert_eq!(
-            cx.global::<Assistant>().panels[&owner]
-                .field
-                .read(cx)
-                .text(),
-            "Take back while stopping"
-        );
+        assert_eq!(field_of(&owner, cx).text(), "Take back while stopping");
     });
 }
 

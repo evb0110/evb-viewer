@@ -8,67 +8,33 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { hashCargoArtifact } from '../lib/hash-cargo-artifact.mjs';
 
-export const NORMAL_SHARDS = Object.freeze(['shard-1', 'shard-2', 'shard-3', 'shard-4']);
-export const LAYOUT_LANE = 'layout';
-export const TEST_LANES = Object.freeze([...NORMAL_SHARDS, LAYOUT_LANE]);
+export const TEST_LANES = Object.freeze(['shard-1', 'shard-2', 'shard-3', 'shard-4', 'shard-5']);
 export const ROUNDTRIP_LANE = 'roundtrip';
 export const MAIN_BIN_ID = 'evb-desktop:bin:evb-viewer-next';
-// Linux can start all four window tests on the layout runner. On the other
-// platforms they share runners with ordinary tests, so keep their weights.
-/** @type {readonly [string, string, string, string]} */
-export const LAYOUT_TESTS = Object.freeze([
-    'workspace::window::first_frame::the_first_frame_after_a_change_is_the_settled_one',
-    'workspace::window::first_frame::the_toolbar_knows_the_exact_page_area',
-    'workspace::window::same_place::a_split_shows_the_same_place_twice_and_joining_brings_it_back',
-    'workspace::window::same_place::closing_a_pane_and_moving_a_divider_keep_the_place',
-]);
-/** Real Linux per-test times (ms) for the slowest single tests; a test program can name one for all its
- * tests, and unlisted tests use DEFAULT_TEST_MS. */
-const DEFAULT_TEST_MS = 150;
+/** Linux times (ms) of the slowest tests, as the runs print them; a test program can name one for all its tests.
+ * The others take DEFAULT_TEST_MS on average. */
+const DEFAULT_TEST_MS = 180;
 /** @type {Readonly<Record<string, number>>} */
 const WEIGHTS_MS = Object.freeze({
-    [LAYOUT_TESTS[0]]: 126_000,
-    [LAYOUT_TESTS[1]]: 79_000,
-    [LAYOUT_TESTS[2]]: 60_800,
-    [LAYOUT_TESTS[3]]: 55_100,
     'evb-updater:test:macos_handoff': 3_800,
-    'viewport::controls::view::chrome_layout_tests::settled_chrome_controls_fit': 44_800,
-    'print::raster::tests::only_a_page_that_would_fill_the_queue_loses_resolution': 27_600,
-    'viewport::scan::tests::scan_progress_throttles_repaints_skips_shared_reprojection_and_cancels_immediately': 20_100,
-    'workspace::session::tests::recovery::a_killed_move_opens_the_tab_once_in_the_window_that_holds_it': 19_900,
-    'workspace::session::tests::recovery::quit_ends_the_app_beside_a_save_that_never_ends': 19_800,
-    'store::installed::tests::a_store_whose_folder_or_owner_record_is_refused_does_not_stop_the_start': 16_300,
-    'workspace::session::tests::recovery::a_quit_beside_a_hanging_save_takes_the_last_words_along': 15_700,
-    'viewport::controls::more_tools::tests::facing_page_jumps_use_physical_edges_in_toolbar_and_search': 15_000,
-    'svg::tests::a_picture_inside_is_drawn_and_a_file_it_names_is_not_opened': 14_400,
-    'viewport::scan::foot_tests::auto_switch_is_consumed_by_first_deliberate_act_and_blocked_during_gestures': 13_600,
-    'workspace::window::first_frame::start_page_with_recent_files_settles_on_the_first_frame': 13_500,
-    'ui::sash::tests::all_real_edges_share_one_look_and_behaviour': 13_500,
-    'viewport::controls::view::tests::continuous_scroll_toolbar_button_toggles_preserves_place_and_never_overlaps': 13_100,
-    'viewport::editor::label::tests::inline_label_keeps_the_first_line_visible_at_the_painted_size': 12_800,
-    'store::tests::a_step_still_under_way_after_the_release_keeps_its_record_and_its_file': 12_800,
-    'viewport::tests::a_press_on_the_picture_a_zoom_keeps_works_there_and_does_not_jump': 12_300,
-    'viewport::input::gesture_tests::the_pointer_shows_the_grip_and_keeps_it_for_the_whole_drag': 12_300,
-    'pilot_edit::tests::work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent': 12_100,
-    'store::tests::at_once_child': 12_100,
-    'viewport::editor::save_tests::an_older_chooser_that_fails_leaves_the_newer_attempt_alone': 11_100,
-    'selection::tests::untagged_and_very_long_tagged_pages_stay_fast_and_bounded': 10_800,
-    'assistant::chat::tests::a_codex_error_without_a_completion_ends_its_turn_and_no_later_one': 10_300,
-    'store::installed::tests::of_two_stores_the_one_that_cannot_be_read_does_not_stop_the_start': 10_300,
-    'workspace::session::memory::tests::pressure_between_target_change_and_first_plan_preserves_held_picture_and_scan_original': 10_100,
-    a_slow_stable_download_continues_when_the_mirror_answers_wrongly_or_is_no_faster: 10_000,
-    'workspace::session::tests::ahead::recent_buttons_match_and_clear_history_never_moves_in_narrow_german_window': 9_900,
-    'viewport::changed::tests::undo_of_a_page_change_goes_to_the_pages_it_changed': 9_400,
-    a_download_starts_again_when_the_server_cannot_continue_the_same_file: 8_800,
-    'viewport::find::tests::a_djvu_match_far_down_a_page_is_scrolled_into_view': 8_500,
-    'workspace::window::first_frame::the_page_area_leaves_out_the_border_of_a_drawn_frame': 8_300,
-    'svg::tests::a_picture_with_html_labels_is_refused_and_one_that_loses_nothing_is_drawn': 8_300,
-    'output::publication::tests::a_drive_with_another_number_or_other_times_is_known_by_its_files': 8_200,
-    'print::raster::tests::a_marked_line_makes_only_its_own_strips_coloured': 8_000,
-    'viewport::annotations_panel::tests::a_typed_style_value_lands_in_the_save_and_on_a_press_anywhere_else': 7_800,
-    'viewport::controls::view::tests::toolbar_fields_popovers_menus_and_search_restore_reading_keys': 7_700,
-    'viewport::scan::preview::loading_original_tests::closing_before_cleaned_finishes_retires_each_original_once': 7_500,
-    a_slow_first_source_that_later_dies_still_falls_back_to_a_slower_mirror: 7_300,
+    'viewport::controls::view::chrome_layout_tests::settled_chrome_controls_fit': 34_700,
+    'workspace::window::first_frame::the_first_frame_after_a_change_is_the_settled_one': 27_200,
+    'store::installed::tests::a_store_whose_folder_or_owner_record_is_refused_does_not_stop_the_start': 16_000,
+    'workspace::window::same_place::closing_a_pane_and_moving_a_divider_keep_the_place': 15_900,
+    'workspace::window::first_frame::the_toolbar_knows_the_exact_page_area': 15_500,
+    'svg::tests::a_picture_inside_is_drawn_and_a_file_it_names_is_not_opened': 11_300,
+    'viewport::scan::tests::scan_progress_throttles_repaints_skips_shared_reprojection_and_cancels_immediately': 10_300,
+    'assistant::chat::tests::a_codex_error_without_a_completion_ends_its_turn_and_no_later_one': 10_200,
+    'store::installed::tests::of_two_stores_the_one_that_cannot_be_read_does_not_stop_the_start': 10_000,
+    'workspace::session::tests::recovery::quit_ends_the_app_beside_a_save_that_never_ends': 6_900,
+    'selection::tests::untagged_and_very_long_tagged_pages_stay_fast_and_bounded': 6_500,
+    'ui::sash::tests::all_real_edges_share_one_look_and_behaviour': 6_100,
+    'print::raster::tests::a_marked_line_makes_only_its_own_strips_coloured': 6_100,
+    'store::reach::tests::slow_work_on_a_drive_that_delivers_has_as_long_as_it_needs': 6_000,
+    'pilot_edit::tests::a_recovery_that_goes_on_late_leaves_the_work_the_app_uses_now': 5_300,
+    'viewport::scan::foot_tests::the_foot_keeps_its_place_in_every_state_language_and_size': 5_200,
+    'svg::tests::a_small_picture_is_drawn_sharp_and_a_huge_one_within_the_limit': 5_100,
+    'task_manager::tests::a_stuck_engine_leaves_the_version_unknown_and_the_numbers_alone': 5_100,
 });
 
 const ok = (/** @type {unknown} */ v, /** @type {string} */ m) => {
@@ -99,58 +65,45 @@ const cpTree = (/** @type {string} */ s, /** @type {string} */ d) => {
     }
 };
 
+const weight = (/** @type {string} */ id) => {
+    const at = id.indexOf('::');
+    return WEIGHTS_MS[id.slice(at + 2)] ?? WEIGHTS_MS[id.slice(0, at)] ?? DEFAULT_TEST_MS;
+};
+
+/** Longest test first, each to the emptiest bucket.
+ * @param {readonly string[]} ids @param {Array<{id: string, ms: number, items: string[]}>} buckets */
+function deal(ids, buckets) {
+    for (const id of [...ids].sort((a, b) => weight(b) - weight(a) || a.localeCompare(b))) {
+        const target = buckets.reduce((least, bucket) => (bucket.ms < least.ms ? bucket : least));
+        target.ms += weight(id);
+        target.items.push(id);
+    }
+}
+
 /** @param {Readonly<Record<string, readonly string[]>>} testsByBinary @param {{partCount?: number, roundtripWeightMs?: number}} [options] */
 export function planShards(testsByBinary, options = {}) {
-    const main = new Set(testsByBinary[MAIN_BIN_ID] ?? []);
-    ok(
-        LAYOUT_TESTS.every((n) => main.has(n)),
-        'Missing required layout matrix test',
-    );
-    const partCount = options.partCount ?? 0;
-    const roundtripWeightMs = options.roundtripWeightMs ?? 200_000;
-    const shardIds = partCount > 0 ? Array.from({ length: partCount }, (_, i) => `part-${i + 1}`) : [...NORMAL_SHARDS];
+    const { partCount = 0, roundtripWeightMs = 200_000 } = options;
     ok(partCount === 0 || (Number.isInteger(partCount) && partCount >= 2), `Invalid part count: ${partCount}`);
-    /** @type {string[]} */
-    const allTests = [];
-    /** @type {Array<{id: string, ms: number}>} */
-    const mainTests = [];
-    const shards = shardIds.map((id) => ({ id, ms: 0, items: /** @type {string[]} */ ([]) }));
-    const s1 = /** @type {(typeof shards)[number]} */ (shards[0]);
-    const weight = (/** @type {string} */ name, binId = '') => WEIGHTS_MS[name] ?? WEIGHTS_MS[binId] ?? DEFAULT_TEST_MS;
-    for (const binId of Object.keys(testsByBinary).sort()) {
-        const list = [...new Set(testsByBinary[binId] ?? [])].sort();
-        list.forEach((n) => allTests.push(`${binId}::${n}`));
-        if (binId !== MAIN_BIN_ID) {
-            for (const name of list) {
-                s1.ms += weight(name, binId);
-                s1.items.push(`${binId}::${name}`);
-            }
-            continue;
-        }
-        for (const name of list) {
-            if (partCount > 0 || !LAYOUT_TESTS.includes(name)) {
-                mainTests.push({ id: `${binId}::${name}`, ms: weight(name) });
-            }
-        }
-    }
+    const testLanes = partCount > 0 ? Array.from({ length: partCount }, (_, i) => `part-${i + 1}`) : [...TEST_LANES];
+    const buckets = testLanes.map((id) => ({ id, ms: 0, items: /** @type {string[]} */ ([]) }));
+    const allTests = Object.entries(testsByBinary)
+        .flatMap(([binId, names]) => [...new Set(names)].map((name) => `${binId}::${name}`))
+        .sort();
+    const isMain = (/** @type {string} */ id) => id.startsWith(`${MAIN_BIN_ID}::`);
+    // Only the first lane has the other test programs, and with parts also the roundtrip.
+    const first = buckets.slice(0, 1);
+    deal(
+        allTests.filter((id) => !isMain(id)),
+        first,
+    );
+    const mainTests = allTests.filter(isMain);
     if (partCount > 0) {
-        const totalMainMs = mainTests.reduce((sum, test) => sum + test.ms, 0);
-        s1.ms += Math.min(roundtripWeightMs, Math.floor(totalMainMs / (partCount + 1)));
+        const share = mainTests.reduce((ms, id) => ms + weight(id), 0) / (partCount + 1);
+        first.forEach((b) => (b.ms += Math.min(roundtripWeightMs, share)));
     }
-    mainTests.sort((a, b) => b.ms - a.ms || a.id.localeCompare(b.id));
-    for (const test of mainTests) {
-        const target = /** @type {(typeof shards)[number]} */ ([...shards].sort((a, b) => a.ms - b.ms || a.id.localeCompare(b.id))[0]);
-        target.ms += test.ms;
-        target.items.push(test.id);
-    }
-    /** @type {Record<string, string[]>} */
-    const lanes = partCount > 0 ? {} : { [LAYOUT_LANE]: LAYOUT_TESTS.map((n) => `${MAIN_BIN_ID}::${n}`).sort() };
-    for (const s of shards) {
-        ok(s.items.length > 0, `Planned lane ${s.id} is empty`);
-        lanes[s.id] = s.items.sort();
-    }
-    const testLanes = partCount > 0 ? shardIds : [...TEST_LANES];
-    return { allTests: allTests.sort(), lanes, testLanes };
+    deal(mainTests, buckets);
+    buckets.forEach((b) => ok(b.items.length > 0, `Planned lane ${b.id} is empty`));
+    return { allTests, lanes: Object.fromEntries(buckets.map((b) => [b.id, b.items.sort()])), testLanes };
 }
 
 /** @param {{allTests: readonly string[], mainSha256: string, receipts: ReadonlyArray<{lane: string, mainSha256: string, passed?: readonly string[], failed?: readonly string[], scenarios?: number, failedCount?: number, timing?: Record<string, number>}>, expectedMainSha256?: string, testLanes?: readonly string[]}} input */
@@ -188,7 +141,7 @@ export function verifyReceipts({ allTests, mainSha256, receipts, expectedMainSha
     return { total: allTests.length, uniquePassed: seen.size, mainSha256, perLaneCounts, roundtripScenarios: rt.scenarios ?? 0 };
 }
 
-/** @param {string} exe @param {readonly string[]} names @param {string} cwd @param {number | undefined} th @returns {Promise<string[]>} */
+/** @param {string} exe @param {readonly string[]} names @param {string} cwd @param {number} th @returns {Promise<string[]>} */
 async function runLibtest(exe, names, cwd, th) {
     // CreateProcess limits the entire command line to 32,767 UTF-16 units.
     if (process.platform === 'win32' && names.join(' ').length > 24_000) {
@@ -197,19 +150,30 @@ async function runLibtest(exe, names, cwd, th) {
         return [...(await runLibtest(exe, names.slice(0, mid), cwd, th)), ...(await runLibtest(exe, names.slice(mid), cwd, th))].sort();
     }
     return new Promise((resolve, reject) => {
-        const c = spawn(exe, ['--exact', ...(th ? [`--test-threads=${th}`] : []), ...names], {
+        const c = spawn(exe, ['--exact', `--test-threads=${th}`, ...names], {
             cwd,
             env: process.env,
             stdio: ['ignore', 'pipe', 'pipe'],
         });
-        let out = '';
+        // Whole lines only, since several programs write here. A slow test shows its seconds, a stuck one its name.
+        let [out, rest, since] = ['', '', Date.now()];
+        /** @type {NodeJS.Timeout | undefined} */
+        let stuck;
         c.stdout.on('data', (b) => {
-            out += b.toString('utf8');
-            process.stdout.write(b);
+            out += b;
+            const seconds = (Date.now() - since) / 1000;
+            const full = (rest + b).split('\n');
+            rest = full.pop() ?? '';
+            full.forEach((line, i) => process.stdout.write(`${line}${i === 0 && seconds >= 5 ? ` ${seconds.toFixed(1)}s` : ''}\n`));
+            since = Date.now();
+            clearTimeout(stuck);
+            stuck = setTimeout(() => process.stdout.write(`${rest}has been running for over 60 seconds\n`), 60_000);
         });
         c.stderr.on('data', (b) => process.stderr.write(b));
         c.on('error', reject);
         c.on('close', (code, sig) => {
+            clearTimeout(stuck);
+            process.stdout.write(rest);
             const m = [...out.matchAll(/^test result:\s+ok\.\s+(\d+)\s+passed;\s+0\s+failed;\s+0\s+ignored;/gmu)].at(-1);
             return code !== 0 || sig || Number(m?.[1] ?? -1) !== names.length
                 ? reject(new Error(`libtest failed (${m?.[1] ?? 0}/${names.length}, code=${code ?? sig})`))
@@ -357,17 +321,27 @@ async function cmdRun(args) {
         const exe = path.join(desktopDir, String(bin?.relPath));
         fs.chmodSync(exe, 0o755);
         ok((await hashCargoArtifact(exe)).sha256 === bin?.sha256, `SHA mismatch for ${binId}`);
-        // A combined part gives the long cases a head start on one core. For
-        // Linux, let libtest use the whole reservation for the entire lane.
-        const early = lane.startsWith('part-') && cpus > 1 && binId === MAIN_BIN_ID ? names.filter((n) => LAYOUT_TESTS.includes(n)) : [];
-        if (early.length > 0 && early.length < names.length) {
-            const rest = names.filter((n) => !early.includes(n));
-            const runs = [runLibtest(exe, early, desktopDir, 1), runLibtest(exe, rest, desktopDir, cpus - 1)];
-            (await Promise.all(runs)).flat().forEach((n) => passed.push(`${binId}::${n}`));
-        } else {
-            const completed = await runLibtest(exe, names, desktopDir, undefined);
-            completed.forEach((n) => passed.push(`${binId}::${n}`));
-        }
+        // One process per CPU, because one process starts its tests by name and would leave a long one for the end.
+        const slots = Array.from({ length: binId === MAIN_BIN_ID ? cpus : 1 }, () => ({
+            id: '',
+            ms: 0,
+            items: /** @type {string[]} */ ([]),
+        }));
+        deal(
+            names.map((name) => `${binId}::${name}`),
+            slots,
+        );
+        const runs = slots
+            .filter((slot) => slot.items.length > 0)
+            .map((slot) =>
+                runLibtest(
+                    exe,
+                    slot.items.map((id) => id.slice(binId.length + 2)),
+                    desktopDir,
+                    cpus / slots.length,
+                ),
+            );
+        (await Promise.all(runs)).flat().forEach((n) => passed.push(`${binId}::${n}`));
     }
     const timing = {
         setupSeconds: Number(process.env.SETUP_S || 0),

@@ -2365,10 +2365,10 @@ fn image_notice(
         },
     );
     let mut item = ui::ToastItem::new(id.to_owned(), ui::ToastTone::Info, title)
-        .description(progress.line(strings))
         .lifetime(ui::ToastLifetime::Persistent)
         .dismissible(false)
         .action(cancel);
+    item.phase = Some((progress.phase(), progress.line(strings).into()));
     item.spinning = true;
     item.progress_percent = progress.fraction().map(|fraction| (fraction * 100.) as u8);
     item

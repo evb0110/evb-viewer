@@ -314,7 +314,7 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
     let first_candidate = header::chooser_candidates(&target.owner, cx)
         .0
         .into_iter()
-        .next()
+        .find(|i| cx.global::<Assistant>().is_found(i))
         .map(|i| i.id);
     let Some((action_focus, images, draft, chooser_focus)) = cx
         .global::<Assistant>()
@@ -1489,6 +1489,8 @@ pub(super) fn render_composer(
     });
     let composer_card = div()
         .id("assistant-composer")
+        .relative()
+        .child(crate::ui::toast::button_row())
         .debug_selector(|| "assistant-composer".to_owned())
         .aria_label(SharedString::from(placeholder.clone()))
         .flex_none()

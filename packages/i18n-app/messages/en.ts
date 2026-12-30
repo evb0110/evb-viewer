@@ -187,6 +187,7 @@ export default {
         statusAuthenticated: 'Authenticated',
         statusAuthenticatedWith: 'Authenticated · {method}',
         statusAvailable: 'Available',
+        statusUnchecked: 'Not checked yet',
         authCustomEndpoint: 'Custom API endpoint',
         addProvider: 'Add provider',
         addProviderDescription: 'Add an account or configure a custom Codex or Claude provider instance.',
@@ -2107,6 +2108,9 @@ export default {
         writeNote: 'Write annotation note',
         saving: 'Saving…',
         deleteNote: 'Delete note',
+        placeholder: 'Write a note…',
+        emptyHint: 'An empty note is not kept when you close it.',
+        deleted: 'Note deleted',
         minimizeNote: 'Minimize note',
     },
     mobile: {

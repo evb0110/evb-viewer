@@ -193,6 +193,7 @@ export default {
         statusAuthenticated: 'Авторизован',
         statusAuthenticatedWith: 'Авторизован · {method}',
         statusAvailable: 'Доступен',
+        statusUnchecked: 'Ещё не проверено',
         authCustomEndpoint: 'Пользовательский API',
         addProvider: 'Добавить провайдера',
         addProviderDescription: 'Добавьте аккаунт или настройте отдельный экземпляр Codex или Claude.',
@@ -2190,6 +2191,9 @@ export default {
         writeNote: 'Введите текст заметки',
         saving: 'Сохранение…',
         deleteNote: 'Удалить заметку',
+        placeholder: 'Напишите заметку…',
+        emptyHint: 'Пустая заметка не сохранится при закрытии.',
+        deleted: 'Заметка удалена',
         minimizeNote: 'Свернуть заметку',
     },
     mobile: {

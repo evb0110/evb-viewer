@@ -846,6 +846,7 @@ export default {
         statusAuthenticated: 'Angemeldet',
         statusAuthenticatedWith: 'Angemeldet · {method}',
         statusAvailable: 'Verfügbar',
+        statusUnchecked: 'Noch nicht geprüft',
         authCustomEndpoint: 'Benutzerdefinierter API-Endpunkt',
         addProvider: 'Anbieter hinzufügen',
         addProviderDescription: 'Fügen Sie ein Konto hinzu oder konfigurieren Sie eine eigene Codex- oder Claude-Instanz.',
@@ -2150,6 +2151,9 @@ export default {
         writeNote: 'Notiz schreiben',
         saving: 'Wird gespeichert…',
         deleteNote: 'Notiz löschen',
+        placeholder: 'Notiz schreiben…',
+        emptyHint: 'Leere Notizen werden beim Schließen verworfen.',
+        deleted: 'Notiz gelöscht',
         minimizeNote: 'Notiz minimieren',
     },
     mobile: {
