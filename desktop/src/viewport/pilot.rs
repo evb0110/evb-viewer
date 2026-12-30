@@ -1,7 +1,7 @@
 //! M07. One explicitly requested harness child, inherited pipes only.
 //! Time the canvas paint itself. Neither tile completion nor the next GPUI
 //! callback is evidence that the compositor displayed a frame.
-use super::{Status, TileKey, Viewer, Zoom, tiles};
+use super::{Status, TileKey, Viewer, Zoom};
 use futures::{SinkExt, StreamExt, channel::mpsc, executor::block_on};
 use gpui::{
     App, Bounds, Context, Modifiers, Pixels, PlatformInput, ScrollDelta, ScrollEvent, Window,
@@ -340,14 +340,9 @@ impl Viewer {
                 if (overlap.min(across) as f32) < 8. * sf {
                     continue;
                 }
-                let grid = tiles::grid(width, height, visible, self.options.tile);
-                if grid.is_empty() {
-                    continue;
-                }
-                let ready = grid.iter().all(|rect| {
-                    self.key(&page, *rect)
-                        .is_some_and(|key| keys.contains(&key))
-                });
+                let mut visible_keys = self.page_keys(&page, visible, None).peekable();
+                let ready =
+                    visible_keys.peek().is_some() && visible_keys.all(|key| keys.contains(&key));
                 if ready && page.page == 1 && overlap * 2 >= h.min(i64::from(height)) {
                     first = !pilot.first_page.replace(true);
                 }
