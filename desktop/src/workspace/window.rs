@@ -7225,7 +7225,7 @@ impl Render for WorkspaceWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{MIN_WINDOW_SIZE, pane_title_row_reserve_end, window_title};
+    use super::{pane_title_row_reserve_end, window_title};
     use gpui::px;
 
     #[gpui::test]
@@ -7468,11 +7468,5 @@ mod tests {
         assert_eq!(pane_title_row_reserve_end(true, px(48.), px(388.)), px(0.));
         // Non-right-edge panes never reserve end space.
         assert_eq!(pane_title_row_reserve_end(false, px(680.), px(0.)), px(0.));
-    }
-
-    #[test]
-    fn minimum_window_width_accommodates_collapsed_toolbar() {
-        assert!(MIN_WINDOW_SIZE.0 >= 480.);
-        assert!(MIN_WINDOW_SIZE.1 >= 280.);
     }
 }

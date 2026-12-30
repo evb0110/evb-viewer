@@ -11461,54 +11461,25 @@ fn next_removal_advice_adds_default_hint_and_settings_action_when_not_default(
 
 #[gpui::test]
 fn next_removal_advice_omits_default_hint_when_already_default(cx: &mut gpui::TestAppContext) {
-    use crate::store::installed::next::Notice;
-    use evb_updater::successor::NextApp;
-
-    let dir = tempfile::tempdir().unwrap();
-    let options = cx.update(|cx| {
-        let options = test_session(cx);
-        crate::default_app::install_for_test(true, crate::default_app::Status::Default, cx);
-        options
-    });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
-
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    cx.update(|cx| {
-        tell_about_next_app(
-            Notice::Complete {
-                advice: Some(NextApp::Installed(dir.path().to_owned())),
-                marks: vec![],
-            },
-            cx,
-        );
-    });
-    cx.run_until_parked();
-
-    assert_eq!(cx.read(crate::default_app::refresh_requests_for_test), 0);
-    cx.read(|cx| {
-        let toasts = handle.read(cx).unwrap().toasts();
-        let item = toasts.read(cx).item_for_test("next-app-notice").unwrap();
-        let message = item.description.as_deref().unwrap();
-        assert!(!message.contains("Settings > General"));
-        assert!(
-            item.actions
-                .iter()
-                .all(|action| action.id.as_ref() != "open-settings")
-        );
-    });
+    assert_next_advice_omits_default_hint(cx, crate::default_app::Status::Default);
 }
 
 #[gpui::test]
 fn next_removal_advice_omits_default_hint_when_status_unknown(cx: &mut gpui::TestAppContext) {
+    assert_next_advice_omits_default_hint(cx, crate::default_app::Status::Unknown);
+}
+
+fn assert_next_advice_omits_default_hint(
+    cx: &mut gpui::TestAppContext,
+    status: crate::default_app::Status,
+) {
     use crate::store::installed::next::Notice;
     use evb_updater::successor::NextApp;
 
     let dir = tempfile::tempdir().unwrap();
     let options = cx.update(|cx| {
         let options = test_session(cx);
-        crate::default_app::install_for_test(true, crate::default_app::Status::Unknown, cx);
+        crate::default_app::install_for_test(true, status, cx);
         options
     });
     cx.spawn(async move |mut cx| start(options, None, &mut cx).await)

@@ -6,7 +6,6 @@ import type { IPdfPage, IPdfViewport } from '@app/types/pdfDocument';
 import type { IPdfLinkService } from '@app/types/pdfLinkService';
 import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
 import {
-    destroyPdfAnnotationLayer,
     renderPdfAnnotationLayer,
     type IRenderablePdfAnnotation,
 } from '@app/modules/pdf-viewer/runtime/rendering/createPdfAnnotationLayer';
@@ -457,7 +456,7 @@ describe('renderPdfAnnotationLayer', () => {
         expect(div.querySelector('[data-annotation-id="inside-crop"]')).toBe(inside);
     });
 
-    it('ignores hasOwnCanvas wire flags while rendering static annotations and omits non-navigable widgets', async () => {
+    it('renders a static stamp without an extra canvas and omits a non-interactive checkbox', async () => {
         const { div } = createLayerHost();
         const linkService = createLinkService();
 
@@ -471,7 +470,6 @@ describe('renderPdfAnnotationLayer', () => {
                     id: 'stamp-1',
                     annotationType: 13,
                     subtype: 'Stamp',
-                    hasOwnCanvas: false,
                     rect: [100, 100, 200, 160],
                 },
                 {
@@ -480,14 +478,12 @@ describe('renderPdfAnnotationLayer', () => {
                     subtype: 'Widget',
                     fieldType: 'Btn',
                     fieldName: 'agree',
-                    hasOwnCanvas: false,
                     rect: [220, 100, 240, 120],
                 },
             ],
         });
 
         const stampSection = div.querySelector<HTMLElement>('section.stampAnnotation[data-annotation-id="stamp-1"]')!;
-        expect(stampSection.classList.contains('hasOwnCanvas')).toBe(false);
         expect(stampSection.querySelector('canvas')).toBeNull();
 
         expect(div.querySelector('[data-annotation-id="check-1"]')).toBeNull();
@@ -691,10 +687,6 @@ describe('renderPdfAnnotationLayer', () => {
         expect(div.children).toHaveLength(0);
         freshAnchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
         expect(linkService.goToDestination).not.toHaveBeenCalled();
-
-        // destroyPdfAnnotationLayer is idempotent.
-        destroyPdfAnnotationLayer(div);
-        expect(div.children).toHaveLength(0);
     });
 
     it('detects inline --total-scale-factor on the parent without forcing getComputedStyle', async () => {

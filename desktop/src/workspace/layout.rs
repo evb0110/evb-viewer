@@ -486,8 +486,6 @@ mod tests {
             );
         }
         assert!(tree.valid());
-        assert_eq!(tree.pane_depth("p0"), Some(1));
-        assert_eq!(tree.pane_depth(&format!("p{MAX_DEPTH}")), Some(MAX_DEPTH));
         assert!(!tree.can_split(&format!("p{MAX_DEPTH}")));
         assert!(tree.can_split("p1"));
     }

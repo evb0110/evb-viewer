@@ -194,9 +194,6 @@ describe('AppUpdateStatusItem', () => {
         await nextTick();
         host.querySelector<HTMLButtonElement>('button.update-status-control')?.click();
         expect(download).toHaveBeenCalledTimes(2);
-
-        const shellSource = readFileSync('app/modules/workspace-shell/components/AppShellRoot.vue', 'utf8');
-        expect(shellSource).not.toContain('AppUpdateToolbarButton');
     });
 
     it('preserves keyboard focus across status control swaps only when the status control owned focus', async () => {

@@ -112,20 +112,16 @@ describe('useMenuSync', () => {
         expect(mocks.setMenuDocumentState).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ isActualSizeActive: true }));
     });
 
-    it('enables tab, pane, and transfer items from the active pane', async () => {
+    it('enables closing a tab and creating a pane from the active pane', async () => {
         const menu = mountMenuSync(presentedSnapshot());
         await nextTick();
-        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(
-            expect.objectContaining({ canCloseTab: false, canCreatePane: false, canTransferActiveTab: false }),
-        );
+        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(expect.objectContaining({ canCloseTab: false, canCreatePane: false }));
 
         menu.availability.value = {
-            'pane-1': cast<ITabContextAvailability>({ canClose: true, canMoveToWindow: true, splitEmpty: { right: true, down: false } }),
+            'pane-1': cast<ITabContextAvailability>({ canClose: true, splitEmpty: { right: true, down: false } }),
         };
         await nextTick();
-        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(
-            expect.objectContaining({ canCloseTab: true, canCreatePane: true, canTransferActiveTab: true }),
-        );
+        expect(mocks.setMenuDocumentState).toHaveBeenLastCalledWith(expect.objectContaining({ canCloseTab: true, canCreatePane: true }));
     });
 
     it('disables every commit while a job owns the document and keeps reading items live', async () => {

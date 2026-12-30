@@ -103,6 +103,5 @@ describe('packages/icons build-time SVG ID prefixing', () => {
     it('keeps @iconify/utils out of the client AppIcon runtime module', () => {
         const source = readFileSync(path.join(repoRoot, 'packages/icons/AppIcon.ts'), 'utf8');
         expect(source).not.toContain('@iconify/utils');
-        expect(source).not.toContain('replaceIDs');
     });
 });

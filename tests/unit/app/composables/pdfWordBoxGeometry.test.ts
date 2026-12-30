@@ -64,25 +64,8 @@ describe('transformOcrWordToViewport', () => {
         ).toBeNull();
     });
 
-    it.each([
-        [
-            90,
-            {
-                x: 920,
-                y: 100,
-                width: 30,
-                height: 200,
-            },
-        ],
-    ] as const)('maps the OCR box through the current %d degree viewport', (rotation, expected) => {
-        const viewport = cast<IPdfViewport>({
-            convertToViewportPoint: vi.fn((x: number, y: number) => {
-                if (rotation === 90) {
-                    return [y, x];
-                }
-                return [1000 - y, 1000 - x];
-            }),
-        });
+    it('maps the OCR box through the current 90 degree viewport', () => {
+        const viewport = cast<IPdfViewport>({ convertToViewportPoint: (x: number, y: number) => [y, x] });
 
         expect(
             transformOcrWordToViewport(
@@ -99,7 +82,7 @@ describe('transformOcrWordToViewport', () => {
                 1000,
                 viewport,
             ),
-        ).toEqual(expected);
+        ).toEqual({ x: 920, y: 100, width: 30, height: 200 });
     });
 
     it('maps the 100 by 200 audit case through a 180 degree viewport', () => {

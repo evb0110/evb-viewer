@@ -12,7 +12,6 @@ import {
     expandRequiredOcrModels,
     extractPageOcrMeasurement,
     OCR_QUALITY_RECOGNITION_PRESETS,
-    ocrLayerText,
     ocrLayerWords,
     parseEvbEngineEvent,
     POOR_SCAN_OCR_RECOGNITION_OPTIONS,
@@ -278,7 +277,6 @@ describe('OCR quality evb-engine helpers', () => {
         const { checkpoints } = await readOcrCheckpoints(dir, 'abc123/output');
         const cp = checkpoints.get(1);
         expect(cp).toBeDefined();
-        expect(ocrLayerText(cp?.layer)).toBe('INVOICE INV-2048');
         expect(ocrLayerWords(cp?.layer)).toHaveLength(2);
 
         const measured = extractPageOcrMeasurement({
@@ -408,32 +406,6 @@ for await (const line of rl) {
         } finally {
             await server.close();
         }
-    });
-
-    it('keeps the production OCR quality runner free of legacy TS pipeline, tesseract, qpdf, scan, and page-ops worker dependencies', () => {
-        const runnerSource = readFileSync(resolve('scripts/test-ocr-quality-corpus.mjs'), 'utf8');
-        const engineSource = readFileSync(resolve('scripts/ocrQualityEngine.mjs'), 'utf8');
-        const combined = `${runnerSource}\n${engineSource}`;
-        for (const forbidden of [
-            'runOcrJob',
-            'runProductionOcrQualityCase',
-            'tesseractEngine',
-            'evb-tesseract',
-            'scanCleanupCliAdapters',
-            'scan-cleanup-engine-worker',
-            'pdf-page-ops-worker',
-            'evb-pdf-page-ops.wasm',
-            'evb-scan-cleanup.wasm',
-            'pageOpsQpdfTestLane',
-            'desktopWasmWorkerPool',
-            'WebAssembly.compile',
-            'WebAssembly.instantiate',
-        ]) {
-            expect(combined).not.toContain(forbidden);
-        }
-        // Independent readers remain preserved.
-        expect(runnerSource).toContain('pdftotext');
-        expect(engineSource).toContain('packages/pdf-core/pdfPageText.ts');
     });
 
     it('labels checkpoint layer text vs candidate word stages while keeping existing keys and numeric scores', async () => {

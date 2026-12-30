@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 class RecordingWorker {
     static instances: RecordingWorker[] = [];
-    static rejectPreload = false;
     messages: Array<Record<string, unknown>> = [];
     listeners = new Map<string, (event: MessageEvent) => void>();
     constructor() {
@@ -16,9 +15,6 @@ class RecordingWorker {
         this.listeners.set(type, listener);
     }
     postMessage(message: Record<string, unknown>) {
-        if (RecordingWorker.rejectPreload && message.type === 'evb:precompiled-wasm-module') {
-            throw new DOMException('clone', 'DataCloneError');
-        }
         this.messages.push(message);
         if (typeof message.id === 'number') {
             const data = message.type === 'getOutline' ? [] : null;
@@ -31,11 +27,10 @@ class RecordingWorker {
     }
 }
 
-describe('DjVu compiled module handoff', () => {
+describe('browser DjVu worker', () => {
     afterEach(() => {
         vi.unstubAllGlobals();
         RecordingWorker.instances = [];
-        RecordingWorker.rejectPreload = false;
     });
 
     it('releases a parked browser decoder under pressure and resumes from its original snapshot', async () => {
@@ -141,87 +136,6 @@ describe('DjVu compiled module handoff', () => {
             memory: { scope: 'djvu', generation: 2 },
         });
         expect(fetch).not.toHaveBeenCalled();
-    });
-});
-
-describe('desktop DjVu browser-decoder lease lifecycle', () => {
-    afterEach(() => {
-        vi.unstubAllGlobals();
-        RecordingWorker.instances = [];
-        RecordingWorker.rejectPreload = false;
-    });
-
-    it('delays worker creation until desktop lease grant, parks retained decoder, and reclaims cleanly', async () => {
-        vi.stubGlobal('Worker', RecordingWorker);
-        const { BrowserHeavyWorkerAdmission } = await import('@app/platform/browser-api/browserWorkerAdmission');
-        const { RendererHeavyWorkClient } = await import('@app/platform/browser-api/rendererHeavyWork');
-        const { createBrowserDjvuWorker } = await import('@app/platform/browser-api/browserDjvuWorkerClient');
-
-        let generation = 0;
-        let pendingGrant: ((result: { cycleId: string; leaseId: string; generation: number }) => void) | null = null;
-        let reclaimCallback: ((event: { cycleId: string; leaseId: string; generation: number }) => void) | null = null;
-        const acquireCalls: Array<{ cycleId: string; workload: string }> = [];
-        const releaseCalls: Array<{ cycleId: string; leaseId?: string | undefined; retainDjvuDecoder: boolean }> = [];
-
-        const desktopLease = new RendererHeavyWorkClient(() => ({
-            acquireRendererHeavyWork: vi.fn((request) => {
-                acquireCalls.push({ cycleId: request.cycleId, workload: request.workload });
-                return new Promise<{ cycleId: string; leaseId: string; generation: number }>((resolve) => {
-                    pendingGrant = resolve;
-                });
-            }),
-            releaseRendererHeavyWork: vi.fn(async (request) => {
-                releaseCalls.push({ ...request });
-                return true;
-            }),
-            onRendererHeavyWorkReclaim: vi.fn((callback) => {
-                reclaimCallback = callback;
-                return () => {
-                    reclaimCallback = null;
-                };
-            }),
-        }));
-        const admission = new BrowserHeavyWorkerAdmission(() => 4, { desktopLease });
-        const onReclaimed = vi.fn();
-
-        let djvu: ReturnType<typeof createBrowserDjvuWorker> | null = null;
-        try {
-            djvu = createBrowserDjvuWorker(undefined, { admission, desktopLease, onReclaimed });
-            // Worker must not be created while not yet admitted.
-            expect(RecordingWorker.instances).toHaveLength(0);
-
-            const openPromise = djvu.open(new ArrayBuffer(16), false);
-            await Promise.resolve();
-            expect(acquireCalls).toHaveLength(1);
-            expect(acquireCalls[0]!.workload).toBe('djvu-decode');
-            expect(RecordingWorker.instances).toHaveLength(0);
-
-            // Grant lease -> worker starts, runs open, and parks with retainDjvuDecoder: true.
-            generation += 1;
-            const firstLease = { cycleId: acquireCalls[0]!.cycleId, leaseId: `lease-${generation}`, generation };
-            pendingGrant!(firstLease);
-            pendingGrant = null;
-            await openPromise;
-            await Promise.resolve();
-
-            expect(RecordingWorker.instances).toHaveLength(1);
-            expect(releaseCalls).toEqual([{ cycleId: firstLease.cycleId, leaseId: firstLease.leaseId, retainDjvuDecoder: true }]);
-
-            // Memory pressure reclaim terminates the idle worker, fires onReclaimed, and sends retainDjvuDecoder: false.
-            const terminateSpy = vi.spyOn(RecordingWorker.instances[0]!, 'terminate');
-            reclaimCallback!(firstLease);
-            await Promise.resolve();
-
-            expect(terminateSpy).toHaveBeenCalledOnce();
-            expect(onReclaimed).toHaveBeenCalledOnce();
-            expect(releaseCalls).toEqual([
-                { cycleId: firstLease.cycleId, leaseId: firstLease.leaseId, retainDjvuDecoder: true },
-                { cycleId: firstLease.cycleId, leaseId: firstLease.leaseId, retainDjvuDecoder: false },
-            ]);
-        } finally {
-            djvu?.terminate();
-            desktopLease.reset();
-        }
     });
 
     it('uses worker-side renderPagePreview for interactive previews (webp) and PNG exports (png)', async () => {

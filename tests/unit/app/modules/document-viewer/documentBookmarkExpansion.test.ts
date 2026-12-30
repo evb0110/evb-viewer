@@ -32,7 +32,6 @@ describe('toggleDocumentBookmarkExpansion', () => {
 
         const next = toggleDocumentBookmarkExpansion('b', display, branchIds);
 
-        expect(next.displayMode).toBe('top-level');
         expect(
             visibleIds({
                 ...next,

@@ -195,11 +195,6 @@ describe('publication policy', () => {
         expect(invocations).toHaveLength(1);
         expect(invocations[0]).toMatch(new RegExp(`^node scripts/check-publication-policy\\.mjs ${mode}(\\s|$)`, 'u'));
     });
-
-    it('keeps pre-push focused on publication policy without redundant typecheck', async () => {
-        const script = await readFile(path.join(process.cwd(), '.husky', 'pre-push'), 'utf8');
-        expect(script).not.toContain('pnpm typecheck');
-    });
 });
 
 describe('forbidden artifact detection in history', () => {

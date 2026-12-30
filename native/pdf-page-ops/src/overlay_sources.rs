@@ -1809,7 +1809,12 @@ mod tests {
         assert!(!target.objects.contains_key(&page));
         let mut bytes = Vec::new();
         doc.save_to(&mut bytes).unwrap();
-        assert!(crate::scan_cleanup_pdf::inspect_scan_cleanup_pdf_bytes(&bytes, &[]).is_err());
+        assert!(crate::scan_cleanup_pdf::inspect_scan_cleanup_pdf_source(
+            bytes.as_slice(),
+            bytes.len() as u64,
+            &[]
+        )
+        .is_err());
         doc.get_dictionary_mut(page)
             .unwrap()
             .set("Annots", vec![Object::Dictionary(note)]);

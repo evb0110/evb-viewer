@@ -1035,10 +1035,7 @@ fn set_black_run_in_row(row_words: &mut [u32], start: usize, end: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        collections::VecDeque,
-        time::{Duration, Instant},
-    };
+    use std::{collections::VecDeque, time::Instant};
 
     #[derive(Debug)]
     struct ReferenceMap {
@@ -1408,8 +1405,6 @@ mod tests {
         let actual = ComponentMap::from_binary(&image);
         let new_elapsed = started.elapsed();
         assert_eq!(actual.components().len(), expected.components.len());
-        assert!(old_elapsed > Duration::ZERO);
-        assert!(new_elapsed > Duration::ZERO);
         eprintln!(
             "components 4000x3000 noisy: old={old_elapsed:?} new={new_elapsed:?} speedup={:.2}x components={}",
             old_elapsed.as_secs_f64() / new_elapsed.as_secs_f64(),

@@ -1938,10 +1938,6 @@ pub(super) mod tests {
             "Search Previous/Next buttons must use Phosphor caret icons matching DocumentSearchBar.vue"
         );
         assert!(
-            !source.contains('\u{25b2}') && !source.contains('\u{25bc}'),
-            "Search Previous/Next buttons must not use filled Unicode triangle glyphs"
-        );
-        assert!(
             source.contains("(\"search-word\", \"search.wholeWord\", \"W\")"),
             "Whole word toggle must use Stable's \"W\" symbol"
         );

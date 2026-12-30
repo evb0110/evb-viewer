@@ -80,7 +80,7 @@ interface IReadyWasmModule {
 
 const moduleDigests = new WeakMap<WebAssembly.Module, Promise<string>>();
 const readyModules = new Map<string, IReadyWasmModule>();
-const latestLoads = new Map<string, { digest?: Promise<string> }>();
+const latestLoads = new Map<string, symbol>();
 const sharedCompiledWasmPromises = new Map<string, Promise<IReadyWasmModule>>();
 const pendingModuleReports = new Set<Promise<void>>();
 
@@ -209,7 +209,8 @@ function reportCompiledWasmModuleToParent(url: string, module: WebAssembly.Modul
 function readReadyModule(key: string) {
     const ready = readyModules.get(key);
     if (ready) {
-        latestLoads.set(key, { digest: moduleDigests.get(ready.module)! });
+        // An older in-flight load must not overwrite this ready module.
+        latestLoads.delete(key);
     }
     return ready;
 }
@@ -222,10 +223,9 @@ function observeLoad<TResult>(
     telemetry: WasmJobCollector | null,
 ) {
     const key = wasmCacheKey(url);
-    const load: { digest?: Promise<string> } = {};
+    const load = Symbol();
     latestLoads.set(key, load);
     return fetchWasmWithDeadline(url, stallTimeoutMs, build, telemetry).then(({ result, digest }) => {
-        load.digest = digest;
         const module = moduleOf(result);
         if (module) {
             moduleDigests.set(module, digest);
@@ -279,10 +279,6 @@ const wasmCacheKey = (url: string) => {
     }
 };
 
-/** The SHA-256 of the module last compiled from `url` in this context, if any. */
-export function readLoadedWasmDigest(url: string) {
-    return latestLoads.get(wasmCacheKey(url))?.digest ?? null;
-}
 const WASM_CONTENT_TYPE = 'application/wasm';
 
 function servesWasmContentType(response: Response) {

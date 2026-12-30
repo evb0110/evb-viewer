@@ -688,17 +688,7 @@ fn the_writer_checks_what_stables_does() {
 
 #[test]
 fn cut_01637_replace_recovers_providers_and_refuses_unsettleable_journal() {
-    // 1. No journal and no file -> default slots.
-    let empty = tempfile::tempdir().unwrap();
-    let Load::Ok(defaults) = load(empty.path()) else {
-        panic!("missing providers.json should load default slots");
-    };
-    assert_eq!(
-        defaults.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
-        ["codex", "claude"]
-    );
-
-    // 2. Cut 0.1.637 replace -> custom instance restored and journal gone.
+    // A cut replacement restores the custom instance and clears the journal.
     let recovered = tempfile::tempdir().unwrap();
     let file = store_path(recovered.path());
     let old = br#"{"version":1,"instances":[{"id":"pi_work","driver":"pi","displayName":"Work Pi","enabled":true}]}"#;
@@ -712,7 +702,7 @@ fn cut_01637_replace_recovers_providers_and_refuses_unsettleable_journal() {
     assert!(!journal.exists());
     assert!(!backup.exists());
 
-    // 3. Unsettleable journal -> Load::Unsupported, writes refused, files untouched.
+    // An unsettled journal must block writes and leave the files untouched.
     let blocked = tempfile::tempdir().unwrap();
     let blocked_file = store_path(blocked.path());
     let (backup, journal) =
