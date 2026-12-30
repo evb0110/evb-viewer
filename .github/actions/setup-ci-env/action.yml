@@ -42,6 +42,9 @@ inputs:
   wasm-fast-pr:
     description: Use fast no-LTO release profile and dedicated PR WASM cache instead of thin-LTO release WASM.
     default: 'false'
+  wasm-part:
+    description: Build only the threaded engine ("threads"), or all but it and then take it from this run's wasm-threads artifact ("main").
+    default: ''
   scan-simd-oracle:
     description: Restore or build the test-only scan-primitives wasm32+simd128 oracle sidecar.
     default: 'false'
@@ -531,6 +534,9 @@ runs:
     - name: Ensure browser and OCR WASM
       if: inputs.wasm == 'true'
       shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        WASM_PART: ${{ inputs.wasm-part }}
       run: |
         if [ '${{ steps.wasm-cache.outputs.cache-hit }}' != 'true' ]; then
           rustup target add wasm32-unknown-unknown wasm32-wasip1-threads
@@ -547,7 +553,17 @@ runs:
         if [ '${{ inputs.save-wasm-rust-cache == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.wasm-cache.outputs.cache-hit != 'true' && steps.rust-wasm-cache.outputs.cache-hit != 'true' }}' = 'true' ]; then
           ensure_args+=(--rebuild-all)
         fi
-        node scripts/ensure-wasm-artifacts.mjs "${ensure_args[@]}"
+        if [ -n "$WASM_PART" ] && [ '${{ steps.wasm-cache.outputs.cache-hit }}' != 'true' ]; then
+          export EVB_LOCAL_ARTIFACT_CACHE_DIR="$PWD/.tmp/wasm-parts"
+          node scripts/ensure-wasm-artifacts.mjs "--part=$WASM_PART"
+          if [ "$WASM_PART" = 'main' ]; then
+            for _ in {1..18}; do
+              gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n wasm-threads -D .tmp/wasm-parts/wasm/built && break
+              sleep 5
+            done
+          fi
+        fi
+        [ "$WASM_PART" = 'threads' ] || node scripts/ensure-wasm-artifacts.mjs "${ensure_args[@]}"
         if [ '${{ inputs.scan-simd-oracle }}' = 'true' ]; then
           if ! node scripts/build-scan-primitives-simd-oracle.mjs --check; then
             if [ '${{ steps.wasm-cache.outputs.cache-hit }}' = 'true' ]; then

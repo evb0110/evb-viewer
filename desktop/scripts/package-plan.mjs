@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import * as v from 'valibot';
 import { stringify } from 'yaml';
-import { isPrivateDrillVersion, isReleaseTagForChannel, parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
+import { isReleaseTagForChannel, parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
 import { compareNumericVersions, extractRequiredGlibcVersions } from '../../scripts/release/assert-linux-glibc-baseline.mjs';
 import { windowsFloor } from '../../scripts/release/desktopReleaseFiles.mjs';
 import { nativeInstallerNames } from '../../scripts/release/nativeArtifacts.ts';
@@ -19,7 +19,6 @@ const buildInfo = v.strictObject({
     platform: v.string(),
     arch: v.string(),
     release: v.boolean(),
-    rehearsal: v.boolean(),
     fixture: v.literal(false),
     debug: v.literal(false),
     macTeam: v.nullable(v.string()),
@@ -40,12 +39,11 @@ export function reserveOutput(directory) {
     mkdirSync(directory);
 }
 
-export function hostPackagePlan({ identity, version, unsigned, drill }) {
+export function hostPackagePlan({ identity, version, unsigned }) {
     return packagePlan({
         identity,
         version,
         unsigned,
-        drill,
         platform: process.platform,
         arch: process.arch,
         env: process.env,
@@ -53,10 +51,9 @@ export function hostPackagePlan({ identity, version, unsigned, drill }) {
     });
 }
 
-export function packagePlan({ identity = 'next', version, unsigned = false, drill = false, platform, arch, developmentVersion, env }) {
+export function packagePlan({ identity = 'next', version, unsigned = false, platform, arch, developmentVersion, env }) {
     const preview = identity === 'next';
     const store = identity === 'store';
-    const rehearsal = identity === 'rehearsal';
     const stable = identity === 'stable';
     const viewer = stable || identity === 'native-nightly';
     const mac = platform === 'darwin';
@@ -66,9 +63,6 @@ export function packagePlan({ identity = 'next', version, unsigned = false, dril
     }
     if (unsigned && !stable) {
         throw new Error('Only a stable trial build may skip signing');
-    }
-    if (drill && !unsigned) {
-        throw new Error('A private feed drill of EVB Viewer is always unsigned');
     }
     if (preview) {
         version ??= developmentVersion;
@@ -83,23 +77,18 @@ export function packagePlan({ identity = 'next', version, unsigned = false, dril
         if (!isReleaseTagForChannel(`v${version}`, 'stable')) {
             throw new Error('EVB Viewer requires a numeric version');
         }
-        if (isPrivateDrillVersion(version) !== drill) {
-            throw new Error('Versions 999.0.1 to 999.0.65535 are for private feed drills only');
-        }
         if (!unsigned) {
             requireSigningRunner(env, mac ? 'macOS' : windows ? 'Windows' : 'Linux', identity, version);
         }
     } else {
         const nightly = parseNightlyTag(`v${version}`);
-        if (!nightly || (!rehearsal && !viewer && identity !== 'nightly')) {
+        if (!nightly || (!viewer && identity !== 'nightly')) {
             throw new Error('Direct native packages require a dated Nightly version');
         }
-        if (rehearsal !== (nightly.baseVersion === '0.0.1')) {
-            throw new Error('Only private rehearsals may use the reserved 0.0.1 release line');
+        if (nightly.baseVersion === '0.0.1') {
+            throw new Error('The reserved 0.0.1 release line cannot be packaged');
         }
-        if (!rehearsal) {
-            requireSigningRunner(env, mac ? 'macOS' : windows ? 'Windows' : 'Linux', identity, version);
-        }
+        requireSigningRunner(env, mac ? 'macOS' : windows ? 'Windows' : 'Linux', identity, version);
     }
     const direct = !preview && !store;
     // The Electron app's names, so this build takes its place.
@@ -156,7 +145,6 @@ export function packagePlan({ identity = 'next', version, unsigned = false, dril
             platform: mac ? 'macos' : windows ? 'windows' : 'linux',
             arch: arch === 'arm64' ? 'aarch64' : 'x86_64',
             release: !preview,
-            rehearsal: drill || (rehearsal && Boolean(helper)),
             macTeam,
             windowsPublisher,
         },

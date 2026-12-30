@@ -3,12 +3,7 @@ import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import * as v from 'valibot';
-import {
-    compareSemverTags,
-    isNightlyVersion,
-    isPrivateDrillVersion,
-    isReleaseTagForChannel,
-} from '../../../../packages/contracts/releaseChannels.mjs';
+import { compareSemverTags, isNightlyVersion, isReleaseTagForChannel } from '../../../../packages/contracts/releaseChannels.mjs';
 import { assertDesktopAssetSize, nativeMarker, nativeMarkerFile } from '../../desktopReleaseFiles.mjs';
 import { nativeInstallerNames, nativeMatrix } from '../../nativeArtifacts';
 import { fingerprint } from '../installedProfile';
@@ -17,7 +12,7 @@ const text = { type: 'string' } as const;
 const field = v.pipe(v.string(), v.nonEmpty());
 const version = v.pipe(
     field,
-    v.check((value) => isReleaseTagForChannel('v' + value, 'stable') && !isPrivateDrillVersion(value)),
+    v.check((value) => isReleaseTagForChannel('v' + value, 'stable')),
 );
 const options = v.object({
     system: v.picklist(['mac-arm64', 'win-x64', 'win-arm64', 'linux-x64', 'linux-arm64']),

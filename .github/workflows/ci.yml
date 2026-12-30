@@ -232,7 +232,7 @@ jobs:
             .tmp/evb-engine
           # The runner image is part of the key: native tools built on one Ubuntu
           # image must not be restored on another. Update it with runs-on.
-          key: electron-native-v3-ubuntu-26.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
+          key: electron-native-v3-ubuntu-26.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'packages/contracts/text_markup_stroke.rs', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
 
       - name: Classify changed areas
         id: classify
@@ -305,6 +305,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           install-dependencies: 'false'
           wasm: 'true'
+          wasm-part: ${{ needs.changed_areas.outputs.desktop_focus == 'true' && 'main' || '' }}
           wasm-fast-pr: ${{ github.event_name == 'pull_request' }}
           scan-simd-oracle: 'true'
           save-wasm-rust-cache: ${{ needs.changed_areas.outputs.desktop_focus != 'true' }}
@@ -323,6 +324,38 @@ jobs:
           retention-days: 1
           path: browser-wasm.tar
           if-no-files-found: error
+
+  # Builds only the threaded engine, beside `build_wasm`, which picks it up by
+  # its exact source and flags key and builds it itself when it does not arrive.
+  build_wasm_threads:
+    name: Build Threaded Browser WASM
+    needs: changed_areas
+    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'build_wasm') && needs.changed_areas.outputs.desktop_focus == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          install-dependencies: 'false'
+          wasm: 'true'
+          wasm-part: threads
+          wasm-fast-pr: ${{ github.event_name == 'pull_request' }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: wasm-threads
+          retention-days: 1
+          path: .tmp/wasm-parts/wasm/built
+          include-hidden-files: true
+          if-no-files-found: ignore
 
   # Compiles the Linux CI native tools (`evb-engine`, `windows-job-launcher`) in
   # Wave 1 in parallel with `build_wasm` whenever `electron-native-v3` misses,
@@ -1637,49 +1670,10 @@ jobs:
           prepare-nuxt: 'true'
           runtime-data-cache: 'false'
 
-      - name: Restore cached browser WASM
-        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore browser WASM
+        uses: ./.github/actions/restore-browser-wasm
         with:
-          fail-on-cache-miss: true
-          path: |
-            public/wasm
-            .tmp/wasm-build-ids.json
-          key: ${{ needs.changed_areas.outputs.wasm_cache_key }}
-
-      - name: Verify cached browser WASM
-        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
-        env:
-          WASM_CACHE_FAST_PR: ${{ needs.changed_areas.outputs.wasm_cache_fast_pr }}
-        run: |
-          if [ "$WASM_CACHE_FAST_PR" = "true" ]; then
-            export CARGO_PROFILE_RELEASE_LTO=off
-            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-            export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
-          fi
-          node scripts/ensure-wasm-artifacts.mjs --restore-only
-
-      - name: Download browser WASM builds
-        if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: browser-wasm
-          run-id: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Verify and restore browser WASM
-        if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
-          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}
-          EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_commit || '' }}
-          EVB_WASM_ARCHIVE_SHA256: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt == '' && needs.build_wasm.outputs.sha256 || '' }}
-        run: |
-          node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
-          rm browser-wasm.tar
-          echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
+          needs: ${{ toJSON(needs) }}
 
       - name: Download Linux native tools
         if: ${{ needs.build_native_linux.result == 'success' }}
@@ -1859,7 +1853,7 @@ jobs:
           path: |
             .tmp/windows-job-launcher
             .tmp/evb-engine
-          key: windows-job-launcher-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
+          key: windows-job-launcher-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'packages/contracts/text_markup_stroke.rs', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
 
       - name: Build Windows native tools
         # This job checks Windows file replacement and process supervision.
@@ -2018,7 +2012,7 @@ jobs:
           path: |
             .tmp/windows-job-launcher
             .tmp/evb-engine
-          key: windows-job-launcher-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
+          key: windows-job-launcher-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'packages/contracts/text_markup_stroke.rs', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
 
       - name: Restore Windows Rust dependency cache
         if: ${{ needs.windows_atomic_pdf_replacement.result != 'success' && steps.windows_tools_cache.outputs.cache-hit != 'true' }}
@@ -2103,49 +2097,10 @@ jobs:
           stage-tessdata: 'false'
           runtime-data-cache: 'false'
 
-      - name: Restore cached browser WASM
-        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore browser WASM
+        uses: ./.github/actions/restore-browser-wasm
         with:
-          fail-on-cache-miss: true
-          path: |
-            public/wasm
-            .tmp/wasm-build-ids.json
-          key: ${{ needs.changed_areas.outputs.wasm_cache_key }}
-
-      - name: Verify cached browser WASM
-        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
-        env:
-          WASM_CACHE_FAST_PR: ${{ needs.changed_areas.outputs.wasm_cache_fast_pr }}
-        run: |
-          if [ "$WASM_CACHE_FAST_PR" = "true" ]; then
-            export CARGO_PROFILE_RELEASE_LTO=off
-            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-            export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
-          fi
-          node scripts/ensure-wasm-artifacts.mjs --restore-only
-
-      - name: Download browser WASM builds
-        if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: browser-wasm
-          run-id: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Verify and restore browser WASM
-        if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
-          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}
-          EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_commit || '' }}
-          EVB_WASM_ARCHIVE_SHA256: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt == '' && needs.build_wasm.outputs.sha256 || '' }}
-        run: |
-          node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
-          rm browser-wasm.tar
-          echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
+          needs: ${{ toJSON(needs) }}
 
       - name: Setup native raster fixture codec
         uses: ./.github/actions/setup-fixture-codec
@@ -2210,49 +2165,10 @@ jobs:
         if: ${{ needs.strict_build.result == 'success' }}
         run: tar -xf browser-prebuilt-nuxt.tar && rm browser-prebuilt-nuxt.tar
 
-      - name: Restore cached browser WASM
-        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore browser WASM
+        uses: ./.github/actions/restore-browser-wasm
         with:
-          fail-on-cache-miss: true
-          path: |
-            public/wasm
-            .tmp/wasm-build-ids.json
-          key: ${{ needs.changed_areas.outputs.wasm_cache_key }}
-
-      - name: Verify cached browser WASM
-        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
-        env:
-          WASM_CACHE_FAST_PR: ${{ needs.changed_areas.outputs.wasm_cache_fast_pr }}
-        run: |
-          if [ "$WASM_CACHE_FAST_PR" = "true" ]; then
-            export CARGO_PROFILE_RELEASE_LTO=off
-            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-            export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
-          fi
-          node scripts/ensure-wasm-artifacts.mjs --restore-only
-
-      - name: Download browser WASM builds
-        if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: browser-wasm
-          run-id: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Verify and restore browser WASM
-        if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
-          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}
-          EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_commit || '' }}
-          EVB_WASM_ARCHIVE_SHA256: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt == '' && needs.build_wasm.outputs.sha256 || '' }}
-        run: |
-          node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
-          rm browser-wasm.tar
-          echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
+          needs: ${{ toJSON(needs) }}
 
       - name: Setup native raster fixture codec
         uses: ./.github/actions/setup-fixture-codec

@@ -2,7 +2,7 @@ name: Release
 run-name: ${{ inputs.native_nightly && 'Native Nightly' || inputs.publish_next && 'Next' || inputs.channel == 'nightly' && 'Nightly' || 'Release' }}${{ inputs.dry_run && ' drill' || '' }} ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}
 
 concurrency:
-  group: release-${{ github.repository }}
+  group: release-${{ github.repository }}${{ inputs.channel == 'nightly' && '-nightly' || '' }}
   cancel-in-progress: false
 
 on:
@@ -49,11 +49,6 @@ on:
         description: Also rehearse outgoing 0.1.999 on the same candidate (native Stable dry run only).
         type: boolean
         default: false
-      native_drill:
-        description: Rehearse EVB Viewer Next on a private feed without publishing packages (Nightly dry runs only). Linux failures retain reader diagnostics for one day.
-        required: false
-        default: false
-        type: boolean
       native_nightly:
         description: Build an EVB Viewer Nightly draft in place of the installed viewer (protected Nightly candidates only).
         type: boolean
@@ -119,7 +114,6 @@ jobs:
           PROMOTE_RUN: ${{ inputs.promote_run }}
           PAIRED_STABLE: ${{ inputs.paired_stable }}
           DRY_RUN: ${{ inputs.dry_run }}
-          NATIVE_DRILL: ${{ inputs.native_drill }}
           NATIVE_NIGHTLY: ${{ inputs.native_nightly }}
           PLATFORMS: ${{ inputs.platforms }}
           PUBLISH_NEXT: ${{ inputs.publish_next }}
@@ -163,25 +157,19 @@ jobs:
             echo '::error::Only native desktop releases are supported.'
             exit 1
           fi
-          if [[ "${NATIVE_DRILL:-false}" == true && ( "$EVB_RELEASE_CHANNEL" != nightly || "$DRY_RUN" != true || -n "$INPUT_VERSION" ) ]]; then
-            echo '::error::Native installer rehearsals require an isolated Nightly dry run.'
-            exit 1
-          fi
           if [[ "${NATIVE_NIGHTLY:-false}" == true && ( "${PUBLISH_NEXT:-false}" == true || ! "$PLATFORMS" =~ ^(mac|all)$ ) ]]; then
             echo '::error::Select one native product and either mac or all platforms.'
             exit 1
           fi
           if [[ "${PUBLISH_NEXT:-false}" == true || "${NATIVE_NIGHTLY:-false}" == true ]]; then
-            if [[ "$EVB_RELEASE_CHANNEL" != nightly || "$DRY_RUN" != false || "${NATIVE_DRILL:-false}" != false ||
+            if [[ "$EVB_RELEASE_CHANNEL" != nightly || "$DRY_RUN" != false ||
                   -z "$INPUT_VERSION" || -z "$INPUT_CANDIDATE_SHA" ]]; then
               echo '::error::Native packages require an explicit live Nightly candidate without a rehearsal.'
               exit 1
             fi
             desktop=native
-          elif [[ "${NATIVE_DRILL:-false}" == true ]]; then
-            desktop=rehearsal
           elif [[ "$EVB_RELEASE_CHANNEL" == nightly ]]; then
-            echo '::error::Nightly builds require native_drill, publish_next, or native_nightly.'
+            echo '::error::Nightly builds require publish_next or native_nightly.'
             exit 1
           fi
           if [[ "$EVB_RELEASE_CHANNEL" == stable && "$DRY_RUN" == true ]]; then
@@ -483,9 +471,8 @@ jobs:
           archive: false
           if-no-files-found: error
 
-  # The private Next installers, loopback endpoints and keys stay on each runner.
   package_native:
-    name: ${{ inputs.native_nightly && 'EVB Viewer Nightly' || inputs.channel == 'nightly' && 'EVB Viewer Next' || 'Native' }} ${{ inputs.native_drill && 'rehearsal' || 'package' }} (${{ matrix.os }}, ${{ matrix.arch }})
+    name: ${{ inputs.native_nightly && 'EVB Viewer Nightly' || inputs.channel == 'nightly' && 'EVB Viewer Next' || 'Native' }} package (${{ matrix.os }}, ${{ matrix.arch }})
     needs: [gate]
     if: >-
       ${{ !cancelled() && needs.gate.result == 'success' &&
@@ -494,10 +481,7 @@ jobs:
           inputs.promote_run == '' && inputs.stable_mac_common == '' &&
           ((needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native') ||
            (needs.gate.outputs.channel == 'nightly' && github.sha == needs.gate.outputs.target_sha &&
-            ((needs.gate.outputs.desktop == 'rehearsal' && inputs.native_drill && inputs.dry_run &&
-              !inputs.publish_next && needs.gate.outputs.drill == 'true') ||
-             (needs.gate.outputs.desktop == 'native' && (inputs.publish_next || inputs.native_nightly && inputs.platforms == 'all') && !inputs.native_drill &&
-              !inputs.dry_run && needs.gate.outputs.drill == 'false')))) }}
+            needs.gate.outputs.desktop == 'native' && (inputs.publish_next || inputs.native_nightly && inputs.platforms == 'all') && !inputs.dry_run && needs.gate.outputs.drill == 'false')) }}
     runs-on: ${{ matrix.os }}
     environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     timeout-minutes: 240
@@ -517,17 +501,11 @@ jobs:
             '[{"os":"windows-2022","platform":"win","arch":"x64"},
               {"os":"windows-11-arm","platform":"win","arch":"arm64"},
               {"os":"ubuntu-22.04","platform":"linux","arch":"x64"},
-              {"os":"ubuntu-22.04-arm","platform":"linux","arch":"arm64"}]' ||
-            '[{"os":"macos-15","platform":"mac","arch":"arm64"},
-              {"os":"windows-2022","platform":"win","arch":"x64"},
-              {"os":"windows-11-arm","platform":"win","arch":"arm64"},
-              {"os":"ubuntu-22.04","platform":"linux","arch":"x64"},
-              {"os":"ubuntu-22.04-arm","platform":"linux","arch":"arm64"}]') }}
+              {"os":"ubuntu-22.04-arm","platform":"linux","arch":"arm64"}]' || '[]') }}
     env: &native_env
       JOB_PREFIX: ''
       EVB_RELEASE_DRY_RUN: ${{ needs.gate.outputs.drill }}
       EVB_RELEASE_IDENTITY: ${{ needs.gate.outputs.channel == 'stable' && 'stable' || inputs.native_nightly && 'native-nightly' || 'nightly' }}
-      EVB_NATIVE_DRILL: ${{ inputs.native_drill }}
       EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
       EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
@@ -592,9 +570,7 @@ jobs:
         env:
           EVB_RELEASE_CACHE_FINGERPRINT: profile=release;triple=${{ steps.toolchains.outputs.triple }};toolchains=${{ steps.toolchains.outputs.fingerprint }};wrapper=${{ hashFiles('scripts/lib/cargo-rustc-*') }}
         with:
-          workspaces: |
-            native -> target
-            desktop -> target
+          workspaces: ${{ matrix.part == 'app' && 'desktop -> target' || matrix.part == 'engine' && 'native -> target' || format('native -> target{0}desktop -> target', fromJSON('"\n"')) }}
           # Protected main-only third-party crate cache (`cache-all-crates: false`
           # excludes all workspace crates so evb-engine/evb-viewer-next/updater always
           # compile fresh with full thin-LTO; key covers Cargo.lock, both workspaces'
@@ -615,8 +591,6 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Windows ] && [ "$EVB_NATIVE_TARGET_ARCH" = arm64 ]; then
             rustup target add aarch64-pc-windows-msvc
-          elif [ "$RUNNER_OS" = Linux ] && [ "$EVB_RELEASE_DESKTOP" = rehearsal ]; then
-            scripts/ci/apt-install.sh xvfb xauth xdotool dbus-x11 libvulkan1 mesa-vulkan-drivers libpng-dev
           fi
       - &mac_import
         name: Import the Developer ID certificate and prepare notarization
@@ -647,22 +621,7 @@ jobs:
             exit 1
           fi
           command=(node --import tsx scripts/release/rehearsal/nativeDrill.ts)
-          if [ "$RUNNER_OS" = Linux ] && [ "$EVB_RELEASE_DESKTOP" = rehearsal ]; then
-            exec dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1200x24' "${command[@]}"
-          fi
           exec "${command[@]}"
-
-      - name: Retain only the failed Linux rehearsal reader's output
-        id: linux_reader_diagnostics
-        if: ${{ failure() && runner.os == 'Linux' && inputs.native_drill && inputs.dry_run && !inputs.publish_next && needs.gate.outputs.desktop == 'rehearsal' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: next-reader-${{ matrix.arch }}-${{ github.run_attempt }}
-          path: |-
-            ${{ runner.temp }}/next-linux-reader/reader.stderr.log
-            ${{ runner.temp }}/next-linux-reader/reader.png
-          if-no-files-found: ignore
-          retention-days: 1
 
       - &native_upload
         name: Upload the signed native leg and its binding
@@ -854,7 +813,7 @@ jobs:
     name: Reserve EVB Viewer ${{ inputs.native_nightly && 'Nightly' || 'Next' }} tag
     needs: [gate]
     if: >-
-      ${{ success() && (inputs.publish_next || inputs.native_nightly) && !inputs.native_drill && !inputs.dry_run &&
+      ${{ success() && (inputs.publish_next || inputs.native_nightly) && !inputs.dry_run &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
           github.ref_protected && github.sha == needs.gate.outputs.target_sha &&
           needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly' &&
@@ -901,7 +860,7 @@ jobs:
     name: Verify and draft EVB Viewer ${{ inputs.native_nightly && 'Nightly' || 'Next' }}
     needs: [gate, reserve_next_tag, package_native, package_mac]
     if: >-
-      ${{ !cancelled() && (inputs.publish_next || inputs.native_nightly) && !inputs.native_drill && !inputs.dry_run &&
+      ${{ !cancelled() && (inputs.publish_next || inputs.native_nightly) && !inputs.dry_run &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
           github.ref_protected && github.sha == needs.gate.outputs.target_sha &&
           needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly' &&
@@ -1046,7 +1005,6 @@ jobs:
       JOB_PREFIX: low_
       EVB_RELEASE_DRY_RUN: ${{ needs.gate.outputs.drill }}
       EVB_RELEASE_IDENTITY: ${{ needs.gate.outputs.channel == 'stable' && 'stable' || inputs.native_nightly && 'native-nightly' || 'nightly' }}
-      EVB_NATIVE_DRILL: ${{ inputs.native_drill }}
       EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
       EVB_RELEASE_VERSION: '0.1.999'
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}

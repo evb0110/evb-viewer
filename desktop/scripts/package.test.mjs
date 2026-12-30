@@ -23,7 +23,7 @@ import { assembleMacParts, macPartDigest } from './mac-release-parts.mjs';
 import { findRejectedWindowsDlls } from './windows-dll-policy.mjs';
 
 const shipping = parse(readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8'));
-const version = '0.0.1-nightly.20261220.2';
+const version = '0.1.631-nightly.20261220.1';
 const team = 'ABCDE12345';
 const env = {
     GITHUB_WORKFLOW_REF: 'evb0110/evb-viewer/.github/workflows/release.yml@refs/heads/main',
@@ -32,12 +32,13 @@ const env = {
     GITHUB_REF_PROTECTED: 'true',
     GITHUB_SHA: '3'.repeat(40),
     EVB_RELEASE_TARGET_SHA: '3'.repeat(40),
-    EVB_RELEASE_DRY_RUN: 'true',
+    EVB_RELEASE_DRY_RUN: 'false',
     RUNNER_ENVIRONMENT: 'github-hosted',
     RUNNER_OS: 'macOS',
     EVB_RELEASE_CHANNEL: 'nightly',
-    EVB_NATIVE_DRILL: 'true',
-    EVB_RELEASE_DESKTOP: 'rehearsal',
+    EVB_RELEASE_IDENTITY: 'nightly',
+    EVB_RELEASE_DESKTOP: 'native',
+    EVB_RELEASE_VERSION: version,
     EVB_MACOS_DEVELOPER_TEAM_ID: team,
 };
 const targets = [
@@ -47,7 +48,16 @@ const targets = [
     ['win32', 'x64'],
     ['win32', 'arm64'],
 ];
-const rehearsal = (platform, arch, extra = {}) => packagePlan({ identity: 'rehearsal', platform, arch, version, env, ...extra });
+const osName = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' };
+const nightly = (platform, arch, extra = {}) =>
+    packagePlan({
+        identity: 'nightly',
+        platform,
+        arch,
+        version,
+        ...extra,
+        env: extra.env ?? { ...env, RUNNER_OS: osName[platform] },
+    });
 const scratch = (t) => {
     const dir = mkdtempSync(path.join(tmpdir(), 'native-package-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -60,7 +70,7 @@ test('Mac signing accepts exactly the two selected parts from this attempt and c
     const build = {
         ...env,
         EVB_RELEASE_CHANNEL: 'stable',
-        EVB_NATIVE_DRILL: 'false',
+        EVB_RELEASE_DRY_RUN: 'true',
         EVB_RELEASE_DESKTOP: 'native',
         EVB_RELEASE_VERSION: '1.2.3',
         GITHUB_RUN_ID: '10',
@@ -115,7 +125,6 @@ test('native Nightly installs as EVB Viewer and only signs on its own protected 
     const hosted = {
         ...env,
         EVB_RELEASE_VERSION: release,
-        EVB_NATIVE_DRILL: 'false',
         EVB_RELEASE_DRY_RUN: 'false',
         EVB_RELEASE_DESKTOP: 'native',
         EVB_RELEASE_IDENTITY: 'native-nightly',
@@ -154,7 +163,7 @@ test('Next stays isolated by default for all five targets', () => {
 
 test('Next releases keep a separate install, updater and profile on every target', () => {
     for (const [platform, arch] of targets) {
-        const plan = rehearsal(platform, arch);
+        const plan = nightly(platform, arch);
         assert.notEqual(plan.appId, shipping.appId);
         assert.equal(plan.appId, 'com.evb.viewer.next');
         assert.equal(plan.legacyLauncher, undefined);
@@ -163,11 +172,10 @@ test('Next releases keep a separate install, updater and profile on every target
         assert.equal(plan.packageName, 'evb-viewer-next');
         assert.equal(plan.prefix, 'EVB-Viewer-Next');
         assert.equal(plan.expected.distribution, 'direct');
-        assert.equal(plan.expected.rehearsal, true);
         assert.equal(plan.helper, platform === 'win32' ? 'evb-update-launcher' : 'evb-update-helper');
         assert.equal(plan.files[0][1], plan.executable + plan.extension);
     }
-    const info = macBundleInfo(rehearsal('darwin', 'arm64'), shipping);
+    const info = macBundleInfo(nightly('darwin', 'arm64'), shipping);
     assert.equal(info.CFBundleShortVersionString, version);
     assert.equal(info.CFBundleVersion, version);
     assert.equal(info.CFBundleExecutable, 'evb-viewer-next');
@@ -179,7 +187,7 @@ test('the Mac bundle names every language of the app', () => {
     const require = createRequire(import.meta.url);
     const builder = createRequire(createRequire(require.resolve('electron-builder')).resolve('app-builder-lib'));
     const plist = builder('plist');
-    const info = plist.parse(plist.build(macBundleInfo(rehearsal('darwin', 'arm64'), shipping)));
+    const info = plist.parse(plist.build(macBundleInfo(nightly('darwin', 'arm64'), shipping)));
     assert.equal(info.CFBundleDevelopmentRegion, 'en');
     // The Store package names the same languages with their regions.
     const store = shipping.appx.languages.map((language) => (language.startsWith('pt-') ? language : language.split('-')[0]));
@@ -188,7 +196,7 @@ test('the Mac bundle names every language of the app', () => {
 
 test('Next can open every Stable file type and never claims to be its default', () => {
     const extensions = shipping.fileAssociations.map(({ ext }) => ext);
-    const info = macBundleInfo(rehearsal('darwin', 'arm64'), shipping);
+    const info = macBundleInfo(nightly('darwin', 'arm64'), shipping);
     assert.deepEqual(
         info.CFBundleDocumentTypes.flatMap((type) => type.CFBundleTypeExtensions),
         extensions,
@@ -369,12 +377,12 @@ test('setup and the uninstaller delete nothing but shipped names, and a user fil
         mkdirSync(path.dirname(path.join(payload, name)), { recursive: true });
         writeFileSync(path.join(payload, name), '');
     };
-    for (const identity of ['stable', 'rehearsal']) {
+    for (const identity of ['stable', 'nightly']) {
         const options = { platform: 'win32', arch: 'x64', env };
         const plan =
             identity === 'stable'
                 ? packagePlan({ ...options, identity, unsigned: true, version: '0.1.638', env: {} })
-                : rehearsal('win32', 'x64');
+                : nightly('win32', 'x64');
         plan.files.forEach(([, name]) => add(name));
     }
     ['LICENSES.chromium.html', 'locales/ru.pak', 'resources/app.asar', 'resources/THIRD-PARTY-NOTICES.txt'].forEach(add);
@@ -1333,48 +1341,37 @@ test('both Electron ShipIt resource paths resolve to one launch helper', { skip:
     }
 });
 
-test('rehearsal, Store validation and Nightly versions cannot cross lanes', () => {
-    const win = (patch) => rehearsal('win32', 'x64', patch);
-    const real = { identity: 'nightly', version: '0.1.631-nightly.20261220.1' };
-    assert.throws(() => win({ version: real.version }));
-    assert.throws(() => win({ version: '0.0.1-nightly.20260231.1' }));
-    assert.throws(() => win({ identity: 'next', developmentVersion: '0.1.0' }));
-    assert.throws(() => win({ identity: 'nightly' }));
-    assert.throws(() => win({ ...real, env: {} }));
-    assert.throws(() => win({ ...real, env: { ...env, EVB_NATIVE_DRILL: 'false' } }));
-    assert.throws(() => win(real));
+test('Store validation and Nightly versions cannot cross lanes', () => {
     const hosted = {
         ...env,
         RUNNER_OS: 'Windows',
-        EVB_RELEASE_VERSION: real.version,
-        EVB_RELEASE_DRY_RUN: 'false',
-        EVB_NATIVE_DRILL: 'false',
-        EVB_RELEASE_DESKTOP: 'native',
-        EVB_RELEASE_IDENTITY: 'nightly',
     };
-    assert.throws(() => win({ ...real, env: { ...env, RUNNER_OS: 'Windows' } }));
-    assert.equal(win({ ...real, env: hosted }).expected.rehearsal, false);
-    assert.throws(() => requireSigningRunner(hosted, 'Windows', 'rehearsal'));
+    const win = (patch) => nightly('win32', 'x64', patch);
+    assert.throws(() => win({ identity: 'rehearsal', version: '0.0.1-nightly.20261220.2' }));
+    assert.throws(() => win({ version: '0.0.1-nightly.20261220.2' }));
+    assert.throws(() => win({ version: '0.0.1-nightly.20260231.1' }));
+    assert.throws(() => win({ identity: 'next', developmentVersion: '0.1.0' }));
+    assert.throws(() => win({ env: {} }));
+    assert.throws(() => win({ env: { ...hosted, RUNNER_OS: 'macOS' } }));
+    assert.throws(() => requireSigningRunner(hosted, 'Windows', 'rehearsal', version));
     for (const patch of [
         { EVB_RELEASE_DESKTOP: 'electron' },
-        { EVB_RELEASE_VERSION: version },
+        { EVB_RELEASE_DESKTOP: 'rehearsal' },
+        { EVB_RELEASE_VERSION: '0.0.1-nightly.20261220.2' },
         { EVB_RELEASE_DRY_RUN: 'true' },
-        { EVB_NATIVE_DRILL: 'true' },
-        { EVB_REHEARSAL_ORIGIN: 'https://127.0.0.1' },
-        { EVB_REHEARSAL_CA_DER: '/tmp/private' },
         { GITHUB_SHA: '4'.repeat(40) },
         { EVB_RELEASE_CHANNEL: 'stable' },
     ]) {
-        assert.throws(() => win({ ...real, env: { ...hosted, ...patch } }));
+        assert.throws(() => win({ env: { ...hosted, ...patch } }));
     }
     assert.throws(() => win({ identity: 'store' }));
     const store = win({ identity: 'store', version: '0.1.631' });
     assert.equal(store.expected.distribution, 'store');
     assert.equal(store.helper, undefined);
     assert.equal(updateMetadata(store, ''), undefined);
-    assert.throws(() => rehearsal('darwin', 'x64'));
-    assert.throws(() => rehearsal('linux', 'ia32'));
-    assert.throws(() => rehearsal('darwin', 'arm64', { env: {} }));
+    assert.throws(() => nightly('darwin', 'x64'));
+    assert.throws(() => nightly('linux', 'ia32'));
+    assert.throws(() => nightly('darwin', 'arm64', { env: {} }));
 });
 
 test('EVB Viewer takes the names and files an installed Electron version looks for', (t) => {
@@ -1389,7 +1386,6 @@ test('EVB Viewer takes the names and files an installed Electron version looks f
         assert.equal(plan.executable, platform === 'linux' ? 'evb-viewer' : 'EVB Viewer');
         assert.equal(plan.expected.distribution, 'stable');
         assert.equal(plan.expected.release, true);
-        assert.equal(plan.expected.rehearsal, false);
         assert.equal(plan.expected.macTeam, null);
         assert.equal(plan.legacyLauncher, platform === 'darwin' ? 'evb-shipit' : undefined);
         const { primary, other } = nativeInstallerNames(plan, release);
@@ -1435,7 +1431,7 @@ test('EVB Viewer opens the file types of the Electron app under the same names',
     for (const [platform, arch] of targets) {
         const { buildsAssociations } = packagePlan({ identity: 'stable', unsigned: true, platform, arch, version: '0.1.638', env: {} });
         assert.equal(buildsAssociations, platform === 'win32');
-        assert.equal(rehearsal(platform, arch).buildsAssociations, false);
+        assert.equal(nightly(platform, arch).buildsAssociations, false);
     }
     const setup = readFileSync(new URL('./windows/stable.nsh', import.meta.url), 'utf8');
     assert.deepEqual(
@@ -1459,7 +1455,7 @@ test('a signed EVB Viewer comes only from the protected stable workflow', () => 
         RUNNER_OS: 'Windows',
         EVB_RELEASE_CHANNEL: 'stable',
         EVB_RELEASE_DESKTOP: 'native',
-        EVB_NATIVE_DRILL: 'false',
+        EVB_RELEASE_DRY_RUN: 'true',
         EVB_RELEASE_VERSION: release,
     };
     assert.equal(stable().signed, true);
@@ -1470,55 +1466,22 @@ test('a signed EVB Viewer comes only from the protected stable workflow', () => 
     for (const patch of [
         { EVB_RELEASE_CHANNEL: 'nightly' },
         { EVB_RELEASE_DESKTOP: 'electron' },
-        { EVB_NATIVE_DRILL: 'true' },
+        { EVB_RELEASE_DESKTOP: 'rehearsal' },
         { EVB_RELEASE_VERSION: '0.1.639' },
         { EVB_RELEASE_TARGET_SHA: 'main' },
         { GITHUB_REF: 'refs/heads/topic' },
-        { EVB_REHEARSAL_ORIGIN: 'https://127.0.0.1' },
     ]) {
         assert.throws(() => stable({ env: { ...hosted, ...patch } }));
     }
     assert.throws(() => stable({ version }));
     assert.throws(() => stable({ version, unsigned: true }));
     assert.throws(() => requireSigningRunner(hosted, 'Windows', 'nightly', '0.1.638-nightly.20261225.1'));
-    assert.throws(() => rehearsal('win32', 'x64', { unsigned: true }));
-});
-
-test('a private feed drill never shares a version or a build with a release', () => {
-    const stable = (patch) => packagePlan({ identity: 'stable', platform: 'win32', arch: 'x64', env: {}, ...patch });
-    const drill = { version: '999.0.1', unsigned: true, drill: true };
-    for (const [platform, arch] of targets) {
-        const plan = stable({ ...drill, platform, arch });
-        assert.equal(plan.expected.rehearsal, true);
-        assert.equal(plan.expected.distribution, 'stable');
-        // A drill binary does not fit into a release package, nor the reverse.
-        const release = stable({ version: '0.1.638', unsigned: true, platform, arch });
-        const info = { ...release.expected, version: plan.version, binary: 'evb-viewer-next', fixture: false, debug: false };
-        assert.throws(() => verifyBuild(plan, 'evb-viewer-next', info), /compiled rehearsal/u);
-    }
-    for (const patch of [
-        { ...drill, drill: false },
-        { ...drill, unsigned: false },
-        { ...drill, version: '0.1.638' },
-        { ...drill, version: '999.0.65536' },
-        { ...drill, identity: 'next' },
-    ]) {
-        assert.throws(() => stable(patch));
-    }
-    const hosted = {
-        ...env,
-        RUNNER_OS: 'Windows',
-        EVB_RELEASE_CHANNEL: 'stable',
-        EVB_RELEASE_DESKTOP: 'native',
-        EVB_NATIVE_DRILL: 'false',
-        EVB_RELEASE_VERSION: drill.version,
-    };
-    assert.throws(() => requireSigningRunner(hosted, 'Windows', 'stable', drill.version));
+    assert.throws(() => nightly('win32', 'x64', { unsigned: true }));
 });
 
 test('compiled identity is checked independently for viewer and helper', () => {
     for (const [platform, arch] of targets) {
-        const plan = rehearsal(platform, arch);
+        const plan = nightly(platform, arch);
         for (const binary of ['evb-viewer-next', plan.helper].filter(Boolean)) {
             const info = { ...plan.expected, binary, fixture: false, debug: false };
             assert.deepEqual(verifyBuild(plan, binary, info), info);
@@ -1568,7 +1531,7 @@ test('Linux checks the newest glibc import of the entire payload numerically', (
 
 test('the Linux password dialog allows one program of the package and nothing without a password', () => {
     for (const [plan, appId, program] of [
-        [rehearsal('linux', 'x64'), 'com.evb.viewer.next', '/opt/EVB Viewer Next/evb-update-helper'],
+        [nightly('linux', 'x64'), 'com.evb.viewer.next', '/opt/EVB Viewer Next/evb-update-helper'],
         [
             packagePlan({ identity: 'stable', unsigned: true, platform: 'linux', arch: 'arm64', version: '0.1.638', env: {} }),
             'com.evb.viewer',
@@ -1652,7 +1615,7 @@ test('each Next feed describes the actual bytes and one architecture', (t) => {
     const dir = scratch(t);
     const names = new Set();
     for (const [platform, arch] of targets) {
-        const plan = rehearsal(platform, arch);
+        const plan = nightly(platform, arch);
         if (platform === 'linux') {
             assert.equal(updateMetadata(plan, dir), undefined);
             continue;
@@ -1718,10 +1681,10 @@ test('the updater knows the registry keys the Windows setups derive from their a
     }
 });
 
-test('private signing requires a protected hosted drill, with the exact enrolled identity', () => {
-    requireSigningRunner(env, 'macOS', 'rehearsal');
-    assert.throws(() => requireSigningRunner({ ...env, EVB_RELEASE_TARGET_SHA: '4'.repeat(40) }, 'macOS', 'rehearsal'));
-    assert.throws(() => requireSigningRunner({ ...env, GITHUB_SHA: 'x', EVB_RELEASE_TARGET_SHA: 'x' }, 'macOS', 'rehearsal'));
+test('signing requires a protected hosted release, with the exact enrolled identity', () => {
+    requireSigningRunner(env, 'macOS', 'nightly', version);
+    assert.throws(() => requireSigningRunner({ ...env, EVB_RELEASE_TARGET_SHA: '4'.repeat(40) }, 'macOS', 'nightly', version));
+    assert.throws(() => requireSigningRunner({ ...env, GITHUB_SHA: 'x', EVB_RELEASE_TARGET_SHA: 'x' }, 'macOS', 'nightly', version));
     for (const key of [
         'GITHUB_REF',
         'GITHUB_REF_PROTECTED',
@@ -1733,10 +1696,9 @@ test('private signing requires a protected hosted drill, with the exact enrolled
         'RUNNER_OS',
         'RUNNER_ENVIRONMENT',
         'EVB_RELEASE_CHANNEL',
-        'EVB_NATIVE_DRILL',
         'EVB_RELEASE_DESKTOP',
     ]) {
-        assert.throws(() => requireSigningRunner({ ...env, [key]: '' }, 'macOS', 'rehearsal'));
+        assert.throws(() => requireSigningRunner({ ...env, [key]: '' }, 'macOS', 'nightly', version));
     }
     const thumbprint = 'A'.repeat(40);
     const line = '1) ' + thumbprint + ' "Developer ID Application: Test (' + team + ')"';
@@ -1744,8 +1706,8 @@ test('private signing requires a protected hosted drill, with the exact enrolled
     assert.throws(() => selectDeveloperId(line, 'ZZZZZ00000'));
     assert.throws(() => selectDeveloperId(line + '\n' + line, team));
     assert.throws(() => selectDeveloperId(line.replace('Application', 'Installer'), team));
-    const win = rehearsal('win32', 'x64');
-    const enrolled = rehearsal('win32', 'x64', { env: { EVB_WINDOWS_UPDATER_PUBLISHER: 'Example' } });
+    const win = nightly('win32', 'x64');
+    const enrolled = nightly('win32', 'x64', { env: { ...env, RUNNER_OS: 'Windows', EVB_WINDOWS_UPDATER_PUBLISHER: 'Example' } });
     const credentials = { ...env, RUNNER_OS: 'Windows', WIN_CSC_LINK: 'test', WIN_CSC_KEY_PASSWORD: 'test' };
     assert.equal(windowsSigning(win, {}), false);
     assert.equal(windowsSigning(enrolled, credentials), true);

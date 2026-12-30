@@ -5,7 +5,7 @@
  * Every job in `ci.yml`, `platform-breakpoint.yml`, and `ci-nightly.yml` is
  * declared here with its tier, triggering inputs, platform, and reason.
  * `classify-changed-areas.mjs`, `platform-breakpoint.yml`, `cut-next.mjs`,
- * and `release.yml` / `cut-release.yml` all read from this table.
+ * and `release.yml` all read from this table.
  *
  * Pure erasable TypeScript with zero `node_modules` imports so sparse-checkout
  * CI jobs (`changed_areas`, `gates_ok`, `platform-breakpoint`, `release` gate)
@@ -105,6 +105,7 @@ export const PACKAGING_SCRIPT_INPUTS = [
     'scripts/release/**',
     'scripts/win-system-dll-pattern.sh',
     '.github/workflows/ci.yml',
+    '.github/actions/restore-browser-wasm/**',
     '.github/actions/setup-ci-env/**',
 ] as const satisfies readonly string[];
 
@@ -427,7 +428,10 @@ export const CI_LANES = [
     // --- Cross-product Web/Android lanes (own sources per push; daily + pre-Stable/Android under desktop-focus) ---
     {
         id: 'build_wasm',
-        workflows: [{ file: 'ci.yml', jobId: 'build_wasm' }],
+        workflows: [
+            { file: 'ci.yml', jobId: 'build_wasm' },
+            { file: 'ci.yml', jobId: 'build_wasm_threads' },
+        ],
         tier: { full: 'push', 'desktop-focus': 'daily' },
         inputs: [...WEB_APP_OWN_INPUTS, 'scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs'],
         platform: 'linux-x64',

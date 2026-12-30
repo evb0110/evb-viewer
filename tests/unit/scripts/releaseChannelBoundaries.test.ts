@@ -11,9 +11,16 @@ const sha = 'a'.repeat(40);
 const nightlyTag = 'v0.1.605-nightly.20261215.1';
 const stableTag = 'v0.1.604';
 describe('releases against published Nightlies', () => {
-    it('serializes both channels for their shared installer identity', () => {
-        const run = { displayTitle: 'Native Nightly ' + nightlyTag, status: 'in_progress', url: 'https://ci/job' };
-        expect(() => assertNoReleaseInFlight({ runCommand: () => JSON.stringify([run]) })).toThrow('active run');
+    it('isolates Nightly and Stable locks while blocking Nightly cuts during a live Stable', () => {
+        const nightly = { displayTitle: 'Native Nightly ' + nightlyTag, status: 'in_progress', url: 'https://ci/nightly' };
+        const stable = { displayTitle: 'Release ' + stableTag, status: 'in_progress', url: 'https://ci/stable' };
+        const drill = { displayTitle: 'Release drill ' + stableTag, status: 'in_progress', url: 'https://ci/drill' };
+        expect(() => assertNoReleaseInFlight({ runCommand: () => JSON.stringify([nightly]), channel: 'stable' })).not.toThrow();
+        expect(() => assertNoReleaseInFlight({ runCommand: () => JSON.stringify([stable]), channel: 'stable' })).toThrow('active run');
+        expect(() => assertNoReleaseInFlight({ runCommand: () => JSON.stringify([drill]), channel: 'stable' })).toThrow('active run');
+        expect(() => assertNoReleaseInFlight({ runCommand: () => JSON.stringify([drill]), channel: 'nightly' })).not.toThrow();
+        expect(() => assertNoReleaseInFlight({ runCommand: () => JSON.stringify([nightly]), channel: 'nightly' })).toThrow('active run');
+        expect(() => assertNoReleaseInFlight({ runCommand: () => JSON.stringify([stable]), channel: 'nightly' })).toThrow('active run');
     });
     it('refuses a Stable candidate that does not include the published Nightly of its version', () => {
         const runCommand = (cmd: string, args: string[]) => {
@@ -159,7 +166,10 @@ describe('release workflow channel boundaries', () => {
             expect(result.stdout).not.toContain('--prerelease');
         }
         expect(workflow.on.push.tags).toEqual(['v*', '!v*-*']);
-        expect(workflow.concurrency).toEqual({ group: 'release-${{ github.repository }}', 'cancel-in-progress': false });
+        expect(workflow.concurrency).toEqual({
+            group: "release-${{ github.repository }}${{ inputs.channel == 'nightly' && '-nightly' || '' }}",
+            'cancel-in-progress': false,
+        });
         expect(workflow.jobs.deploy_web_nightly).toBeUndefined();
         expect(workflow.jobs.finalize?.steps.some((item) => item.run?.includes('retention-apply'))).toBe(false);
     });

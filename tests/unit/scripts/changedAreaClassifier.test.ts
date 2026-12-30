@@ -1952,26 +1952,36 @@ describe('changed-area classifier', () => {
                 expect(condition, jobName).toContain("needs.changed_areas.result == 'success'");
                 expect(condition, jobName).toContain("needs.strict_build.result == 'success'");
             }
+            const { steps: restoreSteps } = (
+                parseYaml(
+                    readFileSync(resolve(process.cwd(), '.github/actions/restore-browser-wasm/action.yml'), 'utf8').replaceAll(
+                        'fromJSON(inputs.needs)',
+                        'needs',
+                    ),
+                ) as { runs: { steps: (typeof gate)['steps'] } }
+            ).runs;
             for (const jobName of ['strict_build', 'browser_integration_esbuild', 'browser_integration'] as const) {
-                const downloadStep = jobs[jobName]!.steps.find(({ name }) => name === 'Download browser WASM builds')!;
-                expect(downloadStep.with).toMatchObject({
-                    name: 'browser-wasm',
-                    'run-id':
-                        "${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}",
-                    'github-token': '${{ github.token }}',
-                });
-                const restoreStep = jobs[jobName]!.steps.find(({ name }) => name === 'Verify and restore browser WASM')!;
-                expect(restoreStep.env).toMatchObject({
-                    EVB_WASM_PRODUCER_RUN_ID:
-                        "${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}",
-                    EVB_WASM_PRODUCER_ATTEMPT:
-                        '${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}',
-                    EVB_WASM_PRODUCER_COMMIT:
-                        "${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_commit || '' }}",
-                    EVB_WASM_ARCHIVE_SHA256:
-                        "${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt == '' && needs.build_wasm.outputs.sha256 || '' }}",
-                });
+                const step = jobs[jobName]!.steps.find(({ uses }) => uses === './.github/actions/restore-browser-wasm');
+                expect(step?.with, jobName).toEqual({ needs: '${{ toJSON(needs) }}' });
             }
+            const downloadStep = restoreSteps.find(({ name }) => name === 'Download browser WASM builds')!;
+            expect(downloadStep.with).toMatchObject({
+                name: 'browser-wasm',
+                'run-id':
+                    "${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}",
+                'github-token': '${{ github.token }}',
+            });
+            const restoreStep = restoreSteps.find(({ name }) => name === 'Verify and restore browser WASM')!;
+            expect(restoreStep.env).toMatchObject({
+                EVB_WASM_PRODUCER_RUN_ID:
+                    "${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}",
+                EVB_WASM_PRODUCER_ATTEMPT:
+                    '${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}',
+                EVB_WASM_PRODUCER_COMMIT:
+                    "${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_commit || '' }}",
+                EVB_WASM_ARCHIVE_SHA256:
+                    "${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt == '' && needs.build_wasm.outputs.sha256 || '' }}",
+            });
 
             const reverifyStep = gate.steps.find(({ name }) => name === 'Re-verify reused baseline')!;
             const stepNames = gate.steps.map(({ name }) => name);
@@ -2565,7 +2575,6 @@ describe('changed-area classifier', () => {
             // Release/cache workflows and release actions stay on unit/lint baseline without triggering Android.
             for (const scopedWorkflow of [
                 '.github/workflows/release.yml',
-                '.github/workflows/cut-release.yml',
                 '.github/workflows/store-appx.yml',
                 '.github/workflows/warm-ci-caches.yml',
                 '.github/actions/setup-release-env/action.yml',

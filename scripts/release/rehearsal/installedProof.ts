@@ -1,92 +1,10 @@
 /** Evidence from the installed client's on-disk contracts, independently of
  * input delivery. No process is credited merely for exiting or spawning. */
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
-import * as v from 'valibot';
-import { isErrnoException } from '@contracts/runtimeGuards';
-import { readRecentFiles } from './installedAccount';
-import { fingerprint, type IInstalledNote, waitForCheckpoint, waitForComposition } from './installedProfile';
-import { type TInstalledReader, waitUntil } from './installedReader';
-
-const evidence = v.object({ start: v.number() });
-const health = v.object({
-    candidateVersion: v.string(),
-    starts: v.number(),
-    failedStarts: v.number(),
-    openStart: v.nullable(v.object({ start: v.number(), launched: v.boolean() })),
-    sessionInspection: v.nullable(v.object({ start: v.number(), documents: v.number() })),
-    launch: v.nullable(evidence),
-    cleanStart: v.nullable(evidence),
-});
-
-export async function readRecord(path: string): Promise<unknown> {
-    try {
-        return JSON.parse(await readFile(path, 'utf8'));
-    } catch (error) {
-        if (isErrnoException(error) && error.code === 'ENOENT') {
-            return undefined;
-        }
-        throw error;
-    }
-}
-
-// Next starts without an Electron migration receipt. Verify the installed
-// binary, a real reader window and, on an open, the independently saved path.
-export async function opened(reader: TInstalledReader, version: string, source?: string, previousPid?: number) {
-    await waitUntil(
-        'installed reader window for ' + version,
-        async () => {
-            const pid = await reader.readyPid();
-            if (!pid || pid === previousPid) {
-                return false;
-            }
-            return !source || (await readRecentFiles(reader.profile))[0]?.originalPath === source;
-        },
-        150_000,
-    );
-    await reader.verifyNative(version);
-    console.log('Verified running Next reader', version);
-}
-
-export async function painted(reader: TInstalledReader, version: string, start: 1 | 2) {
-    const path = join(reader.profile, 'update-candidate-health.json');
-    await waitUntil('a painted page and session inspection on start ' + start, async () => {
-        const raw = await readRecord(path);
-        if (!raw) {
-            return false;
-        }
-        const result = v.parse(health, raw);
-        if (result.candidateVersion !== version || !result.openStart?.launched || !result.sessionInspection || !result.launch) {
-            return false;
-        }
-        if (result.starts < start || existsSync(join(reader.profile, 'update-health.json'))) {
-            return false;
-        }
-        assert.equal(result.failedStarts, 0);
-        assert.equal(result.starts, start);
-        assert.equal(result.openStart.start, start);
-        assert.equal(result.sessionInspection.start, 1);
-        assert.equal(result.launch.start, 1);
-        if (start === 2) {
-            assert.equal(result.cleanStart?.start, 2);
-        }
-        console.log('Candidate health', JSON.stringify(result));
-        return true;
-    });
-}
-
-export async function continueDraft(reader: TInstalledReader, file: string, annotation: string, text: string, suffix: '2' | '3' | '4') {
-    const before = await fingerprint(file);
-    assert.equal((await waitForComposition(reader.profile, file, text)).annotation, annotation);
-    await reader.keys('end', 'space', suffix);
-    const edited = await waitForComposition(reader.profile, file, text + ' ' + suffix);
-    assert.equal(edited.annotation, annotation);
-    assert.equal(await fingerprint(file), before);
-    console.log('Continued the same open editor on slot', suffix);
-}
+import { fingerprint, type IInstalledNote, waitForCheckpoint } from './installedProfile';
+import { waitUntil } from './installedReader';
 
 export async function savedNotes(file: string) {
     const pdf = await PDFDocument.load(await readFile(file));
@@ -110,7 +28,7 @@ export async function savedNotes(file: string) {
 }
 
 export async function saveAndQuit(
-    reader: Pick<TInstalledReader, 'keys' | 'profile' | 'stopped'>,
+    reader: { keys(...names: string[]): Promise<unknown>; profile: string; stopped(): Promise<void> },
     file: string,
     expected: readonly IInstalledNote[],
 ) {

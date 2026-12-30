@@ -3,40 +3,39 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as v from 'valibot';
-import { linuxKeys, waitUntil } from '../installedReader';
-import { controls, executable, mac, output, ps, stage, windows } from './packages';
+import { compileWindowsDriver, linuxKeys, waitUntil } from '../installedReader';
+import { controls, executable, mac, output, stage, windows } from './packages';
 
 type TKey = keyof typeof linuxKeys;
 const linuxInput: Readonly<Record<string, string>> = linuxKeys;
 type TAction = `see:${string}` | `press:${string}` | `tab:${string}` | `choice:${number}`;
 
 export async function reader(directory: string) {
-    const driver = join(directory, 'input');
+    const driver = join(directory, windows ? 'input.exe' : 'input');
     if (mac) {
         await output('swiftc', [join(controls, 'installedWindow.swift'), '-o', driver]);
-    }
-    if (!windows && !mac) {
+    } else if (windows) {
+        await compileWindowsDriver(join(controls, 'installedWindow.cs'), driver);
+    } else {
         await output('cc', [join(controls, 'installedWindow.c'), '-lxcb', '-lpng', '-o', driver]);
     }
 
     async function input(...keys: (TKey | TAction)[]) {
-        const value = mac
-            ? await output(driver, [executable, ...keys])
-            : windows
-              ? await output('powershell.exe', [...ps, join(controls, 'installedWindow.ps1'), executable, ...keys])
-              : await output('/usr/bin/python3', [
-                    '-I',
-                    join(import.meta.dirname, 'linux.py'),
-                    executable,
-                    ...keys.map((key) => linuxInput[key] ?? key),
-                ]);
+        const value =
+            mac || windows
+                ? await output(driver, [executable, ...keys])
+                : await output('/usr/bin/python3', [
+                      '-I',
+                      join(import.meta.dirname, 'linux.py'),
+                      executable,
+                      ...keys.map((key) => linuxInput[key] ?? key),
+                  ]);
         return v.parse(v.pipe(v.string(), v.regex(/^\d+$/u), v.transform(Number)), value);
     }
     async function keys(...steps: TKey[]) {
         assert.ok(await input(...steps), 'Reader exited before input');
     }
     // Only a missing element returns zero. Once a control receives input it is never clicked again.
-    // One look through PowerShell takes about 20 seconds on Windows on ARM.
     async function act(step: TAction, timeout = windows ? 120_000 : 25_000) {
         await waitUntil(
             step,
@@ -52,7 +51,7 @@ export async function reader(directory: string) {
             timeout,
         ).catch(async (error: unknown) => {
             if (windows) {
-                console.log(await output('powershell.exe', [...ps, join(controls, 'installedWindow.ps1'), executable, 'names:all']));
+                console.log(await output(driver, [executable, 'names:all']));
             }
             throw error;
         });

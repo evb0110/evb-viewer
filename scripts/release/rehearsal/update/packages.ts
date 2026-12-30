@@ -152,7 +152,6 @@ export async function verifyInstalled(pkg: TPackage, directory: string) {
             version: v.literal(version),
             distribution: v.literal('stable'),
             release: v.literal(true),
-            rehearsal: v.literal(false),
             arch: v.literal(process.arch === 'arm64' ? 'aarch64' : 'x86_64'),
             fixture: v.literal(false),
             debug: v.literal(false),

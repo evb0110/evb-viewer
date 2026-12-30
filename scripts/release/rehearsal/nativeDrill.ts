@@ -111,7 +111,7 @@ async function run(script: string, args: string[], env: NodeJS.ProcessEnv, secre
 
 async function buildLeg(build: INativeBuild, out: string, stage: string, signing: NodeJS.ProcessEnv, feedEnv: NodeJS.ProcessEnv) {
     // Compiled on other runners. Nothing of it may start beside the signing keys.
-    const verifiedMac = platform === 'darwin' && build.identity !== 'rehearsal';
+    const verifiedMac = platform === 'darwin';
     const bin = verifiedMac ? join(v.parse(v.string(), process.env.RUNNER_TEMP), 'verified-mac') : out + '-bin';
     const args = ['--identity', build.identity, '--version', build.version, '--bin', bin];
     if (!verifiedMac) {
@@ -135,59 +135,15 @@ async function buildLeg(build: INativeBuild, out: string, stage: string, signing
     await verifyNativeFeed(target, build.version, stage, build.identity);
 }
 
-async function rehearse(directory: string, commit: string, signing: NodeJS.ProcessEnv) {
-    const { hostRelease, verifyHostRelease } = await import('./nativeMatrix');
-    const { startPrivateUpdateFeed } = await import('./privateUpdateFeed');
-    const { fetchAccountModels } = await import('./installedAccount');
-    const { exerciseInstalledUpdates } = await import('./installedUpgrade');
-    // All legs use the same day, even across midnight.
-    const date = execFileSync('git', ['show', '-s', '--format=%cs', 'HEAD'], { encoding: 'utf8' }).trim().replaceAll('-', '');
-    const builds = [2, 3, 4].map((slot) => {
-        const version = '0.0.1-nightly.' + date + '.' + slot;
-        const out = join(directory, version);
-        return { version, tag: 'next-v' + version, out, stage: out + '-delivery' };
-    });
-    const models = await fetchAccountModels();
-    const feed = await startPrivateUpdateFeed({
-        workDir: join(directory, 'feed'),
-        releases: [],
-        policy: { activeNextTag: null },
-        deferred: new Map(builds.map(({ tag, stage }) => [tag, () => hostRelease(target, tag, stage)])),
-    });
-    try {
-        for (const { version, tag, out, stage } of builds) {
-            await buildLeg({ identity: 'rehearsal', version, commit }, out, stage, signing, {
-                EVB_REHEARSAL_ORIGIN: feed.httpsOrigin,
-                EVB_REHEARSAL_CA_DER: feed.tls.caDerPath,
-                // The drill proves install and update behavior of throwaway
-                // builds. Only the published package needs full optimization.
-                EVB_FAST_PAYLOAD: '1',
-            });
-            const delivered = await verifyHostRelease(feed, target, tag, stage);
-            console.log(JSON.stringify({ target, tag, commit, delivered }));
-        }
-        await exerciseInstalledUpdates(target, directory, feed, builds, models);
-    } finally {
-        await feed.close();
-    }
-}
-
 async function main() {
-    const identity = v.parse(
-        v.picklist(['stable', 'native-nightly', 'nightly', 'rehearsal']),
-        process.env.EVB_RELEASE_DESKTOP === 'native' ? process.env.EVB_RELEASE_IDENTITY : 'rehearsal',
-    );
+    const identity = v.parse(v.picklist(['stable', 'native-nightly', 'nightly']), process.env.EVB_RELEASE_IDENTITY || 'stable');
     const commit = validateCheckout(identity);
     const signing = takeSigningEnvironment();
     const temp = v.parse(v.pipe(v.string(), v.nonEmpty()), process.env.RUNNER_TEMP);
     const directory = await mkdtemp(join(temp, 'evb-native-'));
     try {
-        if (identity !== 'rehearsal') {
-            const version = v.parse(v.string(), process.env.EVB_RELEASE_VERSION);
-            await buildLeg({ identity, version, commit }, join(directory, version), 'native-nightly-assets', signing, {});
-        } else {
-            await rehearse(directory, commit, signing);
-        }
+        const version = v.parse(v.string(), process.env.EVB_RELEASE_VERSION);
+        await buildLeg({ identity, version, commit }, join(directory, version), 'native-nightly-assets', signing, {});
     } finally {
         await rm(directory, { recursive: true, force: true, maxRetries: 3 });
     }

@@ -1,0 +1,55 @@
+name: Restore browser WASM
+description: Restore and verify the browser WASM of this run, of the reused baseline run, or of the main cache.
+
+inputs:
+  needs:
+    description: The calling job's needs context as JSON, with changed_areas and build_wasm.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Restore cached browser WASM
+      if: ${{ fromJSON(inputs.needs).build_wasm.result == 'skipped' && fromJSON(inputs.needs).changed_areas.outputs.wasm_cache_hit == 'true' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        fail-on-cache-miss: true
+        path: |
+          public/wasm
+          .tmp/wasm-build-ids.json
+        key: ${{ fromJSON(inputs.needs).changed_areas.outputs.wasm_cache_key }}
+
+    - name: Verify cached browser WASM
+      if: ${{ fromJSON(inputs.needs).build_wasm.result == 'skipped' && fromJSON(inputs.needs).changed_areas.outputs.wasm_cache_hit == 'true' }}
+      shell: bash
+      env:
+        WASM_CACHE_FAST_PR: ${{ fromJSON(inputs.needs).changed_areas.outputs.wasm_cache_fast_pr }}
+      run: |
+        if [ "$WASM_CACHE_FAST_PR" = "true" ]; then
+          export CARGO_PROFILE_RELEASE_LTO=off
+          export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+          export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+        fi
+        node scripts/ensure-wasm-artifacts.mjs --restore-only
+
+    - name: Download browser WASM builds
+      if: ${{ !(fromJSON(inputs.needs).build_wasm.result == 'skipped' && fromJSON(inputs.needs).changed_areas.outputs.wasm_cache_hit == 'true') }}
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      with:
+        name: browser-wasm
+        run-id: ${{ fromJSON(inputs.needs).changed_areas.outputs.reused_baseline_wasm_attempt != '' && fromJSON(inputs.needs).changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+        github-token: ${{ github.token }}
+
+    - name: Verify and restore browser WASM
+      if: ${{ !(fromJSON(inputs.needs).build_wasm.result == 'skipped' && fromJSON(inputs.needs).changed_areas.outputs.wasm_cache_hit == 'true') }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        EVB_WASM_PRODUCER_RUN_ID: ${{ fromJSON(inputs.needs).changed_areas.outputs.reused_baseline_wasm_attempt != '' && fromJSON(inputs.needs).changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+        EVB_WASM_PRODUCER_ATTEMPT: ${{ fromJSON(inputs.needs).changed_areas.outputs.reused_baseline_wasm_attempt || fromJSON(inputs.needs).build_wasm.outputs.attempt }}
+        EVB_WASM_PRODUCER_COMMIT: ${{ fromJSON(inputs.needs).changed_areas.outputs.reused_baseline_wasm_attempt != '' && fromJSON(inputs.needs).changed_areas.outputs.reused_baseline_commit || '' }}
+        EVB_WASM_ARCHIVE_SHA256: ${{ fromJSON(inputs.needs).changed_areas.outputs.reused_baseline_wasm_attempt == '' && fromJSON(inputs.needs).build_wasm.outputs.sha256 || '' }}
+      run: |
+        node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
+        rm browser-wasm.tar
+        echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"

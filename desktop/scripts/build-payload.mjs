@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Build only the host's payload. Keep signing separate from compilation.
-// Usage: node desktop/scripts/build-payload.mjs --bin NEW_DIR [--fast] [--identity rehearsal --version V]
-// --drill builds EVB Viewer against the private feed (docs/release-channels.md).
+// Usage: node desktop/scripts/build-payload.mjs --bin NEW_DIR [--fast] [--identity stable --version V]
 // With --fast (or EVB_FAST_PAYLOAD=1) builds with LTO=off, CGU=16, opt-level=2
 // for fast local/BGK real-input probes while leaving default release builds untouched.
 import { spawn } from 'node:child_process';
@@ -22,7 +21,6 @@ const { values } = parseArgs({
         identity: { type: 'string' },
         version: { type: 'string' },
         unsigned: { type: 'boolean', default: false },
-        drill: { type: 'boolean', default: false },
     },
 });
 if (!values.bin) {
@@ -31,10 +29,7 @@ if (!values.bin) {
 const fastProfile = values.fast || process.env.EVB_FAST_PAYLOAD === '1';
 const bin = path.resolve(values.bin);
 const plan = hostPackagePlan(values);
-const { distribution, rehearsal, windowsPublisher, macTeam } = plan.expected;
-if (rehearsal && (!process.env.EVB_REHEARSAL_ORIGIN || !process.env.EVB_REHEARSAL_CA_DER)) {
-    throw new Error('Start the private update feed before building its clients');
-}
+const { distribution, windowsPublisher, macTeam } = plan.expected;
 if (values.part !== undefined && (plan.platform !== 'darwin' || !['app', 'engine'].includes(values.part))) {
     throw new Error('Only Mac builds have separate payload parts');
 }
@@ -55,10 +50,6 @@ delete baseEnv.EVB_APP_VERSION;
 delete baseEnv.EVB_APP_DISTRIBUTION;
 delete baseEnv.EVB_MACOS_DEVELOPER_TEAM_ID;
 delete baseEnv.EVB_WINDOWS_UPDATER_PUBLISHER;
-// A rehearsal is no release: its crashes must not reach the project.
-if (rehearsal) {
-    delete baseEnv.SENTRY_DESKTOP_DSN;
-}
 
 // Overlap native/ (evb-engine) and desktop/ (evb-viewer-next) compilation so
 // their long single-threaded CGU=1 thin-LTO and link phases run concurrently
@@ -150,7 +141,6 @@ async function buildDesktopBinaries() {
             'evb-viewer-next',
             ...(updaterBinaries.length ? ['--package', 'evb-updater'] : []),
             ...updaterBinaries.flatMap((name) => ['--bin', name]),
-            ...(rehearsal ? ['--features', 'evb-desktop/rehearsal-feed'] : []),
         ],
         desktop,
         desktopEnv,

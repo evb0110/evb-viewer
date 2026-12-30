@@ -13,7 +13,7 @@ import {
     waitForExactShaCiGates,
 } from './wait-for-exact-sha-ci.mjs';
 import { assertNightlyAncestry } from './nightly-releases.mjs';
-import { isPrivateDrillVersion, RELEASE_TAG_PATTERN } from './releaseTag.mjs';
+import { RELEASE_TAG_PATTERN } from './releaseTag.mjs';
 
 /** @type {Set<'patch'|'minor'|'major'>} */
 const LEVELS = new Set(['patch', 'minor', 'major']);
@@ -104,10 +104,19 @@ function readMainReleaseTip(runCommand) {
     };
 }
 
-/** @param {{runCommand?: typeof run, listWorkflowRunsFn?: typeof listWorkflowRuns}} [options] */
-export function assertNoReleaseInFlight({ runCommand = run, listWorkflowRunsFn = listWorkflowRuns } = {}) {
+const NIGHTLY_RUN_TITLE_RE = /^(?:Native Nightly|Next|Nightly)\b/u;
+const STABLE_DRILL_TITLE_RE = /^Release drill\b/u;
+
+/** @param {{runCommand?: typeof run, listWorkflowRunsFn?: typeof listWorkflowRuns, channel?: 'stable' | 'nightly'}} [options] */
+export function assertNoReleaseInFlight({ runCommand = run, listWorkflowRunsFn = listWorkflowRuns, channel = 'stable' } = {}) {
     const runs = listWorkflowRunsFn('release.yml', { runCommand, limit: 100 });
-    const activeRun = runs.find((runInfo) => ACTIVE_RELEASE_RUN_STATUSES.has(String(runInfo.status ?? '')));
+    const activeRun = runs.find((runInfo) => {
+        if (!ACTIVE_RELEASE_RUN_STATUSES.has(String(runInfo.status ?? ''))) {
+            return false;
+        }
+        const title = String(runInfo.displayTitle ?? '');
+        return channel === 'nightly' ? !STABLE_DRILL_TITLE_RE.test(title) : !NIGHTLY_RUN_TITLE_RE.test(title);
+    });
     if (activeRun) {
         const label = activeRun.displayTitle || `run ${activeRun.databaseId ?? 'unknown'}`;
         throw new Error(
@@ -413,7 +422,7 @@ export function assertReleaseCandidate({ candidateSha, version }, { runCommand =
     if (!SHA_PATTERN.test(candidateSha)) {
         throw new Error(`Invalid release candidate SHA: ${candidateSha}`);
     }
-    if (!VERSION_PATTERN.test(version) || isPrivateDrillVersion(version)) {
+    if (!VERSION_PATTERN.test(version)) {
         throw new Error(`Invalid release candidate version: ${version}`);
     }
     runCommand('git', ['fetch', '--tags', 'origin']);
@@ -651,8 +660,7 @@ export async function main(
     if (!repo) {
         throw new Error('Could not determine GitHub repository nameWithOwner via `gh repo view`.');
     }
-    // Dispatch from protected main with candidate_sha + version (matching
-    // .github/workflows/cut-release.yml) so Android release signing stays
+    // Dispatch from protected main with candidate_sha + version so Android release signing stays
     // eligible and finalize creates the tag only after all packages succeed.
     runCommand('gh', [
         'workflow',
