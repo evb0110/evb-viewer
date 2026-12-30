@@ -17,6 +17,7 @@ mod marked;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use crate::search::text::{Content, Direction, Entry, Style};
 use geometry::Run;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -78,60 +79,6 @@ impl TextFlags {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Content {
-    items: Vec<Entry>,
-    styles: HashMap<String, Style>,
-    #[serde(flatten)]
-    flags: TextFlags,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Entry {
-    Item(Item),
-    Marker {
-        #[serde(rename = "type")]
-        kind: String,
-        #[serde(default)]
-        id: Option<String>,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Item {
-    str: String,
-    dir: Direction,
-    transform: [f64; 6],
-    width: f64,
-    height: f64,
-    font_name: Option<String>,
-    space_width: Option<f64>,
-    #[serde(rename = "hasEOL")]
-    has_eol: bool,
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum Direction {
-    Ltr,
-    Rtl,
-    Ttb,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct Style {
-    #[serde(default)]
-    glyphless_font: bool,
-    ascent: Option<f64>,
-    descent: Option<f64>,
-    #[serde(default)]
-    char_widths: HashMap<char, u16>,
-}
-
 /// One logical offset, measured in the two encodings at the same boundary.
 struct Stop {
     utf16: usize,
@@ -152,8 +99,7 @@ pub struct Inventory {
     /// Marked content by id (`p5R_mc0`): the logical UTF-8 range it holds.
     marked: HashMap<String, Range<usize>>,
     /// The reply as search reads it, until the page's view box is known.
-    content: Option<Box<crate::search::text::Content>>,
-    printed: Option<String>,
+    content: Option<Box<Content>>,
     /// The page's searchable text and its map onto this inventory (M16).
     search: Option<crate::search::text::Mapped>,
     /// Set for a DjVu page, whose runs are its text zones.
@@ -215,48 +161,42 @@ impl Inventory {
         if data["op"] == "page-text" {
             return Ok(Self::from_djvu(&data["value"]));
         }
-        let searchable = serde_json::from_value(data["content"].clone()).ok();
         let Data::Text { content } = serde_json::from_value(data).map_err(|e| e.to_string())?;
         let content = content.ok_or("The engine declined text extraction")?;
-        let mut text = String::new();
-        let mut runs = Vec::new();
+        let mut runs: Vec<Run> = Vec::new();
         let mut marked = HashMap::new();
         let mut open: Vec<(Option<String>, usize)> = Vec::new();
         let fallback = Style::default();
         let bands = geometry::ocr_bands(&content.items, &content.styles);
-        for (index, entry) in content.items.into_iter().enumerate() {
-            let item = match entry {
-                Entry::Item(item) => item,
-                Entry::Marker { kind, id } => {
-                    if kind.starts_with("beginMarkedContent") {
-                        open.push((id, text.len()));
-                    } else if kind == "endMarkedContent"
-                        && let Some((Some(id), start)) = open.pop()
-                    {
-                        marked.entry(id).or_insert(start..text.len());
-                    }
-                    continue;
+        let text = content.printed(|index, entry, offset, printed| {
+            match entry {
+                Entry::Marker { kind, id } if kind.starts_with("beginMarkedContent") => {
+                    open.push((id.clone(), offset));
                 }
-            };
-            let style = item
-                .font_name
-                .as_ref()
-                .and_then(|name| content.styles.get(name))
-                .unwrap_or(&fallback);
-            if !item.str.is_empty() {
-                runs.push(Run::new(
-                    index,
-                    text.len(),
-                    &item,
-                    style,
-                    bands.get(index).copied().flatten(),
-                ));
-                text.push_str(&item.str);
+                Entry::Marker { kind, .. } if kind == "endMarkedContent" => {
+                    if let Some((Some(id), start)) = open.pop() {
+                        marked.entry(id).or_insert(start..offset);
+                    }
+                }
+                Entry::Item(item) if printed.is_empty() && !item.str.is_empty() => {
+                    if let Some(run) = runs.last_mut() {
+                        run.include_mark(item.width.unwrap_or_default());
+                    }
+                }
+                Entry::Item(item) if !printed.is_empty() => {
+                    let style = item
+                        .font_name
+                        .as_ref()
+                        .and_then(|name| content.styles.get(name))
+                        .unwrap_or(&fallback);
+                    let band = bands.get(index).copied().flatten();
+                    let run = Run::new(index, offset, item, printed, style, band);
+                    runs.push(run.ok_or("Missing text geometry")?);
+                }
+                _ => {}
             }
-            if item.has_eol {
-                text.push('\n');
-            }
-        }
+            Ok(())
+        })?;
         if !bands.is_empty() {
             Run::limit_margins(&mut runs, &text);
         }
@@ -266,8 +206,7 @@ impl Inventory {
             runs,
             incomplete: content.flags.incomplete(),
             marked,
-            content: searchable,
-            printed: None,
+            content: Some(Box::new(content)),
             search: None,
             zones: None,
         })
@@ -303,7 +242,6 @@ impl Inventory {
             incomplete: false,
             marked: HashMap::new(),
             content: None,
-            printed: None,
             search: None,
             zones: Some(Box::new(Zones {
                 text: read.text.encode_utf16().collect(),
@@ -391,8 +329,24 @@ impl Inventory {
     pub fn index_search(&mut self, view: [f64; 4]) {
         use crate::search::text::{ViewBox, project};
         if let Some(content) = self.content.take() {
-            self.printed = content.corrected().filter(|text| *text != self.text);
             self.search = project(&content, ViewBox::from_view(view)).ok();
+            // Search can insert a space between coincident layers. Keep both
+            // indexed occurrences, but map their letters to the one painted run.
+            if let (Some(search), Some(last)) = (&mut self.search, self.runs.last())
+                && search
+                    .sources
+                    .last()
+                    .is_some_and(|s| s.entry as usize > last.index)
+            {
+                let split = search
+                    .sources
+                    .partition_point(|s| s.entry as usize <= last.index);
+                let (first, copies) = search.sources.split_at_mut(split);
+                let letters = first.iter().filter(|s| s.start != s.end).cycle();
+                for (copy, source) in copies.iter_mut().filter(|s| s.start != s.end).zip(letters) {
+                    *copy = *source;
+                }
+            }
         }
     }
 
@@ -414,8 +368,7 @@ impl Inventory {
         Some(stop.utf16 + self.text[stop.byte..start].encode_utf16().count() + unit)
     }
 
-    /// Words and UTF-16 start in the same searchable text. Keep the literal
-    /// selection when the index cannot separate it from unselected letters.
+    /// Words and UTF-16 start in the same searchable text.
     fn searchable_span<'a>(&'a self, selected: &Selection<'a>) -> (&'a str, usize) {
         let text = selected.text.trim_start();
         let offset = selected.utf16.end - text.encode_utf16().count();
@@ -433,36 +386,35 @@ impl Inventory {
         let Some(search) = &self.search else {
             return (text, offset);
         };
-        let mut starts = HashMap::with_capacity(self.runs.len());
-        let (mut byte, mut utf16) = (0, 0);
-        for run in &self.runs {
-            utf16 += self.text[byte..run.bytes.start].encode_utf16().count();
-            byte = run.bytes.start;
-            starts.insert(run.index, utf16);
-        }
+        let first = self
+            .runs
+            .partition_point(|run| run.bytes.end <= selected.bytes.start);
+        let Some(run) = self.runs.get(first) else {
+            return (text, offset);
+        };
         let mut span: Option<(Range<usize>, usize)> = None;
         let mut unit = 0;
-        let mut outside = false;
+        let mut previous = 0;
         for (byte, ch) in search.text.char_indices() {
             let at = unit;
             unit += ch.len_utf16();
             let source = search.sources[at];
-            if source.start == source.end {
+            if (source.entry as usize) < run.index || source.start == source.end {
                 continue; // A generated separator belongs only between two selected letters.
             }
-            let Some(base) = starts.get(&(source.entry as usize)) else {
+            let Some(base) = self.item_offset(source.entry as usize, 0) else {
                 continue;
             };
             let start = base + source.start as usize;
             let end = base + source.end as usize;
-            if end <= offset || start >= selected.utf16.end {
-                outside = span.is_some();
+            if start < previous || start >= selected.utf16.end {
+                break;
+            }
+            previous = end;
+            if end <= offset {
                 continue;
             }
-            let (bytes, first) = span.get_or_insert((byte..byte, at));
-            if outside || start < selected.utf16.start || end > selected.utf16.end {
-                return (text, *first);
-            }
+            let (bytes, _) = span.get_or_insert((byte..byte, at));
             bytes.end = byte + ch.len_utf8();
         }
         match span {

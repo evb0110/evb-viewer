@@ -363,6 +363,9 @@ pub(super) struct Workspace {
     pub(in crate::viewport) rail: ScanRail,
     /// Per-width/language/font text shaping and page-walk summary caches for the single top row.
     toolbar_cache: foot::ToolbarCache,
+    /// Whether the toolbar shows Stop in place of Clean up, and since when, or since the last
+    /// press that Clean up ignored.
+    action_shown: (bool, Option<std::time::Instant>),
     /// Focus handles owned by this pane's toolbar controls across wide <-> compact transitions.
     toolbar_focus: Option<foot::ToolbarFocus>,
     /// Narrow-toolbar popover for active errors (keeps Retry/Dismiss reachable at any width).
@@ -409,6 +412,7 @@ impl Default for Workspace {
             refused_serial: 0,
             rail: ScanRail::default(),
             toolbar_cache: foot::ToolbarCache::default(),
+            action_shown: (false, None),
             toolbar_focus: None,
             toolbar_error_popover: None,
         }

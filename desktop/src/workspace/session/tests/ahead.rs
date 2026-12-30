@@ -456,10 +456,10 @@ fn remove_unavailable_takes_out_gone_files_and_keeps_offline_ones(cx: &mut TestA
     drop(readers);
 }
 
-/// The header keeps one row at 960 px, and the second click of a double click on "Remove
-/// unavailable" lands on "Clear", which has moved into its place.
+/// The header keeps one row at 960 px, and "Clear" asks also when the system counts the press as
+/// part of an earlier click.
 #[gpui::test]
-fn a_double_click_on_remove_unavailable_does_not_ask_to_clear_the_list(cx: &mut TestAppContext) {
+fn the_recent_header_is_one_row_and_clear_asks_at_any_click_count(cx: &mut TestAppContext) {
     let (mut start, readers) = start(cx);
     start.view.simulate_resize(gpui::size(px(960.), px(672.)));
     std::fs::remove_file(&start.files[1]).unwrap();
@@ -497,23 +497,21 @@ fn a_double_click_on_remove_unavailable_does_not_ask_to_clear_the_list(cx: &mut 
         })
     };
     let clear = start.view.debug_bounds("clear-history").unwrap().center();
-    for (click_count, expected) in [(2, false), (1, true)] {
-        start.view.simulate_event(gpui::MouseDownEvent {
-            position: clear,
-            modifiers: Modifiers::default(),
-            button: gpui::MouseButton::Left,
-            click_count,
-            first_mouse: false,
-        });
-        start.view.simulate_event(gpui::MouseUpEvent {
-            position: clear,
-            modifiers: Modifiers::default(),
-            button: gpui::MouseButton::Left,
-            click_count,
-        });
-        start.view.run_until_parked();
-        assert_eq!(asks(&start), expected, "click {click_count}");
-    }
+    start.view.simulate_event(gpui::MouseDownEvent {
+        position: clear,
+        modifiers: Modifiers::default(),
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    start.view.simulate_event(gpui::MouseUpEvent {
+        position: clear,
+        modifiers: Modifiers::default(),
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+    });
+    start.view.run_until_parked();
+    assert!(asks(&start));
     drop(readers);
 }
 

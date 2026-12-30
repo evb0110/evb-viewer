@@ -4,7 +4,7 @@
 //! merging and `pdfSearchAlgorithms.ts` for joining, hyphenation and repeated
 //! layers). The engine's matcher reports UTF-16 offsets into this text, so the
 //! projection also keeps, for every UTF-16 unit, the source item and the
-//! UTF-16 range of that item's string it came from. Highlights use that map.
+//! UTF-16 range in that item's printed text. Highlights use that map.
 //!
 //! `tests/fixtures/search-text.json` holds pages read by the engine and the
 //! text the TypeScript produced for each of them. Two things differ on purpose:
@@ -41,7 +41,11 @@ pub struct Content {
 #[serde(untagged)]
 pub enum Entry {
     Item(Item),
-    Marker {},
+    Marker {
+        #[serde(rename = "type")]
+        kind: String,
+        id: Option<String>,
+    },
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -57,12 +61,16 @@ pub struct Item {
     pub width: Option<f64>,
     pub height: Option<f64>,
     pub font_name: Option<String>,
+    pub space_width: Option<f64>,
     #[serde(rename = "hasEOL", default)]
     pub has_eol: bool,
 }
 
 #[derive(Deserialize, Debug, Default, Clone)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Style {
+    pub glyphless_font: bool,
+    pub char_widths: HashMap<char, u16>,
     pub vertical: Option<bool>,
     pub ascent: Option<f64>,
     pub descent: Option<f64>,
@@ -94,7 +102,7 @@ impl ViewBox {
 }
 
 /// Where one UTF-16 unit of page text came from: an item (its index among
-/// the reply's entries, markers included) and a UTF-16 range of its string.
+/// the reply's entries, markers included) and a UTF-16 range in its printed text.
 /// A generated separator has an empty range where it was inserted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Source {
@@ -218,20 +226,19 @@ struct Positioned {
 #[derive(Clone, Debug)]
 struct Part {
     entry: u32,
-    /// UTF-16 length of the item's original string.
-    original: u32,
     /// The text this item contributes after repair.
     text: String,
-    /// Whether repair kept the item's string unchanged.
-    unchanged: bool,
+}
+
+impl Item {
+    pub fn matrix(&self) -> Option<[f64; 6]> {
+        self.transform.as_deref()?.try_into().ok()
+    }
 }
 
 impl Positioned {
     fn new(entry: usize, item: &Item) -> Self {
-        let transform = item
-            .transform
-            .as_ref()
-            .and_then(|t| <[f64; 6]>::try_from(t.as_slice()).ok());
+        let transform = item.matrix();
         Self {
             text: item.str.clone(),
             actual_text: item.actual_text,
@@ -245,9 +252,7 @@ impl Positioned {
             font: item.font_name.clone(),
             parts: vec![Part {
                 entry: entry as u32,
-                original: utf16_len(&item.str) as u32,
                 text: item.str.clone(),
-                unchanged: true,
             }],
         }
     }
@@ -371,29 +376,6 @@ fn gap(previous: &Positioned, current: &Positioned) -> Option<(f64, f64)> {
     Some((gap, em))
 }
 
-/// `isPdfMarkAdvanceSpace`.
-fn mark_advance_space(
-    previous: Option<(&Positioned, &str)>,
-    item: &Positioned,
-    next_text: Option<&str>,
-) -> bool {
-    let Some((previous, previous_text)) = previous else {
-        return false;
-    };
-    let Some(next_text) = next_text else {
-        return false;
-    };
-    !item.text.is_empty()
-        && item.text.chars().all(|c| c == ' ')
-        && previous.logical_rtl()
-        && ends_with_mark(previous_text)
-        && glyph_run(next_text)
-        && !starts_with_space(next_text)
-        && (!item.geometry()
-            || !previous.geometry()
-            || item.width.unwrap() <= 0.75f64.max(previous.width.unwrap() * 1.25))
-}
-
 /// `restorePdfRtlItemTexts`: each item's text in logical order.
 fn restore_rtl(items: &[Positioned]) -> Vec<String> {
     let texts: Vec<String> = items
@@ -406,24 +388,39 @@ fn restore_rtl(items: &[Positioned]) -> Vec<String> {
             }
         })
         .collect();
-    (0..items.len())
-        .map(|index| {
-            let item = &items[index];
-            let text = &texts[index];
-            if item.actual_text {
-                return text.clone();
-            }
-            let previous = index.checked_sub(1).map(|i| (&items[i], texts[i].as_str()));
-            let next_text = texts.get(index + 1).map(String::as_str);
-            if mark_advance_space(previous, item, next_text) {
+    // The engine can attach a word space to the first mirrored glyph.
+    // Its separately drawn vowel still consumes the following advance.
+    let advance = |i: usize| {
+        let Some([previous, item, _]) = items.get(i..i + 3) else {
+            return false;
+        };
+        !item.actual_text
+            && !item.text.is_empty()
+            && item.text.chars().all(|c| c == ' ')
+            && previous.logical_rtl()
+            && ends_with_mark(texts[i].trim_end_matches(' '))
+            && glyph_run(&texts[i + 2])
+            && !starts_with_space(&texts[i + 2])
+            && (!item.geometry()
+                || !previous.geometry()
+                || item.width.unwrap() <= 0.75f64.max(previous.width.unwrap() * 1.25))
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let text = &texts[i];
+            if i > 0 && advance(i - 1) {
                 return String::new();
             }
-            if item.logical_rtl()
+            if !item.actual_text
+                && item.logical_rtl()
                 && let Some((glyph, spaces)) = glyph_then_spaces(text)
-                && let (Some(next), Some(next_text)) = (items.get(index + 1), next_text)
-                && glyph_run(next_text)
-                && !starts_with_space(next_text)
-                && adjacent(item, text, next)
+                && let Some(next) = items.get(i + 1)
+                && (advance(i)
+                    || glyph_run(&texts[i + 1])
+                        && !starts_with_space(&texts[i + 1])
+                        && adjacent(item, text, next))
             {
                 return format!("{spaces}{glyph}");
             }
@@ -480,7 +477,6 @@ fn merge(items: Vec<Positioned>, restored: Vec<String>) -> Vec<Positioned> {
             current.font = item.font;
             *previous_glyph = glyph;
             let mut part = item.parts.pop().unwrap();
-            part.unchanged = part.text == text;
             part.text = text;
             current.parts.push(part);
             continue;
@@ -488,9 +484,7 @@ fn merge(items: Vec<Positioned>, restored: Vec<String>) -> Vec<Positioned> {
         if let Some((done, _)) = pending.take() {
             merged.push(done);
         }
-        let part = &mut item.parts[0];
-        part.unchanged = part.text == text;
-        part.text = text.clone();
+        item.parts[0].text = text.clone();
         item.text = text;
         pending = Some((item, glyph));
     }
@@ -593,18 +587,10 @@ impl Serializer {
             for c in part.text.chars() {
                 let units = c.len_utf16() as u32;
                 for _ in 0..units {
-                    self.sources.push(if part.unchanged {
-                        Source {
-                            entry: part.entry,
-                            start: offset,
-                            end: offset + units,
-                        }
-                    } else {
-                        Source {
-                            entry: part.entry,
-                            start: 0,
-                            end: part.original,
-                        }
+                    self.sources.push(Source {
+                        entry: part.entry,
+                        start: offset,
+                        end: offset + units,
                     });
                 }
                 offset += units;
@@ -613,8 +599,8 @@ impl Serializer {
             }
             self.cursor = Source {
                 entry: part.entry,
-                start: part.original,
-                end: part.original,
+                start: offset,
+                end: offset,
             };
         }
         if item.line_after && (printed || self.last != Some('\n') || item.text.is_empty()) {
@@ -756,35 +742,55 @@ fn assemble(items: &[Positioned], entries: &[Entry], printed: bool) -> Mapped {
 }
 
 impl Content {
-    /// A repeated layer must return to the first glyph's position. Ordinary
-    /// pages and pages beyond the mapping budget need no UTF-16 map for Copy.
-    pub fn corrected(&self) -> Option<String> {
+    /// Emit each printed span in engine order. Until the first RTL item or
+    /// return to the first glyph, the literal prefix is already final.
+    pub fn printed(
+        &self,
+        mut visit: impl FnMut(usize, &Entry, usize, &str) -> Result<(), String>,
+    ) -> Result<String, String> {
         let mut first = None;
-        for entry in &self.items {
-            let Entry::Item(item) = entry else { continue };
-            if item.dir == Direction::Rtl || first.is_some() && first == item.transform.as_ref() {
-                return project(self, None).ok().map(|mapped| mapped.text);
+        let mut text = String::new();
+        let mut projection = None;
+        let mut offset = 0;
+        for (index, entry) in self.items.iter().enumerate() {
+            let Entry::Item(item) = entry else {
+                visit(index, entry, offset, "")?;
+                continue;
+            };
+            if projection.is_none()
+                && (item.dir == Direction::Rtl
+                    || first.is_some() && first == item.transform.as_ref())
+            {
+                projection = Some(project(self, None).map(|page| {
+                    text = page.text;
+                    page.sources
+                }));
             }
             if !item.str.is_empty() {
                 first = first.or(item.transform.as_ref());
             }
-        }
-        None
-    }
-
-    pub fn printed(&self) -> String {
-        self.corrected().unwrap_or_else(|| {
-            let mut text = String::new();
-            for entry in &self.items {
-                if let Entry::Item(item) = entry {
-                    text.push_str(&item.str);
-                    if item.has_eol {
-                        text.push('\n');
-                    }
+            // Repair reorders a glyph and its marks without changing their
+            // byte count. Advance spaces and duplicate runs disappear whole.
+            let start = offset;
+            if let Some(Ok(sources)) = &projection {
+                let at = sources.partition_point(|s| (s.entry as usize) < index);
+                let Some(source) = sources.get(at) else {
+                    continue;
+                };
+                if source.entry as usize == index && source.start != source.end {
+                    offset += item.str.len();
+                }
+            } else {
+                text.push_str(&item.str);
+                offset = text.len();
+                if item.has_eol {
+                    text.push('\n');
                 }
             }
-            text
-        })
+            visit(index, entry, start, &text[start..offset])?;
+            offset += usize::from(item.has_eol);
+        }
+        Ok(text)
     }
 }
 
@@ -821,9 +827,7 @@ pub fn project(content: &Content, view: impl Into<Option<ViewBox>>) -> Result<Ma
     let restored = restore_rtl(&accepted);
     if printed {
         for (item, text) in accepted.iter_mut().zip(restored) {
-            let part = &mut item.parts[0];
-            part.unchanged = part.text == text;
-            part.text = text;
+            item.parts[0].text = text;
         }
         return Ok(assemble(&accepted, &content.items, true));
     }
