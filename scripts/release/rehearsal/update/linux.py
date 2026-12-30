@@ -20,7 +20,12 @@ def locate(executable):
                     capture_output=True, text=True, check=False)
     windows = []
     for window in search.stdout.split():
-        pid = int(output('xdotool', 'getwindowpid', window))
+        # A window can close between the search and this lookup.
+        owner = sp.run(['xdotool', 'getwindowpid', window], capture_output=True, text=True, check=False)
+        if 'BadWindow' in owner.stderr:
+            continue
+        owner.check_returncode()
+        pid = int(owner.stdout)
         if Path(f'/proc/{pid}/exe').resolve() == executable:
             windows.append((window, pid))
     if not windows:

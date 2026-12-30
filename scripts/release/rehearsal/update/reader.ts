@@ -10,6 +10,20 @@ type TKey = keyof typeof linuxKeys;
 const linuxInput: Readonly<Record<string, string>> = linuxKeys;
 type TAction = `see:${string}` | `press:${string}` | `tab:${string}` | `choice:${number}`;
 
+// One line per process: number, start time, name and path. Windows adds the version of the file now at that path.
+async function processes() {
+    const script =
+        'Get-CimInstance Win32_Process | % { $p=$_.ExecutablePath; $v=if($p){try{[Diagnostics.FileVersionInfo]::GetVersionInfo($p).ProductVersion}catch{}}; ' +
+        "'{0} {1:o} {2} {3} {4}' -f $_.ProcessId,$_.CreationDate,$_.Name,$p,$v }";
+    const list = windows
+        ? await output('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script])
+        : await output('ps', ['-A', '-o', 'pid=,lstart=,args=']);
+    return list.split('\n').map((line) => line.trim());
+}
+async function startTime(pid: number) {
+    return (await processes()).find((line) => line.startsWith(`${pid} `))?.split(' ')[1];
+}
+
 export async function reader(directory: string) {
     const driver = join(directory, windows ? 'input.exe' : 'input');
     if (mac) {
@@ -69,6 +83,7 @@ export async function reader(directory: string) {
             assert.equal(await input('see:Get Nightly versions'), 0, 'Unexpected Nightly switch');
         }
     }
+    const starts = new Map<number, string>();
     async function opened(old = 0) {
         let pid = 0;
         await waitUntil(
@@ -79,6 +94,9 @@ export async function reader(directory: string) {
             },
             180_000,
         );
+        if (windows) {
+            starts.set(pid, v.parse(v.string(), await startTime(pid)));
+        }
         return pid;
     }
     async function launch(paths: string[]) {
@@ -94,6 +112,10 @@ export async function reader(directory: string) {
     }
     async function stopped(pid: number) {
         await waitUntil('previous reader process to exit', async () => {
+            if (windows) {
+                // Another process can already have the number of the one that ended.
+                return (await startTime(pid)) !== starts.get(pid);
+            }
             try {
                 process.kill(pid, 0);
                 return false;
@@ -103,6 +125,10 @@ export async function reader(directory: string) {
                 }
                 throw error;
             }
+        }).catch(async (error: unknown) => {
+            const shown = (line: string) => line.startsWith(`${pid} `) || /EVB Viewer|evb-viewer/u.test(line);
+            console.log(`Waited for ${pid} of`, starts.get(pid), (await processes()).filter(shown));
+            throw error;
         });
     }
     async function tab(name: string) {
