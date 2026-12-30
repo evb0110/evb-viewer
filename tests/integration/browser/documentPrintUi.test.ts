@@ -418,8 +418,7 @@ describe('browser document lifecycle UI', () => {
             );
             expect(output.red.length).toBeGreaterThan(200);
             expect(output.cyan.length).toBeGreaterThan(1_000);
-            // A4 fit centers the letter page vertically. Both appearances keep
-            // their source rectangles, and the explicit AP never becomes text.
+            // Both appearances keep their source rectangles, and the explicit AP never becomes text.
             expect(output.red.every(([x, y]) => x! >= 72 / 612 && x! < 350 / 612 && y! > 0.2 && y! < 0.34)).toBe(true);
             expect(output.cyan.every(([x, y]) => x! > 0.65 && x! < 0.79 && y! > 0.2 && y! < 0.34)).toBe(true);
             expect(problems).toEqual([]);
@@ -576,7 +575,7 @@ describe('browser document lifecycle UI', () => {
                         return sheets;
                     });
                 };
-                const assertPage1Printed = (sheet: IRcSheet, expectedGeometry: 'raw' | 'a4') => {
+                const assertPage1Printed = (sheet: IRcSheet, expectedGeometry: 'raw' | 'sheet') => {
                     expect(sheet.darkInTextRect).toBeGreaterThan(2_000);
                     expect(sheet.darkOutsideTextRect).toBe(0);
                     expect(sheet.cyanInExplicitAp).toBeGreaterThan(5_000);
@@ -585,7 +584,7 @@ describe('browser document lifecycle UI', () => {
                         expect(sheet.width).toBe(Math.ceil(360 * (300 / 72)));
                         expect(sheet.height).toBe(Math.ceil(240 * (300 / 72)));
                     } else {
-                        expect(sheet.width / sheet.height).toBeCloseTo(841.89 / 595.28, 1);
+                        expect(sheet.width / sheet.height).toBeCloseTo(360 / 240, 2);
                     }
                 };
                 const submitPrintDialog = async (chooseScope: () => Promise<void>) => {
@@ -627,21 +626,21 @@ describe('browser document lifecycle UI', () => {
                 expect(custom2[0]!.height).toBe(Math.ceil(240 * (300 / 72)));
                 expect(custom2[0]!.totalNonWhite).toBe(0);
 
-                // 5. All -> 2 A4-composed sheets, ink only on page 1
+                // 5. All -> 2 composed sheets, ink only on page 1
                 const allPages = await submitPrintDialog(async () => {
                     await page.getByRole('radio', { name: /^All pages/u }).click();
                 });
                 expect(allPages).toHaveLength(2);
-                assertPage1Printed(allPages[0]!, 'a4');
+                assertPage1Printed(allPages[0]!, 'sheet');
                 expect(allPages[1]!.totalNonWhite).toBe(0);
 
-                // 6. Custom "1-2" -> 2 A4-composed sheets, ink only on page 1
+                // 6. Custom "1-2" -> 2 composed sheets, ink only on page 1
                 const custom12 = await submitPrintDialog(async () => {
                     await page.getByRole('radio', { name: 'Page range', exact: true }).click();
                     await page.getByRole('dialog').getByRole('textbox').fill('1-2');
                 });
                 expect(custom12).toHaveLength(2);
-                assertPage1Printed(custom12[0]!, 'a4');
+                assertPage1Printed(custom12[0]!, 'sheet');
                 expect(custom12[1]!.totalNonWhite).toBe(0);
 
                 // 7. Selected thumbnail 1 -> 1 sheet at original 360x240 geometry with RC ink

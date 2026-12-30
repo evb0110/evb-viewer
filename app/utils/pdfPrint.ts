@@ -24,15 +24,18 @@ export interface IBrowserPrintDpiAdjustment {
 export interface IRenderPdfPagesForBrowserPrintOptions {
     signal?: AbortSignal;
     pageNumbers?: number[];
+    /** The pages are sheets of a print layout, which every common paper shrinks. */
+    composed?: boolean;
     onDpiAdjusted?: (adjustment: IBrowserPrintDpiAdjustment) => void;
     performanceProfile?: Pick<IPerformanceProfile, 'tier' | 'mobile'>;
     aggregatePixelBudget?: number;
 }
 
 const BROWSER_PRINT_RESOLUTION_DPI = 300;
+// A composed sheet (`printed_sheet` in the engine) shrunk to A4 has 300 dpi again.
+const BROWSER_PRINT_COMPOSED_DPI = 207;
 const BROWSER_PRINT_MIN_ADAPTIVE_DPI = 1;
 const PDF_POINTS_PER_INCH = 72;
-const BROWSER_PRINT_RENDER_SCALE = BROWSER_PRINT_RESOLUTION_DPI / PDF_POINTS_PER_INCH;
 // Total decoded RGBA pixel budgets across all mounted <img> print sheets so
 // 300-500 page browser prints adapt DPI smoothly instead of OOM-killing tabs.
 const BROWSER_PRINT_AGGREGATE_PIXELS_MOBILE = 128_000_000;
@@ -65,19 +68,21 @@ export function resolveAdaptiveBrowserPrintDpi(
     totalPages: number,
     remainingPages: number,
     remainingPixelBudget: number,
+    baseDpi = BROWSER_PRINT_RESOLUTION_DPI,
 ) {
     if (totalPages <= 1 || remainingPages < 1 || !Number.isFinite(remainingPixelBudget)) {
-        return BROWSER_PRINT_RESOLUTION_DPI;
+        return baseDpi;
     }
-    const baseWidth = Math.max(1, Math.ceil(pageWidthPts * BROWSER_PRINT_RENDER_SCALE));
-    const baseHeight = Math.max(1, Math.ceil(pageHeightPts * BROWSER_PRINT_RENDER_SCALE));
+    const baseScale = baseDpi / PDF_POINTS_PER_INCH;
+    const baseWidth = Math.max(1, Math.ceil(pageWidthPts * baseScale));
+    const baseHeight = Math.max(1, Math.ceil(pageHeightPts * baseScale));
     const basePixels = baseWidth * baseHeight;
     const perPageBudget = Math.max(1, remainingPixelBudget) / remainingPages;
     if (basePixels <= perPageBudget) {
-        return BROWSER_PRINT_RESOLUTION_DPI;
+        return baseDpi;
     }
-    const scaledDpi = Math.floor(BROWSER_PRINT_RESOLUTION_DPI * Math.sqrt(perPageBudget / basePixels));
-    return Math.max(BROWSER_PRINT_MIN_ADAPTIVE_DPI, Math.min(BROWSER_PRINT_RESOLUTION_DPI, scaledDpi));
+    const scaledDpi = Math.floor(baseDpi * Math.sqrt(perPageBudget / basePixels));
+    return Math.max(BROWSER_PRINT_MIN_ADAPTIVE_DPI, Math.min(baseDpi, scaledDpi));
 }
 
 function createBrowserPrintAbortError() {
@@ -172,7 +177,7 @@ function releaseBrowserPrintCanvas(canvas: IBrowserPrintCanvas) {
     canvas.height = 0;
 }
 
-function allocateBrowserPrintCanvas(targetDocument: IBrowserPrintDocument, page: IPdfPage, initialScale = BROWSER_PRINT_RENDER_SCALE) {
+function allocateBrowserPrintCanvas(targetDocument: IBrowserPrintDocument, page: IPdfPage, initialScale: number) {
     for (let scale = initialScale; ; scale *= BROWSER_PRINT_CANVAS_RETRY_SCALE) {
         const viewport = page.getViewport({ scale });
         const width = Math.max(1, Math.ceil(viewport.width));
@@ -359,6 +364,7 @@ async function renderPdfPageNumbersForBrowserPrint(
         options.aggregatePixelBudget > 0
             ? options.aggregatePixelBudget
             : resolveBrowserPrintAggregatePixelBudget(options.performanceProfile);
+    const baseDpi = options.composed ? BROWSER_PRINT_COMPOSED_DPI : BROWSER_PRINT_RESOLUTION_DPI;
     let remainingPixelBudget = aggregatePixelBudget;
     let reportedDpiAdjustment = false;
     const createdObjectUrls: string[] = [];
@@ -384,11 +390,12 @@ async function renderPdfPageNumbersForBrowserPrint(
                     totalPages,
                     remainingPages,
                     remainingPixelBudget,
+                    baseDpi,
                 );
-                if (!reportedDpiAdjustment && targetDpi < BROWSER_PRINT_RESOLUTION_DPI) {
+                if (!reportedDpiAdjustment && targetDpi < baseDpi) {
                     reportedDpiAdjustment = true;
                     const adjustment: IBrowserPrintDpiAdjustment = {
-                        baseDpi: BROWSER_PRINT_RESOLUTION_DPI,
+                        baseDpi,
                         effectiveDpi: targetDpi,
                         pageCount: totalPages,
                         aggregatePixelBudget,

@@ -236,6 +236,21 @@ describe('pdfPrint', () => {
         vi.unstubAllGlobals();
     });
 
+    it('draws a composed sheet with the pixels of an A4 page at 300 DPI', async () => {
+        vi.stubGlobal('document', undefined);
+        const environment = createPrintEnvironment();
+        // The sheet the engine makes of two A4 pages, a little larger than A3.
+        const page = environment.createPage(1221.83, 864);
+
+        await renderPdfDocumentPagesForBrowserPrint(environment.targetDocument, { getPage: async () => page, numPages: 1 } as never, [1], {
+            composed: true,
+        });
+
+        const { width, height } = environment.renderedCanvasSizes[0]!;
+        expect((width * height) / (2481 * 3508)).toBeCloseTo(1, 1);
+        vi.unstubAllGlobals();
+    });
+
     it('prints a page larger than the browser can back at the largest scale it holds', async () => {
         vi.stubGlobal('document', undefined);
         const maxCanvasPixels = 64 * 1024 * 1024;

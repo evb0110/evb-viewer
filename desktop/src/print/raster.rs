@@ -96,9 +96,19 @@ pub(super) fn place(page: &PageSize, paper: &Paper) -> Place {
 pub(super) const LEAST_DPI: u32 = 300;
 
 /// The resolution to draw pages at: the printer's own. Above 600 dpi paper shows no more, while the
-/// bitmap sent to the printer grows with the square.
-pub(super) fn resolution(paper: &Paper) -> u32 {
-    paper.dpi.0.max(paper.dpi.1).clamp(LEAST_DPI.into(), 600.) as u32
+/// bitmap sent to the printer grows with the square. Pages larger than the paper are drawn as much
+/// coarser as they are shrunk, the least shrunk one deciding.
+pub(super) fn resolution(paper: &Paper, pages: impl Iterator<Item = PageSize>) -> u32 {
+    let (across, down) = (paper.size.0 / paper.dpi.0, paper.size.1 / paper.dpi.1);
+    let shrink = pages
+        .map(|page| {
+            let (width, height) = (page.width_pts / 72., page.height_pts / 72.);
+            (across.max(down) / width.max(height)).min(across.min(down) / width.min(height))
+        })
+        .fold(0., f64::max)
+        .min(1.);
+    let printer = paper.dpi.0.max(paper.dpi.1).clamp(LEAST_DPI.into(), 600.);
+    (printer * shrink).round() as u32
 }
 
 /// Before cutting strips: rows from the top, each filled up to four bytes, either one grey
@@ -576,6 +586,25 @@ mod tests {
         }
     }
 
+    /// The engine draws at most 64 million pixels, and reports a reduced resolution above that.
+    #[test]
+    fn a_pair_on_a4_is_drawn_like_an_a4_page_at_600_dpi() {
+        // The sheet the engine makes of two A4 pages for printing.
+        let sheet = || page(1221.83, 864.);
+        let pixels =
+            |dpi: u32| sheet().width_pts * sheet().height_pts * f64::from(dpi).powi(2) / 5184.;
+        assert!(pixels(600) > 64e6);
+        let dpi = resolution(&a4(), [sheet()].into_iter());
+        assert_eq!(dpi, 413);
+        let a4_page = 4960. * 7016.;
+        assert!((pixels(dpi) / a4_page - 1.).abs() < 0.01);
+        // A small page among them keeps its sharpness.
+        assert_eq!(
+            resolution(&a4(), [sheet(), page(300., 400.)].into_iter()),
+            600
+        );
+    }
+
     #[test]
     fn a_landscape_page_fills_portrait_paper() {
         let upright = place(&page(595.28, 841.89), &a4());
@@ -634,7 +663,10 @@ mod tests {
             ((360., 180.), 360),
             ((300., 600.), 600),
         ] {
-            assert_eq!(resolution(&Paper { dpi, ..a4() }), wish, "{dpi:?}");
+            let size = (dpi.0 * 210. / 25.4, dpi.1 * 297. / 25.4);
+            let paper = Paper { dpi, size, ..a4() };
+            let small = [page(300., 400.)].into_iter();
+            assert_eq!(resolution(&paper, small), wish, "{dpi:?}");
         }
     }
 

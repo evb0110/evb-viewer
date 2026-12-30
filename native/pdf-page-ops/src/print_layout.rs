@@ -32,7 +32,7 @@ pub(crate) use print_annotations::{
 pub(crate) use viewer_flatten::flatten_viewer_appearances;
 
 /// Print layout places each selected page, with its printable annotations
-/// flattened at sheet level above the page Form, on an A4 sheet: one page per
+/// flattened at sheet level above the page Form, on a printed sheet: one page per
 /// sheet in single view, or a spread of two in the facing modes. Auto single
 /// pages from a path keep their own sheets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -124,8 +124,11 @@ impl PrintLayoutReport {
     }
 }
 
-const A4_WIDTH: f64 = 595.28;
-const A4_HEIGHT: f64 = 841.89;
+/// Printing learns the paper only after the sheets are made, and not every system enlarges a
+/// sheet. So a printed sheet is a little larger than A3 and Tabloid, for the system to shrink.
+const PRINT_SHEET: (f64, f64) = (18. * 72., 12. * 72.);
+/// The squarest common paper, Letter: a sheet of this shape is as wide as any upright paper.
+const LETTER_RATIO: f64 = 11. / 8.5;
 
 pub(super) struct PlacedPage {
     pub(super) page_id: ObjectId,
@@ -1287,20 +1290,16 @@ struct Sheet {
     draws: Vec<(usize, [f64; 6])>,
 }
 
-fn a4_sheet(landscape: bool) -> (f64, f64) {
-    if landscape {
-        (A4_HEIGHT, A4_WIDTH)
-    } else {
-        (A4_WIDTH, A4_HEIGHT)
-    }
-}
-
-fn is_landscape(orientation: PrintOrientation, width: f64, height: f64) -> bool {
-    match orientation {
-        PrintOrientation::Landscape => true,
-        PrintOrientation::Portrait => false,
-        PrintOrientation::Auto => width > height,
-    }
+/// The sheet for printing `width` by `height` of pages, and the scale of those pages on it.
+/// It adds no margins but the ones a chosen orientation needs.
+fn printed_sheet(width: f64, height: f64, orientation: PrintOrientation) -> (f64, f64, f64) {
+    let (width, height) = match orientation {
+        PrintOrientation::Auto => (width, height),
+        PrintOrientation::Portrait => (width, height.max(width * LETTER_RATIO)),
+        PrintOrientation::Landscape => (width.max(height * LETTER_RATIO), height),
+    };
+    let scale = (PRINT_SHEET.0 / width.max(height)).min(PRINT_SHEET.1 / width.min(height));
+    (width * scale, height * scale, scale)
 }
 
 fn single_page_sheet(
@@ -1310,8 +1309,7 @@ fn single_page_sheet(
 ) -> Sheet {
     let page = &placed[page_index];
     let (display_width, display_height) = page.display_size();
-    let (width, height) = a4_sheet(is_landscape(orientation, display_width, display_height));
-    let scale = (width / display_width.max(1.0)).min(height / display_height.max(1.0));
+    let (width, height, scale) = printed_sheet(display_width, display_height, orientation);
     let x = (width - display_width * scale) / 2.0;
     let y = (height - display_height * scale) / 2.0;
     Sheet {
@@ -1350,12 +1348,7 @@ fn spread_sheet(
         plan.target
             .fit(natural_width, natural_height, orientation)?
     } else {
-        let (width, height) = a4_sheet(orientation != PrintOrientation::Portrait);
-        (
-            width,
-            height,
-            (width / natural_width).min(height / natural_height),
-        )
+        printed_sheet(natural_width, natural_height, orientation)
     };
     let top_inset = (height - natural_height * scale) / 2.0;
     let mut cursor = turned(((width - natural_width * scale) / 2.0, top_inset)).0;
@@ -1709,8 +1702,9 @@ mod tests {
         }
     }
 
-    const A4: (i64, i64) = (595, 842);
-    const A4_LANDSCAPE: (i64, i64) = (842, 595);
+    // Letter pages, alone and in pairs, as large as a printed sheet may be.
+    const PAGE_SHEET: (i64, i64) = (864, 1118);
+    const PAIR_SHEET: (i64, i64) = (1296, 839);
 
     fn sheet_sizes(document: &Document) -> Vec<(i64, i64)> {
         document
@@ -1736,7 +1730,7 @@ mod tests {
         .unwrap();
 
         // Page 2 is turned a quarter, so it displays landscape.
-        assert_eq!(sheet_sizes(&document), vec![A4_LANDSCAPE, A4]);
+        assert_eq!(sheet_sizes(&document), vec![(1118, 864), PAGE_SHEET]);
     }
 
     #[test]
@@ -1750,7 +1744,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(sheet_sizes(&document), vec![A4_LANDSCAPE, A4_LANDSCAPE]);
+        assert_eq!(sheet_sizes(&document), vec![PAIR_SHEET, PAIR_SHEET]);
         assert_eq!(
             print_spreads(3, PrintViewMode::FacingFirstSingle),
             vec![[None, Some(0)], [Some(1), Some(2)],]
@@ -1759,6 +1753,32 @@ mod tests {
             print_spreads(3, PrintViewMode::Facing),
             vec![[Some(0), Some(1)], [Some(2), None],]
         );
+    }
+
+    #[test]
+    fn a_printed_pair_fills_every_common_paper_without_being_enlarged() {
+        for (page_width, page_height) in [(595.28, 841.89), (612., 792.), (432., 648.)] {
+            for (paper_width, paper_height) in [
+                (595.28, 841.89),
+                (612., 792.),
+                (841.89, 1190.55),
+                (792., 1224.),
+            ] {
+                let fit = |w: f64, h: f64| {
+                    f64::min(paper_width / w, paper_height / h)
+                        .max(f64::min(paper_height / w, paper_width / h))
+                };
+                let pair = (2. * page_width, page_height);
+                let (width, height, scale) = printed_sheet(pair.0, pair.1, PrintOrientation::Auto);
+                assert!(fit(width, height) < 1.);
+                assert!((fit(width, height) * scale - fit(pair.0, pair.1)).abs() < 1e-9);
+                let (width, height, scale) =
+                    printed_sheet(pair.0, pair.1, PrintOrientation::Portrait);
+                assert!(width < height);
+                // As wide as the paper.
+                assert!((fit(width, height) * scale * pair.0 - paper_width).abs() < 1e-9);
+            }
+        }
     }
 
     #[test]

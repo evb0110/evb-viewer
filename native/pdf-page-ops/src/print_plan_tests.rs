@@ -26,10 +26,9 @@ fn contents(doc: &Document, number: u32) -> String {
 
 #[test]
 fn legacy_empty_means_all() {
-    // Reopened streams captured before replacing the legacy spread builder.
-    let left = "q 0.6878 0 0 0.6878 0 25.2638 cm /P0 Do Q";
-    let cover = "q 0.6878 0 0 0.6878 420.945 25.2638 cm /P0 Do Q";
-    let pair="q 0.6878 0 0 0.6878 0 25.2638 cm /P0 Do Q\nq 0.6878 0 0 0.6878 420.945 25.2638 cm /P1 Do Q";
+    let left = "q 1.0588 0 0 1.0588 0 0 cm /P0 Do Q";
+    let cover = "q 1.0588 0 0 1.0588 648 0 cm /P0 Do Q";
+    let pair="q 1.0588 0 0 1.0588 0 0 cm /P0 Do Q\nq 1.0588 0 0 1.0588 648 0 cm /P1 Do Q";
     for (mode, n, expected) in [
         ("facing", 3, vec![pair, left]),
         ("facing", 4, vec![pair, pair]),
@@ -42,7 +41,7 @@ fn legacy_empty_means_all() {
         );
         let doc = pdf.unwrap();
         assert_eq!(count as usize, expected.len());
-        assert_eq!(sheet_sizes(&doc), vec![A4_LANDSCAPE; expected.len()]);
+        assert_eq!(sheet_sizes(&doc), vec![PAIR_SHEET; expected.len()]);
         for (i, stream) in expected.iter().enumerate() {
             assert_eq!(contents(&doc, i as u32 + 1).trim(), *stream);
         }
@@ -255,7 +254,7 @@ fn reduced_pair_retains_preview_precision() {
     plan["target"] = serde_json::json!({"fixed":{"width":595.28,"height":841.89}});
     let (_, _, pdf) = output(mixed(), &plan.to_string());
     let doc = pdf.unwrap();
-    assert_eq!(sheet_sizes(&doc)[1], A4_LANDSCAPE);
+    assert_eq!(sheet_sizes(&doc)[1], (842, 595));
     plan["previewPage"] = 2.into();
     let (_, preview, _) = output(mixed(), &plan.to_string());
     let stream = contents(&doc, 2);

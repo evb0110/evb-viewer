@@ -882,8 +882,8 @@ mod platform {
     pub fn deliver(path: &Path, title: &str, request: &Request) -> Result<Value, Error> {
         let printer = Printer::open(request.printer.as_deref(), request.dialog_parent)?;
         raster::check(&request.stop)?;
-        let sheets =
-            engine::read_page_sizes_cancellable(path, &|| request.stop.stopped())?.page_count;
+        let sizes = engine::read_page_sizes_cancellable(path, &|| request.stop.stopped())?;
+        let sheets = sizes.page_count;
         if sheets == 0
             || request
                 .expected_sheets
@@ -907,7 +907,13 @@ mod platform {
         }
         let reduction = raster::draw(
             sheets,
-            raster::resolution(&printer.paper()),
+            raster::resolution(
+                &printer.paper(),
+                sizes.pages.iter().map(|page| raster::PageSize {
+                    width_pts: page.width_points * page.user_unit,
+                    height_pts: page.height_points * page.user_unit,
+                }),
+            ),
             engine::run_budget(1),
             &request.stop,
             |scratch, job, stopped| {
