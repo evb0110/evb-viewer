@@ -144,7 +144,7 @@ async function exercise(app: TReader, route: TRoute, directory: string) {
     }
     await app.keys('close');
     await preserved();
-    assert.equal(await app.pid(), old);
+    assert.equal(await app.pid(), old.pid);
     let next;
     if (automatic) {
         const ready = `Version ${to.version} is ready. Click to install and restart.`;
@@ -170,12 +170,13 @@ async function exercise(app: TReader, route: TRoute, directory: string) {
         await preserved();
         next = await app.restart(old, restart);
     } else {
-        process.kill(old, 'SIGKILL');
+        assert.ok(old.kill('SIGKILL'), 'Could not interrupt the outgoing reader');
         await app.stopped(old);
         await install(to, directory);
         next = await app.launch([]);
     }
-    assert.notEqual(next, old);
+    const nextPid = typeof next === 'number' ? next : next.pid;
+    assert.notEqual(nextPid, old.pid);
     await verifyInstalled(to, directory);
     await preserved();
     for (const edit of edits) {
@@ -191,7 +192,7 @@ async function exercise(app: TReader, route: TRoute, directory: string) {
     await checkSettings(nightly);
     await app.keys('close', 'quit');
     await app.stopped(restarted);
-    console.log('Verified', route.name, 'PIDs', old, next, restarted);
+    console.log('Verified', route.name, 'PIDs', old.pid, nextPid, restarted.pid);
 }
 
 assert.equal(process.env.EVB_INSTALLED_UPDATE_CHECK, 'true');

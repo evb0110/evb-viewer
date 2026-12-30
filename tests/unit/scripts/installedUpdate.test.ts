@@ -1,10 +1,13 @@
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
 import { nativeMarker } from '@scripts/release/desktopReleaseFiles.mjs';
 import { finish, plan, verifiedStage } from '@scripts/release/rehearsal/update/plan';
+import { opened } from '@scripts/release/rehearsal/update/reader';
 
 const commit = 'a'.repeat(40);
 const nightly = '0.2.3-nightly.20261228.3';
@@ -42,6 +45,19 @@ async function packages(system: string, suffix: string) {
     ];
     return { root, incoming, outgoing, published, common, installer, args: [...common, '--outgoing', outgoing] };
 }
+
+it('waits for the outgoing reader to exit before discovering its replacement window', async () => {
+    const outgoing = spawn(process.execPath, ['-e', 'process.stdin.resume()']);
+    await once(outgoing, 'spawn');
+    const replacement = opened(async () => {
+        if (outgoing.exitCode === null) {
+            throw new Error('Window disappeared during shutdown');
+        }
+        return process.pid;
+    }, outgoing);
+    outgoing.stdin.end();
+    await expect(replacement).resolves.toBe(process.pid);
+});
 
 describe('installed release package evidence', () => {
     it('keeps automatic updates distinct from interrupted-session replacement and binds both Mac formats', async () => {
