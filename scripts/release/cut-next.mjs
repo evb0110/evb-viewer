@@ -351,7 +351,7 @@ export function nextVersion(base, day, used, product = 'next') {
  */
 export function planNext({ execute = run, date = new Date(), candidate, product = 'next', allowReservedTag = false } = {}) {
     if (!candidate) {
-        assertNoReleaseInFlight({ runCommand: execute });
+        assertNoReleaseInFlight({ runCommand: execute, channel: 'nightly' });
     } else if (!/^[1-9]\d*$/u.test(candidate.runId) || !SHA_RE.test(candidate.sha)) {
         throw new Error('Expected a hosted Next candidate');
     }
@@ -985,7 +985,7 @@ export async function buildNext({
     sleepFn = (milliseconds) => delay(milliseconds),
     stderr = { write: (chunk) => process.stderr.write(chunk) },
 } = {}) {
-    assertNoReleaseInFlight({ runCommand: execute });
+    assertNoReleaseInFlight({ runCommand: execute, channel: 'nightly' });
     execute('git', ['fetch', '--tags', 'origin', 'main']);
     const headSha = execute('git', ['rev-parse', 'origin/main']);
     const sha = targetSha ?? headSha;
