@@ -133,6 +133,7 @@ impl Viewer {
             .role(Role::ListItem)
             .aria_label(SharedString::from(name.clone()))
             .flex()
+            .w_full()
             .items_center()
             .gap_2()
             .h(px(ROW_HEIGHT * scale))
