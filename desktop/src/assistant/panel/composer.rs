@@ -314,7 +314,7 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
     let first_candidate = header::chooser_candidates(&target.owner, cx)
         .0
         .into_iter()
-        .next()
+        .find(|i| cx.global::<Assistant>().is_found(i))
         .map(|i| i.id);
     let Some((action_focus, images, draft, chooser_focus)) = cx
         .global::<Assistant>()

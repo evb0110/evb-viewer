@@ -1875,9 +1875,6 @@ fn start(profile: &std::path::Path, cx: &mut gpui::TestAppContext) -> DocumentTa
 /// is also said above the conversation.
 fn receiver(owner: &DocumentTab, cx: &mut gpui::TestAppContext) -> Result<String, String> {
     cx.update(|cx| {
-        if selected_instance(owner, cx).is_none() {
-            find_all(cx);
-        }
         if let Some(reason) = provider_disabled_reason(owner, true, cx) {
             let banner = header::render_provider_banner(owner, None, Theme::new(false), cx);
             assert!(banner.is_some(), "no word about: {reason}");
@@ -1885,15 +1882,6 @@ fn receiver(owner: &DocumentTab, cx: &mut gpui::TestAppContext) -> Result<String
         }
         Ok(selected_instance(owner, cx).unwrap().id)
     })
-}
-
-/// Ends the check of every provider that has none yet: it is there.
-fn find_all(cx: &mut gpui::App) {
-    let assistant = cx.global_mut::<Assistant>();
-    for instance in assistant.instances.iter().flatten() {
-        let catalog = assistant.catalogs.entry(instance.id.clone());
-        catalog.or_insert(runtime::Catalog::Ready(Vec::new()));
-    }
 }
 
 fn switch(id: &str, on: bool, cx: &mut gpui::TestAppContext) {
@@ -3111,8 +3099,12 @@ fn choose_inline_from_legacy_profile_with_same_names_and_persist_across_restart(
                     Ok(g.as_ref().unwrap().url())
                 }),
             });
-            cx.global_mut::<Assistant>().chats = Some(Chats::new(scopes, env, send));
-            find_all(cx);
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.chats = Some(Chats::new(scopes, env, send));
+            for id in ["codex_b", "claude_b"] {
+                let found = runtime::Catalog::Ready(Vec::new());
+                assistant.catalogs.insert(id.into(), found);
+            }
             w.draw(cx).clear(cx);
         });
         let other = DocumentTab {
@@ -3248,8 +3240,6 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         let owner = start(dir.path(), cx);
         cx.update(|cx| {
             assert_eq!(runtime::selected_for(&owner, cx), None);
-            assert!(!header::awaiting_choice(&owner, cx), "none is checked yet");
-            find_all(cx);
             assert!(header::awaiting_choice(&owner, cx));
             let ids: Vec<String> = header::chooser_candidates(&owner, cx)
                 .0
@@ -3350,8 +3340,11 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         a.instances = Some(vec![c1.clone(), c2.clone()]);
         a.statuses = statuses.clone();
         a.statuses.get_mut("c1").unwrap().auth = Auth::Endpoint;
+        for id in ["c1", "c2"] {
+            let found = runtime::Catalog::Ready(Vec::new());
+            a.catalogs.insert(id.into(), found);
+        }
         assert!(!providers::clear_label(&c1, &pool, &a.statuses, true).contains("a@example.test"));
-        find_all(cx);
         w.draw(cx).clear(cx);
         let nodes = crate::ui::a11y_nodes(w);
         for label in [
@@ -3387,14 +3380,18 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
                 ..Default::default()
             },
         );
-        find_all(cx);
+        a.catalogs
+            .insert("c1".into(), runtime::Catalog::Failed("unsupported".into()));
         let viewer = host.read(cx).viewer.clone();
         set_open(&owner, Some(&viewer), true, w, cx);
-        cx.global_mut::<Assistant>()
-            .catalogs
-            .insert("c1".into(), runtime::Catalog::Failed("unsupported".into()));
         w.draw(cx).clear(cx);
-        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].is_focused(w));
+        let hinted = cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].clone();
+        assert!(!hinted.is_focused(w), "not found yet");
+        let found = runtime::Catalog::Ready(Vec::new());
+        let catalogs = &mut cx.global_mut::<Assistant>().catalogs;
+        catalogs.insert("cl1".into(), found);
+        w.draw(cx).clear(cx);
+        assert!(hinted.is_focused(w));
     });
     assert!(visual.debug_bounds("assistant-choose-c1").is_some());
     visual.simulate_keystrokes("enter");
@@ -3502,7 +3499,6 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         assert_eq!(runtime::selected_for(&owner, cx).as_deref(), Some("c1"));
         cx.global_mut::<Assistant>().choose_again = true;
         assert_eq!(runtime::selected_for(&owner, cx), None);
-        find_all(cx);
         assert!(header::awaiting_choice(&owner, cx));
         cx.global_mut::<Assistant>().choose_again = false;
     });
@@ -3866,7 +3862,6 @@ fn legacy_colliding_id_persists_inline_choice_across_restarts_and_asks_if_unansw
             ensure(&owner1, cx);
             set_open(&owner1, Some(&viewer), true, w, cx);
             assert_eq!(runtime::selected_for(&owner1, cx), None);
-            find_all(cx);
             assert!(header::awaiting_choice(&owner1, cx));
             if let Some(pick) = choice {
                 header::choose_inline(&owner1, pick.into(), w, cx);
@@ -3885,7 +3880,6 @@ fn legacy_colliding_id_persists_inline_choice_across_restarts_and_asks_if_unansw
             ensure(&owner2, cx);
             set_open(&owner2, Some(&viewer), true, w, cx);
             assert_eq!(runtime::selected_for(&owner2, cx).as_deref(), choice);
-            find_all(cx);
             assert_eq!(header::awaiting_choice(&owner2, cx), choice.is_none());
             runtime::shutdown(cx);
         });

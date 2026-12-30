@@ -846,6 +846,9 @@ fn render_assistant_band(
                                 PreferenceEdit::AssistantPanelEnabled(checked),
                                 cx,
                             );
+                            if checked && cx.has_global::<Assistant>() {
+                                runtime::probe_enabled(cx);
+                            }
                         }
                     }),
             ),

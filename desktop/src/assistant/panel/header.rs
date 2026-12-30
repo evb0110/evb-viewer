@@ -317,14 +317,12 @@ fn banner_button(
     icon: AnyElement,
     focus: Option<FocusHandle>,
     bordered: bool,
+    blocked: bool,
     theme: Theme,
     act: impl Fn(&mut Window, &mut App) + Clone + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let key_act = act.clone();
-    let accessible = match &detail {
-        Some((_, d)) => format!("{label} · {d}"),
-        None => label.clone(),
-    };
+    let accessible = tooltip.clone().unwrap_or_else(|| label.clone());
     let text_el: AnyElement = match detail {
         Some((detail_sel, detail_text)) => div()
             .flex()
@@ -354,8 +352,6 @@ fn banner_button(
         .when_some(tooltip, |el, tip| {
             el.app_tooltip(SharedString::from(tip), "")
         })
-        .when_some(focus, |el, fh| el.track_focus(&fh))
-        .keyboard_control(theme)
         .min_w_0()
         .max_w_full()
         .flex()
@@ -376,15 +372,23 @@ fn banner_button(
             },
         ))
         .text_color(theme.text)
-        .control_states(theme.raised, false)
-        .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                && !event.keystroke.modifiers.modified()
-            {
-                key_act(window, cx);
-                cx.stop_propagation();
-            }
+        .when(blocked, |el| {
+            el.opacity(tokens::OPACITY_DISABLED)
+                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+        })
+        .when(!blocked, |el| {
+            el.when_some(focus, |el, fh| el.track_focus(&fh))
+                .keyboard_control(theme)
+                .control_states(theme.raised, false)
+                .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        && !event.keystroke.modifiers.modified()
+                    {
+                        key_act(window, cx);
+                        cx.stop_propagation();
+                    }
+                })
         })
         .child(div().flex_none().child(icon))
         .child(text_el)
@@ -402,12 +406,13 @@ pub(super) fn chooser_candidates(owner: &DocumentTab, cx: &App) -> (Vec<Instance
         .filter(|i| i.enabled)
         .cloned()
         .collect();
-    enabled.retain(|i| {
-        let catalog = assistant.catalogs.get(&i.id);
-        !catalog.is_some_and(Catalog::is_missing)
+    let all_missing = enabled.iter().all(|i| {
+        assistant
+            .catalogs
+            .get(&i.id)
+            .is_some_and(Catalog::is_missing)
     });
-    // All at once, so no choice moves under the pointer.
-    if enabled.is_empty() || assistant.has_unchecked() {
+    if enabled.is_empty() || all_missing {
         return (Vec::new(), false);
     }
     let mut hinted = enabled.iter().enumerate().filter(|(_, i)| {
@@ -513,10 +518,16 @@ pub(super) fn render_provider_banner(
                     primary = format!("{primary} · {endpoint}");
                     detail = Some(inst.id.clone());
                 }
-                let full = match &detail {
+                let mut full = match &detail {
                     Some(d) => format!("{primary} · {d}"),
                     None => primary.clone(),
                 };
+                let found = assistant.is_found(inst);
+                if !found {
+                    let missing = assistant.is_checked(inst);
+                    let why = ["assistant.stateChecking", "assistant.statusNotFound"];
+                    full = format!("{full} · {}", text(cx, why[usize::from(missing)]));
+                }
                 row.child(banner_button(
                     cx,
                     format!("assistant-choose-{}", inst.id),
@@ -526,6 +537,7 @@ pub(super) fn render_provider_banner(
                     icon,
                     focuses.get(&inst.id).cloned(),
                     true,
+                    !found,
                     theme,
                     move |window, cx| choose_inline(&own, id.clone(), window, cx),
                 ))
@@ -562,10 +574,6 @@ pub(super) fn render_provider_banner(
     let label_of = |inst: &Instance| providers::clear_label(inst, all, &assistant.statuses, false);
     // (title, body, status_key, retry, settings); None title means Checking.
     let (title, body, status_key, show_retry, show_settings) = match instance {
-        None if assistant.has_unchecked() => {
-            runtime::checking_indicator_shown(cx).then_some(())?;
-            (None, String::new(), String::new(), false, false)
-        }
         None => {
             let (body, key) = if let Some(err) = &assistant.instances_error {
                 (err.clone(), format!("missing:{err}"))
@@ -746,6 +754,7 @@ pub(super) fn render_provider_banner(
                                 icon("ph:arrows-clockwise"),
                                 None,
                                 false,
+                                false,
                                 theme,
                                 move |_, cx| refresh_status(&refresh_owner, cx),
                             ))
@@ -759,6 +768,7 @@ pub(super) fn render_provider_banner(
                                 None,
                                 icon("ph:gear"),
                                 None,
+                                false,
                                 false,
                                 theme,
                                 open_assistant_settings,

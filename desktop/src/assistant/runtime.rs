@@ -265,10 +265,8 @@ impl Assistant {
         !matches!(catalog, None | Some(Catalog::Checking))
     }
 
-    /// Whether a provider that is on still has to be checked.
-    pub fn has_unchecked(&self) -> bool {
-        let mut on = self.instances.iter().flatten().filter(|i| i.enabled);
-        on.any(|i| !self.is_checked(i))
+    pub fn is_found(&self, instance: &Instance) -> bool {
+        self.is_checked(instance) && !self.catalogs[&instance.id].is_missing()
     }
 
     /// How to sign in, if the last check of `instance` found no login. A question would only fail.
