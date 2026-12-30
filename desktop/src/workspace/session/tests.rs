@@ -15764,6 +15764,10 @@ fn an_open_from_start_changes_the_window_only_when_its_first_page_is_ready(
                 let tabs = workspace.agent_tabs().1;
                 assert_eq!(tabs.len(), 1);
                 assert!(tabs[0].2 && tabs[0].3.read(cx).has_last_complete_frame());
+                let saved = workspace.capture(cx).workspace;
+                assert_eq!(saved.tabs.len(), 2);
+                assert_eq!(saved.tabs[1].source_ref.as_deref(), newer.to_str());
+                assert_eq!(saved.active_tab_id.as_ref(), Some(&saved.tabs[1].tab_id));
                 workspace
                     .opening_for_test()
                     .update(cx, |v, cx| v.upload_planned_tiles_for_test(cx));
@@ -15775,6 +15779,34 @@ fn an_open_from_start_changes_the_window_only_when_its_first_page_is_ready(
     assert_eq!(tab, "newer.pdf");
     assert!(title.contains("newer.pdf"), "{title}");
     assert_eq!(recent[0], "newer.pdf");
+
+    // Cancel discards a pending disk open, never the only copy of a generated document.
+    let name = root.join("Combined.pdf");
+    let edits = PilotEdit::generated_in(&Store::open(&root).unwrap(), name.clone(), &next).unwrap();
+    let generated = cx.update(|cx| {
+        let doc = document::recovered(name, edits, Default::default(), cx);
+        let _reader = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(doc.read(cx).view_path(), PAGE);
+        window
+            .update(cx, |workspace, window, cx| {
+                workspace.open_prepared(next.clone(), true, None, window, cx);
+                workspace.open_shared(doc.clone(), None, window, cx);
+                crate::application::cancel(cx);
+            })
+            .unwrap();
+        doc
+    });
+    draw(cx);
+    window
+        .update(cx, |workspace, _, cx| {
+            assert_eq!(workspace.agent_tabs().1.len(), 3);
+            let viewer = workspace.active_viewer().unwrap().read(cx);
+            assert_eq!(viewer.shared(), Some(&generated));
+            assert!(viewer.unsaved(cx));
+        })
+        .unwrap();
 }
 
 #[test]

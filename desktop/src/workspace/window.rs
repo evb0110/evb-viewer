@@ -1189,6 +1189,7 @@ impl WorkspaceWindow {
                 pending: crate::application::pending_view(cx),
                 closed,
             });
+            self.schedule_checkpoint(cx);
         } else {
             let id = self.add(seed, false, window, cx);
             self.activate(&id, window, cx);
@@ -5525,8 +5526,13 @@ impl WorkspaceWindow {
     /// The window graph as a checkpoint: tabs in layout order, each naming its document's directory.
     /// Settings, Combine and the Task Manager show nothing to restore: their tabs are left out,
     /// as if closed, or each start would bring them back as one more Start tab.
-    fn capture(&self, cx: &mut Context<Self>) -> Stored {
+    pub(super) fn capture(&self, cx: &mut Context<Self>) -> Stored {
         let mut model = self.model.clone();
+        // A restart restores accepted readers, including those still waiting for pixels.
+        for reader in self.opening.iter().filter(|o| o.pending.strong_count() > 0) {
+            let target = self.model.pane_of(&reader.source).map(|p| p.id.as_str());
+            model.insert(reader.id.clone(), target, true);
+        }
         for tab in self.model.tabs() {
             if self
                 .tabs
