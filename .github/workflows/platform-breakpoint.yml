@@ -196,12 +196,13 @@ jobs:
           build_tests() {
             cargo test --no-run --locked --offline --target "$TARGET" --message-format=json "$@"
           }
-          targets=()
           if [ "${{ inputs.platform }}" = "mac" ]; then
-            targets=(--lib --bins)
-            for file in updater/tests/*.rs; do targets+=(--test "$(basename "$file" .rs)"); done
-          fi
-          build_tests --workspace "${targets[@]}" > "$RUNNER_TEMP/tests.jsonl"
+            # Workspace-wide --lib overrides test = false on the proc macro, whose harness needs Cargo to start.
+            build_tests -p evb-desktop --lib --bins
+            build_tests --workspace --exclude evb-desktop
+          else
+            build_tests --workspace
+          fi > "$RUNNER_TEMP/tests.jsonl"
           node ../scripts/ci/desktop-test-shards.mjs plan . "$RUNNER_TEMP/desktop-parts" '' "$RUNNER_TEMP/examples.jsonl" "$RUNNER_TEMP/tests.jsonl"
 
       - name: Upload the test programs and their plan
