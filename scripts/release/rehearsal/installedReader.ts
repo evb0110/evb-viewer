@@ -49,6 +49,20 @@ async function output(file: string, args: string[], windowsVerbatimArguments = f
     return result.stdout.trim();
 }
 
+export async function compileWindowsDriver(source: string, target: string) {
+    const command =
+        "$ErrorActionPreference='Stop'; Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase; " +
+        '$refs=@([System.Windows.Automation.AutomationElement],[System.Windows.Automation.ControlType],[System.Windows.Rect])|%{"/r:"+$_.Assembly.Location}; ' +
+        '$out=& (Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) csc.exe) /nologo /target:exe /platform:anycpu /optimize+ ("/out:"+$env:EVB_DRIVER_OUT) @refs $env:EVB_DRIVER_SRC; ' +
+        'if($LASTEXITCODE -ne 0){[Console]::Error.WriteLine(($out|Out-String));exit $LASTEXITCODE}';
+    await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+        timeout: 180_000,
+        windowsHide: true,
+        env: { ...process.env, EVB_DRIVER_SRC: source, EVB_DRIVER_OUT: target },
+    });
+    assert.ok(existsSync(target), 'Windows rehearsal driver was not created');
+}
+
 // The installed app and RUNNER_TEMP can be on different drives. Keep a failed
 // binary outside the install tree, on its original volume, until repair ends.
 export async function displaceExecutable(executable: string) {
@@ -135,10 +149,12 @@ export async function installedReader(directory: string, { platform }: INativeTa
     if (platform === 'win32') {
         await windowsRegistration('absent');
     }
-    const input = join(directory, 'reader-input');
+    const input = join(directory, platform === 'win32' ? 'reader-input.exe' : 'reader-input');
     if (platform === 'darwin') {
         await output('swiftc', ['scripts/release/rehearsal/installedWindow.swift', '-o', input]);
         await mkdir(dirname(root), { recursive: true });
+    } else if (platform === 'win32') {
+        await compileWindowsDriver(resolve('scripts/release/rehearsal/installedWindow.cs'), input);
     } else if (platform === 'linux') {
         await output('cc', ['scripts/release/rehearsal/installedWindow.c', '-lxcb', '-lpng', '-o', input]);
     }
@@ -219,19 +235,7 @@ export async function installedReader(directory: string, { platform }: INativeTa
             await output('xdotool', args);
             return;
         }
-        const value =
-            platform === 'darwin'
-                ? await output(input, [executable, ...names])
-                : await output('powershell.exe', [
-                      '-NoProfile',
-                      '-NonInteractive',
-                      '-ExecutionPolicy',
-                      'Bypass',
-                      '-File',
-                      resolve('scripts/release/rehearsal/installedWindow.ps1'),
-                      executable,
-                      ...names,
-                  ]);
+        const value = await output(input, [executable, ...names]);
         const pid = v.parse(v.pipe(v.string(), v.regex(/^\d+$/u), v.transform(Number)), value);
         if (names.length) {
             assert.ok(pid > 0, 'The installed reader exited before input');
