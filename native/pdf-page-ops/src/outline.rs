@@ -159,12 +159,13 @@ struct OutlineLevel {
 }
 
 /// One bookmark of a requested outline, or of the one a file holds.
-struct OutlineItem<'a> {
-    entry: &'a BookmarkEntry,
-    children: Vec<usize>,
-    /// The object in the file; none if that is no bookmark of its own.
-    id: Option<ObjectId>,
-    open: bool,
+type OutlineItem<'a> = Node<&'a BookmarkEntry>;
+
+pub(crate) struct Node<T> {
+    pub(crate) entry: T,
+    pub(crate) children: Vec<usize>,
+    pub(crate) id: Option<ObjectId>,
+    pub(crate) open: bool,
 }
 
 /// Which bookmark of the file a requested one is, and the entries to change.
@@ -207,7 +208,7 @@ fn collect_outline<'a>(
     siblings
 }
 
-fn visible_count(items: &[OutlineItem], siblings: &[usize]) -> i64 {
+fn visible_count<T>(items: &[Node<T>], siblings: &[usize]) -> i64 {
     siblings.iter().fold(0, |count, &index| {
         let item = &items[index];
         let below = if item.open {
@@ -324,14 +325,12 @@ fn set_entries(
     entries: impl IntoIterator<Item = (&'static [u8], Option<Object>)>,
 ) -> Result<()> {
     let stored = document.dictionary(id)?;
-    let changes = (entries.into_iter())
-        .filter(|(key, value)| stored.get(key).ok() != value.as_ref())
-        .collect::<Vec<_>>();
-    if changes.is_empty() {
+    let mut entries = entries.into_iter();
+    let Some(first) = entries.find(|(key, value)| stored.get(key).ok() != value.as_ref()) else {
         return Ok(());
-    }
+    };
     let stored = document.dictionary_mut(id)?;
-    for (key, value) in changes {
+    for (key, value) in std::iter::once(first).chain(entries) {
         match value {
             Some(value) => stored.set(key, value),
             None => drop(stored.remove(key)),
@@ -342,10 +341,10 @@ fn set_entries(
 
 /// Writes `new` under the object `parent`, over the bookmarks of
 /// `old_items` that `found` names. Returns the first and last top-level object.
-fn write_outline(
+fn write_outline<T>(
     document: &mut impl PdfObjectStore,
     old_items: &[OutlineItem],
-    mut new: Vec<OutlineItem>,
+    mut new: Vec<Node<T>>,
     mut found: Vec<Pairing>,
     siblings: &[usize],
     parent: ObjectId,
@@ -366,7 +365,7 @@ fn write_outline(
     for (parent, siblings) in levels {
         for (position, &index) in siblings.iter().enumerate() {
             let item = &new[index];
-            let pairing = std::mem::take(&mut found[index]);
+            let pairing = found.get_mut(index).map(std::mem::take).unwrap_or_default();
             let old_count =
                 (pairing.old).map_or(0, |old| visible_count(old_items, &old_items[old].children));
             let count = visible_count(&new, &item.children);
@@ -463,16 +462,86 @@ pub(crate) fn set_bookmarks(
     });
     let found = match_outline(document, &page_resolver, &old, &new)?;
     let level = write_outline(document, &old, new, found, &siblings, root)?;
-    let mut entries: Vec<(&'static [u8], _)> = vec![
+    set_root(document, root, level, visible_count(&old, &old_siblings))?;
+    set_entries(
+        document,
+        catalog_id,
+        [(&b"Outlines"[..], Some(root.into()))],
+    )
+}
+
+fn set_root(
+    document: &mut impl PdfObjectStore,
+    root: ObjectId,
+    level: OutlineLevel,
+    old: i64,
+) -> Result<()> {
+    let links: [(&[u8], _); 2] = [
         (b"First", level.first.map(Object::Reference)),
         (b"Last", level.last.map(Object::Reference)),
     ];
-    if visible_count(&old, &old_siblings) != level.visible_count {
-        entries.push((b"Count", Some(level.visible_count.into())));
+    let count =
+        (old != level.visible_count).then_some((&b"Count"[..], Some(level.visible_count.into())));
+    set_entries(document, root, links.into_iter().chain(count))
+}
+
+/// Page edits already know each item's identity and destination. Join their
+/// lists before the same writer links and counts them as on a bookmark edit.
+pub(crate) fn write_remapped(
+    target: &mut Document,
+    trees: Vec<(usize, crate::internal_destinations::RemappedOutlineTree)>,
+    elements: &HashMap<usize, HashMap<ObjectId, ObjectId>>,
+    reuse: bool,
+    insertion: Option<(Option<usize>, usize)>,
+) -> Result<Option<ObjectId>> {
+    let Some((_, first)) = trees.first() else {
+        return Ok(None);
+    };
+    let primary = first.root_children.len();
+    let root_id = first.root_source_id.filter(|_| reuse);
+    let mut root = Dictionary::new();
+    let mut nodes = Vec::with_capacity(trees.iter().map(|(_, tree)| tree.nodes.len()).sum());
+    let mut roots = Vec::with_capacity(primary);
+    for (source, tree) in trees {
+        for (key, value) in tree.root {
+            if !root.has(&key) {
+                root.set(key, value);
+            }
+        }
+        let base = nodes.len();
+        roots.extend(tree.root_children.into_iter().map(|i| i + base));
+        for mut node in tree.nodes {
+            for child in &mut node.children {
+                *child += base;
+            }
+            if let Some(Object::Reference(id)) = node.entry.remove(b"SE") {
+                if let Some(mapped) = elements.get(&source).and_then(|map| map.get(&id)) {
+                    node.entry.set("SE", *mapped);
+                }
+            }
+            let id = node
+                .id
+                .filter(|_| reuse)
+                .unwrap_or_else(|| target.new_object_id());
+            target.set_object(id, std::mem::take(&mut node.entry));
+            node.id = Some(id);
+            nodes.push(node);
+        }
     }
-    set_entries(document, root, entries)?;
-    let outlines = Some(root.into());
-    set_entries(document, catalog_id, [(&b"Outlines"[..], outlines)])
+    if let Some((parent, at)) = insertion {
+        let imported = roots.split_off(primary);
+        let siblings = parent.map_or(&mut roots, |i| &mut nodes[i].children);
+        siblings.splice(at..at, imported);
+    }
+    if roots.is_empty() && root_id.is_none() {
+        return Ok(None);
+    }
+    let id = root_id.unwrap_or_else(|| target.new_object_id());
+    root.set("Type", "Outlines");
+    target.set_object(id, root);
+    let level = write_outline(target, &[], nodes, vec![], &roots, id)?;
+    set_root(target, id, level, -1)?;
+    Ok(Some(id))
 }
 
 pub(crate) fn outline_level_item_at(

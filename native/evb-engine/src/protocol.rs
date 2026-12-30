@@ -121,6 +121,9 @@ pub struct ImageOptions {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub report_source_text: Option<bool>,
+    /// Only counts the pages of the one input, or says why it cannot be combined.
+    #[cfg_attr(test, ts(optional))]
+    pub check_only: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -131,7 +134,7 @@ pub struct Fingerprint {
     pub sha256: String,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ImageReport {

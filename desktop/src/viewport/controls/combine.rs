@@ -15,7 +15,8 @@ use crate::{
     engine::Error,
     jobs::{self, Stop, files},
     pilot_edit::{
-        PilotEdit, combine,
+        PilotEdit,
+        combine::{self, Checked},
         combine_progress::{self, Progress},
     },
     shell::{
@@ -42,8 +43,10 @@ use serde_json::json;
 use std::{
     cmp::Ordering,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
+const CHECKS_AT_ONCE: Duration = Duration::from_millis(100);
 pub(super) const COMBINE_NARROW_WIDTH: f32 = 520.0;
 
 /// One queued input file in the Combine workbench.
@@ -54,6 +57,8 @@ pub(in crate::viewport) struct CombineFile {
     pub name: String,
     /// Unknown until it is read off the UI thread.
     pub size: Option<u64>,
+    /// Asked after the size, and never needed to combine.
+    checked: Option<Checked>,
     pub is_image: bool,
     /// Sent by the file manager, in no useful order.
     sent: bool,
@@ -81,6 +86,8 @@ pub(in crate::viewport) struct CombinePage {
     /// Unknown endings need a header read. Keep batches in drop order; dropping
     /// the page or clearing the list cancels delivery of the whole chain.
     probing: Option<(usize, gpui::Task<()>)>,
+    /// The files being checked now.
+    checking: Option<gpui::Task<()>>,
     match_widths: bool,
     /// The active run and where it is.
     running: Option<(Stop, Progress)>,
@@ -182,6 +189,7 @@ fn prepare(paths: Vec<PathBuf>) -> Vec<Option<CombineFile>> {
                 name: path.file_name()?.to_string_lossy().into_owned(),
                 path,
                 size: Some(size),
+                checked: None,
                 sent: false,
                 picked: None,
             })
@@ -199,6 +207,7 @@ impl CombinePage {
         Self {
             files: Vec::new(),
             probing: None,
+            checking: None,
             match_widths: true,
             running: None,
             selected: None,
@@ -330,6 +339,7 @@ impl CombinePage {
             path,
             name,
             size,
+            checked: None,
             sent: false,
             picked: None,
         });
@@ -582,6 +592,7 @@ impl Viewer {
         page.sort_sent(before);
         self.record(json!({"event": "combine-files", "skipped": 0}));
         cx.notify();
+        self.check_combine_files(cx);
     }
 
     pub(crate) fn combine_pictures(
@@ -661,6 +672,7 @@ impl Viewer {
                         };
                         viewer.record(json!({"event": "combine-files", "skipped": skipped}));
                         cx.notify();
+                        viewer.check_combine_files(cx);
                     });
                 }),
             ));
@@ -707,10 +719,57 @@ impl Viewer {
                     let removed = page.set_sizes(sizes, skipped, strings);
                     viewer.record(json!({"event": "combine-sizes", "removed": removed}));
                     cx.notify();
+                    viewer.check_combine_files(cx);
                 }
             });
         })
         .detach();
+    }
+
+    /// Counts the pages of the listed files one after another, never beside a run and, so that a long list
+    /// stays quick to scroll, only while the list stands still.
+    pub(super) fn check_combine_files(&mut self, cx: &mut Context<Self>) {
+        let page = self.controls.combine_page.as_mut();
+        let Some(page) = page.filter(|page| page.checking.is_none() && !page.is_running()) else {
+            return;
+        };
+        let files: Vec<_> = (page.files.iter())
+            .filter(|file| file.size.is_some() && file.checked.is_none())
+            .map(|file| (file.id, file.path.clone()))
+            .collect();
+        let Some((_, first)) = files.first().cloned() else {
+            return;
+        };
+        let work = move || {
+            let started = Instant::now();
+            let next = (files.into_iter()).take_while(|_| started.elapsed() < CHECKS_AT_ONCE);
+            let checked = next.map(|(id, path)| {
+                let (asked, patience) = (Instant::now(), reach::patience_for(&path));
+                (id, combine::check(&path, &|| asked.elapsed() > patience))
+            });
+            checked.collect::<Vec<_>>()
+        };
+        let scroll = page.scroll.clone();
+        page.checking = Some(cx.spawn(async move |this, cx| {
+            let mut before = None;
+            while before.replace(scroll.offset()) != Some(scroll.offset()) {
+                cx.background_executor().timer(CHECKS_AT_ONCE).await;
+            }
+            let found = files::run(first, cx.background_executor(), work).await;
+            let _ = this.update(cx, |viewer, cx| {
+                let Some(page) = viewer.controls.combine_page.as_mut() else {
+                    return;
+                };
+                page.checking = None;
+                for (id, checked) in found {
+                    if let Some(file) = page.files.iter_mut().find(|file| file.id == id) {
+                        file.checked = Some(checked);
+                    }
+                }
+                cx.notify();
+                viewer.check_combine_files(cx);
+            });
+        }));
     }
 
     pub(in crate::viewport) fn combine_toast(
@@ -907,6 +966,7 @@ impl Viewer {
         let match_widths = page.match_widths;
         page.running = Some((stop.clone(), Progress::new(files.len())));
         page.notice = None;
+        page.checking = None;
         self.record(
             json!({"event": "combine-started", "files": files.len(), "matchWidths": match_widths}),
         );
@@ -994,6 +1054,7 @@ impl Viewer {
             stop.stop();
             self.record(json!({"event": "combine-cancelled"}));
             cx.notify();
+            self.check_combine_files(cx);
         }
     }
 
@@ -1053,6 +1114,7 @@ impl Viewer {
             }
         }
         cx.notify();
+        self.check_combine_files(cx);
     }
 
     pub(super) fn combine_page_element(
@@ -1414,9 +1476,21 @@ impl Viewer {
                     });
                 let can_up = index > 0 && !locked;
                 let can_down = index + 1 < file_count && !locked;
-                let size_text = file
+                let mut detail = file
                     .size
                     .map_or_else(String::new, |size| format_bytes(size, strings));
+                let (note, is_fault) = match file.checked {
+                    Some(Checked::Pages(pages)) if !file.is_image || pages > 1 => {
+                        (strings.count("export.pageCount", pages), false)
+                    }
+                    Some(Checked::Damaged) => (t("errors.file.invalid"), true),
+                    Some(Checked::NeedsPassword) => (t("errors.file.passwordPromptTitle"), true),
+                    _ => Default::default(),
+                };
+                if !note.is_empty() {
+                    detail = format!("{detail} · {note}");
+                }
+                let tone = if is_fault { theme.error } else { theme.muted };
                 let file_kind = super::view::FileTypeKind::from_name(&file.name);
 
                 let row_icon_btn =
@@ -1528,7 +1602,7 @@ impl Viewer {
                     .debug_selector(move || format!("combine-row-{index}"))
                     .role(Role::ListItem)
                     .aria_label(SharedString::from(format!(
-                        "{}. {} ({size_text})",
+                        "{}. {} ({detail})",
                         index + 1,
                         file.name
                     )))
@@ -1639,8 +1713,8 @@ impl Viewer {
                             .child(
                                 div()
                                     .text_size(px(tokens::TEXT_SIZE_META * scale))
-                                    .text_color(theme.muted)
-                                    .child(size_text),
+                                    .text_color(tone)
+                                    .child(detail),
                             ),
                     )
                     .child(

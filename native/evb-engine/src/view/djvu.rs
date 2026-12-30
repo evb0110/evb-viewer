@@ -49,7 +49,7 @@ pub(super) struct RenderRequest {
     #[serde(default)]
     rotation: u16,
     /// `[x, y, width, height]` on the rotated page.
-    rect: [u32; 4],
+    pub(super) rect: [u32; 4],
     /// The most payload bytes the UI admits for this tile.
     max_bytes: u64,
 }

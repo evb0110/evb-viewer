@@ -1,7 +1,7 @@
 use super::*;
 use crate::catalog::{CATALOG_WALK_DEPTH_LIMIT, CATALOG_WALK_NODE_LIMIT};
+use crate::outline::Node;
 use crate::split_pages::PdfMatrix;
-use lopdf::dictionary;
 
 const MAX_NAME_TREE_DEPTH: usize = 32;
 const PDF_REFERENCE_LIMIT: usize = 128;
@@ -872,25 +872,12 @@ fn remap_action_node(
     result
 }
 
-/// One accepted outline node collected iteratively from a source PDF's
-/// `/First`/`/Next` edges, with cycles/repeats cut and destinations/actions
-/// already remapped.
-pub(crate) struct RemappedOutlineNode {
-    pub(crate) source_id: ObjectId,
-    pub(crate) dict: Dictionary,
-    pub(crate) closed: bool,
-    pub(crate) children: Vec<usize>,
-}
-
 pub(crate) struct RemappedOutlineTree {
+    pub(crate) root: Dictionary,
     pub(crate) root_source_id: Option<ObjectId>,
-    pub(crate) nodes: Vec<RemappedOutlineNode>,
+    pub(crate) nodes: Vec<Node<Dictionary>>,
     pub(crate) root_children: Vec<usize>,
 }
-
-// Outline value keys kept from the source node. /SE is intentionally omitted
-// because structure elements belong to the source document.
-const OUTLINE_COPY_KEYS: [&[u8]; 3] = [b"Title", b"C", b"F"];
 
 /// Iteratively walks an outline root along accepted `/First`/`/Next` edges,
 /// cutting repeated, missing, and malformed edges while preserving titled items
@@ -899,7 +886,7 @@ pub(crate) fn collect_remapped_outline(
     source: &Document,
     root: &Object,
     remap_dest: &mut impl FnMut(&Object) -> Result<Option<Object>>,
-    clone_value: &mut impl FnMut(&Object) -> Result<Object>,
+    retained: impl Fn(ObjectId) -> Option<ObjectId>,
     promotes_children: impl Fn(&Dictionary) -> bool,
 ) -> Result<Option<RemappedOutlineTree>> {
     let Some((root_id, root_val)) = deref_local_with_id(source, root) else {
@@ -908,12 +895,69 @@ pub(crate) fn collect_remapped_outline(
     let Ok(root_dict) = root_val.as_dict() else {
         return Ok(None);
     };
+    // Private fields are optional. Reject the entire field at a broken edge,
+    // or if it would bring back even an indirect part of a removed page.
+    let excluded = std::cell::OnceCell::new();
+    let safe = |value: &Object| {
+        let descend = |object: &Object| {
+            if let Object::Reference(id) = object {
+                if retained(*id) == Some(*id) {
+                    return Ok(false);
+                }
+                let removed = excluded.get_or_init(|| {
+                    let pages = source
+                        .get_pages()
+                        .into_values()
+                        .filter(|id| retained(*id).is_none());
+                    crate::resource_pruning::objects_reached_by_pages(source, pages)
+                });
+                if removed.contains(id) || !source.get_object(*id).is_ok_and(|v| !v.is_null()) {
+                    return Err("Excluded outline reference".into());
+                }
+            }
+            if let Ok(dict) = object.as_dict() {
+                let name = |key: &[u8]| dict.get_deref(key, source).and_then(Object::as_name).ok();
+                if matches!(
+                    name(b"Type"),
+                    Some(b"Page" | b"Pages" | b"Catalog" | b"StructElem")
+                ) || matches!(name(b"Subtype"), Some(b"Widget" | b"Link"))
+                {
+                    return Err("Foreign outline graph".into());
+                }
+            }
+            Ok(true)
+        };
+        crate::catalog::walk_catalog(
+            source,
+            [value],
+            CATALOG_WALK_DEPTH_LIMIT,
+            CATALOG_WALK_NODE_LIMIT,
+            descend,
+        )
+        .is_ok()
+    };
+    let fields = |item: &Dictionary, root: bool| {
+        let mut dict = Dictionary::new();
+        for (key, value) in item.iter() {
+            match key.as_slice() {
+                b"First" | b"Last" | b"Count" | b"Parent" | b"Next" | b"Prev" | b"A" | b"Dest" => {
+                    continue
+                }
+                b"Type" | b"SE" if root => continue,
+                b"Title" | b"C" | b"F" | b"SE" if !root => (),
+                _ if !safe(value) => continue,
+                _ => (),
+            }
+            dict.set(key.clone(), value.clone());
+        }
+        dict
+    };
     let mut visited = HashSet::new();
     if let Some(id) = root_id {
         visited.insert(id);
     }
     let visit_limit = CATALOG_WALK_NODE_LIMIT + visited.len();
-    let mut nodes: Vec<RemappedOutlineNode> = Vec::new();
+    let mut nodes: Vec<Node<Dictionary>> = Vec::new();
     let mut root_children: Vec<usize> = Vec::new();
     let mut stack: Vec<(Option<usize>, Object, usize)> = match root_dict.get(b"First") {
         Ok(first_top) => vec![(None, first_top.clone(), 0)],
@@ -953,19 +997,15 @@ pub(crate) fn collect_remapped_outline(
                 }
                 break;
             }
-            let mut dict = Dictionary::new();
-            for key in OUTLINE_COPY_KEYS {
-                if let Ok(value) = node.get(key) {
-                    dict.set(key, clone_value(value)?);
-                }
-            }
+            let mut dict = fields(node, false);
             if let Ok(dest) = node.get(b"Dest") {
                 if let Some(remapped) = remap_dest(dest)? {
                     dict.set("Dest", remapped);
                 }
             }
             if let Ok(action) = node.get(b"A") {
-                if let Some(remapped) = remap_action_root(source, action, remap_dest, clone_value)?
+                if let Some(remapped) =
+                    remap_action_root(source, action, remap_dest, &mut |v| Ok(v.clone()))?
                 {
                     dict.set("A", remapped);
                 }
@@ -978,10 +1018,10 @@ pub(crate) fn collect_remapped_outline(
                 .is_some_and(|count| count < 0);
 
             let node_idx = nodes.len();
-            nodes.push(RemappedOutlineNode {
-                source_id: id,
-                dict,
-                closed,
+            nodes.push(Node {
+                id: Some(id),
+                entry: dict,
+                open: !closed,
                 children: Vec::new(),
             });
             match parent_idx {
@@ -999,148 +1039,9 @@ pub(crate) fn collect_remapped_outline(
     }
 
     Ok(Some(RemappedOutlineTree {
+        root: fields(root_dict, true),
         root_source_id: root_id,
         nodes,
         root_children,
     }))
-}
-
-/// Emits one or more collected outline trees into `target`, deriving `Parent`,
-/// `Prev`, `Next`, `First`, `Last`, and open/closed `Count` solely from
-/// accepted children. When `reuse_source_ids` is true (split), a single tree
-/// writes into its original source object IDs; when false (subset/merge), fresh
-/// output object IDs are allocated and top-level lists are concatenated in order.
-pub(crate) fn emit_remapped_outlines(
-    target: &mut Document,
-    trees: Vec<RemappedOutlineTree>,
-    reuse_source_ids: bool,
-    insertion: Option<(Option<usize>, usize)>,
-) -> Option<ObjectId> {
-    let primary = trees.first().map_or(0, |tree| tree.root_children.len());
-    let mut combined_nodes: Vec<RemappedOutlineNode> = Vec::new();
-    let mut combined_roots: Vec<usize> = Vec::new();
-    let mut preserved_root_id: Option<ObjectId> = None;
-
-    for tree in trees {
-        if reuse_source_ids && preserved_root_id.is_none() {
-            preserved_root_id = tree.root_source_id;
-        }
-        let base = combined_nodes.len();
-        for mut node in tree.nodes {
-            for child in &mut node.children {
-                *child += base;
-            }
-            combined_nodes.push(node);
-        }
-        combined_roots.extend(tree.root_children.into_iter().map(|idx| idx + base));
-    }
-
-    if let Some((parent, at)) = insertion {
-        let imported = combined_roots.split_off(primary);
-        let siblings = parent.map_or(&mut combined_roots, |i| &mut combined_nodes[i].children);
-        siblings.splice(at..at, imported);
-    }
-    if combined_roots.is_empty() {
-        if reuse_source_ids {
-            if let Some(root_id) = preserved_root_id {
-                target.set_object(
-                    root_id,
-                    dictionary! {
-                        "Type" => "Outlines",
-                        "Count" => Object::Integer(0),
-                    },
-                );
-                return Some(root_id);
-            }
-        }
-        return None;
-    }
-
-    let root_id = preserved_root_id.unwrap_or_else(|| target.new_object_id());
-    let output_ids: Vec<ObjectId> = combined_nodes
-        .iter()
-        .map(|node| {
-            if reuse_source_ids {
-                node.source_id
-            } else {
-                target.new_object_id()
-            }
-        })
-        .collect();
-
-    // Every child index is strictly greater than its parent index (parents are
-    // pushed before their /First is popped), so reverse order is bottom-up.
-    let mut descendant_counts = vec![0usize; combined_nodes.len()];
-    for idx in (0..combined_nodes.len()).rev() {
-        let mut count = 0usize;
-        for &child in &combined_nodes[idx].children {
-            count += 1;
-            if !combined_nodes[child].closed {
-                count += descendant_counts[child];
-            }
-        }
-        descendant_counts[idx] = count;
-    }
-
-    let mut root_visible_count = 0usize;
-    for &child in &combined_roots {
-        root_visible_count += 1;
-        if !combined_nodes[child].closed {
-            root_visible_count += descendant_counts[child];
-        }
-    }
-
-    // Populate Parent, Prev, Next for top-level siblings and every parent's children.
-    let mut parent_ids = vec![root_id; combined_nodes.len()];
-    let mut prev_ids: Vec<Option<ObjectId>> = vec![None; combined_nodes.len()];
-    let mut next_ids: Vec<Option<ObjectId>> = vec![None; combined_nodes.len()];
-
-    let mut wire_siblings = |parent: ObjectId, siblings: &[usize]| {
-        for (pos, &idx) in siblings.iter().enumerate() {
-            parent_ids[idx] = parent;
-            if pos > 0 {
-                prev_ids[idx] = Some(output_ids[siblings[pos - 1]]);
-            }
-            if pos + 1 < siblings.len() {
-                next_ids[idx] = Some(output_ids[siblings[pos + 1]]);
-            }
-        }
-    };
-    wire_siblings(root_id, &combined_roots);
-    for (idx, node) in combined_nodes.iter().enumerate() {
-        if !node.children.is_empty() {
-            wire_siblings(output_ids[idx], &node.children);
-        }
-    }
-
-    for (idx, mut node) in combined_nodes.into_iter().enumerate() {
-        node.dict.set("Parent", Object::Reference(parent_ids[idx]));
-        if let Some(prev) = prev_ids[idx] {
-            node.dict.set("Prev", Object::Reference(prev));
-        }
-        if let Some(next) = next_ids[idx] {
-            node.dict.set("Next", Object::Reference(next));
-        }
-        if let (Some(&first), Some(&last)) = (node.children.first(), node.children.last()) {
-            node.dict.set("First", Object::Reference(output_ids[first]));
-            node.dict.set("Last", Object::Reference(output_ids[last]));
-            let raw_count = descendant_counts[idx] as i64;
-            let signed_count = if node.closed { -raw_count } else { raw_count };
-            node.dict.set("Count", Object::Integer(signed_count));
-        }
-        target.set_object(output_ids[idx], node.dict);
-    }
-
-    let first_root = output_ids[*combined_roots.first().unwrap()];
-    let last_root = output_ids[*combined_roots.last().unwrap()];
-    target.set_object(
-        root_id,
-        dictionary! {
-            "Type" => "Outlines",
-            "First" => Object::Reference(first_root),
-            "Last" => Object::Reference(last_root),
-            "Count" => Object::Integer(root_visible_count as i64),
-        },
-    );
-    Some(root_id)
 }

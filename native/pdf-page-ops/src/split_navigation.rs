@@ -6,9 +6,9 @@ use crate::catalog::{
     add_implicit_default_page_label_range, page_label_dictionary, read_page_label_ranges,
 };
 use crate::internal_destinations::{
-    collect_remapped_name_tree_dests, collect_remapped_outline, deref_local,
-    emit_remapped_outlines, remap_action_root, remap_open_action, remap_resolved_destination,
-    split_destination_in_view, NamedDestinations, ResolvedDestinationMode,
+    collect_remapped_name_tree_dests, collect_remapped_outline, deref_local, remap_action_root,
+    remap_open_action, remap_resolved_destination, split_destination_in_view, NamedDestinations,
+    ResolvedDestinationMode,
 };
 use crate::split_catalog::SplitCatalog;
 use lopdf::dictionary;
@@ -360,6 +360,7 @@ fn restore_source_catalog<S: ByteSource>(
         &mut catalog,
         SplitCatalog::Assembly,
         &pages,
+        &HashMap::new(),
     )?;
     // The same final annotation identities rebuild form membership and exports.
     // Import-only ids keep source field references apart from qpdf output ids.
@@ -495,6 +496,7 @@ pub(crate) fn remap_split_catalog(
     catalog: &mut Dictionary,
     kind: SplitCatalog,
     pages: &[OverlayPage<'_>],
+    elements: &HashMap<usize, HashMap<ObjectId, ObjectId>>,
 ) -> Result<()> {
     let source_catalog = source.catalog()?;
     catalog.remove(b"PageLabels");
@@ -579,10 +581,12 @@ pub(crate) fn remap_split_catalog(
             source,
             outlines,
             &mut |dest| remap(dest),
-            &mut |value| Ok(value.clone()),
+            |id| pages.iter().find(|p| p.0 == id).map(|p| p.1),
             |_| false,
         )? {
-            if let Some(root_id) = emit_remapped_outlines(target, vec![tree], true, None) {
+            if let Some(root_id) =
+                crate::outline::write_remapped(target, vec![(0, tree)], elements, true, None)?
+            {
                 catalog.set("Outlines", Object::Reference(root_id));
             }
         }
@@ -888,6 +892,7 @@ mod tests {
             &mut out_catalog,
             SplitCatalog::Source,
             &overlay_pages,
+            &HashMap::new(),
         )
         .unwrap();
 

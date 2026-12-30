@@ -31,6 +31,7 @@ zip = { version = "=9.0.5", default-features = false }
 evb-native-support = { version = "0.1.0", path = "../evb-native-support" }
 evb-pdf-image-combine = { version = "0.1.0", path = "../pdf-image-combine", default-features = false }
 evb-scan-cleanup = { version = "0.1.0", path = "../scan-cleanup" }
+scan-primitives = { version = "0.1.0", path = "../scan-primitives" }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = "0.11"

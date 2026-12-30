@@ -1128,6 +1128,7 @@ export default {
         fitWidth: 'Ajustar al ancho',
         fitHeight: 'Ajustar al alto',
         equalizePageWidths: 'Igualar el ancho de las páginas',
+        hideMargins: 'Ocultar los márgenes',
         zoomToArea: 'Ampliar área',
         zoomToAreaHint: 'Arrastra sobre el área para ampliarla. Esc cancela.',
         zoomToAreaTip:
@@ -3508,6 +3509,7 @@ export default {
             other: '{count} procesos',
         }),
         sectionTasks: 'Tareas activas',
+        appProcesses: 'Procesos de la aplicación',
         sectionCaches: 'Memoria de páginas y gráficos',
         sectionComputer: 'Equipo y modo',
         usedAllowed: 'Usado / Permitido',

@@ -226,6 +226,7 @@ pub struct ViewState {
     continuous: bool,
     view_mode: ViewMode,
     right_to_left: Option<bool>,
+    hide_margins: bool,
     anchor: Option<Anchor>,
     history: History,
     sidebar: Option<(bool, String, Panel, super::search_all::SearchScope)>,
@@ -299,6 +300,7 @@ impl ViewState {
             continuous: tab.continuous_scroll.unwrap_or(true),
             view_mode: view_mode_of(tab.view_mode.as_deref()),
             right_to_left: tab.right_to_left,
+            hide_margins: tab.hide_margins,
             anchor: tab.anchor,
             history: History::default(),
             sidebar: None,
@@ -316,6 +318,7 @@ impl ViewState {
             continuous: view.continuous_scroll,
             view_mode: view_mode_of(Some(&view.view_mode.name)),
             right_to_left: view.view_mode.right_to_left,
+            hide_margins: view.view_mode.hide_margins,
             anchor: view.anchor,
             history: History::default(),
             sidebar: None,
@@ -353,6 +356,7 @@ pub(crate) fn opening_state(
         continuous_scroll: view.map(|v| v.continuous),
         view_mode: view.map(|v| view_mode_str(v.view_mode).to_owned()),
         right_to_left: view.and_then(|v| v.right_to_left),
+        hide_margins: view.is_some_and(|v| v.hide_margins),
         view_rotation: view.map(|v| v.rotation),
         anchor: view.and_then(|v| v.anchor),
         ..TabState::default()
@@ -1424,10 +1428,10 @@ impl Viewer {
             .map(|geometry| geometry.top_anchor(self.scroll));
         match anchor {
             // A paged layout holds one row: name the page by its number in the document.
-            Some(anchor) => Anchor {
-                page: self.page_of(anchor.page - 1),
-                ..anchor
-            },
+            Some(anchor) => {
+                let page = self.page_of(anchor.page - 1);
+                self.turn_anchor(Anchor { page, ..anchor }, true)
+            }
             None => Anchor::page_start(self.page),
         }
     }
@@ -1469,6 +1473,7 @@ impl Viewer {
             continuous: self.continuous,
             view_mode: self.view_mode,
             right_to_left: self.right_to_left,
+            hide_margins: self.margins.on,
             anchor: self.document.as_ref().map(|_| self.live_anchor()),
             history: if history {
                 self.tab.history.clone()
@@ -1691,6 +1696,7 @@ impl Viewer {
                     continuous_scroll: Some(cold.view.continuous),
                     view_mode: Some(view_mode_str(cold.view.view_mode).to_owned()),
                     right_to_left: cold.view.right_to_left,
+                    hide_margins: cold.view.hide_margins,
                     view_rotation: Some(cold.view.rotation),
                     anchor: cold.view.anchor,
                     surface_mode: cold.view.scan.then(|| "scan-cleanup".to_owned()),
@@ -1738,6 +1744,7 @@ impl Viewer {
             continuous_scroll: Some(v.continuous),
             view_mode: Some(view_mode_str(v.view_mode).to_owned()),
             right_to_left: v.right_to_left,
+            hide_margins: v.hide_margins,
             view_rotation: Some(v.rotation),
             anchor: v.anchor.filter(|_| self.geometry.is_some()),
             surface_mode: self.scan_open().then(|| "scan-cleanup".to_owned()),
@@ -1935,6 +1942,7 @@ impl Viewer {
             self.continuous = view.continuous;
             self.view_mode = view.view_mode;
             self.right_to_left = view.right_to_left;
+            self.margins.on = view.hide_margins;
             self.tab.anchor = view.anchor;
             if view.scan {
                 self.scan_restore(cx);
@@ -2228,6 +2236,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         self.tab.reopening = true;
+        self.margins.moved = !matches!(moved, Ok(None));
         let mut view = self.capture_view(true);
         self.tab.reopen_at = Some(self.scroll)
             .filter(|scroll| scroll.slack != Default::default() && matches!(moved, Ok(None)));
@@ -2478,6 +2487,7 @@ impl Viewer {
                 view_mode: ReadingMode {
                     name: view_mode_str(v.view_mode).into(),
                     right_to_left: v.right_to_left,
+                    hide_margins: v.hide_margins,
                 },
                 continuous_scroll: v.continuous,
                 view_rotation: v.rotation,

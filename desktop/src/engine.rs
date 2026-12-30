@@ -573,6 +573,7 @@ pub(crate) fn launch_options_for_job_on(
 ) -> crate::windows_job::LaunchOptions {
     crate::windows_job::LaunchOptions {
         below_normal_priority: job["kind"] == "ocr-scan-language"
+            || job["options"]["checkOnly"] == true
             || crate::jobs::detect_host_tier(host.cpus, host.scheduling_memory())
                 == crate::jobs::HostTier::Low
                 && is_background_job(job),
@@ -1025,23 +1026,20 @@ impl Engine {
     ) -> io::Result<Self> {
         let mut command = Command::new(engine);
         command.arg(mode);
+        let child = piped(command).spawn()?;
+        // Not in `pre_exec`: that forks the whole app, and its window then draws slowly for a while.
         #[cfg(unix)]
         if options.below_normal_priority {
-            use std::os::unix::process::CommandExt as _;
-            // SAFETY: `getpriority`/`setpriority` are async-signal-safe syscalls.
+            // SAFETY: plain syscalls, on the child that is not reaped yet.
             unsafe {
-                command.pre_exec(|| {
-                    let current = libc::getpriority(libc::PRIO_PROCESS, 0);
-                    let target = current.clamp(-20, 19).saturating_add(10).min(19);
-                    let _ = libc::setpriority(libc::PRIO_PROCESS, 0, target);
-                    Ok(())
-                });
+                let target = libc::getpriority(libc::PRIO_PROCESS, 0).saturating_add(10);
+                let _ = libc::setpriority(libc::PRIO_PROCESS, child.id(), target.min(19));
             }
         }
         #[cfg(not(unix))]
         let _ = options;
         Ok(Self {
-            child: piped(command).spawn()?,
+            child,
             probe: false,
         })
     }
@@ -1215,6 +1213,11 @@ pub enum Request {
         rotation: u16,
         rect: [u32; 4],
         max_bytes: u64,
+    },
+    /// Asks where the print of a page lies. `picture` is the request for its picture.
+    Measure {
+        generation: u64,
+        picture: Value,
     },
     /// A `djvu-read` task answered from the open DjVu document.
     DjvuRead {

@@ -189,30 +189,29 @@ fn a_mixed_combine_writes_the_same_pdf_from_parts_on_disk() {
         "tests/fixtures/djvu/sources/bitonal-faint-pencil.djvu",
         "tests/fixtures/browser/image-combine-w01/bmp-24-300dpi.bmp",
     ];
-    let request = json!({
+    let result = result_of(&json!({
         "inputs": names.map(|name| root.join(name)), "scratch": scratch,
         "job": { "kind": "images-to-pdf", "options": { "names": names } }
-    });
-    let event = serde_json::to_value(run(
-        &serde_json::to_vec(&request).unwrap(),
-        &Control::default(),
-        &|_, _| {},
-    ))
-    .unwrap();
-    assert_eq!(event["type"], "result", "{event}");
-    let mut pdf = fs::read(scratch.join(event["result"]["output"].as_str().unwrap())).unwrap();
+    }));
+    let output = scratch.join(result["output"].as_str().unwrap());
+    let dir = output.parent().unwrap();
+    let part = |i| fs::read(dir.join(format!("part-{i}"))).unwrap();
+    let original = fs::read(root.join(names[0])).unwrap();
+    let parts = [original, part(1), part(2), part(3)];
+    let sources = parts
+        .each_ref()
+        .map(|part| (part.as_slice(), part.len() as u64));
+    let mut memory = Vec::new();
+    evb_pdf_page_ops::merge_sources(&sources, &mut memory).unwrap();
+    let disk = fs::read(output).unwrap();
     fs::remove_dir_all(scratch).unwrap();
-    let id = pdf.windows(4).rposition(|bytes| bytes == b"/ID[").unwrap() + 4;
-    let end = id + pdf[id..].iter().position(|&byte| byte == b']').unwrap();
-    pdf.drain(id..end);
-    let mut digest = String::new();
-    for byte in Sha256::digest(&pdf) {
-        write!(digest, "{byte:02x}").unwrap();
-    }
-    assert_eq!(
-        digest,
-        "c4ed9f1117925816feb8c389a3e20d587d45028a3ab4acf76e23fb9bddd4e075"
-    );
+    let without_id = |mut pdf: Vec<u8>| {
+        let id = pdf.windows(4).rposition(|bytes| bytes == b"/ID[").unwrap() + 4;
+        let end = id + pdf[id..].iter().position(|&byte| byte == b']').unwrap();
+        pdf.drain(id..end);
+        pdf
+    };
+    assert!(without_id(disk) == without_id(memory));
 }
 
 #[test]
@@ -557,4 +556,38 @@ fn a_djvu_conversion_nobody_resumes_writes_the_same_pdf_and_no_checkpoints() {
         assert_eq!(written, 0, "{strategy}");
         assert!(once == kept, "{strategy}");
     }
+}
+
+#[test]
+fn a_check_agrees_with_the_combine_it_stands_for() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let scratch = std::env::temp_dir().join(format!("evb-check-only-{}", std::process::id()));
+    fs::create_dir_all(&scratch).unwrap();
+    let pdf = fs::read(root.join("release/packaged-core-smoke.pdf")).unwrap();
+    let djvu = fs::read(root.join("djvu/sources/color-text-stamps-maps.djvu")).unwrap();
+    let cut = |bytes: &[u8]| bytes[..bytes.len() * 2 / 3].to_vec();
+    for (name, bytes, is_good) in [
+        ("cut.pdf", cut(&pdf), false),
+        ("cut.djvu", cut(&djvu), false),
+        ("cut.tif", cut(&tiff(3)), false),
+        ("wrong.png", pdf.clone(), false),
+        ("book.pdf", pdf, true),
+        ("book.djvu", djvu, true),
+        ("scan.tif", tiff(3), true),
+    ] {
+        let file = scratch.join(name);
+        fs::write(&file, bytes).unwrap();
+        let [checked, combined] = [true, false].map(|check_only| {
+            let request = json!({ "inputs": [&file], "scratch": &scratch, "job": {
+                "kind": "images-to-pdf", "options": { "names": [name], "checkOnly": check_only }
+            } })
+            .to_string();
+            serde_json::to_value(run(request.as_bytes(), &Control::default(), &|_, _| {})).unwrap()
+        });
+        let pages = |event: &Value| event["result"]["report"]["pageCount"].as_u64();
+        assert_eq!(pages(&checked), pages(&combined), "{name}: {combined}");
+        assert_eq!(pages(&checked).is_some(), is_good, "{name}: {checked}");
+        assert_ne!(checked["code"], "io", "{name}: {checked}");
+    }
+    fs::remove_dir_all(scratch).unwrap();
 }
