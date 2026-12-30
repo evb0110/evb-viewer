@@ -542,4 +542,3 @@ fn context_workers_treats_zero_as_one_and_failed_query_keeps_last_safe_allowance
     SIMULATED_AVAIL_MB.store(4096, Ordering::SeqCst);
     assert_eq!(host.workers(), 4);
 }
-// Temporary: forces a real browser build to measure the split.
