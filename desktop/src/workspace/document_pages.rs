@@ -340,7 +340,8 @@ impl SharedDocument {
                 ticket.run_cancellable(&stop, on_progress)
             })
             .cancellable();
-        self.paging_work = Some((cancel, None));
+        self.paging_work = Some(cancel);
+        self.step = None;
         Ok(cx.spawn(async move |this, cx| {
             let Some(done) = task.await else {
                 return Err(Error::new("cancelled", "Cancelled"));
@@ -446,7 +447,8 @@ impl SharedDocument {
         let place = self.work_lane(!self.published_destination);
         let (cancel, task) =
             files::run(place, cx.background_executor(), move || ticket.run()).cancellable();
-        self.paging_work = Some((cancel, Some(direction)));
+        self.paging_work = Some(cancel);
+        self.step = Some((direction, self.generation));
         Ok(cx.spawn(async move |this, cx| {
             let Some(done) = task.await else {
                 return Err(Error::new("cancelled", "Cancelled"));
@@ -457,16 +459,17 @@ impl SharedDocument {
     }
 
     pub fn paging_queued(&self) -> bool {
-        self.paging_work.is_some_and(|(c, _)| c.is_queued())
+        self.paging_work.is_some_and(|c| c.is_queued())
     }
 
-    /// The Undo or Redo of a page operation that runs.
-    pub fn stepping(&self) -> Option<Direction> {
-        self.paging_work?.1
+    /// The Undo or Redo of a page operation that a view of the generation `shown` still waits for.
+    pub fn stepping(&self, shown: u64) -> Option<Direction> {
+        let (direction, shows) = self.step?;
+        (self.paging() || shown < shows && shows == self.generation).then_some(direction)
     }
 
     pub fn cancel_paging(&mut self, cx: &mut Context<Self>) -> bool {
-        let cancelled = self.paging_work.is_some_and(|(c, _)| c.cancel());
+        let cancelled = self.paging_work.is_some_and(|c| c.cancel());
         if cancelled {
             self.paging_work = None;
             self.agent_step = None;
@@ -493,6 +496,7 @@ impl SharedDocument {
             self.adopt_projection(projection);
             let map = movement.as_ref().and_then(|(moved, _)| moved.as_deref());
             self.advance_generation(map);
+            self.step = self.step.map(|(direction, _)| (direction, self.generation));
             if let Some((moved, checkpoint)) = movement {
                 self.moved(moved, checkpoint);
             }

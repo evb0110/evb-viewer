@@ -2116,8 +2116,9 @@ impl Viewer {
             // Keep Undo/Redo mounted as long as edit history exists so a
             // temporary block (Save, dialog, label commit) or DjVu view never shifts controls.
             if layout.history {
+                let steps = matches!(focus.working, Some(Reader(Undo | Redo)));
                 let has_edit_history =
-                    Reader(Undo).state(focus).visible && (focus.undo || focus.redo);
+                    Reader(Undo).state(focus).visible && (focus.undo || focus.redo || steps);
                 if has_edit_history {
                     left = left.child(
                         div()

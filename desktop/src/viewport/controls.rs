@@ -994,7 +994,7 @@ impl Viewer {
         if let Some(shared) = shared.filter(|shared| shared.saving) {
             return Some(status_bar::status_save_action(shared.saving_intent()));
         }
-        match shared.and_then(|shared| shared.stepping()) {
+        match shared.and_then(|shared| shared.stepping(self.shown_generation())) {
             Some(Direction::Undo) => Some(Action::Reader(Command::Undo)),
             Some(Direction::Redo) => Some(Action::Reader(Command::Redo)),
             None => self.margins.finding().then_some(Action::HideMargins),
