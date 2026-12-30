@@ -7365,13 +7365,7 @@ mod tests {
 
         // Once page 7 finishes, read-ahead still waits while page 6's abandoned tiles drain.
         for (generation, tile) in [(3, &p7[0]), (4, &p7[1])] {
-            arrive(
-                &mut tiles,
-                generation,
-                tile,
-                generation as u32,
-                &mut ledger,
-            );
+            arrive(&mut tiles, generation, tile, generation as u32, &mut ledger);
         }
         assert_eq!(tiles.next_visible_request(6, &ledger), Some(p7[2].clone()));
         arrive(&mut tiles, 6, &p7[2], 6, &mut ledger);
@@ -7512,13 +7506,7 @@ mod tests {
 
             // Fresh generations deliver and make A sharp without waiting for gen 2.
             for (generation, tile) in [(4, &a[0]), (5, &a[1])] {
-                arrive(
-                    &mut tiles,
-                    generation,
-                    tile,
-                    generation as u32,
-                    &mut ledger,
-                );
+                arrive(&mut tiles, generation, tile, generation as u32, &mut ledger);
             }
             assert!(matches!(
                 tiles.reveal_page(&a[0], &a),
