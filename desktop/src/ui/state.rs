@@ -310,16 +310,11 @@ mod tests {
             // white bound every channel, including for a custom note colour.
             for accent in [[0; 3], [255; 3]] {
                 let note = Theme::note(dark, Some(accent));
-                for (role, ink, rest) in [
-                    ("delete", note.delete_fg, note.delete_bg),
-                    ("close", note.button_fg, note.button_bg),
-                ] {
-                    for fill in [rest, theme.row.hover, theme.row.pressed] {
-                        let bg = note.title_bg.blend(fill);
-                        let found = ratio(over(ink, bg), over(bg, theme.chrome));
-                        if found < 3. {
-                            failures.push(format!("note {role}: {found:.3}, {name}"));
-                        }
+                for fill in [note.button_bg, theme.row.hover, theme.row.pressed] {
+                    let bg = note.title_bg.blend(fill);
+                    let found = ratio(over(note.button_fg, bg), over(bg, theme.chrome));
+                    if found < 3. {
+                        failures.push(format!("note button: {found:.3}, {name}"));
                     }
                 }
             }

@@ -2203,6 +2203,9 @@ export default {
         writeNote: 'Notitie schrijven',
         saving: 'Opslaan…',
         deleteNote: 'Notitie verwijderen',
+        placeholder: 'Schrijf een notitie…',
+        emptyHint: 'Een lege notitie vervalt bij het sluiten.',
+        deleted: 'Notitie verwijderd',
         minimizeNote: 'Notitie minimaliseren',
     },
     mobile: {
