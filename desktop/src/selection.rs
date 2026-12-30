@@ -330,23 +330,6 @@ impl Inventory {
         use crate::search::text::{ViewBox, project};
         if let Some(content) = self.content.take() {
             self.search = project(&content, ViewBox::from_view(view)).ok();
-            // Search can insert a space between coincident layers. Keep both
-            // indexed occurrences, but map their letters to the one painted run.
-            if let (Some(search), Some(last)) = (&mut self.search, self.runs.last())
-                && search
-                    .sources
-                    .last()
-                    .is_some_and(|s| s.entry as usize > last.index)
-            {
-                let split = search
-                    .sources
-                    .partition_point(|s| s.entry as usize <= last.index);
-                let (first, copies) = search.sources.split_at_mut(split);
-                let letters = first.iter().filter(|s| s.start != s.end).cycle();
-                for (copy, source) in copies.iter_mut().filter(|s| s.start != s.end).zip(letters) {
-                    *copy = *source;
-                }
-            }
         }
     }
 

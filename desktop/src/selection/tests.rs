@@ -2137,14 +2137,12 @@ fn selections_keep_pointed_words_and_only_one_coincident_layer() {
             assert_eq!(first.text, "הַקְ");
             assert_eq!(mixed.searchable_span(&first), ("הַקְ", 7));
         } else {
-            let indexed = format!("{expected} {expected}");
+            assert_eq!(inventory.search.as_ref().unwrap().text, expected);
             let selected = inventory.select(0, inventory.end_offset()).unwrap();
             assert_eq!(inventory.searchable_span(&selected), (expected, 0));
             let quads = selected.quads;
-            for at in [0, expected.len() + 1] {
-                let hit = hit_with_context(&indexed, usize::from(at > 0), at, expected);
-                assert_eq!(inventory.markup_quads(&hit).unwrap(), quads);
-            }
+            let hit = hit_with_context(expected, 0, 0, expected);
+            assert_eq!(inventory.markup_quads(&hit).unwrap(), quads);
         }
         let mut layer = page_of(inventory, json!([]));
         assert!(layer.select_all_document(1));
