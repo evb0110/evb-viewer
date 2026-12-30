@@ -2522,6 +2522,7 @@ impl OcrDialog {
 mod tests {
     use super::*;
     use crate::ocr::run::Outline;
+    use crate::shell::settings::PreferenceEdit;
     use crate::viewport::tab::tests::{editable_tab, linked};
     use gpui::VisualTestContext;
 
@@ -2577,7 +2578,9 @@ mod tests {
     #[gpui::test]
     fn a_proposal_preserves_multiple_languages(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("ocr-many", cx);
-        cx.update(|_, cx| Settings::remember_ocr_languages(&["rus", "eng"], cx));
+        cx.update(|_, cx| {
+            Settings::set_preference(PreferenceEdit::OcrLanguages(vec!["rus", "eng"]), cx)
+        });
         cx.update(|window, cx| {
             view.update(cx, |v, cx| v.open_ocr(window, cx));
             let shared = view.read(cx).ocr_document().unwrap();
@@ -2721,7 +2724,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |v, cx| v.open_ocr(window, cx));
             let shared = view.read(cx).ocr_document().unwrap();
-            Settings::remember_ocr_languages(&["fra"], cx);
+            Settings::set_preference(PreferenceEdit::OcrLanguages(vec!["fra"]), cx);
             shared.update(cx, |doc, cx| {
                 suggest_german(doc);
                 assert_eq!(
@@ -2974,12 +2977,14 @@ mod tests {
             "the first OCR reads the app's language"
         );
 
-        cx.update(|_, cx| Settings::remember_ocr_languages(&["rus", "eng"], cx));
+        cx.update(|_, cx| {
+            Settings::set_preference(PreferenceEdit::OcrLanguages(vec!["rus", "eng"]), cx)
+        });
         assert_eq!(offered(cx), ["rus", "eng"], "then those of the last OCR");
 
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| viewer.edit_ocr(cx, |s| s.toggle("eng")));
-            Settings::remember_ocr_languages(&["fra"], cx);
+            Settings::set_preference(PreferenceEdit::OcrLanguages(vec!["fra"]), cx);
         });
         assert_eq!(offered(cx), ["rus"], "a file keeps what was chosen in it");
         let _ = std::fs::remove_dir_all(dir);

@@ -48,7 +48,6 @@ impl Viewer {
                     self.explicit_jump(page, cx);
                 }
             }
-            _ if key == "escape" => self.entry.clear(),
             _ => return false,
         }
         self.entry.ends = (!self.entry.digits.is_empty()).then(|| {

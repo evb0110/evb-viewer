@@ -18605,10 +18605,40 @@ fn restart_goes_on(cx: &mut gpui::TestAppContext) -> bool {
     ready.get().expect("the restart gets an answer")
 }
 
+#[gpui::test]
+fn an_unwritable_profile_reports_why_the_unprotected_warning_stays(cx: &mut gpui::TestAppContext) {
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::create_dir(profile.path().join("settings.json")).unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(profile.path())));
+        Settings::set_preference(
+            crate::shell::settings::PreferenceEdit::SilenceUnprotected { copy: true },
+            cx,
+        );
+    });
+    cx.read(|cx| {
+        let settings = cx.global::<Settings>();
+        assert!(!settings.suppresses_unencrypted_notice(true));
+        let expected = settings.active.strings.text("errors.settings.fileUnusable");
+        assert_eq!(
+            workspaces(cx)[0].read(cx).unwrap().notice_texts(),
+            [expected]
+        );
+    });
+}
+
 /// A yes to External MCP that cannot be saved holds for this session, and the window says so.
 #[gpui::test]
 fn a_yes_to_external_mcp_that_is_not_on_disk_is_reported(cx: &mut gpui::TestAppContext) {
-    let (profile, handle) = allowed_and_unwritable(|cx| Settings::set_agent_mcp(true, cx), cx);
+    let (profile, handle) = allowed_and_unwritable(
+        |cx| Settings::set_preference(crate::shell::settings::PreferenceEdit::AgentMcp(true), cx),
+        cx,
+    );
     cx.read(|cx| {
         let settings = cx.global::<Settings>();
         assert!(settings.active.agent_mcp);

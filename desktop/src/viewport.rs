@@ -3269,9 +3269,6 @@ impl Viewer {
             return;
         }
         let target = page.clamp(1, self.pages().len());
-        if let Some(sidebar) = &mut self.tab.sidebar {
-            sidebar.selected = target;
-        }
         self.explicit_anchor(self.destination_anchor(target, fraction, 0.), None, cx);
     }
 
@@ -3809,7 +3806,7 @@ impl Viewer {
             self.form_press = None;
         }
         // Keys in the scan cleanup workspace are its own (A22), its undo included; a dialog's come first.
-        if self.accepts_input() && self.scan_key(event, window, cx) {
+        if self.accepts_input() && !self.menu_open(cx) && self.scan_key(event, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -3866,7 +3863,6 @@ impl Viewer {
             {
                 let key = event.keystroke.key.as_str();
                 match key {
-                    "escape" if self.restore_zoom_hold(false, None) => {}
                     "pagedown" => self.turn(true),
                     "pageup" => self.turn(false),
                     "home" => self.jump(1),
@@ -3925,9 +3921,8 @@ impl Viewer {
             && let Some(link) = doc.text.leave_link()
         {
             cx.notify();
-            if key == "enter" || key == "escape" {
-                if key == "enter"
-                    && !event.is_held
+            if key == "enter" {
+                if !event.is_held
                     && let Some(target) = doc.text.link_target(link)
                 {
                     self.activate_link(target, "keyboard", cx);
@@ -3940,29 +3935,10 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
-        if key == "escape" && self.cancel_annotation() {
-            cx.notify();
-            return;
-        }
         if self.annotation_key(key, modifiers.shift, window, cx) {
             return;
         }
         match key {
-            "escape" if self.restore_zoom_hold(false, None) => {
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "escape" => {
-                if self.search_visible() && self.cancel_search_run(cx) {
-                    cx.stop_propagation();
-                    return;
-                }
-                self.end_tool();
-                self.dismiss_note_tooltip(cx);
-                if let Some(document) = &mut self.document {
-                    document.text.clear();
-                }
-            }
             "enter" => {
                 if matches!(
                     self.editor.tool,

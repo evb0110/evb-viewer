@@ -1775,10 +1775,9 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let page = self.page;
         self.tab
             .sidebar
-            .get_or_insert_with(|| super::tab::Sidebar::new(false, String::new(), page, cx))
+            .get_or_insert_with(|| super::tab::Sidebar::new(false, String::new(), cx))
             .search_scope = SearchScope::All;
         self.focus_search(window, cx);
         self.search_visibility_changed(cx);
@@ -2047,11 +2046,10 @@ impl Viewer {
         {
             return;
         }
-        let page = self.page;
         let sidebar = self
             .tab
             .sidebar
-            .get_or_insert_with(|| super::tab::Sidebar::new(true, String::new(), page, cx));
+            .get_or_insert_with(|| super::tab::Sidebar::new(true, String::new(), cx));
         sidebar.open = true;
         sidebar.panel = Panel::Search;
         sidebar.search_scope = SearchScope::All;

@@ -924,6 +924,9 @@ pub enum PreferenceEdit {
     PerformanceMode(PerformanceMode),
     OptimizePdfOnSaveAs(bool),
     AssistantPanelEnabled(bool),
+    AgentMcp(bool),
+    OcrLanguages(Vec<&'static str>),
+    SilenceUnprotected { copy: bool },
     SuppressUnencryptedSaveNotice(bool),
     UsageCount(bool),
     ErrorReports(Consent),
@@ -1419,33 +1422,10 @@ impl Settings {
     /// Registration failed. Only an installed grant needs a durable withdrawal.
     pub fn rollback_agent_mcp(cx: &mut App) {
         if cx.global::<Self>().active.agent_mcp {
-            Self::set_agent_mcp(false, cx);
+            Self::set_preference(PreferenceEdit::AgentMcp(false), cx);
             let store = cx.global_mut::<Self>();
             store.refused.agent_mcp = store.installed_mcp;
         }
-    }
-
-    /// M23: saves whether External MCP is on. Only `assistant::runtime` calls it: with `true` after
-    /// the user's yes, never while the question is open.
-    pub fn set_agent_mcp(enabled: bool, cx: &mut App) {
-        let store = cx.global_mut::<Self>();
-        if store.active.agent_mcp == enabled {
-            return;
-        }
-        store.active.agent_mcp = enabled;
-        store.refused.agent_mcp = !enabled;
-        if store.writable && store.path.is_some() {
-            Preferences::migrate(&mut store.data);
-            consent::record(&mut store.data, enabled);
-            store.pending = true;
-        } else if !store.writable {
-            // It holds for this session.
-            let key = store.error.unwrap_or("errors.settings.save");
-            let notice = store.active.strings.text(key).to_owned();
-            crate::workspace::session::add_notice(notice, cx);
-        }
-        Self::flush(cx);
-        cx.refresh_windows();
     }
 
     /// Whether a save of a protected PDF does not ask first (M18). `copy`: it writes another file and
@@ -1455,55 +1435,41 @@ impl Settings {
         silenced.original || copy && silenced.copy
     }
 
-    /// The reader asked not to see the unencrypted-save notice again, for a `copy` only if that is what
-    /// they saved. A settings file that cannot be written keeps it on, as `unencryptedSaveNoticeGate`
-    /// does.
-    pub fn suppress_unencrypted_notice(copy: bool, cx: &mut App) {
-        let store = cx.global_mut::<Self>();
-        if !store.writable || store.path.is_none() || store.suppresses_unencrypted_notice(copy) {
-            return;
-        }
-        Preferences::migrate(&mut store.data);
-        store.silence_unprotected(Silenced {
-            original: !copy,
-            copy: copy || store.active.unprotected_silenced.copy,
-        });
-        store.pending = true;
-        Self::flush(cx);
-    }
-
     fn silence_unprotected(&mut self, silenced: Silenced) {
         self.active.unprotected_silenced = silenced;
         unprotected_notice::write(&mut self.data, silenced, consent::is_next());
     }
 
-    /// The languages of an OCR that started: the next file starts with them.
-    pub fn remember_ocr_languages(languages: &[&'static str], cx: &mut App) {
-        let store = cx.global_mut::<Self>();
-        if store.active.ocr_languages == languages {
-            return;
-        }
-        store.active.ocr_languages = languages.to_vec();
-        if let Some(data) = &mut store.deferred {
-            data["lastOcrLanguages"] = languages.into();
-        }
-        if !store.writable {
-            return;
-        }
-        Preferences::migrate(&mut store.data);
-        store.data["lastOcrLanguages"] = languages.into();
-        store.pending = true;
-        Self::flush(cx);
-    }
-
-    /// Updates a single preference key in `settings.json` and refreshes `active` (C8 storage PR,
-    /// handoff 4 for Tracks A, B, C and C8 Settings page). Leaves foreign keys untouched.
-    #[allow(
-        dead_code,
-        reason = "C8 storage handoff for Tracks A, B, C and C8 Settings page"
-    )]
+    /// Session choices survive an unavailable settings file. Other edits require a writer.
     pub fn set_preference(edit: PreferenceEdit, cx: &mut App) {
         let store = cx.global_mut::<Self>();
+        match &edit {
+            PreferenceEdit::AgentMcp(enabled) => {
+                if store.active.agent_mcp == *enabled {
+                    return;
+                }
+                store.active.agent_mcp = *enabled;
+                store.refused.agent_mcp = !enabled;
+            }
+            PreferenceEdit::OcrLanguages(languages) => {
+                if store.active.ocr_languages == *languages {
+                    return;
+                }
+                store.active.ocr_languages.clone_from(languages);
+                if let Some(data) = &mut store.deferred {
+                    data["lastOcrLanguages"] = languages.as_slice().into();
+                }
+                if !store.writable {
+                    return;
+                }
+            }
+            PreferenceEdit::SilenceUnprotected { copy }
+                if store.path.is_none() || store.suppresses_unencrypted_notice(*copy) =>
+            {
+                return;
+            }
+            _ => {}
+        }
         if !store.writable {
             let key = store.error.unwrap_or("errors.settings.save");
             store.error = Some(key);
@@ -1515,6 +1481,14 @@ impl Settings {
         let mut rebuild_menus = false;
         Preferences::migrate(&mut store.data);
         match edit {
+            PreferenceEdit::AgentMcp(enabled) => consent::record(&mut store.data, enabled),
+            PreferenceEdit::OcrLanguages(languages) => {
+                store.data["lastOcrLanguages"] = languages.into()
+            }
+            PreferenceEdit::SilenceUnprotected { copy } => store.silence_unprotected(Silenced {
+                original: !copy,
+                copy: copy || store.active.unprotected_silenced.copy,
+            }),
             PreferenceEdit::Locale(index) => {
                 let index = index % LANGUAGES.len();
                 store.active.strings = Strings::new(index);
@@ -2018,10 +1992,10 @@ mod tests {
         let file = dir.path().join("settings.json");
         cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
         fs::create_dir(&file).unwrap();
-        cx.update(|cx| Settings::remember_ocr_languages(&["eng"], cx));
+        cx.update(|cx| Settings::set_preference(PreferenceEdit::OcrLanguages(vec!["eng"]), cx));
         cx.run_until_parked();
         cx.update(Settings::reload);
-        cx.update(|cx| Settings::remember_ocr_languages(&["rus"], cx));
+        cx.update(|cx| Settings::set_preference(PreferenceEdit::OcrLanguages(vec!["rus"]), cx));
         fs::remove_dir(&file).unwrap();
         cx.update(Settings::reload);
         cx.run_until_parked();
@@ -2155,7 +2129,7 @@ mod tests {
                         cx,
                     ),
                     "usage" => Settings::set_preference(PreferenceEdit::UsageCount(yes), cx),
-                    _ => Settings::set_agent_mcp(yes, cx),
+                    _ => Settings::set_preference(PreferenceEdit::AgentMcp(yes), cx),
                 };
                 testing::on("atomic-directory-sync", || {
                     Err(io::ErrorKind::StorageFull.into())
@@ -2575,7 +2549,7 @@ mod tests {
         cx.update(|cx| {
             Settings::set_preference(PreferenceEdit::UsageCount(false), cx);
             Settings::set_preference(PreferenceEdit::ErrorReports(Consent::Denied), cx);
-            Settings::set_agent_mcp(false, cx);
+            Settings::set_preference(PreferenceEdit::AgentMcp(false), cx);
         });
         cx.run_until_parked();
         cx.update(Settings::reload);
@@ -2608,7 +2582,7 @@ mod tests {
         let set = |yes: bool, cx: &mut gpui::TestAppContext| -> Value {
             cx.update(|cx| {
                 cx.set_global(Settings::load(Some(dir.path())));
-                Settings::set_agent_mcp(yes, cx);
+                Settings::set_preference(PreferenceEdit::AgentMcp(yes), cx);
             });
             cx.run_until_parked();
             serde_json::from_slice(&fs::read(&file).unwrap()).unwrap()
@@ -2643,7 +2617,7 @@ mod tests {
         cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
         // The writer never replaces what another program has put there.
         fs::write(&file, b"foreign write").unwrap();
-        cx.update(|cx| Settings::set_agent_mcp(false, cx));
+        cx.update(|cx| Settings::set_preference(PreferenceEdit::AgentMcp(false), cx));
         cx.run_until_parked();
         assert!(cx.read(|cx| cx.global::<Settings>().refusal_unsaved()));
     }
@@ -2928,7 +2902,7 @@ mod tests {
         cx.update(|cx| {
             cx.set_global(Settings::load(Some(dir.path())));
             assert!(cx.global::<Settings>().active.ocr_languages.is_empty());
-            Settings::remember_ocr_languages(&["rus", "eng"], cx);
+            Settings::set_preference(PreferenceEdit::OcrLanguages(vec!["rus", "eng"]), cx);
         });
         cx.run_until_parked();
         let reloaded = Settings::load(Some(dir.path()));

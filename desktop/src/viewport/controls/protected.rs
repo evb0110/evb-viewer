@@ -905,7 +905,10 @@ impl Viewer {
                     });
                 }
                 if dont_show {
-                    Settings::suppress_unencrypted_notice(copy, cx);
+                    Settings::set_preference(
+                        crate::shell::settings::PreferenceEdit::SilenceUnprotected { copy },
+                        cx,
+                    );
                 }
                 self.record(
                     json!({"event": "unprotected-accepted", "dontShow": dont_show, "copy": copy}),

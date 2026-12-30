@@ -956,7 +956,6 @@ fn hold_page_edges(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Visibility {
     pub range: Option<(usize, usize)>,
-    pub most_visible: Option<usize>,
 }
 
 /// How pages pair into rows: `single` one per row, `facing` 1–2, 3–4, …,
@@ -1791,13 +1790,11 @@ impl Geometry {
         (first.start_page <= last.end_page).then_some((first.start_page, last.end_page))
     }
 
-    /// The pages the viewport shows and the one with the largest visible
-    /// area, measured on the page boxes below the navigation inset.
+    /// The pages visible below the navigation inset.
     pub fn visibility(&self, scroll: Scroll, top_inset: f64) -> Visibility {
         let viewport_top = scroll.top + top_inset;
         let viewport_bottom = scroll.top + self.viewport_height;
         let mut visible = Visibility::default();
-        let mut largest = 0.0;
         let first = self
             .rows
             .get(self.first_row_reaching(viewport_top))
@@ -1806,14 +1803,9 @@ impl Geometry {
             if rect.top > viewport_bottom {
                 break;
             }
-            let area = self.visible_area(rect, scroll, top_inset);
-            if area > 0.0 {
+            if self.visible_area(rect, scroll, top_inset) > 0.0 {
                 let page = index + 1;
                 visible.range = Some((visible.range.map_or(page, |range| range.0), page));
-                if area > largest {
-                    largest = area;
-                    visible.most_visible = Some(page);
-                }
             }
         }
         visible
@@ -1906,7 +1898,6 @@ mod tests {
                     range["end"].as_u64().unwrap() as usize,
                 )
             }),
-            most_visible: value["mostVisiblePage"].as_u64().map(|page| page as usize),
         }
     }
 

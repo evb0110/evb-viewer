@@ -113,13 +113,9 @@ pub fn install(cx: &mut App) {
             && !key.modifiers.modified()
             && fullscreen(window)
             && window.is_window_active()
-            && !crate::workspace::window::has_open_menu_or_dialog(window, cx)
+            && crate::workspace::window::escape_fullscreen(window, cx)
         {
             cx.stop_propagation();
-            // A page number being typed takes the first one.
-            if !crate::workspace::window::drop_page_entry(window, cx) {
-                toggle_fullscreen(window);
-            }
         }
     })
     .detach();

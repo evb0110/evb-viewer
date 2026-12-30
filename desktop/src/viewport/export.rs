@@ -1990,6 +1990,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn escape_drops_the_page_number_then_the_pen_before_stopping_export(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("escape-export", cx);
+        let stop = view.update_in(cx, |viewer, window, cx| {
+            window.activate_window();
+            window.focus(&viewer.focus, cx);
+            viewer.arm(crate::viewport::editor::Tool::Draw, cx);
+            viewer.start_docx_for_test()
+        });
+        cx.simulate_keystrokes("2 escape enter");
+        assert_eq!(cx.read(|cx| view.read(cx).page), 1);
+        assert!(cx.read(|cx| view.read(cx).editor.tool.is_some()));
+        assert!(!stop.stopped());
+        cx.simulate_keystrokes("escape");
+        assert!(cx.read(|cx| view.read(cx).editor.tool.is_none()));
+        assert!(!stop.stopped());
+        cx.simulate_keystrokes("escape");
+        assert!(stop.stopped());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn export_docx_command_while_running_cancels_instead_of_opening_dialog(
         cx: &mut gpui::TestAppContext,
     ) {
