@@ -31,7 +31,12 @@ use gpui::{
     rgba, svg,
 };
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
+
+/// Clean up and Stop share one place. A press this soon after one became the other is the rest of
+/// the click before: longer than the second half of a double-click takes, shorter than a reader
+/// needs to see the change and press again. The system's own double-click time may be far longer.
+pub(super) const ACTION_SETTLES: Duration = Duration::from_millis(400);
 
 /// What the primary button cleans: every included page, or the included pages chosen in the rail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1021,6 +1026,14 @@ impl Viewer {
         true
     }
 
+    /// Whether a press is meant for the action now shown, not for the one before it.
+    fn scan_action_meant(&self, event: &ClickEvent, cx: &App) -> bool {
+        matches!(event, ClickEvent::Keyboard(_))
+            || self.scan.action_shown.1.is_none_or(|since| {
+                cx.background_executor().now().duration_since(since) >= ACTION_SETTLES
+            })
+    }
+
     /// The pressed control is gone once the cleanup starts or ends, so the workspace takes the
     /// keyboard from it.
     fn scan_action_pressed(&self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1047,6 +1060,10 @@ impl Viewer {
         let (summary, scope_summary, displayed_scope) = self.scan_toolbar_summary(cx);
         let scope = scope_summary.scope;
         let state = self.scan_top_bar_state(&summary, &strings, cx);
+        let running = matches!(state, TopBarState::Running { .. });
+        if self.scan.action_shown.0 != running {
+            self.scan.action_shown = (running, Some(cx.background_executor().now()));
+        }
         let loading = self.scan_loading(cx);
         let has_error = matches!(state, TopBarState::Failed(..) | TopBarState::CheckFailed);
 
@@ -1708,13 +1725,10 @@ impl Viewer {
                         .control_states(theme.raised, false)
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
-                            // A fast double-click on the primary button can land its second click
-                            // on Stop in the same slot; require a fresh click (or keyboard press).
-                            if event.click_count() > 1 {
-                                return;
+                            if viewer.scan_action_meant(event, cx) {
+                                viewer.scan_action_pressed(event, window, cx);
+                                viewer.scan_stop_run(serial, cx);
                             }
-                            viewer.scan_action_pressed(event, window, cx);
-                            viewer.scan_stop_run(serial, cx);
                         }))
                 })
                 .when(stopping, |el| {
@@ -1779,7 +1793,9 @@ impl Viewer {
                         .hover(move |style| style.bg(hover))
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(move |viewer, event, window, cx| {
-                            if viewer.scan_start_displayed_run(&displayed, cx) {
+                            if viewer.scan_action_meant(event, cx)
+                                && viewer.scan_start_displayed_run(&displayed, cx)
+                            {
                                 viewer.scan_action_pressed(event, window, cx);
                             }
                         }))

@@ -3482,16 +3482,7 @@ impl Viewer {
                         )
                         .when(!icon_only_actions, |b| b.child(clear))
                         .when(icon_only_actions, |b| b.app_tooltip(clear_aria.clone(), ""))
-                        .on_click(cx.listener(|viewer, click: &ClickEvent, window, cx| {
-                            // Ignore a rapid double click that could otherwise land on Clear.
-                            if click.click_count() > 1 {
-                                viewer.command_event(
-                                    Action::ClearRecent,
-                                    Origin::Toolbar,
-                                    "ignored-double-click",
-                                );
-                                return;
-                            }
+                        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                             viewer.dispatch(Action::ClearRecent, Origin::Toolbar, None, window, cx);
                         })),
                 )

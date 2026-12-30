@@ -9,7 +9,7 @@ use crate::{
     viewport::tab::tests::uneditable_tab,
 };
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, size};
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 const LOCALES: [&str; 9] = ["en", "de", "es", "fr", "it", "nl", "pt", "pt-BR", "ru"];
 
@@ -159,6 +159,9 @@ fn shown(cx: &mut VisualTestContext, id: &'static str) -> bool {
 }
 
 fn click(cx: &mut VisualTestContext, id: &'static str) {
+    if matches!(id, "scan-cleanup" | "scan-stoprun") {
+        cx.executor().advance_clock(foot::ACTION_SETTLES);
+    }
     let at = cx
         .debug_bounds(id)
         .unwrap_or_else(|| panic!("{id} missing"));
@@ -2192,77 +2195,49 @@ fn narrow_toolbar_keeps_errors_announced_and_actions_reachable(cx: &mut TestAppC
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Clean up and Stop share one place, and a system may count clicks there as one long sequence.
+/// Only a press right after the change is left over from the click before.
 #[gpui::test]
-fn double_click_on_primary_does_not_stop_run_and_duplicate_start_is_silent(
-    cx: &mut TestAppContext,
-) {
-    let (dir, view, cx) = open("foot-double-click-start", PAGES, cx);
+fn stop_and_clean_up_answer_a_run_of_clicks_in_one_place(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("foot-run-of-clicks", PAGES, cx);
     check(&view, cx, 2);
     editable(&view, cx);
+    let position = cx.debug_bounds("scan-cleanup").unwrap().center();
+    let presses = [
+        (0, true, "Clean up starts"),
+        (300, true, "the second half of a double-click does not stop"),
+        (300, false, "the next press stops"),
+        (300, false, "a further press on Stop does not start again"),
+        (550, true, "a later press on Clean up starts"),
+        (550, false, "a later press on Stop stops"),
+    ];
+    for (index, (after, runs, what)) in presses.into_iter().enumerate() {
+        cx.executor().advance_clock(Duration::from_millis(after));
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::none(),
+            click_count: index + 1,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::none(),
+            click_count: index + 1,
+        });
+        draw(cx);
+        assert_eq!(review(&view, cx, Review::has_queued_run), runs, "{what}");
+        assert_eq!(shown(cx, "scan-stoprun"), runs, "{what}");
+    }
 
-    let pos = cx.debug_bounds("scan-cleanup").unwrap().center();
-    // Click 1 starts/queues cleanup; Stop now occupies the exact same slot.
-    cx.simulate_event(gpui::MouseDownEvent {
-        button: MouseButton::Left,
-        position: pos,
-        modifiers: Modifiers::none(),
-        click_count: 1,
-        first_mouse: false,
-    });
-    cx.simulate_event(gpui::MouseUpEvent {
-        button: MouseButton::Left,
-        position: pos,
-        modifiers: Modifiers::none(),
-        click_count: 1,
-    });
-    draw(cx);
-    assert!(review(&view, cx, Review::has_queued_run));
-    assert!(shown(cx, "scan-stoprun"));
-
-    // Click 2 (second half of a double-click) landing on Stop must NOT cancel the run.
-    cx.simulate_event(gpui::MouseDownEvent {
-        button: MouseButton::Left,
-        position: pos,
-        modifiers: Modifiers::none(),
-        click_count: 2,
-        first_mouse: false,
-    });
-    cx.simulate_event(gpui::MouseUpEvent {
-        button: MouseButton::Left,
-        position: pos,
-        modifiers: Modifiers::none(),
-        click_count: 2,
-    });
-    draw(cx);
-    assert!(
-        review(&view, cx, Review::has_queued_run),
-        "second click of double-click must never stop the run just started"
-    );
-
-    // Duplicate start while running is a silent no-op (no refusal or error shown).
+    // A start while a cleanup runs already is silent: no refusal and no error.
+    click(cx, "scan-cleanup");
     cx.update(|_, cx| view.update(cx, |v, cx| v.scan_start_run(None, cx)));
     draw(cx);
     assert!(review(&view, cx, Review::has_queued_run));
     assert_eq!(cx.read(|cx| view.read(cx).scan.refused), None);
     assert!(!shown(cx, "scan-run-failed"));
-
-    // A deliberate fresh single click (click_count == 1) on Stop DOES stop the run.
-    cx.simulate_event(gpui::MouseDownEvent {
-        button: MouseButton::Left,
-        position: pos,
-        modifiers: Modifiers::none(),
-        click_count: 1,
-        first_mouse: false,
-    });
-    cx.simulate_event(gpui::MouseUpEvent {
-        button: MouseButton::Left,
-        position: pos,
-        modifiers: Modifiers::none(),
-        click_count: 1,
-    });
-    draw(cx);
-    assert!(!review(&view, cx, Review::has_queued_run));
-    assert!(shown(cx, "scan-cleanup"));
 
     let _ = std::fs::remove_dir_all(dir);
 }
