@@ -16,14 +16,16 @@ use crate::shell::{
 use crate::ui::ControlStates as _;
 use crate::ui::{tokens, tooltip::TooltipExt as _};
 use gpui::{
-    AnyElement, App, AppContext as _, BoxShadow, ClickEvent, ClipboardItem, Context, Entity,
-    FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakFocusHandle, Window, deferred, div, point, prelude::FluentBuilder as _, px,
-    relative, rgba,
+    AnyElement, App, AppContext as _, AvailableSpace, Bounds, BoxShadow, ClickEvent, ClipboardItem,
+    Context, Entity, FocusHandle, Global, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, Pixels, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, WeakFocusHandle,
+    Window, WindowId, canvas, deferred, div, point, prelude::FluentBuilder as _, px, relative,
+    rgba,
 };
 use gpui_component::{Icon, Sizable as _, Size};
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
     rc::Rc,
@@ -1639,9 +1641,6 @@ impl Render for ToastHost {
                     cx.stop_propagation();
                 }
             }))
-            .absolute()
-            .right(px(tokens::TOAST_EDGE_GUTTER))
-            .bottom(px(bottom))
             .flex()
             .flex_col()
             .items_end()
@@ -1650,10 +1649,58 @@ impl Render for ToastHost {
             .children(cards)
             .children(dismiss_all);
 
-        deferred(stack)
-            .with_priority(TOAST_PRIORITY)
-            .into_any_element()
+        let place = move |area: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            let mut stack = stack.into_any_element();
+            let size = stack.layout_as_root(AvailableSpace::min_size(), window, cx);
+            let corner = point(px(tokens::TOAST_EDGE_GUTTER), px(bottom));
+            let mut at = Bounds::new(area.bottom_right() - corner - size.into(), size);
+            let here = window.window_handle().window_id();
+            let rows = &mut cx.default_global::<ButtonRows>().0;
+            rows.retain(|row| row.upgrade().is_some());
+            let rows = rows.clone();
+            let mut rows: Vec<_> = rows
+                .iter()
+                .filter_map(|row| row.upgrade())
+                .filter(|row| row.read(cx).0 == here)
+                .map(|row| row.read(cx).1.get())
+                .collect();
+            rows.sort_by_key(|row| std::cmp::Reverse(row.top()));
+            for row in rows {
+                if at.intersects(&row) {
+                    at.origin.y = row.top() - px(gap) - size.height;
+                }
+            }
+            stack.prepaint_at(at.origin, window, cx);
+            stack
+        };
+        deferred(
+            canvas(place, |_, mut stack, window, cx| stack.paint(window, cx))
+                .absolute()
+                .inset_0(),
+        )
+        .with_priority(TOAST_PRIORITY)
+        .into_any_element()
     }
+}
+
+/// The rows of buttons on screen. A row that is gone drops its cell.
+#[derive(Default)]
+struct ButtonRows(Vec<WeakEntity<(WindowId, Cell<Bounds<Pixels>>)>>);
+
+impl Global for ButtonRows {}
+
+/// Marks its `relative` parent as a row of buttons, which no notice may cover.
+pub fn button_row() -> impl IntoElement {
+    let place = |at, window: &mut Window, cx: &mut App| {
+        let row = window.use_keyed_state("button-row", cx, |window, cx| {
+            let row = cx.weak_entity();
+            cx.default_global::<ButtonRows>().0.push(row);
+            cx.on_release(|_, cx| cx.refresh_windows()).detach();
+            (window.window_handle().window_id(), Cell::default())
+        });
+        row.read(cx).1.set(at);
+    };
+    canvas(place, |_, (), _, _| {}).absolute().inset_0()
 }
 
 /// The window's toast overlay layer. Render from the workspace root; it stays

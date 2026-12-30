@@ -809,6 +809,8 @@ impl Dialog {
         };
         let footer = (!buttons.is_empty() || self.footer_leading.is_some()).then(|| {
             let mut row = div()
+                .relative()
+                .child(super::toast::button_row())
                 .flex()
                 .flex_none()
                 .flex_wrap()

@@ -1884,6 +1884,8 @@ impl Viewer {
             });
 
             let footer = div()
+                .relative()
+                .child(ui::toast::button_row())
                 .flex()
                 .flex_none()
                 .flex_wrap()
