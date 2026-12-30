@@ -15762,10 +15762,10 @@ fn an_open_from_start_changes_the_window_only_when_its_first_page_is_ready(
         window
             .update(cx, |workspace, _, cx| {
                 let tabs = workspace.agent_tabs().1;
-                assert_eq!(tabs.len(), 2);
+                assert_eq!(tabs.len(), 1);
                 assert!(tabs[0].2 && tabs[0].3.read(cx).has_last_complete_frame());
-                tabs[1]
-                    .3
+                workspace
+                    .opening_for_test()
                     .update(cx, |v, cx| v.upload_planned_tiles_for_test(cx));
             })
             .unwrap();

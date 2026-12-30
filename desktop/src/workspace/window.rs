@@ -527,6 +527,14 @@ struct SideClose {
     answers: Confirmations,
 }
 
+/// A reader with no tab in the strip, menus or keyboard order until its first view commits.
+struct Opening {
+    id: String,
+    source: String,
+    pending: std::rc::Weak<()>,
+    closed: Option<session::ClosedTab>,
+}
+
 pub struct WorkspaceWindow {
     /// The checkpoint owner id.
     pub id: String,
@@ -535,7 +543,7 @@ pub struct WorkspaceWindow {
     tabs: HashMap<String, Entity<Viewer>>,
     /// Most-recently-activated tab ids, front = newest (W22 inactive tab memory policy).
     activation_order: Vec<String>,
-    opening_tab: Option<String>,
+    opening: VecDeque<Opening>,
     subscriptions: HashMap<String, Vec<Subscription>>,
     options: Options,
     /// Tabs one command still has to close; the first is asking about unsaved work.
@@ -952,7 +960,7 @@ impl WorkspaceWindow {
             model,
             tabs: HashMap::new(),
             activation_order: Vec::new(),
-            opening_tab: None,
+            opening: VecDeque::new(),
             subscriptions: HashMap::new(),
             options,
             closing_tabs: VecDeque::new(),
@@ -1164,27 +1172,32 @@ impl WorkspaceWindow {
         })
     }
 
-    fn opening_source(&self) -> Option<&str> {
-        let pane = self.model.pane_of(self.opening_tab.as_ref()?)?;
-        pane.active.as_deref()
-    }
-
-    fn open_tab(&mut self, seed: Seed, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = seed.pane.as_ref().unwrap_or(&self.model.active_pane);
-        if pane == &self.model.active_pane
-            && let Some(source) = self.active_viewer()
-            && source.read(cx).has_last_complete_frame()
+    fn open_tab(
+        &mut self,
+        seed: Seed,
+        closed: Option<session::ClosedTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((source, viewer)) = self.pane_viewer(seed.pane.as_deref())
+            && (viewer.read(cx).has_last_complete_frame() || !self.opening.is_empty())
         {
             let id = self.create_tab(seed.tab, window, cx);
-            self.model.insert(id.clone(), None, false);
-            self.opening_tab = Some(id);
-            self.sync_context(cx);
-            self.reconcile_tab_lifecycle(cx);
-            cx.notify();
+            self.opening.push_back(Opening {
+                id,
+                source,
+                pending: crate::application::pending_view(cx),
+                closed,
+            });
         } else {
             let id = self.add(seed, false, window, cx);
             self.activate(&id, window, cx);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn opening_for_test(&self) -> &Entity<Viewer> {
+        &self.tabs[&self.opening[0].id]
     }
 
     fn create_tab(
@@ -1205,7 +1218,7 @@ impl WorkspaceWindow {
         let changes = cx.observe_in(&viewer, window, {
             let id = id.clone();
             move |workspace, _, window, cx| {
-                if workspace.opening_tab.as_ref() == Some(&id) {
+                if workspace.opening.front().is_some_and(|o| o.id == id) {
                     cx.notify();
                 }
                 workspace.check_kept_notice(&id, cx);
@@ -1288,7 +1301,6 @@ impl WorkspaceWindow {
                 .active_viewer()
                 .map(|viewer| viewer.entity_id().as_u64()),
         });
-        self.opening_tab = None;
         self.activation_order.retain(|id| id != tab);
         self.activation_order.insert(0, tab.to_owned());
     }
@@ -1307,7 +1319,7 @@ impl WorkspaceWindow {
             .panes
             .iter()
             .filter_map(|pane| pane.active.as_deref())
-            .chain(self.opening_tab.as_deref())
+            .chain(self.opening.iter().map(|o| o.id.as_str()))
             .collect();
         let visibility_updates: Vec<(Entity<Viewer>, bool)> = self
             .tabs
@@ -1447,7 +1459,6 @@ impl WorkspaceWindow {
         }
         if let Some(previous) = self.model.pane_of(tab).and_then(|p| p.active.as_ref())
             && previous != tab
-            && self.opening_tab.as_deref() != Some(tab)
             && let (Some(from), Some(to)) = (self.tabs.get(previous), self.tabs.get(tab))
         {
             to.update(cx, |v, cx| v.hold_tab_picture(from, cx));
@@ -1596,7 +1607,7 @@ impl WorkspaceWindow {
         let context = tab_menu::Context {
             index: pane.tabs.iter().position(|t| t == tab).unwrap_or_default(),
             pane_tabs: pane.tabs.len(),
-            window_tabs: self.tabs.len(),
+            window_tabs: self.tabs.len() - self.opening.len(),
             moving: !self.outgoing.is_empty() || !self.incoming.is_empty(),
             can_split: self.model.can_split_pane(&pane.id),
             has_file: self.tabs[tab].read(cx).file(cx).is_some(),
@@ -1999,8 +2010,7 @@ impl WorkspaceWindow {
     fn sync_context(&mut self, cx: &mut Context<Self>) {
         self.reconcile_maximized_pane();
         let context = WorkspaceContext {
-            tabs: self.tabs.len() - usize::from(self.opening_tab.is_some()),
-            opening: false,
+            tabs: self.tabs.len() - self.opening.len(),
             can_split: self.model.can_split(),
             is_split: self.model.panes.len() > 1,
             split_menu_open: self.split_menu.read(cx).is_open(),
@@ -2008,10 +2018,7 @@ impl WorkspaceWindow {
             can_maximize_pane: self.model.panes.len() > 1,
             pane_maximized: self.maximized_pane.is_some(),
         };
-        let source = self.opening_source();
-        for (id, viewer) in &self.tabs {
-            let mut context = context;
-            context.opening = source == Some(id);
+        for viewer in self.tabs.values() {
             viewer.update(cx, |viewer, cx| {
                 if viewer.set_context(context) {
                     cx.notify();
@@ -3258,6 +3265,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         if !new_tab
+            && self.opening.is_empty()
             && let Some((tab, viewer)) = self.pane_viewer(pane)
             && viewer.read(cx).can_reuse_for_open()
         {
@@ -3272,7 +3280,7 @@ impl WorkspaceWindow {
         seed.pane = pane
             .filter(|id| self.model.pane(id).is_some())
             .map(str::to_owned);
-        self.open_tab(seed, window, cx);
+        self.open_tab(seed, None, window, cx);
     }
 
     /// A document the application made opens in a new tab in front (or inside `pane` when given).
@@ -3306,6 +3314,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         if !new_tab
+            && self.opening.is_empty()
             && let Some((tab, viewer)) = self.pane_viewer(pane)
             && viewer.read(cx).can_reuse_for_open()
         {
@@ -3318,7 +3327,7 @@ impl WorkspaceWindow {
         seed.pane = pane
             .filter(|id| self.model.pane(id).is_some())
             .map(str::to_owned);
-        self.open_tab(seed, window, cx);
+        self.open_tab(seed, None, window, cx);
     }
 
     fn on_tab_event(
@@ -4433,7 +4442,7 @@ impl WorkspaceWindow {
 
     /// Looks for the newest closed file away from the UI thread: its drive may not answer.
     pub(super) fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let lookup = crate::application::lookup(cx);
+        let lookup = crate::application::pending_view(cx);
         cx.spawn_in(window, async move |this, cx| {
             let mut missing = Vec::new();
             let mut found = None;
@@ -4510,18 +4519,19 @@ impl WorkspaceWindow {
             session::defer_closed_tab(entry, cx);
         } else if let Some((entry, true)) = found {
             let reopen_path = entry.path.clone();
-            let reuse_vacant = self.active_viewer().is_some_and(|v| v.read(cx).vacant());
+            let reuse_vacant = self.opening.is_empty()
+                && self.active_viewer().is_some_and(|v| v.read(cx).vacant());
             if reuse_vacant && let Some(viewer) = self.active_viewer().cloned() {
                 viewer.update(cx, |viewer, cx| {
                     viewer.open_path_with_view(entry.path, entry.view, cx);
                 });
             } else {
                 let seed = Seed::of(TabSeed {
-                    path: Some(entry.path),
-                    view: Some(entry.view),
+                    path: Some(entry.path.clone()),
+                    view: Some(entry.view.clone()),
                     ..TabSeed::default()
                 });
-                self.open_tab(seed, window, cx);
+                self.open_tab(seed, Some(entry), window, cx);
             }
             session::log(
                 json!({"event": "tab-reopened", "path": reopen_path.to_string_lossy()}),
@@ -4637,9 +4647,7 @@ impl WorkspaceWindow {
         let Some(viewer) = self.tabs.remove(tab) else {
             return;
         };
-        if self.opening_source() == Some(tab) || self.opening_tab.as_deref() == Some(tab) {
-            self.opening_tab = None;
-        }
+        self.opening.retain(|o| o.id != tab);
         let was_settings = viewer.read(cx).is_settings_page();
         self.activation_order.retain(|id| id != tab);
         self.subscriptions.remove(tab);
@@ -5786,9 +5794,7 @@ impl WorkspaceWindow {
         let row = (chrome::ROW * scale).max(if title_row { chrome::ROW } else { 0. });
         // Every pane's shown tab looks shown. Only the front pane's joins the toolbar.
         let quiet = self.model.panes.len() > 1 && !active_pane;
-        let opening = self.opening_tab.as_ref();
-        let tabs = pane.tabs.iter().filter(|id| Some(*id) != opening);
-        let only = tabs.clone().count() == 1;
+        let only = pane.tabs.len() == 1;
         let pane_scroll = self.tab_scrolls.get(&pane.id).cloned();
         let mut list = div()
             .id(gpui::SharedString::from(format!("tab-list-{}", pane.id)))
@@ -5805,7 +5811,7 @@ impl WorkspaceWindow {
             .pt(px(tokens::SPACE_3XS * scale));
         let mut previous_shown = true;
         let mut labels = Vec::with_capacity(pane.tabs.len());
-        for tab in tabs {
+        for tab in &pane.tabs {
             let Some(viewer) = self.tabs.get(tab) else {
                 continue;
             };
@@ -6778,15 +6784,30 @@ impl Render for WorkspaceWindow {
         #[cfg(test)]
         first_frame::record(&cx.entity(), window, cx);
         self.redraw_after_focus(window, cx);
+        while let Some(opening) = self.opening.pop_front_if(|o| o.pending.strong_count() == 0) {
+            if let Some(entry) = opening.closed {
+                session::push_closed_tab(entry, cx);
+            }
+            self.remove_tab(&opening.id, window, cx);
+        }
         // Before the chrome is built, so it names a document on the frame it appears.
         for viewer in self.tabs.values() {
             viewer.update(cx, |viewer, cx| viewer.commit_open_if_ready(cx));
         }
-        if let (Some(id), Some(source)) = (self.opening_tab.clone(), self.opening_source()) {
-            let pane = self.tabs[source].read(cx).pane();
-            if self.tabs[&id].update(cx, |v, cx| v.prepare_opening_tab(pane, window, cx)) {
-                self.activate(&id, window, cx);
+        while let Some(opening) = self.opening.front() {
+            let target = self.model.pane_of(&opening.source).map(|p| p.id.clone());
+            let Some((_, source)) = self.pane_viewer(target.as_deref()) else {
+                break;
+            };
+            let pane = source.read(cx).pane();
+            if !self.tabs[&opening.id].update(cx, |v, cx| v.prepare_opening_tab(pane, window, cx)) {
+                break;
             }
+            let id = self.opening.pop_front().unwrap().id;
+            // The queued-open indicator also belongs to other windows.
+            cx.refresh_windows();
+            self.model.insert(id.clone(), target.as_deref(), true);
+            self.activate(&id, window, cx);
         }
         self.sync_title(window, cx);
         self.reconcile_maximized_pane();

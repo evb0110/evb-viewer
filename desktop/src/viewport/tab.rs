@@ -365,7 +365,6 @@ pub(crate) fn opening_state(
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceContext {
-    pub opening: bool,
     pub tabs: usize,
     pub can_split: bool,
     pub is_split: bool,

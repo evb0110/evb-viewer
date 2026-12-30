@@ -4464,7 +4464,7 @@ impl Viewer {
             let bounds = Bounds::new(Default::default(), gpui::size(px(w as f32), px(h as f32)));
             self.prepare(bounds, window.scale_factor(), false, cx);
         }
-        self.waiting_for_password() || !matches!(self.status, Status::Opening | Status::Presenting)
+        !matches!(self.status, Status::Opening | Status::Presenting)
     }
 
     /// The page area as last drawn, and its scale factor, once the first page is in it.
@@ -6268,8 +6268,7 @@ impl Viewer {
     }
 
     pub(in crate::viewport) fn opening_active(&self, cx: &gpui::App) -> bool {
-        self.tab.context.opening
-            || application::pending(cx) > 0
+        application::pending(cx) > 0
             || matches!(self.status, Status::Opening)
             || self.presenting_first_picture()
     }
