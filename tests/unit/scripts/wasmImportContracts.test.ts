@@ -50,11 +50,12 @@ describe('staged WASM import contracts', () => {
             'evb-djvu.wasm',
             'evb-engine-threads.wasm',
             'evb-engine.wasm',
-            'evb-pdf-reader.wasm',
             'evb-pdf-search.wasm',
             'evb-pdf-tile.wasm',
         ]);
-        expect(REQUIRED_WEB_WASM_ASSETS.map(({ relativePath }) => path.posix.basename(relativePath)).sort()).toEqual(manifestKeys);
+        expect(REQUIRED_WEB_WASM_ASSETS.map(({ relativePath }) => path.posix.basename(relativePath)).sort()).toEqual(
+            [...manifestKeys, 'evb-pdf-reader.wasm'].sort(),
+        );
         expect(declaredKeys).toEqual(manifestKeys);
     });
 
