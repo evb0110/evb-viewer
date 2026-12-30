@@ -514,11 +514,8 @@ impl Bridge {
 
 /// The text and completeness status of one page from the engine's text query.
 fn parse_page_text(page: u64, data: Option<&serde_json::Value>) -> PageTextRead {
-    let Some(content) = data
-        .filter(|d| d.get("kind").and_then(Value::as_str) != Some("unsupported"))
-        .and_then(|d| d.get("content"))
-        .filter(|content| content.is_object())
-    else {
+    use crate::selection::copy::{CopyPage, whole_page};
+    let Some(CopyPage { text, incomplete }) = data.and_then(|d| whole_page(d).ok()) else {
         return PageTextRead {
             page,
             text: String::new(),
@@ -526,23 +523,6 @@ fn parse_page_text(page: u64, data: Option<&serde_json::Value>) -> PageTextRead 
             incomplete_text: false,
         };
     };
-    let mut text = String::new();
-    for item in content
-        .get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if let Some(s) = item["str"].as_str() {
-            text.push_str(s);
-        }
-        if item["hasEOL"] == true {
-            text.push('\n');
-        }
-    }
-    use serde::Deserialize;
-    let incomplete =
-        crate::selection::TextFlags::deserialize(content).is_ok_and(|flags| flags.incomplete());
     let text_unavailable = incomplete && text.trim().is_empty();
     PageTextRead {
         page,
