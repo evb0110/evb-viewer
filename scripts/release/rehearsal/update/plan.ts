@@ -8,6 +8,7 @@ import { assertDesktopAssetSize, nativeMarker, nativeMarkerFile } from '../../de
 import { nativeInstallerNames, nativeMatrix } from '../../nativeArtifacts';
 import { fingerprint } from '../installedProfile';
 
+export const dialogRestart = 'Install and Restart';
 const text = { type: 'string' } as const;
 const field = v.pipe(v.string(), v.nonEmpty());
 const version = v.pipe(
@@ -83,7 +84,7 @@ export async function plan(args: string[]) {
     const published = await admit(input.public, current);
     const incoming = await admit(input.incoming, input.version, true);
     const preview = input.nightly && nightly ? await admit(input.nightly, nightly) : undefined;
-    const routes = outgoing
+    const transitions = outgoing
         ? [
               { name: 'outgoing-to-public', from: outgoing, to: published, automatic: true, nightly: false },
               { name: 'public-to-incoming-replacement', from: published, to: incoming, automatic: false, nightly: false },
@@ -96,6 +97,15 @@ export async function plan(args: string[]) {
                   : []),
           ]
         : [{ name: 'public-to-incoming', from: published, to: incoming, automatic: true, nightly: false }];
+    // The paired 0.1.999 is built from the candidate. Only older public readers still show an offer dialog.
+    const routes = transitions.map((route) => {
+        if (!route.automatic) {
+            return { ...route, restartButton: undefined };
+        }
+        const dialog = route.from === published && compareSemverTags('v' + current, 'v0.2.4') <= 0;
+        const restartButton = dialog ? dialogRestart : `Version ${route.to.version} is ready. Click to install and restart.`;
+        return { ...route, restartButton };
+    });
     const receipt = {
         schemaVersion: 1,
         commit,

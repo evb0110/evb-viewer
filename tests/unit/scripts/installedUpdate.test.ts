@@ -8,7 +8,7 @@ import { finish, plan, verifiedStage } from '@scripts/release/rehearsal/update/p
 
 const commit = 'a'.repeat(40);
 const nightly = '0.2.3-nightly.20261228.3';
-async function packages(system: string, suffix: string) {
+async function packages(system: string, suffix: string, current = '0.2.2', candidate = '0.2.3') {
     const root = await createTestTemporaryDirectory('installed-release-');
     async function installer(version: string) {
         const dir = join(root, version);
@@ -22,17 +22,17 @@ async function packages(system: string, suffix: string) {
         return file;
     }
     const outgoing = await installer('0.1.999');
-    const published = await installer('0.2.2');
-    const incoming = await installer('0.2.3');
+    const published = await installer(current);
+    const incoming = await installer(candidate);
     const common = [
         '--commit',
         commit,
         '--system',
         system,
         '--version',
-        '0.2.3',
+        candidate,
         '--public-version',
-        '0.2.2',
+        current,
         '--incoming',
         incoming,
         '--public',
@@ -70,6 +70,24 @@ describe('installed release package evidence', () => {
         expect(live.receipt.routes).toEqual(['public-to-incoming']);
         expect(live.routes.map((route) => route.automatic)).toEqual([true]);
         await expect(plan([...args, '--live'])).rejects.toThrow();
+    });
+
+    it('selects the restart control of the installed reader, even when both readers target the same Nightly', async () => {
+        const { args, common, installer } = await packages('mac-arm64', 'arm64.dmg', '0.2.4', '0.2.5');
+        const preview = '0.2.5-nightly.20261230.5';
+        const { routes } = await plan([...args, '--nightly', await installer(preview), '--nightly-version', preview]);
+        expect(routes.map((route) => route.restartButton)).toEqual([
+            'Version 0.2.4 is ready. Click to install and restart.',
+            undefined,
+            `Version ${preview} is ready. Click to install and restart.`,
+            undefined,
+            'Install and Restart',
+        ]);
+        expect((await plan([...common, '--live'])).routes[0]?.restartButton).toBe('Install and Restart');
+        const next = await packages('linux-x64', 'amd64.deb', '0.2.5', '0.2.6');
+        expect((await plan([...next.common, '--live'])).routes[0]?.restartButton).toBe(
+            'Version 0.2.6 is ready. Click to install and restart.',
+        );
     });
 
     it('withholds evidence for partial runs or changed packages and never overwrites a previous result', async () => {

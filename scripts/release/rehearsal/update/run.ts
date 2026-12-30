@@ -9,7 +9,7 @@ import { fingerprint, waitForCheckpoint, waitForComposition } from '../installed
 import { savedNotes } from '../installedProof';
 import { waitUntil } from '../installedReader';
 import { freshAccount, install, mac, profile, retireMac, stage, states, verifyInstalled, windows } from './packages';
-import { finish, plan, type TRoute, verifiedStage } from './plan';
+import { dialogRestart, finish, plan, type TRoute, verifiedStage } from './plan';
 import { reader, type TReader } from './reader';
 
 const preferences = join(profile, 'settings.json');
@@ -135,7 +135,7 @@ async function asked(app: TReader, found: Parameters<TReader['attempt']>[0]) {
 }
 
 async function exercise(app: TReader, route: TRoute, directory: string) {
-    const { from, to, automatic, nightly } = route;
+    const { from, to, automatic, nightly, restartButton } = route;
     console.log(route.name, from.version, 'to', to.version);
     const prefix = automatic ? 'first-' : 'next-';
     const files = await Promise.all([document(directory, prefix + 'left'), document(directory, prefix + 'right')]);
@@ -156,28 +156,36 @@ async function exercise(app: TReader, route: TRoute, directory: string) {
         } else {
             await app.keys('close');
         }
-        const offer = 'Version ' + to.version + ' is available';
-        if (nightly || (await asked(app, 'press:Dismiss'))) {
+        assert.ok(restartButton);
+        const dialog = restartButton === dialogRestart;
+        const offer = `Version ${to.version} is available`;
+        if (dialog && (nightly || (await asked(app, 'press:Dismiss')))) {
             await app.act(`see:${offer}`, 70_000);
             await app.act('press:Later');
         }
         if (nightly) {
             await app.act('choice:1');
             await app.keys('close');
+        } else if (!dialog) {
+            // A background check may already have staged the update. Do not click restart yet.
+            await asked(app, `see:${restartButton}`);
         }
         assert.equal(await app.pid(), old);
         await preserved();
-        if (await asked(app, `press:Update ${to.version} is available. Click to download.`)) {
-            await app.act(`see:${offer}`, 70_000);
-            await app.act('press:Download');
-        } else {
-            // The status bar downloads without its window, then offers the restart.
-            await app.act(`press:Version ${to.version} is ready. Click to install and restart.`, 300_000);
+        if (dialog) {
+            if (await asked(app, `press:Update ${to.version} is available. Click to download.`)) {
+                await app.act(`see:${offer}`, 70_000);
+                await app.act('press:Download');
+            } else {
+                // Older readers open the confirmation dialog from the status bar.
+                await app.act(`press:Version ${to.version} is ready. Click to install and restart.`, 300_000);
+            }
         }
-        await app.act('see:Install and Restart', 300_000);
+        await app.act(`see:${restartButton}`, 300_000);
+        assert.equal(await app.pid(), old);
         await verifiedStage(stage, to, windows);
         await preserved();
-        next = await app.restart(old);
+        next = await app.restart(old, restartButton);
     } else {
         await app.keys('close');
         await preserved();

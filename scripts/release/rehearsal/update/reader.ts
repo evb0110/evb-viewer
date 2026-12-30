@@ -113,10 +113,10 @@ export async function reader(directory: string) {
             });
         }
     }
-    async function restart(pid: number) {
+    async function restart(pid: number, button: string) {
         let newPid: number;
         if (mac || windows) {
-            await act('press:Install and Restart');
+            await act(`press:${button}`);
             newPid = await opened(pid);
         } else {
             const ready = join(directory, 'agent-ready');
@@ -126,7 +126,7 @@ export async function reader(directory: string) {
                 approval,
                 (async () => {
                     await waitUntil('system authentication agent', async () => existsSync(ready), 20_000);
-                    await act('press:Install and Restart');
+                    await act(`press:${button}`);
                     return opened(pid);
                 })(),
             ]);
