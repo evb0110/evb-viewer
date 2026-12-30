@@ -4064,7 +4064,7 @@ impl Viewer {
     /// Rendered beneath modal dialogs so opening a dialog never blanks the page behind its scrim.
     pub(in crate::viewport) fn page_surface(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let settings = cx.global::<Settings>();
