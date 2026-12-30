@@ -4360,6 +4360,52 @@ fn shown_panes_own_the_title_row_and_fullscreen_hides_the_chrome(cx: &mut gpui::
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Only the front pane's shown tab reaches the toolbar, and no tab moves when the front changes.
+#[gpui::test]
+fn a_press_in_the_other_pane_joins_its_tab_to_the_toolbar_and_moves_none(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("front-tab-joins");
+    let (handle, _) = three_tabs(&root, cx);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.run_until_parked();
+    view.dispatch_action(crate::shell::commands::SplitRight);
+    view.run_until_parked();
+    let look = |view: &mut gpui::VisualTestContext| {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let tabs: Vec<(String, String)> = handle
+            .update(view, |w, _, _| {
+                let tabs = w.agent_tabs().1.into_iter();
+                tabs.map(|(tab, pane, ..)| (tab.clone(), pane.clone()))
+                    .collect()
+            })
+            .unwrap();
+        let mut bounds = |name: String| view.debug_bounds(Box::leak(name.into_boxed_str()));
+        let (mut places, mut apart) = (Vec::new(), Vec::new());
+        for (tab, pane) in tabs {
+            let strip = bounds(format!("tabs-{pane}")).unwrap();
+            let at = bounds(format!("tab-{tab}")).unwrap();
+            places.push((at.origin, at.size.width));
+            if at.bottom() < strip.bottom() {
+                apart.push(pane);
+            }
+        }
+        (places, apart)
+    };
+    let (places, apart) = look(&mut view);
+    let [other] = apart.as_slice() else {
+        panic!("one shown tab stands apart: {apart:?}")
+    };
+    let content = format!("content-{other}");
+    let content = view.debug_bounds(Box::leak(content.into_boxed_str()));
+    view.simulate_click(content.unwrap().center(), gpui::Modifiers::none());
+    view.run_until_parked();
+    let (after, now_apart) = look(&mut view);
+    assert_eq!(after, places, "a tab moved with the focus");
+    assert!(now_apart.len() == 1 && now_apart != apart, "{now_apart:?}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// On Windows and Linux drawn title rows, Next follows Stable: only the `≡`
 /// menu button sits at the start (no inline `File Edit ...` menu bar words),
 /// and split pane controls stop cleanly before the caption buttons.
