@@ -196,6 +196,17 @@ impl Progress {
         (matches!(self.step, Step::Pages { .. }) && counted).then_some(self.share)
     }
 
+    /// The phase, by the words that name it.
+    pub fn phase(&self) -> &'static str {
+        match self.step {
+            Step::Reading => "combinePdf.progressReading",
+            Step::Pages { .. } => "combinePdf.progressPage",
+            Step::Writing => "combinePdf.progressWriting",
+            Step::Opening => "emptyState.openingDocument",
+            Step::Finishing => "pageOps.finishing",
+        }
+    }
+
     /// "Page 412 of 2,280 · File 2 of 5 · about 3 min left".
     pub fn line(&self, strings: &Strings) -> String {
         let of = |key, name: &str, at: u64, total: u64| {
@@ -204,12 +215,8 @@ impl Progress {
                 .replace(name, &strings.format_uint(at))
                 .replace("{total}", &strings.format_uint(total))
         };
-        let (file, page) = match self.step {
-            Step::Reading => return strings.text("combinePdf.progressReading").to_owned(),
-            Step::Writing => return strings.text("combinePdf.progressWriting").to_owned(),
-            Step::Finishing => return strings.text("pageOps.finishing").to_owned(),
-            Step::Opening => return strings.text("emptyState.openingDocument").to_owned(),
-            Step::Pages { file, page } => (file, page),
+        let Step::Pages { file, page } = self.step else {
+            return strings.text(self.phase()).to_owned();
         };
         let mut parts = Vec::new();
         if let Some(pages) = self.pages {

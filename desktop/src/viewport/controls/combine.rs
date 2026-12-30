@@ -1141,9 +1141,13 @@ impl Viewer {
         page: &CombinePage,
         theme: Theme,
         scale: f32,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let phase = page.running.as_ref().and_then(|(_, progress)| {
+            let line = progress.line(&cx.global::<Settings>().active.strings);
+            ui::motion::phase("combine-phase", progress.phase(), line, window, cx)
+        });
         let active = &cx.global::<Settings>().active;
         let strings = &active.strings;
         let t = |key: &'static str| text(cx, key);
@@ -1752,7 +1756,7 @@ impl Viewer {
 
             // Progress bar (only while combining).
             let progress_el = page.running.as_ref().map(|(_, progress)| {
-                let detail = progress.line(strings);
+                let detail = phase.unwrap_or_default();
                 div()
                     .id("combine-progress")
                     .message(
@@ -1877,6 +1881,7 @@ impl Viewer {
                     .control_states(theme.raised, false)
                     .children(icon_svg("ph:x", 14.0 * scale, theme.text))
                     .child(label)
+                    .child(ui::stop_place::StopPlace)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                         viewer.combine_cancel(cx);
