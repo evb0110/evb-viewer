@@ -69,7 +69,7 @@ impl Counter {
                 return self.at;
             }
             Some("writing") => {
-                estimate.observe_at(1, 1, now);
+                *estimate = eta::Estimate::default();
                 self.at.step = Step::Writing;
                 return self.at;
             }

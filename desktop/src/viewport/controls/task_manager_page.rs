@@ -1216,7 +1216,7 @@ impl Viewer {
                                 .pl(s(12.0))
                                 .text_size(s(tokens::FONT_SIZE_XS))
                                 .text_color(theme.muted)
-                                .truncate()
+                                .line_clamp(2)
                                 .child(row.descriptor.activity.clone()),
                         )
                     })
