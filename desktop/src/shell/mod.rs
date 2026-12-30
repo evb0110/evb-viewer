@@ -34,7 +34,10 @@ fn guide_url(language: &str) -> String {
 pub fn install(cx: &mut App) {
     commands::bind_keys(cx);
     if update::supported(cx) {
-        cx.on_action(|_: &CheckForUpdates, cx| update::perform(update::Command::Check, cx));
+        cx.on_action(|_: &CheckForUpdates, cx| {
+            session::show_updates(cx);
+            update::perform(update::Command::Check, cx);
+        });
     }
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());

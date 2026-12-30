@@ -10,7 +10,7 @@ use crate::{
     application::update,
     shell::{
         catalog::Strings,
-        commands, reveal,
+        reveal,
         theme::{KeyboardControl, Theme},
     },
     ui::{TooltipExt as _, tokens},
@@ -422,7 +422,7 @@ impl Viewer {
                 update::StatusTone::Primary => theme.primary,
                 update::StatusTone::Warning => theme.warning,
             };
-            let is_idle = status.kind == update::StatusKind::Idle;
+            let is_idle = status.idle;
             let focus = self.controls.update_status_focus.clone();
             let tooltip = status.tooltip.clone();
             let label_el = div().min_w_0().truncate().child(status.label.clone());
@@ -441,31 +441,20 @@ impl Viewer {
                 .rounded(px(tokens::RADIUS_SM))
                 .text_color(tint);
 
+            control = control
+                .child(label_el)
+                .children(status.percent_label)
+                .child(icon_el);
             if is_idle {
-                let version_desc = strings
-                    .text("about.version")
-                    .replace("{version}", evb_updater::APP_VERSION);
-                control = control
-                    .aria_description(version_desc)
-                    .child(label_el)
-                    .child(icon_el);
-            } else {
-                control = control.child(icon_el).child(label_el);
-                if let Some(percent) = status.percent_label {
-                    control = control.child(
-                        div()
-                            .flex_none()
-                            .min_w(px(30. * scale))
-                            .text_right()
-                            .whitespace_nowrap()
-                            .child(percent),
-                    );
-                }
+                control = control.aria_description(
+                    strings
+                        .text("about.version")
+                        .replace("{version}", evb_updater::APP_VERSION),
+                );
             }
-
             if let Some(action) = status.action {
                 let shown = update::offer_frame(cx);
-                let offer = update::offer(cx);
+
                 control = control
                     .role(Role::Button)
                     .aria_label(SharedString::from(status.tooltip))
@@ -475,34 +464,16 @@ impl Viewer {
                         false,
                     )
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(
-                        move |viewer, _: &ClickEvent, window, cx| match action {
-                            update::StatusAction::Check => {
-                                window.dispatch_action(Box::new(commands::CheckForUpdates), cx);
-                            }
-                            update::StatusAction::Download => {
-                                update::perform_shown(offer, &shown, cx);
-                            }
-                            update::StatusAction::OpenReady => {
-                                viewer.open_updates_dialog(window, cx);
-                            }
-                        },
-                    ));
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| match action {
+                        update::StatusAction::Settings => {
+                            crate::workspace::session::show_updates(cx)
+                        }
+                        update::StatusAction::Run(command) => {
+                            update::perform_shown(command, &shown, cx)
+                        }
+                    }));
             } else {
-                // Non-interactive status (checking / preparing / downloading /
-                // restarting): keeps the same FocusHandle with tab_stop(false)
-                // so focus stays anchored without entering the tab order, and
-                // announces stage transitions only (never per percent tick).
-                control = control
-                    .message(
-                        if status.announcement.is_some() {
-                            Voice::Status
-                        } else {
-                            Voice::Quiet
-                        },
-                        status.announcement.unwrap_or(status.label),
-                    )
-                    .tab_stop(false);
+                control = control.message(Voice::Status, status.label).tab_stop(false);
             }
 
             let slot = div()
@@ -749,7 +720,7 @@ mod tests {
 
     #[gpui::test]
     fn status_bar_renders_all_update_states_and_preserves_focus(cx: &mut gpui::TestAppContext) {
-        use crate::application::update::{Origin, StateSummary, test_support};
+        use crate::application::update::{StateSummary, test_support};
 
         crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
             test_support::install_mock(StateSummary::Idle, cx);
@@ -760,93 +731,21 @@ mod tests {
             let _ = viewer.status_bar(window, cx);
             assert!(focus.is_focused(window));
 
-            // Walk every state: focus handle stays valid and status_bar renders without panic.
-            let states = [
-                (StateSummary::Checking, Origin::Auto, false, false),
-                (StateSummary::Checking, Origin::Manual, false, false),
-                (
-                    StateSummary::Available {
-                        version: "0.1.638".into(),
-                    },
-                    Origin::Manual,
-                    false,
-                    false,
-                ),
-                (
-                    StateSummary::Available {
-                        version: "0.1.638".into(),
-                    },
-                    Origin::Manual,
-                    true,
-                    false,
-                ),
-                (
-                    StateSummary::Downloading {
-                        version: "0.1.638".into(),
-                        percent: 0,
-                    },
-                    Origin::Manual,
-                    false,
-                    false,
-                ),
-                (
-                    StateSummary::Downloading {
-                        version: "0.1.638".into(),
-                        percent: 42,
-                    },
-                    Origin::Manual,
-                    false,
-                    true,
-                ),
-                (
-                    StateSummary::Ready {
-                        version: "0.1.638".into(),
-                    },
-                    Origin::Manual,
-                    false,
-                    false,
-                ),
-                (
-                    StateSummary::Held {
-                        version: "0.1.638".into(),
-                        key: "updates.restartHeldDescription",
-                    },
-                    Origin::Manual,
-                    false,
-                    false,
-                ),
-                (
-                    StateSummary::Preserving {
-                        version: "0.1.638".into(),
-                    },
-                    Origin::Manual,
-                    false,
-                    false,
-                ),
-                (
-                    StateSummary::Rechecking {
-                        version: "0.1.638".into(),
-                    },
-                    Origin::Manual,
-                    false,
-                    false,
-                ),
-                (
-                    StateSummary::Exiting {
-                        version: "0.1.638".into(),
-                    },
-                    Origin::Manual,
-                    false,
-                    false,
-                ),
-                (StateSummary::Suppressed, Origin::Manual, false, false),
-                (StateSummary::Disabled, Origin::Manual, false, false),
-            ];
-            for (state, origin, download_failed, progress_seen) in states {
+            for state in [
+                StateSummary::Checking,
+                StateSummary::Downloading {
+                    version: "0.2.5".into(),
+                    percent: 42,
+                },
+                StateSummary::Ready {
+                    version: "0.2.5".into(),
+                },
+                StateSummary::Rechecking {
+                    version: "0.2.5".into(),
+                },
+                StateSummary::Idle,
+            ] {
                 test_support::set_state(state, cx);
-                test_support::set_check_origin(origin, cx);
-                test_support::set_download_failed(download_failed, cx);
-                test_support::set_download_progress_seen(progress_seen, cx);
                 let _ = viewer.status_bar(window, cx);
                 assert!(
                     focus.is_focused(window),

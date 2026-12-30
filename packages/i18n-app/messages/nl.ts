@@ -2735,7 +2735,6 @@ export default {
         successorOccupied: 'EVB Viewer is geopend. Sluit het en probeer het opnieuw.',
         upToDateTitle: 'U bent up-to-date',
         upToDateDescription: 'U hebt al de nieuwste versie ({version}).',
-        noNewerVersionTitle: 'Geen nieuwere versie beschikbaar',
         noNewerVersionDescription: 'Er is geen nieuwere versie beschikbaar.',
         noNewerVersionWithLatestDescription: 'Er is geen nieuwere versie beschikbaar. Nieuwste gepubliceerde versie: {version}.',
         errorTitle: 'Update mislukt',
@@ -2785,11 +2784,9 @@ export default {
         administratorReadyDescription:
             'De app wordt gesloten, uw werk blijft bewaard en er wordt een venster met versie {version} geopend. Sleep de app naar de map Apps en kies ‘Vervang’. Uw Mac vraagt dan om de naam en het wachtwoord van een beheerder. Open de app daarna opnieuw.',
         quitAndOpenAction: 'Stoppen en openen',
-        newerCopyTitle: 'Er is een nieuwere versie voor u geïnstalleerd',
         newerCopyDescription:
             'Versie {version} staat in de map Apps in uw thuismap. Uw geopende documenten en niet-opgeslagen wijzigingen gaan mee.',
         openNewerCopyAction: 'Openen',
-        copyNotStartedTitle: 'De nieuwere versie is niet gestart',
         copyNotStartedDescription:
             'Uw nieuwere versie {version} is geopend, maar kwam niet zover dat ze een pagina toonde. Uw huidige versie blijft werken: open de nieuwere opnieuw, of download een versie en installeer die zelf. De nieuwere staat in deze map: {folder}',
         openAgainAction: 'Opnieuw openen',
@@ -2846,15 +2843,12 @@ export default {
         restartingStatus: 'Herstarten om bij te werken...',
         retryStatus: 'Update opnieuw proberen',
         restartHeldTitle: 'Herstart uitgesteld',
-        restartHeldDescription: 'Er waren nog andere taken bezig. Sluit dit bericht zodra ze klaar zijn en start het programma opnieuw.',
-        draftPending:
-            'In EVB Assistant stond nog een niet-verzonden bericht. Verstuur of verwijder het, sluit deze melding en start het programma opnieuw.',
+        restartHeldDescription: 'Er waren nog andere taken bezig. Start het programma opnieuw zodra ze klaar zijn.',
+        draftPending: 'In EVB Assistant stond nog een niet-verzonden bericht. Verstuur of verwijder het, en start het programma opnieuw.',
         draftOff:
-            'EVB Assistant staat uit, maar er stond nog een niet-verzonden bericht. Zet EVB Assistant aan om het te versturen of te verwijderen. Sluit daarna deze melding en start het programma opnieuw.',
-        combinePending:
-            'Er stonden nog bestanden in de lijst. Voeg ze samen of maak de lijst leeg, sluit deze melding en start het programma opnieuw.',
-        draftNotKept:
-            'Sommige wijzigingen konden niet worden opgeslagen. Sla het document op, sluit deze melding en start het programma opnieuw.',
+            'EVB Assistant staat uit, maar er stond nog een niet-verzonden bericht. Zet EVB Assistant aan om het te versturen of te verwijderen. Start daarna het programma opnieuw.',
+        combinePending: 'Er stonden nog bestanden in de lijst. Voeg ze samen of maak de lijst leeg, en start het programma opnieuw.',
+        draftNotKept: 'Sommige wijzigingen konden niet worden opgeslagen. Sla het document op, en start het programma opnieuw.',
         appliedTitle: 'Bijgewerkt naar {version}',
         appliedDescription: 'De update is geïnstalleerd.',
     },

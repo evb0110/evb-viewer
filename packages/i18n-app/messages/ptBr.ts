@@ -2730,7 +2730,6 @@ export default {
         successorOccupied: 'O EVB Viewer está aberto. Feche-o e tente novamente.',
         upToDateTitle: 'Você está atualizado',
         upToDateDescription: 'Você já tem a versão mais recente ({version}).',
-        noNewerVersionTitle: 'Sem versão mais recente',
         noNewerVersionDescription: 'Não há nenhuma versão mais recente disponível.',
         noNewerVersionWithLatestDescription: 'Não há nenhuma versão mais recente disponível. Última versão publicada: {version}.',
         errorTitle: 'Falha na atualização',
@@ -2779,11 +2778,9 @@ export default {
         administratorReadyDescription:
             'O aplicativo é fechado, seu trabalho é mantido e uma janela com a versão {version} é aberta. Arraste o aplicativo para a pasta Aplicativos e escolha “Substituir”. O Mac pede então o nome e a senha de um administrador. No fim, abra o aplicativo de novo.',
         quitAndOpenAction: 'Sair e abrir',
-        newerCopyTitle: 'Há uma versão mais recente instalada para você',
         newerCopyDescription:
             'A versão {version} está na pasta Aplicativos dentro da sua pasta pessoal. Seus documentos abertos e as alterações não salvas vão junto.',
         openNewerCopyAction: 'Abrir',
-        copyNotStartedTitle: 'A versão mais recente não iniciou',
         copyNotStartedDescription:
             'Sua versão mais recente {version} foi aberta, mas não chegou a mostrar uma página. Sua versão atual continua funcionando: abra novamente a mais recente, ou baixe uma versão e instale-a manualmente. A mais recente está nesta pasta: {folder}',
         openAgainAction: 'Abrir novamente',
@@ -2841,14 +2838,12 @@ export default {
         restartingStatus: 'Reiniciando para atualizar...',
         retryStatus: 'Tentar atualizar novamente',
         restartHeldTitle: 'Reinício adiado',
-        restartHeldDescription: 'Havia outras tarefas em andamento. Quando terminarem, feche este aviso e reinicie o aplicativo.',
-        draftPending:
-            'Ficou uma mensagem não enviada no EVB Assistant. Envie ou apague a mensagem, feche este aviso e reinicie o aplicativo.',
+        restartHeldDescription: 'Havia outras tarefas em andamento. Quando terminarem, reinicie o aplicativo.',
+        draftPending: 'Ficou uma mensagem não enviada no EVB Assistant. Envie ou apague a mensagem, reinicie o aplicativo.',
         draftOff:
-            'O EVB Assistant está desativado, mas ficou uma mensagem não enviada. Ative-o para enviar ou apagar a mensagem, feche este aviso e reinicie o aplicativo.',
-        combinePending:
-            'Ainda havia arquivos na lista para combinar. Combine os arquivos ou limpe a lista, feche este aviso e reinicie o aplicativo.',
-        draftNotKept: 'Não foi possível salvar algumas alterações. Salve o documento, feche este aviso e reinicie o aplicativo.',
+            'O EVB Assistant está desativado, mas ficou uma mensagem não enviada. Ative-o para enviar ou apagar a mensagem, reinicie o aplicativo.',
+        combinePending: 'Ainda havia arquivos na lista para combinar. Combine os arquivos ou limpe a lista, reinicie o aplicativo.',
+        draftNotKept: 'Não foi possível salvar algumas alterações. Salve o documento, reinicie o aplicativo.',
         appliedTitle: 'Atualizado para {version}',
         appliedDescription: 'A atualização foi instalada.',
     },

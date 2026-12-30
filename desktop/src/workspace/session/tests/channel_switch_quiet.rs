@@ -1,7 +1,5 @@
 use super::*;
-use crate::application::update::{
-    self, Command, Origin, StateSummary, UpdateToastKind, test_support,
-};
+use crate::application::update::{self, Command, Origin, StateSummary, test_support};
 use evb_desktop::updates::Event;
 use evb_updater::{APP_VERSION, Refusal, ReleaseTag};
 use gpui::{Modifiers, px, size};
@@ -58,17 +56,15 @@ fn turning_nightly_switch_off_shows_no_check_line_or_notice(cx: &mut gpui::TestA
             (0, Some(false))
         );
         assert!(!Command::Install.enabled(cx));
-        assert_eq!((update::panel_status(cx), update::toast(cx)), (None, None));
+        assert!(update::panel_status(cx).is_none());
     });
     let up = Event::UpToDate(ReleaseTag::parse_version(APP_VERSION));
     send(up, Origin::Auto, false, &v);
-    v.read(|cx| assert_eq!((toasts(h, cx), update::toast(cx)), (0, None)));
+    v.read(|cx| assert_eq!(toasts(h, cx), 0));
 }
 
 #[gpui::test]
-fn install_failure_still_shows_notice_while_settings_hides_check_answers(
-    cx: &mut gpui::TestAppContext,
-) {
+fn install_failure_stays_in_status_until_opened_and_keeps_details(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (h, v) = settings_win(dir.path(), false, StateSummary::Idle, cx);
     let err = Event::Refused(Refusal::Unavailable("offline".into()));
@@ -77,17 +73,26 @@ fn install_failure_still_shows_notice_while_settings_hides_check_answers(
         assert_eq!(toasts(h, cx), 0);
         assert!(update::panel_status(cx).unwrap().error);
     });
-    let copy = Event::CopyKept(PathBuf::from("/tmp/EVB Viewer.app"));
-    let fail = Event::InstallFailed("installer exited 2".into());
-    for (ev, orig, inst, want) in [
-        (copy, Origin::Auto, false, "updates.copyKept"),
-        (fail, Origin::Manual, true, "updates.installFailed"),
-    ] {
-        send(ev, orig, inst, &v);
-        v.read(|cx| {
-            assert_eq!(toasts(h, cx), 1);
-            let k = update::toast(cx).map(|t| t.kind);
-            assert!(matches!(k, Some(UpdateToastKind::Error { key, .. }) if key == want));
-        });
-    }
+    send(
+        Event::InstallFailed("installer exited 2".into()),
+        Origin::Manual,
+        true,
+        &v,
+    );
+    v.cx.update(|cx| {
+        assert_eq!(toasts(h, cx), 0);
+        assert_eq!(
+            update::status_presentation(cx).unwrap().tone,
+            update::StatusTone::Warning
+        );
+        update::viewed(cx);
+        assert!(update::status_presentation(cx).unwrap().idle);
+        assert!(
+            update::panel_status(cx)
+                .unwrap()
+                .detail
+                .unwrap()
+                .contains("installer exited 2")
+        );
+    });
 }
