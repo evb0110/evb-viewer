@@ -1698,7 +1698,7 @@ fn dragging_the_note_window_keeps_the_page_and_the_annotation_still(cx: &mut gpu
             assert!(viewer.note_draft(cx).is_none());
             assert_eq!(
                 viewer.editor.snapshots(cx).collect::<Vec<_>>(),
-                [before.clone()]
+                std::slice::from_ref(&before)
             );
         });
     }
