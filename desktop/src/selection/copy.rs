@@ -96,7 +96,7 @@ pub(crate) fn whole_page(data: &Value) -> Result<CopyPage, String> {
     let content = crate::search::text::Content::deserialize(&data["content"])
         .map_err(|error| error.to_string())?;
     Ok(CopyPage {
-        text: content.printed(),
+        text: content.printed(|_, _, _, _| Ok(()))?,
         incomplete: content.flags.incomplete(),
     })
 }

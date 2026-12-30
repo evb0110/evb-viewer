@@ -2,7 +2,8 @@
 //! Work in each run's own axes until the last step, including for skewed OCR.
 mod bands;
 
-use super::{Direction, Entry, Item, Style};
+use super::{Direction, Entry, Style};
+use crate::search::text::Item;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use unicode_bidi::{Level, ParagraphBidiInfo};
@@ -84,7 +85,9 @@ pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec
             ended |= item.has_eol;
             continue;
         }
-        let [a, b, c, d, x, y] = item.transform;
+        let (Some([a, b, c, d, x, y]), Some(width)) = (item.matrix(), item.width) else {
+            continue;
+        };
         let (advance, cap) = (a.hypot(b), c.hypot(d));
         let up = [c / cap, d / cap];
         if !(advance > 0.0 && cap > 0.0)
@@ -100,7 +103,7 @@ pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec
         }
         let word = usize::from(!item.str.trim().is_empty());
         let start = along(up, [x, y]);
-        let end = start + item.width.copysign(along(up, [a, b]));
+        let end = start + width.copysign(along(up, [a, b]));
         // Rounding only: a line has one letter height, words fitted one by one do not.
         // Tesseract writes a small lean as upright words that step along the baseline.
         let same = |a: f64, b: f64| (a - b).abs() <= cap * 1e-3;
@@ -171,16 +174,30 @@ pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec
 }
 
 impl Run {
-    pub fn new(index: usize, offset: usize, item: &Item, style: &Style, band: Option<f64>) -> Self {
-        let bytes = offset..offset + item.str.len();
-        let [a, b, c, d, x, y] = item.transform;
+    pub fn new(
+        index: usize,
+        offset: usize,
+        item: &Item,
+        text: &str,
+        style: &Style,
+        band: Option<f64>,
+    ) -> Option<Self> {
+        let bytes = offset..offset + text.len();
+        let [a, b, c, d, x, y] = item.matrix()?;
+        let (width, height) = (item.width?, item.height?);
         let vertical = item.dir == Direction::Ttb;
-        let matrix = if vertical {
+        let mut matrix = if vertical {
             // Identity-V advances down from the column's centre line.
-            let advance = item.height / c.hypot(d);
+            let advance = height / c.hypot(d);
             [-c * advance, -d * advance, a, b, x - a / 2.0, y - b / 2.0]
         } else {
-            let advance = item.width / a.hypot(b);
+            // A direction change can produce a backwards gap across the entire line.
+            let advance = if height == 0. && width > c.hypot(d) && a * d - b * c < 0. && text == " "
+            {
+                0.
+            } else {
+                width / a.hypot(b)
+            };
             let (bottom, height) = match band {
                 Some(descent) => (-descent, 1.0 + descent),
                 None => {
@@ -197,7 +214,14 @@ impl Run {
                 y + d * bottom,
             ]
         };
-        let clusters = clusters(item, style, offset).unwrap_or_else(|| {
+        // Clusters are in visual order. A mirrored OCR run starts on the right.
+        if item.dir == Direction::Rtl && a * d - b * c < 0. {
+            for axis in 0..2 {
+                matrix[4 + axis] += matrix[axis];
+                matrix[axis] = -matrix[axis];
+            }
+        }
+        let clusters = clusters(item, text, style, offset).unwrap_or_else(|| {
             // A multi-scalar ToUnicode mapping may be a single glyph. If
             // metrics cannot distinguish positions, select the item atomically.
             vec![Cluster {
@@ -208,16 +232,16 @@ impl Run {
         });
         let mut margin = [0.; 2];
         let mut ink_end = 1.;
-        if style.glyphless_font && !vertical && item.width > 0. && !item.str.trim().is_empty() {
-            if item.str.ends_with(' ') && item.dir == Direction::Ltr {
-                let end = offset + item.str.trim_end().len();
+        if style.glyphless_font && !vertical && width > 0. && !text.trim().is_empty() {
+            if text.ends_with(' ') && item.dir == Direction::Ltr {
+                let end = offset + text.trim_end().len();
                 if let Some(last) = clusters.iter().rev().find(|c| c.bytes.end == end) {
                     ink_end = last.end;
                 }
             }
-            margin = [0.05 * matrix[2].hypot(matrix[3]) / item.width; 2];
+            margin = [0.05 * matrix[2].hypot(matrix[3]) / width; 2];
         }
-        Self {
+        Some(Self {
             index,
             bytes,
             matrix,
@@ -225,6 +249,18 @@ impl Run {
             ink_end,
             glyphless: style.glyphless_font && !vertical,
             clusters,
+        })
+    }
+
+    /// The advance of a separately painted vowel belongs to its base.
+    pub fn include_mark(&mut self, width: f64) {
+        let em = self.matrix[0].hypot(self.matrix[1]);
+        if em > 0. {
+            for axis in 0..2 {
+                let step = self.matrix[axis] * width / em;
+                self.matrix[4 + axis] -= step;
+                self.matrix[axis] += step;
+            }
         }
     }
 
@@ -533,19 +569,22 @@ fn print_width(ch: char) -> f64 {
 /// Use PDF metrics for relative positions, fitting the sum to the measured
 /// item advance. Word spaces are already in PDF units. The protocol omits
 /// per-glyph W2, so only subdivide vertical runs consistent with full em cells.
-fn clusters(item: &Item, style: &Style, offset: usize) -> Option<Vec<Cluster>> {
-    let [a, b, c, d, ..] = item.transform;
+fn clusters(item: &Item, text: &str, style: &Style, offset: usize) -> Option<Vec<Cluster>> {
+    let [a, b, c, d, ..] = item.matrix()?;
     let em = a.hypot(b);
     let vertical = item.dir == Direction::Ttb;
     let mut clusters: Vec<Cluster> = Vec::new();
     // A glyph that stands for several letters gives none of them a width: the
     // index of its cluster and the letters in it.
     let mut unknown: Vec<(usize, usize)> = Vec::new();
-    for (i, g) in item.str.grapheme_indices(true) {
+    for (i, g) in text.grapheme_indices(true) {
         let advance = if vertical {
             c.hypot(d)
         } else if style.glyphless_font && g != " " {
             print_width(g.chars().next()?)
+        } else if g == " " && text != item.str {
+            // A separator moved before a mirrored glyph has no ink of its own.
+            0.
         } else if g == " " {
             item.space_width
                 .or_else(|| style.glyphless_font.then_some(em * 0.5))?
@@ -574,7 +613,7 @@ fn clusters(item: &Item, style: &Style, offset: usize) -> Option<Vec<Cluster>> {
             };
             width * em / 1000.0
         };
-        if advance <= 0.0 {
+        if advance <= 0.0 && !(g == " " && text != item.str) {
             return None;
         }
         clusters.push(Cluster {
@@ -585,7 +624,7 @@ fn clusters(item: &Item, style: &Style, offset: usize) -> Option<Vec<Cluster>> {
     }
     if !unknown.is_empty() {
         // Such glyphs share what the others leave of the item's width.
-        let rest = item.width - clusters.iter().map(|cluster| cluster.end).sum::<f64>();
+        let rest = item.width? - clusters.iter().map(|cluster| cluster.end).sum::<f64>();
         if rest.is_nan() || rest <= 0.0 {
             return None;
         }
@@ -594,11 +633,11 @@ fn clusters(item: &Item, style: &Style, offset: usize) -> Option<Vec<Cluster>> {
             clusters[at].end = rest * letters as f64 / all as f64;
         }
     }
-    if style.glyphless_font && !vertical && item.str.contains(' ') {
+    if style.glyphless_font && !vertical && text.contains(' ') {
         // Preserve the original 500-unit cells' total for each word, even
         // when the extractor includes a trailing space in the same item.
         let space = |cluster: &Cluster| {
-            &item.str[cluster.bytes.start - offset..cluster.bytes.end - offset] == " "
+            &text[cluster.bytes.start - offset..cluster.bytes.end - offset] == " "
         };
         for word in clusters.split_mut(space).filter(|word| !word.is_empty()) {
             let scale = em * 0.5 * word.len() as f64 / word.iter().map(|c| c.end).sum::<f64>();
@@ -613,14 +652,14 @@ fn clusters(item: &Item, style: &Style, offset: usize) -> Option<Vec<Cluster>> {
         } else {
             Level::ltr()
         };
-        clusters = in_visual_order(&item.str, offset, Some(level), clusters);
+        clusters = in_visual_order(text, offset, Some(level), clusters);
     }
     let mut total = 0.0;
     for cluster in &mut clusters {
         total += cluster.end;
         cluster.end = total;
     }
-    if vertical && (total - item.height).abs() > 1e-6 * total {
+    if vertical && (total - item.height?).abs() > 1e-6 * total {
         return None;
     }
     for cluster in &mut clusters {
