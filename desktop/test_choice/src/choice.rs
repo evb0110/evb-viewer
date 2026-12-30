@@ -6,6 +6,9 @@ pub fn keeps(wanted: &str, file: &str, name: &str) -> bool {
     if name.ends_with("_child") {
         return true;
     }
+    if let Some((part, parts)) = part(wanted) {
+        return hash(name) % parts == part - 1;
+    }
     let file = file.replace('\\', "/");
     let module = file.strip_suffix(".rs").unwrap_or(&file);
     let module = path(
@@ -27,4 +30,19 @@ fn path<'a>(parts: impl Iterator<Item = &'a str>) -> String {
         .filter(|part| !part.is_empty() && *part != "tests")
         .collect();
     parts.join("::")
+}
+
+/// `2/3` is the second of three parts, which together hold every test once.
+fn part(wanted: &str) -> Option<(u64, u64)> {
+    let (part, parts) = wanted.trim().split_once('/')?;
+    let (part, parts) = (part.parse().ok()?, parts.parse().ok()?);
+    (1..=parts).contains(&part).then_some((part, parts))
+}
+
+/// FNV-1a, folded because its low bits alone spread names unevenly.
+fn hash(name: &str) -> u64 {
+    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+    });
+    hash ^ (hash >> 32)
 }

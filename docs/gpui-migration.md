@@ -260,7 +260,15 @@ fleet-preland --raw --snapshot --mem 5G --workers 4 -- desktop/scripts/test-only
 
 It takes `cargo test` filters and fails if one of them runs no test. `test_choice` drops the unwanted tests during macro expansion. Write `#[test]` and `#[gpui::test]` as usual. If a test starts the test program again to run another test by name, end that name in `_child`, so that it is always compiled. Unused code gives no warning in such a build, so run the check above too.
 
-When you need every test, book 9G and run `cargo build --locked -p evb-desktop --example fake-provider`, then `cargo test --locked -p evb-desktop --bin evb-viewer-next`. Choose the matching package for updater or pointer changes and `--test NAME` for an integration target. Adding `--tests` broadens the selection.
+When you need every test, run it in parts, each booked at 6G. They can run on different machines at the same time. Check that each one ends with `test result: ok`; the loop itself does not.
+
+```sh
+for part in 1/3 2/3 3/3; do
+  fleet-preland --raw --snapshot --mem 6G --workers 4 -- desktop/scripts/test-only.sh $part &
+done; wait
+```
+
+To compile all tests at once, book 9G and run `cargo build --locked -p evb-desktop --example fake-provider`, then `cargo test --locked -p evb-desktop --bin evb-viewer-next`. Choose the matching package for updater or pointer changes and `--test NAME` for an integration target. Adding `--tests` broadens the selection.
 
 Use the peak from a comparable build, including whether dependencies were warm. If memory runs out, check the reported peak and limit, then narrow the work or book enough memory. When no host fits, do the lighter checks first and keep the missing test explicit.
 

@@ -49,3 +49,17 @@ fn a_helper_that_another_test_starts_is_always_kept() {
         "drill_child"
     ));
 }
+
+#[test]
+fn the_parts_hold_every_test_once() {
+    let mut sizes = [0; 3];
+    for test in 0..3000 {
+        let name = format!("test_{test}");
+        let kept: Vec<_> = (1..=3)
+            .filter(|part| keeps(&format!("{part}/3"), "src/a.rs", &name))
+            .collect();
+        assert_eq!(kept.len(), 1, "{name}");
+        sizes[kept[0] - 1] += 1;
+    }
+    assert!(sizes.iter().all(|size| *size > 900), "{sizes:?}");
+}

@@ -1,5 +1,6 @@
 //! Leaves unwanted tests out of the test program before the compiler spends memory on them.
-//! `scripts/test-only.sh` names the wanted ones in EVB_TESTS, as `cargo test` filters.
+//! `scripts/test-only.sh` names the wanted ones in EVB_TESTS, as `cargo test` filters,
+//! or a part of all tests as `2/3`.
 //! Without EVB_TESTS every test is compiled.
 mod choice;
 
