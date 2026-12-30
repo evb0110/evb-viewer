@@ -402,13 +402,12 @@ pub(super) fn chooser_candidates(owner: &DocumentTab, cx: &App) -> (Vec<Instance
         .filter(|i| i.enabled)
         .cloned()
         .collect();
-    let all_missing = enabled.iter().all(|i| {
-        assistant
-            .catalogs
-            .get(&i.id)
-            .is_some_and(Catalog::is_missing)
+    enabled.retain(|i| {
+        let catalog = assistant.catalogs.get(&i.id);
+        !catalog.is_some_and(Catalog::is_missing)
     });
-    if enabled.is_empty() || all_missing {
+    // All at once, so no choice moves under the pointer.
+    if enabled.is_empty() || assistant.has_unchecked() {
         return (Vec::new(), false);
     }
     let mut hinted = enabled.iter().enumerate().filter(|(_, i)| {
@@ -563,6 +562,10 @@ pub(super) fn render_provider_banner(
     let label_of = |inst: &Instance| providers::clear_label(inst, all, &assistant.statuses, false);
     // (title, body, status_key, retry, settings); None title means Checking.
     let (title, body, status_key, show_retry, show_settings) = match instance {
+        None if assistant.has_unchecked() => {
+            runtime::checking_indicator_shown(cx).then_some(())?;
+            (None, String::new(), String::new(), false, false)
+        }
         None => {
             let (body, key) = if let Some(err) = &assistant.instances_error {
                 (err.clone(), format!("missing:{err}"))

@@ -572,9 +572,10 @@ impl Viewer {
             .message(voice, spoken)
             .flex()
             .flex_none()
+            .flex_wrap()
             .items_center()
-            .gap(px(tokens::SPACE_MD * scale))
-            .h(px(tokens::CONTROL_HEIGHT_MD * scale))
+            .gap_x(px(tokens::SPACE_MD * scale))
+            .min_h(px(tokens::CONTROL_HEIGHT_MD * scale))
             .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
             .text_size(px(tokens::TEXT_SIZE_META * scale))
             .text_color(theme.muted)
@@ -583,7 +584,9 @@ impl Viewer {
                     .id("search-summary")
                     .debug_selector(|| "search-summary".into())
                     .relative()
-                    .flex_1()
+                    // Without a query to shorten, the page count takes a second line instead.
+                    .flex_auto()
+                    .when(query.is_some(), |d| d.flex_1())
                     .min_w_0()
                     .flex()
                     .gap(px(tokens::SPACE_XS * scale))
@@ -593,8 +596,7 @@ impl Viewer {
                     .child(
                         div()
                             .debug_selector(|| "search-position".into())
-                            .flex_none()
-                            .whitespace_nowrap()
+                            .when(query.is_some(), |d| d.flex_none().whitespace_nowrap())
                             .child(count),
                     )
                     .when_some(query, |d, query| {

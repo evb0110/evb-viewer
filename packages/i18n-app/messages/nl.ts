@@ -849,6 +849,7 @@ export default {
         statusAuthenticated: 'Aangemeld',
         statusAuthenticatedWith: 'Aangemeld · {method}',
         statusAvailable: 'Beschikbaar',
+        statusUnchecked: 'Nog niet gecontroleerd',
         authCustomEndpoint: 'Aangepast API-eindpunt',
         addProvider: 'Provider toevoegen',
         addProviderDescription: 'Voeg een account toe of configureer een aangepaste Codex- of Claude-instantie.',

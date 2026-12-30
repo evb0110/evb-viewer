@@ -194,6 +194,7 @@ export default {
         statusAuthenticated: 'Authenticated',
         statusAuthenticatedWith: 'Authenticated · {method}',
         statusAvailable: 'Available',
+        statusUnchecked: 'Not checked yet',
         authCustomEndpoint: 'Custom API endpoint',
         addProvider: 'Add provider',
         addProviderDescription: 'Add an account or configure a custom Codex or Claude provider instance.',

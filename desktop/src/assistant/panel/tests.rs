@@ -1884,6 +1884,15 @@ fn receiver(owner: &DocumentTab, cx: &mut gpui::TestAppContext) -> Result<String
     })
 }
 
+/// Ends the check of every provider that has none yet: it is there.
+fn find_all(cx: &mut gpui::App) {
+    let assistant = cx.global_mut::<Assistant>();
+    for instance in assistant.instances.iter().flatten() {
+        let catalog = assistant.catalogs.entry(instance.id.clone());
+        catalog.or_insert(runtime::Catalog::Ready(Vec::new()));
+    }
+}
+
 fn switch(id: &str, on: bool, cx: &mut gpui::TestAppContext) {
     cx.update(|cx| runtime::edit_instance(id, |i| i.enabled = on, cx))
         .unwrap();
@@ -3235,6 +3244,8 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         let owner = start(dir.path(), cx);
         cx.update(|cx| {
             assert_eq!(runtime::selected_for(&owner, cx), None);
+            assert!(!header::awaiting_choice(&owner, cx), "none is checked yet");
+            find_all(cx);
             assert!(header::awaiting_choice(&owner, cx));
             let ids: Vec<String> = header::chooser_candidates(&owner, cx)
                 .0
@@ -3484,6 +3495,7 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         assert_eq!(runtime::selected_for(&owner, cx).as_deref(), Some("c1"));
         cx.global_mut::<Assistant>().choose_again = true;
         assert_eq!(runtime::selected_for(&owner, cx), None);
+        find_all(cx);
         assert!(header::awaiting_choice(&owner, cx));
         cx.global_mut::<Assistant>().choose_again = false;
     });
@@ -3847,6 +3859,7 @@ fn legacy_colliding_id_persists_inline_choice_across_restarts_and_asks_if_unansw
             ensure(&owner1, cx);
             set_open(&owner1, Some(&viewer), true, w, cx);
             assert_eq!(runtime::selected_for(&owner1, cx), None);
+            find_all(cx);
             assert!(header::awaiting_choice(&owner1, cx));
             if let Some(pick) = choice {
                 header::choose_inline(&owner1, pick.into(), w, cx);
@@ -3865,6 +3878,7 @@ fn legacy_colliding_id_persists_inline_choice_across_restarts_and_asks_if_unansw
             ensure(&owner2, cx);
             set_open(&owner2, Some(&viewer), true, w, cx);
             assert_eq!(runtime::selected_for(&owner2, cx).as_deref(), choice);
+            find_all(cx);
             assert_eq!(header::awaiting_choice(&owner2, cx), choice.is_none());
             runtime::shutdown(cx);
         });

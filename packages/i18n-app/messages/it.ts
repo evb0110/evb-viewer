@@ -851,6 +851,7 @@ export default {
         statusAuthenticated: 'Autenticato',
         statusAuthenticatedWith: 'Autenticato · {method}',
         statusAvailable: 'Disponibile',
+        statusUnchecked: 'Non ancora verificato',
         authCustomEndpoint: 'Endpoint API personalizzato',
         addProvider: 'Aggiungi provider',
         addProviderDescription: 'Aggiungi un account o configura un’istanza personalizzata di Codex o Claude.',

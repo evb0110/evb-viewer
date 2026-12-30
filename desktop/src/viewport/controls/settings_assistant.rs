@@ -206,13 +206,19 @@ pub(super) fn provider_status(
         Some(Auth::Endpoint) => Some(Some(strings.text("assistant.authCustomEndpoint"))),
         Some(Auth::Unknown | Auth::SignedOut) | None => None,
     };
+    let unchecked = method.is_none() && !assistant.is_some_and(|a| a.is_checked(instance));
     ProviderStatus {
-        tone: ProviderTone::Ready,
+        tone: if unchecked {
+            ProviderTone::Disabled
+        } else {
+            ProviderTone::Ready
+        },
         headline: match method {
             Some(Some(method)) => strings
                 .text("assistant.statusAuthenticatedWith")
                 .replace("{method}", method),
             Some(None) => strings.text("assistant.statusAuthenticated").to_owned(),
+            None if unchecked => strings.text("assistant.statusUnchecked").to_owned(),
             None => strings.text("assistant.statusAvailable").to_owned(),
         },
         message: None,
@@ -1749,6 +1755,10 @@ fn render_status_section(
                         )
                         .child(row_title(status.headline, layout).font_weight(FontWeight::NORMAL)),
                 )
+                // An empty line keeps the button below in place until there is a message.
+                .when(status.message.is_none(), |d| {
+                    d.child(hint("\u{a0}", layout))
+                })
                 .children(status.message.map(|message| {
                     hint(message.clone(), layout)
                         .id("settings-provider-status-message")
@@ -3211,6 +3221,10 @@ mod tests {
                 provider_status(instance, Some(assistant), &strings).tone
             };
             assert_eq!(tone(&disabled, assistant), ProviderTone::Disabled);
+            // Not looked for yet: nothing may say that it is available.
+            assert_eq!(tone(&codex, assistant), ProviderTone::Disabled);
+            let found = Catalog::Ready(Vec::new());
+            assistant.catalogs.insert("codex".into(), found.clone());
             assert_eq!(tone(&codex, assistant), ProviderTone::Ready);
             let missing = Catalog::Blocked(Blocked::Missing);
             assistant.catalogs.insert("codex".into(), missing);
@@ -3241,6 +3255,7 @@ mod tests {
                     .contains("CODEX_HOME set to \"/work\"")
             );
             assistant.statuses.clear();
+            assistant.catalogs.insert("codex".into(), found);
             assert_eq!(refresh_label(false, None, &strings), "Refresh status");
             let now = Some(Instant::now());
             assert_eq!(refresh_label(false, now, &strings), "Checked just now");

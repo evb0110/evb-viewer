@@ -259,13 +259,25 @@ impl Assistant {
         }
     }
 
+    /// Whether it is known if this provider can answer. Until then nothing says that it can.
+    pub fn is_checked(&self, instance: &Instance) -> bool {
+        let catalog = self.catalogs.get(&instance.id);
+        !matches!(catalog, None | Some(Catalog::Checking))
+    }
+
+    /// Whether a provider that is on still has to be checked.
+    pub fn has_unchecked(&self) -> bool {
+        let mut on = self.instances.iter().flatten().filter(|i| i.enabled);
+        on.any(|i| !self.is_checked(i))
+    }
+
     /// How to sign in, if the last check of `instance` found no login. A question would only fail.
     pub fn sign_in_needed(
         &self,
         instance: &Instance,
         strings: &crate::shell::catalog::Strings,
     ) -> Option<String> {
-        if let None | Some(Catalog::Checking) = self.catalogs.get(&instance.id) {
+        if !self.is_checked(instance) {
             return None;
         }
         self.statuses
