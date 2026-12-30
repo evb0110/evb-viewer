@@ -372,7 +372,7 @@ impl Session {
         &mut self,
         document: &Document,
         request: &RenderRequest,
-        cancelled: impl Fn() -> bool + 'static,
+        cancelled: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<(Tile, Vec<u8>)> {
         let [x, y, width, height] = request.rect;
         if width > MAX_TILE_SIDE

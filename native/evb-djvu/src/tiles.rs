@@ -102,9 +102,9 @@ impl TileCache {
         rotation: u16,
         rect: Rectangle,
         page: impl FnOnce() -> Result<&'p DjVuPage>,
-        cancelled: impl Fn() -> bool + 'static,
+        cancelled: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Result<Tile> {
-        let check: Arc<dyn Fn() -> bool> = Arc::new(cancelled);
+        let check: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(cancelled);
         if check() {
             return Err(Error::Cancelled);
         }
@@ -169,6 +169,12 @@ impl TileCache {
             if (row & 63) == 0 && check() {
                 return Err(Error::Cancelled);
             }
+            if rotation == 0 {
+                let at = (y + row - origin.1) * stride + (x - origin.0) * 3;
+                let row = source.bytes[at..at + width * 3].as_chunks::<3>().0;
+                bytes.extend(row.iter().flat_map(|&[r, g, b]| [r, g, b, 255]));
+                continue;
+            }
             for col in 0..width {
                 // Upright coordinates of display pixel (x + col, y + row).
                 let (dx, dy) = (x + col, y + row);
@@ -195,7 +201,7 @@ impl TileCache {
         key: TileKey,
         upright: Rectangle,
         page: impl FnOnce() -> Result<&'p DjVuPage>,
-        cancelled: Arc<dyn Fn() -> bool>,
+        cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<Option<Covering>> {
         let whole = |raster| Covering {
             raster,
