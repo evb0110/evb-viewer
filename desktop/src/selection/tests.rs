@@ -2084,6 +2084,37 @@ fn page_level_evidence_warns_only_when_copying_the_whole_single_page() {
 }
 
 #[test]
+fn whole_page_copy_keeps_pointed_words_and_only_one_coincident_layer() {
+    let corpus: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/search-text.json")).unwrap();
+    for (file, expected) in [("saved-rtl-ocr.pdf", "הַקְדְשָה וְהַטְהֶרֶה"), ("joining.pdf", "")]
+    {
+        let page = corpus["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["page"] == 2 && p["name"].as_str().unwrap().ends_with(file))
+            .unwrap();
+        let mut reply: Value = serde_json::from_str(page["line"].as_str().unwrap()).unwrap();
+        let data = reply[1].take();
+        let expected = if expected.is_empty() {
+            data["content"]["items"][0]["str"].as_str().unwrap()
+        } else {
+            expected
+        };
+        assert_eq!(copy::whole_page(&data).unwrap().text, expected);
+        let mut inventory = Inventory::from_data(data.clone()).unwrap();
+        inventory.index_search([0., 0., 612., 792.]);
+        let mut layer = page_of(inventory, json!([]));
+        assert!(layer.select_all_document(1));
+        let layer::CopyPlan::Immediate(outcome) = layer.copy_plan() else {
+            panic!("resident page")
+        };
+        assert_eq!(outcome.text, expected);
+    }
+}
+
+#[test]
 fn copy_evidence_survives_inventory_and_search_projection() {
     use crate::search::text::{PageText, ViewBox, page_text};
     for (key, value) in [
@@ -2099,7 +2130,7 @@ fn copy_evidence_survives_inventory_and_search_projection() {
         let page = Inventory::from_data(data).unwrap();
         assert_eq!(page.incomplete(), expected, "{key}");
         let PageText::Text { incomplete, .. } = page_text(
-            page.content.as_ref(),
+            page.content.as_deref(),
             ViewBox::from_view([0., 0., 612., 792.]),
         ) else {
             panic!("readable text lost for {key}")

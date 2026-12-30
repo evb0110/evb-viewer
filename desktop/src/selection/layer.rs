@@ -229,6 +229,7 @@ impl Inventory {
     fn retained_bytes(&self) -> usize {
         size_of::<Self>()
             + self.text.capacity()
+            + self.printed.as_ref().map_or(0, String::capacity)
             + self.stops.capacity() * size_of::<Stop>()
             + self.runs.capacity() * size_of::<Run>()
             + self.runs.iter().map(Run::cluster_bytes).sum::<usize>()
@@ -1485,7 +1486,11 @@ impl Layer {
             let inv = self.resident(number)?;
             let selected = self.slice_page(inv, number, first, last)?;
             Some((
-                selected.text,
+                if selected.bytes == (0..inv.text.len()) {
+                    inv.printed.as_deref().unwrap_or(selected.text)
+                } else {
+                    selected.text
+                },
                 inv.incomplete_for_copy(selected.text, first.page != last.page),
             ))
         };
