@@ -2697,7 +2697,6 @@ export default {
         successorOccupied: 'EVB Viewer is open. Close it and try again.',
         upToDateTitle: 'You are up to date',
         upToDateDescription: 'You already have the latest version ({version}).',
-        noNewerVersionTitle: 'No newer version available',
         noNewerVersionDescription: 'No newer version is available.',
         noNewerVersionWithLatestDescription: 'No newer version is available. Latest published version: {version}.',
         errorTitle: 'Update failed',
@@ -2745,11 +2744,9 @@ export default {
         administratorReadyDescription:
             'The app closes, your work is kept, and a window with version {version} opens. Drag the app onto the Applications folder and choose “Replace”. Your Mac then asks for the name and password of an administrator. Open the app again when it is done.',
         quitAndOpenAction: 'Quit and open',
-        newerCopyTitle: 'A newer version is installed for you',
         newerCopyDescription:
             'Version {version} is in the Applications folder inside your home folder. Your open documents and unsaved changes come along.',
         openNewerCopyAction: 'Open it',
-        copyNotStartedTitle: 'The newer version did not start',
         copyNotStartedDescription:
             'Your newer version {version} was opened, but it did not get as far as showing a page. Your current version keeps working: open the newer one again, or download a version and install it yourself. The newer one is in this folder: {folder}',
         openAgainAction: 'Open it again',
@@ -2806,12 +2803,12 @@ export default {
         restartingStatus: 'Restarting to update...',
         retryStatus: 'Retry update',
         restartHeldTitle: 'Restart postponed',
-        restartHeldDescription: 'Other work was still running. When it is finished, close this notice and restart again.',
-        draftPending: 'EVB Assistant had an unsent message. Send or clear it, then close this notice and restart again.',
+        restartHeldDescription: 'Other work was still running. When it is finished, try restarting again.',
+        draftPending: 'EVB Assistant had an unsent message. Send or clear it, then try restarting again.',
         draftOff:
-            'EVB Assistant is off, but it still held an unsent message. Turn it on to send or clear the message, then close this notice and restart again.',
-        combinePending: 'The Combine list still had files in it. Combine them or clear the list, then close this notice and restart again.',
-        draftNotKept: 'Some changes could not be saved. Save the document, then close this notice and restart again.',
+            'EVB Assistant is off, but it still held an unsent message. Turn it on to send or clear the message, then try restarting again.',
+        combinePending: 'The Combine list still had files in it. Combine them or clear the list, then try restarting again.',
+        draftNotKept: 'Some changes could not be saved. Save the document, then try restarting again.',
         appliedTitle: 'Updated to {version}',
         appliedDescription: 'The update was installed.',
     },

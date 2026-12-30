@@ -41,7 +41,6 @@ pub struct Disclosure {
     heading_font: Option<SharedString>,
     open: bool,
     disabled: bool,
-    selected: bool,
     caret_side: CaretSide,
     full_width: bool,
     badge: Option<Badge>,
@@ -62,7 +61,6 @@ impl Disclosure {
             heading_font: None,
             open,
             disabled: false,
-            selected: false,
             caret_side: CaretSide::Leading,
             full_width: true,
             badge: None,
@@ -83,12 +81,6 @@ impl Disclosure {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-        self
-    }
-
-    /// Shows the focus ring for a dialog that moves its own selection.
-    pub fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
         self
     }
 
@@ -123,8 +115,7 @@ impl RenderOnce for Disclosure {
             .read(cx)
             .clone()
             .tab_stop(!self.disabled);
-        let focused =
-            self.selected || (handle.is_focused(window) && window.last_input_was_keyboard());
+        let focused = handle.is_focused(window) && window.last_input_was_keyboard();
         let open = self.open;
         // Set while closed: a section that is open when it first shows does not unfold.
         let unfold = window

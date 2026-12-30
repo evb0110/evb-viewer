@@ -2747,7 +2747,6 @@ export default {
         successorOccupied: 'EVB Viewer est ouvert. Fermez-le, puis réessayez.',
         upToDateTitle: 'Votre version est à jour',
         upToDateDescription: 'Vous utilisez déjà la dernière version ({version}).',
-        noNewerVersionTitle: 'Aucune version plus récente',
         noNewerVersionDescription: 'Aucune version plus récente n’est disponible.',
         noNewerVersionWithLatestDescription: 'Aucune version plus récente n’est disponible. Dernière version publiée : {version}.',
         errorTitle: 'Échec de la mise à jour',
@@ -2798,11 +2797,9 @@ export default {
         administratorReadyDescription:
             'L’application se ferme, votre travail est conservé et une fenêtre s’ouvre avec la version {version}. Faites glisser l’application sur le dossier Applications et choisissez « Remplacer ». Votre Mac demande alors le nom et le mot de passe d’un administrateur. Rouvrez ensuite l’application.',
         quitAndOpenAction: 'Quitter et ouvrir',
-        newerCopyTitle: 'Une version plus récente est installée pour vous',
         newerCopyDescription:
             'La version {version} se trouve dans le dossier Applications de votre dossier personnel. Vos documents ouverts et vos modifications non enregistrées suivent.',
         openNewerCopyAction: 'L’ouvrir',
-        copyNotStartedTitle: 'La version plus récente n’a pas démarré',
         copyNotStartedDescription:
             'Votre version plus récente {version} a été ouverte, mais n’a pas pu afficher de page. Votre version actuelle continue de fonctionner : rouvrez la plus récente, ou téléchargez une version et installez-la vous-même. La plus récente se trouve dans ce dossier : {folder}',
         openAgainAction: 'La rouvrir',
@@ -2860,16 +2857,12 @@ export default {
         restartingStatus: 'Redémarrage pour la mise à jour...',
         retryStatus: 'Réessayer la mise à jour',
         restartHeldTitle: 'Redémarrage reporté',
-        restartHeldDescription:
-            'D’autres tâches étaient en cours. Une fois celles-ci terminées, fermez cet avis et relancez l’application.',
-        draftPending:
-            'Un message était en attente dans EVB Assistant. Envoyez-le ou effacez-le, puis fermez cet avis et relancez l’application.',
+        restartHeldDescription: 'D’autres tâches étaient en cours. Une fois celles-ci terminées, relancez l’application.',
+        draftPending: 'Un message était en attente dans EVB Assistant. Envoyez-le ou effacez-le, puis relancez l’application.',
         draftOff:
-            'EVB Assistant est désactivé, mais un message est resté en attente. Réactivez-le pour envoyer ou effacer le message, puis fermez cet avis et relancez l’application.',
-        combinePending:
-            'Il restait des fichiers à combiner. Combinez-les ou videz la liste, puis fermez cet avis et relancez l’application.',
-        draftNotKept:
-            'Certaines modifications n’ont pas pu être enregistrées. Enregistrez le document, puis fermez cet avis et relancez l’application.',
+            'EVB Assistant est désactivé, mais un message est resté en attente. Réactivez-le pour envoyer ou effacer le message, puis relancez l’application.',
+        combinePending: 'Il restait des fichiers à combiner. Combinez-les ou videz la liste, puis relancez l’application.',
+        draftNotKept: 'Certaines modifications n’ont pas pu être enregistrées. Enregistrez le document, puis relancez l’application.',
         appliedTitle: 'Mis à jour vers {version}',
         appliedDescription: 'La mise à jour a été installée.',
     },

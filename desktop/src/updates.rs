@@ -1026,7 +1026,7 @@ impl Updates {
     pub fn release_page(&self) -> Option<String> {
         let tag = match &self.state {
             State::Available(offer, _) => &offer.tag,
-            State::Ready(tag) => tag,
+            State::Ready(tag) | State::Held { tag, .. } => tag,
             _ => return None,
         };
         let github_tag = tag.github_tag(self.engine.as_ref()?.channel);
@@ -1043,7 +1043,7 @@ impl Updates {
     pub fn accepts_mutations(&self) -> bool {
         !matches!(
             self.state,
-            State::Preserving(_) | State::Held { .. } | State::Rechecking(_) | State::Exiting(_)
+            State::Preserving(_) | State::Rechecking(_) | State::Exiting(_)
         )
     }
 
@@ -1071,6 +1071,22 @@ impl Updates {
     }
 
     pub fn check(&mut self) -> Option<Job> {
+        if let State::Ready(tag) = &self.state {
+            let tag = tag.clone();
+            let attempt = self.new_attempt();
+            let engine = self.engine.clone()?;
+            return Some(Job {
+                attempt,
+                staging: None,
+                gate: None,
+                work: Box::new(move |_| {
+                    Ok(match engine.ask() {
+                        Ok(selection) if !selection.selects(&tag) => engine.checked(selection),
+                        _ => Done::Cancelled,
+                    })
+                }),
+            });
+        }
         if self.stopping()
             || !matches!(
                 self.state,
@@ -1212,7 +1228,11 @@ impl Updates {
 
     /// Remove just the offer (before or after download). A later manual check may offer the same tag.
     pub fn dismiss_offer(&mut self) {
-        if matches!(self.state, State::Available(..) | State::Ready(_)) {
+        if matches!(
+            self.state,
+            State::Available(..) | State::Ready(_) | State::Held { .. }
+        ) {
+            self.new_attempt();
             self.state = State::Idle;
         }
     }
@@ -1246,7 +1266,7 @@ impl Updates {
         self.download(report)
     }
 
-    /// Offer metadata first. Starting a download is a separate user action.
+    /// Download a checked offer, reusing any verified bytes for this release.
     pub fn download(&mut self, mut report: impl FnMut(Progress) + Send + 'static) -> Option<Job> {
         let State::Available(candidate, None) = &self.state else {
             return None;
@@ -1497,7 +1517,7 @@ impl Updates {
         if self.leaving {
             return None;
         }
-        let State::Ready(tag) = &self.state else {
+        let (State::Ready(tag) | State::Held { tag, .. }) = &self.state else {
             return None;
         };
         self.state = State::Preserving(tag.clone());

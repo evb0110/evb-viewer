@@ -743,6 +743,34 @@ fn a_replacement_that_failed_before_is_not_downloaded() {
 }
 
 #[test]
+fn regular_check_keeps_verified_bytes_until_the_feed_changes_and_respects_skip() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    ready(&mut app);
+    for offline in [false, true] {
+        if offline {
+            server.set(LATEST, Response::status(502));
+        }
+        let job = app.check().unwrap();
+        assert_eq!(app.finish(job.run()), Event::Stale);
+        assert_eq!(app.state(), &State::Ready(release(VERSION)));
+    }
+    publish(&server, NEWER);
+    let job = app.check().unwrap();
+    assert_eq!(app.finish(job.run()), Event::Available);
+    let job = app.download(|_| {}).unwrap();
+    assert!(app.download(|_| {}).is_none());
+    assert_eq!(app.finish(job.run()), Event::Ready);
+    assert_eq!(app.state(), &State::Ready(release(NEWER)));
+    let job = app.check().unwrap();
+    let result = job.run();
+    app.dismiss_offer();
+    assert_eq!(app.finish(result), Event::Stale);
+    assert_eq!(app.state(), &State::Idle);
+    probe.uncharged();
+}
+
+#[test]
 fn a_release_replaced_before_restart_becomes_the_offer_and_nothing_is_installed() {
     let (probe, server) = (Probe::new(), feed());
     let mut app = probe.start(&server, "0.1.630");
@@ -1202,8 +1230,6 @@ fn failed_checkpoint_cancel_late_callbacks_and_retry() {
         InstallStep::Held
     ));
     assert!(matches!(app.state(), State::Held { reason, .. } if *reason == "active note"));
-    assert!(!app.accepts_mutations());
-    assert!(app.cancel_install());
     assert!(app.accepts_mutations());
     assert!(matches!(
         app.preservation_finished(failed, Ok(())),

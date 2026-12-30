@@ -311,6 +311,7 @@ pub(super) struct SettingsPage {
     show_shortcuts: Cell<bool>,
     /// The next frame scrolls to EVB Assistant, once its place is known.
     show_assistant: Cell<bool>,
+    show_updates: Cell<bool>,
     synced_language: usize,
     last_author: String,
     #[cfg(test)]
@@ -453,6 +454,7 @@ impl SettingsPage {
             legal: None,
             show_shortcuts: Cell::new(false),
             show_assistant: Cell::new(false),
+            show_updates: Cell::new(false),
             synced_language: lang_idx,
             last_author: author_text,
             #[cfg(test)]
@@ -735,6 +737,16 @@ impl Viewer {
             page.shortcuts_open = true;
             page.search.update(cx, |s, cx| s.clear(window, cx));
             page.show_shortcuts.set(true);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn show_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.settings_page_mut() {
+            (page.about, page.legal) = (None, None);
+            page.search.update(cx, |s, cx| s.clear(window, cx));
+            page.show_updates.set(true);
+            update::viewed(cx);
             cx.notify();
         }
     }
@@ -2252,7 +2264,7 @@ impl Viewer {
         let updates_title = t("settings.updates");
         let check_updates_label = t("settings.checkForUpdates");
         let nightly = update::nightly_choice(cx);
-        if update::supported(cx)
+        if (update::supported(cx) || update::panel_status(cx).is_some())
             && matches_query(
                 &query,
                 &[
@@ -2263,9 +2275,11 @@ impl Viewer {
                 ],
             )
         {
+            if page.show_updates.take() {
+                page.scroll.scroll_to_top_of_item(sections.len());
+            }
             let offer = update::offer(cx);
-            let checking = update::is_checking(cx);
-            let downloading = update::is_downloading(cx);
+            let progress = update::progress(cx);
             let panel_status = update::panel_status(cx);
             let mut update_rows: Vec<AnyElement> = Vec::new();
             update_rows.push(
@@ -2275,7 +2289,18 @@ impl Viewer {
                     .child(t("about.version").replace("{version}", evb_updater::APP_VERSION))
                     .into_any_element(),
             );
-            // Stable two-row rhythm: a status line (min 1 line tall), then actions or progress.
+            if let Some(on) = nightly {
+                update_rows.push(switch_row(
+                    ui::Switch::new("settings-get-nightly", on)
+                        .size(SwitchSize::Sm)
+                        .label(t("updates.getNightly"))
+                        .description(t("updates.channelHelp"))
+                        .disabled(!update::can_choose(cx))
+                        .on_change(|on, _, cx| update::choose_nightly(on, cx)),
+                    false,
+                ));
+            }
+
             let status_color = if panel_status.as_ref().is_some_and(|s| s.error) {
                 theme.warning
             } else {
@@ -2283,26 +2308,22 @@ impl Viewer {
             };
             let mut status_row = div()
                 .id("settings-updates-status")
-                .min_h(px(18. * scale))
+                .min_h(px(2.
+                    * tokens::TEXT_SIZE_BODY_SM
+                    * tokens::LINE_HEIGHT_TEXT
+                    * scale))
+                .line_height(relative(tokens::LINE_HEIGHT_TEXT))
                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                 .text_color(status_color)
                 .whitespace_normal();
             let mut status_detail = None;
             if let Some(status) = panel_status {
-                // The status bar and the update toast speak this.
                 status_row = status_row
                     .message(Voice::Quiet, status.text.clone())
                     .child(status.text);
                 status_detail = status.detail;
             }
             update_rows.push(status_row.into_any_element());
-            if let Some(detail) = status_detail {
-                update_rows.push(
-                    super::view::update_details("settings-updates-details", detail, cx)
-                        .into_any_element(),
-                );
-            }
-
             let palette = crate::ui::contrast::palette(active.dark);
             let primary_fg: gpui::Hsla = gpui::rgba(palette.primary_fg).into();
             let primary_hover: gpui::Hsla = gpui::rgba(palette.primary_hover).into();
@@ -2358,17 +2379,15 @@ impl Viewer {
                 .flex_wrap()
                 .items_center()
                 .gap(px(tokens::SPACE_MD * scale));
-            if downloading {
-                let fraction = update::progress(cx)
-                    .flatten()
-                    .map(|p| (f32::from(p) / 100.0).clamp(0.0, 1.0));
+            if let Some(percent) = progress {
+                let fraction = Some(f32::from(percent) / 100.);
                 actions = actions.child(
                     div().w_full().max_w(px(320. * scale)).child(
                         ui::ProgressBar::new("settings-updates-progress", updates_title.clone())
                             .value(fraction),
                     ),
                 );
-                if update::Command::Cancel.enabled(cx) {
+                if update::Command::Cancel.enabled(cx) && !update::background_download(cx) {
                     actions = actions.child(action_btn(
                         "settings-updates-cancel",
                         t("common.cancel"),
@@ -2377,15 +2396,14 @@ impl Viewer {
                         update::Command::Cancel,
                     ));
                 }
-            } else if update::Command::Install.enabled(cx) {
+            } else if update::Command::Install.enabled(cx) || offer.enabled(cx) {
+                let (id, command) = if update::Command::Install.enabled(cx) {
+                    ("settings-updates-install", update::Command::Install)
+                } else {
+                    ("settings-updates-download", offer)
+                };
                 actions = actions
-                    .child(action_btn(
-                        "settings-updates-install",
-                        t(update::Command::Install.label(cx)),
-                        true,
-                        true,
-                        update::Command::Install,
-                    ))
+                    .child(action_btn(id, t(command.label(cx)), true, true, command))
                     .children(update::second_offer(cx).map(|other| {
                         action_btn(
                             "settings-updates-other-way",
@@ -2401,81 +2419,28 @@ impl Viewer {
                         false,
                         update::Command::Skip.enabled(cx),
                         update::Command::Skip,
-                    ))
-                    .child(action_btn(
-                        "settings-updates-defer",
-                        t("updates.deferAction"),
-                        false,
-                        update::Command::Defer.enabled(cx),
-                        update::Command::Defer,
                     ));
-            } else if offer.enabled(cx) {
-                actions = actions
-                    .child(action_btn(
-                        "settings-updates-download",
-                        t(offer.label(cx)),
-                        true,
-                        true,
-                        offer,
-                    ))
-                    .children(update::second_offer(cx).map(|other| {
-                        action_btn(
-                            "settings-updates-other-way",
-                            t(other.label(cx)),
-                            false,
-                            other.enabled(cx),
-                            other,
-                        )
-                    }))
-                    .child(action_btn(
-                        "settings-updates-skip",
-                        t("updates.skipAction"),
-                        false,
-                        update::Command::Skip.enabled(cx),
-                        update::Command::Skip,
-                    ))
-                    .child(action_btn(
-                        "settings-updates-defer",
-                        t("updates.deferAction"),
-                        false,
-                        update::Command::Defer.enabled(cx),
-                        update::Command::Defer,
-                    ));
-            } else if update::held(cx) {
-                actions = actions.child(action_btn(
-                    "settings-updates-cancel",
-                    t("common.cancel"),
-                    false,
-                    update::Command::Cancel.enabled(cx),
-                    update::Command::Cancel,
-                ));
             } else {
                 // A click during an automatic check turns it into the user's.
                 let enabled = update::Command::Check.enabled(cx);
-                let label = if checking && !enabled {
-                    t("updates.checkingAction")
-                } else {
-                    check_updates_label
-                };
                 actions = actions.child(action_btn(
                     "settings-check-updates",
-                    label,
+                    check_updates_label,
                     false,
                     enabled,
                     update::Command::Check,
                 ));
             }
-            update_rows.push(actions.into_any_element());
-            if let Some(on) = nightly {
-                update_rows.push(switch_row(
-                    ui::Switch::new("settings-get-nightly", on)
-                        .size(SwitchSize::Sm)
-                        .label(t("updates.getNightly"))
-                        .description(t("updates.channelHelp"))
-                        .disabled(!update::can_choose(cx))
-                        .on_change(|on, _, cx| update::choose_nightly(on, cx)),
-                    false,
-                ));
+            update_rows.push(
+                actions
+                    .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
+                    .into_any_element(),
+            );
+            if let Some(detail) = status_detail {
+                update_rows.push(
+                    super::view::update_details("settings-updates-details", detail, cx)
+                        .into_any_element(),
+                );
             }
 
             sections.push(section_band(
@@ -3601,12 +3566,7 @@ mod tests {
             assert_eq!(test_support::summary(cx), StateSummary::Checking);
             assert_eq!(
                 test_support::performed(cx),
-                [
-                    Command::Check,
-                    Command::Check,
-                    Command::Defer,
-                    Command::Check
-                ]
+                [Command::Check, Command::Check, Command::Check]
             );
         });
         first.run_until_parked();

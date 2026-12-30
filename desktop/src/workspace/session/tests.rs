@@ -3809,7 +3809,7 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert!(cx.read(can_restart));
 
-    // 5. Composing text (open sticky note draft) refuses.
+    // 5. A sticky note is handled by the close question.
     let note_root = root.join("composing.pdf");
     std::fs::write(&note_root, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
@@ -3826,7 +3826,7 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
-    assert_refused("composing text", cx);
+    assert!(cx.read(can_restart));
 
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -8088,7 +8088,7 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
         "Ready (Settings tab backgrounded): SETTINGS_UPDATES_ACTION must focus search and trigger Install"
     );
 
-    // 4. Held (update::accepting(cx) == false!) -> Cancel
+    // 4. Held allows another attempt.
     view.update(|_, cx| {
         test_support::set_state(
             StateSummary::Held {
@@ -8106,9 +8106,9 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
             UpdateCommand::Check,
             UpdateCommand::Download,
             UpdateCommand::Install,
-            UpdateCommand::Cancel
+            UpdateCommand::Install
         ],
-        "Held (!update::accepting): SETTINGS_UPDATES_ACTION must trigger Cancel"
+        "A postponed restart can be retried in Settings"
     );
 
     std::fs::remove_dir_all(root).unwrap();
@@ -10310,17 +10310,16 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
 
     cx.simulate_keystrokes(handle.window(), "space d r a f t");
     cx.run_until_parked();
-    assert!(
-        !cx.read(can_restart),
-        "half-typed note must hold update restart"
-    );
     let ready_dirty = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready_dirty.clone();
         begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
-    assert_eq!(ready_dirty.get(), Some(false));
+    assert_eq!(ready_dirty.get(), None);
+    assert_eq!(dialog_of(&viewer, cx), Some("confirm-close"));
+    cx.simulate_keystrokes(handle.window(), "escape");
+    cx.run_until_parked();
     assert_eq!(
         cx.read(|cx| viewer.read(cx).note_draft(cx).map(|d| d.text)),
         Some("Read only text draft".into())
@@ -10348,10 +10347,6 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     assert!(
         cx.read(|cx| viewer.read(cx).unsaved(cx)),
         "emptying an existing note must mark the tab unsaved"
-    );
-    assert!(
-        !cx.read(can_restart),
-        "emptied existing note must hold update restart"
     );
     act(handle, crate::shell::commands::CloseWindow, cx);
     assert_eq!(

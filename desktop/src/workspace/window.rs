@@ -600,8 +600,6 @@ pub struct WorkspaceWindow {
     seal_focus: FocusHandle,
     /// Focus captured when the handover cover opened, restored when the seal opens.
     seal_return: Option<Option<FocusHandle>>,
-    /// Whether the user moved keyboard selection onto the cover's Cancel button with Tab.
-    seal_cancel_focused: bool,
     _bounds: Subscription,
     _activation: Option<Subscription>,
     _split_menu_chosen: Subscription,
@@ -991,7 +989,6 @@ impl WorkspaceWindow {
             placement,
             seal_focus: cx.focus_handle(),
             seal_return: None,
-            seal_cancel_focused: false,
             _bounds: cx.observe_window_bounds(window, Self::record_placement),
             _activation: Some(activation),
             _split_menu_chosen,
@@ -2003,24 +2000,6 @@ impl WorkspaceWindow {
         }
     }
 
-    pub(crate) fn open_updates_dialog(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(viewer) = self.active_viewer().cloned() else {
-            return false;
-        };
-        viewer.update(cx, |viewer, cx| viewer.open_updates_dialog(window, cx))
-    }
-
-    pub(crate) fn close_updates_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let viewers: Vec<_> = self.tabs.values().cloned().collect();
-        for viewer in viewers {
-            viewer.update(cx, |viewer, cx| viewer.close_updates_dialog(window, cx));
-        }
-    }
-
     pub(crate) fn open_save_log_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(viewer) = self.active_viewer().cloned() {
             viewer.update(cx, |viewer, cx| viewer.open_save_log_dialog(window, cx));
@@ -2080,6 +2059,17 @@ impl WorkspaceWindow {
         );
         if let Some(viewer) = self.active_viewer().cloned() {
             viewer.update(cx, |viewer, cx| viewer.show_shortcuts(window, cx));
+        }
+    }
+
+    pub(crate) fn show_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(
+            Action::Reader(crate::shell::catalog::Command::Settings),
+            window,
+            cx,
+        );
+        if let Some(viewer) = self.active_viewer().cloned() {
+            viewer.update(cx, |viewer, cx| viewer.show_updates(window, cx));
         }
     }
 
@@ -2828,13 +2818,6 @@ impl WorkspaceWindow {
                     push_unique(item);
                 }
             }
-        }
-        let updates_dialog_open = self
-            .tabs
-            .values()
-            .any(|viewer| viewer.read(cx).updates_dialog_open());
-        if let Some(update) = Viewer::update_toast(updates_dialog_open, cx) {
-            push_unique(update);
         }
         self.toasts.update(cx, |host, cx| {
             host.set_labels(labels, cx);
@@ -4722,7 +4705,6 @@ impl WorkspaceWindow {
 
     pub(super) fn seal_for_update_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.middle_press = None;
-        self.seal_cancel_focused = false;
         for viewer in self.tabs.values() {
             viewer.update(cx, |viewer, _| viewer.cancel_rail_drag());
         }
@@ -4954,7 +4936,7 @@ impl WorkspaceWindow {
             .model
             .tabs()
             .into_iter()
-            .find(|tab| self.tabs[tab].read(cx).holds_close_visibly(cx))
+            .find(|tab| self.tabs[tab].read(cx).holds_close_visibly())
         {
             self.activate_tab_for_prompt(&tab, window, cx);
             attention::present(window, reason, cx);
@@ -6755,9 +6737,6 @@ impl Render for WorkspaceWindow {
         self.sync_toasts(cx);
         let sealed = crate::application::update::sealed(cx);
         let can_cancel_seal = sealed && crate::application::update::Command::Cancel.enabled(cx);
-        if !can_cancel_seal {
-            self.seal_cancel_focused = false;
-        }
         if sealed {
             if self.seal_return.is_none() {
                 self.seal_return = Some(window.focused(cx).filter(|h| h != &self.seal_focus));
@@ -7168,22 +7147,6 @@ impl Render for WorkspaceWindow {
         .child(ui::toast_layer(&self.toasts, cx))
         .when(sealed, |root| {
             let can_cancel = can_cancel_seal;
-            let strings = &cx.global::<Settings>().active.strings;
-            let text = strings.text("updates.restartingStatus").to_owned();
-            let mut dialog = ui::Dialog::new(&self.seal_focus, text).keyboard(false);
-            if can_cancel {
-                let cancel_label = strings
-                    .text(crate::application::update::Command::Cancel.label(cx))
-                    .to_owned();
-                dialog = dialog
-                    .selected(self.seal_cancel_focused.then_some(0))
-                    .button(ui::DialogButton::secondary(cancel_label, |_, cx| {
-                        crate::application::update::perform(
-                            crate::application::update::Command::Cancel,
-                            cx,
-                        );
-                    }));
-            }
             root.child(
                 gpui::deferred(
                     div()
@@ -7215,34 +7178,21 @@ impl Render for WorkspaceWindow {
                         })
                         .on_drop(|_: &gpui::ExternalPaths, _, cx| cx.stop_propagation())
                         .on_drop(|_: &DraggedTab, _, cx| cx.stop_propagation())
-                        .on_key_down(cx.listener(
-                            move |workspace, event: &KeyDownEvent, window, cx| {
-                                if can_cancel && !event.is_held {
-                                    let key = event.keystroke.key.as_str();
-                                    let m = event.keystroke.modifiers;
-                                    if !m.modified() && key == "escape" {
-                                        crate::application::update::perform(
-                                            crate::application::update::Command::Cancel,
-                                            cx,
-                                        );
-                                    } else if key == "tab" && !m.control && !m.platform && !m.alt {
-                                        workspace.seal_cancel_focused = true;
-                                        cx.notify();
-                                    } else if !m.modified()
-                                        && matches!(key, "enter" | "space")
-                                        && workspace.seal_cancel_focused
-                                    {
-                                        crate::application::update::perform(
-                                            crate::application::update::Command::Cancel,
-                                            cx,
-                                        );
-                                    }
+                        .on_key_down(cx.listener(move |_, event: &KeyDownEvent, window, cx| {
+                            if can_cancel && !event.is_held {
+                                let key = event.keystroke.key.as_str();
+                                let m = event.keystroke.modifiers;
+                                if !m.modified() && key == "escape" {
+                                    crate::application::update::perform(
+                                        crate::application::update::Command::Cancel,
+                                        cx,
+                                    );
                                 }
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            },
-                        ))
-                        .child(dialog),
+                            }
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }))
+                        .track_focus(&self.seal_focus),
                 )
                 .with_priority(300),
             )
