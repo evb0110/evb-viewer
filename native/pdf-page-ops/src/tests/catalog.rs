@@ -2352,8 +2352,8 @@ fn saved_go_to_r_keeps_an_indirect_file_specification() {
         let outlines_id = document.new_object_id();
         let action = |file: Object| dictionary! {"S" => "GoToR", "F" => file, "D" => vec![0.into(), Object::Name(b"Fit".to_vec())]};
         let remote = document.add_object(dictionary! {"Title" => Object::string_literal("Remote"), "Parent" => outlines_id, "A" => action(filespec_id.into())});
-        let streamed = document.add_object(dictionary! {"Title" => Object::string_literal("Streamed"), "Parent" => outlines_id, "Prev" => remote,
-            "A" => action(dictionary! {"Type" => "Filespec", "F" => Object::string_literal("a.pdf"), "EF" => dictionary! {"F" => embedded}}.into())});
+        let attached = action(dictionary! {"Type" => "Filespec", "F" => Object::string_literal("a.pdf"), "EF" => dictionary! {"F" => embedded}}.into());
+        let streamed = document.add_object(dictionary! {"Title" => Object::string_literal("Streamed"), "Parent" => outlines_id, "Prev" => remote, "A" => attached.clone()});
         document.get_dictionary_mut(remote).unwrap().set("Next", streamed);
         document.set_object(outlines_id, dictionary! {"Type" => "Outlines", "First" => remote, "Last" => streamed, "Count" => 2});
         document.get_dictionary_mut(document.root_id().unwrap()).unwrap().set("Outlines", outlines_id);
@@ -2362,8 +2362,11 @@ fn saved_go_to_r_keeps_an_indirect_file_specification() {
         items[1]["title"] = "Streamed renamed".into();
         let saved = save_outline_entries(&mut document, items, append);
         let targets = outline_targets(&saved);
-        assert_eq!(targets[0].2, Some(Object::Dictionary(action(filespec.clone().into()))), "append {append}");
-        assert_eq!(targets[1].2, None);
+        // The untouched bookmark keeps its reference, the renamed one its action.
+        assert_eq!(targets[0].2, Some(action(filespec_id.into()).into()), "append {append}");
+        assert_eq!(saved.get_dictionary(filespec_id).unwrap(), &filespec, "append {append}");
+        assert_eq!((targets[1].0.as_str(), &targets[1].2), ("Streamed renamed", &Some(attached.into())), "append {append}");
+        assert_eq!(saved.get_object(embedded).unwrap().as_stream().unwrap().content, b"attached", "append {append}");
     }
 }
 
