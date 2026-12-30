@@ -175,7 +175,7 @@ impl Viewer {
         {
             return 0;
         }
-        self.shown_percent(page)
+        (self.scale_for_target(page, self.viewport) * 100.0).round() as i64
     }
 
     fn docked_widths_bits(&self, cx: &App) -> (u32, u32) {

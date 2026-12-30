@@ -3092,13 +3092,6 @@ impl Viewer {
     }
 
     fn zoom_to(&mut self, zoom: Zoom, focus: (f64, f64)) {
-        self.editor.note_tooltip.dismiss_on_viewport_change();
-        if matches!(
-            self.editor.feedback_state().map(|n| n.key()),
-            Some("zoom.memoryLimited" | "errors.file.renderFailedDescription")
-        ) {
-            self.editor.feedback_key("");
-        }
         self.gesture = None;
         self.zoom_settles = None;
         self.apply_zoom(zoom, focus);
@@ -3106,6 +3099,13 @@ impl Viewer {
     }
 
     fn apply_zoom(&mut self, zoom: Zoom, focus: (f64, f64)) {
+        self.editor.note_tooltip.dismiss_on_viewport_change();
+        if matches!(
+            self.editor.feedback_state().map(|n| n.key()),
+            Some("zoom.memoryLimited" | "errors.file.renderFailedDescription")
+        ) {
+            self.editor.feedback_key("");
+        }
         match (zoom, self.geometry.clone()) {
             (Zoom::Manual(_), Some(current)) => {
                 let before = self.held_before(focus);
@@ -3608,16 +3608,15 @@ impl Viewer {
     }
 
     fn cancel_pending_zoom_for_scroll(&mut self) {
-        if self.zoom_hold_before().is_some()
-            && !(self.zoom_settles.is_none()
-                && self
-                    .geometry
-                    .as_ref()
-                    .zip(self.document.as_ref())
-                    .is_some_and(|(g, d)| {
-                        let k = self.current_visible_keys(g);
-                        !k.is_empty() && d.tiles.all_ready(&k)
-                    }))
+        if self.gesture.is_some() {
+            // A pan starts at the scale already under the fingers.
+            self.clear_page_turn_hold();
+        } else if self.zoom_hold_before().is_some()
+            && !self
+                .geometry
+                .as_ref()
+                .zip(self.document.as_ref())
+                .is_some_and(|(g, d)| d.tiles.all_ready(&self.current_visible_keys(g)))
         {
             self.restore_zoom_hold(false, None);
         }
@@ -3784,10 +3783,11 @@ impl Viewer {
             geometry.scale_for_page(anchor.page, fallback)
         });
         let next = layout::clamp_manual_zoom(base_scale * factor);
-        self.editor.note_tooltip.dismiss_on_viewport_change();
-
         crate::ui::dismiss_active_tooltips(cx);
         if !grace.is_zero() {
+            if self.page_turn_hold.is_some() && self.zoom_hold_before().is_none() {
+                self.clear_page_turn_hold();
+            }
             let sample = self.gesture.take().and_then(|g| g.sample);
             self.zoom_settles = Some(cx.background_executor().now() + grace);
             let wait = cx.background_executor().timer(grace);
@@ -4283,7 +4283,13 @@ impl Viewer {
             let (row, rows) = self.row_position(&geometry);
             (row * viewport.1 / 2.0, rows * viewport.1 / 2.0)
         };
-        self.quiet.observe(now, top, height, viewport.1, driven);
+        self.quiet.observe(
+            now,
+            top,
+            height,
+            viewport.1,
+            driven && self.gesture.is_none(),
+        );
         // As on a scroll: in a fast run the old page would look frozen.
         if !self.continuous && self.quiet.fast {
             self.clear_page_turn_hold();
@@ -4304,25 +4310,31 @@ impl Viewer {
             // Finish one whole view before sampling again. A pause supersedes
             // unfinished work immediately with the exact final view.
             let mut sample = self.gesture.as_mut().and_then(|g| g.sample.take());
-            if self
-                .document
-                .as_ref()
-                .is_some_and(|d| d.tiles.viewport_ready())
+            if sample.is_some()
+                && self
+                    .document
+                    .as_ref()
+                    .is_some_and(|d| !d.tiles.held_deferred() && d.tiles.viewport_ready())
                 && let Some((before, pages)) = sample.take()
                 && let Zoom::Manual(scale) = before.zoom
-                && let Some(hold) = &self.page_turn_hold
                 && self.same_surface(&before)
             {
                 let target = self.scale(viewport);
-                if (scale / target).ln().abs() < (f64::from(hold.frame.zoom) / target).ln().abs()
-                    && scale != target
+                let distance = |zoom: f64| (zoom / target).ln().abs();
+                if scale != target
+                    && self
+                        .page_turn_hold
+                        .as_ref()
+                        .is_none_or(|hold| distance(scale) < distance(f64::from(hold.frame.zoom)))
                 {
-                    self.frame(&pages, bounds, scale_factor, now, cx);
-                    let places = self.placements(&pages, scale_factor);
-                    if let Some(frame) = &mut self.last_complete_frame {
-                        frame.zoom = scale as f32;
-                        frame.places = places;
-                        self.hold_picture(HoldKind::Zoom(before));
+                    let sharp = self.frame(&pages, bounds, scale_factor, now, cx);
+                    if !sharp.waiting && self.page_turn_hold.is_none() {
+                        let places = self.placements(&pages, scale_factor);
+                        if let Some(frame) = &mut self.last_complete_frame {
+                            frame.zoom = scale as f32;
+                            frame.places = places;
+                            self.hold_picture(HoldKind::Zoom(before));
+                        }
                     }
                 }
             }
@@ -5565,17 +5577,11 @@ impl Viewer {
             .page_turn_hold
             .as_ref()
             .is_some_and(|hold| hold.pressed);
-        let live = self.gesture.is_some()
-            && !all_complete
-            && !cannot_draw
-            && !pressed
-            && self
-                .page_turn_hold
-                .as_ref()
-                .is_none_or(|h| h.zoom_before().is_some());
+        let live = self.gesture.is_some() && !all_complete && !cannot_draw && !pressed;
         let holding =
             !live && self.page_turn_hold.is_some() && !cannot_draw && !(all_complete && !pressed);
-        let suppress_missing = self.update_quiet(frame.waiting, holding, now);
+        let suppress_missing =
+            self.gesture.is_none() && self.update_quiet(frame.waiting, holding, now);
         if !holding {
             let bare = page_plans.iter().zip(&summaries);
             let bare = bare
@@ -6305,33 +6311,10 @@ impl Viewer {
         Self::format_zoom_pct(strings, self.zoom_percent())
     }
 
+    /// The zoom in whole percent, a half rounded up, as every surface shows it. It is the zoom the
+    /// reader asked for, also while the sharp picture of the zoom before is still on screen.
     fn zoom_percent(&self) -> i64 {
-        self.shown_percent(self.page)
-    }
-
-    fn shown_percent(&self, page: usize) -> i64 {
-        let scale = self
-            .page_turn_hold
-            .as_ref()
-            .filter(|hold| {
-                (self.gesture.is_none() || hold.zoom_before().is_none())
-                    && (hold.pressed
-                        || !self
-                            .geometry
-                            .as_ref()
-                            .zip(self.document.as_ref())
-                            .is_some_and(|(g, d)| {
-                                let keys = self.current_visible_keys(g);
-                                !keys.is_empty()
-                                    && !d.tiles.held_deferred()
-                                    && d.tiles.all_ready(&keys)
-                            }))
-            })
-            .map_or_else(
-                || self.scale_for_target(page, self.viewport),
-                |hold| f64::from(hold.frame.zoom),
-            );
-        (scale * 100.).round() as i64
+        (self.scale(self.viewport) * 100.0).round() as i64
     }
 }
 
@@ -10823,14 +10806,13 @@ mod tests {
         let (holding, frame) = zoom(1.2, Duration::ZERO, cx);
         assert!(holding, "zoom hold stays sharp past 2 seconds");
         assert_eq!(frame, old);
-        assert_eq!(cx.read(|cx| view.read(cx).zoom_label()), "100%");
+        assert_eq!(cx.read(|cx| view.read(cx).zoom_label()), "144%");
         cx.update(|window, cx| {
             view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
             window.draw(cx).clear(cx);
         });
         assert!(cx.read(|cx| view.read(cx).page_turn_hold.is_none()));
 
-        assert_eq!(cx.read(|cx| view.read(cx).zoom_label()), "144%");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -10905,7 +10887,7 @@ mod tests {
             viewer.zoom_to(Zoom::Manual(2.0), viewer.centre());
             let during = viewer.prepare(bounds, 2.0, false, cx);
             assert_eq!(shown(&during), old_1x);
-            assert_eq!(viewer.zoom_label(), "100%");
+            assert_eq!(viewer.zoom_label(), "200%");
             assert!(viewer.restore_zoom_hold(false, None));
             assert_eq!(viewer.zoom, Zoom::Manual(1.0));
             assert!(viewer.page_turn_hold.is_none());
@@ -11319,12 +11301,12 @@ mod tests {
         for (button, steps) in [(5, 6), (3, 9)] {
             let at = still[button].center();
             for step in 0..steps {
-                let before = cx.read(|cx| view.read(cx).scale(view.read(cx).viewport));
+                let before = cx.read(|cx| view.read(cx).zoom_percent());
                 cx.simulate_click(at, gpui::Modifiers::default());
                 assert_eq!(places(cx), still, "button {button}, click {step}");
-                let after = cx.read(|cx| view.read(cx).scale(view.read(cx).viewport));
+                let after = cx.read(|cx| view.read(cx).zoom_percent());
                 assert_eq!(after > before, button == 5, "button {button}, click {step}");
-                assert!(after != before && (waits(cx) || (after - 1.).abs() < 1e-6));
+                assert!(after != before && (waits(cx) || after == 100));
             }
         }
         // A pinch, up to numbers with one digit more.
@@ -12067,72 +12049,77 @@ mod tests {
     }
 
     #[gpui::test]
-    fn dot564_3_zoom_begun_during_page_turn_stays_sharp_only_after_turn_deadline(
+    fn a_zoom_during_a_page_turn_uses_only_the_destination_as_a_pinch_preview(
         cx: &mut gpui::TestAppContext,
     ) {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
-        let (_dir, view, cx) = tab::tests::editable_tab("dot564-zoom-during-turn", cx);
-        view.update(cx, |viewer, _| {
-            repeat_page(viewer, 3);
-            viewer.continuous = false;
-        });
+        for grace in [Duration::ZERO, ZOOM_GRACE] {
+            let (_dir, view, cx) = tab::tests::editable_tab("dot564-zoom-during-turn", cx);
+            view.update(cx, |viewer, _| {
+                repeat_page(viewer, 3);
+                viewer.continuous = false;
+            });
 
-        let mut generation = 1;
-        // 1. Cache a lower-scale (0.5x) complete raster for page 2.
-        view.update(cx, |viewer, cx| {
-            viewer.zoom = Zoom::Manual(0.5);
-            viewer.jump(2);
-            viewer.prepare(bounds, 2.0, false, cx);
-            deliver_tiles(viewer, &mut generation);
-            let f = viewer.prepare(bounds, 2.0, false, cx);
-            let ks: Vec<_> = f.images.iter().filter_map(|(_, _, k)| k.clone()).collect();
-            let _ = viewer.retire_painted_tiles(&ks, cx);
+            let mut generation = 1;
+            // 1. Cache a lower-scale (0.5x) complete raster for page 2.
+            view.update(cx, |viewer, cx| {
+                viewer.zoom = Zoom::Manual(0.5);
+                viewer.jump(2);
+                viewer.prepare(bounds, 2.0, false, cx);
+                deliver_tiles(viewer, &mut generation);
+                let f = viewer.prepare(bounds, 2.0, false, cx);
+                let ks: Vec<_> = f.images.iter().filter_map(|(_, _, k)| k.clone()).collect();
+                let _ = viewer.retire_painted_tiles(&ks, cx);
 
-            // 2. Settle page 1 at 1.0x so page 1 can be held during a turn.
-            viewer.zoom = Zoom::Manual(1.0);
-            viewer.jump(1);
-            viewer.prepare(bounds, 2.0, false, cx);
-            deliver_tiles(viewer, &mut generation);
-            let f1 = viewer.prepare(bounds, 2.0, false, cx);
-            let k1: Vec<_> = f1.images.iter().filter_map(|(_, _, k)| k.clone()).collect();
-            let _ = viewer.retire_painted_tiles(&k1, cx);
+                // 2. Settle page 1 at 1.0x so page 1 can be held during a turn.
+                viewer.zoom = Zoom::Manual(1.0);
+                viewer.jump(1);
+                viewer.prepare(bounds, 2.0, false, cx);
+                deliver_tiles(viewer, &mut generation);
+                let f1 = viewer.prepare(bounds, 2.0, false, cx);
+                let k1: Vec<_> = f1.images.iter().filter_map(|(_, _, k)| k.clone()).collect();
+                let _ = viewer.retire_painted_tiles(&k1, cx);
 
-            // 3. Turn 1 -> 2 (starts bounded 1s Turn hold), then pinch before page 2 arrives.
-            viewer.jump(2);
-            let during_turn = viewer.prepare(bounds, 2.0, false, cx);
-            assert!(viewer.page_turn_hold.is_some());
-            assert!((during_turn.zoom - 1.0).abs() < 1e-4);
-            viewer.zoom_by(2.0, bounds.center(), ZOOM_GRACE, cx);
-            let _ = viewer.prepare(bounds, 2.0, false, cx);
-        });
+                // 3. Turn 1 -> 2 (starts bounded 1s Turn hold), then pinch before page 2 arrives.
+                viewer.jump(2);
+                let during_turn = viewer.prepare(bounds, 2.0, false, cx);
+                assert!(viewer.page_turn_hold.is_some());
+                assert!((during_turn.zoom - 1.0).abs() < 1e-4);
+                viewer.zoom_by(2.0, bounds.center(), grace, cx);
+                let next = viewer.prepare(bounds, 2.0, false, cx);
+                if !grace.is_zero() {
+                    assert_eq!(next.zoom, 2.);
+                    assert!(!next.images.is_empty());
+                    assert!(
+                        next.images
+                            .iter()
+                            .all(|(_, _, k)| k.as_ref().is_some_and(|k| k.page == 2))
+                    );
+                }
+            });
 
-        // 4. Let the 1-second page-turn deadline expire while target 2.0x tiles are NOT ready.
-        cx.executor()
-            .advance_clock(PAGE_TURN_HOLD_LIMIT + Duration::from_millis(50));
-        cx.run_until_parked();
+            // 4. Let the 1-second page-turn deadline expire while target 2.0x tiles are NOT ready.
+            cx.executor()
+                .advance_clock(PAGE_TURN_HOLD_LIMIT + Duration::from_millis(50));
+            cx.run_until_parked();
 
-        view.update(cx, |viewer, cx| {
-            assert!(
-                viewer.page_turn_hold.is_none(),
-                "bounded page-turn hold must expire after 1s"
-            );
-            let after_deadline = viewer.prepare(bounds, 2.0, false, cx);
-            assert!(
-                after_deadline.images.is_empty(),
-                "after turn deadline expires during a zoom, must NOT stretch cached 0.5x raster"
-            );
-            assert!(
-                !after_deadline.shell_labels.is_empty(),
-                "must show neutral loading shell until sharp 2.0x arrives"
-            );
+            view.update(cx, |viewer, cx| {
+                assert!(
+                    viewer.page_turn_hold.is_none(),
+                    "bounded page-turn hold must expire after 1s"
+                );
+                let after_deadline = viewer.prepare(bounds, 2.0, false, cx);
+                assert_eq!(after_deadline.images.is_empty(), grace.is_zero());
+                assert_eq!(after_deadline.shell_labels.is_empty(), !grace.is_zero());
 
-            // 5. Deliver sharp 2.0x tiles -> reveals sharply at exact scale.
-            deliver_tiles(viewer, &mut generation);
-            let sharp = viewer.prepare(bounds, 2.0, false, cx);
-            assert!(!sharp.images.is_empty());
-            assert!(sharp.shell_labels.is_empty());
-            assert!((sharp.zoom - 2.0).abs() < 1e-4);
-        });
+                // 5. Deliver sharp 2.0x tiles -> reveals sharply at exact scale.
+                deliver_tiles(viewer, &mut generation);
+                let sharp = viewer.prepare(bounds, 2.0, false, cx);
+                assert!(!sharp.images.is_empty());
+                assert!(sharp.shell_labels.is_empty());
+                assert!((sharp.zoom - 2.0).abs() < 1e-4);
+            });
+        }
     }
 
     #[gpui::test]
