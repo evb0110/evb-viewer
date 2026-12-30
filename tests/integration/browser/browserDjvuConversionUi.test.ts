@@ -133,7 +133,8 @@ describe('browser document lifecycle UI', () => {
             const { sheets: facing, sizes } = await page.evaluate(
                 () => Reflect.get(window, '__djvuPrint') as { sheets: Array<{ ink: number; image: string }>; sizes: number[][] },
             );
-            expect(sizes).toEqual([[595.28, 841.89]]);
+            // Forced portrait fits this spread to a 12-inch short edge at the Letter ratio.
+            expect(sizes).toEqual([[864, 1118.12]]);
             for (const [index, sheet] of facing.entries()) {
                 writeFileSync(resolve(evidenceDir, `printed-facing-${index + 1}.png`), Buffer.from(sheet.image.split(',')[1]!, 'base64'));
             }
