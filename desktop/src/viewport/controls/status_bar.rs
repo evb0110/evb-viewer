@@ -370,7 +370,13 @@ impl Viewer {
                             .max_w(px(192. * scale))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .truncate()
-                            .child(label),
+                            .child(label)
+                            // The widest text holds the place, so a save moves nothing beside it.
+                            .children(
+                                ["status.saveChanges", "status.savingChanges", "status.saved"]
+                                    .map(|key| strings.text(key).to_owned())
+                                    .map(|text| div().invisible().h_0().child(text)),
+                            ),
                     )
                 });
             if actionable {

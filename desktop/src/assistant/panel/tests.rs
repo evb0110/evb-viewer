@@ -3099,7 +3099,12 @@ fn choose_inline_from_legacy_profile_with_same_names_and_persist_across_restart(
                     Ok(g.as_ref().unwrap().url())
                 }),
             });
-            cx.global_mut::<Assistant>().chats = Some(Chats::new(scopes, env, send));
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.chats = Some(Chats::new(scopes, env, send));
+            for id in ["codex_b", "claude_b"] {
+                let found = runtime::Catalog::Ready(Vec::new());
+                assistant.catalogs.insert(id.into(), found);
+            }
             w.draw(cx).clear(cx);
         });
         let other = DocumentTab {
@@ -3335,6 +3340,10 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         a.instances = Some(vec![c1.clone(), c2.clone()]);
         a.statuses = statuses.clone();
         a.statuses.get_mut("c1").unwrap().auth = Auth::Endpoint;
+        for id in ["c1", "c2"] {
+            let found = runtime::Catalog::Ready(Vec::new());
+            a.catalogs.insert(id.into(), found);
+        }
         assert!(!providers::clear_label(&c1, &pool, &a.statuses, true).contains("a@example.test"));
         w.draw(cx).clear(cx);
         let nodes = crate::ui::a11y_nodes(w);
@@ -3376,7 +3385,13 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         let viewer = host.read(cx).viewer.clone();
         set_open(&owner, Some(&viewer), true, w, cx);
         w.draw(cx).clear(cx);
-        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].is_focused(w));
+        let hinted = cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].clone();
+        assert!(!hinted.is_focused(w), "not found yet");
+        let found = runtime::Catalog::Ready(Vec::new());
+        let catalogs = &mut cx.global_mut::<Assistant>().catalogs;
+        catalogs.insert("cl1".into(), found);
+        w.draw(cx).clear(cx);
+        assert!(hinted.is_focused(w));
     });
     assert!(visual.debug_bounds("assistant-choose-c1").is_some());
     visual.simulate_keystrokes("enter");

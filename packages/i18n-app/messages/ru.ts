@@ -200,6 +200,7 @@ export default {
         statusAuthenticated: 'Авторизован',
         statusAuthenticatedWith: 'Авторизован · {method}',
         statusAvailable: 'Доступен',
+        statusUnchecked: 'Ещё не проверено',
         authCustomEndpoint: 'Пользовательский API',
         addProvider: 'Добавить провайдера',
         addProviderDescription: 'Добавьте аккаунт или настройте отдельный экземпляр Codex или Claude.',

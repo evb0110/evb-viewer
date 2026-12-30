@@ -317,14 +317,12 @@ fn banner_button(
     icon: AnyElement,
     focus: Option<FocusHandle>,
     bordered: bool,
+    blocked: bool,
     theme: Theme,
     act: impl Fn(&mut Window, &mut App) + Clone + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let key_act = act.clone();
-    let accessible = match &detail {
-        Some((_, d)) => format!("{label} · {d}"),
-        None => label.clone(),
-    };
+    let accessible = tooltip.clone().unwrap_or_else(|| label.clone());
     let text_el: AnyElement = match detail {
         Some((detail_sel, detail_text)) => div()
             .flex()
@@ -354,8 +352,6 @@ fn banner_button(
         .when_some(tooltip, |el, tip| {
             el.app_tooltip(SharedString::from(tip), "")
         })
-        .when_some(focus, |el, fh| el.track_focus(&fh))
-        .keyboard_control(theme)
         .min_w_0()
         .max_w_full()
         .flex()
@@ -376,15 +372,23 @@ fn banner_button(
             },
         ))
         .text_color(theme.text)
-        .control_states(theme.raised, false)
-        .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                && !event.keystroke.modifiers.modified()
-            {
-                key_act(window, cx);
-                cx.stop_propagation();
-            }
+        .when(blocked, |el| {
+            el.opacity(tokens::OPACITY_DISABLED)
+                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+        })
+        .when(!blocked, |el| {
+            el.when_some(focus, |el, fh| el.track_focus(&fh))
+                .keyboard_control(theme)
+                .control_states(theme.raised, false)
+                .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        && !event.keystroke.modifiers.modified()
+                    {
+                        key_act(window, cx);
+                        cx.stop_propagation();
+                    }
+                })
         })
         .child(div().flex_none().child(icon))
         .child(text_el)
@@ -514,10 +518,16 @@ pub(super) fn render_provider_banner(
                     primary = format!("{primary} · {endpoint}");
                     detail = Some(inst.id.clone());
                 }
-                let full = match &detail {
+                let mut full = match &detail {
                     Some(d) => format!("{primary} · {d}"),
                     None => primary.clone(),
                 };
+                let found = assistant.is_found(inst);
+                if !found {
+                    let missing = assistant.is_checked(inst);
+                    let why = ["assistant.stateChecking", "assistant.statusNotFound"];
+                    full = format!("{full} · {}", text(cx, why[usize::from(missing)]));
+                }
                 row.child(banner_button(
                     cx,
                     format!("assistant-choose-{}", inst.id),
@@ -527,6 +537,7 @@ pub(super) fn render_provider_banner(
                     icon,
                     focuses.get(&inst.id).cloned(),
                     true,
+                    !found,
                     theme,
                     move |window, cx| choose_inline(&own, id.clone(), window, cx),
                 ))
@@ -743,6 +754,7 @@ pub(super) fn render_provider_banner(
                                 icon("ph:arrows-clockwise"),
                                 None,
                                 false,
+                                false,
                                 theme,
                                 move |_, cx| refresh_status(&refresh_owner, cx),
                             ))
@@ -756,6 +768,7 @@ pub(super) fn render_provider_banner(
                                 None,
                                 icon("ph:gear"),
                                 None,
+                                false,
                                 false,
                                 theme,
                                 open_assistant_settings,
