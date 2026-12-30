@@ -160,7 +160,7 @@ fn shown(cx: &mut VisualTestContext, id: &'static str) -> bool {
 
 fn click(cx: &mut VisualTestContext, id: &'static str) {
     if matches!(id, "scan-cleanup" | "scan-stoprun") {
-        cx.executor().advance_clock(foot::ACTION_SETTLES);
+        cx.executor().advance_clock(foot::CLEAN_UP_SETTLES);
     }
     let at = cx
         .debug_bounds(id)
@@ -2196,22 +2196,27 @@ fn narrow_toolbar_keeps_errors_announced_and_actions_reachable(cx: &mut TestAppC
 }
 
 /// Clean up and Stop share one place, and a system may count clicks there as one long sequence.
-/// Only a press right after the change is left over from the click before.
+/// Stop answers all but the second half of a double-click; Clean up waits for a pause.
 #[gpui::test]
 fn stop_and_clean_up_answer_a_run_of_clicks_in_one_place(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("foot-run-of-clicks", PAGES, cx);
     check(&view, cx, 2);
     editable(&view, cx);
     let position = cx.debug_bounds("scan-cleanup").unwrap().center();
+    let hammering = [
+        350, 300, 550, 400, 500, 300, 450, 550, 350, 550, 300, 500, 550,
+    ];
     let presses = [
         (0, true, "Clean up starts"),
         (300, true, "the second half of a double-click does not stop"),
-        (300, false, "the next press stops"),
-        (300, false, "a further press on Stop does not start again"),
-        (550, true, "a later press on Clean up starts"),
+    ]
+    .into_iter()
+    .chain(hammering.map(|after| (after, false, "hammering stops and never starts again")))
+    .chain([
+        (800, true, "a press after a pause starts"),
         (550, false, "a later press on Stop stops"),
-    ];
-    for (index, (after, runs, what)) in presses.into_iter().enumerate() {
+    ]);
+    for (index, (after, runs, what)) in presses.enumerate() {
         cx.executor().advance_clock(Duration::from_millis(after));
         cx.simulate_event(gpui::MouseDownEvent {
             button: MouseButton::Left,

@@ -363,7 +363,8 @@ pub(super) struct Workspace {
     pub(in crate::viewport) rail: ScanRail,
     /// Per-width/language/font text shaping and page-walk summary caches for the single top row.
     toolbar_cache: foot::ToolbarCache,
-    /// Whether the toolbar shows Stop in place of Clean up, and since when.
+    /// Whether the toolbar shows Stop in place of Clean up, and since when, or since the last
+    /// press that Clean up ignored.
     action_shown: (bool, Option<std::time::Instant>),
     /// Focus handles owned by this pane's toolbar controls across wide <-> compact transitions.
     toolbar_focus: Option<foot::ToolbarFocus>,

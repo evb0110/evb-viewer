@@ -33,10 +33,13 @@ use gpui::{
 
 use std::{sync::Arc, time::Duration};
 
-/// Clean up and Stop share one place. A press this soon after one became the other is the rest of
-/// the click before: longer than the second half of a double-click takes, shorter than a reader
-/// needs to see the change and press again. The system's own double-click time may be far longer.
-pub(super) const ACTION_SETTLES: Duration = Duration::from_millis(400);
+/// Clean up and Stop share one place, so a press soon after one became the other may be left over
+/// from before. The system's own double-click time may be far longer than either of these.
+///
+/// Stop waits only for the second half of a double-click on Clean up.
+const STOP_SETTLES: Duration = Duration::from_millis(400);
+/// Clean up waits for a pause in the presses, so that hammering Stop never starts a run again.
+pub(super) const CLEAN_UP_SETTLES: Duration = Duration::from_millis(700);
 
 /// What the primary button cleans: every included page, or the included pages chosen in the rail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1027,11 +1030,20 @@ impl Viewer {
     }
 
     /// Whether a press is meant for the action now shown, not for the one before it.
-    fn scan_action_meant(&self, event: &ClickEvent, cx: &App) -> bool {
-        matches!(event, ClickEvent::Keyboard(_))
-            || self.scan.action_shown.1.is_none_or(|since| {
-                cx.background_executor().now().duration_since(since) >= ACTION_SETTLES
-            })
+    fn scan_action_meant(&mut self, event: &ClickEvent, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        let (running, since) = &mut self.scan.action_shown;
+        let settles = if *running {
+            STOP_SETTLES
+        } else {
+            CLEAN_UP_SETTLES
+        };
+        let meant = matches!(event, ClickEvent::Keyboard(_))
+            || since.is_none_or(|since| now.duration_since(since) >= settles);
+        if !meant && !*running {
+            *since = Some(now);
+        }
+        meant
     }
 
     /// The pressed control is gone once the cleanup starts or ends, so the workspace takes the
