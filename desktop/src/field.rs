@@ -1977,6 +1977,11 @@ impl Field {
         )
     }
 
+    pub(crate) fn wrapped_lines(&mut self, window: &mut Window) -> usize {
+        self.current_layout(window)
+            .map_or(1, |layout| layout.lines.len())
+    }
+
     /// The layout of the current text. An input method asks for bounds right
     /// after a preedit change, before the next frame lays it out.
     fn current_layout(&mut self, window: &mut Window) -> Option<Rc<Layout<Piece>>> {

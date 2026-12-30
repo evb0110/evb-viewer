@@ -14,10 +14,10 @@ use gpui::{
     Size, Window, canvas, container_query, div, point, prelude::*, px, size, svg,
 };
 
-const NOTE_DEFAULT_WIDTH: f32 = 380.0;
-const NOTE_DEFAULT_HEIGHT: f32 = 360.0;
+const NOTE_DEFAULT_WIDTH: f32 = 280.0;
+const NOTE_DEFAULT_HEIGHT: f32 = 140.0;
 const NOTE_MIN_WIDTH: f32 = 260.0;
-const NOTE_MIN_HEIGHT: f32 = 240.0;
+const NOTE_MIN_HEIGHT: f32 = 140.0;
 const NOTE_HEADER_ACTION_SIZE: f32 = 23.0;
 const NOTE_TEXTAREA_FONT_SIZE: f32 = 16.32;
 
@@ -28,10 +28,15 @@ struct ResizeGrab {
     start_size: Size<Pixels>,
 }
 
+// The page origin changes on every scroll. Only changes to the layout refit a card.
+type PageLayout = (Size<Pixels>, Size<Pixels>, crate::layout::ViewMode);
+
 #[derive(Default)]
 pub(super) struct Position {
     pub(super) anchor: Option<Point<f32>>,
     pub(super) size: Option<Size<Pixels>>,
+    automatic: Option<(PageLayout, Point<Pixels>)>,
+    hovered: bool,
     grab: Option<Point<Pixels>>,
     resize: Option<ResizeGrab>,
 }
@@ -103,35 +108,76 @@ impl Frame {
         )
     }
 
-    fn opening_origin(self, marker: Point<Pixels>) -> Point<Pixels> {
-        let pin_radius = px(tokens::NOTE_ANCHOR_SIZE * 0.5);
+    fn place(
+        self,
+        marker: Point<Pixels>,
+        spread: Bounds<Pixels>,
+        occupied: &[Bounds<Pixels>],
+    ) -> Point<Pixels> {
         let gap = px(12.);
-        let clearance = pin_radius + px(8.);
-        let blocked = Bounds::new(
-            marker - point(clearance, clearance),
-            size(clearance * 2., clearance * 2.),
-        );
-        let side_y = (marker.y - px(28.)).round();
-        let vert_x = (marker.x - self.size.width * 0.5).round();
-        // Place beside the marker in order: right, else left, else below, else above,
-        // clamped inside the pane and never covering the marker.
-        let candidates = [
-            point((marker.x + pin_radius + gap).ceil(), side_y),
-            point(
-                (marker.x - pin_radius - gap - self.size.width).floor(),
-                side_y,
-            ),
-            point(vert_x, (marker.y + pin_radius + gap).ceil()),
-            point(
-                vert_x,
-                (marker.y - pin_radius - gap - self.size.height).floor(),
-            ),
-        ]
-        .map(|candidate| self.clamp(candidate));
-        candidates
+        let clearance = px(tokens::NOTE_ANCHOR_SIZE * 0.5) + gap;
+        let w = self.size.width;
+        let h = self.size.height;
+        let mut margins = [spread.left() - gap - w, spread.right() + gap];
+        if marker.x > spread.center().x {
+            margins.reverse();
+        }
+        let y = marker.y - px(28.);
+        let mut fallback = None;
+        for (index, x) in margins
             .into_iter()
-            .find(|candidate| !Bounds::new(*candidate, self.size).intersects(&blocked))
-            .unwrap_or(candidates[0])
+            .chain([
+                marker.x + clearance,
+                marker.x - clearance - w,
+                marker.x - w * 0.5,
+            ])
+            .enumerate()
+        {
+            let p = self.clamp(point(x, y));
+            if index < 2 && (p.x - x).abs() > px(1.) {
+                continue;
+            }
+            let beside =
+                p.x >= marker.x + clearance - px(1.) || p.x + w <= marker.x - clearance + px(1.);
+            if !beside && index != 4 {
+                continue;
+            }
+            let starts = if beside {
+                [p.y, p.y]
+            } else {
+                [marker.y + clearance, marker.y - clearance - h]
+            };
+            let mut best = None;
+            for top in starts.into_iter().chain(
+                occupied
+                    .iter()
+                    .flat_map(|b| [b.bottom() + gap, b.top() - gap - h]),
+            ) {
+                let origin = self.clamp(point(p.x, top));
+                if !beside
+                    && origin.y < marker.y + clearance - px(1.)
+                    && origin.y + h > marker.y - clearance + px(1.)
+                {
+                    continue;
+                }
+                if index >= 2 {
+                    fallback.get_or_insert(origin);
+                }
+                let bounds = Bounds::new(origin, self.size);
+                if occupied.iter().all(|b| !b.intersects(&bounds))
+                    && best.is_none_or(|b: Point<Pixels>| (origin.y - y).abs() < (b.y - y).abs())
+                {
+                    if top == p.y {
+                        return origin;
+                    }
+                    best = Some(origin);
+                }
+            }
+            if let Some(origin) = best {
+                return origin;
+            }
+        }
+        fallback.unwrap_or(point(marker.x + clearance, y))
     }
 
     fn anchor(self, origin: Point<Pixels>) -> Point<f32> {
@@ -143,13 +189,11 @@ impl Frame {
     }
 
     fn resolve(self, anchor: Point<f32>) -> Point<Pixels> {
-        self.clamp(
-            self.page.origin
-                + point(
-                    self.page.size.width * anchor.x,
-                    self.page.size.height * anchor.y,
-                ),
-        )
+        self.page.origin
+            + point(
+                (self.page.size.width * anchor.x).round(),
+                (self.page.size.height * anchor.y).round(),
+            )
     }
 }
 
@@ -280,14 +324,23 @@ impl Viewer {
                     }
                     layer = layer.children(viewer.inline_label(window, cx));
                     let active = viewer.editor.active;
-                    for top in [false, true] {
+                    let mut occupied = Vec::new();
+                    let mut raised = None;
+                    for manual in [true, false] {
                         for index in 0..viewer.editor.cards.len() {
                             let d = &viewer.editor.cards[index];
-                            if d.note.sticky_note() && (Some(d.id()) == active) == top {
-                                layer = layer.children(viewer.floating_note(index, cx));
+                            if d.note.sticky_note() && d.window.anchor.is_some() == manual {
+                                let top = Some(d.id()) == active;
+                                let card = viewer.floating_note(index, &mut occupied, window, cx);
+                                if top {
+                                    raised = card;
+                                } else {
+                                    layer = layer.children(card);
+                                }
                             }
                         }
                     }
+                    layer = layer.children(raised);
                     layer.into_any_element()
                 })
             })
@@ -493,7 +546,13 @@ impl Viewer {
         }
     }
 
-    fn floating_note(&mut self, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn floating_note(
+        &mut self,
+        index: usize,
+        occupied: &mut Vec<Bounds<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let note_notice_key = match self
             .editor
             .feedback_state()
@@ -525,21 +584,35 @@ impl Viewer {
         if !page.intersects(&pane) {
             return None;
         }
-        let desired = draft
-            .window
-            .size
-            .unwrap_or(size(px(NOTE_DEFAULT_WIDTH), px(NOTE_DEFAULT_HEIGHT)));
+        let em = f32::from(ui::font_px(cx, NOTE_TEXTAREA_FONT_SIZE));
+        let line = 1.35 * em;
+        let chrome = f32::from(ui::font_px(
+            cx,
+            if note_notice_key.is_some() { 82. } else { 60. },
+        )) + 16.;
         let max_w = (pane.size.width - px(16.)).max(px(1.));
         let max_h = (pane.size.height - px(16.)).max(px(1.));
-        let min_w = px(NOTE_MIN_WIDTH).min(max_w);
-        let min_h = px(NOTE_MIN_HEIGHT).min(max_h);
-        let frame = Frame {
+        let width = draft
+            .window
+            .size
+            .map_or(px(NOTE_DEFAULT_WIDTH), |s| s.width)
+            .min(max_w);
+        let field_w = (width - px(48.)).max(px(1.));
+        let height = draft.window.size.map_or_else(
+            || {
+                draft.field.update(cx, |field, _| {
+                    field.set_paragraph_layout(field_w.into(), em, line);
+                    px((chrome + field.wrapped_lines(window) as f32 * line)
+                        .ceil()
+                        .clamp(NOTE_DEFAULT_HEIGHT, 360.))
+                })
+            },
+            |s| s.height,
+        );
+        let mut frame = Frame {
             page,
             pane,
-            size: size(
-                desired.width.min(max_w).max(min_w).round(),
-                desired.height.min(max_h).max(min_h).round(),
-            ),
+            size: size(width, height.min(max_h)),
         };
         let marker_center = if missing {
             pane.center()
@@ -547,11 +620,45 @@ impl Viewer {
             let [a, _, c, _] = doc.note_marker_corners(&draft.note)?;
             a + (c - a) * 0.5
         };
-        let anchor = *draft
-            .window
-            .anchor
-            .get_or_insert_with(|| frame.anchor(frame.opening_origin(marker_center)));
-        let origin = frame.resolve(anchor);
+        let origin = if let Some(anchor) = draft.window.anchor {
+            frame.resolve(anchor)
+        } else {
+            let key = (page.size, pane.size, self.view_mode);
+            let offset = match draft.window.automatic {
+                Some((layout, offset)) if layout == key => offset,
+                _ => {
+                    let (first, last) = self
+                        .view_mode
+                        .row_bounds(draft.note.page(), doc.pages.len());
+                    let spread = (first..=last)
+                        .filter_map(|n| doc.text.placement(n))
+                        .fold(page, |b, p| b.union(&p.bounds));
+                    let offset = frame.place(marker_center, spread, occupied) - page.origin;
+                    draft.window.automatic = Some((key, offset));
+                    offset
+                }
+            };
+            let origin = page.origin + offset;
+            if origin.x < marker_center.x
+                && marker_center.x < origin.x + width
+                && origin.y < marker_center.y
+            {
+                frame.size.height = frame
+                    .size
+                    .height
+                    .min(marker_center.y - origin.y - px(tokens::NOTE_ANCHOR_SIZE * 0.5 + 8.));
+            }
+            origin
+        };
+        let card_bounds = Bounds::new(origin, frame.size);
+        if !card_bounds.intersects(&pane) {
+            return None;
+        }
+        occupied.push(card_bounds);
+        let focused = draft.field.focus_handle(cx).is_focused(window);
+        let linked = focused
+            || draft.window.hovered
+            || self.editor.note_tooltip.hovered.as_deref() == Some(draft.note.id());
         let offset = origin - pane.origin;
         let moving = draft.window.grab.is_some();
         let resizing = draft.window.resize.is_some();
@@ -589,18 +696,10 @@ impl Viewer {
         let minimize_label = active.strings.text("noteWindow.minimizeNote").to_owned();
         let note_notice = note_notice_key.map(|key| active.strings.text(key).to_owned());
 
-        let field_w = (frame.size.width - px(48.)).max(px(1.));
-        let em = f32::from(ui::font_px(cx, NOTE_TEXTAREA_FONT_SIZE));
-        let line = 1.35 * em;
-        let header_est = f32::from(ui::font_px(cx, 60.));
-        let notice_est = if note_notice.is_some() {
-            f32::from(ui::font_px(cx, 22.))
-        } else {
-            0.0
-        };
-        let raw_field_h = (f32::from(frame.size.height) - header_est - notice_est - 16.).max(line);
-        let snapped_lines = (raw_field_h / line).floor().max(1.0);
-        let field_h = snapped_lines * line;
+        let field_h = ((f32::from(frame.size.height) - chrome) / line)
+            .floor()
+            .max(1.)
+            * line;
         draft.field.update(cx, |field, _| {
             field.set_label_layout(size(field_w, px(field_h)), em, note_theme.text);
         });
@@ -807,7 +906,17 @@ impl Viewer {
             })
             .bg(note_theme.bg)
             .border_1()
-            .border_color(note_theme.border)
+            .border_color(if focused {
+                theme.primary
+            } else {
+                note_theme.border
+            })
+            .on_hover(cx.listener(move |viewer, entered: &bool, _, cx| {
+                if let Some(d) = viewer.editor.cards.iter_mut().find(|d| d.id() == field_id) {
+                    d.window.hovered = *entered;
+                    cx.notify();
+                }
+            }))
             .when(!moving && !resizing, |s| s.occlude())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .child(header)
@@ -827,37 +936,32 @@ impl Viewer {
                 )
             });
 
-        let card_bounds = Bounds {
-            origin,
-            size: frame.size,
-        };
         let pin_size = tokens::NOTE_ANCHOR_SIZE;
         let pin_radius = pin_size * 0.5;
         let (connector, new_pin) = {
             let in_pane = pane.contains(&marker_center);
-            let connector = in_pane
-                .then(|| {
-                    let edge = connector_edge(card_bounds, marker_center);
-                    let dx = f32::from(marker_center.x - edge.x);
-                    let dy = f32::from(marker_center.y - edge.y);
-                    let dist = (dx * dx + dy * dy).sqrt();
-                    // Omit the connector when the note sits right beside its marker.
-                    (dist - pin_radius > 24.0).then(|| {
-                        let target = point(
-                            marker_center.x - px(dx / dist * pin_radius),
-                            marker_center.y - px(dy / dist * pin_radius),
+            let connector = (linked && in_pane).then(|| {
+                let edge = connector_edge(card_bounds, marker_center);
+                let delta = edge - marker_center;
+                let distance = f32::from(delta.x).hypot(f32::from(delta.y));
+                let color = theme.primary;
+                let r = px(pin_radius + 3.);
+                let ring = Bounds::new(marker_center - point(r, r), size(r * 2., r * 2.));
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        if distance > pin_radius + 3. {
+                            let end = marker_center + delta * ((pin_radius + 3.) / distance);
+                            paint_dashed_connector(window, edge, end, color);
+                        }
+                        window.paint_quad(
+                            gpui::outline(ring, color, gpui::BorderStyle::Solid).corner_radii(r),
                         );
-                        canvas(
-                            |_, _, _| {},
-                            move |_, _, window, _| {
-                                paint_dashed_connector(window, edge, target, note_theme.pin_border);
-                            },
-                        )
-                        .absolute()
-                        .inset_0()
-                    })
-                })
-                .flatten();
+                    },
+                )
+                .absolute()
+                .inset_0()
+            });
             let pin = (is_new_sticky && in_pane).then(|| {
                 let pin_offset =
                     marker_center - pane.origin - point(px(pin_radius), px(pin_radius));
@@ -1017,7 +1121,7 @@ mod tests {
             point(px(22.), px(710.)),
             point(px(978.), px(710.)),
         ] {
-            let origin = frame.opening_origin(marker);
+            let origin = frame.place(marker, pane, &[]);
             let card = Bounds::new(origin, frame.size);
             assert!(pane.contains(&origin) && pane.contains(&card.bottom_right()));
             let r = px(tokens::NOTE_ANCHOR_SIZE * 0.5);
@@ -2291,7 +2395,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_origin_places_note_beside_marker_right_left_below_above_and_never_covers_marker() {
+    fn notes_prefer_free_margin_then_paper_without_covering_the_marker() {
         let pane = Bounds::new(point(px(0.), px(80.)), size(px(1200.), px(720.)));
         let frame = Frame {
             page: pane,
@@ -2302,7 +2406,13 @@ mod tests {
 
         // 1. Center marker -> opens immediately to the RIGHT of the marker (never far left).
         let center = point(px(500.), px(350.));
-        let right = frame.opening_origin(center);
+        let page = Bounds::new(point(px(320.), px(80.)), size(px(560.), px(720.)));
+        let first = frame.place(center, page, &[]);
+        assert!(first.x + frame.size.width < page.left());
+        let second = frame.place(center, page, &[Bounds::new(first, frame.size)]);
+        assert_eq!(first.x, second.x);
+        assert!((first.y - second.y).abs() >= frame.size.height);
+        let right = frame.place(center, pane, &[]);
         assert!(
             right.x >= center.x + pin_r && right.x <= center.x + pin_r + px(24.),
             "center marker should open to its right: {right:?}"
@@ -2310,7 +2420,7 @@ mod tests {
 
         // 2. Right-edge marker -> opens to the LEFT of the marker.
         let near_right = point(px(1050.), px(350.));
-        let left = frame.opening_origin(near_right);
+        let left = frame.place(near_right, pane, &[]);
         assert!(
             left.x + frame.size.width <= near_right.x - pin_r,
             "right-edge marker should open to its left: {left:?}"
@@ -2324,7 +2434,7 @@ mod tests {
             size: size(px(NOTE_DEFAULT_WIDTH), px(NOTE_DEFAULT_HEIGHT)),
         };
         let top_mid = point(px(220.), px(140.));
-        let below = narrow_frame.opening_origin(top_mid);
+        let below = narrow_frame.place(top_mid, narrow, &[]);
         assert!(
             below.y >= top_mid.y + pin_r,
             "narrow pane top marker should open below: {below:?}"
@@ -2332,7 +2442,7 @@ mod tests {
 
         // 4. Narrow pane with marker near bottom -> opens ABOVE.
         let bottom_mid = point(px(220.), px(720.));
-        let above = narrow_frame.opening_origin(bottom_mid);
+        let above = narrow_frame.place(bottom_mid, narrow, &[]);
         assert!(
             above.y + narrow_frame.size.height <= bottom_mid.y - pin_r,
             "narrow pane bottom marker should open above: {above:?}"
