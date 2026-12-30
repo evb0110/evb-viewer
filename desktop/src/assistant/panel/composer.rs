@@ -1489,6 +1489,8 @@ pub(super) fn render_composer(
     });
     let composer_card = div()
         .id("assistant-composer")
+        .relative()
+        .child(crate::ui::toast::button_row())
         .debug_selector(|| "assistant-composer".to_owned())
         .aria_label(SharedString::from(placeholder.clone()))
         .flex_none()
