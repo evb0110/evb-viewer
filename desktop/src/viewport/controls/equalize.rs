@@ -1207,15 +1207,22 @@ impl Viewer {
 
         // Running state: progress bar + Cancel button.
         if let State::Running {
-            completed, total, ..
+            stop,
+            completed,
+            total,
         } = &eq.state
         {
+            let stopping = stop.stopped();
             let completed = *completed;
             let total = (*total).max(1);
             let fraction = completed as f32 / total as f32;
-            let progress_label = text(cx, "equalizeSizes.progress")
-                .replace("{completed}", &completed.to_string())
-                .replace("{total}", &total.to_string());
+            let progress_label = if stopping {
+                text(cx, "pageOps.canceling")
+            } else {
+                text(cx, "equalizeSizes.progress")
+                    .replace("{completed}", &completed.to_string())
+                    .replace("{total}", &total.to_string())
+            };
             let cancel_action = {
                 let view = view.clone();
                 move |_: &mut Window, cx: &mut App| {
@@ -1246,10 +1253,10 @@ impl Viewer {
                                 .value(Some(fraction)),
                         ),
                 )
-                .button(DialogButton::secondary(
-                    text(cx, "common.cancel"),
-                    cancel_action,
-                ))
+                .button(
+                    DialogButton::secondary(text(cx, "common.cancel"), cancel_action)
+                        .disabled(stopping),
+                )
                 .into_any_element();
         }
 

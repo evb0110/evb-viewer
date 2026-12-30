@@ -161,6 +161,10 @@ impl PilotEdit {
 }
 
 impl StepTicket {
+    pub fn direction(&self) -> Direction {
+        self.direction
+    }
+
     /// Why a step cannot run now; it can be tried again.
     pub fn busy() -> Error {
         busy()

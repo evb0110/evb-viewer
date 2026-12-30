@@ -7,6 +7,7 @@
 use super::{SharedDocument, session};
 use crate::{
     engine::Error,
+    history::ledger::Direction,
     history::pages::PageMap,
     jobs::{Stop, files},
     layout::PageBox,
@@ -339,7 +340,7 @@ impl SharedDocument {
                 ticket.run_cancellable(&stop, on_progress)
             })
             .cancellable();
-        self.paging_work = Some(cancel);
+        self.paging_work = Some((cancel, None));
         Ok(cx.spawn(async move |this, cx| {
             let Some(done) = task.await else {
                 return Err(Error::new("cancelled", "Cancelled"));
@@ -441,10 +442,11 @@ impl SharedDocument {
         edits.set_paging(true);
         cx.notify();
         ticket.set_review(self.review.snapshot());
+        let direction = ticket.direction();
         let place = self.work_lane(!self.published_destination);
         let (cancel, task) =
             files::run(place, cx.background_executor(), move || ticket.run()).cancellable();
-        self.paging_work = Some(cancel);
+        self.paging_work = Some((cancel, Some(direction)));
         Ok(cx.spawn(async move |this, cx| {
             let Some(done) = task.await else {
                 return Err(Error::new("cancelled", "Cancelled"));
@@ -455,11 +457,16 @@ impl SharedDocument {
     }
 
     pub fn paging_queued(&self) -> bool {
-        self.paging_work.is_some_and(|c| c.is_queued())
+        self.paging_work.is_some_and(|(c, _)| c.is_queued())
+    }
+
+    /// The Undo or Redo of a page operation that runs.
+    pub fn stepping(&self) -> Option<Direction> {
+        self.paging_work?.1
     }
 
     pub fn cancel_paging(&mut self, cx: &mut Context<Self>) -> bool {
-        let cancelled = self.paging_work.is_some_and(|c| c.cancel());
+        let cancelled = self.paging_work.is_some_and(|(c, _)| c.cancel());
         if cancelled {
             self.paging_work = None;
             self.agent_step = None;
