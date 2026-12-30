@@ -1693,10 +1693,14 @@ fn dragging_the_note_window_keeps_the_page_and_the_annotation_still(cx: &mut gpu
             target == 1,
             "only shown over its own page"
         );
-        assert_eq!(
-            cx.read(|cx| view.read(cx).note_draft(cx)),
-            Some(before.clone())
-        );
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.note_draft(cx).is_none());
+            assert_eq!(
+                viewer.editor.snapshots(cx).collect::<Vec<_>>(),
+                [before.clone()]
+            );
+        });
     }
     let _ = fs::remove_dir_all(dir);
 }
