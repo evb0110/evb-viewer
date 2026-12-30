@@ -488,14 +488,14 @@ impl Viewer {
                     return;
                 }
                 if let Ok(Paged::Done { change, .. }) = &result {
-                    if summary.is_some()
+                    if let Some((key, count)) = summary
                         && shared
                             .read(cx)
                             .edits
                             .as_ref()
                             .is_some_and(|edits| edits.content() == change.after)
                     {
-                        viewer.record_undo_notice(change.after, summary);
+                        viewer.record_undo_notice(change.after, key, Some(count));
                     }
                 } else if viewer.tab.blank_insert == blank {
                     viewer.tab.blank_insert = None;
@@ -2117,7 +2117,7 @@ mod tests {
                 edits.record_rotation_for_test(viewer.pages(), Default::default());
                 let content = edits.content();
                 assert!(viewer.commit_edits(edits, cx));
-                viewer.record_undo_notice(content, Some(("pageOps.rotatedDone", 1)));
+                viewer.record_undo_notice(content, "pageOps.rotatedDone", Some(1));
             })
         });
         let action = |cx: &gpui::App| {

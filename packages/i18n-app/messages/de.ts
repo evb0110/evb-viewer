@@ -2219,6 +2219,9 @@ export default {
         writeNote: 'Notiz schreiben',
         saving: 'Wird gespeichert…',
         deleteNote: 'Notiz löschen',
+        placeholder: 'Notiz schreiben…',
+        emptyHint: 'Leere Notizen werden beim Schließen verworfen.',
+        deleted: 'Notiz gelöscht',
         minimizeNote: 'Notiz minimieren',
     },
     mobile: {
