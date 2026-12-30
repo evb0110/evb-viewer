@@ -2,7 +2,10 @@
 //! one common box, so no page changes its size on screen later. The box slides to the print of each
 //! page. A page whose print does not fit, or is not known, is shown whole inside it.
 use super::*;
-use crate::layout::{Affinity, Rect};
+use crate::{
+    layout::{Affinity, Rect},
+    pilot_edit::kinds::handles::Frame,
+};
 
 /// Pages measured before the book gets its box, spread over all of it.
 const SAMPLE: usize = 16;
@@ -146,7 +149,14 @@ impl Margins {
     }
 
     /// The whole sheet (left, top, width, height) in units of its box on screen, and its scale there.
-    fn sheet(&self, page: usize, full: &PageBox, turned: u16) -> Option<([f64; 4], f64)> {
+    /// The notes and drawings on the page, `beside` which this much paper lies, are marks too.
+    fn sheet(
+        &self,
+        page: usize,
+        full: &PageBox,
+        turned: u16,
+        beside: impl Iterator<Item = [f64; 4]>,
+    ) -> Option<([f64; 4], f64)> {
         let index = page.checked_sub(1)?;
         let crop = self.crop.flatten()?;
         if self.boxes()?.get(index)? == full {
@@ -155,9 +165,10 @@ impl Margins {
         let least = crop.size[0].min(crop.size[1]);
         let [x, y] = crop.size.map(|size| size / least / 2.);
         let whole = ([0.5 - x, 0.5 - y, 0.5 + x, 0.5 + y], least);
-        let around = self.prints[index]
-            .flatten()
-            .and_then(|print| crop.around(print));
+        let around = self.prints[index].flatten().and_then(|[print, marks]| {
+            let nearer = |a: [f64; 4], b: [f64; 4]| std::array::from_fn(|i| a[i].min(b[i]).max(0.));
+            crop.around([print, beside.fold(marks, nearer)])
+        });
         let (mut shown, scale) = around.map_or(whole, |shown| (shown, 1.));
         for _ in 0..turned / 90 {
             shown = [1. - shown[3], shown[0], 1. - shown[1], shown[2]];
@@ -176,8 +187,14 @@ impl Viewer {
     }
 
     pub(super) fn sheet(&self, page: usize) -> Option<([f64; 4], f64)> {
-        let full = self.pages().get(page.checked_sub(1)?)?;
-        self.margins.sheet(page, full, self.rotation)
+        let document = self.document.as_ref()?;
+        let full = document.pages.get(page.checked_sub(1)?)?;
+        let notes = (document.edits.iter()).flat_map(|edits| edits.on_page(page as u32 - 1));
+        let beside = notes.filter_map(|note| {
+            let r = Frame::of(note, *full)?.visible();
+            Some([r.left, r.top, 1. - r.left - r.width, 1. - r.top - r.height])
+        });
+        self.margins.sheet(page, full, self.rotation, beside)
     }
 
     /// Where the whole sheet of `page` lies, if its box on screen is `shown`.
@@ -283,7 +300,14 @@ mod tests {
                 let shown = viewer.sheet(page).map_or([0., 0., 1., 1.], |sheet| sheet.0);
                 assert!(shown[0] + left * shown[2] >= 0., "page {page}");
             }
-            assert!(viewer.sheet(25).unwrap().1 < 1.);
+            assert!(viewer.sheet(25).unwrap().1 < 1. && viewer.sheet(22).unwrap().1 == 1.);
+            let edits = viewer.document.as_mut().unwrap().edits.as_mut().unwrap();
+            let position = json!({"left": 0.9, "top": 0.5, "width": 0.05, "height": 0.05});
+            let note = json!({"position": position, "contents": "Just written"});
+            edits
+                .create(crate::history::annotations::Kind::Note, 21, note)
+                .unwrap();
+            assert!(viewer.sheet(22).unwrap().1 < 1.);
             viewer.restore_anchor(&viewer.live_anchor());
             let geometry = viewer.geometry.clone().unwrap();
             let place =
