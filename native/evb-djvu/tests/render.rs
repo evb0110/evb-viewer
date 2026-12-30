@@ -1,4 +1,6 @@
-use evb_djvu::{render, Document, Error, Mode, PixelFormat, Rectangle, RenderOptions};
+use evb_djvu::{
+    render, render_cancellable, Document, Error, Mode, PixelFormat, Rectangle, RenderOptions,
+};
 
 const LAYERED: &[u8] = include_bytes!("../../../tests/fixtures/djvu/sources/layered.djvu");
 const PHOTO: &[u8] = include_bytes!("../../../tests/fixtures/djvu/sources/photo-art.djvu");
@@ -69,6 +71,37 @@ fn enlarged_rectangles_equal_the_full_page_render() {
             }
         }
     }
+}
+
+#[test]
+fn an_enlarged_rectangle_can_be_stopped_while_its_page_is_decoded() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let mut doc = Document::open(PHOTO).unwrap();
+    let page = doc.page(1, |_| unreachable!()).unwrap();
+    let options = RenderOptions {
+        target_width: Some(1973),
+        target_height: Some(1807),
+        rect: Some(Rectangle {
+            x: 37,
+            y: 29,
+            width: 16,
+            height: 16,
+        }),
+        ..Default::default()
+    };
+    // One band of rows asks a handful of times. The decoder asks far more
+    // often, unless it runs where the question does not reach it.
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let stop = move || count.fetch_add(1, Ordering::Relaxed) >= 12;
+    assert!(matches!(
+        render_cancellable(page, &options, stop),
+        Err(Error::Cancelled)
+    ));
+    assert!(render(page, &options).unwrap().is_some());
 }
 
 #[test]

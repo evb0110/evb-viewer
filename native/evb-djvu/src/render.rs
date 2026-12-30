@@ -1129,6 +1129,14 @@ fn render_inner(
             upright_layer(raster, page.rotation(), cancelled)?
         }
         None if options.rect.is_some() && tw >= w && th >= h && has_windows(page, options.mode) => {
+            // Decodes the layers here, once and where the stop reaches them.
+            let dot = Rectangle {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            };
+            native_window(page, dot, cancelled)?;
             let mut bytes = vec![0; stride * height];
             RgbImage::enlarge_window(
                 (w, h),
