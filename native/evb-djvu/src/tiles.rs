@@ -33,6 +33,8 @@ struct Covering {
     /// Upright position of the raster's first pixel.
     origin: (usize, usize),
     stride: usize,
+    /// The raster is the requested tile, finished.
+    done: bool,
 }
 
 pub struct TileCache {
@@ -154,13 +156,20 @@ impl TileCache {
             raster: source,
             origin,
             stride,
-        }) = self.covering(key, upright, page, check.clone())?
+            done,
+        }) = self.covering(key, upright, rotation == 0, page, check.clone())?
         else {
             return Ok(Tile {
                 bytes: vec![255; width * height * 4],
                 present: false,
             });
         };
+        if done {
+            return Ok(Tile {
+                bytes: Arc::try_unwrap(source).map_or_else(|r| r.bytes.clone(), |r| r.bytes),
+                present: true,
+            });
+        }
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(width * height * 4)
@@ -200,6 +209,7 @@ impl TileCache {
         &mut self,
         key: TileKey,
         upright: Rectangle,
+        as_shown: bool,
         page: impl FnOnce() -> Result<&'p DjVuPage>,
         cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<Option<Covering>> {
@@ -207,6 +217,7 @@ impl TileCache {
             raster,
             origin: (0, 0),
             stride: key.width * 3,
+            done: false,
         };
         if let Some(index) = self.entries.iter().position(|(k, _)| *k == key) {
             let entry = self.entries.remove(index);
@@ -233,7 +244,11 @@ impl TileCache {
         let retain = bytes <= self.budget && !enlarged;
         let options = RenderOptions {
             mode: key.mode,
-            pixel_format: PixelFormat::Rgb,
+            pixel_format: if retain || !as_shown {
+                PixelFormat::Rgb
+            } else {
+                PixelFormat::Rgba
+            },
             target_width: Some(key.width),
             target_height: Some(key.height),
             rect: (!retain).then_some(upright),
@@ -259,6 +274,7 @@ impl TileCache {
                 stride: raster.width * 3,
                 raster,
                 origin: (upright.x, upright.y),
+                done: as_shown,
             }));
         }
         self.entries.push((key, raster.clone()));

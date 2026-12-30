@@ -1129,17 +1129,30 @@ fn render_inner(
             upright_layer(raster, page.rotation(), cancelled)?
         }
         None if options.rect.is_some() && tw >= w && th >= h && has_windows(page, options.mode) => {
-            let read = |x, y, width, height| {
-                let window = Rectangle {
-                    x,
-                    y,
-                    width,
-                    height,
-                };
-                native_window(page, window, cancelled)
-            };
-            let (origin, size) = ((rect.x, rect.y), (width, height));
-            RgbImage::enlarge_window((w, h), (tw, th), origin, size, read)?
+            let mut bytes = vec![0; stride * height];
+            RgbImage::enlarge_window(
+                (w, h),
+                (tw, th),
+                (rect.x, rect.y),
+                width,
+                &mut bytes,
+                stride,
+                |x, y, width, height| {
+                    let window = Rectangle {
+                        x,
+                        y,
+                        width,
+                        height,
+                    };
+                    native_window(page, window, cancelled)
+                },
+                |rgb, out| options.pixel_format.write_row(rgb, out),
+            )?;
+            return Ok(Some(Raster {
+                width,
+                height,
+                bytes,
+            }));
         }
         None => {
             let Some(raster) = native(page, options.mode, cancelled)? else {
