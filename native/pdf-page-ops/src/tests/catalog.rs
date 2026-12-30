@@ -957,7 +957,7 @@ fn applies_labels_and_bookmarks_to_sparse_million_page_tree() {
     set_bookmarks(&mut document, &bookmarks, None).unwrap();
 
     validate_page_labels_document_postconditions(&document, &page_labels).unwrap();
-    validate_bookmarks_document_postconditions(&document, &bookmarks, None).unwrap();
+    validate_bookmarks_document_postconditions(&document, &bookmarks).unwrap();
 
     let outlines_id = catalog(&document)
         .get(b"Outlines")
@@ -2194,11 +2194,6 @@ fn saved_outline_writes_untouched_actions_and_names_back_unchanged() {
         };
         let mut expected = source;
         expected[0].0 = "Fit renamed".to_string();
-        // The renamed item keeps its target, a name stays a name, and a GoTo
-        // action is written as the destination it names. A name defined only
-        // in catalog /Dests is written as a name object, which resolves there.
-        expected[1].1 = Some(Object::Name(b"chapter".to_vec()));
-        expected[2] = ("GoTo".to_string(), expected[2].2.as_ref().map(|action| action.as_dict().unwrap().get(b"D").unwrap().clone()), None);
         assert_eq!(outline_targets(&saved), expected, "append {append}");
     }
 }
@@ -2357,8 +2352,8 @@ fn saved_go_to_r_keeps_an_indirect_file_specification() {
         let outlines_id = document.new_object_id();
         let action = |file: Object| dictionary! {"S" => "GoToR", "F" => file, "D" => vec![0.into(), Object::Name(b"Fit".to_vec())]};
         let remote = document.add_object(dictionary! {"Title" => Object::string_literal("Remote"), "Parent" => outlines_id, "A" => action(filespec_id.into())});
-        let streamed = document.add_object(dictionary! {"Title" => Object::string_literal("Streamed"), "Parent" => outlines_id, "Prev" => remote,
-            "A" => action(dictionary! {"Type" => "Filespec", "F" => Object::string_literal("a.pdf"), "EF" => dictionary! {"F" => embedded}}.into())});
+        let attached = action(dictionary! {"Type" => "Filespec", "F" => Object::string_literal("a.pdf"), "EF" => dictionary! {"F" => embedded}}.into());
+        let streamed = document.add_object(dictionary! {"Title" => Object::string_literal("Streamed"), "Parent" => outlines_id, "Prev" => remote, "A" => attached.clone()});
         document.get_dictionary_mut(remote).unwrap().set("Next", streamed);
         document.set_object(outlines_id, dictionary! {"Type" => "Outlines", "First" => remote, "Last" => streamed, "Count" => 2});
         document.get_dictionary_mut(document.root_id().unwrap()).unwrap().set("Outlines", outlines_id);
@@ -2367,8 +2362,11 @@ fn saved_go_to_r_keeps_an_indirect_file_specification() {
         items[1]["title"] = "Streamed renamed".into();
         let saved = save_outline_entries(&mut document, items, append);
         let targets = outline_targets(&saved);
-        assert_eq!(targets[0].2, Some(Object::Dictionary(action(filespec.clone().into()))), "append {append}");
-        assert_eq!(targets[1].2, None);
+        // The untouched bookmark keeps its reference, the renamed one its action.
+        assert_eq!(targets[0].2, Some(action(filespec_id.into()).into()), "append {append}");
+        assert_eq!(saved.get_dictionary(filespec_id).unwrap(), &filespec, "append {append}");
+        assert_eq!((targets[1].0.as_str(), &targets[1].2), ("Streamed renamed", &Some(attached.into())), "append {append}");
+        assert_eq!(saved.get_object(embedded).unwrap().as_stream().unwrap().content, b"attached", "append {append}");
     }
 }
 
@@ -2837,4 +2835,156 @@ fn reads_opening_page_from_goto_actions_named_dests_and_ignores_non_goto() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("outside valid bounds"));
+}
+
+/// Folded and open branches, a web link, a named target and fields the reader does not know.
+fn create_outline_with_unknown_fields() -> (Document, Vec<ObjectId>) {
+    let (mut document, page_id) = create_test_document();
+    let element = document.add_object(dictionary! {"Type" => "StructElem", "S" => "H1"});
+    let fit = || Object::Array(vec![page_id.into(), Object::Name(b"Fit".to_vec())]);
+    let root = document.new_object_id();
+    let ids = (0..7).map(|_| document.new_object_id()).collect::<Vec<_>>();
+    let link = |uri: &str| dictionary! {"S" => "URI", "URI" => Object::string_literal(uri)};
+    // Title, parent, previous, next, first, last, count, own fields.
+    let items = [
+        ("Folded", root, None, Some(3), Some((1, 2)), Some(-2), dictionary! {"Dest" => fit(), "SE" => element}),
+        ("Same", ids[0], None, Some(2), None, None, dictionary! {"SE" => element}),
+        ("Same", ids[0], Some(1), None, None, None, dictionary! {"XXNote" => 2}),
+        ("Open", root, Some(0), Some(6), Some((4, 5)), Some(2), dictionary! {"A" => dictionary! {"S" => "GoTo", "D" => fit()}, "XXNote" => 7}),
+        ("Web", ids[3], None, Some(5), None, None, dictionary! {"A" => link("https://example.org/")}),
+        ("Named", ids[3], Some(4), None, None, Some(0), dictionary! {"Dest" => Object::string_literal("chapter"), "F" => 6, "C" => vec![0.5.into()]}),
+        ("Last", root, Some(3), None, None, None, dictionary! {"Dest" => fit(), "C" => vec![0.1234.into(), 0.into(), 1.into()], "F" => 5}),
+    ];
+    for (index, (title, parent, previous, next, children, count, mut item)) in items.into_iter().enumerate() {
+        item.set("Title", Object::string_literal(title));
+        item.set("Parent", parent);
+        for (key, target) in [("Prev", previous), ("Next", next), ("First", children.map(|c| c.0)), ("Last", children.map(|c| c.1))] {
+            if let Some(target) = target {
+                item.set(key, ids[target]);
+            }
+        }
+        if let Some(count) = count {
+            item.set("Count", count);
+        }
+        document.set_object(ids[index], item);
+    }
+    document.set_object(root, dictionary! {"Type" => "Outlines", "First" => ids[0], "Last" => ids[6], "Count" => 5});
+    let catalog = document.get_dictionary_mut(document.root_id().unwrap()).unwrap();
+    catalog.set("Outlines", root);
+    catalog.set("Dests", dictionary! {"chapter" => fit()});
+    (document, ids)
+}
+
+#[test]
+fn renaming_one_bookmark_leaves_every_other_as_it_was() {
+    for append in [false, true] {
+        for (path, renamed) in [(vec![0], 0), (vec![0, 0], 1), (vec![1, 1], 5), (vec![2], 6)] {
+            let (mut document, ids) = create_outline_with_unknown_fields();
+            let mut expected = document.objects.clone();
+            let title = Object::String(encode_pdf_text_string("New name"), StringFormat::Hexadecimal);
+            expected.get_mut(&ids[renamed]).unwrap().as_dict_mut().unwrap().set("Title", title);
+            let mut items = serde_json::to_value(read_pdf_outline(&document, true).unwrap()).unwrap();
+            let item = path[1..].iter().fold(&mut items[path[0]], |item, index: &usize| &mut item["items"][*index]);
+            item["title"] = "New name".into();
+            let saved = save_outline_entries(&mut document, items, append);
+            for (id, object) in &expected {
+                assert_eq!(saved.get_object(*id).unwrap(), object, "append {append}, renamed {path:?}, object {id:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn adding_moving_and_removing_bookmarks_keeps_the_others_folded_and_whole() {
+    for append in [false, true] {
+        let (mut document, ids) = create_outline_with_unknown_fields();
+        let before = document.clone();
+        let mut items = serde_json::to_value(read_pdf_outline(&document, true).unwrap()).unwrap();
+        // A new one inside the folded branch, the web link moved to the front, the last one removed.
+        items[0]["items"].as_array_mut().unwrap().push(serde_json::json!({"title": "Added", "pageIndex": 0, "items": []}));
+        let web = items[1]["items"].as_array_mut().unwrap().remove(0);
+        items.as_array_mut().unwrap().pop();
+        items.as_array_mut().unwrap().insert(0, web);
+        let saved = save_outline_entries(&mut document, items, append);
+        let own = |document: &Document, id| {
+            let mut item = document.get_dictionary(id).unwrap().clone();
+            for key in ["Parent", "Prev", "Next", "First", "Last", "Count"] {
+                item.remove(key.as_bytes());
+            }
+            item
+        };
+        for id in &ids[..6] {
+            assert_eq!(own(&saved, *id), own(&before, *id), "append {append}, object {id:?}");
+        }
+        let count = |id| saved.get_dictionary(id).unwrap().get(b"Count").unwrap().as_i64().unwrap();
+        let root = saved.catalog().unwrap().get(b"Outlines").unwrap().as_reference().unwrap();
+        assert_eq!((count(ids[0]), count(ids[3]), count(root)), (-3, 1, 4), "append {append}");
+        let titles = outline_targets(&saved).into_iter().map(|item| item.0).collect::<Vec<_>>();
+        assert_eq!(titles, ["Web", "Folded", "Open"]);
+    }
+}
+
+/// Renames the last top-level bookmark and checks that the outline reads as requested.
+fn rename_last_bookmark(document: &mut Document, append: bool) -> Document {
+    let mut items = serde_json::to_value(read_pdf_outline(document, true).unwrap()).unwrap();
+    items.as_array_mut().unwrap().last_mut().unwrap()["title"] = "New name".into();
+    let saved = save_outline_entries(document, items.clone(), append);
+    let read = serde_json::to_value(read_pdf_outline(&saved, true).unwrap()).unwrap();
+    for (read, item) in read.as_array().unwrap().iter().zip(items.as_array().unwrap()) {
+        let titles = |item: &serde_json::Value| {
+            let children = item["items"].as_array().unwrap().iter();
+            std::iter::once(item).chain(children).map(|item| item["title"].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(titles(read), titles(item));
+    }
+    assert_eq!(read.as_array().unwrap().len(), items.as_array().unwrap().len());
+    assert_eq!(saved.get_pages().len(), 1);
+    saved
+}
+
+#[test]
+fn a_bookmark_list_cut_short_or_used_twice_still_pairs_with_its_own_objects() {
+    for append in [false, true] {
+        let (mut document, ids) = create_outline_with_unknown_fields();
+        let page_beyond = vec![99.into(), Object::Name(b"Fit".to_vec())];
+        for (item, key, value) in [
+            (0, "Dest", Object::Array(page_beyond)),
+            // The first list ends at a missing object, the second starts at one already used.
+            (2, "Next", Object::Reference((9999, 0))),
+            (3, "First", ids[1].into()),
+            (6, "Next", ids[0].into()),
+        ] {
+            document.get_dictionary_mut(ids[item]).unwrap().set(key, value);
+        }
+        let before = document.clone();
+        let saved = rename_last_bookmark(&mut document, append);
+        for (item, key) in [(0, "Dest"), (0, "SE"), (0, "Count"), (1, "SE"), (2, "XXNote"), (3, "XXNote"), (6, "C")] {
+            let value = |document: &Document| document.get_dictionary(ids[item]).unwrap().get(key.as_bytes()).unwrap().clone();
+            assert_eq!(value(&saved), value(&before), "append {append}, bookmark {item}, {key}");
+        }
+    }
+}
+
+#[test]
+fn an_outline_with_foreign_objects_is_replaced_and_leaves_them_alone() {
+    for append in [false, true] {
+        for foreign in ["root", "page", "reference", "outlines"] {
+            let (mut document, ids) = create_outline_with_unknown_fields();
+            let root = document.catalog().unwrap().get(b"Outlines").unwrap().as_reference().unwrap();
+            let page = document.get_pages()[&1];
+            let target = match foreign {
+                "root" => root,
+                "page" => page,
+                _ => document.add_object(Object::Reference(if foreign == "outlines" { root } else { ids[4] })),
+            };
+            if foreign == "outlines" {
+                document.catalog_mut().unwrap().set("Outlines", target);
+            } else {
+                document.get_dictionary_mut(ids[3]).unwrap().set("First", target);
+            }
+            let page_before = document.get_object(page).unwrap().clone();
+            let saved = rename_last_bookmark(&mut document, append);
+            assert_eq!(saved.get_object(page).unwrap(), &page_before, "append {append}, {foreign}");
+        }
+    }
 }
