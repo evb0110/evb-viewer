@@ -592,6 +592,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         printRunOwner?: IPrintRunOwner,
         pageNumbers?: number[],
         assertBeforeHandoff?: () => Promise<void>,
+        composed = false,
     ) {
         if (printablePdf instanceof Blob && !pageNumbers?.length) {
             const { getBrowserHostPrinter } = await import('@app/platform/browser-api/public');
@@ -614,6 +615,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                 await renderPdfPagesForBrowserPrint(targetDocument, printablePdf, {
                     ...createPrintSignalOptions(renderSignal),
                     ...(pageNumbers ? { pageNumbers } : {}),
+                    ...(composed ? { composed } : {}),
                     onDpiAdjusted: (adjustment) => {
                         if (printRunOwner && !isPrintRunCurrent(printRunOwner)) {
                             return;
@@ -643,6 +645,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         owner = 0,
         printRunOwner?: IPrintRunOwner,
         assertBeforeHandoff?: () => Promise<void>,
+        composed = false,
     ) {
         if (printRunOwner) {
             assertPrintRunCurrent(printRunOwner);
@@ -694,7 +697,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         }
 
         try {
-            await printPdfInHiddenFrame(printablePdf, printTitle, signal, owner, printRunOwner, undefined, assertBeforeHandoff);
+            await printPdfInHiddenFrame(printablePdf, printTitle, signal, owner, printRunOwner, undefined, assertBeforeHandoff, composed);
             return true;
         } catch (error) {
             throwIfPrintAborted(signal);
@@ -979,6 +982,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                             printRunId,
                             printOwner,
                             assertPrintableCurrent,
+                            payload.viewMode !== 'single' || payload.orientation !== 'auto',
                         );
                     } finally {
                         await driverResult.release().catch((error: unknown) => {
@@ -1071,6 +1075,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                         printRunId,
                         printOwner,
                         printableSourceBlob?.assertCurrent,
+                        true,
                     );
                 }
             } finally {

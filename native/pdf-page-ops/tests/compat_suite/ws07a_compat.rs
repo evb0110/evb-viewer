@@ -506,24 +506,24 @@ fn composed_print_isolates_unclosed_q_and_unmatched_q_before_flattening_annotati
     );
 
     // Verify exact projected coordinates of the red annotation [120, 120, 180, 180]
-    // on the 595.28 x 841.89 A4 portrait sheet:
-    // scale = 595.28 / 200 = 2.9764; y_offset = (841.89 - 595.28) / 2 = 123.305
-    // Center of annotation in PDF coords: (150, 150) -> sheet (446.46, 123.305 + 446.46 = 569.765)
-    // In top-down 72-dpi raster coords: x ≈ 446, y ≈ 842 - 570 = 272.
+    // on the 864 x 1118 portrait sheet:
+    // scale = 864 / 200 = 4.32; y_offset = (1118 - 864) / 2 = 127
+    // Center of annotation in PDF coords: (150, 150) -> sheet (648, 127 + 648 = 775)
+    // In top-down 72-dpi raster coords: x = 648, y = 1118 - 775 = 343.
     assert_eq!(
-        unclosed_ppm.pixel(446, 272),
+        unclosed_ppm.pixel(648, 343),
         (255, 0, 0),
         "annotation center must render red at its exact unshifted coordinates"
     );
     // And verify the blue page fill (PDF box [10, 10, 20, 20]) is still blue at its sheet spot:
-    // center (15, 15) -> sheet (44.65, 123.305 + 44.65 = 167.95) -> raster (45, 842 - 168 = 674).
+    // center (15, 15) -> sheet (65, 127 + 65 = 192) -> raster (65, 1118 - 192 = 926).
     assert_eq!(
-        unclosed_ppm.pixel(45, 674),
+        unclosed_ppm.pixel(65, 926),
         (0, 0, 255),
         "page content inside the unclosed q must still render blue"
     );
     // Outside both annotation and blue fill must stay white.
-    assert_eq!(unclosed_ppm.pixel(100, 272), (255, 255, 255));
+    assert_eq!(unclosed_ppm.pixel(100, 343), (255, 255, 255));
 
     for path in [
         control_in,

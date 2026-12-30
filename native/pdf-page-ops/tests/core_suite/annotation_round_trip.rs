@@ -1503,12 +1503,16 @@ fn write_pdf_objects(path: &Path, objects: &[String]) {
 
 /// Ink pixels (any channel below 220) of the first page, rendered by Poppler.
 fn poppler_pixels(pdf: &Path) -> Vec<u8> {
+    poppler_pixels_at(pdf, 72.)
+}
+
+fn poppler_pixels_at(pdf: &Path, dpi: f64) -> Vec<u8> {
     let rendered = Command::new(external_tool::tool_path(
         "PDFTOPPM_PATH",
         "poppler",
         "pdftoppm",
     ))
-    .args(["-r", "72", "-singlefile"])
+    .args(["-r", &dpi.to_string(), "-singlefile"])
     .arg(pdf)
     .output()
     .unwrap();
@@ -1549,7 +1553,9 @@ fn print_draws_square_borders_with_the_width_and_dash_poppler_draws() {
         assert_success(output, "print-layout");
         let poppler = poppler_ink_pixels(&source);
         assert_eq!(poppler, expected_ink, "{label} as Poppler draws it");
-        assert_eq!(poppler_ink_pixels(&printed), poppler, "{label} as printed");
+        // The A4 page fills a sheet 864 points wide.
+        let printed = ink_pixels(&poppler_pixels_at(&printed, 72. * 595.28 / 864.));
+        assert_eq!(printed, poppler, "{label} as printed");
     }
 }
 
@@ -1774,7 +1780,11 @@ fn print_underlines_only_the_bottom_edge() {
 }
 
 fn poppler_ink_pixels(pdf: &Path) -> usize {
-    poppler_pixels(pdf)
+    ink_pixels(&poppler_pixels(pdf))
+}
+
+fn ink_pixels(pixels: &[u8]) -> usize {
+    pixels
         .chunks_exact(3)
         .filter(|rgb| rgb.iter().any(|c| *c < 220))
         .count()
