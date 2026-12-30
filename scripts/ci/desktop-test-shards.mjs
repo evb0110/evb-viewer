@@ -32,7 +32,7 @@ const WEIGHTS_MS = Object.freeze({
     [LAYOUT_TESTS[1]]: 79_000,
     [EARLY_START_TESTS[0]]: 60_800,
     [EARLY_START_TESTS[1]]: 55_100,
-    'evb-updater:test:macos_handoff': 3_100,
+    'evb-updater:test:macos_handoff': 3_800,
     'viewport::controls::view::chrome_layout_tests::settled_chrome_controls_fit': 44_800,
     'print::raster::tests::only_a_page_that_would_fill_the_queue_loses_resolution': 27_600,
     'pilot_edit::tests::opening_scan_hash_and_content_check_share_one_large_read': 26_900,
