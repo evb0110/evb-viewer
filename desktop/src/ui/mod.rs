@@ -121,6 +121,15 @@ pub(crate) fn nested_vertical_wheel(
     gpui_base::ScrollBounce::new(id, handle, child).enabled(false)
 }
 
+/// Previously fixed text follows explicit size choices. Windows Automatic keeps its native size.
+pub(crate) fn font_px(cx: &App, size: f32) -> gpui::Pixels {
+    let scale = cx
+        .try_global::<Settings>()
+        .filter(|s| !cfg!(windows) || s.active.scale_id() != "auto")
+        .map_or(1., |s| s.active.scale());
+    px(size * scale)
+}
+
 /// Give a control the hand cursor when it navigates to a destination.
 pub(crate) fn navigation_cursor<E: gpui::Styled>(element: E) -> E {
     element.cursor_pointer()

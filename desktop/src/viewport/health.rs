@@ -311,7 +311,7 @@ impl Viewer {
                 .bg(theme.elevated)
                 .border_1()
                 .border_color(theme.border)
-                .text_sm()
+                .text_size(crate::ui::font_px(cx, crate::ui::tokens::FONT_SIZE_SM))
                 .text_color(theme.strong)
                 .child(message)
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {

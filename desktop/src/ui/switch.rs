@@ -141,7 +141,7 @@ impl RenderOnce for Switch {
         if let Some(label) = self.label {
             copy = copy.child(
                 div()
-                    .text_size(px(font_size))
+                    .text_size(super::font_px(cx, font_size))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if disabled { theme.muted } else { theme.text })
                     .child(label),
@@ -150,7 +150,7 @@ impl RenderOnce for Switch {
         if let Some(description) = self.description {
             copy = copy.child(
                 div()
-                    .text_size(px(FONT_SIZE_XS))
+                    .text_size(super::font_px(cx, FONT_SIZE_XS))
                     .text_color(theme.muted)
                     .child(description),
             );
