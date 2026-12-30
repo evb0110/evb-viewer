@@ -65,13 +65,14 @@ const cpTree = (/** @type {string} */ s, /** @type {string} */ d) => {
     }
 };
 
+const weight = (/** @type {string} */ id) => {
+    const at = id.indexOf('::');
+    return WEIGHTS_MS[id.slice(at + 2)] ?? WEIGHTS_MS[id.slice(0, at)] ?? DEFAULT_TEST_MS;
+};
+
 /** Longest test first, each to the emptiest bucket.
  * @param {readonly string[]} ids @param {Array<{id: string, ms: number, items: string[]}>} buckets */
 function deal(ids, buckets) {
-    const weight = (/** @type {string} */ id) => {
-        const at = id.indexOf('::');
-        return WEIGHTS_MS[id.slice(at + 2)] ?? WEIGHTS_MS[id.slice(0, at)] ?? DEFAULT_TEST_MS;
-    };
     for (const id of [...ids].sort((a, b) => weight(b) - weight(a) || a.localeCompare(b))) {
         const target = buckets.reduce((least, bucket) => (bucket.ms < least.ms ? bucket : least));
         target.ms += weight(id);
@@ -97,7 +98,8 @@ export function planShards(testsByBinary, options = {}) {
     );
     const mainTests = allTests.filter(isMain);
     if (partCount > 0) {
-        first.forEach((b) => (b.ms += Math.min(roundtripWeightMs, Math.floor((mainTests.length * DEFAULT_TEST_MS) / (partCount + 1)))));
+        const share = mainTests.reduce((ms, id) => ms + weight(id), 0) / (partCount + 1);
+        first.forEach((b) => (b.ms += Math.min(roundtripWeightMs, share)));
     }
     deal(mainTests, buckets);
     buckets.forEach((b) => ok(b.items.length > 0, `Planned lane ${b.id} is empty`));
