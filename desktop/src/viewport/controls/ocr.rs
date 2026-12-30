@@ -1332,7 +1332,7 @@ impl Viewer {
     pub(super) fn ocr_overlay(
         &self,
         dialog: &Dialog,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Panel::Ocr(ocr) = &dialog.panel else {
@@ -1341,6 +1341,8 @@ impl Viewer {
         let Some(document) = self.shared() else {
             return div().into_any_element();
         };
+        let status = document.read(cx).ocr.status.clone();
+        let phase = ui::motion::phase("ocr-phase", status.phase(), status, window, cx);
         let document = document.read(cx);
         let active = &cx.global::<Settings>().active;
         let strings = active.strings.clone();
@@ -1393,64 +1395,33 @@ impl Viewer {
         match (&session.status, ocr.page) {
             (Status::Running(_) | Status::Applying, _) => {
                 show_document_subtitle = true;
-                let (line, percent) = session::progress(&session.status, &strings);
-                let progress_caption: AnyElement = match &session.status {
-                    Status::Running(Phase::Processing { done, total }) => {
-                        let template = strings.text("ocr.processingPages");
-                        let processed_str = strings.format_uint(u64::from(*done));
-                        let total_str = strings.format_uint(u64::from(*total));
-                        let min_digits = total_str.chars().count().max(1) as f32;
-                        if let Some((before_p, after_p)) = template.split_once("{processed}")
-                            && let Some((between, after_t)) = after_p.split_once("{total}")
-                        {
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_baseline()
-                                .justify_center()
-                                .text_size(pad(tokens::TEXT_SIZE_KICKER))
-                                .text_color(theme.muted)
-                                .child(before_p.to_owned())
-                                .child(
-                                    div()
-                                        .font_family(tokens::FONT_MONO[0])
-                                        .min_w(pad(min_digits * 8.0))
-                                        .text_right()
-                                        .child(processed_str),
-                                )
-                                .child(between.to_owned())
-                                .child(div().font_family(tokens::FONT_MONO[0]).child(total_str))
-                                .child(after_t.to_owned())
-                                .when_some(session.estimate.left(), |caption, left| {
-                                    let time = crate::jobs::eta::phrase(left, &strings);
-                                    // Beside the panel's label, which a screen reader hears.
-                                    caption.child(
-                                        div()
-                                            .id("ocr-time-left")
-                                            .child(crate::ui::motion::Countdown)
-                                            .debug_selector(|| "ocr-time-left".into())
-                                            .child(format!("\u{a0}· {time}")),
-                                    )
-                                })
-                                .into_any_element()
-                        } else {
-                            div()
-                                .text_size(pad(tokens::TEXT_SIZE_KICKER))
-                                .text_color(theme.muted)
-                                .text_center()
-                                .whitespace_normal()
-                                .child(line.clone())
-                                .into_any_element()
-                        }
-                    }
-                    _ => div()
-                        .text_size(pad(tokens::TEXT_SIZE_KICKER))
-                        .text_color(theme.muted)
-                        .text_center()
-                        .whitespace_normal()
-                        .child(line.clone())
-                        .into_any_element(),
+                let (line, percent) = phase.as_ref().map_or_else(
+                    || (t("ocr.recognizing"), None),
+                    |status| session::progress(status, &strings),
+                );
+                let left = match phase {
+                    Some(Status::Running(Phase::Processing { .. })) => session.estimate.left(),
+                    _ => None,
                 };
+                // Beside the panel's label, which a screen reader hears.
+                let left = left.map(|left| {
+                    let time = crate::jobs::eta::phrase(left, &strings);
+                    div()
+                        .id("ocr-time-left")
+                        .child(crate::ui::motion::Countdown)
+                        .debug_selector(|| "ocr-time-left".into())
+                        .child(format!("\u{a0}· {time}"))
+                });
+                let progress_caption = div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .text_size(pad(tokens::TEXT_SIZE_KICKER))
+                    .text_color(theme.muted)
+                    .text_center()
+                    .whitespace_normal()
+                    .child(line.clone())
+                    .children(left);
                 body = body.child(
                     status::progress(
                         "ocr-progress",
@@ -1477,23 +1448,20 @@ impl Viewer {
                     ButtonKind::Ghost,
                     t("common.hide"),
                 ));
-                if matches!(session.status, Status::Running(_)) {
-                    body = body.child(
-                        div()
-                            .id("ocr-keep-reading")
-                            .debug_selector(|| "ocr-keep-reading".into())
-                            .text_size(pad(tokens::TEXT_SIZE_KICKER))
-                            .text_color(theme.muted)
-                            .text_center()
-                            .whitespace_normal()
-                            .child(t("ocr.keepReading")),
-                    );
-                    footer_buttons.push(
-                        FooterAction::new(Act::Stop, ButtonKind::Ghost, t("scanCleanup.stop"))
-                            .icon("ph:x")
-                            .enabled(session.stoppable()),
-                    );
-                }
+                body = body.child(
+                    div()
+                        .id("ocr-keep-reading")
+                        .debug_selector(|| "ocr-keep-reading".into())
+                        .text_size(pad(tokens::TEXT_SIZE_KICKER))
+                        .text_color(theme.muted)
+                        .text_center()
+                        .whitespace_normal()
+                        .child(t("ocr.keepReading")),
+                );
+                footer_buttons.push(
+                    FooterAction::new(Act::Stop, ButtonKind::Ghost, t("scanCleanup.stop"))
+                        .icon("ph:x"),
+                );
             }
             (
                 Status::Finished(outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. })),
@@ -2340,6 +2308,9 @@ impl Viewer {
             if action.leading {
                 button = button.leading();
             }
+            if act == Act::Stop {
+                button = button.stops();
+            }
             modal = modal.button(button);
         }
         modal.child(body).into_any_element()
@@ -2385,8 +2356,9 @@ impl Viewer {
                     }
                     status => session::progress(status, strings).0,
                 };
-                let title = format!("{} · {line}", text(cx, "ocr.recognizing"));
+                let title = text(cx, "ocr.recognizing");
                 let mut toast = ToastItem::new(id, ToastTone::Info, title)
+                    .phase(session.status.phase(), line)
                     .lifetime(ToastLifetime::Persistent)
                     .dismissible(false)
                     .action(details);

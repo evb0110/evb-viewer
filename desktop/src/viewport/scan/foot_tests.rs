@@ -48,6 +48,10 @@ fn scan(view: &Entity<Viewer>, cx: &mut VisualTestContext, change: impl FnOnce(&
         });
     });
     draw(cx);
+    // Long enough for a phase to be named.
+    cx.executor()
+        .advance_clock(crate::viewport::LOADING_REVEAL_DELAY);
+    draw(cx);
 }
 
 fn basis(generation: u64) -> Basis {
@@ -160,7 +164,8 @@ fn shown(cx: &mut VisualTestContext, id: &'static str) -> bool {
 
 fn click(cx: &mut VisualTestContext, id: &'static str) {
     if matches!(id, "scan-cleanup" | "scan-stoprun") {
-        cx.executor().advance_clock(foot::CLEAN_UP_SETTLES);
+        cx.executor()
+            .advance_clock(crate::ui::stop_place::START_SETTLES);
     }
     let at = cx
         .debug_bounds(id)

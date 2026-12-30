@@ -6957,6 +6957,7 @@ impl Render for Viewer {
             .children(hint)
             .children(page_surface)
             .children(opening_on_modal)
+            .child(crate::ui::stop_place::watch())
             .children(modal)
             .children(self.crop_hint(theme, cx))
             .children(conversion)

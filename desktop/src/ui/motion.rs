@@ -128,6 +128,8 @@ impl gpui::RenderOnce for Countdown {
 #[derive(Default)]
 pub(crate) struct DelayedLoading {
     since: Option<Instant>,
+    /// The executor's clock says the delay is over. Tests move that clock.
+    over: bool,
     _timer: Option<Task<()>>,
     /// The elapsed time a test set. It stands still, so a slow machine cannot run past it.
     #[cfg(test)]
@@ -142,7 +144,9 @@ impl DelayedLoading {
             self.clear();
             return false;
         }
-        let since = *self.since.get_or_insert_with(Instant::now);
+        let now = cx.background_executor().now();
+        let since = *self.since.get_or_insert(now);
+        self.over = now.saturating_duration_since(since) >= LOADING_REVEAL_DELAY;
         if self.is_shown() {
             self._timer = None;
             return true;
@@ -164,7 +168,9 @@ impl DelayedLoading {
             self.clear();
             return false;
         }
-        let since = *self.since.get_or_insert_with(Instant::now);
+        let now = cx.background_executor().now();
+        let since = *self.since.get_or_insert(now);
+        self.over = now.saturating_duration_since(since) >= LOADING_REVEAL_DELAY;
         if self.is_shown() {
             self._timer = None;
             return true;
@@ -200,12 +206,15 @@ impl DelayedLoading {
         if let Some(elapsed) = self.elapsed {
             return elapsed >= LOADING_REVEAL_DELAY;
         }
-        self.since
-            .is_some_and(|since| since.elapsed() >= LOADING_REVEAL_DELAY)
+        self.over
+            || self
+                .since
+                .is_some_and(|since| since.elapsed() >= LOADING_REVEAL_DELAY)
     }
 
     pub(crate) fn clear(&mut self) {
         self.since = None;
+        self.over = false;
         self._timer = None;
         #[cfg(test)]
         {
@@ -219,6 +228,39 @@ impl DelayedLoading {
         self.elapsed = Some(elapsed);
         self._timer = None;
     }
+}
+
+struct Phase<T> {
+    key: &'static str,
+    lasts: DelayedLoading,
+    named: Option<T>,
+}
+
+/// What a running task may say about its phase `key`: it names one only once it has lasted
+/// [`LOADING_REVEAL_DELAY`]. Until then the last one named stays, or none does, and the caller
+/// shows the steady name of the task.
+pub(crate) fn phase<T: Clone + 'static>(
+    id: impl Into<ElementId>,
+    key: &'static str,
+    says: T,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<T> {
+    let state = window.use_keyed_state(id, cx, |_, _| Phase {
+        key,
+        lasts: DelayedLoading::default(),
+        named: None,
+    });
+    state.update(cx, |phase, cx| {
+        if phase.key != key {
+            phase.key = key;
+            phase.lasts.clear();
+        }
+        if phase.lasts.active(true, cx) {
+            phase.named = Some(says);
+        }
+        phase.named.clone()
+    })
 }
 
 /// An icon of the set. The loading circle turns, as Stable's `app-spin`: GPUI moves it in the

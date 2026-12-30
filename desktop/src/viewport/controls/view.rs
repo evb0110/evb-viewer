@@ -4181,7 +4181,7 @@ impl Viewer {
     #[cfg(test)]
     pub(in crate::viewport) fn overlay(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.dialog_overlay(window, cx)
@@ -4190,7 +4190,7 @@ impl Viewer {
 
     pub(in crate::viewport) fn dialog_overlay(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let settings = cx.global::<Settings>();

@@ -3466,19 +3466,21 @@ impl Viewer {
         } else {
             found.is_some_and(|f| f.cancelled)
         };
-        let action_id = if searching {
+        // A search that is over before a reader sees it keeps its button.
+        let cancels = searching && self.search_loading.is_shown();
+        let action_id = if cancels {
             "search-cancel"
         } else {
             "search-run"
         };
         let run_label = strings
-            .text(if searching {
+            .text(if cancels {
                 "common.cancel"
             } else {
                 "search.runSearch"
             })
             .to_owned();
-        let run_hint = if searching {
+        let run_hint = if cancels {
             run_label.clone()
         } else {
             strings.text("search.runSearchHint").to_owned()
@@ -3500,11 +3502,12 @@ impl Viewer {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.chrome)
             .child(run_label)
-            .when(!has_query && !searching, |b| {
+            .children(cancels.then_some(crate::ui::stop_place::StopPlace))
+            .when(!has_query && !cancels, |b| {
                 b.opacity(crate::ui::tokens::OPACITY_DISABLED)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             })
-            .when(has_query || searching, |b| {
+            .when(has_query || cancels, |b| {
                 b.track_focus(&focuses.action)
                     .keyboard_control(theme)
                     .hover(|s| s.opacity(0.9))
@@ -3513,7 +3516,7 @@ impl Viewer {
                             return;
                         };
                         let query = sidebar.query.clone();
-                        if searching {
+                        if cancels {
                             viewer.cancel_search_run(cx);
                         } else if cancelled {
                             let text = sidebar.text.clone();

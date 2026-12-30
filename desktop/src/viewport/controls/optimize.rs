@@ -42,13 +42,7 @@ use gpui::{
     Toggled, Window, div, font, img, prelude::*, px, relative, rgba, svg,
 };
 use serde_json::json;
-use std::{
-    cell::Cell,
-    path::PathBuf,
-    rc::Rc,
-    sync::Arc,
-    time::{Duration, Instant, SystemTime},
-};
+use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::SystemTime};
 
 const DEFAULT_CUSTOM_DPI: u32 = 300;
 const INSPECTOR_LABEL_WIDTH: f32 = 196.0;
@@ -143,7 +137,6 @@ struct Run {
     stop: Stop,
     done: u32,
     total: u32,
-    stage_started: Instant,
 }
 
 impl Run {
@@ -152,7 +145,6 @@ impl Run {
             stop,
             done: 0,
             total: 0,
-            stage_started: Instant::now(),
         }
     }
 
@@ -1272,42 +1264,25 @@ impl Viewer {
             let _ = tx.unbounded_send(Err(Box::new(result)));
         });
         let run = cx.spawn(async move |this, cx| {
-            use futures::{FutureExt, StreamExt};
-            let clock = cx.background_executor().clone();
-            let mut tick = clock.timer(Duration::from_secs(1)).fuse();
-            loop {
-                futures::select! {
-                    () = tick => {
+            use futures::StreamExt;
+            while let Some(event) = rx.next().await {
+                match event {
+                    Ok((done, total)) => {
                         let _ = this.update(cx, |viewer, cx| {
-                            if viewer.controls.parked.optimize.is_none() {
+                            if let Some((_, dialog)) = viewer.optimize_dialog()
+                                && let State::Running(run) = &mut dialog.state
+                            {
+                                (run.done, run.total) = (done, total);
                                 cx.notify();
                             }
                         });
-                        tick = clock.timer(Duration::from_secs(1)).fuse();
                     }
-                    event = rx.next() => match event {
-                        Some(Ok((done, total))) => {
-                            let _ = this.update(cx, |viewer, cx| {
-                                if let Some((_, dialog)) = viewer.optimize_dialog()
-                                    && let State::Running(run) = &mut dialog.state
-                                {
-                                    let previous = run.stage();
-                                    (run.done, run.total) = (done, total);
-                                    if run.stage() != previous {
-                                        run.stage_started = Instant::now();
-                                    }
-                                    cx.notify();
-                                }
-                            });
-                        }
-                        Some(Err(result)) => {
-                            let _ = this.update(cx, |viewer, cx| {
-                                let result = if stop.stopped() { Err(None) } else { *result };
-                                viewer.optimize_ran(result, choice, generation, cx);
-                            });
-                            break;
-                        }
-                        None => break,
+                    Err(result) => {
+                        let _ = this.update(cx, |viewer, cx| {
+                            let result = if stop.stopped() { Err(None) } else { *result };
+                            viewer.optimize_ran(result, choice, generation, cx);
+                        });
+                        break;
                     }
                 }
             }
@@ -1500,16 +1475,9 @@ impl Viewer {
         let (tone, detail, percent, cancel) = match &dialog.state {
             State::Running(run) => {
                 let percent = run.percent();
-                let stopping = run.stop.stopped();
-                let detail = if stopping {
-                    text(cx, "optimizePdf.cancelling")
-                } else {
-                    cx.global::<Settings>()
-                        .active
-                        .strings
-                        .format_percent(percent)
-                };
-                (ToastTone::Info, detail, Some(percent as u8), !stopping)
+                let strings = &cx.global::<Settings>().active.strings;
+                let detail = strings.format_percent(percent);
+                (ToastTone::Info, detail, Some(percent as u8), true)
             }
             State::Ready(..) => (
                 ToastTone::Success,
@@ -1824,7 +1792,7 @@ impl Viewer {
         &self,
         shell: &Dialog,
         dialog: &OptimizeDialog,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
@@ -2091,9 +2059,8 @@ impl Viewer {
             // Running / Saving progress section
             match &dialog.state {
                 State::Running(run) => {
-                    let stopping = run.stop.stopped();
                     let pct = run.percent();
-                    let phase = if stopping {
+                    let phase = if run.stop.stopped() {
                         "optimizePdf.cancelling"
                     } else {
                         match run.stage() {
@@ -2105,19 +2072,10 @@ impl Viewer {
                             Stage::Validating => "optimizePdf.progress.validating",
                         }
                     };
-                    let elapsed = run.stage_started.elapsed().as_secs();
-                    let label = div()
-                        .flex()
-                        .items_center()
-                        .gap(s(tokens::SPACE_3XL))
-                        .child(strings.text(phase).to_owned())
-                        .child(div().font(font(tokens::FONT_MONO[0])).child(format!(
-                            "{}:{:02}",
-                            elapsed / 60,
-                            elapsed % 60
-                        )));
+                    let label = ui::motion::phase("optimize-phase", phase, phase, window, cx)
+                        .map(|phase| strings.text(phase).to_owned());
                     body = body.child(render_progress_section(
-                        label,
+                        div().children(label),
                         strings.format_percent(pct),
                         (run.total > 0).then_some(pct as f32 / 100.0),
                         strings.text("optimizePdf.title").to_owned(),
@@ -2127,13 +2085,7 @@ impl Viewer {
                     let cancel_entity = entity.clone();
                     footer_buttons.push(
                         DialogButton::ghost(
-                            strings
-                                .text(if stopping {
-                                    "optimizePdf.cancelling"
-                                } else {
-                                    "common.cancel"
-                                })
-                                .to_owned(),
+                            strings.text("common.cancel").to_owned(),
                             move |_, cx| {
                                 cancel_entity.update(cx, |viewer, cx| {
                                     if let Some((_, dialog)) = viewer.optimize_dialog() {
@@ -2143,7 +2095,7 @@ impl Viewer {
                                 });
                             },
                         )
-                        .disabled(stopping),
+                        .stops(),
                     );
                     let hide = entity.clone();
                     footer_buttons.push(DialogButton::secondary(
@@ -3879,6 +3831,7 @@ mod tests {
     use super::*;
     use crate::pilot_edit::optimize::{CandidateOutput, Diagnostics};
     use std::path::Path;
+    use std::time::Duration;
 
     fn test_candidate(path: PathBuf, choice: Choice, pages: u32) -> Arc<Candidate> {
         Arc::new(Candidate {

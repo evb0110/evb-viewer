@@ -43,6 +43,23 @@ pub enum Status {
     Finished(Outcome),
 }
 
+impl Status {
+    /// The phase of a run, by the words that name it.
+    pub fn phase(&self) -> &'static str {
+        match self {
+            Self::Running(Phase::Stopping) => "ocr.stopping",
+            Self::Running(Phase::FinishPicture) => "errors.annotation.finishPicture",
+            Self::Running(Phase::Preparing) => "ocr.preparing",
+            Self::Running(Phase::Models(None)) => "ocr.progressStage.modelPrep",
+            Self::Running(Phase::Models(Some(_))) => "ocr.modelDownload.progress",
+            Self::Running(Phase::Processing { .. }) => "ocr.processingPages",
+            Self::Running(Phase::Validating) => "ocr.progressStage.indexing",
+            Self::Applying => "ocr.progressStage.applying",
+            Self::Idle | Self::Finished(_) => "",
+        }
+    }
+}
+
 /// One admitted run: what it was asked for, its own stop and its own ending. Whoever
 /// started it keeps it, so a later run of the document never answers for it.
 pub struct Run {
@@ -308,20 +325,9 @@ pub fn megabytes(bytes: u64, strings: &Strings) -> String {
 
 /// The progress line and percent of a running OCR.
 pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
-    let phase = match status {
-        Status::Running(phase) => phase,
-        Status::Applying => return (strings.text("ocr.progressStage.applying").to_owned(), None),
-        _ => return (String::new(), None),
-    };
-    match phase {
-        Phase::Stopping => (strings.text("ocr.stopping").to_owned(), None),
-        Phase::FinishPicture => (
-            strings.text("errors.annotation.finishPicture").to_owned(),
-            None,
-        ),
-        Phase::Preparing => (strings.text("ocr.preparing").to_owned(), None),
-        Phase::Models(None) => (strings.text("ocr.progressStage.modelPrep").to_owned(), None),
-        Phase::Models(Some(download)) => {
+    match status {
+        Status::Idle | Status::Finished(_) => (String::new(), None),
+        Status::Running(Phase::Models(Some(download))) => {
             let language = registry::model(download.model).map_or_else(
                 || download.model.to_owned(),
                 |m| strings.text(m.name_key).to_owned(),
@@ -360,9 +366,9 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
             };
             (text, Some(percent as f32))
         }
-        Phase::Processing { done, total } => (
+        Status::Running(Phase::Processing { done, total }) => (
             fill(
-                strings.text("ocr.processingPages"),
+                strings.text(status.phase()),
                 &[
                     ("processed", strings.format_uint(u64::from(*done))),
                     ("total", strings.format_uint(u64::from(*total))),
@@ -374,10 +380,10 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
                 (*done as f32 * 100.0 / *total as f32).round()
             }),
         ),
-        Phase::Validating => (
-            strings.text("ocr.progressStage.indexing").to_owned(),
-            Some(100.0),
-        ),
+        Status::Running(Phase::Validating) => {
+            (strings.text(status.phase()).to_owned(), Some(100.0))
+        }
+        _ => (strings.text(status.phase()).to_owned(), None),
     }
 }
 

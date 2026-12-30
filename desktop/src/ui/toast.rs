@@ -166,6 +166,8 @@ pub struct ToastItem {
     pub tone: ToastTone,
     pub title: SharedString,
     pub description: Option<SharedString>,
+    /// The phase of a running task and what it says, after the title once it has lasted.
+    pub phase: Option<(&'static str, SharedString)>,
     /// Technical details revealed by the collapsible Details toggle.
     pub details: Option<SharedString>,
     /// Text copied to the clipboard by the toast's Copy button.
@@ -203,6 +205,7 @@ impl ToastItem {
             tone,
             title: title.into(),
             description: None,
+            phase: None,
             details: None,
             copy_text: None,
             lifetime: match tone {
@@ -260,6 +263,11 @@ impl ToastItem {
             self.description = Some(description);
         }
         self.normalize_details();
+        self
+    }
+
+    pub fn phase(mut self, key: &'static str, says: impl Into<SharedString>) -> Self {
+        self.phase = Some((key, says.into()));
         self
     }
 
@@ -357,6 +365,7 @@ impl ToastItem {
         self.tone.hash(&mut hasher);
         self.title.hash(&mut hasher);
         self.description.hash(&mut hasher);
+        self.phase.hash(&mut hasher);
         self.details.hash(&mut hasher);
         self.copy_text.hash(&mut hasher);
         self.lifetime.hash(&mut hasher);
@@ -1442,6 +1451,10 @@ impl Render for ToastHost {
                         .child(details)
                 });
 
+                let phase = item.phase.clone().and_then(|(key, says)| {
+                    let id = SharedString::from(format!("toast-phase-{id}"));
+                    super::motion::phase(id, key, says, window, cx)
+                });
                 let dismiss_button = item.dismissible.then(|| {
                     let dismiss_id = id.clone();
                     let dismiss_label = labels.dismiss.clone();
@@ -1531,7 +1544,12 @@ impl Render for ToastHost {
                                             .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(popover_fg)
                                             .whitespace_normal()
-                                            .child(item.title.clone()),
+                                            .child(match phase {
+                                                Some(phase) => {
+                                                    format!("{} · {phase}", item.title).into()
+                                                }
+                                                None => item.title.clone(),
+                                            }),
                                     )
                                     .when_some(item.description.clone(), |message, desc| {
                                         message.child(
