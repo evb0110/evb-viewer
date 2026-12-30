@@ -48,7 +48,6 @@ pub fn build_info(binary: &str) -> serde_json::Value {
         "platform":std::env::consts::OS,
         "arch":std::env::consts::ARCH,
         "release":ReleaseTag::this_build().is_some(),
-        "rehearsal":cfg!(feature = "rehearsal-feed"),
         "fixture":cfg!(feature = "fixture"),
         "debug":cfg!(debug_assertions),
         "macTeam":option_env!("EVB_MACOS_DEVELOPER_TEAM_ID").filter(|s| !s.is_empty()),

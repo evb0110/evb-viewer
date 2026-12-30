@@ -46,7 +46,7 @@ const DOWNLOAD_PAUSES: [Duration; 3] = [Duration::from_millis(50); 3];
 const CANCEL_POLL: Duration = Duration::from_millis(100);
 const USER_AGENT: &str = concat!("EVB-Viewer-Next-Updater/", env!("CARGO_PKG_VERSION"));
 
-/// The pinned endpoint set. A rehearsal binary contains no public routes.
+/// The pinned endpoint set.
 #[derive(Clone, Debug)]
 pub(crate) struct Endpoints {
     /// Dedicated Next landing endpoint. No Electron channel parameters.
@@ -67,7 +67,6 @@ pub(crate) struct Endpoints {
 }
 
 impl Endpoints {
-    #[cfg(not(feature = "rehearsal-feed"))]
     pub fn production() -> Self {
         Self {
             landing_native_nightly: "https://evb-viewer.com/api/releases/native-nightly".to_owned(),
@@ -89,7 +88,7 @@ impl Endpoints {
         }
     }
 
-    #[cfg(any(feature = "fixture", feature = "rehearsal-feed"))]
+    #[cfg(feature = "fixture")]
     pub fn loopback(origin: &str) -> Self {
         Self {
             landing_native_nightly: format!("{origin}/landing/api/releases/native-nightly"),
@@ -231,12 +230,10 @@ pub(crate) struct Transport {
 }
 
 impl Transport {
-    #[cfg(not(feature = "rehearsal-feed"))]
     pub fn production() -> Self {
         Self::new(RootCerts::WebPki, ureq::Proxy::try_from_env())
     }
 
-    #[cfg(not(feature = "rehearsal-feed"))]
     pub fn through(proxy: Option<&str>) -> Result<Self, TransportError> {
         let proxy = proxy
             .map(ureq::Proxy::new)
@@ -245,7 +242,7 @@ impl Transport {
         Ok(Self::new(RootCerts::WebPki, proxy))
     }
 
-    #[cfg(any(feature = "fixture", feature = "rehearsal-feed"))]
+    #[cfg(feature = "fixture")]
     pub fn loopback(ca_der: &[u8]) -> Self {
         let certificate = ureq::tls::Certificate::from_der(ca_der).to_owned();
         Self::new(RootCerts::new_with_certs(&[certificate]), None)

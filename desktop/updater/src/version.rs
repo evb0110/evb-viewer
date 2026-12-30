@@ -58,19 +58,6 @@ impl ReleaseTag {
         option_env!("EVB_APP_VERSION").and_then(Self::parse_version)
     }
 
-    /// The series reserved for the private feed: Next `0.0.1-nightly.*` and
-    /// EVB Viewer `999.0.1` to `999.0.65535` (`isPrivateDrillVersion`).
-    #[cfg(feature = "rehearsal-feed")]
-    pub fn is_rehearsal(&self) -> bool {
-        if self.nightly.is_some() {
-            return self.version().starts_with("0.0.1-");
-        }
-        self.version()
-            .strip_prefix("999.0.")
-            .and_then(|patch| patch.parse::<u16>().ok())
-            .is_some_and(|patch| patch > 0)
-    }
-
     fn base_parts(&self) -> impl Iterator<Item = &str> {
         self.version().split(['.', '-']).take(3)
     }

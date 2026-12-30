@@ -111,7 +111,7 @@ async function run(script: string, args: string[], env: NodeJS.ProcessEnv, secre
 
 async function buildLeg(build: INativeBuild, out: string, stage: string, signing: NodeJS.ProcessEnv, feedEnv: NodeJS.ProcessEnv) {
     // Compiled on other runners. Nothing of it may start beside the signing keys.
-    const verifiedMac = platform === 'darwin' && build.identity !== 'rehearsal';
+    const verifiedMac = platform === 'darwin';
     const bin = verifiedMac ? join(v.parse(v.string(), process.env.RUNNER_TEMP), 'verified-mac') : out + '-bin';
     const args = ['--identity', build.identity, '--version', build.version, '--bin', bin];
     if (!verifiedMac) {

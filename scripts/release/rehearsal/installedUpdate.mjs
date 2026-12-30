@@ -10,14 +10,7 @@ assert.equal(env.GITHUB_EVENT_NAME, 'workflow_dispatch');
 assert.ok(process.platform === 'darwin' || process.platform === 'linux' || process.platform === 'win32');
 assert.equal(env.RUNNER_OS, { darwin: 'macOS', linux: 'Linux', win32: 'Windows' }[process.platform]);
 assert.ok(env.RUNNER_TEMP && env.GITHUB_ACTIONS === 'true');
-for (const key of [
-    'GH_TOKEN',
-    'GITHUB_TOKEN',
-    'EVB_REHEARSAL_ORIGIN',
-    'EVB_REHEARSAL_CA_DER',
-    'EVB_APP_STATE_DIR',
-    'EVB_AUTOMATION_USER_DATA_DIR',
-]) {
+for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'EVB_APP_STATE_DIR', 'EVB_AUTOMATION_USER_DATA_DIR']) {
     assert.ok(!env[key], 'Unexpected ' + key + ' in installed check');
 }
 /** @param {string} name */
