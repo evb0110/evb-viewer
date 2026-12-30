@@ -3607,3 +3607,4 @@ fn failed_regex_search_exports_only_the_error_code(cx: &mut gpui::TestAppContext
         assert!(!exported.contains("SEARCH_PRIVATE_MARKER"));
     });
 }
+// Gate timing for #4433, not for merging.
