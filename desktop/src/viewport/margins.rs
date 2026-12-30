@@ -301,6 +301,15 @@ mod tests {
                 assert!(shown[0] + left * shown[2] >= 0., "page {page}");
             }
             assert!(viewer.sheet(25).unwrap().1 < 1. && viewer.sheet(22).unwrap().1 == 1.);
+            let placed = viewer.place(viewer.geometry.as_ref().unwrap(), 1.);
+            let keys = viewer.visible_keys(&placed, false);
+            assert!(!keys.is_empty());
+            for key in keys {
+                let page = placed.iter().find(|p| p.page == key.page as usize).unwrap();
+                let [l, t, r, b] = page.part.unwrap();
+                let [x, y, w, h] = key.rect.map(i64::from);
+                assert!(x >= l && y >= t && x + w <= r && y + h <= b);
+            }
             let edits = viewer.document.as_mut().unwrap().edits.as_mut().unwrap();
             let position = json!({"left": 0.9, "top": 0.5, "width": 0.05, "height": 0.05});
             let note = json!({"position": position, "contents": "Just written"});

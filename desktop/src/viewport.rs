@@ -703,24 +703,23 @@ struct Placed {
 impl Placed {
     fn viewport_rect(&self, viewport: (f64, f64), scale: f64) -> [i64; 4] {
         let (x, y) = self.origin;
-        self.within([
-            -x,
-            -y,
-            (viewport.0 * scale).ceil() as i64 - x,
-            (viewport.1 * scale).ceil() as i64 - y,
-        ])
+        let [l, t, r, b] = self.paper();
+        [
+            l.max(-x),
+            t.max(-y),
+            r.min((viewport.0 * scale).ceil() as i64 - x),
+            b.min((viewport.1 * scale).ceil() as i64 - y),
+        ]
     }
 
-    fn within(&self, [x0, y0, x1, y1]: [i64; 4]) -> [i64; 4] {
-        self.part.map_or([x0, y0, x1, y1], |[l, t, r, b]| {
-            [x0.max(l), y0.max(t), x1.min(r), y1.min(b)]
-        })
+    fn paper(&self) -> [i64; 4] {
+        let (w, h) = self.raster;
+        self.part.unwrap_or([0, 0, w.into(), h.into()])
     }
 
     /// Where the page is seen in a window, with the page area at `area`.
     fn seen(&self, area: Point<Pixels>, scale_factor: f32) -> Bounds<Pixels> {
-        let (w, h) = self.raster;
-        let [l, t, r, b] = self.part.unwrap_or([0, 0, w.into(), h.into()]);
+        let [l, t, r, b] = self.paper();
         let logical = |v: i64| px(v as f32 / scale_factor);
         Bounds::new(
             area + point(logical(self.origin.0 + l), logical(self.origin.1 + t)),
@@ -3142,12 +3141,23 @@ impl Viewer {
         }
     }
 
-    fn page_visible_keys(&self, p: &Placed, scale_factor: f32) -> Vec<TileKey> {
-        let vis = p.viewport_rect(self.viewport, f64::from(scale_factor));
-        tiles::grid(p.raster.0, p.raster.1, vis, self.options.tile)
-            .into_iter()
-            .filter_map(|r| self.key(p, r))
-            .collect()
+    /// Tile only the paper we show. The engine still needs each tile in full-sheet coordinates.
+    fn page_keys(
+        &self,
+        page: &Placed,
+        [x0, y0, x1, y1]: [i64; 4],
+        leading: Option<i8>,
+    ) -> impl Iterator<Item = TileKey> {
+        let [l, t, r, b] = page.paper();
+        let (width, height) = ((r - l) as u32, (b - t) as u32);
+        let visible = [x0 - l, y0 - t, x1 - l, y1 - t];
+        let size = self.options.tile;
+        let grid = match leading {
+            Some(dir) => tiles::leading_edge_grid(width, height, visible, size, dir),
+            None => tiles::grid(width, height, visible, size),
+        };
+        grid.into_iter()
+            .filter_map(move |[x, y, w, h]| self.key(page, [x + l as u32, y + t as u32, w, h]))
     }
 
     fn visible_keys(&self, placed: &[Placed], first: bool) -> Vec<TileKey> {
@@ -3160,7 +3170,8 @@ impl Viewer {
                 .iter()
                 .filter(|p| !first || (p.page == self.page) == want)
             {
-                keys.extend(self.page_visible_keys(p, self.scale_factor));
+                let visible = p.viewport_rect(self.viewport, f64::from(self.scale_factor));
+                keys.extend(self.page_keys(p, visible, None));
             }
         }
         keys
@@ -4521,9 +4532,11 @@ impl Viewer {
             let (x, y) = (x as i64, y as i64);
             placed.origin = (placed.origin.0 + x, placed.origin.1 + y);
             placed.raster = (sheet.pixel_width, sheet.pixel_height);
-            let (right, bottom) = (sheet.pixel_width.into(), sheet.pixel_height.into());
-            placed.part = Some([0, 0, right, bottom]);
-            placed.part = Some(placed.within([-x, -y, w - x, h - y]));
+            placed.part = tiles::visible_raster(
+                sheet.pixel_width,
+                sheet.pixel_height,
+                [-x, -y, w - x, h - y],
+            );
         }
         Some(placed)
     }
@@ -4554,12 +4567,8 @@ impl Viewer {
             .filter(|key| key.same_raster(probe))
             .map(|key| u64::from(key.rect[2]) * u64::from(key.rect[3]))
             .sum();
-        let (w, h) = page.raster;
-        let needed = page.part.map_or(u64::from(w) * u64::from(h), |part| {
-            let tiles = tiles::grid(w, h, part, self.options.tile);
-            let area = |tile: &[u32; 4]| u64::from(tile[2]) * u64::from(tile[3]);
-            tiles.iter().map(area).sum()
-        });
+        let [l, t, r, b] = page.paper();
+        let needed = (r - l) as u64 * (b - t) as u64;
         if covered == needed {
             return None;
         }
@@ -4777,15 +4786,9 @@ impl Viewer {
                     ) else {
                         continue;
                     };
-                    for tile_rect in tiles::grid(
-                        placed_page.raster.0,
-                        placed_page.raster.1,
-                        placed_page.viewport_rect(viewport, sf),
-                        self.options.tile,
-                    ) {
-                        if let Some(key) = self.key(&placed_page, tile_rect)
-                            && seen.insert(key.clone())
-                        {
+                    let visible = placed_page.viewport_rect(viewport, sf);
+                    for key in self.page_keys(&placed_page, visible, None) {
+                        if seen.insert(key.clone()) {
                             ahead.push(key);
                         }
                     }
@@ -4801,16 +4804,9 @@ impl Viewer {
         let mut near = 0;
         let mut push_placed = |candidates: &[Placed], immediate: bool| {
             for page in candidates {
-                for rect in tiles::leading_edge_grid(
-                    page.raster.0,
-                    page.raster.1,
-                    page.viewport_rect(viewport, sf),
-                    self.options.tile,
-                    dir_y,
-                ) {
-                    if let Some(key) = self.key(page, rect)
-                        && seen.insert(key.clone())
-                    {
+                let visible = page.viewport_rect(viewport, sf);
+                for key in self.page_keys(page, visible, Some(dir_y)) {
+                    if seen.insert(key.clone()) {
                         ahead.push(key);
                     }
                 }
@@ -4898,18 +4894,10 @@ impl Viewer {
                 else {
                     continue;
                 };
-                let (width, height) = placed_page.raster;
                 let [left, _, right, _] = placed_page.viewport_rect(viewport, sf);
-                for tile_rect in tiles::leading_edge_grid(
-                    width,
-                    height,
-                    placed_page.within([left, 0, right, height.into()]),
-                    self.options.tile,
-                    dir_y,
-                ) {
-                    if let Some(key) = self.key(&placed_page, tile_rect)
-                        && seen.insert(key.clone())
-                    {
+                let strip = [left, 0, right, placed_page.raster.1.into()];
+                for key in self.page_keys(&placed_page, strip, Some(dir_y)) {
+                    if seen.insert(key.clone()) {
                         ahead.push(key);
                     }
                 }
@@ -5462,7 +5450,8 @@ impl Viewer {
                 (
                     page,
                     self.key(page, [0, 0, 0, 0]),
-                    self.page_visible_keys(page, sf),
+                    self.page_keys(page, page.viewport_rect(self.viewport, f64::from(sf)), None)
+                        .collect::<Vec<_>>(),
                 )
             })
             .collect();
