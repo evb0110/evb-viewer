@@ -1,6 +1,6 @@
 use crate::{DjVuPage, Error, Result};
 use djvu_rs::{
-    djvu_render::{RenderOptions as NativeOptions, RenderRequest},
+    djvu_render::{RenderOptions as NativeOptions, RenderRect, RenderRequest},
     Pixmap, Rotation,
 };
 use scan_primitives::{
@@ -167,6 +167,34 @@ fn upright_layer(layer: RgbImage, rotation: Rotation, cancelled: &Check) -> Resu
         }
     }
     Ok(output)
+}
+
+/// Whether any rectangle of the page's full size can be composed alone, from
+/// layers the page keeps. A JPEG layer is not kept.
+pub(crate) fn has_windows(page: &DjVuPage, mode: Mode) -> bool {
+    mode == Mode::Color
+        && usize::from(page.width()) * usize::from(page.height()) <= Pixmap::MAX_PIXELS
+        && [b"BGjp", b"FGjp"]
+            .iter()
+            .all(|id| page.raw_chunk(id).is_none())
+}
+
+/// `window` of the upright page at its full size.
+fn native_window(page: &DjVuPage, window: Rectangle, cancelled: &Check) -> Result<RgbImage> {
+    check_cancelled(cancelled)?;
+    let request = RenderRequest::new(NativeOptions {
+        width: page.width().into(),
+        height: page.height().into(),
+        ..Default::default()
+    });
+    rgb(request
+        .region(RenderRect {
+            x: window.x as u32,
+            y: window.y as u32,
+            width: window.width as u32,
+            height: window.height as u32,
+        })
+        .pixmap(page)?)
 }
 
 fn native(page: &DjVuPage, mode: Mode, cancelled: &Check) -> Result<Option<RgbImage>> {
@@ -1099,6 +1127,19 @@ fn render_inner(
         Some(raster) => {
             let raster = image(raster.width, raster.height, raster.bytes)?;
             upright_layer(raster, page.rotation(), cancelled)?
+        }
+        None if options.rect.is_some() && tw >= w && th >= h && has_windows(page, options.mode) => {
+            let read = |x, y, width, height| {
+                let window = Rectangle {
+                    x,
+                    y,
+                    width,
+                    height,
+                };
+                native_window(page, window, cancelled)
+            };
+            let (origin, size) = ((rect.x, rect.y), (width, height));
+            RgbImage::enlarge_window((w, h), (tw, th), origin, size, read)?
         }
         None => {
             let Some(raster) = native(page, options.mode, cancelled)? else {

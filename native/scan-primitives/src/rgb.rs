@@ -135,32 +135,69 @@ impl RgbImage {
         } else {
             Cow::Borrowed(self)
         };
-        let x_map: Vec<(usize, usize, f64, f64)> =
-            crate::gray::axis_samples(intermediate.width, out_width)
-                .into_iter()
-                .skip(left)
-                .take(width)
-                .map(|(x0, x1, wx)| (x0.wrapping_mul(3), x1.wrapping_mul(3), 1.0 - wx, wx))
-                .collect();
-        let y_map = crate::gray::axis_samples(intermediate.height, out_height);
-        let in_row_bytes = intermediate.width.wrapping_mul(3);
+        let axis = |source, out, first: usize, len| {
+            let samples = crate::gray::axis_samples(source, out).into_iter();
+            samples.skip(first).take(len).collect::<Vec<_>>()
+        };
+        let x_samples = axis(intermediate.width, out_width, left, width);
+        let y_samples = axis(intermediate.height, out_height, top, height);
+        intermediate.sample(&x_samples, &y_samples)
+    }
+
+    /// The `width` by `height` rectangle at (`x`, `y`) of an image of `source`
+    /// size enlarged to `out`, byte for byte as `resample_region` gives it.
+    /// `read` is asked for the only part of the image it needs: x, y, width
+    /// and height.
+    pub fn enlarge_window<E>(
+        source: (usize, usize),
+        out: (usize, usize),
+        (x, y): (usize, usize),
+        (width, height): (usize, usize),
+        read: impl FnOnce(usize, usize, usize, usize) -> Result<Self, E>,
+    ) -> Result<Self, E> {
+        assert!(out.0 >= source.0 && out.1 >= source.1);
+        let axis = |source, out, first: usize, len| {
+            let samples = crate::gray::axis_samples(source, out).into_iter();
+            let mut samples: Vec<_> = samples.skip(first).take(len).collect();
+            let origin = samples[0].0;
+            for (low, high, _) in &mut samples {
+                (*low, *high) = (*low - origin, *high - origin);
+            }
+            let len = samples[samples.len() - 1].1 + 1;
+            (samples, origin, len)
+        };
+        let (x_samples, x0, w) = axis(source.0, out.0, x, width);
+        let (y_samples, y0, h) = axis(source.1, out.1, y, height);
+        let window = read(x0, y0, w, h)?;
+        assert_eq!((window.width, window.height), (w, h));
+        Ok(window.sample(&x_samples, &y_samples))
+    }
+
+    /// Interpolates between two columns and two rows for every output pixel.
+    fn sample(&self, x_samples: &[(usize, usize, f64)], y_map: &[(usize, usize, f64)]) -> Self {
+        let (width, height) = (x_samples.len(), y_map.len());
+        let x_map: Vec<(usize, usize, f64, f64)> = x_samples
+            .iter()
+            .map(|&(x0, x1, wx)| (x0.wrapping_mul(3), x1.wrapping_mul(3), 1.0 - wx, wx))
+            .collect();
+        let in_row_bytes = self.width.wrapping_mul(3);
         let mut output = Self::new(width, height, [0; 3]);
         output
             .data_mut()
             .par_chunks_mut(width * 3)
             .enumerate()
             .for_each(|(output_y, row)| {
-                let (y0, y1, wy) = y_map[top + output_y];
+                let (y0, y1, wy) = y_map[output_y];
                 let wy0 = 1.0 - wy;
-                let top_row = intermediate.row(y0);
-                let bottom_row = intermediate.row(y1);
+                let top_row = self.row(y0);
+                let bottom_row = self.row(y1);
                 assert!(top_row.len() >= in_row_bytes && bottom_row.len() >= in_row_bytes);
                 let tp = top_row.as_ptr();
                 let bp = bottom_row.as_ptr();
 
                 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
                 let mut ox = {
-                    // SAFETY: `axis_samples` returns indices `< intermediate.width`, so
+                    // SAFETY: `axis_samples` returns indices `< self.width`, so
                     // `b0 + 2 < in_row_bytes <= top_row.len(), bottom_row.len()`.
                     unsafe { bilinear_rgb_row_neon(tp, bp, row, &x_map, in_row_bytes, wy0, wy) }
                 };
@@ -170,7 +207,7 @@ impl RgbImage {
                 while ox < width {
                     let (b0, b1, wx0, wx) = x_map[ox];
                     debug_assert!(b0 + 2 < in_row_bytes && b1 + 2 < in_row_bytes);
-                    // SAFETY: `axis_samples` returns indices `< intermediate.width`, so
+                    // SAFETY: `axis_samples` returns indices `< self.width`, so
                     // `b0 + 2 < in_row_bytes <= top_row.len(), bottom_row.len()`.
                     let (tl0, tl1, tl2, tr0, tr1, tr2, bl0, bl1, bl2, br0, br1, br2) = unsafe {
                         (

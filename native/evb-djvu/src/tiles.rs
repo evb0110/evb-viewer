@@ -4,8 +4,8 @@
 //! render by construction. Pages too large to retain are rendered per
 //! rectangle by the decoder instead.
 use crate::{
-    render_cancellable, DjVuPage, Error, Mode, PixelFormat, Raster, Rectangle, RenderOptions,
-    Result,
+    dimensions, render::has_windows, render_cancellable, DjVuPage, Error, Mode, PixelFormat,
+    Raster, Rectangle, RenderOptions, Result,
 };
 use std::sync::Arc;
 
@@ -222,7 +222,15 @@ impl TileCache {
             .checked_mul(key.height)
             .and_then(|pixels| pixels.checked_mul(3))
             .ok_or(Error::Invalid("DjVu target dimensions exceed limit"))?;
-        let retain = bytes <= self.budget;
+        let page = page()?;
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        // The page's own layers answer an enlarged rectangle faster than the
+        // whole enlarged page is made, and take less memory.
+        let (w, h, _) = dimensions(page);
+        let enlarged = key.width >= w && key.height >= h && has_windows(page, key.mode);
+        let retain = bytes <= self.budget && !enlarged;
         let options = RenderOptions {
             mode: key.mode,
             pixel_format: PixelFormat::Rgb,
@@ -230,10 +238,6 @@ impl TileCache {
             target_height: Some(key.height),
             rect: (!retain).then_some(upright),
         };
-        let page = page()?;
-        if cancelled() {
-            return Err(Error::Cancelled);
-        }
         if retain {
             // Make room before allocating the new conversion whenever old
             // pictures and the new one would exceed the budget together, so
