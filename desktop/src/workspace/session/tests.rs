@@ -11457,6 +11457,37 @@ pub(crate) fn two_pane_pdf_split(
     )
 }
 
+#[gpui::test]
+fn a_pinch_keeps_the_search_caret_until_it_crosses_panes(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("pinch-search");
+    let (handle, mut view, (_, _, left), (_, _, right)) = two_pane_pdf_split(&root, cx);
+    let page_focus = view.update(|window, cx| window.focused(cx));
+    view.dispatch_action(crate::shell::commands::Find);
+    settle_and_draw(&mut view);
+    let caret = view.update(|window, cx| window.focused(cx)).unwrap();
+    assert_ne!(Some(caret.clone()), page_focus);
+    for reader in [&left, &right] {
+        let (area, before) = view.read(|cx| {
+            let reader = reader.read(cx);
+            (reader.drawn_area().unwrap().0, reader.zoom_scale_for_test())
+        });
+        view.simulate_event(gpui::PinchEvent {
+            position: area.center(),
+            delta: 0.25,
+            phase: gpui::TouchPhase::Moved,
+            ..Default::default()
+        });
+        settle_and_draw(&mut view);
+        assert!(view.read(|cx| reader.read(cx).zoom_scale_for_test()) > before);
+        assert_eq!(
+            view.update(|window, _| caret.is_focused(window)),
+            reader == &left
+        );
+        assert!(view.read(|cx| handle.read(cx).unwrap().active_viewer() == Some(reader)));
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// R17.1: one shared toolbar + one shared status bar entity across split panes,
 /// observing only the active viewer. Scrolling or changing a tool in Pane A
 /// never notifies WorkspaceWindow or re-renders inactive Pane B, and notifying

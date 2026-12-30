@@ -392,6 +392,7 @@ pub enum TabEvent {
     },
     FileOpened(PathBuf),
     Workspace(Action),
+    ZoomedAtPointer,
     /// Toggle the workspace split-view menu anchored to the shared toolbar button.
     ToggleSplitMenu,
     /// Open the workspace split-view menu (used when switching directly from another open menu).

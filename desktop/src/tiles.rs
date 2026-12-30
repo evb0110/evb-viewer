@@ -2583,6 +2583,22 @@ impl<I> Tiles<I> {
         (summary.all_ready, summary.ready_rows)
     }
 
+    /// During a gesture only the last complete view may cover the cached paper.
+    pub fn gesture_picture<'a>(&'a self, probe: &'a TileKey) -> PageReveal<'a, I> {
+        let mut images = self
+            .whole_page_base_group(probe)
+            .map(|group| self.group_tiles(probe.document, probe.page, group))
+            .unwrap_or_default();
+        images.retain(|(key, _)| !self.held.contains(*key));
+        images.extend(
+            self.held
+                .iter()
+                .filter(|key| key.page == probe.page)
+                .filter_map(|key| self.image(key).map(|image| (key, image))),
+        );
+        PageReveal::StandIns(images)
+    }
+
     /// Which images to paint for one visible page raster `probe` covering
     /// `page_keys`, using a [`PageReadiness`] already computed for this frame.
     pub fn reveal_page_with_summary<'a>(
