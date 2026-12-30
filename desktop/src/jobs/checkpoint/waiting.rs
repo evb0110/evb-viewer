@@ -181,7 +181,10 @@ impl Output {
         let slots = DirCheckpoints::new(&profile.join(RESULTS));
         let entries = match fs::read_dir(&slots.root) {
             Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return vec![],
+            // Windows also reports NotFound when finished-v1 is a file.
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !profile.join(RESULTS).is_file() => {
+                return vec![];
+            }
             Err(e) => return vec![(slots.root, Err(e))],
         };
         let mut results = vec![];
