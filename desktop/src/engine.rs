@@ -1215,7 +1215,7 @@ pub enum Request {
         rect: [u32; 4],
         max_bytes: u64,
     },
-    /// Asks where the print of a page lies, `picture` being the request for its picture.
+    /// Asks where the print of a page lies. `picture` is the request for its picture.
     Measure {
         generation: u64,
         picture: Value,

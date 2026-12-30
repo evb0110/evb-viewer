@@ -14,6 +14,8 @@ use evb_pdf_page_ops::{
     FileRequestRunner,
 };
 use evb_pdf_reader::pdf_source::{viewer::ViewerSourceSession, ByteSource};
+use evb_scan_cleanup::content;
+use scan_primitives::{BinaryImage, ComponentMap, GrayImage};
 use serde::{Deserialize, Serialize};
 use serde_json::{value::RawValue, Value};
 use sha2::{Digest, Sha256};
@@ -375,29 +377,17 @@ impl View {
             }
             Request::Measure {
                 generation,
-                mut picture,
+                picture,
             } => {
-                let (width, height) = match &mut *picture {
-                    Request::Render {
-                        generation: own,
-                        width,
-                        height,
-                        ..
-                    } => {
-                        *own = generation;
-                        (*width, *height)
-                    }
-                    Request::DjvuRender(tile) => {
-                        tile.generation = generation;
-                        (tile.rect[2], tile.rect[3])
-                    }
+                let (width, height) = match &*picture {
+                    Request::Render { width, height, .. } => (*width, *height),
+                    Request::DjvuRender(tile) => (tile.rect[2], tile.rect[3]),
                     _ => return Err("Only a page picture can be measured".into()),
                 };
-                let (reply, pixels) = self.respond(*picture)?;
-                let whole = !matches!(reply, Reply::Tile { partial: true, .. });
-                let print = whole
-                    .then(|| print_margins(&pixels, width as usize, height as usize))
-                    .flatten();
+                let print = match self.respond(*picture)? {
+                    (Reply::Tile { partial: true, .. }, _) => None,
+                    (_, pixels) => print_margins(&pixels, width as usize, height as usize),
+                };
                 let data = Some(RawValue::from_string(serde_json::to_string(&print)?)?);
                 Ok((Reply::Data { generation, data }, Vec::new()))
             }
@@ -558,31 +548,41 @@ impl View {
     }
 }
 
-/// The share of a page's width and height beside its print: left, top, right and bottom. An empty
-/// page has its print at a point in the middle. None where that is not sure: a dark page, or marks
-/// that the detector of Scan Cleanup takes for no print.
-fn print_margins(rgba: &[u8], width: usize, height: usize) -> Option<[f64; 4]> {
+/// The paper beside the print of a page (left, top, right and bottom, as shares of the page), and
+/// beside all its marks: the detector of Scan Cleanup takes a lone thin page number for a speck. An
+/// empty page has its print at a point in the middle. None where it is not sure, as on a dark page.
+fn print_margins(rgba: &[u8], width: usize, height: usize) -> Option<[[f64; 4]; 2]> {
     let gray: Vec<u8> = rgba
         .chunks_exact(4)
         .map(|p| ((5 * u32::from(p[0]) + 9 * u32::from(p[1]) + 2 * u32::from(p[2])) >> 4) as u8)
         .collect();
-    let count = gray.len() as f64;
-    if gray.iter().filter(|&&v| v < 128).count() * 2 > gray.len() {
+    let paper = *gray.clone().select_nth_unstable(gray.len() / 2).1;
+    if paper < 128 {
         return None;
     }
-    let (sum, squares) = gray.iter().fold((0., 0.), |(sum, squares), &v| {
-        (sum + f64::from(v), squares + f64::from(v).powi(2))
+    let image = GrayImage::from_vec(width, height, width, gray)?;
+    let ink = BinaryImage::from_fn_parallel(width, height, |x, y| {
+        u32::from(image.get(x, y)) * 5 < u32::from(paper) * 4
     });
-    if squares / count - (sum / count).powi(2) < 9. {
-        return Some([0.5; 4]);
-    }
-    let gray = scan_primitives::GrayImage::from_vec(width, height, width, gray)?;
     let (w, h) = (width as f64, height as f64);
-    // The detector was tried with pages 512 pixels wide as sheets of six inches.
-    let found = evb_scan_cleanup::content::detect_content_and_margins(&gray, w / 6., None, None);
-    let print = found.content?;
-    let (right, bottom) = (w - print.x - print.width, h - print.y - print.height);
-    Some([print.x / w, print.y / h, right / w, bottom / h].map(|v| v.clamp(0., 1.)))
+    let mut print = [w / 2., h / 2., w / 2., h / 2.];
+    if ink.count_black() > 0 {
+        // The detector was tried with pages 512 pixels wide as sheets of six inches.
+        let found = content::detect_content_and_margins(&image, w / 6., None, None).content?;
+        let (right, bottom) = (w - found.x - found.width, h - found.y - found.height);
+        print = [found.x, found.y, right, bottom];
+    }
+    let mut marks = print;
+    for mark in ComponentMap::from_binary(&ink).components() {
+        let (right, bottom) = (width - 1 - mark.right, height - 1 - mark.bottom);
+        let beside = [mark.left, mark.top, right, bottom];
+        // What reaches the edge is the border of a scan.
+        if mark.area >= 4 && beside.iter().all(|paper| *paper >= 8) {
+            marks = std::array::from_fn(|i| marks[i].min(beside[i] as f64));
+        }
+    }
+    let shares = |[l, t, r, b]: [f64; 4]| [l / w, t / h, r / w, b / h].map(|v| v.clamp(0., 1.));
+    Some([shares(print), shares(marks)])
 }
 
 fn hex(bytes: &[u8]) -> String {

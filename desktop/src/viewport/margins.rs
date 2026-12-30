@@ -16,8 +16,9 @@ const WORTH: f64 = 0.95;
 const ODD_SIZE: f64 = 1.25;
 const PICTURE_WIDTH: u32 = 512;
 
-/// The paper beside the print: left, top, right and bottom, as shares of the page.
-type Print = [f64; 4];
+/// The paper beside the print (left, top, right and bottom, as shares of the page), and beside it and
+/// every other mark, which can be a page number or a speck.
+type Print = [[f64; 4]; 2];
 
 /// The common box, as shares of the page, and its left and top on most pages.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,16 +37,17 @@ impl Crop {
     /// None where the book does not gain enough.
     fn of(sample: &[Option<Print>]) -> Option<Self> {
         // An empty page says nothing about the print of the others.
-        let printed = || sample.iter().flatten().filter(|p| p[0] + p[2] < 1.);
-        let count = printed().count();
+        let mut printed: Vec<_> = sample.iter().flatten().map(|print| print[0]).collect();
+        printed.retain(|p| p[0] + p[2] < 1.);
+        let count = printed.len();
         if count == 0 || count < sample.len().min(4) {
             return None;
         }
         let axis = |i: usize| {
-            let sizes = sorted(printed().map(|p| 1. - p[i] - p[i + 2]));
+            let sizes = sorted(printed.iter().map(|p| 1. - p[i] - p[i + 2]));
             let size = sizes[(count as f64 * (1. - DROPPED)) as usize] + 2. * PADDING[i];
-            let middles = sorted(printed().map(|p| (p[i] + 1. - p[i + 2]) / 2.));
             let size = size.min(1.);
+            let middles = sorted(printed.iter().map(|p| (p[i] + 1. - p[i + 2]) / 2.));
             let usual = (middles[count / 2] - size / 2.).min(1. - size).max(0.);
             (size, usual)
         };
@@ -56,11 +58,11 @@ impl Crop {
         })
     }
 
-    /// The box on a page, nearest to its usual place, if it can show all of `print`.
-    fn around(&self, print: Print) -> Option<[f64; 4]> {
+    /// The box on a page, nearest to its usual place, if it can show all marks.
+    fn around(&self, [_, marks]: Print) -> Option<[f64; 4]> {
         let axis = |i: usize| {
             let (size, padding) = (self.size[i], PADDING[i] / 2.);
-            let (start, end) = (print[i] - padding, 1. - print[i + 2] + padding);
+            let (start, end) = (marks[i] - padding, 1. - marks[i + 2] + padding);
             let at = (self.usual[i].min(start).max(end - size)).clamp(0., 1. - size);
             (end - start <= size + 1e-9).then_some((at, at + size))
         };
@@ -143,19 +145,19 @@ impl Margins {
         }
     }
 
-    /// The whole sheet of `page` in units of its box on screen (left, top, width, height), and its
-    /// scale in there.
+    /// The whole sheet (left, top, width, height) in units of its box on screen, and its scale there.
     fn sheet(&self, page: usize, full: &PageBox, turned: u16) -> Option<([f64; 4], f64)> {
         let index = page.checked_sub(1)?;
         let crop = self.crop.flatten()?;
         if self.boxes()?.get(index)? == full {
             return None;
         }
-        let print = self.prints[index].flatten();
         let least = crop.size[0].min(crop.size[1]);
         let [x, y] = crop.size.map(|size| size / least / 2.);
         let whole = ([0.5 - x, 0.5 - y, 0.5 + x, 0.5 + y], least);
-        let around = print.and_then(|print| crop.around(print));
+        let around = self.prints[index]
+            .flatten()
+            .and_then(|print| crop.around(print));
         let (mut shown, scale) = around.map_or(whole, |shown| (shown, 1.));
         for _ in 0..turned / 90 {
             shown = [1. - shown[3], shown[0], 1. - shown[1], shown[2]];
@@ -219,14 +221,15 @@ impl Viewer {
         let scale = f64::from(PICTURE_WIDTH) / width;
         let (width, height) = (PICTURE_WIDTH, (height * scale).round().max(1.) as u32);
         let id = self.tile_request_id.wrapping_add(1);
+        // The reader numbers the question. No cancelled number may reach the picture in it.
         let picture = match &document.source {
             Source::Pdf(slice) => json!({"render": {
-                "generation": id, "page": number, "width": width, "height": height,
+                "generation": u64::MAX, "page": number, "width": width, "height": height,
                 "matrix": page_transform(page.view_box, page.user_unit, scale, page.rotation).0,
                 "opaque": true, "preview": true, "slice": slice,
             }}),
             Source::Djvu(_) => json!({"djvuRender": {
-                "generation": id, "page": number, "width": width, "height": height,
+                "generation": u64::MAX, "page": number, "width": width, "height": height,
                 "rotation": page.rotation, "rect": [0, 0, width, height],
                 "maxBytes": u64::from(width) * u64::from(height) * 4,
             }}),
@@ -253,9 +256,7 @@ impl Viewer {
                 viewer.margins.fit_boxes(&pages);
             });
         }
-        if self.margins.boxes().is_some() {
-            cx.notify();
-        }
+        cx.notify();
         self.measure_margins();
     }
 }
@@ -279,7 +280,7 @@ mod tests {
                 // Left and right pages, and one with a note in its margin.
                 let left = [0.1, 0.2, 0.02][if page == 30 { 2 } else { page % 2 }];
                 viewer.margins.asked = Some(page);
-                viewer.margins_measured(Some([left, 0.1, 0.3 - left.max(0.1), 0.1]), cx);
+                viewer.margins_measured(Some([[left, 0.1, 0.3 - left.max(0.1), 0.1]; 2]), cx);
                 let shown = viewer.sheet(page).map_or([0., 0., 1., 1.], |sheet| sheet.0);
                 assert!(shown[0] + left * shown[2] >= 0., "page {page}");
             }
