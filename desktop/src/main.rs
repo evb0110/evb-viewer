@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![cfg_attr(test, allow(clippy::print_stderr))]
+#![cfg_attr(all(test, some_tests), allow(unused))]
 //! EVB Viewer Next (D12). M02: one window that asks the real engine for the
 //! page count and page sizes of the file named on the command line. M03:
 //! `--probe [LOG [X,Y]]` opens the toolkit gate's probe screen instead,
@@ -33,6 +34,13 @@ macro_rules! stderr_line {
         crate::app_log::emit(crate::app_log::Level::Warn, format_args!($($arg)*));
     }};
 }
+
+// Lets `scripts/test-only.sh` leave tests out of the build (`test_choice`).
+#[cfg(test)]
+#[macro_use(test)]
+extern crate evb_test_choice;
+#[cfg(test)]
+extern crate evb_test_gpui as gpui;
 
 mod app_log;
 mod application;
