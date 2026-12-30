@@ -621,7 +621,7 @@ mod posix {
         /// Waits as a process with the installed app's name.
         #[test]
         #[ignore = "started by the test of a live owner"]
-        fn waiting_viewer() {
+        fn waiting_viewer_child() {
             let mut stderr = io::stderr().lock();
             stderr.write_all(b"READY\n").unwrap();
             stderr.flush().unwrap();
@@ -638,19 +638,19 @@ mod posix {
             crate::test_exec::copy_executable(&std::env::current_exe().unwrap(), &program);
             let mut viewer = std::process::Command::new(&program)
                 .args(["--ignored", "--exact", "--nocapture"])
-                .arg("application::instance::predecessor::posix::tests::waiting_viewer")
+                .arg("application::instance::predecessor::posix::tests::waiting_viewer_child")
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
-            // Wait until the child has completed execve and entered `waiting_viewer`,
+            // Wait until the child has completed execve and entered `waiting_viewer_child`,
             // because glibc `posix_spawn` wakes the parent before Linux swaps `tsk->mm`
             // (so `/proc/<pid>/exe` can still point to the parent test binary).
             let mut lines = BufReader::new(viewer.stderr.take().unwrap()).lines();
             assert!(
                 lines.any(|line| line.ok().as_deref() == Some("READY")),
-                "waiting_viewer exited before signalling readiness"
+                "waiting_viewer_child exited before signalling readiness"
             );
             let owners = [hostname(), "name-on-another-network".into()]
                 .map(|host| PathBuf::from(format!("{host}-{}", viewer.id())));

@@ -17,6 +17,13 @@ fn main() {
 
     known_sources();
 
+    // The tests that `test_choice` keeps. The others' helpers are then unused.
+    println!("cargo:rustc-check-cfg=cfg(some_tests)");
+    println!("cargo:rerun-if-env-changed=EVB_TESTS");
+    if env::var("EVB_TESTS").is_ok_and(|names| !names.trim().is_empty()) {
+        println!("cargo:rustc-cfg=some_tests");
+    }
+
     println!("cargo:rerun-if-env-changed=EVB_APP_DISTRIBUTION");
     let commit = ["EVB_BUILD_GIT_SHA", "GITHUB_SHA"]
         .into_iter()

@@ -3191,7 +3191,7 @@ print(json.dumps(dict(type="result", result=dict(output=out, report=dict(data=da
             .args([
                 "--ignored",
                 "--exact",
-                "viewport::export::tests::editable_subset_reports_disabled_actions_like_extract",
+                "viewport::export::tests::editable_subset_disabled_actions_child",
                 "--nocapture",
             ])
             .env("TMPDIR", dir.path())
@@ -3207,7 +3207,7 @@ print(json.dumps(dict(type="result", result=dict(output=out, report=dict(data=da
 
     #[gpui::test]
     #[ignore = "requires evb-engine beside the test executable"]
-    fn editable_subset_reports_disabled_actions_like_extract(cx: &mut gpui::TestAppContext) {
+    fn editable_subset_disabled_actions_child(cx: &mut gpui::TestAppContext) {
         let base = crate::store::testing::scratch("editable-subset");
         let book = base.join("form.pdf");
         crate::pilot_edit::page_process_tests::write_pdf(&book, vec![

@@ -3,7 +3,7 @@
 # The two meet only at the evb-engine process protocol. Run cargo from this
 # directory so rustup and Cargo pick up the files next to this manifest.
 [workspace]
-members = ["updater", "vendor/evb_pointer"]
+members = ["test_choice", "test_choice/gpui", "updater", "vendor/evb_pointer"]
 default-members = [".", "updater", "vendor/evb_pointer"]
 exclude = ["vendor/accesskit_atspi_common", "vendor/gpui_platform_linux", "vendor/gpui_platform_macos", "vendor/gpui_platform_windows", "vendor/gpui_renderer_d3d11"]
 resolver = "3"
@@ -115,6 +115,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 # The vendored renderer's file that `application::graphics` tests uses it.
 anyhow = "1"
+evb-test-choice = { path = "test_choice" }
+evb-test-gpui = { path = "test_choice/gpui" }
 evb-updater = { path = "updater", features = ["fixture"] }
 rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
@@ -152,6 +154,10 @@ debug = "line-tables-only"
 # examples first does not compile a second copy of sha2 and its dependents.
 [profile.dev.package.sha2]
 opt-level = 2
+
+# Smaller pieces of code wait for LLVM in less memory. No slower to build.
+[profile.dev.package.evb-desktop]
+codegen-units = 1024
 
 [profile.release]
 codegen-units = 1
