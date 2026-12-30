@@ -3696,7 +3696,7 @@ impl Viewer {
         }
     }
 
-    fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+    fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
         let delta = wheel::pixel_delta(event.delta);
         let (dx, dy) = (f64::from(f32::from(delta.x)), f64::from(f32::from(delta.y)));
         let intent = wheel::intent(event.modifiers, cfg!(target_os = "macos"));
@@ -3705,7 +3705,7 @@ impl Viewer {
         }
         let now = cx.background_executor().now();
         if self.geometry.is_none() || !self.wheel.accept(event, (dx, dy), intent.zooms(), now) {
-            return;
+            return false;
         }
         self.dismiss_note_tooltip(cx);
         self.cancel_reveal();
@@ -3737,10 +3737,11 @@ impl Viewer {
             }
         }
         cx.notify();
+        intent.zooms()
     }
 
     /// A trackpad pinch zooms at the fingers like a zoom wheel at the pointer.
-    fn on_pinch(&mut self, event: &PinchEvent, cx: &mut Context<Self>) {
+    fn on_pinch(&mut self, event: &PinchEvent, cx: &mut Context<Self>) -> bool {
         let factor = wheel::pinch_factor(event.delta);
         self.input(
             "pinch",
@@ -3754,7 +3755,9 @@ impl Viewer {
             self.cancel_reveal();
             self.zoom_by(factor, event.position, ZOOM_GRACE, cx);
             cx.notify();
+            return true;
         }
+        false
     }
 
     /// Keep the point under `position` in place as the zoom changes.
@@ -6635,7 +6638,7 @@ impl Render for Viewer {
                 |area| area.cursor(gpui::CursorStyle::Crosshair),
             )
             .bg(theme.canvas)
-            .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(|viewer, event: &ScrollEvent, window, cx| {
                 // AppKit uses Touch for trackpad momentum.
                 let palm = !cfg!(target_os = "macos")
                     && event.source == gpui::ScrollSource::Touch
@@ -6644,8 +6647,9 @@ impl Render for Viewer {
                     && !viewer.editor.inking()
                     && viewer.editor.eraser.is_none()
                     && !palm
+                    && viewer.on_wheel(event, cx)
                 {
-                    viewer.on_wheel(event, cx);
+                    window.focus(&viewer.focus, cx);
                 }
             }))
             // GPUI's `on_pinch` drops a pinch after a key press until the
@@ -6659,8 +6663,9 @@ impl Render for Viewer {
                         .page_hitbox
                         .as_ref()
                         .is_some_and(|page| page.is_hovered_at(event.position, window))
+                    && viewer.on_pinch(event, cx)
                 {
-                    viewer.on_pinch(event, cx);
+                    window.focus(&viewer.focus, cx);
                 }
             }))
             .child(
