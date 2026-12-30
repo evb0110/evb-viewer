@@ -172,9 +172,12 @@ struct Header {
     bytes: usize,
 }
 
-/// Threads that a page on screen may use, whatever its format. The window stays
-/// smooth only if a page being computed leaves it cores. More than half brought
-/// DjVu pages about a tenth faster.
+/// Threads that a page on screen may use to compute its pictures, whatever its
+/// format. The window stays smooth only if they leave it cores, and all of them
+/// bring a scan of 25 megapixels only 7 ms sooner than half (108 and 115 ms).
+///
+/// The renderer still draws a dense PDF drawing in up to four strips at once.
+/// On four cores, half of them made such a page a fifth slower.
 pub fn cores() -> usize {
     thread::available_parallelism().map_or(1, |cores| cores.get().div_ceil(2))
 }
