@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as v from 'valibot';
@@ -9,6 +10,28 @@ import { controls, executable, mac, output, stage, windows } from './packages';
 type TKey = keyof typeof linuxKeys;
 const linuxInput: Readonly<Record<string, string>> = linuxKeys;
 type TAction = `see:${string}` | `press:${string}` | `tab:${string}` | `choice:${number}`;
+
+function exited(child: ChildProcess) {
+    return child.exitCode !== null || child.signalCode !== null;
+}
+
+export async function opened(input: () => Promise<number>, previous?: ChildProcess) {
+    let pid = 0;
+    await waitUntil(
+        'new reader window',
+        async () => {
+            // The old X11 window can disappear during discovery. Track the child
+            // through shutdown, before Windows can reuse its PID for another task.
+            if (previous && !exited(previous)) {
+                return false;
+            }
+            pid = await input();
+            return pid > 0 && pid !== previous?.pid;
+        },
+        180_000,
+    );
+    return pid;
+}
 
 export async function reader(directory: string) {
     const driver = join(directory, windows ? 'input.exe' : 'input');
@@ -69,33 +92,21 @@ export async function reader(directory: string) {
             assert.equal(await input('see:Get Nightly versions'), 0, 'Unexpected Nightly switch');
         }
     }
-    async function opened(old = 0) {
-        let pid = 0;
-        await waitUntil(
-            'new reader window',
-            async () => {
-                pid = await input();
-                return pid > 0 && pid !== old;
-            },
-            180_000,
-        );
-        return pid;
-    }
     async function launch(paths: string[]) {
         const child = spawn(executable, paths, { stdio: 'ignore' });
-        const started = await new Promise<number>((resolve, reject) => {
-            child.once('error', reject);
-            child.once('spawn', () => resolve(Number(child.pid)));
-        });
+        await once(child, 'spawn');
         child.unref();
-        const pid = await opened();
-        assert.equal(pid, started);
-        return pid;
+        assert.equal(await opened(input), child.pid);
+        return child;
     }
-    async function stopped(pid: number) {
+    async function stopped(target: ChildProcess | number) {
         await waitUntil('previous reader process to exit', async () => {
+            if (typeof target !== 'number') {
+                return exited(target);
+            }
+            // Only the updater's own relaunch is not our child.
             try {
-                process.kill(pid, 0);
+                process.kill(target, 0);
                 return false;
             } catch (error) {
                 if (error instanceof Error && 'code' in error && error.code === 'ESRCH') {
@@ -116,25 +127,24 @@ export async function reader(directory: string) {
             });
         }
     }
-    async function restart(pid: number, label: string) {
+    async function restart(previous: ChildProcess, label: string) {
         let newPid: number;
         if (mac || windows) {
             await act(`press:${label}`);
-            newPid = await opened(pid);
+            newPid = await opened(input, previous);
         } else {
             const ready = join(directory, 'agent-ready');
-            const approval = output('/usr/bin/python3', ['-I', join(import.meta.dirname, 'authorize.py'), String(pid), ready]);
+            const approval = output('/usr/bin/python3', ['-I', join(import.meta.dirname, 'authorize.py'), String(previous.pid), ready]);
             // The agent must be listening before the reader calls pkexec.
             [, newPid] = await Promise.all([
                 approval,
                 (async () => {
                     await waitUntil('system authentication agent', async () => existsSync(ready), 20_000);
                     await act(`press:${label}`);
-                    return opened(pid);
+                    return opened(input, previous);
                 })(),
             ]);
         }
-        await stopped(pid);
         if (mac) {
             // The replacement process can appear before the helper has validated
             // its launch and released the lock protecting the rollback copy.
