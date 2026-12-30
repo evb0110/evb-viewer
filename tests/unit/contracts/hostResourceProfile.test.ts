@@ -1,14 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
     createMemoryPressureHysteresis,
-    decodeHostResourceProfileSnapshot,
     HOST_PRESSURE_RECOVERY_HYSTERESIS_BYTES,
     isConstrainedHostMemory,
     resolveDetectedHostResourceTier,
-    resolveEffectiveHostResourceTier,
-    resolveEngineHostRetentionBand,
     resolveHostPhysicalMemoryClass,
-    resolveHostPressureReserveBytes,
     resolveHostRasterPoolBytes,
     resolveHostTimeoutScale,
     usesSoftwareCanvasRendering,
@@ -49,36 +45,6 @@ describe('host resource profile contract', () => {
         ).toBe(expectedTier);
     });
 
-    it.each([
-        ['high', 'low', 'low'],
-        ['medium', 'high', 'high'],
-    ] as const)('resolves detected %s with mode %s to %s', (detectedTier, performanceMode, expectedTier) => {
-        expect(resolveEffectiveHostResourceTier(detectedTier, performanceMode)).toBe(expectedTier);
-    });
-
-    it.each([
-        { detectedTier: 'future' },
-        { logicalCpus: 1.5 },
-        { tier: 'medium' },
-        {
-            performanceMode: 'low',
-            tier: 'high',
-        },
-    ])('rejects an invalid snapshot override $0', (override) => {
-        expect(
-            decodeHostResourceProfileSnapshot({
-                logicalCpus: 8,
-                totalRamBytes: 16 * GIB,
-                safeMode: false,
-                gpuStatus: { webgl: 'enabled' },
-                detectedTier: 'high',
-                performanceMode: 'auto',
-                tier: 'high',
-                ...override,
-            }),
-        ).toBeNull();
-    });
-
     it('classifies positive constrained physical RAM without changing >4 GiB or unknown-RAM behavior', () => {
         expect(resolveHostPhysicalMemoryClass(2 * GIB)).toBe('very-low-2g');
         expect(resolveHostPhysicalMemoryClass(4 * GIB)).toBe('very-low-4g');
@@ -114,22 +80,6 @@ describe('host resource profile contract', () => {
         expect(resolveHostTimeoutScale(Math.round(4.1 * GIB))).toBe(1);
         expect(resolveHostTimeoutScale(8 * GIB)).toBe(1);
         expect(resolveHostTimeoutScale(0)).toBe(1);
-
-        // RAM-keyed engine host retention bands stay independent of isConstrainedHostMemory.
-        expect(resolveEngineHostRetentionBand(2 * GIB)).toBe('very-low-2g');
-        expect(resolveEngineHostRetentionBand(4 * GIB)).toBe('very-low-4g');
-        expect(resolveEngineHostRetentionBand(Math.round(4.1 * GIB))).toBe('compact-8g');
-        expect(resolveEngineHostRetentionBand(8 * GIB)).toBe('compact-8g');
-        expect(resolveEngineHostRetentionBand(Math.round(8.1 * GIB))).toBe('standard');
-        expect(resolveEngineHostRetentionBand(16 * GIB)).toBe('standard');
-        expect(resolveEngineHostRetentionBand(0)).toBe('standard');
-
-        expect(resolveHostPressureReserveBytes(2 * GIB)).toBe(384 * MIB);
-        expect(resolveHostPressureReserveBytes(4 * GIB)).toBe(512 * MIB);
-        expect(resolveHostPressureReserveBytes(8 * GIB)).toBe(768 * MIB);
-        expect(resolveHostPressureReserveBytes(Math.round(8.1 * GIB))).toBeNull();
-        expect(resolveHostPressureReserveBytes(16 * GIB)).toBeNull();
-        expect(resolveHostPressureReserveBytes(0)).toBeNull();
     });
 
     it('applies hysteresis for moderate entry, immediate critical entry, and +64 MiB recovery', () => {

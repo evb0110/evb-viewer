@@ -11,7 +11,6 @@ Regenerate and validate the corpus with:
 node scripts/generate-interop-corpus.mjs
 node scripts/generate-interop-corpus.mjs --check
 node scripts/verify-interop-corpus.mjs
-node scripts/verify-interop-rendering.mjs --artifact-dir .devkit/artifacts/issue-167-interop
 ```
 
 `synthetic-annotation-interoperability.pdf` is deliberately synthetic. The
@@ -36,10 +35,3 @@ keys, scenario count, qpdf warning baseline, and provenance. Do not replace
 either PDF with a hand-authored file and retain the stock provenance label. If a future preparation needs a corpus
 whose five annotation kinds were all authored by stock pdf.js, it needs a
 separate acquisition step and a new provenance record.
-
-`verify-interop-rendering.mjs` runs Poppler's `pdftoppm` independently of EVB's
-pdf.js renderer. It checks qpdf, page raster dimensions, and non-white crops
-for the positioned canonical annotations. Its result records the Poppler,
-qpdf, pdfinfo and ImageMagick versions plus the exact page-1, 144-DPI render
-options. The intentionally blank legacy note marker is checked structurally
-and is not treated as a Poppler paint failure.

@@ -1099,17 +1099,14 @@ ${publicationCheck?.run}`,
         expect(gateCheckout?.with?.filter).toBe('blob:none');
         expect(releaseWorkflow.jobs.gate.steps.some((step) => step.name === 'Require exact-SHA push CI verdict')).toBe(false);
 
-        // prepare_shared builds desktop-only renderer and defers Sentry upload
-        // until after release-shared-build.tar is uploaded.
+        // prepare_shared builds only the shared WASM transfer, without the old
+        // desktop renderer bundle or Sentry source-map upload.
         const prepareSharedSteps = releaseWorkflow.jobs.prepare_shared.steps;
-        const buildSharedStep = prepareSharedSteps.find((step) => step.name === 'Build shared renderer bundle');
-        expect(buildSharedStep?.env?.EVB_DESKTOP_ONLY_BUILD).toBe('1');
-        expect(buildSharedStep?.env?.EVB_SENTRY_SOURCEMAPS_STAGE_DIR).toBe('.tmp/sentry-renderer-maps');
-        const uploadSharedIdx = prepareSharedSteps.findIndex((step) => step.name === 'Upload shared build');
-        const uploadSentryIdx = prepareSharedSteps.findIndex((step) => step.name === 'Upload Sentry source maps');
-        expect(uploadSharedIdx).toBeGreaterThan(-1);
-        expect(uploadSentryIdx).toBeGreaterThan(uploadSharedIdx);
-        expect(prepareSharedSteps[uploadSentryIdx]?.run).toContain('--upload-only');
+        const buildSharedStep = prepareSharedSteps.find((step) => step.name === 'Build shared WASM');
+        expect(buildSharedStep?.run).toBe('node scripts/ensure-wasm-artifacts.mjs');
+        expect(prepareSharedSteps.some((step) => step.name === 'Build shared renderer bundle')).toBe(false);
+        expect(prepareSharedSteps.some((step) => step.name === 'Upload Sentry source maps')).toBe(false);
+        expect(prepareSharedSteps.findIndex((step) => step.name === 'Upload shared build')).toBeGreaterThan(-1);
 
         // Zero-pnpm finalize: plain setup-node, full ancestry checkout, no tsx, and
         // concurrent GitHub draft + S3 mirror staging before atomic promotion.

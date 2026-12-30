@@ -10,7 +10,7 @@ const { assertAndroidBundle }: { assertAndroidBundle: (root: string) => string[]
     pathToFileURL(path.resolve('scripts/android/assertAndroidBundle.mjs')).href
 );
 
-it('requires the exact five-asset Android browser cohorts in the staged directory and ZIP, omitting the unreachable threaded engine', async () => {
+it('requires the exact four-asset Android browser cohorts in the staged directory and ZIP, omitting the unreachable threaded engine', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'evb-android-bundle-'));
     const staged = path.join(root, 'assets/public');
     const archive = path.join(root, 'payload.zip');
@@ -21,7 +21,6 @@ it('requires the exact five-asset Android browser cohorts in the staged director
         const expectedAssets = [
             assets['evb-djvu.wasm'].path.slice(1),
             assets['evb-engine.wasm'].path.slice(1),
-            assets['evb-pdf-reader.wasm'].path.slice(1),
             assets['evb-pdf-search.wasm'].path.slice(1),
             assets['evb-pdf-tile.wasm'].path.slice(1),
         ];

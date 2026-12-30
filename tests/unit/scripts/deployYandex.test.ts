@@ -12,7 +12,6 @@ import {
 
 const ENGINE_BINARY = browserWasmPath('evb-engine.wasm').slice(1);
 const THREADED_BINARY = browserWasmPath('evb-engine-threads.wasm').slice(1);
-const READER_BINARY = browserWasmPath('evb-pdf-reader.wasm').slice(1);
 const TILE_BINARY = browserWasmPath('evb-pdf-tile.wasm').slice(1);
 const SEARCH_BINARY = browserWasmPath('evb-pdf-search.wasm').slice(1);
 const DJVU_BINARY = browserWasmPath('evb-djvu.wasm').slice(1);
@@ -22,7 +21,6 @@ describe('Yandex mirror public verification', () => {
         const keys = [
             'index.html',
             ENGINE_BINARY,
-            READER_BINARY,
             TILE_BINARY,
             SEARCH_BINARY,
             DJVU_BINARY,
@@ -34,23 +32,14 @@ describe('Yandex mirror public verification', () => {
         const verified = publicVerificationAssets(keys.map((key) => ({ key }))).map((asset) => asset.key);
 
         expect(new Set(verified)).toEqual(
-            new Set([
-                ENGINE_BINARY,
-                READER_BINARY,
-                TILE_BINARY,
-                SEARCH_BINARY,
-                DJVU_BINARY,
-                '_nuxt/entry.abc123.js',
-                '_nuxt/entry.abc123.css',
-            ]),
+            new Set([ENGINE_BINARY, TILE_BINARY, SEARCH_BINARY, DJVU_BINARY, '_nuxt/entry.abc123.js', '_nuxt/entry.abc123.css']),
         );
     });
 
-    it('freezes legacy engine paths, omits threaded and PDF.js payloads, and publishes the five mirrored Rust engines', () => {
+    it('freezes legacy engine paths, omits threaded and PDF.js payloads, and publishes the four mirrored Rust engines', () => {
         const engineKeys = mirrorWasmKeys(process.cwd());
-        expect(engineKeys.size).toBe(5);
+        expect(engineKeys.size).toBe(4);
         expect(isPublishedToMirror(ENGINE_BINARY, engineKeys)).toBe(true);
-        expect(isPublishedToMirror(READER_BINARY, engineKeys)).toBe(true);
         expect(isPublishedToMirror(TILE_BINARY, engineKeys)).toBe(true);
         expect(isPublishedToMirror(SEARCH_BINARY, engineKeys)).toBe(true);
         expect(isPublishedToMirror(DJVU_BINARY, engineKeys)).toBe(true);
@@ -63,23 +52,16 @@ describe('Yandex mirror public verification', () => {
         expect(isPublishedToMirror('pdfjs/web/viewer.mjs', engineKeys)).toBe(false);
     });
 
-    it('rolls only the changed engine cohort path across the six-asset browser cohort', () => {
+    it('rolls only the changed engine cohort path across the five-asset browser cohort', () => {
         const before = browserWasmCohorts(() => 'a'.repeat(64));
         const after = browserWasmCohorts((source) => (source.endsWith('evb-engine.wasm') ? 'b' : 'a').repeat(64));
-        expect(before.map(({ id }) => id).sort()).toEqual([
-            'djvu',
-            'evb-engine',
-            'evb-engine-threads',
-            'pdf-reader',
-            'pdf-search',
-            'pdf-tile',
-        ]);
+        expect(before.map(({ id }) => id).sort()).toEqual(['djvu', 'evb-engine', 'evb-engine-threads', 'pdf-search', 'pdf-tile']);
         const original = before.find(({ id }) => id === 'evb-engine')!.members;
         const updated = after.find(({ id }) => id === 'evb-engine')!.members;
         expect(updated).toHaveLength(1);
         expect(updated[0]!.key).not.toBe(original[0]!.key);
         expect(updated[0]!.key).toMatch(/^wasm\/by-content\/[a-f0-9]{64}\/evb-engine\.wasm$/u);
-        for (const unchangedId of ['djvu', 'evb-engine-threads', 'pdf-reader', 'pdf-search', 'pdf-tile']) {
+        for (const unchangedId of ['djvu', 'evb-engine-threads', 'pdf-search', 'pdf-tile']) {
             expect(after.find(({ id }) => id === unchangedId)).toEqual(before.find(({ id }) => id === unchangedId));
         }
     });
@@ -87,7 +69,7 @@ describe('Yandex mirror public verification', () => {
     it('publishes the home page only after the public host serves the revisioned engine binaries', async () => {
         const events: string[] = [];
         await publishBuild(
-            ['index.html', '_nuxt/entry.abc123.js', ENGINE_BINARY, READER_BINARY].map((key) => ({ key })),
+            ['index.html', '_nuxt/entry.abc123.js', ENGINE_BINARY, TILE_BINARY].map((key) => ({ key })),
             {
                 upload: async ({ key }) => {
                     events.push(`upload ${key}`);
@@ -103,7 +85,7 @@ describe('Yandex mirror public verification', () => {
 
         const publishedAt = events.indexOf('publish index.html');
         expect(publishedAt).toBe(events.length - 1);
-        for (const key of [ENGINE_BINARY, READER_BINARY]) {
+        for (const key of [ENGINE_BINARY, TILE_BINARY]) {
             expect(events.indexOf(`upload ${key}`)).toBeGreaterThanOrEqual(0);
             expect(events.indexOf(`upload ${key}`)).toBeLessThan(events.indexOf(`verify ${key}`));
             expect(events.indexOf(`verify ${key}`)).toBeLessThan(publishedAt);
@@ -115,7 +97,7 @@ describe('Yandex mirror public verification', () => {
         const published: string[] = [];
         await expect(
             publishBuild(
-                ['index.html', ENGINE_BINARY, READER_BINARY].map((key) => ({ key })),
+                ['index.html', ENGINE_BINARY, TILE_BINARY].map((key) => ({ key })),
                 {
                     upload: async () => {},
                     verify: async ({ key }) => {

@@ -7515,6 +7515,78 @@ impl Viewer {
 mod tests {
     use super::*;
 
+    fn sheet(width: f64, height: f64) -> PageBox {
+        PageBox {
+            view_box: [0., 0., width, height],
+            rotation: 0,
+            user_unit: 1.,
+        }
+    }
+
+    fn set_pages(viewer: &mut Viewer, pages: Vec<PageBox>) {
+        let doc = viewer.document.as_mut().unwrap();
+        doc.pages = pages;
+        doc.pages_generation = doc.pages_generation.wrapping_add(1);
+    }
+
+    /// The book becomes its first page `count` times.
+    fn repeat_page(viewer: &mut Viewer, count: usize) {
+        let page = viewer.document.as_ref().unwrap().pages[0];
+        set_pages(viewer, vec![page; count]);
+    }
+
+    fn tiles_of(viewer: &Viewer) -> &tiles::Tiles<Arc<RenderImage>> {
+        &viewer.document.as_ref().unwrap().tiles
+    }
+
+    /// Closes the document's tiles and paints the two frames after which their memory is free.
+    fn close_tiles(viewer: &mut Viewer) {
+        let doc = viewer.document.as_mut().unwrap();
+        doc.tiles.close(&mut viewer.ledger);
+        doc.tiles.frame_painted(&mut viewer.ledger);
+        doc.tiles.frame_painted(&mut viewer.ledger);
+    }
+
+    /// The tiles whose pictures the frame shows.
+    fn keys_of(frame: &Frame) -> Vec<TileKey> {
+        frame
+            .images
+            .iter()
+            .filter_map(|(_, _, key)| key.clone())
+            .collect()
+    }
+
+    fn ahead_on(viewer: &Viewer, page: u32) -> Vec<TileKey> {
+        viewer
+            .ahead
+            .iter()
+            .filter(|key| key.page == page)
+            .cloned()
+            .collect()
+    }
+
+    fn flat_picture(width: u32, height: u32, color: image::Rgba<u8>) -> Arc<RenderImage> {
+        page_picture(image::RgbaImage::from_pixel(width, height, color)).unwrap()
+    }
+
+    fn failed(generation: u64, code: &str, message: &str) -> Result<Reply, Error> {
+        Ok(Reply::Failed {
+            generation: Some(generation),
+            error: Error::new(code, message),
+        })
+    }
+
+    /// The engine's answer reaches the viewer.
+    fn answer(
+        viewer: &mut Viewer,
+        document: u64,
+        kind: reader::RequestKind,
+        reply: Result<Reply, Error>,
+        cx: &mut Context<Viewer>,
+    ) {
+        viewer.reply(document, kind, None, reply, None, cx);
+    }
+
     #[gpui::test]
     fn undo_shortcut_keeps_reader_focus_without_framing_the_pages(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = tab::tests::editable_tab("reader-frame", cx);
@@ -7565,12 +7637,11 @@ mod tests {
                     view: [0., 0., 612., 792.],
                 }));
             assert!(doc.text.request(41, 1).is_some());
-            viewer.reply(
+            answer(
+                viewer,
                 id,
                 reader::RequestKind::Text,
-                None,
                 Err(Error::new("exited", "engine stopped")),
-                None,
                 cx,
             );
             let text = &mut viewer.document.as_mut().unwrap().text;
@@ -7592,30 +7663,22 @@ mod tests {
                 view: [0., 0., 612., 792.],
             }));
             let query = doc.text.request(41, 1).unwrap();
-            viewer.reply(
+            answer(
+                viewer,
                 id,
                 reader::RequestKind::Text,
-                None,
-                Ok(Reply::Failed {
-                    generation: Some(41),
-                    error: Error::new("cancelled", "withdrawn"),
-                }),
-                None,
+                failed(41, "cancelled", "withdrawn"),
                 cx,
             );
             let text = &mut viewer.document.as_mut().unwrap().text;
             assert_eq!(text.status(1), TextStatus::Pending);
             assert_eq!(text.request(42, 1), Some(query));
             text.place(std::iter::empty());
-            viewer.reply(
+            answer(
+                viewer,
                 id,
                 reader::RequestKind::Text,
-                None,
-                Ok(Reply::Failed {
-                    generation: Some(42),
-                    error: Error::new("cancelled", "withdrawn"),
-                }),
-                None,
+                failed(42, "cancelled", "withdrawn"),
                 cx,
             );
             assert!(
@@ -7677,15 +7740,11 @@ mod tests {
 
                 // The text read overtakes the queued thumbnail and fails with the
                 // same generation number 5.
-                viewer.reply(
+                answer(
+                    viewer,
                     doc_id,
                     reader::RequestKind::Text,
-                    None,
-                    Ok(Reply::Failed {
-                        generation: Some(5),
-                        error: Error::new("unsupported", "no text"),
-                    }),
-                    None,
+                    failed(5, "unsupported", "no text"),
                     cx,
                 );
                 let doc = viewer.document.as_mut().unwrap();
@@ -7729,15 +7788,11 @@ mod tests {
                     view: [0., 0., 612., 792.],
                 }));
                 assert!(doc.text.request(7, 1).is_some());
-                viewer.reply(
+                answer(
+                    viewer,
                     doc_id,
                     reader::RequestKind::Tile,
-                    None,
-                    Ok(Reply::Failed {
-                        generation: Some(7),
-                        error: Error::new("cancelled", "moved"),
-                    }),
-                    None,
+                    failed(7, "cancelled", "moved"),
                     cx,
                 );
                 let doc = viewer.document.as_ref().unwrap();
@@ -7855,9 +7910,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = vec![doc.pages[0]; 316];
-            doc.pages_generation += 1;
+            repeat_page(viewer, 316);
             viewer.continuous = true;
             viewer.view_mode = layout::ViewMode::Single;
             for scale in [1., 1.5, 2.] {
@@ -7935,16 +7988,7 @@ mod tests {
     fn a_jump_to_the_last_page_survives_a_resize_that_fits_the_book(cx: &mut gpui::TestAppContext) {
         for (focus, expected) in [(Some(560.), 3), (Some(340.), 2), (None, 3)] {
             tab::tests::with_reader(cx, |viewer, _, cx| {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.pages = vec![
-                    PageBox {
-                        view_box: [0., 0., 600., 200.],
-                        rotation: 0,
-                        user_unit: 1.,
-                    };
-                    3
-                ];
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                set_pages(viewer, vec![sheet(600., 200.); 3]);
                 viewer.zoom = Zoom::Manual(1.);
                 viewer.continuous = true;
                 viewer.view_mode = layout::ViewMode::Single;
@@ -7980,14 +8024,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let page = PageBox {
-                view_box: [0.0, 0.0, 612.0, 792.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = vec![page; 10];
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            let page = sheet(612.0, 792.0);
+            set_pages(viewer, vec![page; 10]);
             viewer.zoom = Zoom::Manual(1.0);
             viewer.continuous = true;
             viewer.view_mode = layout::ViewMode::Single;
@@ -8051,19 +8089,9 @@ mod tests {
             assert_eq!(viewer.view_mode, layout::ViewMode::FacingFirstSingle);
             assert!(viewer.equalize_widths);
 
-            let narrow = PageBox {
-                view_box: [0.0, 0.0, 600.0, 800.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let wide = PageBox {
-                view_box: [0.0, 0.0, 1200.0, 1600.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = vec![narrow, wide, narrow];
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            let narrow = sheet(600.0, 800.0);
+            let wide = sheet(1200.0, 1600.0);
+            set_pages(viewer, vec![narrow, wide, narrow]);
             viewer.view_mode = layout::ViewMode::Single;
             viewer.continuous = true;
             viewer.zoom = Zoom::Manual(1.0);
@@ -8097,28 +8125,14 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let normal = PageBox {
-                view_box: [0.0, 0.0, 462.0, 650.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let wide = PageBox {
-                view_box: [0.0, 0.0, 4094.0, 650.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let tall = PageBox {
-                view_box: [0.0, 0.0, 462.0, 1200.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
+            let normal = sheet(462.0, 650.0);
+            let wide = sheet(4094.0, 650.0);
+            let tall = sheet(462.0, 1200.0);
             let mut pages = vec![normal; 2280];
             pages[499] = wide;
             pages[1199] = wide;
             pages[2275] = tall; // page 2276
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = pages;
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            set_pages(viewer, pages);
             viewer.view_mode = layout::ViewMode::Single;
             viewer.continuous = true;
             viewer.equalize_widths = false;
@@ -8184,28 +8198,14 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, window, cx| {
-            let normal = PageBox {
-                view_box: [0.0, 0.0, 462.0, 650.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let wide = PageBox {
-                view_box: [0.0, 0.0, 4094.0, 650.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let tall = PageBox {
-                view_box: [0.0, 0.0, 462.0, 1200.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
+            let normal = sheet(462.0, 650.0);
+            let wide = sheet(4094.0, 650.0);
+            let tall = sheet(462.0, 1200.0);
             let mut pages = vec![normal; 2280];
             pages[499] = wide;
             pages[1199] = wide;
             pages[2275] = tall;
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = pages;
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            set_pages(viewer, pages);
             viewer.view_mode = layout::ViewMode::Single;
             viewer.continuous = true;
             viewer.equalize_widths = false;
@@ -8319,21 +8319,11 @@ mod tests {
             // D48 same-shape outlier downscale: wrong-DPI scan (4956x7040, aspect within ±10%
             // of 559x788) scales to ordinary width in continuous Fit Width AND manual zoom,
             // while keeping real PDF page coordinates for annotations/selection placement.
-            let book = PageBox {
-                view_box: [0.0, 0.0, 559.0, 788.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let wrong_dpi = PageBox {
-                view_box: [0.0, 0.0, 4956.0, 7040.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
+            let book = sheet(559.0, 788.0);
+            let wrong_dpi = sheet(4956.0, 7040.0);
             let mut book_pages = vec![book; 12];
             book_pages[4] = wrong_dpi; // page 5: 8.87x width, aspect ratio 1.0077 (same shape)
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = book_pages;
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            set_pages(viewer, book_pages);
             viewer.set_continuous(true);
             viewer.set_equalize_widths(false);
             viewer.zoom_to(Zoom::FitWidth, viewer.centre());
@@ -8390,21 +8380,9 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let narrow = PageBox {
-                view_box: [0.0, 0.0, 559.0, 788.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let wide = PageBox {
-                view_box: [0.0, 0.0, 900.0, 788.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let tall = PageBox {
-                view_box: [0.0, 0.0, 559.0, 1100.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
+            let narrow = sheet(559.0, 788.0);
+            let wide = sheet(900.0, 788.0);
+            let tall = sheet(559.0, 1100.0);
             // 100-page (> 64) mixed-width document: page 1 is narrow, later pages are wider/taller.
             let mut exact = vec![narrow; 100];
             exact[49] = wide;
@@ -8421,9 +8399,7 @@ mod tests {
                                   rotation: u16,
                                   page: usize,
                                   anchor: Option<layout::Anchor>| {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.pages = pages;
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                set_pages(viewer, pages);
                 viewer.status = Status::Presenting;
                 viewer.geometry = None;
                 viewer.viewport = (0.0, 0.0);
@@ -8631,12 +8607,11 @@ mod tests {
                 .as_mut()
                 .and_then(|doc| doc.tiles.next_request(generation, &source.ledger))
             {
-                let image = page_picture(image::RgbaImage::from_pixel(
+                let image = flat_picture(
                     key.rect[2].max(1),
                     key.rect[3].max(1),
                     image::Rgba([220, 215, 210, 255]),
-                ))
-                .unwrap();
+                );
                 let doc = source.document.as_mut().unwrap();
                 assert!(matches!(
                     doc.tiles.delivered(generation, true, &mut source.ledger),
@@ -8646,11 +8621,7 @@ mod tests {
                 generation += 1;
             }
             let painted_frame = source.prepare(bounds, 1.0, false, cx);
-            let keys: Vec<TileKey> = painted_frame
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let keys = keys_of(&painted_frame);
             assert!(!keys.is_empty());
             source.painted(keys, false, window, cx);
 
@@ -8725,15 +8696,11 @@ mod tests {
                     .tiles
                     .next_visible_request(101, &viewer.ledger)
                     .unwrap();
-                viewer.reply(
+                answer(
+                    viewer,
                     key.document,
                     reader::RequestKind::Tile,
-                    None,
-                    Ok(Reply::Failed {
-                        generation: Some(101),
-                        error: Error::new("cancelled", "interrupted"),
-                    }),
-                    None,
+                    failed(101, "cancelled", "interrupted"),
                     cx,
                 );
                 key
@@ -8804,12 +8771,11 @@ mod tests {
                     fonts: None,
                     pixels: vec![200; (width * height * 4) as usize],
                 };
-                viewer.reply(
+                answer(
+                    viewer,
                     key.document,
                     reader::RequestKind::Tile,
-                    None,
                     Ok(Reply::PartialTile(tile)),
-                    None,
                     cx,
                 );
                 generation += 1;
@@ -8875,15 +8841,11 @@ mod tests {
             };
             let key = next(viewer, 101).unwrap();
             assert_eq!(key.page, 1);
-            viewer.reply(
+            answer(
+                viewer,
                 key.document,
                 reader::RequestKind::Tile,
-                None,
-                Ok(Reply::Failed {
-                    generation: Some(101),
-                    error: Error::new("too-large", "scan"),
-                }),
-                None,
+                failed(101, "too-large", "scan"),
                 cx,
             );
             for _ in 0..3 {
@@ -8920,14 +8882,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let page_box = PageBox {
-                view_box: [0.0, 0.0, 612.0, 792.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = vec![page_box; 10];
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            let page_box = sheet(612.0, 792.0);
+            set_pages(viewer, vec![page_box; 10]);
 
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
             viewer.zoom = Zoom::Manual(2.4);
@@ -8968,12 +8924,11 @@ mod tests {
                     doc.tiles.delivered(req_id, true, &mut viewer.ledger),
                     tiles::Delivery::Ready(key.clone())
                 );
-                let img = page_picture(image::RgbaImage::from_pixel(
+                let img = flat_picture(
                     key.rect[2].max(1),
                     key.rect[3].max(1),
                     image::Rgba([40, 40, 40, 255]),
-                ))
-                .unwrap();
+                );
                 doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                 req_id += 1;
             }
@@ -9137,11 +9092,7 @@ mod tests {
     #[gpui::test]
     fn preview_warming_waits_for_a_rest_and_skips_low_tier(cx: &mut gpui::TestAppContext) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let page_box = PageBox {
-                view_box: [0.0, 0.0, 612.0, 792.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
+            let page_box = sheet(612.0, 792.0);
             let doc = viewer.document.as_mut().unwrap();
             doc.appearance = tiles::digest(br#"{"intent":"display"}"#);
             doc.pages = vec![page_box; 150];
@@ -9333,11 +9284,7 @@ mod tests {
 
         // 2. Tall 160x1280 page: clamping height to 512 must also reduce scale & width
         // proportionally (64x512 at scale 0.4) instead of cropping half the page (R04.1).
-        let tall = PageBox {
-            view_box: [0.0, 0.0, 160.0, 1280.0],
-            rotation: 0,
-            user_unit: 1.0,
-        };
+        let tall = sheet(160.0, 1280.0);
         let (w, h, scale, rot) = idle_preview_raster(tall).unwrap();
         assert_eq!(rot, 0);
         assert_eq!(h, 512);
@@ -9355,14 +9302,8 @@ mod tests {
         tab::tests::with_reader(cx, |viewer, _, cx| {
             // Owner's scenario: 316-page book scan, Single-page mode (!continuous),
             // Fit Height at ~153% on a 2x Retina display.
-            let page_box = PageBox {
-                view_box: [0.0, 0.0, 462.0, 650.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = vec![page_box; 316];
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            let page_box = sheet(462.0, 650.0);
+            set_pages(viewer, vec![page_box; 316]);
             viewer.view_mode = layout::ViewMode::Single;
             viewer.continuous = false;
             viewer.zoom = Zoom::FitHeight;
@@ -9388,12 +9329,11 @@ mod tests {
                         doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
                         tiles::Delivery::Ready(key.clone())
                     );
-                    let img = page_picture(image::RgbaImage::from_pixel(
+                    let img = flat_picture(
                         key.rect[2].clamp(1, 4),
                         key.rect[3].clamp(1, 4),
                         image::Rgba([240, 240, 240, 255]),
-                    ))
-                    .unwrap();
+                    );
                     doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                     gen_id += 1;
                 }
@@ -9404,18 +9344,8 @@ mod tests {
             }
 
             // Both N+1 (page 11) and N-1 (page 9) must be in viewer.ahead and completely ready!
-            let ahead_p11: Vec<TileKey> = viewer
-                .ahead
-                .iter()
-                .filter(|k| k.page == 11)
-                .cloned()
-                .collect();
-            let ahead_p9: Vec<TileKey> = viewer
-                .ahead
-                .iter()
-                .filter(|k| k.page == 9)
-                .cloned()
-                .collect();
+            let ahead_p11 = ahead_on(viewer, 11);
+            let ahead_p9 = ahead_on(viewer, 9);
             assert_eq!(
                 ahead_p11.len(),
                 p10_wanted.len(),
@@ -9444,12 +9374,7 @@ mod tests {
                 "prefetched page 11 must need 0 missing tiles"
             );
             assert!(
-                viewer
-                    .document
-                    .as_ref()
-                    .unwrap()
-                    .tiles
-                    .all_ready(&p11_wanted),
+                tiles_of(viewer).all_ready(&p11_wanted),
                 "all tiles of page 11 must be ready immediately after rest"
             );
 
@@ -9493,15 +9418,9 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let page_box = PageBox {
-                view_box: [0.0, 0.0, 504.0, 715.68],
-                rotation: 0,
-                user_unit: 1.0,
-            };
+            let page_box = sheet(504.0, 715.68);
             {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.pages = vec![page_box; 13];
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                set_pages(viewer, vec![page_box; 13]);
             }
             viewer.view_mode = layout::ViewMode::Single;
             viewer.continuous = false;
@@ -9527,12 +9446,11 @@ mod tests {
                             doc.tiles.delivered(*gen_id, true, &mut viewer.ledger),
                             tiles::Delivery::Ready(key.clone())
                         );
-                        let img = page_picture(image::RgbaImage::from_pixel(
+                        let img = flat_picture(
                             key.rect[2].clamp(1, 4),
                             key.rect[3].clamp(1, 4),
                             image::Rgba([240, 240, 240, 255]),
-                        ))
-                        .unwrap();
+                        );
                         doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                         *gen_id += 1;
                     }
@@ -9555,12 +9473,7 @@ mod tests {
                 assert_eq!(viewer.page, target);
                 settle_view(viewer, bounds_retina, 2.0, &mut gen_id, cx);
             }
-            let ahead_p5: Vec<TileKey> = viewer
-                .ahead
-                .iter()
-                .filter(|k| k.page == 5)
-                .cloned()
-                .collect();
+            let ahead_p5 = ahead_on(viewer, 5);
             assert_eq!(ahead_p5.len(), tiles_per_page);
             assert!(
                 viewer.document.as_ref().unwrap().tiles.all_ready(&ahead_p5),
@@ -9577,12 +9490,7 @@ mod tests {
             assert_eq!(viewer.page, 4);
             settle_view(viewer, bounds_retina, 2.0, &mut gen_id, cx);
             assert_eq!(viewer.ahead.first().map(|k| k.page), Some(3));
-            let ahead_p3: Vec<TileKey> = viewer
-                .ahead
-                .iter()
-                .filter(|k| k.page == 3)
-                .cloned()
-                .collect();
+            let ahead_p3 = ahead_on(viewer, 3);
             assert_eq!(ahead_p3.len(), tiles_per_page);
             assert!(
                 viewer.document.as_ref().unwrap().tiles.all_ready(&ahead_p3),
@@ -9593,38 +9501,18 @@ mod tests {
             viewer.turn(true);
             viewer.jump(13);
             settle_view(viewer, bounds_retina, 2.0, &mut gen_id, cx);
-            let ahead_p12: Vec<TileKey> = viewer
-                .ahead
-                .iter()
-                .filter(|k| k.page == 12)
-                .cloned()
-                .collect();
+            let ahead_p12 = ahead_on(viewer, 12);
             assert_eq!(ahead_p12.len(), tiles_per_page);
             assert!(
-                viewer
-                    .document
-                    .as_ref()
-                    .unwrap()
-                    .tiles
-                    .all_ready(&ahead_p12),
+                tiles_of(viewer).all_ready(&ahead_p12),
                 "on the last page, page 12 must have all 24 tiles ready"
             );
 
             // 4. 4K window (1920x1080 @ 2x = 3840x2160 device px) at 307% on Small (4 GiB) tier:
             // next page has all 40 tiles ready, and page behind is not queued beyond 1 next view.
-            {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.tiles.close(&mut viewer.ledger);
-                doc.tiles.frame_painted(&mut viewer.ledger);
-                doc.tiles.frame_painted(&mut viewer.ledger);
-                let wide_page = PageBox {
-                    view_box: [0.0, 0.0, 640.0, 800.0],
-                    rotation: 0,
-                    user_unit: 1.0,
-                };
-                doc.pages = vec![wide_page; 13];
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
-            }
+            close_tiles(viewer);
+            let wide_page = sheet(640.0, 800.0);
+            set_pages(viewer, vec![wide_page; 13]);
             viewer.planned.clear();
             viewer.ahead.clear();
             let small_pool = crate::ledger::Pool::new(crate::ledger::Policy::for_memory(Some(
@@ -9649,20 +9537,10 @@ mod tests {
                 std::collections::BTreeSet::from([5]),
                 "4 GiB tier on 4K window must queue only the one next view (page 5)"
             );
-            let ahead_p5_4k: Vec<TileKey> = viewer
-                .ahead
-                .iter()
-                .filter(|k| k.page == 5)
-                .cloned()
-                .collect();
+            let ahead_p5_4k = ahead_on(viewer, 5);
             assert_eq!(ahead_p5_4k.len(), tiles_4k);
             assert!(
-                viewer
-                    .document
-                    .as_ref()
-                    .unwrap()
-                    .tiles
-                    .all_ready(&ahead_p5_4k),
+                tiles_of(viewer).all_ready(&ahead_p5_4k),
                 "4K window on 4 GiB tier must settle all {tiles_4k} tiles of next page 5"
             );
             assert!(viewer.ledger.used() <= viewer.ledger.share());
@@ -9674,19 +9552,9 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let page_box = PageBox {
-                view_box: [0.0, 0.0, 504.0, 715.68],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.tiles.close(&mut viewer.ledger);
-                doc.tiles.frame_painted(&mut viewer.ledger);
-                doc.tiles.frame_painted(&mut viewer.ledger);
-                doc.pages = vec![page_box; 4];
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
-            }
+            let page_box = sheet(504.0, 715.68);
+            close_tiles(viewer);
+            set_pages(viewer, vec![page_box; 4]);
             viewer.planned.clear();
             viewer.ahead.clear();
             let small_pool = crate::ledger::Pool::new(crate::ledger::Policy::for_memory(Some(
@@ -9716,12 +9584,11 @@ mod tests {
                             doc.tiles.delivered(*gen_id, true, &mut viewer.ledger),
                             tiles::Delivery::Ready(key.clone())
                         );
-                        let img = page_picture(image::RgbaImage::from_pixel(
+                        let img = flat_picture(
                             key.rect[2].clamp(1, 4),
                             key.rect[3].clamp(1, 4),
                             image::Rgba([240, 240, 240, 255]),
-                        ))
-                        .unwrap();
+                        );
                         doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                         *gen_id += 1;
                     }
@@ -9747,12 +9614,7 @@ mod tests {
                 "cover page must queue the full coming spread [2, 3]"
             );
             assert!(
-                viewer
-                    .document
-                    .as_ref()
-                    .unwrap()
-                    .tiles
-                    .all_ready(&viewer.ahead),
+                tiles_of(viewer).all_ready(&viewer.ahead),
                 "both pages of the coming spread after the cover must be admitted and ready"
             );
 
@@ -9768,12 +9630,7 @@ mod tests {
                 "4 GiB tier on spread [2, 3] must queue only single last page 4"
             );
             assert!(
-                viewer
-                    .document
-                    .as_ref()
-                    .unwrap()
-                    .tiles
-                    .all_ready(&viewer.ahead),
+                tiles_of(viewer).all_ready(&viewer.ahead),
                 "single last page 4 after spread [2, 3] must be admitted and ready"
             );
             assert!(viewer.ledger.used() <= viewer.ledger.share());
@@ -9785,14 +9642,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let page_box = PageBox {
-                view_box: [0.0, 0.0, 462.0, 650.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = vec![page_box; 40];
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            let page_box = sheet(462.0, 650.0);
+            set_pages(viewer, vec![page_box; 40]);
             viewer.view_mode = layout::ViewMode::Single;
             viewer.continuous = true;
             viewer.zoom = Zoom::FitHeight;
@@ -9815,10 +9666,7 @@ mod tests {
             // Constrained (<=2 GiB) tier must read nothing ahead in either mode.
             // Release tiles from the previous ledger before swapping pools.
             {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.tiles.close(&mut viewer.ledger);
-                doc.tiles.frame_painted(&mut viewer.ledger);
-                doc.tiles.frame_painted(&mut viewer.ledger);
+                close_tiles(viewer);
             }
             viewer.planned.clear();
             viewer.ahead.clear();
@@ -9894,14 +9742,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let page_box = PageBox {
-                view_box: [0.0, 0.0, 462.0, 650.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = vec![page_box; 40];
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            let page_box = sheet(462.0, 650.0);
+            set_pages(viewer, vec![page_box; 40]);
             viewer.view_mode = layout::ViewMode::Single;
             viewer.continuous = false;
             viewer.zoom = Zoom::FitHeight;
@@ -9925,12 +9767,11 @@ mod tests {
                         doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
                         tiles::Delivery::Ready(key.clone())
                     );
-                    let img = page_picture(image::RgbaImage::from_pixel(
+                    let img = flat_picture(
                         key.rect[2].clamp(1, 4),
                         key.rect[3].clamp(1, 4),
                         image::Rgba([220, 220, 220, 255]),
-                    ))
-                    .unwrap();
+                    );
                     doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                     gen_id += 1;
                 }
@@ -9942,12 +9783,7 @@ mod tests {
             // Jump to cold page 25 (not prefetched) and also plant a cached thumbnail on page 25
             // to prove a normal page turn NEVER shows a blurred thumbnail stand-in.
             let thumb25_key = viewer.thumbnail_key_for(24, 128).expect("thumb25 key");
-            let thumb25_img = page_picture(image::RgbaImage::from_pixel(
-                4,
-                4,
-                image::Rgba([100, 100, 100, 255]),
-            ))
-            .unwrap();
+            let thumb25_img = flat_picture(4, 4, image::Rgba([100, 100, 100, 255]));
             viewer
                 .document
                 .as_mut()
@@ -9985,28 +9821,14 @@ mod tests {
                         doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
                         tiles::Delivery::Ready(key.clone())
                     );
-                    let img = page_picture(image::RgbaImage::from_pixel(
-                        4,
-                        4,
-                        image::Rgba([200, 200, 200, 255]),
-                    ))
-                    .unwrap();
+                    let img = flat_picture(4, 4, image::Rgba([200, 200, 200, 255]));
                     doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                     gen_id += 1;
                 }
             }
             let partial_during_hold = viewer.prepare(bounds, 2.0, false, cx);
             assert_eq!(partial_during_hold.images.len(), p1_wanted.len());
-            assert_eq!(
-                viewer
-                    .document
-                    .as_ref()
-                    .unwrap()
-                    .tiles
-                    .counts
-                    .partial_visible_tile_frames,
-                0
-            );
+            assert_eq!(tiles_of(viewer).counts.partial_visible_tile_frames, 0);
 
             // Upload remaining tiles of page 25 -> whole page swaps in on one frame!
             {
@@ -10016,12 +9838,7 @@ mod tests {
                         doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
                         tiles::Delivery::Ready(key.clone())
                     );
-                    let img = page_picture(image::RgbaImage::from_pixel(
-                        4,
-                        4,
-                        image::Rgba([200, 200, 200, 255]),
-                    ))
-                    .unwrap();
+                    let img = flat_picture(4, 4, image::Rgba([200, 200, 200, 255]));
                     doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                     gen_id += 1;
                 }
@@ -10046,16 +9863,7 @@ mod tests {
             assert!(frame.images.is_empty());
             assert_eq!(frame.refused.len(), 1);
             assert!(viewer.page_turn_hold.is_none());
-            assert_eq!(
-                viewer
-                    .document
-                    .as_ref()
-                    .unwrap()
-                    .tiles
-                    .counts
-                    .partial_visible_tile_frames,
-                0
-            );
+            assert_eq!(tiles_of(viewer).counts.partial_visible_tile_frames, 0);
         });
     }
 
@@ -10494,16 +10302,12 @@ mod tests {
                 {
                     doc.tiles.delivered(generation, true, &mut v.ledger);
                     let color = image::Rgba([key.page as u8, 0, 0, 255]);
-                    let image = page_picture(image::RgbaImage::from_pixel(4, 4, color)).unwrap();
+                    let image = flat_picture(4, 4, color);
                     doc.tiles.uploaded(&key, image, &mut v.ledger);
                     generation += 1;
                 }
                 let frame = v.prepare(area, 1., false, cx);
-                let keys: Vec<_> = frame
-                    .images
-                    .iter()
-                    .filter_map(|(_, _, k)| k.clone())
-                    .collect();
+                let keys = keys_of(&frame);
                 v.retire_painted_tiles(&keys, cx);
                 frame
             };
@@ -11053,11 +10857,7 @@ mod tests {
             viewer.prepare(bounds, 2.0, false, cx);
             deliver_tiles(viewer, &mut generation);
             let frame = viewer.prepare(bounds, 2.0, false, cx);
-            let keys: Vec<_> = frame
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let keys = keys_of(&frame);
             viewer.retire_painted_tiles(&keys, cx);
             let baseline_used = viewer.ledger.used();
             assert!(baseline_used > 0);
@@ -11105,11 +10905,7 @@ mod tests {
             viewer.rotate(3);
             deliver_tiles(viewer, &mut generation);
             let frame = viewer.prepare(bounds, 2.0, false, cx);
-            let keys: Vec<_> = frame
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let keys = keys_of(&frame);
             viewer.retire_painted_tiles(&keys, cx);
 
             // 3. Edit ends the zoom hold immediately when no drag press is held.
@@ -11121,11 +10917,7 @@ mod tests {
             assert!(viewer.page_turn_hold.is_none(), "edit ends zoom hold");
             deliver_tiles(viewer, &mut generation);
             let frame = viewer.prepare(bounds, 2.0, false, cx);
-            let keys: Vec<_> = frame
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let keys = keys_of(&frame);
             viewer.retire_painted_tiles(&keys, cx);
 
             // 4. Monitor scale change (2.0 -> 1.0) holds exact physical device pixels
@@ -11134,11 +10926,7 @@ mod tests {
             viewer.prepare(bounds, 2.0, false, cx);
             deliver_tiles(viewer, &mut generation);
             let at_2x = viewer.prepare(bounds, 2.0, false, cx);
-            let keys_2x: Vec<_> = at_2x
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let keys_2x = keys_of(&at_2x);
             viewer
                 .document
                 .as_mut()
@@ -11170,11 +10958,7 @@ mod tests {
             let used_during_hold = viewer.ledger.used();
             let settled_1x = viewer.prepare(bounds, 1.0, false, cx);
             assert!(viewer.page_turn_hold.is_none());
-            let keys_1x: Vec<_> = settled_1x
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let keys_1x = keys_of(&settled_1x);
             let bytes_1x_gpu: u64 = keys_1x.iter().map(TileKey::bytes).sum();
             for _ in 0..3 {
                 viewer.retire_painted_tiles(&keys_1x, cx);
@@ -11228,11 +11012,7 @@ mod tests {
             viewer.prepare(bounds, 2.0, false, cx);
             deliver_tiles(viewer, &mut generation);
             let frame = viewer.prepare(bounds, 2.0, false, cx);
-            let keys: Vec<_> = frame
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let keys = keys_of(&frame);
             viewer.retire_painted_tiles(&keys, cx);
             let old_1x = shown(&frame);
 
@@ -11432,11 +11212,7 @@ mod tests {
             viewer.prepare(bounds, 2.0, false, cx);
             deliver_tiles(viewer, &mut generation);
             let frame1 = viewer.prepare(bounds, 2.0, false, cx);
-            let keys1: Vec<_> = frame1
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let keys1 = keys_of(&frame1);
             let _ = viewer.retire_painted_tiles(&keys1, cx);
             assert!(viewer.last_complete_frame.is_some());
 
@@ -11549,9 +11325,8 @@ mod tests {
         };
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
+                repeat_page(viewer, 10);
                 let doc = viewer.document.as_mut().unwrap();
-                doc.pages = vec![doc.pages[0]; 10];
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
                 let link = json!([{"subtype":"Link","id":"a",
                     "rect":[100,680,150,720],"dest":[4]}]);
                 doc.text = crate::selection::tests::linked_page(link);
@@ -11708,9 +11483,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = vec![doc.pages[0]; 10];
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            repeat_page(viewer, 10);
             let mut generation = 1;
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
             viewer.continuous = true;
@@ -11718,11 +11491,7 @@ mod tests {
             viewer.prepare(bounds, 2.0, false, cx);
             deliver_tiles(viewer, &mut generation);
             let frame1 = viewer.prepare(bounds, 2.0, false, cx);
-            let keys1: Vec<_> = frame1
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let keys1 = keys_of(&frame1);
             let _ = viewer.retire_painted_tiles(&keys1, cx);
             let scroll_before = viewer.scroll;
 
@@ -11806,9 +11575,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = vec![doc.pages[0]; 4];
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            repeat_page(viewer, 4);
             let pool = viewer.ledger.pool().clone();
             let mut other = pool.join();
             let mut generation = 1;
@@ -11821,11 +11588,7 @@ mod tests {
             viewer.prepare(bounds, 2.0, false, cx);
             deliver_tiles(viewer, &mut generation);
             let frame2 = viewer.prepare(bounds, 2.0, false, cx);
-            let keys_p2: Vec<_> = frame2
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let keys_p2 = keys_of(&frame2);
             let _ = viewer.retire_painted_tiles(&keys_p2, cx);
             let extra_bytes: u64 = keys_p2.iter().map(TileKey::bytes).sum();
 
@@ -11833,11 +11596,7 @@ mod tests {
             viewer.prepare(bounds, 2.0, false, cx);
             deliver_tiles(viewer, &mut generation);
             let frame1 = viewer.prepare(bounds, 2.0, false, cx);
-            let keys1: Vec<_> = frame1
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let keys1 = keys_of(&frame1);
             let _ = viewer.retire_painted_tiles(&keys1, cx);
             let held_bytes: u64 = keys1.iter().map(|k| k.bytes() * 2).sum();
             assert!(
@@ -11944,12 +11703,7 @@ mod tests {
             let target_gpu: u64 = target_keys.iter().map(TileKey::bytes).sum();
             assert!(viewer.restore_zoom_hold(false, None));
             assert!(
-                viewer
-                    .document
-                    .as_ref()
-                    .unwrap()
-                    .tiles
-                    .all_ready(&target_keys),
+                tiles_of(viewer).all_ready(&target_keys),
                 "target tiles must remain decoded as Retained with gpu == 0"
             );
             let cap = pool.policy().pool_bytes();
@@ -11983,20 +11737,7 @@ mod tests {
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let mut generation = 1;
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = vec![
-                PageBox {
-                    view_box: [0.0, 0.0, 600.0, 800.0],
-                    rotation: 0,
-                    user_unit: 1.0,
-                },
-                PageBox {
-                    view_box: [0.0, 0.0, 1200.0, 800.0],
-                    rotation: 0,
-                    user_unit: 1.0,
-                },
-            ];
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            set_pages(viewer, vec![sheet(600.0, 800.0), sheet(1200.0, 800.0)]);
             viewer.continuous = true;
             viewer.equalize_widths = false;
             viewer.zoom = Zoom::FitWidth;
@@ -12004,11 +11745,7 @@ mod tests {
             viewer.prepare(bounds, 2.0, false, cx);
             deliver_tiles(viewer, &mut generation);
             let settled = viewer.prepare(bounds, 2.0, false, cx);
-            let keys: Vec<_> = settled
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let keys = keys_of(&settled);
             let _ = viewer.retire_painted_tiles(&keys, cx);
             let width_before = viewer.geometry.as_ref().unwrap().page_rects[0].width;
 
@@ -12054,11 +11791,7 @@ mod tests {
             // Escape must NOT restore the pre-toggle equalized geometry.
             deliver_tiles(viewer, &mut generation);
             let eq_settled = viewer.prepare(bounds, 2.0, false, cx);
-            let eq_keys: Vec<_> = eq_settled
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let eq_keys = keys_of(&eq_settled);
             let _ = viewer.retire_painted_tiles(&eq_keys, cx);
             viewer.zoom_to(Zoom::Manual(2.0), viewer.centre());
             viewer.prepare(bounds, 2.0, false, cx);
@@ -12101,11 +11834,7 @@ mod tests {
             let _ = viewer.prepare(bounds, 2.0, false, cx);
             deliver_tiles(viewer, &mut generation);
             let settled = viewer.prepare(bounds, 2.0, false, cx);
-            let keys: Vec<_> = settled
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let keys = keys_of(&settled);
             let _ = viewer.retire_painted_tiles(&keys, cx);
 
             // Fill pool so Single + Facing cannot coexist.
@@ -12146,11 +11875,7 @@ mod tests {
             let _ = viewer.prepare(bounds, 2.0, false, cx);
             deliver_tiles(viewer, &mut generation);
             let facing_frame = viewer.prepare(bounds, 2.0, false, cx);
-            let fkeys: Vec<_> = facing_frame
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let fkeys = keys_of(&facing_frame);
             let _ = viewer.retire_painted_tiles(&fkeys, cx);
             assert_eq!(viewer.view_mode, layout::ViewMode::Facing);
             assert!(!facing_frame.images.is_empty());
@@ -12205,9 +11930,8 @@ mod tests {
         };
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
+                repeat_page(viewer, 5);
                 let doc = viewer.document.as_mut().unwrap();
-                doc.pages = vec![doc.pages[0]; 5];
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
                 let links = json!([
                     {"subtype":"Link","id":"center","rect":[200,320,420,480],"dest":[4]},
                     {"subtype":"Link","id":"corner","rect":[80,620,220,740],"dest":[3]}
@@ -12340,9 +12064,7 @@ mod tests {
         let (_dir, view, cx) = tab::tests::editable_tab("dot564-zoom-during-turn", cx);
         cx.update(|_, cx| {
             view.update(cx, |viewer, _| {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.pages = vec![doc.pages[0]; 3];
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                repeat_page(viewer, 3);
                 viewer.continuous = false;
             });
         });
@@ -12475,14 +12197,9 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, window, cx| {
-            let page = PageBox {
-                view_box: [0.0, 0.0, 128.0, 192.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
+            let page = sheet(128.0, 192.0);
+            set_pages(viewer, vec![page]);
             let doc = viewer.document.as_mut().unwrap();
-            doc.pages = vec![page];
-            doc.pages_generation = doc.pages_generation.wrapping_add(1);
             doc.tiles.close(&mut viewer.ledger);
             doc.tiles.frame_painted(&mut viewer.ledger);
             doc.tiles.frame_painted(&mut viewer.ledger);
@@ -12589,10 +12306,10 @@ mod tests {
 
             // Deliver lossless engine pixels for the real in-flight request.
             let doc_id = viewer.document.as_ref().unwrap().id;
-            viewer.reply(
+            answer(
+                viewer,
                 doc_id,
                 reader::RequestKind::Tile,
-                None,
                 Ok(Reply::Tile(crate::engine::Tile {
                     generation: in_flight_gen,
                     width: 128,
@@ -12601,7 +12318,6 @@ mod tests {
                     fonts: None,
                     pixels: lossless_bgra.clone(),
                 })),
-                None,
                 cx,
             );
             let sharp_frame = viewer.prepare(page_bounds, 1.0, false, cx);
@@ -12686,11 +12402,7 @@ mod tests {
         let (dir, view, cx) = tab::tests::editable_tab("warm-write-ack", cx);
         let pdf_path = dir.join("book.pdf");
         fs::write(&pdf_path, b"%PDF-1.4\n").unwrap();
-        let page = PageBox {
-            view_box: [0.0, 0.0, 612.0, 792.0],
-            rotation: 0,
-            user_unit: 1.0,
-        };
+        let page = sheet(612.0, 792.0);
         let pages = vec![page; 4];
         let opened = Readers::default().inert_pdf_pages(pdf_path, pages.clone());
         let bgra = vec![235u8; 128 * 166 * 4];
@@ -12708,9 +12420,8 @@ mod tests {
         );
         let doc_id = cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
+                set_pages(viewer, pages.clone());
                 let doc = viewer.document.as_mut().unwrap();
-                doc.pages = pages.clone();
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
                 doc.session = opened.reader.subscribe().0;
                 doc.preview_cache = Some(Arc::clone(&tiny_cache));
                 doc.tiles.close(&mut viewer.ledger);
@@ -12721,10 +12432,10 @@ mod tests {
                 let id = doc.id;
                 viewer.rested = true;
                 viewer.backdate_last_input_for_test(Duration::from_secs(3));
-                viewer.reply(
+                answer(
+                    viewer,
                     id,
                     reader::RequestKind::Tile,
-                    None,
                     Ok(Reply::Tile(crate::engine::Tile {
                         generation: 501,
                         width: 128,
@@ -12733,7 +12444,6 @@ mod tests {
                         fonts: None,
                         pixels: bgra.clone(),
                     })),
-                    None,
                     cx,
                 );
                 // While the background write is still held (before run_until_parked):
@@ -12798,12 +12508,11 @@ mod tests {
                     fonts: None,
                     pixels: bgra.clone(),
                 };
-                viewer.reply(
+                answer(
+                    viewer,
                     doc_id,
                     reader::RequestKind::Tile,
-                    None,
                     Ok(Reply::PartialTile(tile)),
-                    None,
                     cx,
                 );
                 let doc = viewer.document.as_mut().unwrap();
@@ -12838,10 +12547,10 @@ mod tests {
                 doc.idle_preview_in_flight = Some((502, doc.idle_preview_key(1).unwrap()));
                 doc._preview_warm_task = None;
                 let id = doc.id;
-                viewer.reply(
+                answer(
+                    viewer,
                     id,
                     reader::RequestKind::Tile,
-                    None,
                     Ok(Reply::Tile(crate::engine::Tile {
                         generation: 502,
                         width: 128,
@@ -12850,7 +12559,6 @@ mod tests {
                         fonts: None,
                         pixels: bgra.clone(),
                     })),
-                    None,
                     cx,
                 );
                 let doc = viewer.document.as_ref().unwrap();
@@ -12879,10 +12587,10 @@ mod tests {
                 doc.idle_preview_in_flight = Some((503, doc.idle_preview_key(2).unwrap()));
                 doc._preview_warm_task = None;
                 let stale_id = doc.id;
-                viewer.reply(
+                answer(
+                    viewer,
                     stale_id,
                     reader::RequestKind::Tile,
-                    None,
                     Ok(Reply::Tile(crate::engine::Tile {
                         generation: 503,
                         width: 128,
@@ -12891,7 +12599,6 @@ mod tests {
                         fonts: None,
                         pixels: bgra.clone(),
                     })),
-                    None,
                     cx,
                 );
                 // Reopen (new document id) before background write completes.
@@ -12916,16 +12623,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let tall = PageBox {
-                view_box: [0.0, 0.0, 500.0, 600.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
-            let short = PageBox {
-                view_box: [0.0, 0.0, 500.0, 300.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
+            let tall = sheet(500.0, 600.0);
+            let short = sheet(500.0, 300.0);
             let viewport_h = 600.0 + layout::GUTTER * 2.0;
             let bounds = Bounds::new(
                 point(px(0.), px(0.)),
@@ -12935,9 +12634,7 @@ mod tests {
             // 1. Mixed heights (500x600 and 500x300) in continuous Fit Height:
             // indicator stays on page 1 (scale 1.0), pointer is on page 2 (scale 2.0).
             {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.pages = vec![tall, short];
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                set_pages(viewer, vec![tall, short]);
             }
             viewer.continuous = true;
             viewer.zoom = Zoom::FitHeight;
@@ -12988,9 +12685,7 @@ mod tests {
 
             // 3. Equal heights (500x600 and 500x600): +10% grows page 2 from 600 to 660 px.
             {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.pages = vec![tall, tall];
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                set_pages(viewer, vec![tall, tall]);
             }
             viewer.zoom = Zoom::FitHeight;
             viewer.page = 1;
@@ -13127,11 +12822,7 @@ mod tests {
         let root = crate::store::testing::scratch("start-delayed-first-tile");
         let path = root.join("heavy.pdf");
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-        let page = layout::PageBox {
-            view_box: [0., 0., 612., 792.],
-            rotation: 0,
-            user_unit: 1.,
-        };
+        let page = sheet(612., 792.);
         let options = tab::tests::test_options();
         let mut recent = crate::workspace::recent::Recent::load(None, false).unwrap();
         assert!(recent.opened(&path).unwrap());
@@ -13418,15 +13109,9 @@ mod tests {
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
             // 1. A0 landscape page at 6400% on 2x HiDPI.
-            let a0 = PageBox {
-                view_box: [0.0, 0.0, 3370.39, 2383.94],
-                rotation: 0,
-                user_unit: 1.0,
-            };
+            let a0 = sheet(3370.39, 2383.94);
             {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.pages = vec![a0];
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                set_pages(viewer, vec![a0]);
             }
             viewer.zoom = Zoom::Manual(layout::ZOOM_MAX);
             viewer.prepare(bounds, 2.0, false, cx);
@@ -13439,15 +13124,10 @@ mod tests {
 
             // 2. 1000-page document at 6400%, jumped to page 1000:
             // click hit test, text selection, scrollbar, and annotation coordinates stay exact.
-            let letter = PageBox {
-                view_box: [0.0, 0.0, 612.0, 792.0],
-                rotation: 0,
-                user_unit: 1.0,
-            };
+            let letter = sheet(612.0, 792.0);
             {
+                set_pages(viewer, vec![letter; 1000]);
                 let doc = viewer.document.as_mut().unwrap();
-                doc.pages = vec![letter; 1000];
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
                 doc.text = Default::default();
             }
             viewer.continuous = true;
@@ -13821,16 +13501,8 @@ mod tests {
         ] {
             tab::tests::with_reader(cx, |viewer, _, cx| {
                 // No fit-size pixels were rendered earlier. Start with a fresh cache at 1100%.
-                let doc = viewer.document.as_mut().unwrap();
-                doc.tiles.close(&mut viewer.ledger);
-                doc.tiles.frame_painted(&mut viewer.ledger);
-                doc.tiles.frame_painted(&mut viewer.ledger);
-                doc.pages = vec![PageBox {
-                    view_box: [0., 0., 600., 800.],
-                    rotation: 0,
-                    user_unit: 1.,
-                }];
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                close_tiles(viewer);
+                set_pages(viewer, vec![sheet(600., 800.)]);
                 viewer.ledger = crate::ledger::Pool::new(policy).join();
                 viewer.planned.clear();
                 viewer.ahead.clear();
@@ -13853,11 +13525,7 @@ mod tests {
                 deliver_tiles(viewer, &mut generation);
                 let sharp_frame = viewer.prepare(bounds, 1., false, cx);
                 assert!(!sharp_frame.waiting);
-                let painted: Vec<_> = sharp_frame
-                    .images
-                    .iter()
-                    .filter_map(|(_, _, key)| key.clone())
-                    .collect();
+                let painted = keys_of(&sharp_frame);
                 let _ = viewer.retire_painted_tiles(&painted, cx);
                 {
                     let doc = viewer.document.as_mut().unwrap();
@@ -14102,12 +13770,11 @@ mod tests {
                 rotation: 0,
                 user_unit: 1.,
             };
-            let doc = viewer.document.as_mut().unwrap();
-            doc.tiles.close(&mut viewer.ledger);
-            doc.tiles.frame_painted(&mut viewer.ledger);
-            doc.tiles.frame_painted(&mut viewer.ledger);
-            doc.pages = vec![page(2600., 1200.), page(140., 100.), page(520., 1200.)];
-            doc.pages_generation += 1;
+            close_tiles(viewer);
+            set_pages(
+                viewer,
+                vec![page(2600., 1200.), page(140., 100.), page(520., 1200.)],
+            );
             viewer.geometry = None;
             viewer.continuous = true;
             viewer.view_mode = layout::ViewMode::Single;
@@ -14151,17 +13818,14 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let doc = viewer.document.as_mut().unwrap();
-            doc.tiles.close(&mut viewer.ledger);
-            doc.tiles.frame_painted(&mut viewer.ledger);
-            doc.tiles.frame_painted(&mut viewer.ledger);
+            close_tiles(viewer);
             let page = |height| PageBox {
                 view_box: [0., 0., 480., height],
                 rotation: 0,
                 user_unit: 1.,
             };
-            doc.pages = vec![page(1702.), page(250.), page(1702.)];
-            doc.pages_generation += 1;
+            set_pages(viewer, vec![page(1702.), page(250.), page(1702.)]);
+            let doc = viewer.document.as_mut().unwrap();
             let (wake, _asked) = std::sync::mpsc::sync_channel(1);
             doc.reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
             doc.session = doc.reader.subscribe().0;
@@ -14390,12 +14054,7 @@ mod tests {
                 // Complete all fresh visible tiles of page A while `abandoned_gate`
                 // has NOT been released yet: page A must become completely sharp.
                 for _ in 0..32 {
-                    let pending_fresh: Vec<(TileKey, u64)> = viewer
-                        .document
-                        .as_ref()
-                        .unwrap()
-                        .tiles
-                        .in_flight_entries()
+                    let pending_fresh: Vec<(TileKey, u64)> = tiles_of(viewer).in_flight_entries()
                         .into_iter()
                         .filter(|(key, id)| {
                             key.page == 1
@@ -14473,11 +14132,7 @@ mod tests {
             viewer.prepare(bounds, 2.0, false, cx);
             deliver_tiles(viewer, &mut generation);
             let frame1 = viewer.prepare(bounds, 2.0, false, cx);
-            let keys1: Vec<_> = frame1
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let keys1 = keys_of(&frame1);
             let _ = viewer.retire_painted_tiles(&keys1, cx);
             assert!(viewer.last_complete_frame.is_some());
 
@@ -14506,11 +14161,7 @@ mod tests {
             viewer.prepare(bounds, 2.0, false, cx);
             deliver_tiles(viewer, &mut generation);
             let frame2 = viewer.prepare(bounds, 2.0, false, cx);
-            let keys2: Vec<_> = frame2
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let keys2 = keys_of(&frame2);
             let _ = viewer.retire_painted_tiles(&keys2, cx);
             assert!(viewer.last_complete_frame.is_some());
 
@@ -14529,11 +14180,7 @@ mod tests {
     ) {
         let windowed = Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(800.)));
         let fullscreen_4k = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
-        let a4 = PageBox {
-            view_box: [0.0, 0.0, 595.0, 842.0],
-            rotation: 0,
-            user_unit: 1.0,
-        };
+        let a4 = sheet(595.0, 842.0);
         let floor_policy = crate::ledger::Policy {
             cpu_bytes: crate::ledger::FLOOR,
             gpu_bytes: crate::ledger::FLOOR,
@@ -14570,11 +14217,7 @@ mod tests {
                 let _ = viewer.prepare(windowed, 2.0, false, cx);
                 deliver_tiles(viewer, &mut generation);
                 let win_frame = viewer.prepare(windowed, 2.0, false, cx);
-                let win_keys: Vec<_> = win_frame
-                    .images
-                    .iter()
-                    .filter_map(|(_, _, k)| k.clone())
-                    .collect();
+                let win_keys = keys_of(&win_frame);
                 assert!(!win_keys.is_empty(), "{label}: windowed facing must paint");
                 let _ = viewer.retire_painted_tiles(&win_keys, cx);
                 let win_zoom = win_frame.zoom;
@@ -14603,11 +14246,7 @@ mod tests {
                     "{label}: 4K FitWidth ({}) must scale up above windowed ({win_zoom})",
                     fs_frame.zoom
                 );
-                let fs_keys: Vec<_> = fs_frame
-                    .images
-                    .iter()
-                    .filter_map(|(_, _, k)| k.clone())
-                    .collect();
+                let fs_keys = keys_of(&fs_frame);
                 for _ in 0..3 {
                     viewer.retire_painted_tiles(&fs_keys, cx);
                 }
@@ -14615,13 +14254,7 @@ mod tests {
                 if fs_bytes >= viewer.ledger.share() {
                     for old_key in &win_keys {
                         assert!(
-                            viewer
-                                .document
-                                .as_ref()
-                                .unwrap()
-                                .tiles
-                                .image(old_key)
-                                .is_none(),
+                            tiles_of(viewer).image(old_key).is_none(),
                             "{label}: old windowed tile must retire once 4K fills share"
                         );
                     }
@@ -14652,11 +14285,7 @@ mod tests {
                         viewer.page_turn_hold.is_none(),
                         "{label}: {target:?} must settle"
                     );
-                    let ks: Vec<_> = settled
-                        .images
-                        .iter()
-                        .filter_map(|(_, _, k)| k.clone())
-                        .collect();
+                    let ks = keys_of(&settled);
                     for _ in 0..3 {
                         viewer.retire_painted_tiles(&ks, cx);
                     }
@@ -14766,11 +14395,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let screen = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
-        let a4 = PageBox {
-            view_box: [0.0, 0.0, 595.0, 842.0],
-            rotation: 0,
-            user_unit: 1.0,
-        };
+        let a4 = sheet(595.0, 842.0);
         let floor_policy = crate::ledger::Policy {
             cpu_bytes: crate::ledger::FLOOR,
             gpu_bytes: crate::ledger::FLOOR,
@@ -14828,11 +14453,7 @@ mod tests {
             let _ = viewer.prepare(wide, 1.0, false, cx);
             deliver_tiles(viewer, &mut generation);
             let wide_frame = viewer.prepare(wide, 1.0, false, cx);
-            let wide_keys: Vec<_> = wide_frame
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let wide_keys = keys_of(&wide_frame);
             assert!(!wide_keys.is_empty());
             viewer.retire_painted_tiles(&wide_keys, cx);
 
@@ -14842,11 +14463,7 @@ mod tests {
             deliver_tiles(viewer, &mut generation);
             let narrow_frame = viewer.prepare(narrow, 1.0, false, cx);
             assert!(viewer.page_turn_hold.is_none());
-            let narrow_keys: Vec<_> = narrow_frame
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let narrow_keys = keys_of(&narrow_frame);
             assert!(!narrow_keys.is_empty());
             viewer.retire_painted_tiles(&narrow_keys, cx);
             assert_eq!(
@@ -14881,11 +14498,7 @@ mod tests {
                 None,
                 "toggling back to earlier width must reuse cached tiles without requesting"
             );
-            let back_keys: Vec<_> = back
-                .images
-                .iter()
-                .filter_map(|(_, _, k)| k.clone())
-                .collect();
+            let back_keys = keys_of(&back);
             assert_eq!(back_keys, wide_keys);
 
             // 4. A cancelled zoom still retires its held tiles when dropped/rolled back.

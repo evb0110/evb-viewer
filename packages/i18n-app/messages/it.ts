@@ -132,9 +132,6 @@ export default {
         zones: {
             toggle: 'Modifica zone immagine e riempimento',
             toggleHint: 'Disegna e modifica zone immagine o di riempimento dello sfondo per ogni pagina.',
-            areas: 'Aree delle immagini',
-            drawArea: 'Disegna un rettangolo intorno all’immagine o all’area da riempire.',
-            switchPage: 'Passa questa pagina al testo in bianco e nero con immagini a colori',
             controlsLabel: 'Strumenti per le zone manuali',
             editorLabel:
                 'Editor delle zone manuali. Trascina sulla pagina per disegnare una zona o premi Invio per aggiungerne una al centro.',
@@ -475,7 +472,6 @@ export default {
             copy: 'Crea una copia pulita. L’originale resta invariato.',
             checking: 'Controllo delle pagine: {done} di {total}',
             step: 'Controllo delle pagine',
-            ready: 'Pronto. Avvia la pulizia o regola prima una pagina.',
             worthALook: plural({
                 one: '{count} pagina merita un’occhiata',
                 other: '{count} pagine meritano un’occhiata',
@@ -685,12 +681,10 @@ export default {
     },
     localPdf: {
         saveCopy: 'Salva una copia',
-        saveSearchable: 'Salva una copia con testo ricercabile',
         saveManaged: 'Salva in EVB',
         savedCopy: '{name} salvato',
         savedInDownloads: 'Salvato in Downloads/EVB Viewer',
         savedUnnamed: 'Copia salvata',
-        openCopy: 'Apri copia',
         openFailed: 'Impossibile aprire la copia salvata',
         library: 'Documenti EVB',
         description:
@@ -766,8 +760,6 @@ export default {
     },
     assistant: {
         dismissStatus: 'Nascondi questo stato',
-        documentPending: 'Preparazione del documento…',
-        checkingInstance: 'Verifica di {label}…',
         checking: 'Verifica…',
         tryAgain: 'Riprova',
         openSettings: 'Impostazioni dell’assistente',
@@ -779,8 +771,6 @@ export default {
         noProvidersInstalled: 'Nessun provider dell’assistente è installato su questo computer.',
         choiceSessionOnly: 'Questa scelta vale solo per questa sessione perché non è stato possibile salvare le preferenze.',
         signInRequired: 'Accedi a questa istanza per inviare un messaggio.',
-        preparingImages: 'Preparazione delle immagini…',
-        sending: 'Invio…',
         waitingCount: plural({
             one: '{count} in attesa',
             other: '{count} in attesa',
@@ -823,7 +813,6 @@ export default {
         selectInstance: 'Seleziona istanza',
         stateChecking: 'Verifica',
         stateReady: 'Pronto',
-        stateWarning: 'Avviso',
         stateError: 'Errore',
         stateDisabled: 'Disattivato',
         stateMissing: 'Non trovato',
@@ -931,8 +920,6 @@ export default {
         speedFast: 'Rapida',
         speedStandard: 'Standard',
         newChat: 'Nuova chat',
-        unsupportedTitle: 'App desktop richiesta',
-        runtimeErrorTitle: 'EVB Assistant non si è avviato',
         emptyDocumentTitle: 'Fai una domanda sul documento corrente',
         emptyDocumentDescription:
             'Trova argomenti, esamina le pagine, verifica la disponibilità dell’OCR o vai ai risultati della ricerca.',
@@ -1005,7 +992,6 @@ export default {
         imagePreviewPosition: '{name} ({current}/{total})',
         presetAddBookmarks: 'Aggiungi segnalibri',
         presetNumberPages: 'Numera le pagine',
-        presetCheckOcr: 'Verifica lo stato dell’OCR',
         presetDoBoth: 'Fai entrambi',
         presetDoBothDescription: 'Numera le pagine e aggiungi segnalibri',
     },
@@ -1258,7 +1244,6 @@ export default {
         annotations: 'Annotazioni',
         select: 'Seleziona annotazioni',
         searchAnnotations: 'Cerca annotazioni, testo, autore, pagina...',
-        copyOrSave: 'Copia o salva le annotazioni',
         copyAll: 'Copia tutte le annotazioni',
         copyShown: plural({
             one: 'Copia {count} annotazione mostrata',
@@ -1661,7 +1646,6 @@ export default {
     },
     print: {
         previewFailed: 'Impossibile caricare l’anteprima.',
-        djvuNote: 'Durante la conversione si possono perdere testo o segnalibri.',
         exportPdf: 'Esporta PDF…',
         printLayout: 'Stampa questa impaginazione…',
         ownSize: 'Dimensioni originali',
@@ -1847,55 +1831,23 @@ export default {
         combineFiles: 'Unisci file',
         documentsFilter: 'Documenti',
         imagesFilter: 'Immagini',
-        savePdfAs: 'Salva PDF con nome',
-        saveOptimizedPdfAs: 'Salva PDF ottimizzato con nome',
         savePdf: 'Salva PDF',
-        pdfFiles: 'File PDF',
-        saveOcrTextAs: 'Salva testo OCR con nome',
-        wordDocuments: 'Documenti Word',
-        extractPages: 'Estrai pagine',
         insertPagesFromPdf: 'Inserisci pagine da file',
         exportImages: 'Esporta immagini',
         exportMultiPageTiff: 'Esporta TIFF multipagina',
-        pngImages: 'Immagini PNG',
-        jpegImages: 'Immagini JPEG',
-        tiffImages: 'Immagini TIFF',
         defaultViewer: {
             title: 'Visualizzatore predefinito',
             message: 'Vuoi impostare EVB Viewer come applicazione predefinita per i file PDF e DjVu?',
             messageNext: 'Vuoi impostare {app} come applicazione predefinita per i file PDF e DjVu?',
             setDefault: 'Imposta',
-            notNow: 'Non ora',
             dontAskAgain: 'Non chiedere più',
             setFailed: 'Impossibile impostare {app} come app predefinita.',
-            instructionsTitle: 'Come impostare come predefinito',
-            instructionsMac:
-                '1. Fai clic destro su un file PDF nel Finder\n2. Seleziona «Ottieni informazioni»\n3. In «Apri con», seleziona EVB Viewer\n4. Fai clic su «Modifica tutti»\n\nRipeti per i file .djvu se necessario.',
-            instructionsLinux:
-                'Eseguire nel terminale:\n\nxdg-mime default evb-viewer.desktop application/pdf\nxdg-mime default evb-viewer.desktop image/vnd.djvu',
-        },
-        unresponsiveRenderer: {
-            title: 'L’app non risponde',
-            message: 'La finestra corrente ha smesso di rispondere. Puoi attendere ancora un po’ oppure ricaricarla adesso.',
-            detail: 'La ricarica potrebbe eliminare lo stato dell’interfaccia non salvato.',
-            wait: 'Continua ad attendere',
-            reload: 'Ricarica finestra',
-        },
-        rendererCrashed: {
-            title: 'La finestra ha smesso di funzionare',
-            message: 'La finestra si è chiusa in modo imprevisto più volte di seguito e non è stata ricaricata.',
-            detail: 'Ricaricala per riprovare ancora una volta oppure chiudila. Il lavoro non salvato viene conservato per il ripristino.',
-            reload: 'Ricarica finestra',
-            close: 'Chiudi finestra',
         },
         agentMcp: {
             enableTitle: 'Attiva MCP esterno',
             enableMessage: 'Consentire a EVB Viewer di avviare il suo server MCP esterno e aggiungerlo alle impostazioni di Codex?',
-            disableTitle: 'Disattiva MCP esterno',
-            disableMessage: 'Rimuovere EVB Viewer dalle impostazioni MCP di Codex e arrestare il server MCP esterno?',
             configDetail: 'Server: {server}\nURL: {url}\nImpostazioni Codex: ~/.codex/config.toml',
             enableAllow: 'Consenti',
-            disableAllow: 'Disattiva',
             cancel: 'Annulla',
             openInstall: 'Apri installazione Codex',
             codexMissingTitle: 'Codex non trovato',
@@ -1903,12 +1855,8 @@ export default {
             codexMissingDetail: 'Dopo aver installato Codex, torna qui e attiva di nuovo l’impostazione.',
         },
         agentAssistant: {
-            disabledMessage: 'Attiva EVB Assistant nelle Impostazioni per usare la chat dell’assistente.',
-            contextUnavailable:
-                'Non è stato possibile ripristinare il contesto di questa chat Claude. Avvia una nuova chat per continuare.',
             nodeMissing: '{provider} richiede Node.js. Installa Node.js o aggiungilo a PATH, poi riavvia EVB Viewer.',
             codexMissing: 'Codex non trovato. Installa Codex su questo computer o scegli il suo eseguibile nelle impostazioni.',
-            invalidExecutable: '{provider} non è stato riconosciuto come eseguibile supportato. Controlla il file nelle impostazioni.',
             claudeMissing:
                 'Claude Code non è stato trovato. Installa Claude Code oppure imposta l’eseguibile claude per questa istanza nelle Impostazioni.',
             piMissing: 'Pi non è stato trovato. Installa Pi oppure imposta l’eseguibile pi per questa istanza nelle Impostazioni.',
@@ -1924,30 +1872,17 @@ export default {
             piSignInHome:
                 'Pi non ha credenziali provider configurate. Esegui `{command}` con PI_CODING_AGENT_DIR impostato su {home} e usa `/login`, oppure imposta una chiave API, quindi aggiorna lo stato.',
             instanceUnavailable: 'Questa istanza del provider è disattivata o non è più configurata. Scegline un’altra.',
-            emptyMessage: 'Il messaggio è vuoto.',
             noDocumentTab: 'Apri una scheda di documento prima di chiedere a EVB Assistant.',
             freshContext:
                 '{provider} non ha potuto continuare la conversazione precedente con questa configurazione, quindi riparte da un contesto nuovo.',
             providerStopped: '{provider} si è fermato: {reason}',
             replyFailed: '{provider} non è riuscito a completare questa risposta.',
-            instanceNotAvailable: 'Questa istanza di Codex non è disponibile.',
-            toolLeak:
-                'Questa configurazione di Codex aggiunge strumenti che EVB Assistant non può limitare ({servers}). Disattivali in quella cartella di Codex o usa un’altra istanza.',
-            startTimeout:
-                'Codex non si è avviato entro {seconds} secondi. Potrebbe essere in attesa della rete o del rinnovo dell’accesso.',
             providerReported: '{provider} ha riportato: {detail}',
-            statusTimeout: '{provider} non ha completato il controllo dello stato entro {seconds} secondi.',
             providerFailureFallback: 'Il provider non ha potuto completare questa richiesta.',
-            modelListEmpty:
-                'Il provider non ha segnalato modelli disponibili. Aggiorna la configurazione o controllala nelle Impostazioni.',
-            modelListUnavailable: 'Codex si è avviato, ma l’elenco dei modelli non è disponibile: {reason}',
-            noThread: 'Codex non ha restituito un thread di conversazione.',
-            notAccepted: 'Codex non ha accettato il messaggio.',
             secureStorageUnavailable:
                 'L’archiviazione sicura delle credenziali non è disponibile su questo sistema, quindi EVB Viewer non può salvare un valore segreto.',
             secretNotRemoved:
                 'La modifica è stata salvata, ma non è stato possibile rimuovere il vecchio segreto dall’archiviazione sicura delle credenziali.',
-            secretMissing: '{label}: il segreto {name} non è impostato. Inseriscilo di nuovo nelle Impostazioni.',
             secretUnreadable:
                 '{label}: non è stato possibile decifrare il segreto {name} su questo computer. Inseriscilo di nuovo nelle Impostazioni.',
             argsUnreadable:
@@ -1957,9 +1892,6 @@ export default {
             shadowCodexOnly: '{label}: una directory home alternativa vale solo per le istanze di Codex.',
             instanceNotConfigured: 'L’istanza del provider dell’assistente «{id}» non è configurata.',
             storeUnsupported: 'Il file delle istanze del provider dell’assistente non è in un formato supportato.',
-            launchArgUnsupported:
-                '{label}: l’argomento di avvio {argument} non è supportato in EVB, perché cambierebbe restrizioni che EVB imposta da sé.',
-            claudeModelChangeTimeout: 'Claude non ha accettato il cambio di modello entro {seconds} secondi.',
         },
     },
     optimizePdf: {
@@ -2223,13 +2155,11 @@ export default {
             other: '{count} schede aperte',
         }),
         pageProgress: '{current} / {total}',
-        documentInfo: 'Informazioni sul documento',
         jumpToPage: 'Vai alla pagina',
         invalidPage: 'Inserisci un numero di pagina da 1 a {total}.',
         annotate: 'Annota',
         annotationStyle: 'Stile',
         modeDone: 'Fine',
-        tools: 'Strumenti',
         captureHint: 'Trascina sulla pagina per acquisire un’area.',
         cropHint: 'Trascina sulla pagina per selezionare l’area di ritaglio.',
         searchBack: 'Chiudi ricerca',
@@ -3120,7 +3050,6 @@ export default {
                 'EVB Viewer non ha il permesso di scrivere in quella cartella. Scegli un’altra cartella o controllane i permessi.',
             whiteboardName: 'I nomi come questo sono riservati alle lavagne. Scegli un altro nome.',
             fileBusy: 'Un file in quella cartella è in uso da un altro programma. Chiudi quel programma ed esporta di nuovo.',
-            diskFull: 'Il disco è pieno. Libera spazio o esporta su un altro disco.',
             writeFailed: 'Impossibile scrivere i file. Controlla la cartella e lo spazio libero, poi esporta di nuovo.',
             partialBatch: 'Esportati: {complete}. Mancanti o non verificati: {missing}.',
             originalKept: 'Il file {file} è stato conservato. La versione precedente è accanto come {kept}.',

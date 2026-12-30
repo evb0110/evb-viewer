@@ -3,8 +3,6 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import type { IDjvuWorker } from '@app/platform/browser-api/browserDjvuWorkerClient';
 import { getBrowserDjvuWorkerSource } from '@app/platform/browser-api/createDjvuWorkerFromPath';
 import { throwIfDjvuCanceled } from '@app/platform/browser-api/browserDjvuRasterizer';
-import { BrowserLogger } from '@app/utils/browserLogger';
-import { getErrorMessage } from '@app/utils/error';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 
 const DJVU_TEXT_SCAN_YIELD_PAGES = 16;
@@ -78,27 +76,4 @@ async function scanBrowserDjvuPagesForText(
 export function detectBrowserDjvuHasText(djvuPath: TDocumentRef, worker: IDjvuWorker, pageCount: number) {
     const pageNumbers = Array.from({ length: pageCount }, (_, index) => index + 1);
     return scanBrowserDjvuPagesForText(djvuPath, worker, pageNumbers, pageCount).catch(() => false);
-}
-
-/**
- * Whether an export of these pages leaves source text out and so shows the
- * source-text notice. The output holds only page images either way, so a scan
- * that cannot rule text out keeps the notice rather than dropping it; a
- * canceled export stays canceled.
- */
-export function browserDjvuPagesMayHaveText(
-    djvuPath: TDocumentRef,
-    worker: IDjvuWorker,
-    pageNumbers: readonly number[],
-    pageCount: number,
-    signal?: AbortSignal,
-) {
-    return scanBrowserDjvuPagesForText(djvuPath, worker, pageNumbers, pageCount, signal).catch((error: unknown) => {
-        throwIfDjvuCanceled(signal);
-        if (isAbortError(error)) {
-            throw error;
-        }
-        BrowserLogger.warn('djvu-browser', 'Source text notice probe failed', { error: getErrorMessage(error) });
-        return true;
-    });
 }

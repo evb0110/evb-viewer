@@ -278,7 +278,7 @@ export const BROWSER_WASM_ENGINES = [
         mirror: id !== 'evb-engine-threads',
         android: id !== 'evb-engine-threads',
     })),
-    ...['pdf-reader', 'pdf-tile'].map((id) => ({
+    ...['pdf-tile'].map((id) => ({
         id,
         members: PREBUILT_WASM_FILES.filter(
             ({ publicRelativePath }) => publicRelativePath.slice('public/wasm/'.length).split('.')[0] === `evb-${id}`,

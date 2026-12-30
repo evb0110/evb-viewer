@@ -1,63 +1,6 @@
-import { isOneOf, isRecord } from '@contracts/runtimeGuards';
-
-/**
- * One structured log record shared by every EVB sink: the main-process file
- * log, worker threads, the renderer bridge, the dev launcher terminal, and
- * `electron:run logs`. Producers pass a short message plus a data object;
- * sinks format it. Nothing below the producer stringifies data by hand.
- */
-export const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const;
-
-export type TLogLevel = (typeof LOG_LEVELS)[number];
-
-/** The one NDJSON app log inside the Electron log directory. */
-export const APP_LOG_FILE_NAME = 'app.ndjson';
-
-/** Which process produced the record. */
-export type TLogProcess = 'main' | 'worker' | 'renderer' | 'launcher' | 'electron';
+import { isRecord } from '@contracts/runtimeGuards';
 
 export type TLogData = Record<string, unknown>;
-
-export interface ILogRecord {
-    readonly ts: string;
-    readonly level: TLogLevel;
-    readonly proc: TLogProcess;
-    readonly scope: string;
-    readonly msg: string;
-    readonly data?: TLogData;
-    /** Diagnostic event id for an ERROR record that captured a failure. */
-    readonly errorId?: string;
-    readonly code?: string;
-    readonly pid?: number;
-    /** Worker thread id for `proc: 'worker'`. */
-    readonly thread?: number;
-    /** webContents id for `proc: 'renderer'`. */
-    readonly window?: number;
-}
-
-const LOG_LEVEL_RANK: Record<TLogLevel, number> = {
-    debug: 10,
-    info: 20,
-    warn: 30,
-    error: 40,
-};
-
-const LOG_PROCESSES = ['main', 'worker', 'renderer', 'launcher', 'electron'] as const satisfies readonly TLogProcess[];
-
-export function parseLogLevel(value: unknown): TLogLevel | null {
-    if (typeof value !== 'string') {
-        return null;
-    }
-    const normalized = value.trim().toLowerCase();
-    if (normalized === 'warning') {
-        return 'warn';
-    }
-    return isOneOf(LOG_LEVELS, normalized) ? normalized : null;
-}
-
-export function isLogLevelEnabled(level: TLogLevel, minimum: TLogLevel) {
-    return LOG_LEVEL_RANK[level] >= LOG_LEVEL_RANK[minimum];
-}
 
 export interface ILogDataLimits {
     readonly maxDepth: number;
@@ -253,44 +196,6 @@ export function toLogData(value: unknown, limits: ILogDataLimits = DEFAULT_LOG_D
     return { value: normalized };
 }
 
-export function decodeLogRecord(line: string): ILogRecord | null {
-    if (!line.startsWith('{')) {
-        return null;
-    }
-    let value: unknown;
-    try {
-        value = JSON.parse(line);
-    } catch {
-        return null;
-    }
-    if (
-        !isRecord(value) ||
-        typeof value.ts !== 'string' ||
-        typeof value.msg !== 'string' ||
-        typeof value.scope !== 'string' ||
-        !isOneOf(LOG_LEVELS, value.level) ||
-        !isOneOf(LOG_PROCESSES, value.proc) ||
-        (value.data !== undefined && !isRecord(value.data))
-    ) {
-        return null;
-    }
-    const optionalString = (key: 'errorId' | 'code') => (typeof value[key] === 'string' ? { [key]: value[key] } : {});
-    const optionalInteger = (key: 'pid' | 'thread' | 'window') => (Number.isSafeInteger(value[key]) ? { [key]: value[key] as number } : {});
-    return {
-        ts: value.ts,
-        level: value.level,
-        proc: value.proc,
-        scope: value.scope,
-        msg: value.msg,
-        ...(isRecord(value.data) ? { data: value.data } : {}),
-        ...optionalString('errorId'),
-        ...optionalString('code'),
-        ...optionalInteger('pid'),
-        ...optionalInteger('thread'),
-        ...optionalInteger('window'),
-    };
-}
-
 const BARE_LOG_VALUE_PATTERN = /^[^\s"'=\\]+$/u;
 
 export function formatLogValue(value: unknown): string {
@@ -316,61 +221,4 @@ export function formatLogData(data: TLogData | undefined, maxChars = Number.POSI
         .map(([key, value]) => `${key}=${formatLogValue(value)}`)
         .join(' ');
     return text.length > maxChars ? `${text.slice(0, maxChars)}…` : text;
-}
-
-function formatLocalClock(ts: string) {
-    const date = new Date(ts);
-    if (!Number.isFinite(date.getTime())) {
-        return ts;
-    }
-    const pad = (value: number, width = 2) => String(value).padStart(width, '0');
-    return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`;
-}
-
-export interface IFormatLogRecordOptions {
-    /** `clock` prints local HH:MM:SS.mmm, `iso` the stored timestamp. */
-    readonly time?: 'clock' | 'iso' | 'none';
-    readonly maxDataChars?: number;
-    readonly decorate?: (part: 'time' | 'level' | 'origin' | 'data', text: string, level: TLogLevel) => string;
-}
-
-export function formatLogOrigin(record: Pick<ILogRecord, 'proc' | 'scope' | 'thread' | 'window'>) {
-    const processLabel =
-        record.proc === 'worker' && record.thread !== undefined
-            ? `worker#${record.thread}`
-            : record.proc === 'renderer' && record.window !== undefined
-              ? `renderer#${record.window}`
-              : record.proc;
-    return `${processLabel}/${record.scope}`;
-}
-
-/**
- * The one human line format: `time LEVEL proc/scope message key=value …`.
- * Multi-line values such as stacks stay inside JSON strings, so every record
- * is exactly one line.
- */
-export function formatLogRecordLine(record: ILogRecord, options: IFormatLogRecordOptions = {}) {
-    const decorate = options.decorate ?? ((_part, text) => text);
-    const parts: string[] = [];
-    if (options.time !== 'none') {
-        parts.push(decorate('time', options.time === 'iso' ? record.ts : formatLocalClock(record.ts), record.level));
-    }
-    parts.push(decorate('level', record.level.toUpperCase().padEnd(5), record.level));
-    parts.push(decorate('origin', formatLogOrigin(record), record.level));
-    parts.push(record.msg.replace(/\r?\n/gu, ' ⏎ '));
-    const trailer: TLogData = {
-        ...(record.code ? { code: record.code } : {}),
-        ...(record.errorId ? { errorId: record.errorId } : {}),
-    };
-    const dataText = formatLogData(
-        {
-            ...record.data,
-            ...trailer,
-        },
-        options.maxDataChars,
-    );
-    if (dataText) {
-        parts.push(decorate('data', dataText, record.level));
-    }
-    return parts.join(' ');
 }

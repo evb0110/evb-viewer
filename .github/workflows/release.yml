@@ -432,7 +432,7 @@ jobs:
           fi
 
   prepare_shared:
-    name: Build shared WASM and renderer
+    name: Build shared WASM
     needs: gate
     if: ${{ needs.gate.outputs.public_release != 'true' && needs.gate.outputs.complete == 'true' }}
     runs-on: ubuntu-26.04
@@ -444,9 +444,6 @@ jobs:
       artifact_id: ${{ steps.upload_shared.outputs.artifact-id }}
       attempt: ${{ steps.pack.outputs.attempt }}
       sha256: ${{ steps.pack.outputs.sha256 }}
-    env:
-      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-      SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -460,39 +457,9 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           wasm: 'true'
 
-      - name: Set application version from release tag
+      - name: Build shared WASM
         shell: bash
-        env:
-          RELEASE_VERSION: ${{ needs.gate.outputs.version }}
-        run: node -e "const fs=require('node:fs'); const p=JSON.parse(fs.readFileSync('package.json','utf8')); p.version=process.env.RELEASE_VERSION; fs.writeFileSync('package.json', JSON.stringify(p,null,2)+'\n')"
-
-      - name: Build shared renderer bundle
-        shell: bash
-        env:
-          # Shared release inputs only ship nuxt-output/public; skip web
-          # routes and Nitro server bundling here (full web output is gated by CI).
-          EVB_DESKTOP_ONLY_BUILD: '1'
-          # Defer Sentry renderer map network upload until after release-shared-build.tar
-          # is uploaded; finalize still requires prepare_shared.result == 'success'.
-          EVB_SENTRY_SOURCEMAPS_STAGE_DIR: '.tmp/sentry-renderer-maps'
-          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
-          SENTRY_PROJECT: ${{ secrets.SENTRY_DESKTOP_PROJECT }}
-        run: |
-          if grep -q -- '--steps' scripts/run-build-strict.mjs; then
-            node scripts/run-build-strict.mjs --steps build
-          else
-            # Older unpublished tags predate --steps; build with Sentry enabled so
-            # the shared bundle preserves debug IDs and DSN.
-            node scripts/run-build-strict.mjs
-          fi
-
-      - name: Upload strict build log on failure
-        if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: build-log-shared-${{ github.run_attempt }}
-          path: .tmp/build.log
-          if-no-files-found: ignore
+        run: node scripts/ensure-wasm-artifacts.mjs
 
       - name: Pack shared build
         id: pack
@@ -515,24 +482,6 @@ jobs:
           path: release-shared-build-${{ github.run_attempt }}.tar
           archive: false
           if-no-files-found: error
-
-      - name: Upload Sentry source maps
-        if: env.SENTRY_AUTH_TOKEN != ''
-        shell: bash
-        env:
-          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
-          SENTRY_PROJECT: ${{ secrets.SENTRY_DESKTOP_PROJECT }}
-        run: |
-          set -euo pipefail
-          if ! grep -q -- '--upload-only' scripts/upload-sentry-sourcemaps.mjs; then
-            exit 0
-          fi
-          if [ -d .tmp/sentry-renderer-maps ]; then
-            # Sentry URL prefix literally starts with ~/
-            # shellcheck disable=SC2088
-            node scripts/upload-sentry-sourcemaps.mjs --upload-only --url-prefix '~/_nuxt' .tmp/sentry-renderer-maps
-          fi
-          rm -rf .tmp/sentry-renderer-maps
 
   # The private Next installers, loopback endpoints and keys stay on each runner.
   package_native:

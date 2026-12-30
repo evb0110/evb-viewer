@@ -875,11 +875,3 @@ export class RendererHeavyWorkClient {
 }
 
 export const rendererHeavyWorkClient = new RendererHeavyWorkClient();
-
-export function runWithRendererHeavyWork<TResult>(
-    workload: TRendererHeavyWorkload,
-    options: IRendererHeavyWorkAcquireOptions,
-    task: (hold: IRendererHeavyWorkHold) => Promise<TResult>,
-): Promise<TResult> {
-    return rendererHeavyWorkClient.run(workload, options, task);
-}

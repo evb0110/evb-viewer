@@ -142,8 +142,8 @@ describe('web deploy assets check', () => {
         }
     });
 
-    it('validates all six WASM modules in the flat and versioned web outputs', async () => {
-        const wasm = [
+    it('validates all staged WASM modules in the flat and versioned web outputs', async () => {
+        const flatWasm = [
             'evb-djvu.wasm',
             'evb-engine-threads.wasm',
             'evb-engine.wasm',
@@ -151,8 +151,15 @@ describe('web deploy assets check', () => {
             'evb-pdf-search.wasm',
             'evb-pdf-tile.wasm',
         ] as const;
-        const flat = wasm.map((name) => path.join('wasm', name));
-        const cohort = wasm.map(stagedCohortKey).map((key) => path.normalize(key));
+        const hostedWasm = [
+            'evb-djvu.wasm',
+            'evb-engine-threads.wasm',
+            'evb-engine.wasm',
+            'evb-pdf-search.wasm',
+            'evb-pdf-tile.wasm',
+        ] as const;
+        const flat = flatWasm.map((name) => path.join('wasm', name));
+        const cohort = hostedWasm.map(stagedCohortKey).map((key) => path.normalize(key));
         const tempRoot = await createTempProject();
         try {
             const outputRoots = ['nuxt-output/public', '.vercel/output/static'];
@@ -172,7 +179,7 @@ describe('web deploy assets check', () => {
 
     it.each([
         { outputRoot: 'nuxt-output/public', wasmPath: () => 'wasm/evb-pdf-tile.wasm' },
-        { outputRoot: '.vercel/output/static', wasmPath: () => stagedCohortKey('evb-pdf-reader.wasm') },
+        { outputRoot: '.vercel/output/static', wasmPath: () => stagedCohortKey('evb-pdf-tile.wasm') },
     ])('rejects a missing WASM module or missing notices in $outputRoot', async ({ outputRoot, wasmPath }) => {
         const tempRoot = await createTempProject();
         try {
@@ -191,12 +198,12 @@ describe('web deploy assets check', () => {
         }
     });
 
-    it('rejects a replaced hosted pinned D9 reader', async () => {
+    it('rejects a replaced hosted pinned D9 tile engine', async () => {
         const tempRoot = await createTempProject();
         try {
-            const reader = path.join(tempRoot, '.vercel/output/static', stagedCohortKey('evb-pdf-reader.wasm'));
-            await rm(reader);
-            await copyFile(path.join(wasmFixtureRoot, 'public', 'wasm/evb-pdf-tile.wasm'), reader);
+            const tile = path.join(tempRoot, '.vercel/output/static', stagedCohortKey('evb-pdf-tile.wasm'));
+            await rm(tile);
+            await copyFile(path.join(wasmFixtureRoot, 'public', 'wasm/evb-pdf-reader.wasm'), tile);
             await expect(validateWebDeployAssets({ projectRoot: tempRoot, outputRoots: ['.vercel/output/static'] })).rejects.toThrow(
                 /differs from the browser WASM map|does not match its pinned size and SHA-256/u,
             );
@@ -303,19 +310,12 @@ describe('web deploy assets check', () => {
         }
     });
 
-    it('marks desktop-only builds to skip only the Nitro Node server boot probe', () => {
-        expect(parseWebDeployAssetOptions([], { EVB_DESKTOP_ONLY_BUILD: '1' })).toEqual({
-            desktopOnly: true,
-            outputRoots: ['nuxt-output/public'],
-            vercelOutput: false,
-        });
+    it('selects output roots for local and Vercel web deploy checks', () => {
         expect(parseWebDeployAssetOptions([], {})).toEqual({
-            desktopOnly: false,
             outputRoots: ['nuxt-output/public'],
             vercelOutput: false,
         });
-        expect(parseWebDeployAssetOptions(['--vercel-output'], { EVB_DESKTOP_ONLY_BUILD: '1' })).toEqual({
-            desktopOnly: false,
+        expect(parseWebDeployAssetOptions(['--vercel-output'], {})).toEqual({
             outputRoots: ['.vercel/output/static'],
             vercelOutput: true,
         });

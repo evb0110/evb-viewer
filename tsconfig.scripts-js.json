@@ -35,8 +35,6 @@
     "scripts/diagnostics/scan-cleanup-corpus-verify.mjs",
     "scripts/diagnostics/scan-cleanup-preview-harness.mjs",
     "scripts/diagnostics/scan-cleanup-preview-presentation.mjs",
-    "scripts/diagnostics/scan-cleanup-representative-audit-leaf-alignment.mjs",
-    "scripts/diagnostics/scan-cleanup-representative-audit.mjs",
     "scripts/diagnostics/scan-cleanup-word-loss-audit.mjs",
     "scripts/diagnostics/stroke-weight-oracle/assert-calibration.mjs",
     "scripts/ensure-wasm-artifacts.mjs",
@@ -52,7 +50,6 @@
     "scripts/test-ocr-quality-corpus.mjs",
     "scripts/upload-sentry-sourcemaps.mjs",
     "scripts/verify-interop-corpus.mjs",
-    "scripts/verify-interop-rendering.mjs",
     "scripts/verify-pdfjs-provenance.mjs",
     "scripts/worktrees-prune.mjs"
   ]
