@@ -1875,6 +1875,9 @@ fn start(profile: &std::path::Path, cx: &mut gpui::TestAppContext) -> DocumentTa
 /// is also said above the conversation.
 fn receiver(owner: &DocumentTab, cx: &mut gpui::TestAppContext) -> Result<String, String> {
     cx.update(|cx| {
+        if selected_instance(owner, cx).is_none() {
+            find_all(cx);
+        }
         if let Some(reason) = provider_disabled_reason(owner, true, cx) {
             let banner = header::render_provider_banner(owner, None, Theme::new(false), cx);
             assert!(banner.is_some(), "no word about: {reason}");
@@ -3109,6 +3112,7 @@ fn choose_inline_from_legacy_profile_with_same_names_and_persist_across_restart(
                 }),
             });
             cx.global_mut::<Assistant>().chats = Some(Chats::new(scopes, env, send));
+            find_all(cx);
             w.draw(cx).clear(cx);
         });
         let other = DocumentTab {
@@ -3347,6 +3351,7 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         a.statuses = statuses.clone();
         a.statuses.get_mut("c1").unwrap().auth = Auth::Endpoint;
         assert!(!providers::clear_label(&c1, &pool, &a.statuses, true).contains("a@example.test"));
+        find_all(cx);
         w.draw(cx).clear(cx);
         let nodes = crate::ui::a11y_nodes(w);
         for label in [
@@ -3382,10 +3387,12 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
                 ..Default::default()
             },
         );
-        a.catalogs
-            .insert("c1".into(), runtime::Catalog::Failed("unsupported".into()));
+        find_all(cx);
         let viewer = host.read(cx).viewer.clone();
         set_open(&owner, Some(&viewer), true, w, cx);
+        cx.global_mut::<Assistant>()
+            .catalogs
+            .insert("c1".into(), runtime::Catalog::Failed("unsupported".into()));
         w.draw(cx).clear(cx);
         assert!(cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].is_focused(w));
     });

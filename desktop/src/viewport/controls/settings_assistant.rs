@@ -3222,6 +3222,7 @@ mod tests {
             };
             assert_eq!(tone(&disabled, assistant), ProviderTone::Disabled);
             // Not looked for yet: nothing may say that it is available.
+            assistant.catalogs.remove("codex");
             assert_eq!(tone(&codex, assistant), ProviderTone::Disabled);
             let found = Catalog::Ready(Vec::new());
             assistant.catalogs.insert("codex".into(), found.clone());
