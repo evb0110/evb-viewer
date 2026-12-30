@@ -18049,6 +18049,44 @@ fn a_tab_with_a_running_combine_is_not_moved(cx: &mut gpui::TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn every_way_from_a_running_combine_leaves_it_running(cx: &mut gpui::TestAppContext) {
+    use crate::shell::commands::{Close, CombineFiles, Preferences, TaskManager};
+    let (root, handle, mut view) = window_of("leave-combining", &[], cx);
+    view.dispatch_action(CombineFiles);
+    view.run_until_parked();
+    let shown = |view: &gpui::VisualTestContext| {
+        view.read(|cx| handle.read(cx).unwrap().active_viewer().unwrap().clone())
+    };
+    let combining = shown(&view);
+    let stop = crate::jobs::Stop::default();
+    combining.update(&mut view, |viewer, _| viewer.run_combine_for_test(stop));
+    for way in ["menu tasks", "menu settings", "recent", "settings"] {
+        match way {
+            "menu tasks" => view.dispatch_action(TaskManager),
+            "menu settings" => view.dispatch_action(Preferences),
+            _ => {
+                let label = ["start-rail-recent-label", "start-rail-settings-label"];
+                let at = view.debug_bounds(label[usize::from(way == "settings")]);
+                view.simulate_click(at.unwrap().center(), gpui::Modifiers::default());
+            }
+        }
+        view.run_until_parked();
+        let page = shown(&view);
+        view.read(|cx| {
+            let page = page.read(cx);
+            assert!(combining.read(cx).combine_running(), "{way} ended the run");
+            assert_eq!(page.is_task_manager_page(), way == "menu tasks", "{way}");
+            assert_eq!(page.is_settings_page(), way.ends_with("settings"), "{way}");
+            assert!(!page.is_combine_page(), "{way}");
+        });
+        view.dispatch_action(Close);
+        view.run_until_parked();
+        assert_eq!(shown(&view), combining, "{way}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// macOS keeps running without windows: a file from Finder that does not open must say so.
 #[gpui::test]
 fn a_failed_open_without_windows_shows_one_with_the_error(cx: &mut gpui::TestAppContext) {
