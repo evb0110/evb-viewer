@@ -76,6 +76,72 @@ fn start_in(root: &std::path::Path, store: Store, cx: &mut gpui::TestAppContext)
     cx.run_until_parked();
 }
 
+/// The revision of `path` and an edit plan for it with nothing in it.
+fn no_edits(path: &std::path::Path, store: Option<Store>) -> (String, PilotEdit) {
+    let revision = crate::engine::file_revision(path).unwrap();
+    let mut edits = PilotEdit::new(path.to_owned(), store);
+    edits.import(vec![], &revision).unwrap();
+    (revision, edits)
+}
+
+fn add_note(edits: &mut PilotEdit, page: crate::layout::PageBox, at: [f64; 2], text: &str) {
+    let mut draft = crate::pilot_edit::NoteDraft::sticky(0, page, at, "#ffd400").unwrap();
+    draft.text = text.into();
+    edits.accept_sticky(draft).unwrap();
+}
+
+fn shared_seed(opened: crate::viewport::Opened, shared: gpui::Entity<SharedDocument>) -> Seed {
+    let mut seed = Seed::opened(Ok(opened));
+    seed.tab.shared = Some(shared);
+    seed
+}
+
+fn first_window(cx: &gpui::TestAppContext) -> (WorkspaceHandle, gpui::VisualTestContext) {
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    (handle, view)
+}
+
+fn first_viewer(handle: WorkspaceHandle, cx: &mut gpui::TestAppContext) -> gpui::Entity<Viewer> {
+    handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap()
+}
+
+/// The window carries out `action` and everything it starts.
+fn act(handle: WorkspaceHandle, action: impl gpui::Action, cx: &mut gpui::TestAppContext) {
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(action), cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn activate(handle: WorkspaceHandle, tab: &str, cx: &mut gpui::TestAppContext) {
+    handle
+        .update(cx, |w, window, cx| w.activate_tab(tab, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn settle_and_draw(view: &mut gpui::VisualTestContext) {
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn dialog_of(viewer: &gpui::Entity<Viewer>, cx: &gpui::TestAppContext) -> Option<&'static str> {
+    cx.read(|cx| viewer.read(cx).dialog_kind())
+}
+
+fn front_dialog(handle: WorkspaceHandle, cx: &mut gpui::TestAppContext) -> Option<&'static str> {
+    handle
+        .update(cx, |w, _, cx| {
+            w.active_viewer().unwrap().read(cx).dialog_kind()
+        })
+        .unwrap()
+}
+
 pub(crate) fn test_session(cx: &mut App) -> Options {
     crate::field::install(cx);
     cx.set_global(Settings::load(None));
@@ -142,8 +208,7 @@ fn assistant_provider_notice_never_covers_input_or_send_at_minimum_window(
         })
         .unwrap();
     visual.simulate_accessibility_activation();
-    visual.run_until_parked();
-    visual.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut visual);
     let status = visual.debug_bounds("status-bar").expect("status bar");
     let input = visual
         .debug_bounds("assistant-composer-input")
@@ -461,8 +526,7 @@ fn update_health_waits_for_a_painted_start_without_a_document_request(
         window::open(options, vec![Seed::blank()], None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (_, mut view) = first_window(cx);
     view.update(|window, cx| {
         update::set_empty_start(false, cx);
         update::set_empty_start(true, cx);
@@ -1070,15 +1134,12 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
         let path = root.join("moving.pdf");
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
-        let revision = crate::engine::file_revision(&path).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), None);
-        edits.import(vec![], &revision).unwrap();
+        let (revision, edits) = no_edits(&path, None);
         let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
         let mut note =
             crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = "Captured edit".into();
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared);
+        let mut seed = shared_seed(opened, shared);
         seed.tab.notes.push(note);
         window::open(options, vec![Seed::blank(), seed], None, cx);
     });
@@ -1539,8 +1600,7 @@ fn noted_tab(
     }
     .unwrap();
     note.text = text.into();
-    let mut seed = Seed::opened(Ok(opened));
-    seed.tab.shared = Some(shared.clone());
+    let mut seed = shared_seed(opened, shared.clone());
     seed.tab.notes.push(note);
     (seed, shared)
 }
@@ -1905,15 +1965,12 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
             ledger: Ledger::new(checkpoints.clone()),
         });
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
-        let revision = crate::engine::file_revision(&path).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
-        edits.import(vec![], &revision).unwrap();
+        let (revision, edits) = no_edits(&path, Some(store.clone()));
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
         let mut note =
             crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = "Unsaved at shutdow".into();
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared);
+        let mut seed = shared_seed(opened, shared);
         seed.tab.notes.push(note);
         window::open(options, vec![seed], None, cx);
     });
@@ -3041,12 +3098,9 @@ fn clean_pdf_save_as_opens_new_path_prompt(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         let options = test_session(cx);
         let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
-        let revision = crate::engine::file_revision(&pdf).unwrap();
-        let mut edits = PilotEdit::new(pdf.clone(), None);
-        edits.import(vec![], &revision).unwrap();
+        let (revision, edits) = no_edits(&pdf, None);
         let shared = cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared);
+        let seed = shared_seed(opened, shared);
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
@@ -3075,17 +3129,11 @@ fn edit_undo_redo_acts_on_focused_text_field_before_document(cx: &mut gpui::Test
     let shared = cx.update(|cx| {
         let options = test_session(cx);
         let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
-        let revision = crate::engine::file_revision(&pdf).unwrap();
-        let mut edits = PilotEdit::new(pdf.clone(), None);
-        edits.import(vec![], &revision).unwrap();
-        let mut draft =
-            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-        draft.text = "Saved doc note".into();
-        edits.accept_sticky(draft).unwrap();
+        let (revision, mut edits) = no_edits(&pdf, None);
+        add_note(&mut edits, PAGE, [30., 150.], "Saved doc note");
         assert!(edits.can_undo(), "document has one undoable edit");
         let shared = cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let seed = shared_seed(opened, shared.clone());
         window::open(options, vec![seed], None, cx);
         shared
     });
@@ -3104,12 +3152,7 @@ fn edit_undo_redo_acts_on_focused_text_field_before_document(cx: &mut gpui::Test
     cx.run_until_parked();
 
     // Dispatch Edit > Undo (field::Undo): it must undo the text field, leaving the document edit intact.
-    handle
-        .update(cx, |_, window, cx| {
-            window.dispatch_action(Box::new(field::Undo), cx);
-        })
-        .unwrap();
-    cx.run_until_parked();
+    act(handle, field::Undo, cx);
     assert!(
         cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().can_undo()),
         "Edit > Undo while a text field is focused must not undo the document"
@@ -3118,12 +3161,7 @@ fn edit_undo_redo_acts_on_focused_text_field_before_document(cx: &mut gpui::Test
     // Dismiss the page field so focus returns to the viewer; Edit > Undo now undoes the document.
     cx.simulate_keystrokes(handle.window(), "escape");
     cx.run_until_parked();
-    handle
-        .update(cx, |_, window, cx| {
-            window.dispatch_action(Box::new(field::Undo), cx);
-        })
-        .unwrap();
-    cx.run_until_parked();
+    act(handle, field::Undo, cx);
     assert!(
         !cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().can_undo()),
         "Edit > Undo with no focused text field must undo the document"
@@ -3132,12 +3170,7 @@ fn edit_undo_redo_acts_on_focused_text_field_before_document(cx: &mut gpui::Test
         cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().can_redo()),
         "document must now be redoable"
     );
-    handle
-        .update(cx, |_, window, cx| {
-            window.dispatch_action(Box::new(field::Redo), cx);
-        })
-        .unwrap();
-    cx.run_until_parked();
+    act(handle, field::Redo, cx);
     assert!(
         cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().can_undo()),
         "Edit > Redo with no focused text field must redo the document"
@@ -3568,18 +3601,12 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
             .global::<Session>()
             .readers
             .inert_pdf_pages(path.clone(), vec![PAGE; 3]);
-        let revision = crate::engine::file_revision(&path).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
-        edits.import(vec![], &revision).unwrap();
-        let mut draft =
-            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-        draft.text = "Unsaved edit".into();
-        edits.accept_sticky(draft).unwrap();
+        let (revision, mut edits) = no_edits(&path, Some(store.clone()));
+        add_note(&mut edits, PAGE, [30., 150.], "Unsaved edit");
         assert!(edits.dirty());
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
         register(&shared, cx);
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let mut seed = shared_seed(opened, shared.clone());
         seed.tab.view = Some(crate::viewport::ViewState::from_checkpoint(
             &checkpoint::TabState {
                 current_page: Some(2),
@@ -3593,9 +3620,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
-    let viewer = handle
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let viewer = first_viewer(handle, cx);
     crate::store::drill::testing::on("commit", || Err(std::io::ErrorKind::StorageFull.into()));
     let settle = |cx: &mut gpui::TestAppContext| {
         for _ in 0..10 {
@@ -3612,10 +3637,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     });
     settle(cx);
     assert_eq!(ready.get(), None, "dirty tab must wait on ConfirmClose");
-    assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
-        Some("confirm-close")
-    );
+    assert_eq!(dialog_of(&viewer, cx), Some("confirm-close"));
     cx.simulate_keystrokes(handle.window(), "escape");
     cx.run_until_parked();
     assert_eq!(ready.get(), None, "Cancel must not proceed with restart");
@@ -3635,10 +3657,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     settle(cx);
-    assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
-        Some("confirm-close")
-    );
+    assert_eq!(dialog_of(&viewer, cx), Some("confirm-close"));
     cx.simulate_keystrokes(handle.window(), "down down enter");
     settle(cx);
     assert_eq!(ready.get(), Some(true), "Don't Save completes preservation");
@@ -3679,8 +3698,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         let doc = document::recovered(name, edits, Default::default(), cx);
         let working = doc.read(cx).view_path();
         let opened = cx.global::<Session>().readers.inert_pdf(working, PAGE);
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(doc.clone());
+        let seed = shared_seed(opened, doc.clone());
         let options = cx.global::<Session>().options.clone();
         window::open(options, vec![seed], None, cx);
         doc
@@ -3693,9 +3711,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         begin_update_restart(move |written, _| save_ready.set(Some(written.is_ok())), cx);
     });
     settle(cx);
-    let gen_viewer = gen_handle
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let gen_viewer = first_viewer(gen_handle, cx);
     assert_eq!(
         cx.read(|cx| gen_viewer.read(cx).dialog_kind()),
         Some("confirm-close")
@@ -3728,25 +3744,17 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
         let options = test_session(cx);
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
-        let revision = crate::engine::file_revision(&path).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), None);
-        edits.import(vec![], &revision).unwrap();
-        let mut draft =
-            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-        draft.text = "Dirty edit".into();
-        edits.accept_sticky(draft).unwrap();
+        let (revision, mut edits) = no_edits(&path, None);
+        add_note(&mut edits, PAGE, [30., 150.], "Dirty edit");
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
         register(&shared, cx);
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let seed = shared_seed(opened, shared.clone());
         window::open(options, vec![seed], None, cx);
         shared
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
-    let viewer = handle
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let viewer = first_viewer(handle, cx);
 
     let assert_refused = |label: &str, cx: &mut gpui::TestAppContext| {
         assert!(!cx.read(can_restart), "{label}: can_restart must be false");
@@ -3758,7 +3766,7 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
         cx.run_until_parked();
         assert_eq!(ready.get(), Some(false), "{label}: restart must be refused");
         assert_ne!(
-            cx.read(|cx| viewer.read(cx).dialog_kind()),
+            dialog_of(&viewer, cx),
             Some("confirm-close"),
             "{label}: busy tab must refuse without prompting ConfirmClose"
         );
@@ -4183,23 +4191,18 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
         let options = test_session(cx);
         let opened_a = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
         let opened_b = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
-        let revision = crate::engine::file_revision(&pdf).unwrap();
-        let mut edits = PilotEdit::new(pdf.clone(), None);
-        edits.import(vec![], &revision).unwrap();
+        let (revision, edits) = no_edits(&pdf, None);
         let shared = cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx));
-        let mut seed_a = Seed::opened(Ok(opened_a));
-        seed_a.tab.shared = Some(shared.clone());
+        let seed_a = shared_seed(opened_a, shared.clone());
         let mut note =
             crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = "a first line".into();
-        let mut seed_b = Seed::opened(Ok(opened_b));
-        seed_b.tab.shared = Some(shared);
+        let mut seed_b = shared_seed(opened_b, shared);
         seed_b.tab.notes.push(note);
         window::open(options, vec![seed_a, seed_b], None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     view.run_until_parked();
 
     let (first_pane, tab_a, tab_b, viewer_b) = handle
@@ -4285,8 +4288,7 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
     );
     click_split(&mut view);
     view.simulate_keystrokes("up up enter");
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     let discard = view.debug_bounds("dialog-button-2").unwrap();
     view.simulate_click(discard.center(), gpui::Modifiers::none());
     view.run_until_parked();
@@ -4398,8 +4400,7 @@ fn the_drawn_title_row_keeps_window_menu_and_captions_clear_of_split_panes(
     let tab = shown(handle, &mut view).0.unwrap();
     for width in [960., 1100., 1440.] {
         view.simulate_resize(gpui::size(px(width), px(720.)));
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
         assert!(
             view.debug_bounds("window-menu-bar-slot").is_none(),
             "drawn title row must not show an inline menu bar at {width}"
@@ -4469,8 +4470,7 @@ fn f10_bare_alt_and_alt_letter_open_application_menu_and_restore_focus(
         })
         .unwrap();
     assert!(handled, "F10 must open the application menu");
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     let is_open = handle
         .update(&mut view, |w, _, cx| {
             w.active_viewer().is_some_and(|v| v.read(cx).menu_open(cx))
@@ -4812,16 +4812,10 @@ fn left_app_menu_edit_paste_undo_redo_targets_focused_field(cx: &mut gpui::TestA
     let shared = cx.update(|cx| {
         let options = test_session(cx);
         let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
-        let revision = crate::engine::file_revision(&pdf).unwrap();
-        let mut edits = PilotEdit::new(pdf.clone(), None);
-        edits.import(vec![], &revision).unwrap();
-        let mut draft =
-            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-        draft.text = "Saved doc note".into();
-        edits.accept_sticky(draft).unwrap();
+        let (revision, mut edits) = no_edits(&pdf, None);
+        add_note(&mut edits, PAGE, [30., 150.], "Saved doc note");
         let shared = cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let seed = shared_seed(opened, shared.clone());
         window::open(options, vec![seed], None, cx);
         shared
     });
@@ -4982,20 +4976,15 @@ fn escape_on_a_finished_ocr_run_acknowledges_it(cx: &mut gpui::TestAppContext) {
     let shared = cx.update(|cx| {
         let options = test_session(cx);
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
-        let revision = crate::engine::file_revision(&path).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), None);
-        edits.import(vec![], &revision).unwrap();
+        let (revision, edits) = no_edits(&path, None);
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let seed = shared_seed(opened, shared.clone());
         window::open(options, vec![seed], None, cx);
         shared
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
-    let viewer = handle
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let viewer = first_viewer(handle, cx);
 
     let finished = Status::Finished(Outcome::NothingToDo {
         outline: Default::default(),
@@ -5003,16 +4992,11 @@ fn escape_on_a_finished_ocr_run_acknowledges_it(cx: &mut gpui::TestAppContext) {
     let running = Status::Running(crate::ocr::run::Phase::Preparing);
     for (before, after) in [(finished, Status::Idle), (running.clone(), running)] {
         cx.update(|cx| shared.update(cx, |doc, _| doc.ocr.status = before));
-        handle
-            .update(cx, |_, window, cx| {
-                window.dispatch_action(Box::new(crate::shell::commands::Ocr), cx)
-            })
-            .unwrap();
-        cx.run_until_parked();
-        assert_eq!(cx.read(|cx| viewer.read(cx).dialog_kind()), Some("ocr"));
+        act(handle, crate::shell::commands::Ocr, cx);
+        assert_eq!(dialog_of(&viewer, cx), Some("ocr"));
         cx.simulate_keystrokes(handle.window(), "escape");
         cx.run_until_parked();
-        assert_eq!(cx.read(|cx| viewer.read(cx).dialog_kind()), None);
+        assert_eq!(dialog_of(&viewer, cx), None);
         assert_eq!(cx.read(|cx| shared.read(cx).ocr.status.clone()), after);
     }
     std::fs::remove_dir_all(root).unwrap();
@@ -5128,17 +5112,11 @@ fn tab_middle_click_on_dirty_tab_prompts_before_closing(cx: &mut gpui::TestAppCo
             .global::<Session>()
             .readers
             .inert_pdf(clean_path.clone(), PAGE);
-        let revision = crate::engine::file_revision(&dirty_path).unwrap();
-        let mut edits = PilotEdit::new(dirty_path.clone(), None);
-        edits.import(vec![], &revision).unwrap();
-        let mut draft =
-            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-        draft.text = "Unsaved edit".into();
-        edits.accept_sticky(draft).unwrap();
+        let (revision, mut edits) = no_edits(&dirty_path, None);
+        add_note(&mut edits, PAGE, [30., 150.], "Unsaved edit");
         let shared =
             cx.new(|cx| SharedDocument::new(dirty_path.clone(), revision, Some(edits), cx));
-        let mut seed_dirty = Seed::opened(Ok(opened_dirty));
-        seed_dirty.tab.shared = Some(shared);
+        let seed_dirty = shared_seed(opened_dirty, shared);
         let seed_clean = Seed::opened(Ok(opened_clean));
         window::open(options, vec![seed_dirty, seed_clean], None, cx);
     });
@@ -5392,8 +5370,7 @@ fn tab_strip_empty_double_click_opens_new_tab_only_outside_drawn_title_row(
             w.set_frame_for_test(crate::ui::chrome::Frame::Drawn, cx);
         })
         .unwrap();
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     double_click(&mut view, empty_pt);
     assert_eq!(
         panes(handle, &mut view)[0].len(),
@@ -5408,8 +5385,7 @@ fn tab_strip_empty_double_click_opens_new_tab_only_outside_drawn_title_row(
             w.set_frame_for_test(crate::ui::chrome::Frame::System, cx);
         })
         .unwrap();
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     double_click(&mut view, empty_pt);
     assert_eq!(
         panes(handle, &mut view)[0].len(),
@@ -5440,8 +5416,7 @@ fn window_of(
         window::open(options, seeds, None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     for _ in 0..3 {
         view.update(|window, cx| window.draw(cx).clear(cx));
         view.run_until_parked();
@@ -5782,8 +5757,7 @@ fn reopen_sampled_file_reloads_when_bytes_between_samples_change(cx: &mut gpui::
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     for _ in 0..3 {
         view.update(|window, cx| window.draw(cx).clear(cx));
         view.run_until_parked();
@@ -5917,8 +5891,7 @@ fn opening_a_rewritten_dirty_file_keeps_the_note_and_offers_save_as(cx: &mut gpu
 fn files_dropped_on_a_tab_strip_open_in_its_pane(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("strip-drop", &["one.pdf", "two.pdf"], cx);
     view.dispatch_action(crate::shell::commands::NewPaneRight);
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     let (tab, pane) = handle
         .update(&mut view, |w, _, _| {
             let first = &w.agent_tabs().1[0];
@@ -6662,9 +6635,7 @@ fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
 #[gpui::test]
 fn opening_in_a_new_tab_keeps_the_view_it_came_from(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("new-tab-open", &["one.pdf"], cx);
-    let viewer = handle
-        .update(&mut view, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let viewer = first_viewer(handle, &mut view);
     view.dispatch_action(crate::shell::commands::NewTab);
     view.run_until_parked();
     let start = handle
@@ -6737,8 +6708,7 @@ fn the_shown_tab_stays_in_view_when_cycled_to_or_the_window_narrows(cx: &mut gpu
         window::open(options, seeds, None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     view.run_until_parked();
 
     let settle = |view: &mut gpui::VisualTestContext| {
@@ -6839,8 +6809,7 @@ fn tab_strip_wheel_scrolls_overflowing_tabs(cx: &mut gpui::TestAppContext) {
         window::open(options, seeds, None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     view.run_until_parked();
 
     // The shown tab is the last one, so the strip opens scrolled to its end.
@@ -6873,8 +6842,7 @@ fn tab_strip_wheel_scrolls_overflowing_tabs(cx: &mut gpui::TestAppContext) {
         touch_phase: gpui::TouchPhase::Moved,
         source: gpui::ScrollSource::default(),
     });
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     let (after_x, _) = view.read(|cx| {
         handle
             .read(cx)
@@ -6917,22 +6885,16 @@ fn open_unsaved_board(
         // in part 1 without invoking any prebuilt `evb-engine` on the host.
         let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![], &revision).unwrap();
-        let mut draft =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [100., 200.], "#ffd400").unwrap();
-        draft.text = "Whiteboard quit note".into();
-        edits.accept_sticky(draft).unwrap();
+        add_note(&mut edits, page, [100., 200.], "Whiteboard quit note");
         assert!(edits.dirty());
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let seed = shared_seed(opened, shared.clone());
         window::open(options, vec![seed], None, cx);
         shared
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
-    let viewer = handle
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let viewer = first_viewer(handle, cx);
     (shared, viewer)
 }
 
@@ -6962,8 +6924,7 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
 
     // A running OCR ends with the document, so the whiteboard asks like any other one.
     use crate::ocr::{run::Phase, session::Status};
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (_, mut view) = first_window(cx);
     let read_text = |status, cx: &mut gpui::VisualTestContext| {
         cx.update(|_, cx| {
             shared.update(cx, |doc, cx| {
@@ -6978,7 +6939,7 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
     view.update(|_, cx| quit(cx));
     view.run_until_parked();
     assert_eq!(
-        view.read(|cx| viewer.read(cx).dialog_kind()),
+        dialog_of(&viewer, &view),
         Some("confirm-close"),
         "a whiteboard with a running job must ask"
     );
@@ -7004,7 +6965,7 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
     // showing ConfirmClose and keep Session.quitting armed until save settles.
     cx.update(quit);
     assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        dialog_of(&viewer, cx),
         None,
         "whiteboard auto-save on quit must not show ConfirmClose"
     );
@@ -7038,7 +6999,7 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
     });
     cx.update(quit);
     assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        dialog_of(&viewer, cx),
         None,
         "whiteboard retry auto-save on quit must not show ConfirmClose"
     );
@@ -7072,8 +7033,7 @@ fn hidden_tab_does_not_report_stall_when_settings_opens_or_tab_is_backgrounded(
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     view.run_until_parked();
 
     let (pdf_tab, pdf_viewer) = handle
@@ -7305,8 +7265,7 @@ fn back_from_acknowledgements_finds_a_tab_that_moved_or_stays_in_settings(
 fn acknowledgements_open_directly_and_back_leads_where_the_user_was(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("acknowledgements", &["alpha.pdf", "beta.pdf"], cx);
     let state = |view: &mut gpui::VisualTestContext| {
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(view);
         let (title, tabs, settings, about) = handle
             .update(view, |workspace, _, cx| {
                 let viewer = workspace.active_viewer().unwrap().read(cx);
@@ -7426,8 +7385,7 @@ fn help_opens_the_guide_the_report_form_and_the_shortcut_list(cx: &mut gpui::Tes
         window::open(options, vec![Seed::blank()], None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (_, mut view) = first_window(cx);
     view.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(700.)));
     view.update(|window, _| window.activate_window());
     view.run_until_parked();
@@ -7458,8 +7416,7 @@ fn help_opens_the_guide_the_report_form_and_the_shortcut_list(cx: &mut gpui::Tes
 
     view.update(|window, cx| window.dispatch_action(Box::new(KeyboardShortcuts), cx));
     for _ in 0..2 {
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
     }
     let grid = view.debug_bounds("settings-grid").unwrap();
     let heading = view
@@ -7491,8 +7448,7 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
         );
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     view.update(|window, cx| {
         window.activate_window();
         window.draw(cx).clear(cx);
@@ -7536,18 +7492,15 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
             });
         })
         .unwrap();
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     assert!(
         view.read(crate::ui::menu::any_open),
         "app menu must be open before choosing an item"
     );
     view.simulate_keystrokes("up"); // Help (last top-level submenu)
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     view.simulate_keystrokes("right"); // enter Help submenu
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     let about_label = if cfg!(target_os = "macos") {
         "menu-row-Acknowledgements"
     } else {
@@ -7557,8 +7510,7 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
         .debug_bounds(about_label)
         .unwrap_or_else(|| panic!("{about_label} must exist in Help submenu"));
     view.simulate_click(row.center(), gpui::Modifiers::none());
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     if cfg!(target_os = "macos") {
         assert!(
             handle
@@ -7605,22 +7557,18 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
                 });
             })
             .unwrap();
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
         for _ in 0..ups {
             view.simulate_keystrokes("up");
-            view.run_until_parked();
-            view.update(|window, cx| window.draw(cx).clear(cx));
+            settle_and_draw(&mut view);
         }
         view.simulate_keystrokes("right");
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
         let bounds = view
             .debug_bounds(selector)
             .unwrap_or_else(|| panic!("{selector} must be visible for {label}"));
         view.simulate_click(bounds.center(), gpui::Modifiers::none());
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
         assert_no_menu_open(label, &mut view);
     }
 
@@ -7645,22 +7593,18 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
                 });
             })
             .unwrap();
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
         for _ in 0..downs {
             view.simulate_keystrokes("down");
-            view.run_until_parked();
-            view.update(|window, cx| window.draw(cx).clear(cx));
+            settle_and_draw(&mut view);
         }
         view.simulate_keystrokes("right");
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
         let bounds = view
             .debug_bounds(selector)
             .unwrap_or_else(|| panic!("{selector} must be visible for {label}"));
         view.simulate_click(bounds.center(), gpui::Modifiers::none());
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
         assert_no_menu_open(label, &mut view);
     }
 
@@ -7700,8 +7644,7 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
             .unwrap();
         view.run_until_parked();
         view.update(|_, cx| run(cx));
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
         assert_no_menu_open(name, &mut view);
     }
 
@@ -7729,8 +7672,7 @@ fn search_commands_opens_from_shortcut_and_help_menu_and_filters(cx: &mut gpui::
         );
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     view.update(|window, cx| {
         window.activate_window();
         window.draw(cx).clear(cx);
@@ -7751,12 +7693,7 @@ fn search_commands_opens_from_shortcut_and_help_menu_and_filters(cx: &mut gpui::
     };
 
     // 1. Shortcut opens command search on a PDF tab, focuses search, and runs a filtered command.
-    handle
-        .update(&mut view, |workspace, window, cx| {
-            workspace.activate_tab(&doc_tab, window, cx);
-        })
-        .unwrap();
-    view.run_until_parked();
+    activate(handle, &doc_tab, &mut view);
     view.update(|window, cx| window.draw(cx).clear(cx));
     let before_continuous = handle
         .update(&mut view, |w, window, cx| {
@@ -7769,8 +7706,7 @@ fn search_commands_opens_from_shortcut_and_help_menu_and_filters(cx: &mut gpui::
         })
         .unwrap();
     view.simulate_keystrokes(shortcut);
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     assert!(
         handle
             .update(&mut view, |w, _, cx| {
@@ -7785,8 +7721,7 @@ fn search_commands_opens_from_shortcut_and_help_menu_and_filters(cx: &mut gpui::
     view.simulate_input("Continuous Scroll");
     view.run_until_parked();
     view.simulate_keystrokes("enter");
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     assert_ne!(
         handle
             .update(&mut view, |w, window, cx| {
@@ -7803,16 +7738,10 @@ fn search_commands_opens_from_shortcut_and_help_menu_and_filters(cx: &mut gpui::
     );
 
     // 2. Shortcut also works on the Start tab and toggles closed on a second press.
-    handle
-        .update(&mut view, |workspace, window, cx| {
-            workspace.activate_tab(&start_tab, window, cx);
-        })
-        .unwrap();
-    view.run_until_parked();
+    activate(handle, &start_tab, &mut view);
     view.update(|window, cx| window.draw(cx).clear(cx));
     view.simulate_keystrokes(shortcut);
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     assert!(
         handle
             .update(&mut view, |w, _, cx| {
@@ -7825,8 +7754,7 @@ fn search_commands_opens_from_shortcut_and_help_menu_and_filters(cx: &mut gpui::
         "{shortcut} must open command search on the Start tab"
     );
     view.simulate_keystrokes(shortcut);
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     assert!(
         !handle
             .update(&mut view, |w, _, cx| {
@@ -7846,22 +7774,17 @@ fn search_commands_opens_from_shortcut_and_help_menu_and_filters(cx: &mut gpui::
             });
         })
         .unwrap();
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     view.simulate_keystrokes("up"); // Help submenu
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     view.simulate_keystrokes("right"); // enter Help submenu
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     let row = view
         .debug_bounds("menu-row-Search Commands…")
         .expect("Search Commands… must appear in Help submenu");
     view.simulate_click(row.center(), gpui::Modifiers::none());
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
+    settle_and_draw(&mut view);
     assert!(
         handle
             .update(&mut view, |w, _, cx| {
@@ -7894,8 +7817,7 @@ fn fullscreen_command_search_paints_filters_and_escape_closes_before_exiting_ful
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     view.update(|window, cx| {
         window.activate_window();
         window.draw(cx).clear(cx);
@@ -7910,8 +7832,7 @@ fn fullscreen_command_search_paints_filters_and_escape_closes_before_exiting_ful
 
     // Enter fullscreen: toolbar hides completely.
     view.update(|window, _| window.toggle_fullscreen());
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     assert!(view.update(|window, _| window.is_fullscreen()));
     assert!(view.debug_bounds("reader-toolbar").is_none());
 
@@ -7927,8 +7848,7 @@ fn fullscreen_command_search_paints_filters_and_escape_closes_before_exiting_ful
         })
         .unwrap();
     view.simulate_keystrokes(shortcut);
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     assert!(
         view.debug_bounds("reader-toolbar").is_none(),
         "fullscreen must not paint a toolbar bar when command search opens"
@@ -7952,8 +7872,7 @@ fn fullscreen_command_search_paints_filters_and_escape_closes_before_exiting_ful
     view.simulate_input("Continuous Scroll");
     view.run_until_parked();
     view.simulate_keystrokes("enter");
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     assert!(view.debug_bounds("menu-rich-panel").is_none());
     assert!(view.update(|window, _| window.is_fullscreen()));
     assert_ne!(
@@ -7973,13 +7892,11 @@ fn fullscreen_command_search_paints_filters_and_escape_closes_before_exiting_ful
     // Re-open command search in fullscreen: first Escape closes the menu without leaving
     // fullscreen and returns keyboard focus to the reader (not trapped).
     view.simulate_keystrokes(shortcut);
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     assert!(view.debug_bounds("menu-rich-panel").is_some());
 
     view.simulate_keystrokes("escape");
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     assert!(
         view.debug_bounds("menu-rich-panel").is_none(),
         "Escape must close fullscreen command search"
@@ -8107,10 +8024,8 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (handle, mut view) = first_window(cx);
+    settle_and_draw(&mut view);
 
     let settings_key = if cfg!(target_os = "macos") {
         "cmd-,"
@@ -8125,16 +8040,13 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
 
     let run_sequence = |view: &mut gpui::VisualTestContext| {
         view.simulate_keystrokes(settings_key);
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(view);
         view.simulate_keystrokes(select_all_key);
         view.run_until_parked();
         view.simulate_input("updates");
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(view);
         view.simulate_keystrokes("tab");
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(view);
         let keystroke = view.update(|_, cx| {
             gpui::Keystroke::parse_with_os("enter", cx.platform_info().os).unwrap()
         });
@@ -8189,8 +8101,7 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
             cx,
         );
     });
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     run_sequence(&mut view);
     assert_eq!(
         view.read(test_support::performed),
@@ -8248,9 +8159,7 @@ fn confirm_close_save_commits_half_typed_note_across_tab_window_and_two_window_q
         let path = root.join(name);
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
-        let revision = crate::engine::file_revision(&path).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), None);
-        edits.import(vec![], &revision).unwrap();
+        let (revision, mut edits) = no_edits(&path, None);
         let mut note =
             crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = text.into();
@@ -8259,8 +8168,7 @@ fn confirm_close_save_commits_half_typed_note_across_tab_window_and_two_window_q
             edits.accept_sticky(note.clone()).unwrap();
         }
         let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let mut seed = shared_seed(opened, shared.clone());
         if !committed {
             seed.tab.notes.push(note);
         }
@@ -8282,12 +8190,8 @@ fn confirm_close_save_commits_half_typed_note_across_tab_window_and_two_window_q
     assert_eq!(handles.len(), 2);
     let win1 = handles[0];
     let win2 = handles[1];
-    let viewer1 = win1
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
-    let viewer2 = win2
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let viewer1 = first_viewer(win1, cx);
+    let viewer2 = first_viewer(win2, cx);
 
     // Cancel during Quit keeps both windows and preserves Window 2's half-typed draft.
     cx.update(quit);
@@ -8376,16 +8280,13 @@ fn confirm_close_save_commits_half_typed_note_on_tab_close(cx: &mut gpui::TestAp
     let (tab_shared, tab_note_id) = cx.update(|cx| {
         let options = test_session(cx);
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
-        let revision = crate::engine::file_revision(&path).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), None);
-        edits.import(vec![], &revision).unwrap();
+        let (revision, edits) = no_edits(&path, None);
         let mut note =
             crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = "Tab close note".into();
         let note_id = note.id().to_owned();
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let mut seed = shared_seed(opened, shared.clone());
         seed.tab.notes.push(note);
         let mut sibling =
             crate::pilot_edit::NoteDraft::sticky(0, PAGE, [200., 400.], "#ffd400").unwrap();
@@ -8466,16 +8367,13 @@ fn confirm_close_window_save_discard_and_composing_error_toast(cx: &mut gpui::Te
         let path = root.join(name);
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
-        let revision = crate::engine::file_revision(&path).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), None);
-        edits.import(vec![], &revision).unwrap();
+        let (revision, edits) = no_edits(&path, None);
         let mut note =
             crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = text.into();
         let note_id = note.id().to_owned();
         let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let mut seed = shared_seed(opened, shared.clone());
         seed.tab.notes.push(note);
         (shared, note_id, seed)
     };
@@ -8493,23 +8391,12 @@ fn confirm_close_window_save_discard_and_composing_error_toast(cx: &mut gpui::Te
     let handles = cx.read(workspaces);
     assert_eq!(handles.len(), 3);
     let (win_save, discard_win, err_win) = (handles[0], handles[1], handles[2]);
-    let win_save_viewer = win_save
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
-    let discard_viewer = discard_win
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
-    let err_viewer = err_win
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let win_save_viewer = first_viewer(win_save, cx);
+    let discard_viewer = first_viewer(discard_win, cx);
+    let err_viewer = first_viewer(err_win, cx);
 
     // 1. Window close -> Save changes commits the half-typed note.
-    win_save
-        .update(cx, |_, window, cx| {
-            window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
-        })
-        .unwrap();
-    cx.run_until_parked();
+    act(win_save, crate::shell::commands::CloseWindow, cx);
     assert_eq!(
         cx.read(|cx| win_save_viewer.read(cx).dialog_kind()),
         Some("confirm-close")
@@ -8533,12 +8420,7 @@ fn confirm_close_window_save_discard_and_composing_error_toast(cx: &mut gpui::Te
 
     // 2. Window close -> Don't save explicitly discards and closes.
     let windows_before = cx.read(workspaces).len();
-    discard_win
-        .update(cx, |_, window, cx| {
-            window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
-        })
-        .unwrap();
-    cx.run_until_parked();
+    act(discard_win, crate::shell::commands::CloseWindow, cx);
     assert_eq!(
         cx.read(|cx| discard_viewer.read(cx).dialog_kind()),
         Some("confirm-close")
@@ -8621,27 +8503,28 @@ fn closing_a_window_puts_its_idle_dialog_away_and_still_asks(cx: &mut gpui::Test
         cx.run_until_parked();
         viewer
     };
-    let kind = |viewer: &gpui::Entity<crate::viewport::Viewer>, cx: &gpui::TestAppContext| {
-        cx.read(|cx| viewer.read(cx).dialog_kind())
-    };
 
     let alone = open(0, 0, cx);
-    assert_eq!(kind(&alone, cx), Some("more-tools"));
+    assert_eq!(dialog_of(&alone, cx), Some("more-tools"));
     let mut window = gpui::VisualTestContext::from_window(handles[0].window(), cx);
     assert!(window.simulate_close(), "a clean window closes");
-    assert_eq!(kind(&alone, cx), None);
+    assert_eq!(dialog_of(&alone, cx), None);
 
     let beside = open(1, 1, cx);
     let edited = open(1, 0, cx);
-    assert_eq!(kind(&edited, cx), Some("more-tools"));
+    assert_eq!(dialog_of(&edited, cx), Some("more-tools"));
     let mut window = gpui::VisualTestContext::from_window(handles[1].window(), cx);
     assert!(!window.simulate_close(), "unsaved work asks first");
-    assert_eq!(kind(&edited, cx), Some("confirm-close"));
-    assert_eq!(kind(&beside, cx), Some("more-tools"), "not reached yet");
+    assert_eq!(dialog_of(&edited, cx), Some("confirm-close"));
+    assert_eq!(
+        dialog_of(&beside, cx),
+        Some("more-tools"),
+        "not reached yet"
+    );
     cx.run_until_parked();
     cx.simulate_keystrokes(handles[1].window(), "escape");
     cx.run_until_parked();
-    assert_eq!(kind(&edited, cx), None);
+    assert_eq!(dialog_of(&edited, cx), None);
     assert!(
         cx.read(|cx| shared.read(cx).dirty()),
         "Cancel keeps the edits"
@@ -8660,13 +8543,10 @@ fn empty_note_on_clean_doc_closes_tab_without_asking(cx: &mut gpui::TestAppConte
     cx.update(|cx| {
         let options = test_session(cx);
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
-        let revision = crate::engine::file_revision(&path).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), None);
-        edits.import(vec![], &revision).unwrap();
+        let (revision, edits) = no_edits(&path, None);
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
         let note = crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared);
+        let mut seed = shared_seed(opened, shared);
         seed.tab.notes.push(note);
         window::open(options, vec![Seed::blank(), seed], None, cx);
     });
@@ -8696,7 +8576,7 @@ fn empty_note_on_clean_doc_closes_tab_without_asking(cx: &mut gpui::TestAppConte
         })
         .unwrap();
     cx.run_until_parked();
-    assert_eq!(cx.read(|cx| viewer.read(cx).dialog_kind()), None);
+    assert_eq!(dialog_of(&viewer, cx), None);
 
     let remaining = handle.update(cx, |w, _, _| w.agent_tabs().1.len()).unwrap();
     assert_eq!(
@@ -8985,18 +8865,12 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
     let shared = cx.update(|cx| {
         let options = test_session(cx);
         let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
-        let revision = crate::engine::file_revision(&pdf).unwrap();
-        let mut edits = PilotEdit::new(pdf.clone(), None);
-        edits.import(vec![], &revision).unwrap();
-        let mut draft =
-            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-        draft.text = "Unsaved shared note".into();
-        edits.accept_sticky(draft).unwrap();
+        let (revision, mut edits) = no_edits(&pdf, None);
+        add_note(&mut edits, PAGE, [30., 150.], "Unsaved shared note");
         assert!(edits.dirty());
         let shared = cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx));
         register(&shared, cx);
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let seed = shared_seed(opened, shared.clone());
         window::open(options, vec![seed], None, cx);
         shared
     });
@@ -9149,16 +9023,14 @@ fn unsaved_tabs(
         window::open(options, seeds, None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     handle
         .update(&mut view, |w, window, cx| {
             let keep = w.agent_tabs().1[0].0.clone();
             w.activate(&keep, window, cx);
         })
         .unwrap();
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     (handle, view)
 }
 
@@ -9300,8 +9172,7 @@ fn quit_names_both_extractions_alongside_unsaved_changes(cx: &mut gpui::TestAppC
         [first, second]
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (_, mut view) = first_window(cx);
     view.simulate_accessibility_activation();
     cx.update(quit);
     view.run_until_parked();
@@ -9521,8 +9392,7 @@ fn saved_as(
         edits.import(vec![], &revision).unwrap();
         let shared = cx.new(|cx| SharedDocument::new(a, revision.clone(), Some(edits), cx));
         register(&shared, cx);
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let seed = shared_seed(opened, shared.clone());
         window::open(options, vec![seed], None, cx);
         shared
     });
@@ -9710,8 +9580,7 @@ fn seed_dirty_for_restart(
     edits.accept_sticky(note).unwrap();
     assert!(edits.dirty());
     let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
-    let mut seed = Seed::opened(Ok(opened));
-    seed.tab.shared = Some(shared.clone());
+    let seed = shared_seed(opened, shared.clone());
     (shared, seed)
 }
 
@@ -9726,8 +9595,7 @@ fn workspace_controls_stay_accessible_after_redraw(cx: &mut gpui::TestAppContext
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     view.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(800.)));
     view.run_until_parked();
     view.update(|window, cx| {
@@ -9806,9 +9674,7 @@ fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::Te
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
-    let viewer = handle
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let viewer = first_viewer(handle, cx);
 
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
@@ -9819,10 +9685,7 @@ fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::Te
         cx.run_until_parked();
         write_queued(&writes, &checkpoints);
     }
-    assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
-        Some("confirm-close")
-    );
+    assert_eq!(dialog_of(&viewer, cx), Some("confirm-close"));
 
     // Choose "Save changes": save succeeds, bumps document generation, and starts reopen().
     cx.simulate_keystrokes(handle.window(), "down enter");
@@ -9891,12 +9754,8 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
     let handles = cx.read(workspaces);
     assert_eq!(handles.len(), 2);
     let (win1, win2) = (handles[0], handles[1]);
-    let viewer1 = win1
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
-    let viewer2 = win2
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let viewer1 = first_viewer(win1, cx);
+    let viewer2 = first_viewer(win2, cx);
 
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
@@ -10006,9 +9865,7 @@ fn w45_update_restart_holds_on_edit_or_draft_during_reopen_wait(cx: &mut gpui::T
 
     // Subcase B: a new half-typed note draft appears during the wait -> stays open (false).
     let gate_b = cx.update(|cx| cx.global::<Session>().readers.push_open_gate());
-    let viewer_a = handle_a
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let viewer_a = first_viewer(handle_a, cx);
     let ready_b = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
         let ready = ready_b.clone();
@@ -10081,9 +9938,7 @@ fn w45_update_restart_holds_on_reopen_failure(cx: &mut gpui::TestAppContext) {
     assert!(cx.read(|cx| cx.global::<Session>().restarting.is_none()));
 
     // The view still shows the bytes before the Save. Its notice offers to read the new ones.
-    let viewer = handle
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let viewer = first_viewer(handle, cx);
     let toast = viewer
         .update(cx, |viewer, cx| viewer.notice(cx))
         .expect("the failed reopen is reported");
@@ -10160,9 +10015,7 @@ fn w45_update_restart_save_failure_cancels_restart_and_keeps_edits(cx: &mut gpui
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
-    let viewer = handle
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let viewer = first_viewer(handle, cx);
 
     let ready = std::rc::Rc::new(std::cell::Cell::new(None));
     cx.update(|cx| {
@@ -10170,10 +10023,7 @@ fn w45_update_restart_save_failure_cancels_restart_and_keeps_edits(cx: &mut gpui
         begin_update_restart(move |written, _| ready.set(Some(written.is_ok())), cx);
     });
     cx.run_until_parked();
-    assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
-        Some("confirm-close")
-    );
+    assert_eq!(dialog_of(&viewer, cx), Some("confirm-close"));
 
     cx.simulate_keystrokes(handle.window(), "down enter");
     cx.run_until_parked();
@@ -10226,11 +10076,7 @@ fn quit_and_close_window_save_succeed_even_while_reopen_is_gated(cx: &mut gpui::
     let (win1, win2) = (handles[0], handles[1]);
 
     // 1. Close Window on Window 1 -> ConfirmClose -> Save changes -> closes cleanly.
-    win1.update(cx, |_, window, cx| {
-        window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
+    act(win1, crate::shell::commands::CloseWindow, cx);
     cx.simulate_keystrokes(win1.window(), "down enter");
     cx.run_until_parked();
     assert!(!cx.read(|cx| shared1.read(cx).dirty()));
@@ -10294,14 +10140,10 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
         let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![saved_note.clone()], &revision).unwrap();
         let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared);
-        seed
+        shared_seed(opened, shared)
     };
     let open_saved_note = |handle: WorkspaceHandle, cx: &mut gpui::TestAppContext| {
-        let viewer = handle
-            .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-            .unwrap();
+        let viewer = first_viewer(handle, cx);
         let draft = crate::pilot_edit::NoteDraft::editing(&saved_note).unwrap();
         handle
             .update(cx, |_, window, cx| {
@@ -10338,12 +10180,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     let handle = cx.read(|cx| workspaces(cx)[0]);
     let viewer = open_saved_note(handle, cx);
     assert!(!cx.read(|cx| viewer.read(cx).unsaved(cx)));
-    handle
-        .update(cx, |_, window, cx| {
-            window.dispatch_action(Box::new(crate::shell::commands::Close), cx);
-        })
-        .unwrap();
-    cx.run_until_parked();
+    act(handle, crate::shell::commands::Close, cx);
     assert_eq!(
         handle.update(cx, |w, _, _| w.agent_tabs().1.len()).unwrap(),
         1,
@@ -10354,21 +10191,16 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     cx.simulate_keystrokes(handle.window(), "space d r a f t");
     cx.run_until_parked();
     assert!(cx.read(|cx| viewer.read(cx).unsaved(cx)));
-    handle
-        .update(cx, |_, window, cx| {
-            window.dispatch_action(Box::new(crate::shell::commands::Close), cx);
-        })
-        .unwrap();
-    cx.run_until_parked();
+    act(handle, crate::shell::commands::Close, cx);
     assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        dialog_of(&viewer, cx),
         Some("confirm-close"),
         "closing tab with half-typed note must prompt"
     );
     // Cancel dialog, undo back to original text, then close tab without prompting.
     cx.simulate_keystrokes(handle.window(), "escape");
     cx.run_until_parked();
-    assert_eq!(cx.read(|cx| viewer.read(cx).dialog_kind()), None);
+    assert_eq!(dialog_of(&viewer, cx), None);
     handle
         .update(cx, |_, window, cx| {
             let focus = viewer.read(cx).focus_handle(cx);
@@ -10378,12 +10210,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     cx.simulate_keystrokes(handle.window(), undo_key);
     cx.run_until_parked();
     assert!(!cx.read(|cx| viewer.read(cx).unsaved(cx)));
-    handle
-        .update(cx, |_, window, cx| {
-            window.dispatch_action(Box::new(crate::shell::commands::Close), cx);
-        })
-        .unwrap();
-    cx.run_until_parked();
+    act(handle, crate::shell::commands::Close, cx);
     assert!(
         handle
             .update(cx, |w, _, cx| {
@@ -10395,12 +10222,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
             .unwrap(),
         "closing last tab after undoing note back to saved text must close without prompting"
     );
-    handle
-        .update(cx, |_, window, cx| {
-            window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
-        })
-        .unwrap();
-    cx.run_until_parked();
+    act(handle, crate::shell::commands::CloseWindow, cx);
     assert_eq!(cx.read(workspaces).len(), 0);
 
     // 2. Window close: unchanged closes without asking; half-typed asks; undo closes without asking.
@@ -10411,12 +10233,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
     let _viewer = open_saved_note(handle, cx);
-    handle
-        .update(cx, |_, window, cx| {
-            window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
-        })
-        .unwrap();
-    cx.run_until_parked();
+    act(handle, crate::shell::commands::CloseWindow, cx);
     assert_eq!(
         cx.read(workspaces).len(),
         0,
@@ -10432,14 +10249,9 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     let viewer = open_saved_note(handle, cx);
     cx.simulate_keystrokes(handle.window(), "space d r a f t");
     cx.run_until_parked();
-    handle
-        .update(cx, |_, window, cx| {
-            window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
-        })
-        .unwrap();
-    cx.run_until_parked();
+    act(handle, crate::shell::commands::CloseWindow, cx);
     assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        dialog_of(&viewer, cx),
         Some("confirm-close"),
         "closing window with half-typed note must prompt"
     );
@@ -10453,12 +10265,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
         .unwrap();
     cx.simulate_keystrokes(handle.window(), undo_key);
     cx.run_until_parked();
-    handle
-        .update(cx, |_, window, cx| {
-            window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
-        })
-        .unwrap();
-    cx.run_until_parked();
+    act(handle, crate::shell::commands::CloseWindow, cx);
     assert_eq!(
         cx.read(workspaces).len(),
         0,
@@ -10493,7 +10300,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     cx.update(quit);
     cx.run_until_parked();
     assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        dialog_of(&viewer, cx),
         Some("confirm-close"),
         "quitting with half-typed note must prompt"
     );
@@ -10534,10 +10341,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     });
     cx.run_until_parked();
     assert_eq!(ready_clean.get(), Some(true));
-    assert_ne!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
-        Some("confirm-close")
-    );
+    assert_ne!(dialog_of(&viewer, cx), Some("confirm-close"));
 
     cx.simulate_keystrokes(handle.window(), "space d r a f t");
     cx.run_until_parked();
@@ -10584,14 +10388,9 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
         !cx.read(can_restart),
         "emptied existing note must hold update restart"
     );
-    handle
-        .update(cx, |_, window, cx| {
-            window.dispatch_action(Box::new(crate::shell::commands::CloseWindow), cx);
-        })
-        .unwrap();
-    cx.run_until_parked();
+    act(handle, crate::shell::commands::CloseWindow, cx);
     assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        dialog_of(&viewer, cx),
         Some("confirm-close"),
         "closing window with emptied existing note must prompt"
     );
@@ -10626,8 +10425,7 @@ fn start_with_old_folder(cx: &mut gpui::TestAppContext, path: PathBuf) -> onesho
 #[gpui::test]
 fn next_folder_notice_requires_dismissal(cx: &mut gpui::TestAppContext) {
     let mut read = start_with_old_folder(cx, PathBuf::from("/kept/EVB Viewer Next moved 1"));
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     view.update(|window, cx| window.draw(cx).clear(cx));
     cx.run_until_parked();
     let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
@@ -11556,12 +11354,7 @@ fn pictures_from_outside_go_to_the_combine_list_in_view(cx: &mut gpui::TestAppCo
     let handle = cx.read(|cx| workspaces(cx)[0]);
     send(&["a.png", "b.png"], cx);
     // A second list, as one opens while the first is making its PDF.
-    handle
-        .update(cx, |_, window, cx| {
-            window.dispatch_action(Box::new(crate::shell::commands::NewTab), cx);
-        })
-        .unwrap();
-    cx.run_until_parked();
+    act(handle, crate::shell::commands::NewTab, cx);
     handle
         .update(cx, |workspace, window, cx| {
             let viewer = workspace.active_viewer().cloned().unwrap();
@@ -11608,8 +11401,7 @@ pub(crate) fn two_pane_pdf_split(
         let mut edits_a = PilotEdit::new(path_a.clone(), None);
         edits_a.import(vec![], &rev_a).unwrap();
         let shared_a = cx.new(|cx| SharedDocument::new(path_a.clone(), rev_a, Some(edits_a), cx));
-        let mut seed_a = Seed::opened(Ok(opened_a));
-        seed_a.tab.shared = Some(shared_a);
+        let seed_a = shared_seed(opened_a, shared_a);
 
         let opened_b = cx
             .global::<Session>()
@@ -11619,14 +11411,12 @@ pub(crate) fn two_pane_pdf_split(
         let mut edits_b = PilotEdit::new(path_b.clone(), None);
         edits_b.import(vec![], &rev_b).unwrap();
         let shared_b = cx.new(|cx| SharedDocument::new(path_b.clone(), rev_b, Some(edits_b), cx));
-        let mut seed_b = Seed::opened(Ok(opened_b));
-        seed_b.tab.shared = Some(shared_b);
+        let seed_b = shared_seed(opened_b, shared_b);
 
         window::open(options, vec![seed_a, seed_b], None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     view.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
     view.run_until_parked();
 
@@ -11643,8 +11433,7 @@ pub(crate) fn two_pane_pdf_split(
             w.activate_tab(&tab_a, window, cx);
         })
         .unwrap();
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
 
     let (pane_a, viewer_a, pane_b, viewer_b) = handle
         .update(&mut view, |w, _, _| {
@@ -11846,12 +11635,7 @@ fn r17_1_shared_chrome_isolates_renders_and_binds_directly_to_active_pane(
 
     // 4. Switch active pane to Pane B: SharedChrome rebinds to viewer_b, and notifying Pane A
     //    now leaves Pane B and shared chrome untouched.
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.activate_tab(&tab_b, window, cx);
-        })
-        .unwrap();
-    view.run_until_parked();
+    activate(handle, &tab_b, &mut view);
     view.update(|window, cx| window.draw(cx).clear(cx));
     view.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(
@@ -11906,19 +11690,15 @@ fn shared_chrome_skips_unchanged_scroll_and_updates_on_visible_state_changes(
         let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![], &rev).unwrap();
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), rev, Some(edits), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared);
+        let seed = shared_seed(opened, shared);
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     view.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
     view.run_until_parked();
 
-    let viewer = handle
-        .update(&mut view, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let viewer = first_viewer(handle, &mut view);
     for _ in 0..3 {
         view.update(|window, cx| window.draw(cx).clear(cx));
     }
@@ -12066,8 +11846,7 @@ fn audit_3840_sidebar_page_highlight_follows_scroll_in_second_pane_and_fullscree
         let mut edits_a = PilotEdit::new(path_a.clone(), None);
         edits_a.import(vec![], &rev_a).unwrap();
         let shared_a = cx.new(|cx| SharedDocument::new(path_a.clone(), rev_a, Some(edits_a), cx));
-        let mut seed_a = Seed::opened(Ok(opened_a));
-        seed_a.tab.shared = Some(shared_a);
+        let seed_a = shared_seed(opened_a, shared_a);
 
         let opened_b = cx
             .global::<Session>()
@@ -12077,14 +11856,12 @@ fn audit_3840_sidebar_page_highlight_follows_scroll_in_second_pane_and_fullscree
         let mut edits_b = PilotEdit::new(path_b.clone(), None);
         edits_b.import(vec![], &rev_b).unwrap();
         let shared_b = cx.new(|cx| SharedDocument::new(path_b.clone(), rev_b, Some(edits_b), cx));
-        let mut seed_b = Seed::opened(Ok(opened_b));
-        seed_b.tab.shared = Some(shared_b);
+        let seed_b = shared_seed(opened_b, shared_b);
 
         window::open(options, vec![seed_a, seed_b], None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     view.simulate_accessibility_activation();
     view.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(760.)));
     view.run_until_parked();
@@ -12284,8 +12061,7 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
         let mut edits_a = PilotEdit::new(path_a.clone(), None);
         edits_a.import(vec![], &rev_a).unwrap();
         let shared_a = cx.new(|cx| SharedDocument::new(path_a.clone(), rev_a, Some(edits_a), cx));
-        let mut seed_a = Seed::opened(Ok(opened_a));
-        seed_a.tab.shared = Some(shared_a.clone());
+        let seed_a = shared_seed(opened_a, shared_a.clone());
 
         let opened_b = cx
             .global::<Session>()
@@ -12295,15 +12071,13 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
         let mut edits_b = PilotEdit::new(path_b.clone(), None);
         edits_b.import(vec![], &rev_b).unwrap();
         let shared_b = cx.new(|cx| SharedDocument::new(path_b.clone(), rev_b, Some(edits_b), cx));
-        let mut seed_b = Seed::opened(Ok(opened_b));
-        seed_b.tab.shared = Some(shared_b.clone());
+        let seed_b = shared_seed(opened_b, shared_b.clone());
 
         window::open(options, vec![seed_a, seed_b], None, cx);
         (shared_a, shared_b)
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     view.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(820.)));
     view.run_until_parked();
 
@@ -12396,8 +12170,7 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
             cx.notify();
         });
     });
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     let (tb5, sb5) = chrome(&mut view);
     assert!(view.read(|cx| shared_a.read(cx).dirty()));
     assert!(tb5 > tb4, "dirty edit must repaint toolbar (Save + Undo)");
@@ -12411,8 +12184,7 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
             v.run_action(Action::Reader(Command::Undo), Origin::Toolbar, window, cx);
         });
     });
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     let (tb6, sb6) = chrome(&mut view);
     assert!(!view.read(|cx| shared_a.read(cx).dirty()));
     assert!(tb6 > tb5, "Undo must repaint toolbar (Undo/Redo/Save)");
@@ -12423,8 +12195,7 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
             v.run_action(Action::Reader(Command::Redo), Origin::Toolbar, window, cx);
         });
     });
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     let (tb7, sb7) = chrome(&mut view);
     assert!(view.read(|cx| shared_a.read(cx).dirty()));
     assert!(tb7 > tb6, "Redo must repaint toolbar");
@@ -12576,8 +12347,7 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
 
     // 7. Fullscreen: scrolling while hidden in fullscreen must show updated page upon exiting.
     view.update(|window, _| window.toggle_fullscreen());
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     view.update(|window, cx| {
         viewer_a.update(cx, |v, cx| {
             v.run_action(Action::FirstPage, Origin::Keyboard, window, cx);
@@ -12585,8 +12355,7 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
     });
     view.update(|window, cx| window.draw(cx).clear(cx));
     view.update(|window, _| window.toggle_fullscreen());
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     assert!(
         view.read(|cx| viewer_a.read(cx).drawn_place().0)
             .ends_with("page 1"),
@@ -12619,8 +12388,7 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
         "scrolling with open menu must repaint toolbar"
     );
     view.simulate_keystrokes("escape");
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     assert!(
         view.read(|cx| viewer_a.read(cx).toolbar_cacheable(cx)),
         "closing menu via Escape must restore cacheable toolbar"
@@ -12628,12 +12396,7 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
 
     // 9. Another tab + second pane switch: toolbar & status bar switch to the newly active tab/pane.
     let (tb_tab0, sb_tab0) = chrome(&mut view);
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.activate_tab(&tab_b, window, cx);
-        })
-        .unwrap();
-    view.run_until_parked();
+    activate(handle, &tab_b, &mut view);
     view.update(|window, cx| window.draw(cx).clear(cx));
     let (tb_tab1, sb_tab1) = chrome(&mut view);
     assert!(tb_tab1 > tb_tab0, "switching tab must repaint toolbar");
@@ -12651,8 +12414,7 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
     // 10. Window activation & keyboard focus: activating/deactivating window and Tab-stepping
     //     inside the toolbar works cleanly while SharedToolbar/SharedStatusBar use `.cached()`.
     view.update(|window, _| window.activate_window());
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     assert!(view.update(|window, _| window.is_window_active()));
     view.update(|window, cx| {
         viewer_b.update(cx, |v, cx| {
@@ -12664,19 +12426,16 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
             );
         });
     });
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     view.simulate_keystrokes("escape");
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     let focused_after_escape = view.update(|window, cx| window.focused(cx));
     assert!(
         focused_after_escape.is_some(),
         "Escape from page box must leave keyboard focus on the toolbar button"
     );
     view.simulate_keystrokes("tab");
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     let focused_after_tab = view.update(|window, cx| window.focused(cx));
     assert!(
         focused_after_tab.is_some() && focused_after_tab != focused_after_escape,
@@ -12694,8 +12453,7 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
             v.run_action(Action::Find, Origin::Toolbar, window, cx)
         });
     });
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     assert!(
         view.debug_bounds("sidebar-search-input").is_some()
             || view.update(|window, _| {
@@ -12723,8 +12481,7 @@ fn r17_1_non_document_and_whiteboard_tabs_match_stable_shared_chrome(
     view.update(|window, cx| {
         window.dispatch_action(Box::new(crate::workspace::actions::NewTab), cx);
     });
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
 
     let toolbar = view.debug_bounds("reader-toolbar").expect("Start toolbar");
     let status = view.debug_bounds("status-bar").expect("Start status bar");
@@ -12752,8 +12509,7 @@ fn r17_1_non_document_and_whiteboard_tabs_match_stable_shared_chrome(
     view.update(|window, cx| {
         window.dispatch_action(Box::new(crate::shell::commands::Preferences), cx);
     });
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     let settings_page = view
         .debug_bounds("settings-page")
         .expect("Settings page shell");
@@ -12770,8 +12526,7 @@ fn r17_1_non_document_and_whiteboard_tabs_match_stable_shared_chrome(
     view.update(|window, cx| {
         window.dispatch_action(Box::new(crate::shell::commands::CombineFiles), cx);
     });
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     let combine_page = view
         .debug_bounds("combine-page-shell")
         .expect("Combine Files page shell");
@@ -12791,8 +12546,7 @@ fn r17_1_non_document_and_whiteboard_tabs_match_stable_shared_chrome(
             w.open_document(opened, false, true, None, window, cx);
         })
         .unwrap();
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     let wb_viewer = handle
         .update(&mut view, |w, _, _| w.active_viewer().cloned().unwrap())
         .unwrap();
@@ -12805,12 +12559,7 @@ fn r17_1_non_document_and_whiteboard_tabs_match_stable_shared_chrome(
     );
 
     // Switching back to the original PDF restores full toolbar for Pane A.
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.activate_tab(&tab_a, window, cx);
-        })
-        .unwrap();
-    view.run_until_parked();
+    activate(handle, &tab_a, &mut view);
     view.update(|window, cx| window.draw(cx).clear(cx));
     assert!(view.debug_bounds("reader-toolbar").is_some());
 
@@ -12843,8 +12592,7 @@ fn r17_1_clicking_toolbar_keeps_active_pane_and_text_selection(cx: &mut gpui::Te
     let zoom_b_before = view.read(|cx| viewer_b.read(cx).zoom_scale_for_test());
 
     view.simulate_click(zoom_in_bounds.center(), gpui::Modifiers::default());
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
 
     assert_eq!(
         shown(handle, &mut view).0.as_deref(),
@@ -12890,12 +12638,7 @@ fn r17_1_switching_pane_commits_typed_page_and_zoom_only_to_previous_pane(
     });
     assert!(view.read(|cx| viewer_a.read(cx).page_editor_open_for_test()));
 
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.activate_tab(&tab_b, window, cx);
-        })
-        .unwrap();
-    view.run_until_parked();
+    activate(handle, &tab_b, &mut view);
     view.update(|window, cx| window.draw(cx).clear(cx));
 
     assert!(
@@ -12914,12 +12657,7 @@ fn r17_1_switching_pane_commits_typed_page_and_zoom_only_to_previous_pane(
     );
 
     // 2. Typed custom zoom in Pane A, then switch to Pane B.
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.activate_tab(&tab_a, window, cx);
-        })
-        .unwrap();
-    view.run_until_parked();
+    activate(handle, &tab_a, &mut view);
     let zoom_b_before = view.read(|cx| viewer_b.read(cx).zoom_scale_for_test());
     view.update(|window, cx| {
         viewer_a.update(cx, |v, cx| {
@@ -12928,12 +12666,7 @@ fn r17_1_switching_pane_commits_typed_page_and_zoom_only_to_previous_pane(
     });
     assert!(view.read(|cx| viewer_a.read(cx).zoom_popover_open_for_test()));
 
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.activate_tab(&tab_b, window, cx);
-        })
-        .unwrap();
-    view.run_until_parked();
+    activate(handle, &tab_b, &mut view);
     view.update(|window, cx| window.draw(cx).clear(cx));
 
     assert!(
@@ -12978,8 +12711,7 @@ fn r17_1_closing_or_joining_active_pane_dismisses_open_toolbar_menu(cx: &mut gpu
     view.update(|window, cx| {
         window.dispatch_action(Box::new(crate::shell::commands::Close), cx);
     });
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
 
     assert!(
         !view.read(|cx| viewer_a.read(cx).menu_open(cx)),
@@ -13043,8 +12775,7 @@ fn r17_1_closing_or_joining_active_pane_dismisses_open_toolbar_menu(cx: &mut gpu
             w.close_side(&active_pane_id, window, cx);
         })
         .unwrap();
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
 
     assert!(
         !view.read(|cx| split_active.read(cx).menu_open(cx)),
@@ -13082,8 +12813,7 @@ fn r17_1_scan_cleanup_in_one_pane_and_document_in_other_swaps_shared_toolbar(
             .inert_pdf_pages(path_a.clone(), vec![PAGE; 2]);
         let rev_a = crate::engine::file_revision(&path_a).unwrap();
         let shared_a = cx.new(|cx| SharedDocument::new(path_a.clone(), rev_a, None, cx));
-        let mut seed_a = Seed::opened(Ok(opened_a));
-        seed_a.tab.shared = Some(shared_a);
+        let seed_a = shared_seed(opened_a, shared_a);
 
         let opened_b = cx
             .global::<Session>()
@@ -13091,14 +12821,12 @@ fn r17_1_scan_cleanup_in_one_pane_and_document_in_other_swaps_shared_toolbar(
             .inert_pdf_pages(path_b.clone(), vec![PAGE; 2]);
         let rev_b = crate::engine::file_revision(&path_b).unwrap();
         let shared_b = cx.new(|cx| SharedDocument::new(path_b.clone(), rev_b, None, cx));
-        let mut seed_b = Seed::opened(Ok(opened_b));
-        seed_b.tab.shared = Some(shared_b);
+        let seed_b = shared_seed(opened_b, shared_b);
 
         window::open(options, vec![seed_a, seed_b], None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     view.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
     view.run_until_parked();
     let (tab_a, tab_b) = handle
@@ -13145,8 +12873,7 @@ fn r17_1_scan_cleanup_in_one_pane_and_document_in_other_swaps_shared_toolbar(
             );
         });
     });
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
 
     assert!(view.debug_bounds("scan-advanced").is_some());
     assert!(view.read(|cx| viewer_a.read(cx).scan_open_for_test()));
@@ -13161,12 +12888,7 @@ fn r17_1_scan_cleanup_in_one_pane_and_document_in_other_swaps_shared_toolbar(
     );
 
     // Switch to normal PDF in Pane B.
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.activate_tab(&tab_b, window, cx);
-        })
-        .unwrap();
-    view.run_until_parked();
+    activate(handle, &tab_b, &mut view);
     view.update(|window, cx| window.draw(cx).clear(cx));
 
     assert!(
@@ -13183,12 +12905,7 @@ fn r17_1_scan_cleanup_in_one_pane_and_document_in_other_swaps_shared_toolbar(
     );
 
     // Switch back to Pane A -> scan-toolbar returns in Row 1.
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.activate_tab(&tab_a, window, cx);
-        })
-        .unwrap();
-    view.run_until_parked();
+    activate(handle, &tab_a, &mut view);
     view.update(|window, cx| window.draw(cx).clear(cx));
     assert!(view.debug_bounds("scan-toolbar").is_some());
     assert!(view.debug_bounds("reader-toolbar").is_none());
@@ -13206,8 +12923,7 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
 
     for width in [480., 780., 1024.] {
         view.simulate_resize(gpui::size(gpui::px(width), gpui::px(640.)));
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
         view.update(|window, cx| window.draw(cx).clear(cx));
 
         let top = view.debug_bounds("workspace-top-strip").expect("top strip");
@@ -13238,8 +12954,7 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
     // The Fit group queries the window-wide reader content box even in a split.
     for (width, fits_inline) in [(1280., false), (1282., true)] {
         view.simulate_resize(gpui::size(gpui::px(width), gpui::px(640.)));
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
         view.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(view.debug_bounds("fit-width").is_some(), fits_inline);
         assert_eq!(view.debug_bounds("fit-page").is_some(), fits_inline);
@@ -13247,15 +12962,13 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
 
     // Fullscreen hides Row 0, Row 1, and Row 3; leaving restores all three.
     view.update(|window, _| window.toggle_fullscreen());
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     assert!(view.debug_bounds("workspace-top-strip").is_none());
     assert!(view.debug_bounds("reader-toolbar").is_none());
     assert!(view.debug_bounds("status-bar").is_none());
 
     view.update(|window, _| window.toggle_fullscreen());
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     assert!(view.debug_bounds("workspace-top-strip").is_some());
     assert!(view.debug_bounds("reader-toolbar").is_some());
     assert!(view.debug_bounds("status-bar").is_some());
@@ -13302,8 +13015,7 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
     });
     let draw = |view: &mut gpui::VisualTestContext| {
         for _ in 0..3 {
-            view.run_until_parked();
-            view.update(|window, cx| window.draw(cx).clear(cx));
+            settle_and_draw(view);
         }
     };
     draw(&mut view);
@@ -13362,14 +13074,12 @@ fn r17_1_cached_inactive_pane_repaints_for_external_changes(cx: &mut gpui::TestA
         let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![], &rev).unwrap();
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), rev, Some(edits), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let seed = shared_seed(opened, shared.clone());
         window::open(options, vec![seed], None, cx);
         shared
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     view.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
     view.run_until_parked();
 
@@ -13381,12 +13091,7 @@ fn r17_1_cached_inactive_pane_repaints_for_external_changes(cx: &mut gpui::TestA
         window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx);
     });
     view.run_until_parked();
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.activate_tab(&tab_a, window, cx);
-        })
-        .unwrap();
-    view.run_until_parked();
+    activate(handle, &tab_a, &mut view);
     view.update(|window, cx| window.draw(cx).clear(cx));
     view.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -14517,19 +14222,14 @@ fn edits_typed_during_quit_preservation_reenter_confirm_close(cx: &mut gpui::Tes
             ledger: Ledger::new(checkpoints.clone()),
         });
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
-        let revision = crate::engine::file_revision(&path).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
-        edits.import(vec![], &revision).unwrap();
+        let (revision, edits) = no_edits(&path, Some(store.clone()));
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared);
+        let seed = shared_seed(opened, shared);
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
-    let viewer = handle
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let viewer = first_viewer(handle, cx);
 
     // Start ordinary Quit on a clean tab: preservation waits on the checkpoint barrier.
     cx.update(quit);
@@ -14556,7 +14256,7 @@ fn edits_typed_during_quit_preservation_reenter_confirm_close(cx: &mut gpui::Tes
         "window must stay open when an edit arrived during quit preservation"
     );
     assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        dialog_of(&viewer, cx),
         Some("confirm-close"),
         "quit must re-enter ConfirmClose for edits typed while preserving"
     );
@@ -14633,8 +14333,7 @@ fn dont_save_before_failed_checkpoint_retires_refused_edits_on_explicit_quit_kee
             .global::<Session>()
             .readers
             .inert_pdf(refused_path.clone(), PAGE);
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared);
+        let seed = shared_seed(opened, shared);
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
@@ -14722,16 +14421,13 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
         });
         let shared = document::recovered(path.clone(), edits, Default::default(), cx);
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared);
+        let seed = shared_seed(opened, shared);
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
 
     let handle = cx.read(|cx| workspaces(cx)[0]);
-    let viewer = handle
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let viewer = first_viewer(handle, cx);
     let shared = cx.read(|cx| viewer.read(cx).shared().unwrap().clone());
     let quitting = |allow_unpreserved| Quitting {
         attempt: 7,
@@ -14755,10 +14451,7 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
         quit_held(7, cx);
         assert!(is_quitting(cx), "the open question still belongs to a quit");
     });
-    assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
-        Some("confirm-close")
-    );
+    assert_eq!(dialog_of(&viewer, cx), Some("confirm-close"));
 
     // Don't Save covers the edit, not a note begun after it: their directory stays.
     let changes = cx.read(|cx| {
@@ -14831,8 +14524,7 @@ fn discarded_work_does_not_come_back_after_a_quit_whose_traces_hang(cx: &mut gpu
         });
         let shared = document::recovered(path.clone(), edits, Default::default(), cx);
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared);
+        let seed = shared_seed(opened, shared);
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
@@ -14894,8 +14586,7 @@ fn quit_is_blocked_during_text_review_apply_ocr_adoption_and_page_operations(
         let revision = crate::engine::file_revision(&path).unwrap();
         let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let seed = shared_seed(opened, shared.clone());
         window::open(options, vec![seed], None, cx);
         shared
     });
@@ -14973,8 +14664,7 @@ fn local_ocr_adoption_finishes_behind_three_held_folder_calls_and_allows_quit(
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let shared =
             cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(edits), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let seed = shared_seed(opened, shared.clone());
         window::open(options, vec![seed], None, cx);
         shared
     });
@@ -15099,8 +14789,7 @@ fn local_text_review_apply_and_queued_cancel_behind_three_held_folder_calls(
         let shared = cx.new(|cx| {
             SharedDocument::new(local_pdf.clone(), local_rev.clone(), Some(local_edits), cx)
         });
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let seed = shared_seed(opened, shared.clone());
         window::open(options, vec![seed], None, cx);
         shared
     });
@@ -15193,8 +14882,7 @@ fn queued_folder_text_review_apply_cancels_on_quit_without_losing_draft(
             doc.review.put(&review_page, draft);
             doc
         });
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let seed = shared_seed(opened, shared.clone());
         window::open(options, vec![seed], None, cx);
         shared
     });
@@ -15229,13 +14917,8 @@ fn queued_folder_text_review_apply_cancels_on_quit_without_losing_draft(
         "queued folder-lane Text Review apply must not refuse Quit"
     );
     let win = cx.read(workspaces)[0];
-    let viewer = win
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
-    assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
-        Some("confirm-close")
-    );
+    let viewer = first_viewer(win, cx);
+    assert_eq!(dialog_of(&viewer, cx), Some("confirm-close"));
     cx.simulate_keystrokes(win.window(), "escape");
     cx.run_until_parked();
     assert!(!cx.read(is_quitting));
@@ -15297,8 +14980,7 @@ fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_fol
         edits.import(vec![], &revision).unwrap();
         let shared =
             cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(edits), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let seed = shared_seed(opened, shared.clone());
         window::open(options, vec![seed], None, cx);
         shared
     });
@@ -15370,8 +15052,7 @@ fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_fol
             .inert_pdf(path2.clone(), PAGE);
         let shared =
             cx.new(|cx| SharedDocument::new(path2.clone(), rev2.clone(), Some(edits2), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let seed = shared_seed(opened, shared.clone());
         window::open(options, vec![seed], None, cx);
         shared
     });
@@ -15452,8 +15133,7 @@ fn keep_copy_deduplicates_while_waiting_behind_three_held_folder_calls(
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let shared =
             cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(edits), cx));
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let seed = shared_seed(opened, shared.clone());
         window::open(options, vec![seed], None, cx);
         shared
     });
@@ -15754,11 +15434,7 @@ fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
     cx.run_until_parked();
 
     // Move tab A to a new window.
-    win1.update(cx, |_, window, cx| {
-        window.dispatch_action(Box::new(crate::shell::commands::MoveTabToNewWindow), cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
+    act(win1, crate::shell::commands::MoveTabToNewWindow, cx);
     assert_eq!(cx.read(|cx| workspaces(cx).len()), 2);
 
     let win2 = cx.read(|cx| workspaces(cx)[1]);
@@ -15886,11 +15562,7 @@ fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
     assert!(cx.read(|cx| shared_sticky.read(cx).edits.as_ref().unwrap().can_redo()));
 
     // Case 3: an empty search box has nothing to undo or redo, and never reaches the pages.
-    win1.update(cx, |_, window, cx| {
-        window.dispatch_action(Box::new(crate::shell::commands::Find), cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
+    act(win1, crate::shell::commands::Find, cx);
     let focused = win1
         .update(cx, |_, window, cx| {
             !viewer_b.read(cx).focus_handle(cx).is_focused(window)
@@ -16080,9 +15752,7 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
         let checkpoints = Checkpoints::new(store.clone());
         let path = root.path().join("book.pdf");
         std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
-        let revision = crate::engine::file_revision(&path).unwrap();
-        let mut edits = PilotEdit::new(path, Some(store.clone()));
-        edits.import(vec![], &revision).unwrap();
+        let (revision, edits) = no_edits(&path, Some(store.clone()));
         let mut note =
             crate::pilot_edit::NoteDraft::sticky(1, PAGE, [80., 700.], "#ffd400").unwrap();
         note.text = "Typed while it saved".into();
@@ -16171,9 +15841,7 @@ fn a_note_written_during_a_save_as_of_an_unchanged_document_comes_back() {
             let checkpoints = Checkpoints::new(store.clone());
             let (path, copy) = (root.path().join("book.pdf"), root.path().join("copy.pdf"));
             std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
-            let revision = crate::engine::file_revision(&path).unwrap();
-            let mut edits = PilotEdit::new(path, Some(store));
-            edits.import(vec![], &revision).unwrap();
+            let (revision, mut edits) = no_edits(&path, Some(store));
             assert!(!edits.dirty() && edits.directory_id().is_none(), "{case}");
             let ticket = edits
                 .begin_save(Some(&copy), &revision, vec![PAGE; 2].into(), false)
@@ -16233,9 +15901,7 @@ fn a_note_written_during_a_save_outlives_a_start_on_a_full_disk() {
     let checkpoints = Checkpoints::new(store.clone());
     let (path, copy) = (root.path().join("book.pdf"), root.path().join("copy.pdf"));
     std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
-    let revision = crate::engine::file_revision(&path).unwrap();
-    let mut edits = PilotEdit::new(path, Some(store));
-    edits.import(vec![], &revision).unwrap();
+    let (revision, mut edits) = no_edits(&path, Some(store));
     let ticket = edits
         .begin_save(Some(&copy), &revision, vec![PAGE; 2].into(), false)
         .unwrap();
@@ -16462,8 +16128,7 @@ fn a_recovered_incomplete_copy_says_so_and_never_replaces_its_file(cx: &mut gpui
         let options = cx.global::<Session>().options.clone();
         let working = shared.read(cx).view_path();
         let opened = cx.global::<Session>().readers.inert_pdf(working, PAGE);
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(shared.clone());
+        let seed = shared_seed(opened, shared.clone());
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
@@ -16891,12 +16556,7 @@ fn showing_a_protected_file_asks_its_drive_nothing(cx: &mut gpui::TestAppContext
 
 /// Moves the shown tab through the Move Tab to New Window command.
 fn move_shown_tab(handle: WorkspaceHandle, cx: &mut gpui::TestAppContext) {
-    handle
-        .update(cx, |_, window, cx| {
-            window.dispatch_action(Box::new(crate::shell::commands::MoveTabToNewWindow), cx)
-        })
-        .unwrap();
-    cx.run_until_parked();
+    act(handle, crate::shell::commands::MoveTabToNewWindow, cx);
 }
 
 fn late_password(split: bool, cx: &mut gpui::TestAppContext) {
@@ -17005,8 +16665,7 @@ fn late_keyboard_password_waits_for_window_activation(cx: &mut gpui::TestAppCont
                 locked
             })
             .unwrap();
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(view);
         locked
     };
     let a = ask(handles[0], &mut first);
@@ -17025,8 +16684,7 @@ fn late_keyboard_password_waits_for_window_activation(cx: &mut gpui::TestAppCont
     first.update(|_, cx| assert_eq!(a.read(cx).password_rows(cx)[0], "field:2"));
     first.deactivate_window();
     second.update(|window, _| window.activate_window());
-    second.run_until_parked();
-    second.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut second);
     second.simulate_input("xyz");
     second.run_until_parked();
     second.update(|_, cx| assert_eq!(b.read(cx).password_rows(cx)[0], "field:3"));
@@ -17188,7 +16846,7 @@ fn a_shown_password_question_takes_the_keyboard(cx: &mut gpui::TestAppContext) {
     assert_eq!(typed(&view), "field:5");
     view.simulate_keystrokes("escape");
     view.run_until_parked();
-    assert_eq!(view.read(|cx| viewer.read(cx).dialog_kind()), None);
+    assert_eq!(dialog_of(&viewer, &view), None);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -17600,8 +17258,7 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
         let doc = document::recovered(recovered.source, recovered.edits, recovered.notes, cx);
         let working = doc.read(cx).view_path();
         let opened = cx.global::<Session>().readers.inert_pdf(working, PAGE);
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(doc.clone());
+        let seed = shared_seed(opened, doc.clone());
         window::open(options, vec![seed], None, cx);
         doc
     });
@@ -17619,7 +17276,7 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
         .unwrap();
     cx.run_until_parked();
     assert!(!cx.did_prompt_for_new_path(), "{known}");
-    assert_eq!(cx.read(|cx| viewer.read(cx).dialog_kind()), None, "{known}");
+    assert_eq!(dialog_of(&viewer, cx), None, "{known}");
     if known {
         assert_eq!(std::fs::read(&path).unwrap(), edited);
         assert!(!cx.read(|cx| shared.read(cx).dirty()));
@@ -17704,16 +17361,13 @@ fn refused_name_is_asked_again(signed: bool, cx: &mut gpui::TestAppContext) {
         let doc = document::recovered(recovered.source, recovered.edits, recovered.notes, cx);
         let working = doc.read(cx).view_path();
         let opened = cx.global::<Session>().readers.inert_pdf(working, PAGE);
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(doc.clone());
+        let seed = shared_seed(opened, doc.clone());
         window::open(options, vec![seed], None, cx);
         doc
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| *workspaces(cx).last().unwrap());
-    let viewer = handle
-        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
-        .unwrap();
+    let viewer = first_viewer(handle, cx);
     let save = if cfg!(target_os = "macos") {
         "cmd-s"
     } else {
@@ -17746,10 +17400,7 @@ fn refused_name_is_asked_again(signed: bool, cx: &mut gpui::TestAppContext) {
     for case in ["Quit", "Quit again"] {
         cx.update(quit);
         cx.run_until_parked();
-        assert_eq!(
-            cx.read(|cx| viewer.read(cx).dialog_kind()),
-            Some("confirm-close")
-        );
+        assert_eq!(dialog_of(&viewer, cx), Some("confirm-close"));
         cx.simulate_keystrokes(handle.window(), "down enter");
         refuse(cx, case);
     }
@@ -17865,8 +17516,7 @@ fn end_with_unconfirmed_changes(end: End, cx: &mut gpui::TestAppContext) {
             let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
             let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
             assert!(shared.read(cx).directory().is_some());
-            let mut seed = Seed::opened(Ok(opened));
-            seed.tab.shared = Some(shared);
+            let seed = shared_seed(opened, shared);
             window::open(options.clone(), vec![seed], None, cx);
         }
     });
@@ -18265,12 +17915,7 @@ fn design5_split_button_stays_in_toolbar_when_assistant_opens_and_closes(
     // Open and close the assistant side panel: the shared-toolbar Split view button
     // must stay in the exact same position.
     for expected in [true, false] {
-        handle
-            .update(&mut view, |_, window, cx| {
-                window.dispatch_action(Box::new(crate::shell::commands::ToggleAssistant), cx);
-            })
-            .unwrap();
-        view.run_until_parked();
+        act(handle, crate::shell::commands::ToggleAssistant, &mut view);
         view.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
@@ -18322,8 +17967,7 @@ fn new_split_side_keeps_zoom_and_open_sidebar_of_source_pane(cx: &mut gpui::Test
         });
         window.dispatch_action(Box::new(crate::shell::commands::ToggleSidebar), cx);
     });
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
 
     let (before_zoom, before_sidebar) =
         view.read(|cx| first_viewer.read(cx).view_zoom_and_sidebar_for_test());
@@ -18337,8 +17981,7 @@ fn new_split_side_keeps_zoom_and_open_sidebar_of_source_pane(cx: &mut gpui::Test
             w.choose_split_for_test(super::super::layout::Direction::Right, window, cx);
         })
         .unwrap();
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
 
     let new_viewer = handle
         .update(&mut view, |w, _, _| {
@@ -18394,8 +18037,7 @@ fn design5_split_menu_open_tabs_scrolls_after_six(cx: &mut gpui::TestAppContext)
         window::open(options, seeds, None, cx);
     });
     cx.run_until_parked();
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let (handle, mut view) = first_window(cx);
     view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
     view.run_until_parked();
 
@@ -18429,8 +18071,7 @@ fn design5_split_menu_open_tabs_scrolls_after_six(cx: &mut gpui::TestAppContext)
     for _ in 0..43 {
         view.simulate_keystrokes("down");
     }
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
     let last = view.debug_bounds("menu-scroll-row-6-38").unwrap();
     assert!(
         last.top() >= list_bounds.top() && last.bottom() <= list_bounds.bottom() + gpui::px(1.)
@@ -18488,8 +18129,7 @@ fn design5_narrow_window_puts_split_view_in_more_tools_menu(cx: &mut gpui::TestA
 
     let more_btn = view.debug_bounds("menu").expect("more-tools menu button");
     view.simulate_click(more_btn.center(), gpui::Modifiers::none());
-    view.run_until_parked();
-    view.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut view);
 
     // Searching/selecting Split view inside More tools opens the real Split view menu
     // anchored below `…`, and choosing Side by side splits the window.
@@ -18571,8 +18211,7 @@ fn assistant_start_screen_stays_silent_on_check_announces_failure_above_composer
         })
         .unwrap();
     visual.simulate_accessibility_activation();
-    visual.run_until_parked();
-    visual.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut visual);
 
     // Routine check stays silent on the start screen.
     assert!(
@@ -18656,8 +18295,7 @@ fn assistant_start_screen_stays_silent_on_check_announces_failure_above_composer
 
     // Clicking "Assistant settings" opens the Settings page.
     visual.simulate_click(settings_btn.center(), gpui::Modifiers::none());
-    visual.run_until_parked();
-    visual.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut visual);
     visual.run_until_parked();
     let settings_open = handle
         .update(&mut visual, |workspace, _, cx| {
@@ -18732,8 +18370,7 @@ fn assistant_panel_stays_open_when_view_is_split(cx: &mut gpui::TestAppContext) 
             panel::toggle(Some(tab), Some(viewer), window, cx);
         })
         .unwrap();
-    visual.run_until_parked();
-    visual.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut visual);
     assert!(is_panel_open(handle, &mut visual));
     assert!(visual.debug_bounds("assistant-composer").is_some());
 
@@ -18745,8 +18382,7 @@ fn assistant_panel_stays_open_when_view_is_split(cx: &mut gpui::TestAppContext) 
     visual.update(|window, cx| {
         window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx);
     });
-    visual.run_until_parked();
-    visual.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut visual);
     let after_linked_tab = handle
         .update(&mut visual, |workspace, _, _| {
             workspace.agent_tabs().0.unwrap().clone()
@@ -18772,8 +18408,7 @@ fn assistant_panel_stays_open_when_view_is_split(cx: &mut gpui::TestAppContext) 
     visual.update(|window, cx| {
         window.dispatch_action(Box::new(crate::shell::commands::NewPaneDown), cx);
     });
-    visual.run_until_parked();
-    visual.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut visual);
     assert!(
         is_panel_open(handle, &mut visual),
         "blank split pane must keep the assistant panel open"
@@ -18788,8 +18423,7 @@ fn assistant_panel_stays_open_when_view_is_split(cx: &mut gpui::TestAppContext) 
             workspace.open_document(opened_c, true, false, None, window, cx);
         })
         .unwrap();
-    visual.run_until_parked();
-    visual.update(|window, cx| window.draw(cx).clear(cx));
+    settle_and_draw(&mut visual);
     assert!(
         is_panel_open(handle, &mut visual),
         "opening a document into the empty split tab must keep the assistant panel open"
@@ -18866,19 +18500,9 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
         view.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(700.)));
 
         view.update(|_, cx| save_log(cx));
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
 
-        assert_eq!(
-            handle
-                .update(&mut view, |w, _, cx| w
-                    .active_viewer()
-                    .unwrap()
-                    .read(cx)
-                    .dialog_kind())
-                .unwrap(),
-            Some("save-log")
-        );
+        assert_eq!(front_dialog(handle, &mut view), Some("save-log"));
         assert!(view.debug_bounds("save-log-privacy").is_some());
         for selector in [
             "save-log-periods-0",
@@ -18929,13 +18553,7 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
         view.simulate_keystrokes("enter");
         view.run_until_parked();
         assert_eq!(
-            handle
-                .update(&mut view, |w, _, cx| w
-                    .active_viewer()
-                    .unwrap()
-                    .read(cx)
-                    .dialog_kind())
-                .unwrap(),
+            front_dialog(handle, &mut view),
             None,
             "Enter after clicking a period card must submit Save Log"
         );
@@ -18982,8 +18600,7 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
         view.simulate_accessibility_activation();
 
         view.update(|_, cx| save_log(cx));
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
 
         let day_card = view.debug_bounds("save-log-periods-1").unwrap();
         view.simulate_click(day_card.center(), gpui::Modifiers::none());
@@ -18997,20 +18614,13 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
         view.simulate_keystrokes("space");
         view.run_until_parked();
         assert_eq!(
-            handle
-                .update(&mut view, |w, _, cx| w
-                    .active_viewer()
-                    .unwrap()
-                    .read(cx)
-                    .dialog_kind())
-                .unwrap(),
+            front_dialog(handle, &mut view),
             None,
             "Space on Cancel after clicking a card must dismiss Save Log"
         );
 
         view.update(|_, cx| save_log(cx));
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
 
         let session_card = view.debug_bounds("save-log-periods-0").unwrap();
         view.simulate_click(session_card.center(), gpui::Modifiers::none());
@@ -19026,13 +18636,7 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
         view.simulate_keystrokes("space");
         view.run_until_parked();
         assert_eq!(
-            handle
-                .update(&mut view, |w, _, cx| w
-                    .active_viewer()
-                    .unwrap()
-                    .read(cx)
-                    .dialog_kind())
-                .unwrap(),
+            front_dialog(handle, &mut view),
             None,
             "Space on Save Log after Tab/Right must submit Save Log"
         );
@@ -19106,8 +18710,7 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
                     .update(cx, |v, cx| v.set_save_log_overview_for_test(overview, cx));
             })
             .unwrap();
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
 
         let fourth_card = view.update(|window, _| {
             let nodes = crate::ui::a11y_nodes(window);
@@ -19130,8 +18733,7 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
 
         let card_bounds = view.debug_bounds("save-log-periods-3").unwrap();
         view.simulate_click(card_bounds.center(), gpui::Modifiers::none());
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
         assert!(
             view.debug_bounds("save-log-limit-note").is_some(),
             "selecting a truncated period must show the 20 MB limit note"
@@ -19157,11 +18759,9 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
             Settings::set_preference(crate::shell::settings::PreferenceEdit::UiScale(4), cx)
         });
         view.simulate_resize(gpui::size(gpui::px(800.), gpui::px(340.)));
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
         view.simulate_keystrokes("tab");
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
+        settle_and_draw(&mut view);
         let cancel = view.debug_bounds("dialog-button-0").unwrap();
         assert!(
             cancel.top() >= gpui::px(0.) && cancel.bottom() <= gpui::px(340.),
@@ -19176,8 +18776,7 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
             ("right", 3),
         ] {
             view.simulate_keystrokes(key);
-            view.run_until_parked();
-            view.update(|window, cx| window.draw(cx).clear(cx));
+            settle_and_draw(&mut view);
             let card = view
                 .debug_bounds(
                     [
@@ -19196,16 +18795,7 @@ fn save_log_dialog_shows_periods_sizes_truncation_and_writes_chosen_period(
         }
         view.simulate_keystrokes("escape");
         view.run_until_parked();
-        assert_eq!(
-            handle
-                .update(&mut view, |w, _, cx| w
-                    .active_viewer()
-                    .unwrap()
-                    .read(cx)
-                    .dialog_kind())
-                .unwrap(),
-            None
-        );
+        assert_eq!(front_dialog(handle, &mut view), None);
     }
     let _ = std::fs::remove_dir_all(root);
 }
@@ -19432,10 +19022,7 @@ fn failed_copy_on_a_managed_board_blocks_automatic_save(cx: &mut gpui::TestAppCo
     assert!(view.read(|cx| shared.read(cx).save_failed()));
     view.update(|_, cx| quit(cx));
     view.run_until_parked();
-    assert_eq!(
-        view.read(|cx| viewer.read(cx).dialog_kind()),
-        Some("confirm-close")
-    );
+    assert_eq!(dialog_of(&viewer, view), Some("confirm-close"));
     assert!(view.read(|cx| shared.read(cx).dirty()));
     view.simulate_keystrokes("enter");
     view.run_until_parked();
@@ -20644,8 +20231,7 @@ fn edited_picture_close_prompt_save_opens_save_dialog_and_keeps_tab_on_cancel(
         cx.global_mut::<Session>().profile = Some(root.clone());
         let doc = document::recovered(name.clone(), edits, Default::default(), cx);
         let opened = cx.global::<Session>().readers.inert_pdf(working, PAGE);
-        let mut seed = Seed::opened(Ok(opened));
-        seed.tab.shared = Some(doc.clone());
+        let seed = shared_seed(opened, doc.clone());
         window::open(options, vec![seed], None, cx);
         doc
     });
@@ -20663,10 +20249,7 @@ fn edited_picture_close_prompt_save_opens_save_dialog_and_keeps_tab_on_cancel(
         .update(cx, |w, window, cx| w.close_tab(&tab_id, window, cx))
         .unwrap();
     cx.run_until_parked();
-    assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
-        Some("confirm-close")
-    );
+    assert_eq!(dialog_of(&viewer, cx), Some("confirm-close"));
     cx.simulate_keystrokes(handle.window(), "down enter");
     cx.run_until_parked();
     assert!(cx.did_prompt_for_new_path());
@@ -20689,10 +20272,7 @@ fn edited_picture_close_prompt_save_opens_save_dialog_and_keeps_tab_on_cancel(
         .update(cx, |w, window, cx| w.close_tab(&tab_id, window, cx))
         .unwrap();
     cx.run_until_parked();
-    assert_eq!(
-        cx.read(|cx| viewer.read(cx).dialog_kind()),
-        Some("confirm-close")
-    );
+    assert_eq!(dialog_of(&viewer, cx), Some("confirm-close"));
     cx.simulate_keystrokes(handle.window(), "down enter");
     cx.run_until_parked();
     assert!(cx.did_prompt_for_new_path());
