@@ -914,8 +914,7 @@ impl Viewer {
             let (font_size, line_height) =
                 review_paragraph_typography(draft.paragraphs.get(idx).and_then(|p| p.kind), scale);
             field.update(cx, |f, _cx| {
-                f.set_composer_width(width);
-                f.set_paragraph_typography(font_size, line_height);
+                f.set_paragraph_layout(width, font_size, line_height);
             });
         }
     }
@@ -962,7 +961,7 @@ impl Viewer {
                 let (font_size, line_height) = review_paragraph_typography(paragraph.kind, scale);
                 let field = cx.new(|cx| {
                     let mut field = Field::paragraph(&text, label, width, cx);
-                    field.set_paragraph_typography(font_size, line_height);
+                    field.set_paragraph_layout(width, font_size, line_height);
                     field.direction = field_direction(paragraph);
                     if locked {
                         field.set_read_only(true, cx);
@@ -1859,7 +1858,7 @@ impl Viewer {
             tokens::TEXT_SIZE_TITLE_LG
         };
         let xs_btn = px(tokens::CONTROL_HEIGHT_XS * scale);
-        let sm_btn = px(tokens::CONTROL_HEIGHT_SM);
+        let sm_btn = ui::font_px(cx, tokens::CONTROL_HEIGHT_SM);
         let icon_sm = px(tokens::CONTROL_ICON_SM);
         let highlight_tool = |el: gpui::Div, tool: Tool| {
             el.when(selected_tool == Some(tool), |el| {
@@ -1894,8 +1893,10 @@ impl Viewer {
                         .id("review-draft-popover-text")
                         .max_w(px(tokens::REVIEW_POPOVER_MAX_WIDTH))
                         .p(px(tokens::SPACE_9XL))
-                        .text_size(px(tokens::FONT_SIZE_SM))
-                        .line_height(px((tokens::FONT_SIZE_SM * tokens::LINE_HEIGHT_SM).round()))
+                        .text_size(ui::font_px(cx, tokens::FONT_SIZE_SM))
+                        .line_height(
+                            ui::font_px(cx, tokens::FONT_SIZE_SM * tokens::LINE_HEIGHT_SM).round(),
+                        )
                         .text_color(theme.text)
                         .child(div().min_w_0().whitespace_normal().child(draft_text)),
                     cx,
@@ -1915,8 +1916,8 @@ impl Viewer {
                     .min_w_0()
                     .truncate()
                     .font_family(ui::display_font(cx))
-                    .text_size(px(title_size))
-                    .line_height(px((title_size * tokens::LINE_HEIGHT_SNUG).round()))
+                    .text_size(ui::font_px(cx, title_size))
+                    .line_height(ui::font_px(cx, title_size * tokens::LINE_HEIGHT_SNUG).round())
                     .font_weight(FontWeight::NORMAL)
                     .text_color(theme.strong)
                     .child(text(cx, "textReview.title")),
@@ -2265,7 +2266,7 @@ impl Viewer {
                     .bg(theme.chrome)
                     .border_1()
                     .border_color(theme.strong_border)
-                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                    .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
                     .text_color(theme.text)
                     .whitespace_nowrap()
                     .when(selected_tool == Some(Tool::Apply), |el| {
@@ -2302,7 +2303,7 @@ impl Viewer {
                     div()
                         .id("review-export-only")
                         .message(Voice::Status, text(cx, "textReview.exportOnly"))
-                        .text_size(px(tokens::FONT_SIZE_XS))
+                        .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                         .text_color(theme.muted)
                         .whitespace_normal()
                         .child(text(cx, "textReview.exportOnly"))
@@ -2463,7 +2464,7 @@ impl Viewer {
                     .flex_1()
                     .min_h_0()
                     .p(px(tokens::SPACE_9XL))
-                    .text_size(px(tokens::FONT_SIZE_SM))
+                    .text_size(ui::font_px(cx, tokens::FONT_SIZE_SM))
                     .text_color(theme.muted)
                     .flex()
                     .flex_col()
@@ -2591,10 +2592,10 @@ impl Viewer {
             .hover(move |s| s.border_color(if active { theme.primary } else { theme.border }))
             .when(muted_region, |el| {
                 el.text_color(theme.muted)
-                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                    .text_size(ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
             })
             .when(is_heading, |el| {
-                el.text_size(px(tokens::TEXT_SIZE_TITLE_MD))
+                el.text_size(ui::font_px(cx, tokens::TEXT_SIZE_TITLE_MD))
                     .font_weight(FontWeight::SEMIBOLD)
             })
             .child(field.clone())

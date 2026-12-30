@@ -1133,7 +1133,7 @@ impl Viewer {
                             .id("notes-loading")
                             .message(Voice::Status, strings.text("common.loading").to_owned())
                             .flex_1()
-                            .text_sm()
+                            .text_size(ui::font_px(cx, tokens::FONT_SIZE_SM))
                             .text_color(theme.muted)
                             .child(strings.text("common.loading").to_owned()),
                     )
@@ -1189,7 +1189,7 @@ impl Viewer {
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.elevated)
-                    .text_xs()
+                    .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                     .child(
                         gpui::svg()
                             .path("ph:warning-circle")
@@ -1241,7 +1241,7 @@ impl Viewer {
                     .id("notes-filter-incomplete")
                     .message(Voice::Status, detail.clone())
                     .p_2()
-                    .text_xs()
+                    .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                     .text_color(theme.warning)
                     .child(detail),
             );
@@ -1284,7 +1284,7 @@ impl Viewer {
                                     * scale))
                                 .pr(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
                                 .pt(px(tokens::SPACE_SM * scale))
-                                .text_sm()
+                                .text_size(ui::font_px(cx, tokens::FONT_SIZE_SM))
                                 .child(
                                     gpui::svg()
                                         .path("ph:note")
@@ -1422,7 +1422,7 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .gap(px(tokens::SIDEBAR_ROW_GAP))
-                .text_size(px(tokens::SIDEBAR_CAPTION_FONT_SIZE))
+                .text_size(ui::font_px(cx, tokens::SIDEBAR_CAPTION_FONT_SIZE))
                 .children(selected_mark)
                 .child(
                     div()
@@ -1493,14 +1493,14 @@ impl Viewer {
                         .flex()
                         .items_center()
                         .gap(px(tokens::SIDEBAR_ROW_GAP))
-                        .min_h(px(2.3 * 1.35 * tokens::SIDEBAR_ROW_FONT_SIZE))
+                        .min_h(ui::font_px(cx, 2.3 * 1.35 * tokens::SIDEBAR_ROW_FONT_SIZE))
                         .child(stroke_bar)
                         .children(fill_swatch)
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(tokens::SIDEBAR_ROW_FONT_SIZE))
+                                .text_size(ui::font_px(cx, tokens::SIDEBAR_ROW_FONT_SIZE))
                                 .text_color(theme.text)
                                 .truncate()
                                 .child(highlighted_text(style_label, &query_for_rows, highlight)),
@@ -1515,7 +1515,7 @@ impl Viewer {
                     continue;
                 }
                 let mut preview = div()
-                    .text_sm()
+                    .text_size(ui::font_px(cx, tokens::FONT_SIZE_SM))
                     .line_clamp(lines)
                     .when(crate::ocr::review::paragraph_rtl(text, false), |d| {
                         d.text_right()
@@ -1536,7 +1536,7 @@ impl Viewer {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .text_xs()
+                    .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                     .text_color(theme.muted)
                     .min_w_0();
                 if !row.author.is_empty() {
@@ -1566,10 +1566,10 @@ impl Viewer {
                         .border_color(theme.border)
                         .flex()
                         .flex_col()
-                        .text_sm()
+                        .text_size(ui::font_px(cx, tokens::FONT_SIZE_SM))
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                                 .text_color(theme.muted)
                                 .when(!matching, |d| d.truncate())
                                 .child(highlighted_text(
@@ -1688,10 +1688,10 @@ impl Viewer {
                 .items_center()
                 .justify_center()
                 .gap_1()
-                .h(px(tokens::CONTROL_HEIGHT_MD))
+                .h(ui::font_px(cx, tokens::CONTROL_HEIGHT_MD))
                 .px_1p5()
                 .rounded_md()
-                .text_xs()
+                .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.muted)
                 .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
@@ -1873,7 +1873,7 @@ impl Viewer {
                     div()
                         .id("sidebar-header-summary")
                         .flex_none()
-                        .text_xs()
+                        .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                         .text_color(theme.muted)
                         .child(summary),
                 )

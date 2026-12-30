@@ -843,13 +843,18 @@ fn render_timeline_contents(
         .try_global::<Settings>()
         .is_some_and(|settings| settings.active.dark);
     let palette = crate::ui::contrast::palette(dark);
+    let button_height = crate::ui::font_px(cx, tokens::CONTROL_HEIGHT_XS);
+    let body_size = crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY);
+    let small = crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM);
+    let kicker = crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER);
     let user_bg: Hsla = rgba(palette.bg_muted).into();
     let waiting_on_check = cx
         .global::<Assistant>()
         .panels
         .get(owner)
         .is_some_and(|p| p.pending_send.is_some());
-    let follow_mode = timeline_state.read(cx).scroll_follow.mode;
+    let show_scroll_end = timeline_state.read(cx).scroll_follow.mode == FollowMode::Released
+        && conversation.is_some_and(|c| !c.messages.is_empty());
     let open_work_groups = timeline_state.read(cx).open_work_groups.clone();
     let active_phase_key = timeline_state.read(cx).active_phase.map(|(_, key, _)| key);
 
@@ -904,7 +909,7 @@ fn render_timeline_contents(
                 .child(
                     div()
                         .font_family(crate::ui::display_font(cx))
-                        .text_size(px(tokens::TEXT_SIZE_TITLE_LG))
+                        .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_TITLE_LG))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(theme.text)
                         .whitespace_normal()
@@ -913,10 +918,8 @@ fn render_timeline_contents(
                 .child(
                     div()
                         .mb(px(tokens::SPACE_3XL))
-                        .text_size(px(tokens::TEXT_SIZE_BODY))
-                        .line_height(px(
-                            (tokens::TEXT_SIZE_BODY * tokens::LINE_HEIGHT_TEXT).round()
-                        ))
+                        .text_size(body_size)
+                        .line_height((body_size * tokens::LINE_HEIGHT_TEXT).round())
                         .text_color(theme.muted)
                         .whitespace_normal()
                         .child(body),
@@ -1041,7 +1044,7 @@ fn render_timeline_contents(
                                         .min_w_0()
                                         .truncate()
                                         .text_color(theme.muted)
-                                        .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                        .text_size(kicker)
                                         .child(rendered.clone())
                                         .app_tooltip(SharedString::from(rendered), ""),
                                 );
@@ -1082,7 +1085,7 @@ fn render_timeline_contents(
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                                            .text_size(small)
                                             .text_color(theme.text)
                                             .whitespace_normal()
                                             .child(rendered),
@@ -1101,12 +1104,12 @@ fn render_timeline_contents(
                                                     .items_center()
                                                     .gap(px(tokens::SPACE_SM))
                                                     .px(px(tokens::SPACE_3XL))
-                                                    .h(px(tokens::CONTROL_HEIGHT_XS))
+                                                    .h(button_height)
                                                     .rounded(px(tokens::RADIUS_SM))
                                                     .border_1()
                                                     .border_color(theme.border)
                                                     .bg(theme.overlay)
-                                                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                                    .text_size(kicker)
                                                     .text_color(theme.text)
                                                     .control_states(theme.raised, false)
                                                     .on_click(move |_: &ClickEvent, window, cx| {
@@ -1178,7 +1181,7 @@ fn render_timeline_contents(
                                     .aria_label(SharedString::from(rendered.clone()))
                                     .py(px(tokens::SPACE_3XL))
                                     .text_color(theme.muted)
-                                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                    .text_size(kicker)
                                     .whitespace_normal()
                                     .child(rendered),
                             );
@@ -1265,7 +1268,7 @@ fn render_timeline_contents(
                                                 .border_1()
                                                 .border_color(theme.border)
                                                 .bg(theme.overlay)
-                                                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                                .text_size(kicker)
                                                 .text_color(theme.muted)
                                                 .child(
                                                     svg()
@@ -1291,7 +1294,7 @@ fn render_timeline_contents(
                                         .w_full()
                                         .min_w_0()
                                         .text_color(theme.text)
-                                        .text_size(px(tokens::TEXT_SIZE_BODY))
+                                        .text_size(body_size)
                                         .line_height(relative(tokens::LINE_HEIGHT_BODY))
                                         .whitespace_normal()
                                         .child(shared),
@@ -1304,7 +1307,7 @@ fn render_timeline_contents(
                             article = article.child(
                                 div()
                                     .mb(px(tokens::SPACE_SM))
-                                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                    .text_size(kicker)
                                     .text_color(theme.muted)
                                     .whitespace_normal()
                                     .child(images),
@@ -1373,7 +1376,7 @@ fn render_timeline_contents(
         })
         .child(content);
 
-    let scroll_to_end_pill = (follow_mode == FollowMode::Released).then(|| {
+    let scroll_to_end_pill = show_scroll_end.then(|| {
         let scroll_label = strings.text("assistant.scrollToEnd").to_owned();
         let click_scroll = scroll.clone();
         let click_state = timeline_state.clone();
@@ -1406,14 +1409,14 @@ fn render_timeline_contents(
                     .flex()
                     .items_center()
                     .gap(px(tokens::SPACE_SM))
-                    .h(px(tokens::CONTROL_HEIGHT_XS))
+                    .h(button_height)
                     .px(px(tokens::SPACE_9XL))
                     .rounded(px(tokens::RADIUS_FULL))
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.elevated)
                     .text_color(theme.text)
-                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                    .text_size(kicker)
                     .shadow_sm()
                     .control_states(theme.raised, false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

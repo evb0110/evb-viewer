@@ -165,7 +165,7 @@ pub(super) fn secret_row(
         .justify_between()
         .gap_1()
         .px_2()
-        .text_xs()
+        .text_size(crate::ui::font_px(cx, tokens::FONT_SIZE_XS))
         .child(div().flex_1().min_w_0().child(format!("{name} · {state}")))
         .child(secret_control(
             ("assistant-secret-paste", index),
@@ -241,7 +241,7 @@ pub(super) fn render_header(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
                 .child(heading.clone())
@@ -275,7 +275,7 @@ pub(super) fn render_header(
         .into_any_element()
 }
 
-fn banner_card(theme: Theme) -> gpui::Stateful<gpui::Div> {
+fn banner_card(cx: &App, theme: Theme) -> gpui::Stateful<gpui::Div> {
     div()
         .id("assistant-provider-banner")
         .debug_selector(|| "assistant-provider-banner".to_owned())
@@ -288,7 +288,7 @@ fn banner_card(theme: Theme) -> gpui::Stateful<gpui::Div> {
         .border_1()
         .border_color(theme.border)
         .bg(theme.elevated)
-        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+        .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
         .text_color(theme.text)
         .flex()
         .flex_col()
@@ -309,6 +309,7 @@ pub(super) fn shorten_start(text: &str, max_chars: usize) -> String {
 
 #[allow(clippy::too_many_arguments)]
 fn banner_button(
+    cx: &App,
     selector: String,
     label: String,
     detail: Option<(String, String)>,
@@ -338,7 +339,7 @@ fn banner_button(
                     .debug_selector(move || detail_sel)
                     .max_w_full()
                     .truncate()
-                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                    .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
                     .text_color(theme.muted)
                     .child(shorten_start(&detail_text, 24)),
             )
@@ -366,11 +367,14 @@ fn banner_button(
         .when(bordered, |el| {
             el.border_1().border_color(theme.strong_border)
         })
-        .text_size(px(if bordered {
-            tokens::TEXT_SIZE_BODY_SM
-        } else {
-            tokens::TEXT_SIZE_KICKER
-        }))
+        .text_size(crate::ui::font_px(
+            cx,
+            if bordered {
+                tokens::TEXT_SIZE_BODY_SM
+            } else {
+                tokens::TEXT_SIZE_KICKER
+            },
+        ))
         .text_color(theme.text)
         .control_states(theme.raised, false)
         .on_click(move |_: &ClickEvent, window, cx| act(window, cx))
@@ -515,6 +519,7 @@ pub(super) fn render_provider_banner(
                     None => primary.clone(),
                 };
                 row.child(banner_button(
+                    cx,
                     format!("assistant-choose-{}", inst.id),
                     primary,
                     detail.map(|d| (format!("assistant-choose-detail-{}", inst.id), d)),
@@ -530,12 +535,12 @@ pub(super) fn render_provider_banner(
         let note = |k: &'static str| {
             div()
                 .whitespace_normal()
-                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
                 .text_color(theme.muted)
                 .child(text(cx, k))
         };
         return Some(
-            banner_card(theme)
+            banner_card(cx, theme)
                 .child(
                     div()
                         .id("assistant-chooser-heading")
@@ -650,7 +655,7 @@ pub(super) fn render_provider_banner(
                 .mx(px(tokens::SPACE_9XL))
                 .mt(px(tokens::SPACE_3XL))
                 .py(px(tokens::SPACE_SM))
-                .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
                 .text_color(theme.muted)
                 .child(crate::ui::motion::icon(
                     "ph:circle-notch",
@@ -683,7 +688,7 @@ pub(super) fn render_provider_banner(
             .into_any_element()
     };
     Some(
-        banner_card(theme)
+        banner_card(cx, theme)
             .child(
                 div()
                     .flex()
@@ -730,6 +735,7 @@ pub(super) fn render_provider_banner(
                         .gap(px(tokens::SPACE_SM))
                         .when(show_retry, |row| {
                             row.child(banner_button(
+                                cx,
                                 "assistant-banner-refresh-btn".into(),
                                 text(cx, "assistant.tryAgain"),
                                 None,
@@ -743,6 +749,7 @@ pub(super) fn render_provider_banner(
                         })
                         .when(show_settings, |row| {
                             row.child(banner_button(
+                                cx,
                                 "assistant-banner-settings-btn".into(),
                                 text(cx, "assistant.openSettings"),
                                 None,

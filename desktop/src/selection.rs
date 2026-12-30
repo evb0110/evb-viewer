@@ -152,7 +152,8 @@ pub struct Inventory {
     /// Marked content by id (`p5R_mc0`): the logical UTF-8 range it holds.
     marked: HashMap<String, Range<usize>>,
     /// The reply as search reads it, until the page's view box is known.
-    content: Option<crate::search::text::Content>,
+    content: Option<Box<crate::search::text::Content>>,
+    printed: Option<String>,
     /// The page's searchable text and its map onto this inventory (M16).
     search: Option<crate::search::text::Mapped>,
     /// Set for a DjVu page, whose runs are its text zones.
@@ -266,6 +267,7 @@ impl Inventory {
             incomplete: content.flags.incomplete(),
             marked,
             content: searchable,
+            printed: None,
             search: None,
             zones: None,
         })
@@ -301,6 +303,7 @@ impl Inventory {
             incomplete: false,
             marked: HashMap::new(),
             content: None,
+            printed: None,
             search: None,
             zones: Some(Box::new(Zones {
                 text: read.text.encode_utf16().collect(),
@@ -388,6 +391,7 @@ impl Inventory {
     pub fn index_search(&mut self, view: [f64; 4]) {
         use crate::search::text::{ViewBox, project};
         if let Some(content) = self.content.take() {
+            self.printed = content.corrected().filter(|text| *text != self.text);
             self.search = project(&content, ViewBox::from_view(view)).ok();
         }
     }

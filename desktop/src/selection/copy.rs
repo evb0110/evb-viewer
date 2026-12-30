@@ -92,51 +92,11 @@ impl CopyOutcome {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-enum PlainTextData {
-    Text { content: Option<PlainContent> },
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PlainContent {
-    items: Vec<PlainEntry>,
-    #[serde(flatten)]
-    flags: super::TextFlags,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum PlainEntry {
-    Item {
-        str: String,
-        #[serde(rename = "hasEOL", default)]
-        has_eol: bool,
-    },
-    Marker {
-        #[serde(rename = "type")]
-        _kind: String,
-    },
-}
-
-/// Extracts logical plain text directly from a `readViewerData {"kind":"text"}`
-/// reply without allocating geometry runs, grapheme stops, or search indices.
-fn extract_plain_text(data: Value) -> Result<CopyPage, String> {
-    let PlainTextData::Text { content } =
-        serde_json::from_value(data).map_err(|error| error.to_string())?;
-    let content = content.ok_or_else(|| "The engine declined text extraction".to_owned())?;
-    let mut out = String::new();
-    for entry in content.items {
-        if let PlainEntry::Item { str, has_eol } = entry {
-            out.push_str(&str);
-            if has_eol {
-                out.push('\n');
-            }
-        }
-    }
+pub(crate) fn whole_page(data: &Value) -> Result<CopyPage, String> {
+    let content = crate::search::text::Content::deserialize(&data["content"])
+        .map_err(|error| error.to_string())?;
     Ok(CopyPage {
-        text: out,
+        text: content.printed(),
         incomplete: content.flags.incomplete(),
     })
 }
@@ -447,7 +407,7 @@ fn page_text(
     multiple_pages: bool,
 ) -> Result<CopyPage, String> {
     if start_offset == 0 && end_offset.is_none() && data["op"] != "page-text" {
-        return extract_plain_text(data);
+        return whole_page(&data);
     }
     let inv = Inventory::from_data(data)?;
     let start = start_offset.min(inv.end_offset());

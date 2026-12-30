@@ -110,7 +110,7 @@ impl Viewer {
             .shadow_md()
             .p_1()
             .gap_2()
-            .text_xs()
+            .text_size(crate::ui::font_px(cx, crate::ui::tokens::FONT_SIZE_XS))
             .font_weight(FontWeight::SEMIBOLD)
             .occlude()
             .on_children_prepainted(move |bounds, _, cx| {

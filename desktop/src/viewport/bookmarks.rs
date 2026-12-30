@@ -3737,7 +3737,7 @@ impl Viewer {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .text_sm()
+                .text_size(crate::ui::font_px(cx, crate::ui::tokens::FONT_SIZE_SM))
                 .text_color(theme.muted)
                 .children(message.map(|key| strings.text(key).to_owned()))
                 .into_any_element();
@@ -3765,7 +3765,7 @@ impl Viewer {
                 .px_2()
                 .py_1()
                 .rounded_md()
-                .text_sm()
+                .text_size(crate::ui::font_px(cx, crate::ui::tokens::FONT_SIZE_SM))
                 .border_1()
                 .border_color(theme.border)
                 .when(!enabled, |b| b.opacity(0.45))
@@ -3926,7 +3926,7 @@ impl Viewer {
                     .gap_1()
                     .px_2()
                     .py_1()
-                    .text_sm()
+                    .text_size(crate::ui::font_px(cx, crate::ui::tokens::FONT_SIZE_SM))
                     .child(strings.text(prompt).to_owned())
                     .child(draft.field.clone())
                     .when(choosing_parent, |panel| {
@@ -3977,7 +3977,7 @@ impl Viewer {
                 .overflow_y_scroll()
                 .gap_2()
                 .py(px(14.0 * scale))
-                .text_sm()
+                .text_size(crate::ui::font_px(cx, crate::ui::tokens::FONT_SIZE_SM))
                 .text_color(theme.text)
                 .child(
                     div()
@@ -4054,6 +4054,7 @@ impl Viewer {
             let edited_row = rename
                 .as_ref()
                 .and_then(|r| shown.binary_search_by(|row| row.path.cmp(&r.path)).ok());
+            let row_font = crate::ui::font_px(cx, crate::ui::tokens::TEXT_SIZE_BODY_SM);
             let list = uniform_list("bookmarks-rows", count, {
                 let shown = shown.clone();
                 let focus = focus.clone();
@@ -4267,7 +4268,7 @@ impl Viewer {
                                 .rounded(px(crate::ui::tokens::CONTROL_RADIUS))
                                 .border_1()
                                 .border_color(gpui::transparent_black())
-                                .text_size(gpui::rems(0.8125))
+                                .text_size(row_font)
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .when(drag_source.is_some(), |d| d.cursor_grabbing())
                                 .when(drag_source.is_none(), crate::ui::navigation_cursor)

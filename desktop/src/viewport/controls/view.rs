@@ -1635,8 +1635,8 @@ impl Viewer {
                                 .border_1()
                                 .border_color(theme.border)
                                 .bg(theme.elevated)
-                                .text_size(px(9.0))
-                                .line_height(px(10.0))
+                                .text_size(crate::ui::font_px(cx, 9.0))
+                                .line_height(crate::ui::font_px(cx, 10.0))
                                 .text_color(ink)
                                 .child(badge),
                         )
@@ -3589,7 +3589,7 @@ impl Viewer {
                 .p_4()
                 .border_t_1()
                 .border_color(theme.border)
-                .text_sm()
+                .text_size(crate::ui::font_px(cx, tokens::FONT_SIZE_SM))
                 .text_color(theme.warning)
                 .child(
                     div()
@@ -4681,7 +4681,7 @@ fn opening_status(
         .flex()
         .items_center()
         .gap_2()
-        .text_sm()
+        .text_size(crate::ui::font_px(cx, tokens::FONT_SIZE_SM))
         .text_color(theme.muted)
         .child(spinner)
         .child(

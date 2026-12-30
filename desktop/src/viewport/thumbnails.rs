@@ -1471,7 +1471,7 @@ impl Viewer {
                 .border_t_1()
                 .border_color(theme.border)
                 .bg(theme.bar.on)
-                .text_sm()
+                .text_size(ui::font_px(cx, tokens::FONT_SIZE_SM))
                 .child(
                     div()
                         .flex()
@@ -1494,7 +1494,7 @@ impl Viewer {
                                 .flex()
                                 .items_center()
                                 .min_h(px(32.0 * scale))
-                                .text_xs()
+                                .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                                 .text_color(theme.primary)
                                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
                                     viewer.rail.selection.clear();
@@ -1940,7 +1940,7 @@ impl Viewer {
                                             .bg(theme.elevated)
                                             .border_1()
                                             .border_color(theme.error)
-                                            .text_xs()
+                                            .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                                             .text_color(theme.error)
                                             .cursor_default()
                                             .on_mouse_down(

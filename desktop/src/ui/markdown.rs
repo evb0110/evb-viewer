@@ -1138,14 +1138,14 @@ fn render_code_block(
         .items_center()
         .justify_between()
         .w_full()
-        .min_h(px(tokens::CONTROL_HEIGHT_XS))
+        .min_h(super::font_px(cx, tokens::CONTROL_HEIGHT_XS))
         .px(px(tokens::SPACE_3XL))
         .pt(px(tokens::SPACE_XS))
         .child(
             div()
                 .debug_selector(|| "markdown-code-lang".to_owned())
                 .pl(px(tokens::SPACE_SM))
-                .text_size(px(tokens::TEXT_SIZE_MICRO))
+                .text_size(super::font_px(cx, tokens::TEXT_SIZE_MICRO))
                 .text_color(theme.muted)
                 .child(data.lang.clone().unwrap_or_default()),
         )
@@ -1197,7 +1197,7 @@ fn render_code_block(
                         .pt(px(tokens::SPACE_SM))
                         .pb(px(tokens::SPACE_12XL))
                         .font_family(mono)
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                        .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
                         .line_height(relative(tokens::LINE_HEIGHT_BODY))
                         .text_color(theme.text)
                         .whitespace_nowrap()
@@ -1285,7 +1285,7 @@ fn render_table_block(
         .flex_col()
         .w_full()
         .min_w_0()
-        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+        .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
         .line_height(relative(tokens::LINE_HEIGHT_BODY))
         .text_color(theme.text);
 
@@ -1364,7 +1364,7 @@ fn render_heading_block(data: &ParsedHeading, cx: &App) -> impl IntoElement {
         .w_full()
         .min_w_0()
         .pt(px(tokens::SPACE_15XL))
-        .text_size(px(size))
+        .text_size(super::font_px(cx, size))
         .line_height(relative(tokens::LINE_HEIGHT_SNUG))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text)
@@ -1372,7 +1372,7 @@ fn render_heading_block(data: &ParsedHeading, cx: &App) -> impl IntoElement {
         .child(styled_inline(&data.inline, theme, dark, true, None))
 }
 
-fn text_view_style(dark: bool, mono: &'static str) -> TextViewStyle {
+fn text_view_style(cx: &App, dark: bool, mono: &'static str) -> TextViewStyle {
     let theme = Theme::new(dark);
     let palette = crate::ui::contrast::palette(dark);
     let code_block = StyleRefinement::default()
@@ -1381,10 +1381,10 @@ fn text_view_style(dark: bool, mono: &'static str) -> TextViewStyle {
         .border_color(theme.border)
         .bg(rgba(palette.bg_muted))
         .font_family(mono)
-        .text_size(px(tokens::TEXT_SIZE_BODY_SM));
+        .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY_SM));
     TextViewStyle {
         paragraph_gap: rems(tokens::SPACE_7XL / tokens::FONT_SIZE_BASE),
-        heading_base_font_size: px(tokens::TEXT_SIZE_BODY),
+        heading_base_font_size: super::font_px(cx, tokens::TEXT_SIZE_BODY),
         highlight_theme: if super::contrast::is_dark(dark) {
             HighlightTheme::default_dark()
         } else {
@@ -1422,7 +1422,7 @@ pub fn markdown(
 
     let inline_code = StyleRefinement::default()
         .font_family(mono)
-        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+        .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
         .bg(rgba(palette.bg_accented))
         .rounded(px(tokens::RADIUS_XS))
         .px(px(tokens::SPACE_SM));
@@ -1480,10 +1480,10 @@ pub fn markdown(
         TextView::markdown(id, text)
             .selectable(true)
             .markdown_extensions(extensions.clone())
-            .style(text_view_style(dark, mono))
+            .style(text_view_style(cx, dark, mono))
             .inline_code_style(inline_code.clone())
             .blockquote_style(blockquote.clone())
-            .text_size(px(tokens::TEXT_SIZE_BODY))
+            .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY))
             .line_height(relative(tokens::LINE_HEIGHT_BODY))
             .text_color(theme.text)
             .link(move |link, _| {
@@ -1545,7 +1545,7 @@ pub fn markdown(
         .flex_col()
         .w_full()
         .min_w_0()
-        .text_size(px(tokens::TEXT_SIZE_BODY))
+        .text_size(super::font_px(cx, tokens::TEXT_SIZE_BODY))
         .line_height(relative(tokens::LINE_HEIGHT_BODY))
         .text_color(theme.text)
         .gap(px(tokens::SPACE_SM));
@@ -1831,6 +1831,24 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["fn main() {}"]
         );
+
+        let blocks = [
+            "markdown-heading-h1",
+            "markdown-table-header",
+            "markdown-code-body",
+        ];
+        let normal = blocks.map(|id| visual.debug_bounds(id).unwrap().size.height);
+        visual.update(|window, cx| {
+            Settings::set_preference(crate::shell::settings::PreferenceEdit::UiScale(4), cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        for (id, height) in blocks.into_iter().zip(normal) {
+            assert!(
+                visual.debug_bounds(id).unwrap().size.height > height,
+                "{id} stayed small at Large"
+            );
+        }
 
         visual.update(|_, cx| {
             cx.update_global::<Settings, _>(|settings, _| settings.active.dark = true);
