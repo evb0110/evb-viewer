@@ -683,8 +683,7 @@ mod tests {
                 1,
                 &stop,
             )
-            .err()
-            .expect("a strict subset rewrite must reject malformed annotations");
+            .expect_err("a strict subset rewrite must reject malformed annotations");
         assert!(error.message.contains("Annots"), "{}", error.message);
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
