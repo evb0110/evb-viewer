@@ -562,7 +562,7 @@ impl Viewer {
         })
     }
 
-    /// Opens the workspace a checkpoint or a moved view names, without taking the keyboard.
+    /// Opens the workspace of a moved or split view, without taking the keyboard.
     pub(super) fn scan_restore(&mut self, cx: &mut Context<Self>) {
         if self.scan.open {
             return;
