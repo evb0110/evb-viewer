@@ -347,7 +347,7 @@ pub struct Focus {
 pub struct State {
     pub target: Option<u64>,
     pub enabled: bool,
-    /// It runs: its control stays pressed, and another press does nothing.
+    /// It runs: its control stays pressed, and another press does nothing, or turns a switch off.
     pub working: bool,
     pub visible: bool,
     pub selected: bool,
@@ -988,7 +988,8 @@ impl Action {
             toggles: pressed.is_some(),
             enabled: visible
                 && available
-                && !working
+                // A switch can be turned off while it still works.
+                && (!working || self == HideMargins)
                 && !focus.modal
                 && !focus.busy
                 && (!focus.loading || self.beside_open())

@@ -367,7 +367,12 @@ mod tests {
                 viewer.platform(crate::shell::commands::Action::HideMargins, window, cx);
                 (viewer.margins.on, viewer.margins.finding())
             };
-            assert_eq!([press(viewer), press(viewer)], [(true, true); 2]);
+            assert_eq!(
+                [press(viewer), press(viewer)],
+                [(true, true), (false, false)]
+            );
+            assert!(viewer.margins.next(1, 1).is_none(), "the search ends too");
+            assert_eq!(press(viewer), (true, true));
             while let Some(page) = (viewer.margins.asked).or_else(|| viewer.margins.next(1, 1)) {
                 viewer.margins.asked = Some(page);
                 viewer.margins_measured(Some([[0.01; 4]; 2]), cx);
