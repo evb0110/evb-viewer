@@ -353,7 +353,7 @@ jobs:
         with:
           name: wasm-threads
           retention-days: 1
-          path: .tmp/wasm-parts
+          path: .tmp/wasm-parts/wasm/built
           include-hidden-files: true
           if-no-files-found: ignore
 

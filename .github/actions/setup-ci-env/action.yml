@@ -558,7 +558,7 @@ runs:
           node scripts/ensure-wasm-artifacts.mjs "--part=$WASM_PART"
           if [ "$WASM_PART" = 'main' ]; then
             for _ in {1..18}; do
-              gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n wasm-threads -D .tmp/wasm-parts && break
+              gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n wasm-threads -D .tmp/wasm-parts/wasm/built && break
               sleep 5
             done
           fi
