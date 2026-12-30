@@ -2130,7 +2130,7 @@ fn copy_evidence_survives_inventory_and_search_projection() {
         let page = Inventory::from_data(data).unwrap();
         assert_eq!(page.incomplete(), expected, "{key}");
         let PageText::Text { incomplete, .. } = page_text(
-            page.content.as_ref(),
+            page.content.as_deref(),
             ViewBox::from_view([0., 0., 612., 792.]),
         ) else {
             panic!("readable text lost for {key}")

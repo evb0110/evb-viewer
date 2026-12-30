@@ -152,7 +152,7 @@ pub struct Inventory {
     /// Marked content by id (`p5R_mc0`): the logical UTF-8 range it holds.
     marked: HashMap<String, Range<usize>>,
     /// The reply as search reads it, until the page's view box is known.
-    content: Option<crate::search::text::Content>,
+    content: Option<Box<crate::search::text::Content>>,
     printed: Option<String>,
     /// The page's searchable text and its map onto this inventory (M16).
     search: Option<crate::search::text::Mapped>,
