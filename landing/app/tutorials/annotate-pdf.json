@@ -15,7 +15,7 @@
       },
       {
         "title": "Add and minimize a note",
-        "text": "Choose Sticky Note. Click beside the word, type a note, then click the minus sign to minimize it. The trash icon deletes it.",
+        "text": "Choose Sticky Note. Click beside the word, type a note, then click the minus sign to minimize it. On desktop, open the note’s menu to delete it (with Undo); in the browser, the trash icon deletes it.",
         "id": "note"
       },
       {
@@ -42,7 +42,7 @@
       },
       {
         "title": "Добавьте и сверните заметку",
-        "text": "Выберите «Заметка». Щёлкните рядом со словом и введите текст. Минус сворачивает заметку, а корзина удаляет её.",
+        "text": "Выберите «Заметка». Щёлкните рядом со словом и введите текст. Минус сворачивает заметку. На компьютере удаление находится в меню заметки (с отменой), в браузере её удаляет корзина.",
         "id": "note"
       },
       {
@@ -69,7 +69,7 @@
       },
       {
         "title": "Ajouter et réduire une note",
-        "text": "Choisissez Note autocollante. Cliquez près du mot et saisissez une note. Le signe moins la réduit, la corbeille la supprime.",
+        "text": "Choisissez Note autocollante. Cliquez près du mot et saisissez une note. Le signe moins la réduit. Sur ordinateur, ouvrez le menu de la note pour la supprimer (annulable) ; dans le navigateur, la corbeille la supprime.",
         "id": "note"
       },
       {
@@ -96,7 +96,7 @@
       },
       {
         "title": "Notiz einfügen und minimieren",
-        "text": "Wähle Haftnotiz. Klicke neben das Wort und schreibe eine Notiz. Das Minus minimiert sie, der Papierkorb löscht sie.",
+        "text": "Wähle Haftnotiz. Klicke neben das Wort und schreibe eine Notiz. Das Minus minimiert sie. Auf dem Desktop löschst du sie über das Notizmenü (mit Rückgängig), im Browser über den Papierkorb.",
         "id": "note"
       },
       {
@@ -123,7 +123,7 @@
       },
       {
         "title": "Añade y minimiza una nota",
-        "text": "Elige Nota adhesiva. Haz clic junto a la palabra y escribe una nota. El signo menos la minimiza y la papelera la elimina.",
+        "text": "Elige Nota adhesiva. Haz clic junto a la palabra y escribe una nota. El signo menos la minimiza. En escritorio, elimínala desde el menú de la nota (con Deshacer); en el navegador, la papelera la elimina.",
         "id": "note"
       },
       {
@@ -150,7 +150,7 @@
       },
       {
         "title": "Aggiungi e riduci una nota",
-        "text": "Scegli Nota adesiva. Fai clic accanto alla parola e scrivi la nota. Il segno meno la riduce, il cestino la elimina.",
+        "text": "Scegli Nota adesiva. Fai clic accanto alla parola e scrivi la nota. Il segno meno la riduce. Su desktop, apri il menu della nota per eliminarla (con Annulla); nel browser la elimina il cestino.",
         "id": "note"
       },
       {
@@ -177,7 +177,7 @@
       },
       {
         "title": "Adicionar e minimizar uma nota",
-        "text": "Escolha Nota Adesiva. Clique junto da palavra e escreva a nota. O sinal de menos minimiza a nota, o caixote do lixo apaga-a.",
+        "text": "Escolha Nota Adesiva. Clique junto da palavra e escreva a nota. O sinal de menos minimiza a nota. No computador, abra o menu da nota para a eliminar (com Anular); no navegador, o caixote do lixo apaga-a.",
         "id": "note"
       },
       {
@@ -204,7 +204,7 @@
       },
       {
         "title": "Adicione e minimize uma nota",
-        "text": "Escolha Nota Adesiva. Clique junto da palavra e escreva a nota. O sinal de menos minimiza a nota, a lixeira a apaga.",
+        "text": "Escolha Nota Adesiva. Clique junto da palavra e escreva a nota. O sinal de menos minimiza a nota. No computador, abra o menu da nota para excluí-la (com Desfazer); no navegador, a lixeira a apaga.",
         "id": "note"
       },
       {
@@ -231,7 +231,7 @@
       },
       {
         "title": "Notitie toevoegen en verkleinen",
-        "text": "Kies Plaknotitie. Klik naast het woord en typ de notitie. Met het minteken verklein je de notitie, met de prullenbak verwijder je die.",
+        "text": "Kies Plaknotitie. Klik naast het woord en typ de notitie. Met het minteken verklein je de notitie. Op de desktop verwijder je die via het notitiemenu (met Ongedaan maken); in de browser doet de prullenbak dat.",
         "id": "note"
       },
       {

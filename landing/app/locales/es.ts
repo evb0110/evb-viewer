@@ -424,8 +424,8 @@ export default {
             intro: 'Tanto en el navegador como en la aplicación de escritorio puedes abrir archivos PDF y DjVu e imágenes, limpiar las páginas escaneadas y reconocer el texto.',
             li1: 'Arriba: barra de pestañas para abrir, reordenar, dividir y mover pestañas.',
             li2: 'Debajo de las pestañas: barra de herramientas para guardar, imprimir, deshacer/rehacer, zoom, modo selección/mano, anotaciones, Escaneo y OCR, Buscar, Más herramientas y Configuración.',
-            li3: 'Centro: visor de documentos con diseños de página única o enfrentadas.',
-            li4: 'Barra lateral izquierda: paneles de anotaciones, páginas, marcadores y búsqueda.',
+            li3: 'Centro: visor de documentos con diseños de página única o enfrentadas. En escritorio, Ver → Ocultar los márgenes oculta los márgenes blancos anchos mientras lees sin modificar el archivo.',
+            li4: 'Barra lateral izquierda: paneles de anotaciones, páginas, marcadores y búsqueda. En escritorio, los PDF con archivos adjuntos también muestran Adjuntos, donde puedes guardar un archivo o elegir Guardar todo… en una carpeta.',
             bookmarksDrag:
                 'Arrastra el control de seis puntos para reordenar o anidar marcadores. En el navegador, activa primero Editar marcadores.',
             li5: 'Barra de estado inferior: ruta del archivo, tamaño, zoom, estado de guardado y «Mostrar en la carpeta».',
@@ -475,8 +475,8 @@ export default {
             li1: 'Los tipos de archivo compatibles incluyen PDF, DjVu, PNG, JPG/JPEG, TIFF, BMP, WEBP y GIF.',
             li2: 'Puedes seleccionar varios PDF, archivos DjVu o imágenes a la vez. La combinación en navegador está limitada por memoria; usa escritorio para lotes mayores.',
             li3: 'En escritorio, un solo archivo conserva su nombre con .pdf y un PDF combinado se abre sin guardar; Guardar como propone un nombre como {example} junto al primer archivo seleccionado.',
-            li4: 'Si ya hay un documento abierto, la salida combinada se abre en una pestaña nueva para mantener intacto el trabajo actual.',
-            li5: '{openRecent} mantiene el historial e incluye un comando para borrar archivos recientes.',
+            li4: 'En escritorio, la lista de Combinar muestra cuántas páginas tiene cada archivo, conserva tu lista cuando miras otra página y sigue ejecutándose mientras lees. El resultado combinado se abre en una pestaña nueva para mantener intacto el trabajo actual.',
+            li5: '{openRecent} mantiene el historial e incluye un comando para borrar archivos recientes. En escritorio, los libros se vuelven a abrir donde los dejaste; desactiva «Reabrir los documentos donde los dejé» en Ajustes si prefieres empezar por la primera página.',
             convertIntro: 'Abre un archivo DjVu. Haz clic en {menuPath} encima de la primera página y elige las opciones de conversión.',
         },
         tabsSplits: {
@@ -495,6 +495,7 @@ export default {
             li4: 'Haz clic derecho en miniaturas seleccionadas para acciones contextuales de página: insertar antes/después, seleccionar todo, invertir selección.',
             li5: 'Arrastra miniaturas para reordenar páginas.',
             li6: 'Suelta archivos externos entre miniaturas para insertar páginas directamente en el documento.',
+            li7: 'En escritorio, Páginas → Dividir páginas en dos divide páginas dobles escaneadas en dos páginas dentro del PDF abierto, y Páginas → Combinar dos páginas en una coloca pares de páginas lado a lado en un PDF nuevo.',
         },
         annotations: {
             heading: 'Anotaciones y notas',
@@ -503,14 +504,14 @@ export default {
             li2: 'El editor de estilo controla color de herramienta, trazo/relleno, grosor y tamaño de texto cuando corresponde.',
             li3: 'Las notas adhesivas pueden crearse desde texto seleccionado o colocarse en cualquier posición de una página.',
             li4: 'La lista de notas permite filtrar, enfocar rápido, copiar texto y eliminar.',
-            li5: 'Al hacer doble clic en una nota se abre su ventana emergente para edición enfocada.',
+            li5: 'En escritorio, una nota abierta se sitúa junto a la página, crece al escribir y se desplaza con su página; Eliminar nota está en el menú de la nota y se puede deshacer. En el navegador, al hacer doble clic se abre una ventana emergente.',
         },
         ocrExport: {
             heading: 'OCR y exportaciones',
             intro: 'Limpia primero las páginas escaneadas y después reconoce el texto. Puedes hacerlo en el navegador, en la extensión de Chrome o en la aplicación de escritorio.',
             li1: 'La ventana de OCR admite modos de todas las páginas, página actual o rango personalizado.',
             li2: 'Busca idiomas por nombre o código; el selector los agrupa en Seleccionados, Instalados y Disponibles para descargar.',
-            li3: 'Puedes cancelar un OCR en curso y supervisar el progreso página por página.',
+            li3: 'Puedes detener el OCR en curso y seguir el progreso página por página. En escritorio, detener el reconocimiento de texto conserva las páginas ya terminadas.',
             li4: 'Cuando el OCR termina, el documento queda buscable y listo para exportar texto.',
             li5: '{command} está disponible desde el menú Archivo, Más herramientas, Revisar texto y el diálogo de OCR cuando termina el reconocimiento.',
             li6: '{exportImages} y {exportTiff} ofrecen selección de alcance de páginas (todas/actual/rango/seleccionadas).',
@@ -530,10 +531,10 @@ export default {
                 'Deshacer, Rehacer, Cortar, Copiar, Copiar como párrafos, Pegar, Seleccionar todo, Buscar / Buscar siguiente / Buscar anterior',
             menuPages: 'Páginas',
             menuPagesActions:
-                'Eliminar, extraer, girar, insertar, Insertar página en blanco (escritorio), recortar, igualar tamaños de página y numerar páginas',
+                'Eliminar, extraer, girar, insertar, Insertar página en blanco, Dividir páginas en dos y Combinar dos páginas en una (escritorio), recortar, igualar tamaños de página y numerar páginas',
             menuView: 'Ver',
             menuViewActions:
-                'Zoom, disposición de páginas, Páginas de derecha a izquierda (escritorio), girar vista, navegación de páginas, Mano/Selección de texto, Capturar región, Barra lateral, Pantalla completa, dividir y maximizar paneles, Modo tableta digitalizadora, Nueva pizarra',
+                'Zoom, disposición de páginas, Ocultar los márgenes (escritorio), Páginas de derecha a izquierda (escritorio), girar vista, navegación de páginas, Mano/Selección de texto, Capturar región, Barra lateral, Pantalla completa, dividir y maximizar paneles, Modo tableta digitalizadora, Nueva pizarra',
             menuAnnotate: 'Anotar',
             menuAnnotateActions:
                 'Panel Anotaciones (resaltar, subrayar, tachar, línea ondulada, texto, dibujar, formas), Añadir nota, Insertar imagen desde archivo, Pegar imagen desde el portapapeles',
@@ -561,7 +562,7 @@ export default {
             shortcutFind: 'Buscar en el documento',
             shortcutCycleTabs: 'Cambiar entre pestañas',
             contextMenuNote:
-                'La mayoría de los controles de edición y diseño están disponibles tanto desde menús como desde los menús contextuales de pestaña/página.',
+                'La mayoría de los controles de edición y diseño están disponibles tanto desde menús como desde los menús contextuales de pestaña/página. En escritorio, Esc hace una sola cosa por pulsación: cierra un menú, un diálogo o una nota abierta, cancela una herramienta o selección, o sale de pantalla completa.',
             repoNote: 'Para errores y solicitudes de funciones, consulta el repositorio del proyecto.',
         },
         accessibility: {

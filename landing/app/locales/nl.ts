@@ -419,8 +419,8 @@ export default {
             intro: 'In de browser en in de desktopapp kun je pdf’s, DjVu-bestanden en afbeeldingen openen, scans opschonen en tekst laten herkennen.',
             li1: 'Boven: tabbalk voor openen, herschikken, splitsen en verplaatsen van tabbladen.',
             li2: 'Onder tabbladen: werkbalk voor opslaan, afdrukken, ongedaan maken/opnieuw, zoom, selectie-/handmodus, annotaties, Scan en OCR, Zoeken, Meer hulpmiddelen en Instellingen.',
-            li3: 'Midden: documentviewer met enkele pagina of tegenoverliggende pagina-indelingen.',
-            li4: 'Linkerzijbalk: panelen voor annotaties, pagina’s, bladwijzers en zoeken.',
+            li3: 'Midden: documentviewer met enkele pagina of tegenoverliggende pagina-indelingen. Op de desktop verbergt Weergave → Marges verbergen brede witte marges tijdens het lezen zonder het bestand te wijzigen.',
+            li4: 'Linkerzijbalk: panelen voor annotaties, pagina’s, bladwijzers en zoeken. Op de desktop tonen pdf’s met bijgevoegde bestanden ook Bijlagen, waar je één bestand kunt opslaan of met Alles opslaan… alles in een map zet.',
             bookmarksDrag:
                 'Sleep een bladwijzer aan de greep om de volgorde te wijzigen of hem onder een andere bladwijzer te plaatsen. Kies in de browser eerst Bladwijzers bewerken.',
             li5: 'Onderste statusbalk: bestandspad, bestandsgrootte, zoom, opslagstatus en ‘Weergeven in map’.',
@@ -469,8 +469,8 @@ export default {
             li1: 'Ondersteunde bestandstypen zijn PDF, DjVu, PNG, JPG/JPEG, TIFF, BMP, WEBP en GIF.',
             li2: 'Je kunt meerdere PDF’s, DjVu-bestanden of afbeeldingen tegelijk selecteren. Browser-samenvoegen is geheugenbeperkt; gebruik desktop voor grotere batches.',
             li3: 'Op de desktop behoudt één bestand zijn naam met .pdf en opent een gecombineerd PDF-bestand niet-opgeslagen; Opslaan als stelt een naam zoals {example} voor naast het eerst gekozen bestand.',
-            li4: 'Als er al een document open is, opent gecombineerde uitvoer in een nieuw tabblad zodat huidig werk intact blijft.',
-            li5: '{openRecent} bewaart geschiedenis en bevat een opdracht om recente bestanden te wissen.',
+            li4: 'Op de desktop toont de lijst Combineren hoeveel pagina’s elk bestand heeft, bewaart je lijst wanneer je een andere pagina bekijkt en blijft doorlopen terwijl je leest. Gecombineerde uitvoer opent in een nieuw tabblad zodat huidig werk intact blijft.',
+            li5: '{openRecent} bewaart geschiedenis en bevat een opdracht om recente bestanden te wissen. Op de desktop openen boeken weer waar je was gebleven; schakel ‘Documenten opnieuw openen waar ik was gebleven’ uit in Instellingen als je liever op de eerste pagina begint.',
             convertIntro: 'Open een DjVu-bestand. Klik boven de eerste pagina op {menuPath} en kies de conversieopties.',
         },
         tabsSplits: {
@@ -489,6 +489,7 @@ export default {
             li4: 'Klik met rechts op geselecteerde miniaturen voor paginacontextacties: invoegen voor/na, alles selecteren, selectie omkeren.',
             li5: 'Sleep miniaturen om pagina’s te herschikken.',
             li6: 'Zet externe bestanden tussen miniaturen neer om pagina’s direct in het document in te voegen.',
+            li7: 'Op de desktop splitst Pagina’s → Pagina’s in tweeën splitsen gescande dubbele pagina’s in twee pagina’s in de geopende pdf, en Pagina’s → Twee pagina’s samenvoegen tot één plaatst paginaparen naast elkaar in een nieuwe pdf.',
         },
         annotations: {
             heading: 'Annotaties en notities',
@@ -497,14 +498,14 @@ export default {
             li2: 'De stijleditor beheert toolkleur, lijn/vulling, dikte en tekstgrootte waar relevant.',
             li3: 'Plaknotities kunnen worden gemaakt vanuit geselecteerde tekst of op elke positie op een pagina worden geplaatst.',
             li4: 'De notitielijst ondersteunt filteren, snelle focus, tekst kopiëren en verwijderen.',
-            li5: 'Dubbelklikken op een notitie opent het pop-upnotitievenster voor gefocuste bewerking.',
+            li5: 'Op de desktop staat een geopende notitie naast de pagina, groeit mee tijdens het typen en scrolt met de pagina mee; Notitie verwijderen staat in het menu van de notitie en kan ongedaan worden gemaakt. In de browser opent dubbelklikken een pop-upnotitievenster.',
         },
         ocrExport: {
             heading: 'OCR en exports',
             intro: 'Schoon de scan op voordat je de tekst laat herkennen. Beide functies zijn beschikbaar in de browser, de Chrome-extensie en de desktopapp.',
             li1: 'De OCR-pop-up ondersteunt alle pagina’s, huidige pagina of aangepaste bereiken.',
             li2: 'Zoek talen op naam of code; de kiezer groepeert ze onder Geselecteerd, Geïnstalleerd en Beschikbaar om te downloaden.',
-            li3: 'Je kunt lopende OCR annuleren en voortgang per pagina volgen.',
+            li3: 'Je kunt lopende OCR stoppen en voortgang per pagina volgen. Op de desktop blijven bij het stoppen de al voltooide pagina’s behouden.',
             li4: 'Nadat OCR is voltooid, is het document doorzoekbaar en klaar voor tekstexport.',
             li5: '{command} is beschikbaar via het menu Bestand, Meer hulpmiddelen, Tekst controleren en het OCR-venster na voltooiing.',
             li6: '{exportImages} en {exportTiff} bieden selectie van paginabereik (alle/huidige/bereik/geselecteerde).',
@@ -524,10 +525,10 @@ export default {
                 'Ongedaan maken, Opnieuw, Knippen, Kopiëren, Kopiëren als alinea’s, Plakken, Alles selecteren, Zoeken / Volgende zoeken / Vorige zoeken',
             menuPages: 'Pagina’s',
             menuPagesActions:
-                'Pagina’s verwijderen, extraheren, roteren, invoegen, bijsnijden, paginaformaten gelijk maken, nummeren en Lege pagina invoegen (desktop)',
+                'Pagina’s verwijderen, extraheren, roteren, invoegen, bijsnijden, paginaformaten gelijk maken, nummeren en Lege pagina invoegen, Pagina’s in tweeën splitsen en Twee pagina’s samenvoegen tot één (desktop)',
             menuView: 'Weergave',
             menuViewActions:
-                'Zoom, pagina-indeling, Pagina’s van rechts naar links (desktop), weergave roteren, paginanavigatie, Hand-/Tekstselectie, Gebied vastleggen, Zijbalk, Volledig scherm, panelen splitsen en maximaliseren, Tekentabletmodus, Nieuw whiteboard',
+                'Zoom, pagina-indeling, Marges verbergen (desktop), Pagina’s van rechts naar links (desktop), weergave roteren, paginanavigatie, Hand-/Tekstselectie, Gebied vastleggen, Zijbalk, Volledig scherm, panelen splitsen en maximaliseren, Tekentabletmodus, Nieuw whiteboard',
             menuAnnotate: 'Annoteren',
             menuAnnotateActions:
                 'Paneel Annotaties (markeren, onderstrepen, doorstrepen, golflijn, tekst, tekenen, vormen), Notitie toevoegen, Afbeelding uit bestand invoegen, Afbeelding van klembord plakken',
@@ -555,7 +556,7 @@ export default {
             shortcutFind: 'Zoeken in document',
             shortcutCycleTabs: 'Door tabbladen bladeren',
             contextMenuNote:
-                'De meeste bewerkings- en lay-outbediening is beschikbaar vanuit menu’s en vanuit tabblad-/paginacontextmenu’s.',
+                'De meeste bewerkings- en lay-outbediening is beschikbaar vanuit menu’s en vanuit tabblad-/paginacontextmenu’s. Op de desktop doet Esc één ding per druk: het sluit een geopend menu, dialoogvenster of notitie, annuleert een hulpmiddel of selectie, of verlaat volledig scherm.',
             repoNote: 'Zie de projectrepository voor bugs en functieverzoeken.',
         },
         accessibility: {

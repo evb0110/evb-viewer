@@ -422,8 +422,8 @@ export default {
             intro: 'Sia nel browser sia nell’app desktop puoi aprire file PDF, DjVu e immagini, ripulire le scansioni e riconoscere il testo.',
             li1: 'In alto: barra schede per aprire, riordinare, dividere e spostare schede.',
             li2: 'Sotto le schede: barra strumenti per salvataggio, stampa, annulla/ripeti, zoom, modalità selezione/mano, annotazioni, Scansione e OCR, Trova, Altri strumenti e Impostazioni.',
-            li3: 'Al centro: visualizzatore documenti con layout a pagina singola o pagine affiancate.',
-            li4: 'Barra laterale sinistra: pannelli annotazioni, pagine, segnalibri e ricerca.',
+            li3: 'Al centro: visualizzatore documenti con layout a pagina singola o pagine affiancate. Su desktop, Vista → Nascondi i margini nasconde i margini bianchi ampi mentre leggi senza modificare il file.',
+            li4: 'Barra laterale sinistra: pannelli annotazioni, pagine, segnalibri e ricerca. Su desktop, i PDF con file allegati mostrano anche Allegati, dove puoi salvare un file o scegliere Salva tutto… in una cartella.',
             bookmarksDrag:
                 'Trascina la maniglia a sei punti per riordinare o annidare i segnalibri. Nel browser, attiva prima Modifica segnalibri.',
             li5: 'Barra di stato inferiore: percorso file, dimensione file, zoom, stato salvataggio e «Mostra nella cartella».',
@@ -473,8 +473,8 @@ export default {
             li1: 'I tipi di file supportati includono PDF, DjVu, PNG, JPG/JPEG, TIFF, BMP, WEBP e GIF.',
             li2: 'Puoi selezionare più PDF, file DjVu o immagini insieme. L’unione nel browser è limitata dalla memoria; usa il desktop per lotti più grandi.',
             li3: 'Su desktop, un singolo file mantiene il proprio nome con .pdf e un PDF combinato si apre non salvato; Salva con nome propone un nome come {example} accanto al primo file selezionato.',
-            li4: 'Se un documento è già aperto, l’output combinato si apre in una nuova scheda così il lavoro corrente resta intatto.',
-            li5: '{openRecent} conserva la cronologia e include un comando per cancellare i file recenti.',
+            li4: 'Su desktop, l’elenco di combinazione mostra quante pagine ha ogni file, conserva l’elenco quando guardi un’altra pagina e continua in background mentre leggi. Il PDF combinato si apre in una nuova scheda così il lavoro corrente resta intatto.',
+            li5: '{openRecent} conserva la cronologia e include un comando per cancellare i file recenti. Su desktop, i libri si riaprono da dove li avevi lasciati; disattiva «Riapri i documenti da dove li avevo lasciati» in Impostazioni se preferisci la prima pagina.',
             convertIntro: 'Apri un file DjVu. Fai clic su {menuPath} sopra la prima pagina e scegli le opzioni di conversione.',
         },
         tabsSplits: {
@@ -493,6 +493,7 @@ export default {
             li4: 'Fai clic destro sulle miniature selezionate per azioni contestuali pagina: inserisci prima/dopo, seleziona tutto, inverti selezione.',
             li5: 'Trascina le miniature per riordinare le pagine.',
             li6: 'Rilascia file esterni tra le miniature per inserire pagine direttamente nel documento.',
+            li7: 'Su desktop, Pagine → Dividi le pagine in due divide le doppie pagine scansionate in due pagine nel PDF aperto, e Pagine → Unisci due pagine in una affianca coppie di pagine in un nuovo PDF.',
         },
         annotations: {
             heading: 'Annotazioni e note',
@@ -501,14 +502,14 @@ export default {
             li2: 'L’editor stile controlla colore dello strumento, tratto/riempimento, spessore e dimensione testo quando pertinente.',
             li3: 'Le note adesive possono essere create da testo selezionato o posizionate in qualsiasi punto di una pagina.',
             li4: 'L’elenco note supporta filtro, focus rapido, copia testo e azioni di eliminazione.',
-            li5: 'Un doppio clic su una nota apre la finestra pop-up della nota per modifica focalizzata.',
+            li5: 'Su desktop, una nota aperta sta accanto alla pagina, cresce mentre scrivi e scorre con la sua pagina; Elimina nota si trova nel menu della nota e può essere annullato. Nel browser, un doppio clic apre una finestra pop-up.',
         },
         ocrExport: {
             heading: 'OCR ed esportazioni',
             intro: 'Ripulisci le scansioni prima di avviare il riconoscimento del testo. Puoi fare entrambe le cose nel browser, nell’estensione per Chrome o nell’app desktop.',
             li1: 'Il popup OCR supporta modalità tutte le pagine, pagina corrente o intervallo personalizzato.',
             li2: 'Cerca le lingue per nome o codice; il selettore le raggruppa in Selezionate, Installate e Disponibili per il download.',
-            li3: 'Puoi annullare l’OCR in corso e monitorare l’avanzamento pagina per pagina.',
+            li3: 'Puoi fermare l’OCR in corso e seguire l’avanzamento pagina per pagina. Su desktop, fermare il riconoscimento del testo conserva le pagine già completate.',
             li4: 'Dopo il completamento dell’OCR, il documento è ricercabile e pronto per l’esportazione testo.',
             li5: '{command} è disponibile dal menu File, da Altri strumenti, da Rivedi testo e dalla finestra OCR al termine del riconoscimento.',
             li6: '{exportImages} e {exportTiff} offrono selezione dell’ambito pagine (tutte/corrente/intervallo/selezionate).',
@@ -528,10 +529,10 @@ export default {
                 'Annulla, Ripeti, Taglia, Copia, Copia come paragrafi, Incolla, Seleziona tutto, Trova / Trova successivo / Trova precedente',
             menuPages: 'Pagine',
             menuPagesActions:
-                'Elimina, estrai, ruota, inserisci, Inserisci pagina vuota (desktop), ritaglia, uniforma le dimensioni delle pagine e numera le pagine',
+                'Elimina, estrai, ruota, inserisci, Inserisci pagina vuota, Dividi le pagine in due e Unisci due pagine in una (desktop), ritaglia, uniforma le dimensioni delle pagine e numera le pagine',
             menuView: 'Vista',
             menuViewActions:
-                'Zoom, layout di pagina, Pagine da destra a sinistra (desktop), ruota vista, navigazione pagine, Mano/Selezione testo, Cattura area, Barra laterale, Schermo intero, dividi e ingrandisci riquadri, Modalità tavoletta grafica, Nuova lavagna',
+                'Zoom, layout di pagina, Nascondi i margini (desktop), Pagine da destra a sinistra (desktop), ruota vista, navigazione pagine, Mano/Selezione testo, Cattura area, Barra laterale, Schermo intero, dividi e ingrandisci riquadri, Modalità tavoletta grafica, Nuova lavagna',
             menuAnnotate: 'Annota',
             menuAnnotateActions:
                 'Pannello Annotazioni (evidenzia, sottolinea, barra, linea ondulata, testo, disegna, forme), Aggiungi nota, Inserisci immagine da file, Incolla immagine dagli appunti',
@@ -559,7 +560,7 @@ export default {
             shortcutFind: 'Trova nel documento',
             shortcutCycleTabs: 'Scorri schede',
             contextMenuNote:
-                'La maggior parte dei controlli di modifica e layout è disponibile sia dai menu sia dai menu contestuali di scheda/pagina.',
+                'La maggior parte dei controlli di modifica e layout è disponibile sia dai menu sia dai menu contestuali di scheda/pagina. Su desktop, Esc esegue una sola azione per pressione: chiude un menu, una finestra di dialogo o una nota aperta, annulla uno strumento o una selezione, oppure esce dallo schermo intero.',
             repoNote: 'Per bug e richieste di funzionalità, consulta il repository del progetto.',
         },
         accessibility: {

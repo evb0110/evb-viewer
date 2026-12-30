@@ -427,8 +427,8 @@ export default {
             intro: 'Im Browser und in der Desktop-App kannst du PDF- und DjVu-Dateien sowie Bilder öffnen, Scans bereinigen und Text erkennen.',
             li1: 'Oben: Tab-Leiste zum Öffnen, Neuordnen, Teilen und Verschieben von Tabs.',
             li2: 'Unter den Tabs: Werkzeugleiste für Speichern, Drucken, Rückgängig/Wiederholen, Zoom, Auswahl-/Handmodus, Annotationen, Scan & OCR, Suche, Weitere Werkzeuge und Einstellungen.',
-            li3: 'Mitte: Dokumentanzeige mit Einzel- oder Doppelseitenlayouts.',
-            li4: 'Linke Seitenleiste: Bereiche für Annotationen, Seiten, Lesezeichen und Suche.',
+            li3: 'Mitte: Dokumentanzeige mit Einzel- oder Doppelseitenlayouts. Auf dem Desktop blendet „Ansicht → Ränder ausblenden“ breite weiße Ränder beim Lesen aus, ohne die Datei zu ändern.',
+            li4: 'Linke Seitenleiste: Bereiche für Annotationen, Seiten, Lesezeichen und Suche. Auf dem Desktop zeigen PDFs mit angehängten Dateien zusätzlich „Anhänge“, wo du einzelne Dateien oder „Alle speichern…“ in einem Ordner speichern kannst.',
             bookmarksDrag:
                 'Ziehe ein Lesezeichen am Anfasser, um es neu anzuordnen oder zu verschachteln. Wähle im Browser zuerst „Lesezeichen bearbeiten“.',
             li5: 'Untere Statusleiste: Dateipfad, Dateigröße, Zoom, Speicherstatus und „Im Ordner anzeigen“.',
@@ -478,8 +478,8 @@ export default {
             li1: 'Unterstützte Dateitypen sind PDF, DjVu, PNG, JPG/JPEG, TIFF, BMP, WEBP und GIF.',
             li2: 'Du kannst mehrere PDFs, DjVu-Dateien oder Bilder gleichzeitig auswählen. Browser-Zusammenführungen sind speicherbegrenzt; nutze Desktop für größere Stapel.',
             li3: 'Auf dem Desktop behält eine einzelne Datei ihren Namen mit .pdf, und ein kombiniertes PDF wird ungespeichert geöffnet; „Speichern unter“ schlägt einen Namen wie {example} neben der zuerst gewählten Datei vor.',
-            li4: 'Wenn bereits ein Dokument geöffnet ist, wird die kombinierte Ausgabe in einem neuen Tab geöffnet, damit die aktuelle Arbeit erhalten bleibt.',
-            li5: '{openRecent} speichert den Verlauf und enthält einen Befehl zum Löschen zuletzt verwendeter Dateien.',
+            li4: 'Auf dem Desktop zeigt die Kombinieren-Liste die Seitenzahl jeder Datei, behält deine Liste beim Wechsel zu einer anderen Seite und läuft weiter, während du liest. Das kombinierte PDF öffnet sich in einem neuen Tab, sodass deine aktuelle Arbeit erhalten bleibt.',
+            li5: '{openRecent} speichert den Verlauf und enthält einen Befehl zum Löschen zuletzt verwendeter Dateien. Auf dem Desktop öffnen sich Bücher wieder dort, wo du aufgehört hast; deaktiviere „Dokumente an der zuletzt gelesenen Stelle wieder öffnen“ in den Einstellungen, wenn du die erste Seite bevorzugst.',
             convertIntro:
                 'Öffnen Sie eine DjVu-Datei. Klicken Sie über der ersten Seite auf {menuPath} und wählen Sie die Einstellungen für die Konvertierung.',
         },
@@ -499,6 +499,7 @@ export default {
             li4: 'Klicke mit der rechten Maustaste auf ausgewählte Miniaturen für Seiten-Kontextaktionen: davor/danach einfügen, alles auswählen, Auswahl umkehren.',
             li5: 'Ziehe Miniaturen, um Seiten neu zu ordnen.',
             li6: 'Lege externe Dateien zwischen Miniaturen ab, um Seiten direkt in das Dokument einzufügen.',
+            li7: 'Auf dem Desktop teilt „Seiten → Seiten in zwei teilen“ gescannte Doppelseiten im geöffneten PDF in zwei Seiten, und „Seiten → Zwei Seiten zu einer zusammenfügen“ setzt Seitenpaare nebeneinander in ein neues PDF.',
         },
         annotations: {
             heading: 'Annotationen und Notizen',
@@ -507,14 +508,14 @@ export default {
             li2: 'Der Stil-Editor steuert Werkzeugfarbe, Kontur/Füllung, Stärke und Textgröße, wo relevant.',
             li3: 'Haftnotizen können aus ausgewähltem Text erstellt oder an beliebiger Position auf einer Seite platziert werden.',
             li4: 'Die Notizliste unterstützt Filtern, schnellen Fokus, Textkopie und Löschaktionen.',
-            li5: 'Ein Doppelklick auf eine Notiz öffnet ihr Popup-Notizfenster für fokussierte Bearbeitung.',
+            li5: 'Auf dem Desktop steht eine geöffnete Notiz neben der Seite, wächst beim Tippen mit und scrollt mit ihrer Seite; „Notiz löschen“ liegt im Menü der Notiz und lässt sich rückgängig machen. Im Browser öffnet ein Doppelklick ein Popup-Notizfenster.',
         },
         ocrExport: {
             heading: 'OCR und Exporte',
             intro: 'Scans bereinigen, Text erkennen und durchsuchbare PDFs speichern: Das geht im Browser, in der Chrome-Erweiterung und in der Desktop-App.',
             li1: 'Das OCR-Popup unterstützt alle Seiten, aktuelle Seite oder benutzerdefinierte Bereiche.',
             li2: 'Suche Sprachen nach Name oder Code; die Auswahl gruppiert sie in Ausgewählt, Installiert und Zum Herunterladen verfügbar.',
-            li3: 'Du kannst laufende OCR abbrechen und den Fortschritt seitenweise überwachen.',
+            li3: 'Du kannst eine laufende Texterkennung stoppen und den Fortschritt seitenweise verfolgen. Auf dem Desktop bleiben beim Stoppen die bereits fertigen Seiten erhalten.',
             li4: 'Nach Abschluss der OCR ist das Dokument durchsuchbar und bereit für Textexport.',
             li5: '{command} ist im Menü „Datei“, unter „Weitere Werkzeuge“, in „Text prüfen“ und nach Abschluss im OCR-Dialog verfügbar.',
             li6: '{exportImages} und {exportTiff} bieten Auswahl des Seitenumfangs (alle/aktuelle/Bereich/ausgewählte).',
@@ -534,10 +535,10 @@ export default {
                 'Rückgängig, Wiederholen, Ausschneiden, Kopieren, Als Absätze kopieren, Einfügen, Alles auswählen, Suchen / Weitersuchen / Rückwärts suchen',
             menuPages: 'Seiten',
             menuPagesActions:
-                'Seiten löschen, extrahieren, drehen, einfügen, zuschneiden, Seitengrößen angleichen, Seiten nummerieren und Leere Seite einfügen (Desktop)',
+                'Seiten löschen, extrahieren, drehen, einfügen, zuschneiden, Seitengrößen angleichen, Seiten nummerieren sowie Leere Seite einfügen, Seiten in zwei teilen und Zwei Seiten zu einer zusammenfügen (Desktop)',
             menuView: 'Ansicht',
             menuViewActions:
-                'Zoom, Seitenlayout, Seiten von rechts nach links (Desktop), Ansicht drehen, Seitennavigation, Hand-/Textauswahl, Bereich aufnehmen, Seitenleiste, Vollbild, Bereiche teilen und maximieren, Grafiktablett-Modus, Neues Whiteboard',
+                'Zoom, Seitenlayout, Ränder ausblenden (Desktop), Seiten von rechts nach links (Desktop), Ansicht drehen, Seitennavigation, Hand-/Textauswahl, Bereich aufnehmen, Seitenleiste, Vollbild, Bereiche teilen und maximieren, Grafiktablett-Modus, Neues Whiteboard',
             menuAnnotate: 'Kommentieren',
             menuAnnotateActions:
                 'Seitenleiste „Anmerkungen“ (Hervorheben, Unterstreichen, Durchstreichen, Wellenlinie, Text, Zeichnen, Formen), Notiz hinzufügen, Bild aus Datei einfügen, Bild aus Zwischenablage einfügen',
@@ -565,7 +566,7 @@ export default {
             shortcutFind: 'Im Dokument suchen',
             shortcutCycleTabs: 'Tabs durchlaufen',
             contextMenuNote:
-                'Die meisten Bearbeitungs- und Layoutsteuerungen sind sowohl über Menüs als auch über Tab-/Seiten-Kontextmenüs verfügbar.',
+                'Die meisten Bearbeitungs- und Layoutsteuerungen sind sowohl über Menüs als auch über Tab-/Seiten-Kontextmenüs verfügbar. Auf dem Desktop führt Esc pro Druck eine Aktion aus: Es schließt ein offenes Menü, einen Dialog oder eine Notiz, beendet ein Werkzeug oder eine Auswahl oder verlässt den Vollbildmodus.',
             repoNote: 'Fehler und Funktionswünsche findest du im Projekt-Repository.',
         },
         accessibility: {
