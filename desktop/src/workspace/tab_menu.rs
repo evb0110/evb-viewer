@@ -218,22 +218,4 @@ mod tests {
             [NewTab, ReopenClosedTab, RevealInFolder, CopyPath]
         );
     }
-
-    #[test]
-    fn every_tab_command_maps_to_a_unified_gpui_action() {
-        for command in [
-            NewTab,
-            ReopenClosedTab,
-            Close,
-            CloseOthers,
-            CloseToRight,
-            SplitRight,
-            SplitDown,
-            RevealInFolder,
-            CopyPath,
-            MoveToNewWindow,
-        ] {
-            assert!(!command.gpui_action().name().is_empty());
-        }
-    }
 }

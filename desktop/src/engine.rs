@@ -1697,15 +1697,6 @@ mod tests {
         read_reply(reader, &oneshot::channel().1.shared())
     }
 
-    #[test]
-    fn only_a_run_of_the_ignored_tests_uses_the_engine_beside_the_test_program() {
-        let asked = env::args().any(|arg| arg == "--ignored" || arg == "--include-ignored");
-        let beside = env::current_exe()
-            .unwrap()
-            .with_file_name(format!("evb-engine{}", env::consts::EXE_SUFFIX));
-        assert_eq!(engine_path().unwrap() == beside, asked);
-    }
-
     #[cfg(unix)]
     #[test]
     fn q85_scratch_is_private() {

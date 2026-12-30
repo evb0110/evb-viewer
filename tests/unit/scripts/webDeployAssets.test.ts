@@ -1,47 +1,13 @@
 import { copyFile, link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import path, { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import { readStagedBrowserWasmCohorts, stageBrowserWasmCohorts } from '@scripts/stage-browser-wasm.mjs';
 import { getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES } from '@scripts/wasm-artifacts.mjs';
 import { assertRouteShellModulePreloads } from '@scripts/lib/routeShellModulePreloads.mjs';
 
-interface IWebDeployAssetsModule {
-    REQUIRED_WEB_DEPLOY_ASSETS: Array<{ relativePath: string }>;
-    REQUIRED_WEB_OUTPUT_CONTRACTS: string[];
-    REQUIRED_WEB_WASM_ASSETS: Array<{ relativePath: string }>;
-    getExpectedWebDeployOutputRoots: (env?: NodeJS.ProcessEnv) => string[];
-    getNodeServerBootTiming: (platform?: NodeJS.Platform) => {
-        healthDeadlineMs: number;
-        listeningDeadlineMs: number;
-        shutdownTimeoutMs: number;
-    };
-    parseWebDeployAssetOptions: (
-        rawArgs?: string[],
-        env?: NodeJS.ProcessEnv,
-    ) => {
-        desktopOnly: boolean;
-        outputRoots: string[];
-        vercelOutput: boolean;
-    };
-    assertInitialRendererDependencyGraph: (rootPath: string) => Promise<{
-        modulePreloads: string[];
-        staticAssets: string[];
-    }>;
-    collectWebDeployOutputViolations: (rootPath: string) => Promise<string[]>;
-    validateWebDeployAssets: (options?: {
-        env?: NodeJS.ProcessEnv;
-        outputRoots?: string[];
-        projectRoot?: string;
-        sourceRoot?: string;
-    }) => Promise<unknown>;
-    validateVercelStaticOutput: (options?: { projectRoot?: string }) => Promise<void>;
-    validateNodeServerBoot: (options?: { port?: number; projectRoot?: string }) => Promise<void>;
-}
-
-const {
+import {
     REQUIRED_WEB_DEPLOY_ASSETS,
     REQUIRED_WEB_OUTPUT_CONTRACTS,
     REQUIRED_WEB_WASM_ASSETS,
@@ -50,7 +16,7 @@ const {
     parseWebDeployAssetOptions,
     validateVercelStaticOutput,
     validateWebDeployAssets,
-} = (await import(pathToFileURL(resolve(process.cwd(), 'scripts/check-web-deploy-assets.mjs')).href)) as IWebDeployAssetsModule;
+} from '@scripts/check-web-deploy-assets.mjs';
 
 let wasmFixtureRoot: string;
 const wasmMapPath = 'app/platform/browser/browserWasmAssets.generated.json';
@@ -176,43 +142,50 @@ describe('web deploy assets check', () => {
         }
     });
 
-    it('passes without PDF.js assets and enforces all six Rust WASM assets across desktop and hosted outputs', async () => {
-        expect(REQUIRED_WEB_WASM_ASSETS.map(({ relativePath }) => relativePath).sort()).toEqual([
-            'wasm/evb-djvu.wasm',
-            'wasm/evb-engine-threads.wasm',
-            'wasm/evb-engine.wasm',
-            'wasm/evb-pdf-reader.wasm',
-            'wasm/evb-pdf-search.wasm',
-            'wasm/evb-pdf-tile.wasm',
-        ]);
+    it('validates all six WASM modules in the flat and versioned web outputs', async () => {
+        const wasm = [
+            'evb-djvu.wasm',
+            'evb-engine-threads.wasm',
+            'evb-engine.wasm',
+            'evb-pdf-reader.wasm',
+            'evb-pdf-search.wasm',
+            'evb-pdf-tile.wasm',
+        ] as const;
+        const flat = wasm.map((name) => path.join('wasm', name));
+        const cohort = wasm.map(stagedCohortKey).map((key) => path.normalize(key));
         const tempRoot = await createTempProject();
         try {
-            await expect(
-                validateWebDeployAssets({ projectRoot: tempRoot, outputRoots: ['nuxt-output/public', '.vercel/output/static'] }),
-            ).resolves.toBeDefined();
+            const outputRoots = ['nuxt-output/public', '.vercel/output/static'];
+            const { outputResults } = await validateWebDeployAssets({ projectRoot: tempRoot, outputRoots });
+            expect(outputResults.map(({ root }) => root)).toEqual(outputRoots);
+            for (const { root, assets } of outputResults) {
+                const paths = assets
+                    .filter((asset) => asset.path.endsWith('.wasm'))
+                    .map((asset) => path.relative(path.join(tempRoot, root), asset.path));
+                const expected = root === 'nuxt-output/public' ? [...flat, ...cohort] : [...cohort];
+                expect(paths.sort()).toEqual(expected.sort());
+            }
+        } finally {
+            await rm(tempRoot, { recursive: true, force: true });
+        }
+    });
 
-            for (const [outputRoot, relativePath] of [
-                ['nuxt-output/public', 'wasm/evb-pdf-tile.wasm'],
-                ['.vercel/output/static', stagedCohortKey('evb-pdf-tile.wasm')],
-                ['nuxt-output/public', 'wasm/evb-pdf-reader.wasm'],
-                ['.vercel/output/static', stagedCohortKey('evb-pdf-reader.wasm')],
-                ['nuxt-output/public', 'wasm/evb-engine.wasm'],
-                ['.vercel/output/static', stagedCohortKey('evb-engine.wasm')],
-            ] as const) {
-                const target = path.join(tempRoot, outputRoot, relativePath);
-                await rm(target);
-                await expect(validateWebDeployAssets({ projectRoot: tempRoot, outputRoots: [outputRoot] })).rejects.toThrow(
-                    `Missing web build output ${outputRoot} asset: ${relativePath}`,
-                );
-                await copyFile(path.join(wasmFixtureRoot, 'public', relativePath), target);
-            }
+    it.each([
+        { outputRoot: 'nuxt-output/public', wasmPath: () => 'wasm/evb-pdf-tile.wasm' },
+        { outputRoot: '.vercel/output/static', wasmPath: () => stagedCohortKey('evb-pdf-reader.wasm') },
+    ])('rejects a missing WASM module or missing notices in $outputRoot', async ({ outputRoot, wasmPath }) => {
+        const tempRoot = await createTempProject();
+        try {
+            const validate = () => validateWebDeployAssets({ projectRoot: tempRoot, outputRoots: [outputRoot] });
+            const wasmFile = wasmPath();
+            const target = path.join(tempRoot, outputRoot, wasmFile);
+            await rm(target);
+            await expect(validate()).rejects.toThrow(`Missing web build output ${outputRoot} asset: ${wasmFile}`);
+            await link(path.join(wasmFixtureRoot, 'public', wasmFile), target);
+
             const notices = 'licenses/THIRD-PARTY-NOTICES.txt';
-            for (const outputRoot of ['nuxt-output/public', '.vercel/output/static']) {
-                await rm(path.join(tempRoot, outputRoot, notices));
-                await expect(validateWebDeployAssets({ projectRoot: tempRoot, outputRoots: [outputRoot] })).rejects.toThrow(
-                    `Missing web build output ${outputRoot} asset: ${notices}`,
-                );
-            }
+            await rm(path.join(tempRoot, outputRoot, notices));
+            await expect(validate()).rejects.toThrow(`Missing web build output ${outputRoot} asset: ${notices}`);
         } finally {
             await rm(tempRoot, { recursive: true, force: true });
         }
@@ -253,45 +226,25 @@ describe('web deploy assets check', () => {
         }
     });
 
-    it('rejects private maps and staged sources in Vercel output', async () => {
+    it('reports each private map, staged source and credential in Vercel output', async () => {
         const tempRoot = await createTempProject();
         try {
-            await mkdir(path.join(tempRoot, '.vercel/output/static/_nuxt'), { recursive: true });
-            await writeFile(path.join(tempRoot, '.vercel/output/static/_nuxt/app.js.map'), '{}', 'utf8');
-            await mkdir(path.join(tempRoot, '.vercel/output/static/private-sourcemaps/sources'), { recursive: true });
-            await writeFile(path.join(tempRoot, '.vercel/output/static/private-sourcemaps/sources/app.ts'), 'private source', 'utf8');
+            const root = path.join(tempRoot, '.vercel/output/static');
+            const map = path.join('_nuxt', 'app.js.map');
+            const source = path.join('private-sourcemaps', 'sources', 'app.ts');
+            const script = path.join('_nuxt', 'app.js');
+            await mkdir(path.join(root, path.dirname(map)), { recursive: true });
+            await mkdir(path.join(root, path.dirname(source)), { recursive: true });
+            await writeFile(path.join(root, map), '{}');
+            await writeFile(path.join(root, source), 'private source');
+            await writeFile(path.join(root, script), `const token="sntrys_${'a'.repeat(24)}";`);
 
-            await expect(
-                validateWebDeployAssets({
-                    env: { VERCEL: '1' },
-                    projectRoot: tempRoot,
-                }),
-            ).rejects.toThrow('contains forbidden public artifacts');
+            const validation = validateWebDeployAssets({ env: { VERCEL: '1' }, projectRoot: tempRoot });
+            await expect(validation).rejects.toThrow(`${map}: forbidden path`);
+            await expect(validation).rejects.toThrow(`${source}: forbidden path`);
+            await expect(validation).rejects.toThrow(`${script}: remote auth credential`);
         } finally {
-            await rm(tempRoot, {
-                force: true,
-                recursive: true,
-            });
-        }
-    });
-
-    it('rejects auth tokens from Vercel static output', async () => {
-        const tempRoot = await createTempProject();
-        try {
-            await mkdir(path.join(tempRoot, '.vercel/output/static/_nuxt'), { recursive: true });
-            await writeFile(path.join(tempRoot, '.vercel/output/static/_nuxt/app.js'), `const token="sntrys_${'a'.repeat(24)}";`, 'utf8');
-
-            await expect(
-                validateWebDeployAssets({
-                    env: { VERCEL: '1' },
-                    projectRoot: tempRoot,
-                }),
-            ).rejects.toThrow('contains forbidden public artifacts');
-        } finally {
-            await rm(tempRoot, {
-                force: true,
-                recursive: true,
-            });
+            await rm(tempRoot, { recursive: true, force: true });
         }
     });
 

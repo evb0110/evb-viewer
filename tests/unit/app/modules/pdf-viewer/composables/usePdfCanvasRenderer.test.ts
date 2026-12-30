@@ -348,18 +348,18 @@ describe('usePdfCanvasRenderer', () => {
         });
     });
 
-    it.each([false])('bounds the long canvas axis (landscape=%s)', async (landscape) => {
+    it('bounds the long axis of a portrait canvas', async () => {
         const viewport = {
             ...DEFAULT_VIEWPORT,
-            width: landscape ? 36_000 : 180,
-            height: landscape ? 180 : 36_000,
+            width: 180,
+            height: 36_000,
         };
         const { canvas, result } = await renderScenario({
             viewport,
             outputScale: 2,
             rendererOptions: { defaultMaxCanvasPixels: 2 ** 25 },
         });
-        expect([canvas.width, canvas.height]).toEqual(landscape ? [16_384, 82] : [82, 16_384]);
+        expect([canvas.width, canvas.height]).toEqual([82, 16_384]);
         expect(result).toMatchObject({
             requestedPixels: 25_920_000,
             wasClamped: true,

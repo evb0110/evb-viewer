@@ -2848,6 +2848,9 @@ impl Viewer {
     /// The host hands over the pane's size before it renders the view, so the first frame after
     /// a split, a resize or a closed panel is laid out for the size it is drawn at.
     pub(crate) fn set_pane(&mut self, pane: gpui::Size<Pixels>) {
+        if pane != self.pane && self.borrowing_picture() {
+            self.clear_page_turn_hold();
+        }
         self.pane = pane;
     }
 

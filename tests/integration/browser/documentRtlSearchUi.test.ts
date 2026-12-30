@@ -107,284 +107,267 @@ const RTL_SEARCH_PDF_BASE64 =
     'CnicJce5DYAwAATBO/N/EjKZgQBRD23QFAWQQg20Qk5OwGNdspoF8L4GDvChjyFqbcB8l0IWoxSxXKWYdpYS2kNK2TxSRjdJOd0mFT4l21tbsbsA9uefYQE+' +
     'QMUNBwplbmRzdHJlYW0KZW5kb2JqCgpzdGFydHhyZWYKODYwMwolJUVPRg==';
 
-describe.each(['dom'])('ordinary RTL search (%s)', (mode) => {
+describe('ordinary RTL search (dom)', () => {
     let page: Page;
-    // Both regex modes use the same unchanged two-page PDF and text layer.
-    // Every query is cleared before the next, including between these cases.
 
     afterAll(async () => {
         await page?.context().close();
     });
 
-    it.each([false])(
-        `ordinary RTL search uses logical text and glyph ranges (${mode}, regex=%s)`,
-        async (regex) => {
-            const out = resolve('.devkit/core4-r7/app', process.env.PROOF_REVISION ?? 'head', `${mode}-${regex}`);
-            mkdirSync(out, { recursive: true });
-            const bytes = Buffer.from(RTL_SEARCH_PDF_BASE64, 'base64');
-            writeFileSync(resolve(out, 'fixture.pdf'), bytes);
-            const observations: unknown[] = [];
-            try {
-                if (!page) {
-                    page = await lifecycle.browser.newPage({
-                        viewport: {
-                            width: 1280,
-                            height: 900,
+    it('ordinary RTL search uses logical text and glyph ranges (dom, regex=false)', async () => {
+        const out = resolve('.devkit/core4-r7/app', process.env.PROOF_REVISION ?? 'head', 'dom-false');
+        mkdirSync(out, { recursive: true });
+        const bytes = Buffer.from(RTL_SEARCH_PDF_BASE64, 'base64');
+        writeFileSync(resolve(out, 'fixture.pdf'), bytes);
+        const observations: unknown[] = [];
+        try {
+            page = await lifecycle.browser.newPage({
+                viewport: {
+                    width: 1280,
+                    height: 900,
+                },
+            });
+            // Advance product timers without replacing search or render work.
+            await page.clock.install();
+            await page.addInitScript(() => {
+                Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
+                window.localStorage.setItem('pdfHighlightMode', 'dom');
+                window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
+            });
+            await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
+            await waitForOpenFileReady(page);
+            keepFileChooserInterceptionEnabled(page);
+            const chooser = page.waitForEvent('filechooser');
+            await page
+                .getByRole('button', {
+                    name: 'Open File',
+                    exact: true,
+                })
+                .first()
+                .click();
+            await (
+                await chooser
+            ).setFiles({
+                name: 'rtl-search.pdf',
+                mimeType: 'application/pdf',
+                buffer: bytes,
+            });
+            await page.waitForFunction(
+                () =>
+                    document.querySelector('.page_container[data-page="1"] .text-layer')?.getAttribute('data-pdf-text-layer-ready') ===
+                    'true',
+                undefined,
+                { timeout: 30000 },
+            );
+            if (
+                !(await page
+                    .getByRole('tab', {
+                        name: 'Search',
+                        exact: true,
+                    })
+                    .isVisible())
+            ) {
+                await page
+                    .getByRole('button', {
+                        name: 'Toggle Sidebar',
+                        exact: true,
+                    })
+                    .click();
+            }
+            await page
+                .getByRole('tab', {
+                    name: 'Search',
+                    exact: true,
+                })
+                .click();
+            const input = page.locator('.document-search-bar input:visible').first();
+            const current = () =>
+                page.evaluate(() => {
+                    const ranges = [...document.querySelectorAll('.pdf-search-highlight--current')].map((element) => {
+                        const range = document.createRange();
+                        range.selectNodeContents(element);
+                        return range;
+                    });
+                    return ranges.map((range) => {
+                        const layer = range.startContainer.parentElement?.closest('.text-layer');
+                        const run = [...(layer?.children ?? [])].find((child) => child.contains(range.startContainer));
+                        const ink = document.createRange();
+                        if (run) {
+                            ink.selectNodeContents(run);
+                        }
+                        return {
+                            text: range.toString(),
+                            offset: (() => {
+                                const prefix = document.createRange();
+                                if (layer) {
+                                    prefix.setStart(layer, 0);
+                                }
+                                prefix.setEnd(range.startContainer, range.startOffset);
+                                return prefix.toString().length;
+                            })(),
+                            sourceText: layer?.textContent ?? '',
+                            page: Number(layer?.closest<HTMLElement>('.page_container')?.dataset.page),
+                            ink: ink.getBoundingClientRect().toJSON(),
+                            rects: [...range.getClientRects()].map((rect) => rect.toJSON()),
+                        };
+                    });
+                });
+            const cases: Array<{
+                query: string;
+                text: string;
+                lastText?: string;
+                count: number;
+            }> = [
+                {
+                    query: 'שלום',
+                    text: 'שלום',
+                    lastText: 'שָׁל֑וֹם',
+                    count: 4,
+                },
+                {
+                    query: 'של',
+                    text: 'של',
+                    lastText: 'שָׁל֑',
+                    count: 4,
+                },
+                {
+                    query: 'السلام',
+                    text: 'السلام',
+                    lastText: 'السَّلَام',
+                    count: 4,
+                },
+                {
+                    query: 'ܫܠܡܐ',
+                    text: 'ܫܠܡܐ',
+                    lastText: 'ܫܠܵܡܵܐ',
+                    count: 4,
+                },
+                {
+                    query: 'office',
+                    text: 'oﬃce',
+                    count: 4,
+                },
+                {
+                    query: 'abc',
+                    text: 'abc',
+                    count: 2,
+                },
+                {
+                    query: '123',
+                    text: '123',
+                    count: 4,
+                },
+                {
+                    query: 'עולם123עולם',
+                    text: 'עולם123עולם',
+                    count: 2,
+                },
+                {
+                    query: '123 עולם abc',
+                    text: '123 עולם abc',
+                    count: 2,
+                },
+                {
+                    query: 'שָׁל֑וֹם',
+                    text: 'שָׁל֑וֹם',
+                    count: 2,
+                },
+                {
+                    query: 'السَّلَام',
+                    text: 'السَّلَام',
+                    count: 2,
+                },
+                {
+                    query: 'ܫܠܵܡܵܐ',
+                    text: 'ܫܠܵܡܵܐ',
+                    count: 2,
+                },
+            ];
+            for (const testCase of cases) {
+                await input.fill('');
+                await input.press('Enter');
+                await expect.poll(() => page.locator('.document-search-results').innerText()).toContain('Enter a search term');
+                await input.fill(testCase.query);
+                await input.press('Enter');
+                await page.clock.fastForward(300);
+                await expect
+                    .poll(
+                        async () => {
+                            const body = await page.locator('.document-search-results').innerText();
+                            return body.includes('No results found') || body.includes('results for');
                         },
-                    });
-                    // Advance product timers without replacing search or render work.
-                    await page.clock.install();
-                    await page.addInitScript((highlightMode) => {
-                        Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
-                        window.localStorage.setItem('pdfHighlightMode', highlightMode);
-                        window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
-                    }, mode);
-                    await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
-                    await waitForOpenFileReady(page);
-                    keepFileChooserInterceptionEnabled(page);
-                    const chooser = page.waitForEvent('filechooser');
-                    await page
-                        .getByRole('button', {
-                            name: 'Open File',
-                            exact: true,
-                        })
-                        .first()
-                        .click();
-                    await (
-                        await chooser
-                    ).setFiles({
-                        name: 'rtl-search.pdf',
-                        mimeType: 'application/pdf',
-                        buffer: bytes,
-                    });
-                    await page.waitForFunction(
-                        () =>
-                            document
-                                .querySelector('.page_container[data-page="1"] .text-layer')
-                                ?.getAttribute('data-pdf-text-layer-ready') === 'true',
-                        undefined,
                         { timeout: 30000 },
-                    );
-                    if (
-                        !(await page
-                            .getByRole('tab', {
-                                name: 'Search',
-                                exact: true,
-                            })
-                            .isVisible())
-                    ) {
-                        await page
-                            .getByRole('button', {
-                                name: 'Toggle Sidebar',
-                                exact: true,
-                            })
-                            .click();
-                    }
-                    await page
-                        .getByRole('tab', {
-                            name: 'Search',
-                            exact: true,
-                        })
-                        .click();
+                    )
+                    .toBe(true);
+                await expect.poll(() => page.locator('.document-search-results-header-spinner:visible').count()).toBe(0);
+                const count = await page.locator('.document-search-result:visible').count();
+                observations.push({
+                    query: testCase.query,
+                    count,
+                });
+                writeFileSync(resolve(out, 'outcomes.json'), JSON.stringify(observations, null, 2));
+                expect.soft(count).toBe(testCase.count);
+                if (count !== testCase.count) {
+                    continue;
                 }
-                if (regex) {
-                    await page.locator('.document-search-bar button').filter({ hasText: '.*' }).click();
-                }
-                const input = page.locator('.document-search-bar input:visible').first();
-                const current = () =>
-                    page.evaluate((highlightMode) => {
-                        const ranges =
-                            highlightMode === 'css'
-                                ? [...(CSS.highlights.get('pdf-search-current-match') ?? [])].filter(
-                                      (range): range is Range => range instanceof Range,
-                                  )
-                                : [...document.querySelectorAll('.pdf-search-highlight--current')].map((element) => {
-                                      const range = document.createRange();
-                                      range.selectNodeContents(element);
-                                      return range;
-                                  });
-                        return ranges.map((range) => {
-                            const layer = range.startContainer.parentElement?.closest('.text-layer');
-                            const run = [...(layer?.children ?? [])].find((child) => child.contains(range.startContainer));
-                            const ink = document.createRange();
-                            if (run) {
-                                ink.selectNodeContents(run);
-                            }
-                            return {
-                                text: range.toString(),
-                                offset: (() => {
-                                    const prefix = document.createRange();
-                                    if (layer) {
-                                        prefix.setStart(layer, 0);
-                                    }
-                                    prefix.setEnd(range.startContainer, range.startOffset);
-                                    return prefix.toString().length;
-                                })(),
-                                sourceText: layer?.textContent ?? '',
-                                page: Number(layer?.closest<HTMLElement>('.page_container')?.dataset.page),
-                                ink: ink.getBoundingClientRect().toJSON(),
-                                rects: [...range.getClientRects()].map((rect) => rect.toJSON()),
-                            };
-                        });
-                    }, mode);
-                const cases: Array<{
-                    query: string;
-                    text: string;
-                    lastText?: string;
-                    count: number;
-                }> = [
-                    {
-                        query: 'שלום',
-                        text: 'שלום',
-                        lastText: regex ? 'שלום' : 'שָׁל֑וֹם',
-                        count: regex ? 2 : 4,
-                    },
-                    {
-                        query: 'של',
-                        text: 'של',
-                        lastText: regex ? 'של' : 'שָׁל֑',
-                        count: regex ? 2 : 4,
-                    },
-                    {
-                        query: 'السلام',
-                        text: 'السلام',
-                        lastText: regex ? 'السلام' : 'السَّلَام',
-                        count: regex ? 2 : 4,
-                    },
-                    {
-                        query: 'ܫܠܡܐ',
-                        text: 'ܫܠܡܐ',
-                        lastText: regex ? 'ܫܠܡܐ' : 'ܫܠܵܡܵܐ',
-                        count: regex ? 2 : 4,
-                    },
-                    {
-                        query: 'office',
-                        text: 'oﬃce',
-                        count: 4,
-                    },
-                    {
-                        query: 'abc',
-                        text: 'abc',
-                        count: 2,
-                    },
-                    {
-                        query: '123',
-                        text: '123',
-                        count: 4,
-                    },
-                    {
-                        query: 'עולם123עולם',
-                        text: 'עולם123עולם',
-                        count: 2,
-                    },
-                    {
-                        query: '123 עולם abc',
-                        text: '123 עולם abc',
-                        count: 2,
-                    },
-                    {
-                        query: 'שָׁל֑וֹם',
-                        text: 'שָׁל֑וֹם',
-                        count: 2,
-                    },
-                    {
-                        query: 'السَّلَام',
-                        text: 'السَّلَام',
-                        count: 2,
-                    },
-                    {
-                        query: 'ܫܠܵܡܵܐ',
-                        text: 'ܫܠܵܡܵܐ',
-                        count: 2,
-                    },
-                ];
-                for (const testCase of cases) {
-                    await input.fill('');
-                    await input.press('Enter');
-                    await expect.poll(() => page.locator('.document-search-results').innerText()).toContain('Enter a search term');
-                    await input.fill(testCase.query);
-                    await input.press('Enter');
-                    await page.clock.fastForward(300);
+                for (const index of [0, testCase.count - 1]) {
+                    const expectedPage = index === 0 ? 1 : 2;
+                    const expectedText = index === 0 ? testCase.text : (testCase.lastText ?? testCase.text);
+                    await page.locator('.document-search-result:visible').nth(index).click();
                     await expect
                         .poll(
                             async () => {
-                                const body = await page.locator('.document-search-results').innerText();
-                                return body.includes('No results found') || body.includes('results for');
+                                const ranges = await current();
+                                return {
+                                    pages: [...new Set(ranges.map((range) => range.page))],
+                                    text: ranges.map((range) => range.text).join(''),
+                                };
                             },
-                            { timeout: 30000 },
+                            { timeout: 10000 },
                         )
-                        .toBe(true);
-                    await expect.poll(() => page.locator('.document-search-results-header-spinner:visible').count()).toBe(0);
-                    const count = await page.locator('.document-search-result:visible').count();
+                        .toEqual({
+                            pages: [expectedPage],
+                            text: expectedText,
+                        });
+                    // The monitor still requires unchanged geometry and rendered
+                    // pages; only its 500 ms no-input interval uses virtual time.
+                    await page.clock.fastForward(600);
+                    await page.evaluate(async () => {
+                        const monitor = Reflect.get(window, '__evbViewerInvariants') as {
+                            waitForSettled: (options: { timeoutMs: number }) => Promise<{
+                                settled: boolean;
+                                reason?: string;
+                            }>;
+                        };
+                        const outcome = await monitor.waitForSettled({ timeoutMs: 10000 });
+                        if (!outcome.settled) {
+                            throw new Error(outcome.reason ?? 'Viewer did not settle');
+                        }
+                    });
+                    const paint = await current();
+                    expect([...new Set(paint.map((range) => range.page))]).toEqual([expectedPage]);
+                    expect(paint[0]?.offset).toBe(
+                        index === 0 ? paint[0]?.sourceText.indexOf(expectedText) : paint[0]?.sourceText.lastIndexOf(expectedText),
+                    );
+                    expect(
+                        paint.every(
+                            (range) =>
+                                range.rects.some((rect) => rect.width > 0 && rect.height > 0) &&
+                                range.rects.every((rect) => rect.left >= range.ink.left - 1 && rect.right <= range.ink.right + 1),
+                        ),
+                    ).toBe(true);
                     observations.push({
                         query: testCase.query,
-                        count,
+                        index,
+                        paint,
                     });
-                    writeFileSync(resolve(out, 'outcomes.json'), JSON.stringify(observations, null, 2));
-                    expect.soft(count).toBe(testCase.count);
-                    if (count !== testCase.count) {
-                        continue;
-                    }
-                    for (const index of [0, testCase.count - 1]) {
-                        const expectedPage = index === 0 ? 1 : 2;
-                        const expectedText = index === 0 ? testCase.text : (testCase.lastText ?? testCase.text);
-                        await page.locator('.document-search-result:visible').nth(index).click();
-                        await expect
-                            .poll(
-                                async () => {
-                                    const ranges = await current();
-                                    return {
-                                        pages: [...new Set(ranges.map((range) => range.page))],
-                                        text: ranges.map((range) => range.text).join(''),
-                                    };
-                                },
-                                { timeout: 10000 },
-                            )
-                            .toEqual({
-                                pages: [expectedPage],
-                                text: expectedText,
-                            });
-                        // The monitor still requires unchanged geometry and rendered
-                        // pages; only its 500 ms no-input interval uses virtual time.
-                        await page.clock.fastForward(600);
-                        await page.evaluate(async () => {
-                            const monitor = Reflect.get(window, '__evbViewerInvariants') as {
-                                waitForSettled: (options: { timeoutMs: number }) => Promise<{
-                                    settled: boolean;
-                                    reason?: string;
-                                }>;
-                            };
-                            const outcome = await monitor.waitForSettled({ timeoutMs: 10000 });
-                            if (!outcome.settled) {
-                                throw new Error(outcome.reason ?? 'Viewer did not settle');
-                            }
-                        });
-                        const paint = await current();
-                        expect([...new Set(paint.map((range) => range.page))]).toEqual([expectedPage]);
-                        expect(paint[0]?.offset).toBe(
-                            index === 0 ? paint[0]?.sourceText.indexOf(expectedText) : paint[0]?.sourceText.lastIndexOf(expectedText),
-                        );
-                        expect(
-                            paint.every(
-                                (range) =>
-                                    range.rects.some((rect) => rect.width > 0 && rect.height > 0) &&
-                                    range.rects.every((rect) => rect.left >= range.ink.left - 1 && rect.right <= range.ink.right + 1),
-                            ),
-                        ).toBe(true);
-                        observations.push({
-                            query: testCase.query,
-                            index,
-                            paint,
-                        });
-                    }
                 }
-            } finally {
-                writeFileSync(resolve(out, 'outcomes.json'), JSON.stringify(observations, null, 2));
-                await page.screenshot({ path: resolve(out, 'final.png') }).catch(() => {});
             }
-        },
-        180000,
-    );
+        } finally {
+            writeFileSync(resolve(out, 'outcomes.json'), JSON.stringify(observations, null, 2));
+            await page.screenshot({ path: resolve(out, 'final.png') }).catch(() => {});
+        }
+    }, 180000);
 });
 
 // I1 and R2: OCR search responds with the recognized word, then navigates to

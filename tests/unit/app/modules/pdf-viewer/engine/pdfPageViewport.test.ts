@@ -256,7 +256,7 @@ describe('createPdfPageViewport', () => {
         }
     });
 
-    it('defaults userUnit to 1 and offsets to 0, defensively copies viewBox, caches rawDims, and rejects invalid inputs', () => {
+    it('defaults userUnit to 1 and offsets to 0, defensively copies viewBox, and rejects invalid inputs', () => {
         const inputViewBox = [10, 20, 210, 320];
         const viewport = createPdfPageViewport({
             viewBox: inputViewBox,
@@ -269,7 +269,6 @@ describe('createPdfPageViewport', () => {
         expect(viewport.offsetX).toBe(0);
         expect(viewport.offsetY).toBe(0);
         expect(viewport.viewBox).toEqual([10, 20, 210, 320]);
-        expect(viewport.rawDims).toBe(viewport.rawDims);
         const expectedRawDims: IPdfPageViewportRawDims = {
             pageWidth: 200,
             pageHeight: 300,

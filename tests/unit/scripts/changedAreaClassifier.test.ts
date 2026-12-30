@@ -341,7 +341,7 @@ const lanesTable = (await import(pathToFileURL(lanesTablePath).href)) as {
     };
 };
 const BASE_JOBS = ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'unit_wasm', 'build_wasm'];
-const BROWSER_AND_ELECTRON_JOBS = [...BASE_JOBS, 'strict_build', 'browser_integration'];
+const BROWSER_JOBS = [...BASE_JOBS, 'strict_build', 'browser_integration'];
 const PRODUCT_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement', 'browser_integration'];
 const DESKTOP_PRODUCT_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement'];
 const NATIVE_AND_ARTIFACT_JOBS = [...PRODUCT_JOBS, 'scan_cleanup_oracles'];
@@ -454,7 +454,7 @@ describe('changed-area classifier', () => {
 
         const mixed = classifyChangedFiles(['desktop/src/main.rs', 'app/app.vue'], pr);
         expect(mixed.desktopOnly).toBeUndefined();
-        expect(mixed.selected).toEqual([...BROWSER_AND_ELECTRON_JOBS.toSpliced(BASE_JOBS.length, 0, 'desktop_native')]);
+        expect(mixed.selected).toEqual([...BROWSER_JOBS.toSpliced(BASE_JOBS.length, 0, 'desktop_native')]);
         expect(classifyChangedFiles(['app/app.vue'], pr).selected).not.toContain('desktop_native');
 
         // desktop/ Cargo files share no graph with native/, so they keep scoped Rust tests.
@@ -483,7 +483,7 @@ describe('changed-area classifier', () => {
 
     it('selects browser integration for app changes', () => {
         const selection = classifyChangedFiles(['app/app.vue'], COMPLETE_PR);
-        expect(selection.selected).toEqual(BROWSER_AND_ELECTRON_JOBS);
+        expect(selection.selected).toEqual(BROWSER_JOBS);
     });
 
     it('selects rust, product jobs, and scan_cleanup_oracles for native, contract, and embedded-font paths', () => {
@@ -602,7 +602,7 @@ describe('changed-area classifier', () => {
         const extraBrowserSpec = 'tests/integration/browser/browserStorePortAcceptance.test.ts';
         const files = [OPTIMIZE_PREVIEW, extraBrowserSpec];
         const expected = {
-            selected: BROWSER_AND_ELECTRON_JOBS,
+            selected: BROWSER_JOBS,
             browser_specs: [extraBrowserSpec, OPTIMIZE_BROWSER_SPEC],
         };
         expect(classifyChangedFiles(files, COMPLETE_PR)).toMatchObject(expected);
@@ -1186,8 +1186,6 @@ describe('changed-area classifier', () => {
             expect(jobs.unit_wasm?.needs).toEqual(['changed_areas', 'build_wasm', 'build_native_linux']);
             expect(jobs.unit?.steps.some(({ name }) => name === 'Typecheck')).toBe(false);
             expect(jobs.unit_app?.steps.some(({ name }) => name === 'Install unit-test image dependency')).toBe(false);
-            expect(jobs.unit_app?.steps.some(({ name }) => name === 'Build Electron bundle')).toBe(false);
-            expect(jobs.electron_e2e).toBeUndefined();
             expect(jobs.native_pdf_integration?.needs).toEqual(['changed_areas', 'build_native_linux']);
             expect(jobs.windows_atomic_pdf_replacement?.needs).toBe('changed_areas');
             expect(jobs.browser_integration_esbuild?.needs).toEqual(['changed_areas', 'build_wasm']);
@@ -1336,6 +1334,7 @@ describe('changed-area classifier', () => {
                 'scan-cleanup-lib',
                 'scan-cleanup-suite',
                 'pdf-page-ops',
+                'scan-job',
                 'engine',
                 'other',
             ]);
@@ -1354,11 +1353,23 @@ describe('changed-area classifier', () => {
                 targets: 'suite-bins',
                 save_cache: false,
             });
+            expect(fullShards.find(({ shard }) => shard === 'scan-job')).toMatchObject({
+                crates: ['evb-scan-job'],
+                needs_pdf_tools: true,
+                needs_tessdata: false,
+                save_cache: false,
+            });
+            expect(fullShards.find(({ shard }) => shard === 'engine')).toMatchObject({
+                crates: ['evb-engine'],
+                needs_pdf_tools: true,
+                needs_tessdata: true,
+                save_cache: false,
+            });
             expect(expandRustShardMatrix(true, ['evb-pdf-search'])).toMatchObject([
                 { shard: 'other', crates: ['evb-pdf-search'], exclude: [], workspace_checks: true },
             ]);
             expect(expandRustShardMatrix(true, ['evb-scan-job', 'evb-pdf-search'])).toMatchObject([
-                { shard: 'engine', crates: ['evb-scan-job'], workspace_checks: true },
+                { shard: 'scan-job', crates: ['evb-scan-job'], workspace_checks: true },
                 { shard: 'other', crates: ['evb-pdf-search'], workspace_checks: false },
             ]);
             expect(expandRustShardMatrix(true, ['evb-engine'])).toMatchObject([
@@ -1473,7 +1484,7 @@ describe('changed-area classifier', () => {
             expect(freezeGuardStep?.run).toContain('git diff --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}" -- .github/');
             expect(freezeGuardStep?.run).toContain('node scripts/release/live-release-freeze.mjs');
             expect(String(jobs.changed_areas?.steps[0]?.with?.['sparse-checkout'] ?? '')).toContain('!/app/');
-            expect(String(jobs.gates_ok?.steps[0]?.with?.['sparse-checkout'] ?? '')).not.toMatch(/(?:^|\n)\s*(?:app|electron|landing)\b/u);
+            expect(String(jobs.gates_ok?.steps[0]?.with?.['sparse-checkout'] ?? '')).not.toMatch(/(?:^|\n)\s*(?:app|landing)\b/u);
 
             // 2. No PR cache thrash: forbid unscoped actions/cache@ and require main-only guards on every cache save.
             const actionFiles = [
@@ -1814,7 +1825,6 @@ describe('changed-area classifier', () => {
             };
             expect(ciWorkflow.concurrency.group).toContain('github.ref');
             expect(ciWorkflow.concurrency.group).toContain('github.sha');
-            expect(ciWorkflow.concurrency.group).not.toContain("github.event_name == 'pull_request' && github.ref || github.run_id");
             expect(ciWorkflow.concurrency['cancel-in-progress']).toBe("${{ github.event_name == 'pull_request' }}");
             const bpWorkflow = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/platform-breakpoint.yml'), 'utf8')) as {
                 concurrency: { group: string; 'cancel-in-progress': boolean };
@@ -1835,11 +1845,6 @@ describe('changed-area classifier', () => {
             const nightly = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci-nightly.yml'), 'utf8')) as {
                 jobs: Record<string, { needs?: string | string[]; steps?: { run?: string; with?: Record<string, string> }[] }>;
             };
-            expect(nightly.jobs.nightly_browser_wasm).toBeUndefined();
-            expect(nightly.jobs.nightly_electron_e2e_search_match_scroll).toBeUndefined();
-            expect(nightly.jobs.electron_e2e_macos_build).toBeUndefined();
-            expect(nightly.jobs.nightly_electron_e2e_macos).toBeUndefined();
-            expect(nightly.jobs.nightly_electron_e2e_macos_extended).toBeUndefined();
             expect(nightly.jobs.nightly_desktop_native_release).toBeDefined();
             expect(nightly.jobs.report?.needs).toContain('nightly_desktop_native_release');
             // Android runs once a day, in the daily full ci.yml run.
@@ -1977,7 +1982,6 @@ describe('changed-area classifier', () => {
             expect(reverifyStep.run).toContain('--wasm-attempt "$REUSED_WASM_ATTEMPT"');
             const writeReceiptStep = gate.steps.find(({ name }) => name === 'Write exact-head CI receipt')!;
             expect(writeReceiptStep.run).toContain('scripts/ci/exact-head-receipt.mjs --write');
-            expect(writeReceiptStep.run).toContain("--lanes-json '[]'");
             expect(writeReceiptStep.run).toContain('--browser-specs-json "$BROWSER_SPECS_JSON"');
             const classifyStep = jobs.changed_areas!.steps.find(({ id }) => id === 'classify')!;
             expect(classifyStep.run).toContain('scripts/ci/push-diff-base.sh');
@@ -2076,7 +2080,7 @@ describe('changed-area classifier', () => {
             { key: 'selected', value: '[' },
             { key: 'selected', value: '{}' },
             { key: 'selected', value: '[]' },
-            { key: 'selected', value: JSON.stringify([...BROWSER_AND_ELECTRON_JOBS, 'unknown_job']) },
+            { key: 'selected', value: JSON.stringify([...BROWSER_JOBS, 'unknown_job']) },
             { key: 'selected', value: JSON.stringify([...BASE_JOBS, 'scan_cleanup_oracles']) },
             { key: 'browser_specs', value: undefined },
             { key: 'browser_specs', value: '[]' },
@@ -2117,7 +2121,7 @@ describe('changed-area classifier', () => {
                 });
                 expect(classified.status, classified.stderr).toBe(0);
                 expect(JSON.parse(classified.stdout)).toMatchObject({
-                    selected: BROWSER_AND_ELECTRON_JOBS,
+                    selected: BROWSER_JOBS,
                     browser_specs: [OPTIMIZE_BROWSER_SPEC],
                 });
                 const needs = makeNeeds([OPTIMIZE_PREVIEW]);
@@ -2540,7 +2544,7 @@ describe('changed-area classifier', () => {
             const combinedPr = classifyChangedFiles(['desktop/src/viewer.rs', 'native/pdf-page-ops/src/incremental.rs'], prFocus);
             expect(combinedPr.selected).toEqual(['publication_policy', 'rust', 'desktop_native']);
 
-            // Mixed native/** + touched TS script runs lint/typecheck/unit + rust without dragging in Android/web/Electron.
+            // Mixed native/** + touched TS script runs lint/typecheck/unit + rust without dragging in Android or web.
             const mixedNativeTs = classifyChangedFiles(['native/scan-job/src/lib.rs', 'scripts/verify.mjs'], prFocus);
             expect(mixedNativeTs.selected).toEqual(
                 expect.arrayContaining(['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'rust']),
@@ -2657,11 +2661,9 @@ describe('changed-area classifier', () => {
                 ),
             ).toThrow(/Incomplete changed-area job selection/u);
 
-            // Declarative lane table in scripts/ci/lanes.ts is the single policy switch (no duplicated env var in ci.yml).
             expect(lanesTable.CI_POLICY_MODE).toBe('desktop-focus');
             const ciWorkflow = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8')) as {
                 on: { schedule?: Array<{ cron: string }> };
-                env: Record<string, string>;
                 jobs: Record<
                     string,
                     {
@@ -2673,7 +2675,6 @@ describe('changed-area classifier', () => {
                     }
                 >;
             };
-            expect(ciWorkflow.env.DESKTOP_FOCUS).toBeUndefined();
             expect(ciWorkflow.on.schedule?.length ?? 0).toBeGreaterThanOrEqual(1);
             expect(ciWorkflow.jobs.changed_areas?.outputs?.desktop_focus).toBe('${{ steps.classify.outputs.desktop_focus }}');
             expect(ciWorkflow.jobs.notify_scheduled_failure?.if).toContain("github.event_name == 'schedule'");

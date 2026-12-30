@@ -544,11 +544,8 @@ describe('release policy', () => {
             draft_next: next,
             native_release: nativeRelease,
         } = workflow.jobs;
-        expect(workflow.jobs).not.toHaveProperty('package');
-        expect(workflow.jobs).not.toHaveProperty('finalize_next');
         expect(native.permissions).toEqual({ contents: 'read' });
         expect(native.environment).toEqual("${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}");
-        expect(workflow.jobs).not.toHaveProperty('prepare_predecessor');
         expect(native.needs).toEqual(['gate']);
         expect(native.if).toContain("!cancelled() && needs.gate.result == 'success'");
         expect(native.if).toContain("!inputs.publish_next && needs.gate.outputs.drill == 'true'");
@@ -716,7 +713,6 @@ describe('release policy', () => {
         }
         expect(finalize.needs).toContain('desktop_packages');
         expect(finalize.needs).not.toContain('package_native');
-        expect(finalize.needs).not.toContain('package');
         expect(finalize.steps.find((step) => step.name === 'Download package matrix')?.with?.['artifact-ids']).toBe(
             '${{ needs.desktop_packages.outputs.ids }},${{ needs.package_android.outputs.artifact_id }}',
         );
@@ -725,7 +721,6 @@ describe('release policy', () => {
         expect(resolve?.env?.NATIVE_DRILL).toBe('${{ inputs.native_drill }}');
         expect(resolve?.env?.PUBLISH_NEXT).toBe('${{ inputs.publish_next }}');
         expect(resolve?.run).toContain('node scripts/release/cut-next.mjs --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"');
-        expect(resolve?.env?.NIGHTLY_DESKTOP).toBeUndefined();
         const root = mkdtempSync(join(tmpdir(), 'native-gate-'));
         onTestFinished(() => rmSync(root, { recursive: true, force: true }));
         const output = join(root, 'output');

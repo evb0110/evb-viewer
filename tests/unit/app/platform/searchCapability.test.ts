@@ -1077,21 +1077,17 @@ describe('createBrowserSearchCapability', () => {
         expect(truncatedProgress).not.toContain(true);
     });
 
-    it.each(['cold'])('cancels %s browser page extraction without publishing partial results', async (mode) => {
+    it('cancels cold browser page extraction without publishing partial results', async () => {
         browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
-        let firstPageRead = false;
-        let holdPageRead = false;
-        let releaseFirstPageRead: () => void = () => {};
-        const firstPageReadGate = new Promise<void>((resolve) => {
-            releaseFirstPageRead = resolve;
-        });
+        const firstPageRead = Promise.withResolvers<void>();
+        const releaseFirstPage = Promise.withResolvers<void>();
         const getPage = vi.fn(async (pageNumber: number) => ({
             view: searchPageView,
             getTextContent: vi.fn(async () => {
-                if (holdPageRead && pageNumber === 1) {
-                    firstPageRead = true;
-                    await firstPageReadGate;
+                if (pageNumber === 1) {
+                    firstPageRead.resolve();
+                    await releaseFirstPage.promise;
                 }
                 return makeTextContent(`page ${pageNumber} foo`);
             }),
@@ -1105,17 +1101,11 @@ describe('createBrowserSearchCapability', () => {
 
         const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
         const { capability } = createBrowserSearchCapability();
-        if (mode === 'cached') {
-            await capability.warmIndex('/tmp/test.pdf');
-        }
-        holdPageRead = true;
         const runPromise = capability.run('/tmp/test.pdf', 'foo', { requestId: requireRequestId('cancel-me') });
 
-        await vi.waitFor(() => {
-            expect(firstPageRead).toBe(true);
-        });
+        await firstPageRead.promise;
         await capability.cancel(requireRequestId('cancel-me'));
-        releaseFirstPageRead();
+        releaseFirstPage.resolve();
 
         await expect(runPromise).resolves.toEqual({
             results: [],

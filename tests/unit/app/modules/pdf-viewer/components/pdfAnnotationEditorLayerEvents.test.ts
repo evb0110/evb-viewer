@@ -161,12 +161,7 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
         expect(nextEditor?.closest('[data-annotation-id]')?.getAttribute('data-annotation-id')).not.toBe(first.identity.id);
     });
 
-    it.each([
-        {
-            failure: new Error('Native appearance unavailable'),
-            newerInput: true,
-        },
-    ])('retains visible draft when cancellation painting fails with newer input=$newerInput', async ({ failure, newerInput }) => {
+    it('keeps newer input visible when cancellation painting fails', async () => {
         const annotationApplication = shallowRef(new AnnotationApplication('cancel-failure'));
         const scope = effectScope();
         const publication = Promise.withResolvers<undefined>();
@@ -206,17 +201,15 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
         editor.textContent = 'Unaccepted draft';
         editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
         expect(surface.cancelActiveInteraction()).toBe(true);
-        if (newerInput) {
-            editor.textContent = 'Newer input';
-            editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
-        }
-        publication.reject(failure);
+        editor.textContent = 'Newer input';
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        publication.reject(new Error('Native appearance unavailable'));
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
         expect(surface.editingId.value).toBe(box.identity.id);
         expect(annotationApplication.value.store.get(box.identity.id)?.kind).toBe('text-box');
         expect(surface.getEntitiesForPage(0)[0]).toMatchObject({ text: 'Original' });
         expect(host.querySelector('[contenteditable="true"]')).toBe(editor);
-        expect(editor.textContent).toBe(newerInput ? 'Newer input' : 'Unaccepted draft');
+        expect(editor.textContent).toBe('Newer input');
         expect(host.querySelector<HTMLElement>('.pdf-annotation-editor-text-box')!.style.color).not.toBe('transparent');
         expect(surface.getTextBoxDraftText(box.identity.id)).toBe(editor.textContent);
     });

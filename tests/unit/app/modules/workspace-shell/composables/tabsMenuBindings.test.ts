@@ -218,7 +218,7 @@ describe('registerTabsMenuBindings', () => {
 
 const shell = vi.hoisted(() => ({ showItemInFolder: vi.fn() }));
 const platform = createElectronPlatformApiFixture({ documentWindow: shell });
-vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platform, hasElectronAPI: () => true }));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platform, hasElectronAPI: () => false }));
 afterEach(() => {
     vi.unstubAllGlobals();
 });
@@ -289,15 +289,13 @@ describe('#1608 tab shell action feedback', () => {
         }
     });
 
-    it('blocks cross-pane and cross-window moves for busy Start tabs while keeping idle moves and explicit close working', async () => {
+    it('allows a busy Start tab to close and moves it between panes once idle', async () => {
         vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
         const busyTabIds = ref(new Set<string>(['tab-combine']));
         const paneLeft = { paneId: 'pane-left', tabIds: ['tab-combine'], activeTabId: 'tab-combine' };
         const paneRight = { paneId: 'pane-right', tabIds: ['tab-doc'], activeTabId: 'tab-doc' };
         const panes = ref([paneLeft, paneRight]);
         const moveTabToPane = vi.fn(() => true);
-        const moveTabToNewWindow = vi.fn(async () => undefined);
-        const moveTabToWindow = vi.fn(async () => undefined);
         const handleCloseTab = vi.fn(async () => undefined);
         const directional = useAppShellDirectionalTabs(
             cast<Parameters<typeof useAppShellDirectionalTabs>[0]>({
@@ -316,34 +314,22 @@ describe('#1608 tab shell action feedback', () => {
                 isSingletonPlaceholderCloseBlocked: () => false,
                 isTabStartBusy: (tabId: string) => busyTabIds.value.has(tabId),
                 enqueueTabTransition: async <T>(task: () => Promise<T>) => task(),
-                moveTabToNewWindow,
-                moveTabToWindow,
                 handleCloseTab,
             }),
         );
 
         expect(directional.tabContextAvailabilityByPane.value['pane-left']).toMatchObject({
             canClose: true,
-            canMoveToNewWindow: false,
-            canMoveToWindow: false,
         });
 
         await directional.performPaneAction('pane-right', { kind: 'move', tabId: 'tab-combine' });
-        await directional.handleTabContextCommand('pane-left', 'tab-combine', { kind: 'move-to-new-window' });
-        await directional.handleTabContextCommand('pane-left', 'tab-combine', { kind: 'move-to-window', targetWindowId: 2 });
         await flushMicrotasks();
         expect(moveTabToPane).not.toHaveBeenCalled();
-        expect(moveTabToNewWindow).not.toHaveBeenCalled();
-        expect(moveTabToWindow).not.toHaveBeenCalled();
 
         await directional.handleTabContextCommand('pane-left', 'tab-combine', { kind: 'close-tab' });
         expect(handleCloseTab).toHaveBeenCalledWith('pane-left', 'tab-combine');
 
         busyTabIds.value = new Set();
-        expect(directional.tabContextAvailabilityByPane.value['pane-left']).toMatchObject({
-            canMoveToNewWindow: true,
-            canMoveToWindow: true,
-        });
         await directional.performPaneAction('pane-right', { kind: 'move', tabId: 'tab-combine' });
         await flushMicrotasks();
         expect(moveTabToPane).toHaveBeenCalledWith('tab-combine', 'pane-right', true, undefined);

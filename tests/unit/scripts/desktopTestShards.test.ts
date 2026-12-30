@@ -5,11 +5,9 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import {
-    EARLY_START_TESTS,
     LAYOUT_LANE,
     LAYOUT_TESTS,
     MAIN_BIN_ID,
-    NORMAL_SHARDS,
     ROUNDTRIP_LANE,
     TEST_LANES,
     parseTestList,
@@ -26,7 +24,6 @@ function sha256File(filePath: string): string {
 function sampleTests(): Record<string, string[]> {
     const main: string[] = [
         ...LAYOUT_TESTS,
-        ...EARLY_START_TESTS,
         ...Array.from({ length: 20 }, (_, i) => `workspace::session::tests::case_${i}`),
         ...Array.from({ length: 10 }, (_, i) => `workspace::session::tests::recovery::rec_${i}`),
         ...Array.from({ length: 10 }, (_, i) => `store::installed::tests::inst_${i}`),
@@ -63,18 +60,14 @@ describe('desktop-test-shards', () => {
         expect(parseTestList('a::one: test\nb::two: test\nc::bench: benchmark\na::one: test\n')).toEqual(['a::one', 'b::two']);
     });
 
-    it('partitions every test exactly once, isolates layout matrix, and spreads heavy early-start tests', () => {
+    it('partitions every test exactly once and keeps the window matrices together', () => {
         const plan = planShards(sampleTests());
+        expect(plan.lanes[LAYOUT_LANE]).toHaveLength(4);
         expect(plan.lanes[LAYOUT_LANE]).toEqual(LAYOUT_TESTS.map((n) => `${MAIN_BIN_ID}::${n}`).sort());
 
         const allAssigned = TEST_LANES.flatMap((lane) => plan.lanes[lane] ?? []).sort();
         expect(allAssigned).toEqual(plan.allTests);
         expect(new Set(allAssigned).size).toBe(plan.allTests.length);
-
-        const earlyLanes = EARLY_START_TESTS.map((t) => NORMAL_SHARDS.find((s) => (plan.lanes[s] ?? []).includes(`${MAIN_BIN_ID}::${t}`)));
-        expect(earlyLanes[0]).toBeTruthy();
-        expect(earlyLanes[1]).toBeTruthy();
-        expect(earlyLanes[0]).not.toBe(earlyLanes[1]);
 
         expect(plan.lanes['shard-1']).toContain('evb-desktop:lib:evb-desktop::lib_a');
         expect(plan.lanes['shard-1']).toContain('evb-updater:test:selector::sel_a');
@@ -171,7 +164,7 @@ describe('desktop-test-shards', () => {
         try {
             const script = path.resolve('scripts/ci/desktop-test-shards.mjs');
             const exe = path.join(tmp, 'tests');
-            const names = [...EARLY_START_TESTS, 'ordinary::one', 'ordinary::two'];
+            const names = [...LAYOUT_TESTS, 'ordinary::one', 'ordinary::two'];
             writeFileSync(
                 exe,
                 `#!/usr/bin/env node
@@ -191,8 +184,9 @@ console.log('test result: ok. ' + cases.length + ' passed; 0 failed; 0 ignored;'
             );
             mkdirSync(path.join(tmp, 'lanes'));
             for (const [lane, slots] of [
-                ['shard-1', 1],
+                ['part-1', 1],
                 ['part-2', 2],
+                [LAYOUT_LANE, 4],
                 ['shard-3', 3],
             ] as const) {
                 writeFileSync(path.join(tmp, 'lanes', lane + '.txt'), names.map((name) => MAIN_BIN_ID + '::' + name).join('\n'));
@@ -201,7 +195,8 @@ console.log('test result: ok. ' + cases.length + ' passed; 0 failed; 0 ignored;'
                     env: { ...process.env, AGENT_ENV_BOOKED: '1', RUST_TEST_THREADS: String(slots) },
                 });
                 const total = [...output.matchAll(/^slots (\d+)$/gmu)].reduce((sum, match) => sum + Number(match[1]), 0);
-                expect(total).toBeLessThanOrEqual(slots);
+                expect(total).toBe(slots);
+                expect(output.match(/^slots /gmu)).toHaveLength(lane === 'part-2' ? 2 : 1);
                 expect([...output.matchAll(/^case (.*)$/gmu)].map((match) => match[1]).sort()).toEqual([...names].sort());
             }
         } finally {
@@ -217,7 +212,7 @@ console.log('test result: ok. ' + cases.length + ' passed; 0 failed; 0 ignored;'
             const fpExe = path.join(desktopDir, 'target/x86_64-unknown-linux-gnu/debug/examples/fake-provider');
             mkdirSync(path.dirname(mainExe), { recursive: true });
             mkdirSync(path.dirname(fpExe), { recursive: true });
-            const allNames = [...LAYOUT_TESTS, ...EARLY_START_TESTS, 'alpha::t1', 'beta::t2', 'gamma::t3', 'delta::t4', 'ignored::skip_me'];
+            const allNames = [...LAYOUT_TESTS, 'alpha::t1', 'beta::t2', 'gamma::t3', 'delta::t4', 'ignored::skip_me'];
             writeFileSync(
                 mainExe,
                 `#!/usr/bin/env node

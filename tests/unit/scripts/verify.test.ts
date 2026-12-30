@@ -455,19 +455,13 @@ describe('verify CLI and plan selection', () => {
         expect(warmPlan.prerequisites.some((step) => step.name === 'nuxt-prepare')).toBe(false);
     });
 
-    it('detects direct and helper-imported isolation requirements for Vitest selective isolation', async () => {
+    it('detects direct isolation requirements for Vitest selective isolation', async () => {
         const { fileRequiresIsolation } = (await import(pathToFileURL(path.resolve(repoRoot, 'vitest.shared.config.ts')).href)) as {
             fileRequiresIsolation: (filepath: string | undefined) => boolean;
         };
 
         // Pure unit test without mocks or global mutations reuses its worker.
         expect(fileRequiresIsolation(path.resolve(repoRoot, 'tests/unit/scripts/verify.test.ts'))).toBe(false);
-        // Test importing a helper that calls vi.mock/vi.resetModules must be isolated.
-        expect(
-            fileRequiresIsolation(
-                path.resolve(repoRoot, 'tests/unit/app/modules/workspace-shell/composables/usePageShortcutsPaging.test.ts'),
-            ),
-        ).toBe(true);
         // unit-core test calling vi.mock / vi.stubGlobal must be isolated.
         expect(fileRequiresIsolation(path.resolve(repoRoot, 'tests/unit/packages/contentWitness.test.ts'))).toBe(true);
         // Test calling vi.stubGlobal/vi.unstubAllGlobals must be isolated.

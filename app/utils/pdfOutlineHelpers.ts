@@ -596,15 +596,6 @@ export function resolveActiveBookmarkFromPageIndex(
     return winnerByPage.get(sortedPages[matchIndex]!) ?? null;
 }
 
-export function resolveActiveBookmarkForPage(
-    flatBookmarks: IBookmarkItem[],
-    currentPage: number,
-    currentActiveItemId: string | null,
-    getPageIndex: (item: IBookmarkItem) => number | null = (item) => item.pageIndex,
-) {
-    return resolveActiveBookmarkFromPageIndex(createBookmarkPageIndex(flatBookmarks, getPageIndex), currentPage, currentActiveItemId);
-}
-
 /**
  * Black is the PDF outline default (ISO 32000-1 table 153 gives `/C` a default
  * of `[0 0 0]`). Normalize it to `null` so the bookmark follows the theme

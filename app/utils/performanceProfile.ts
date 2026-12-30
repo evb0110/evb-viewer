@@ -1,11 +1,5 @@
 import { readBrowserPerformanceModeSnapshot } from '@app/utils/browserSettingsPersistence';
-import {
-    detectBrowserEngine,
-    isMobileBrowserUserAgent,
-    readNavigatorBrowserMemoryEnvironment,
-    type IBrowserMemoryEnvironment,
-    type IBrowserMemoryNavigator,
-} from '@app/utils/browserEngine';
+import { detectBrowserEngine, isMobileBrowserUserAgent, type IBrowserMemoryNavigator } from '@app/utils/browserEngine';
 import {
     HOST_TIER_HIGH_CPU_MIN,
     HOST_TIER_LOW_CPU_MAX,
@@ -145,34 +139,6 @@ export interface IPerformanceProfileEnvironment {
     mobile?: boolean;
     maxTouchPoints?: number;
     userAgent?: string;
-}
-
-/**
- * Estimates usable browser memory in GiB when `navigator.deviceMemory` is omitted
- * (Safari/Firefox). Explicitly reported `deviceMemory` always wins; mobile and
- * low-CPU devices stay at 4 GiB; desktop Firefox scales with CPU count up to
- * Chromium's 8 GiB bucket, while desktop WebKit caps at 6 GiB to respect
- * WebKit's tighter per-tab WASM/shared-memory ceiling without throttling 16+ GiB
- * Macs down to 4 GiB mode.
- */
-export function resolveBrowserEstimatedMemoryGiB(environment: IBrowserMemoryEnvironment = readNavigatorBrowserMemoryEnvironment()): number {
-    const deviceMemory = normalizePositiveNumber(environment.deviceMemory);
-    if (deviceMemory !== null) {
-        return deviceMemory;
-    }
-    const mobile = environment.mobile ?? isMobileBrowserUserAgent(environment.userAgent, environment.maxTouchPoints);
-    const hardwareConcurrency = normalizePositiveNumber(environment.hardwareConcurrency);
-    if (mobile || (hardwareConcurrency !== null && hardwareConcurrency <= HOST_TIER_LOW_CPU_MAX)) {
-        return 4;
-    }
-    const engine = detectBrowserEngine(environment.userAgent);
-    if (engine === 'firefox') {
-        return hardwareConcurrency !== null && hardwareConcurrency >= HOST_TIER_HIGH_CPU_MIN ? 8 : 6;
-    }
-    if (engine === 'webkit') {
-        return 6;
-    }
-    return 4;
 }
 
 export interface IPerformanceProfile {

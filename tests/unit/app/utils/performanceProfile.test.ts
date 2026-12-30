@@ -15,7 +15,6 @@ import {
     PDF_THUMBNAIL_CONCURRENCY_LOW_PROFILE,
     probeBrowserSoftwareWebGl,
     resetPerformanceProfileCacheForTests,
-    resolveBrowserEstimatedMemoryGiB,
     resolvePerformanceProfile,
 } from '@app/utils/performanceProfile';
 import { detectBrowserEngine } from '@app/utils/browserEngine';
@@ -168,7 +167,7 @@ describe('resolvePerformanceProfile', () => {
         });
     });
 
-    it('differentiates deviceMemory === undefined (Firefox vs WebKit) from deviceMemory <= 4', () => {
+    it('uses browser and CPU limits when deviceMemory is absent', () => {
         const firefoxDesktopUa = 'Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0';
         const safariMacUa =
             'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
@@ -182,7 +181,7 @@ describe('resolvePerformanceProfile', () => {
         expect(detectBrowserEngine(chromeDesktopUa)).toBe('chromium');
         expect(detectBrowserEngine(undefined)).toBe('unknown');
 
-        // High-core Firefox desktop omits deviceMemory and scales to high tier (8 GiB estimate).
+        // High-core Firefox desktop omits deviceMemory and scales to high tier.
         expect(
             resolvePerformanceProfile({
                 hardwareConcurrency: 16,
@@ -205,11 +204,8 @@ describe('resolvePerformanceProfile', () => {
             tier: 'low',
             mobile: true,
         });
-        expect(resolveBrowserEstimatedMemoryGiB({ hardwareConcurrency: 16, userAgent: firefoxDesktopUa })).toBe(8);
-        expect(resolveBrowserEstimatedMemoryGiB({ hardwareConcurrency: 4, userAgent: firefoxDesktopUa })).toBe(6);
 
-        // High-core macOS Safari omits deviceMemory: avoids low tier (not throttled to 4 GiB / 1-render mode)
-        // while staying at medium tier (6 GiB estimate) to protect WebKit's tighter linear-memory/canvas ceiling.
+        // High-core Safari stays at medium tier to respect the WebKit canvas limit.
         expect(
             resolvePerformanceProfile({
                 hardwareConcurrency: 16,
@@ -222,14 +218,8 @@ describe('resolvePerformanceProfile', () => {
             concurrentPdfRenders: PDF_RENDER_CONCURRENCY_DEFAULT,
             settledMaxCanvasPixels: PDF_SETTLED_MAX_CANVAS_PIXELS_DEFAULT,
         });
-        expect(resolveBrowserEstimatedMemoryGiB({ hardwareConcurrency: 16, userAgent: safariMacUa })).toBe(6);
 
-        // Mobile WebKit, low-CPU Firefox, and explicit deviceMemory <= 4 stay constrained.
-        expect(resolveBrowserEstimatedMemoryGiB({ hardwareConcurrency: 6, userAgent: safariIosUa })).toBe(4);
-        expect(resolveBrowserEstimatedMemoryGiB({ hardwareConcurrency: 2, userAgent: firefoxDesktopUa })).toBe(4);
         expect(resolvePerformanceProfile({ hardwareConcurrency: 2, userAgent: firefoxDesktopUa }).tier).toBe('low');
-        expect(resolveBrowserEstimatedMemoryGiB({ deviceMemory: 4, hardwareConcurrency: 16, userAgent: chromeDesktopUa })).toBe(4);
-        expect(resolveBrowserEstimatedMemoryGiB({ deviceMemory: 8, hardwareConcurrency: 16, userAgent: chromeDesktopUa })).toBe(8);
     });
 
     it('does not classify the server by its own CPUs while rendering without a document', () => {

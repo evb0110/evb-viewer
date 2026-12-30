@@ -32,7 +32,7 @@ import {
     type TPdfPageImageResult,
     type TPdfPageTileRequest,
 } from '@contracts/pdfPageImage';
-import { PDF_RASTER_ANNOTATION_MODES, type TPdfRasterLayerPolicy } from '@contracts/pdfRasterJob';
+import type { TPdfRasterLayerPolicy } from '@contracts/pdfRasterJob';
 import { PDF_VIEWER_DATA_SCHEMA } from '@contracts/pdfViewerData';
 import { isAbortError } from '@contracts/isAbortError';
 import { cast } from '@tests/helpers/cast';
@@ -1042,9 +1042,8 @@ describe('renderPdfPageTiles', () => {
                 .update(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength))
                 .digest('hex');
 
-        it('matches all 45 legacy annotationMode/intent/layerPolicy combinations and v2 raster-job annotation variants', async () => {
-            // Pre-R04 PDF.js AnnotationMode values: undefined (default=include), DISABLE(0), ENABLE(1), ENABLE_FORMS(2), ENABLE_STORAGE(3).
-            const legacyModes: ReadonlyArray<number | undefined> = [undefined, 0, 1, 2, 3];
+        it('maps annotation inclusion, paint intent and layer policy to tile requests', async () => {
+            const modes: ReadonlyArray<TPdfPagePaintAnnotations | undefined> = [undefined, 'include', 'exclude'];
             const intents: ReadonlyArray<TPdfPagePaintIntent | undefined> = [undefined, 'display', 'print'];
             const layerPolicies: ReadonlyArray<TPdfRasterLayerPolicy | undefined> = [undefined, 'intent-usage', 'pdf-default'];
             const viewport = createPdfPageViewport({ viewBox: [0, 0, 100, 100], scale: 1, rotation: 0 });
@@ -1069,51 +1068,25 @@ describe('renderPdfPageTiles', () => {
                 return captured[0]!;
             };
 
-            let combinations = 0;
-            for (const legacyMode of legacyModes) {
+            for (const annotations of modes) {
                 for (const intent of intents) {
                     for (const layerPolicy of layerPolicies) {
-                        combinations += 1;
-                        const mappedAnnotations: TPdfPagePaintAnnotations | undefined =
-                            legacyMode === undefined ? undefined : legacyMode === 0 ? 'exclude' : 'include';
-                        const legacyInclude = legacyMode !== 0;
-                        const legacyPaintIntent: TPdfPagePaintIntent = intent === 'print' ? 'print' : 'display';
-                        const expectedLegacyRequest: TPdfPageTileRequest = {
+                        const request = await capture({
+                            ...(annotations !== undefined ? { annotations } : {}),
+                            ...(intent !== undefined ? { intent } : {}),
+                            ...(layerPolicy !== undefined ? { layerPolicy } : {}),
+                        });
+                        expect(request).toStrictEqual({
                             pageNumber: 1,
                             width: 2,
                             height: 2,
                             matrix: [1, 0, 0, -1, 0, 100],
                             opaque: true,
-                            intent: legacyInclude ? legacyPaintIntent : 'none',
-                            ...(!legacyInclude && legacyPaintIntent === 'print' ? { layerIntent: 'print' as const } : {}),
-                            ...(layerPolicy !== undefined ? { layerPolicy } : {}),
-                        };
-                        const axisReq = await capture({
-                            ...(mappedAnnotations !== undefined ? { annotations: mappedAnnotations } : {}),
-                            ...(intent !== undefined ? { intent } : {}),
+                            intent: annotations === 'exclude' ? 'none' : (intent ?? 'display'),
+                            ...(annotations === 'exclude' && intent === 'print' ? { layerIntent: 'print' } : {}),
                             ...(layerPolicy !== undefined ? { layerPolicy } : {}),
                         });
-                        expect(axisReq, `mode=${String(legacyMode)} intent=${String(intent)} policy=${String(layerPolicy)}`).toEqual(
-                            expectedLegacyRequest,
-                        );
-                        if (mappedAnnotations === 'exclude' && intent === 'print') {
-                            expect(axisReq.intent).toBe('none');
-                            expect(axisReq.layerIntent).toBe('print');
-                        }
                     }
-                }
-            }
-            expect(combinations).toBe(45);
-
-            // Verify all 4 v2 raster-job annotation modes map identically through the new axis.
-            for (const v2Mode of PDF_RASTER_ANNOTATION_MODES) {
-                const expectedAnnotations: TPdfPagePaintAnnotations = v2Mode === 'disable' ? 'exclude' : 'include';
-                const req = await capture({ annotations: expectedAnnotations, intent: 'print', layerPolicy: 'intent-usage' });
-                expect(req.intent).toBe(v2Mode === 'disable' ? 'none' : 'print');
-                if (v2Mode === 'disable') {
-                    expect(req.layerIntent).toBe('print');
-                } else {
-                    expect('layerIntent' in req).toBe(false);
                 }
             }
         });

@@ -643,26 +643,6 @@ export async function convertDjvuPageToPdf({ binaryPath, djvuPath, pageNumber, s
 }
 
 /**
- * Serialize a checkpoint `Layer` into text identically to `evb_ocr_policy::layer::Layer::text`.
- * @param {IOcrLayer | null | undefined} layer
- */
-export function ocrLayerText(layer) {
-    if (!layer || !Array.isArray(layer.blocks)) {
-        return '';
-    }
-    return layer.blocks
-        .flatMap((block) =>
-            (block.lines ?? []).map((line) =>
-                (line.words ?? [])
-                    .map((word) => (word.spaceAfter ? `${word.text} ` : word.text))
-                    .join('')
-                    .trimEnd(),
-            ),
-        )
-        .join('\n');
-}
-
-/**
  * Extract flat word rectangles from a checkpoint `Layer` (matching `ocrPageLayerWords`).
  * @param {IOcrLayer | null | undefined} layer
  */
