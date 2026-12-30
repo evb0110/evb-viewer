@@ -3227,7 +3227,10 @@ impl Viewer {
         if memory_limited {
             self.editor.feedback_key("zoom.memoryLimited");
             if let Some(cx) = cx {
-                cx.notify();
+                // Planning can roll back during prepaint, after the toolbar read
+                // the target. GPUI ignores invalidations until drawing finishes.
+                let viewer = cx.entity_id();
+                cx.defer(move |cx| cx.notify(viewer));
             }
         }
         true
@@ -3749,7 +3752,16 @@ impl Viewer {
         if let Some(factor) = factor
             && self.geometry.is_some()
         {
-            self.wheel.zoom(cx.background_executor().now());
+            let now = cx.background_executor().now();
+            let continuing = self.wheel.motion(now).moving;
+            self.wheel.zoom(now);
+            // Don't retry a refused spread on every packet. Reversing is immediate.
+            if continuing
+                && factor > 1.0
+                && self.editor.feedback_state().map(|n| n.key()) == Some("zoom.memoryLimited")
+            {
+                return;
+            }
             self.dismiss_note_tooltip(cx);
             self.cancel_reveal();
             self.zoom_by(factor, event.position, ZOOM_GRACE, cx);
@@ -11063,6 +11075,56 @@ mod tests {
             assert!(viewer.page_turn_hold.is_none());
             assert_ne!(shown(&settled), old_1x);
         });
+    }
+
+    #[gpui::test]
+    fn refused_pinch_publishes_the_restored_zoom_and_notice_without_more_input(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("refused-pinch", cx);
+        view.update(cx, |v, cx| {
+            deliver_tiles(v, &mut 1000);
+            cx.notify();
+        });
+        let (before, pool) = cx.read(|cx| {
+            let v = view.read(cx);
+            (v.zoom_label(), v.ledger.pool().clone())
+        });
+        let mut other = pool.join();
+        let lease = other.reserve_required(pool.policy().pool_bytes());
+
+        // Read the same output as the toolbar and notice stack on viewer changes.
+        let shown = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let _subscription = cx.update(|_, cx| {
+            let shown = shown.clone();
+            cx.observe(&view, move |view, cx| {
+                let v = view.read(cx);
+                let notices = v.notice_toasts("test", &view, cx);
+                *shown.borrow_mut() = Some((v.zoom_label(), notices));
+            })
+        });
+        view.update(cx, |v, cx| {
+            let position = v.page_hitbox.as_ref().unwrap().bounds.center();
+            v.on_pinch(
+                &PinchEvent {
+                    position,
+                    delta: 1.,
+                    modifiers: Default::default(),
+                    phase: gpui::TouchPhase::Moved,
+                },
+                cx,
+            );
+        });
+        let output = shown.borrow();
+        let (label, notices) = output.as_ref().unwrap();
+        assert_eq!(label, &before);
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.title.as_ref() == Strings::new(0).text("zoom.memoryLimited"))
+        );
+        other.release(lease);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
