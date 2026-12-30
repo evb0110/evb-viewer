@@ -3621,14 +3621,75 @@ mod tests {
     fn key(document: u64, page: u32, scale: f64, x: u32) -> TileKey {
         TileKey {
             document,
+            ..tile(page, scale.to_bits(), (1536, 2048), [x, 0, 512, 512])
+        }
+    }
+
+    /// A tile of a page of the first document.
+    fn tile(page: u32, scale: u64, raster: (u32, u32), rect: [u32; 4]) -> TileKey {
+        TileKey {
+            document: 1,
             revision: "r1".into(),
             appearance: 0,
             page,
             rotation: 0,
-            scale: scale.to_bits(),
-            raster: (1536, 2048),
-            rect: [x, 0, 512, 512],
+            scale,
+            raster,
+            rect,
         }
+    }
+
+    /// The same limit for memory and the graphics card.
+    fn limited(bytes: u64, in_flight: usize, read_ahead_pages: usize) -> Ledger {
+        Ledger::new(Policy {
+            cpu_bytes: bytes,
+            gpu_bytes: bytes,
+            in_flight,
+            read_ahead: read_ahead_pages > 0,
+            read_ahead_pages,
+            ..Policy::CONSTRAINED
+        })
+    }
+
+    /// The requested tile is delivered and its image uploaded.
+    #[track_caller]
+    fn arrive(
+        tiles: &mut Tiles<u32>,
+        request: u64,
+        key: &TileKey,
+        image: u32,
+        ledger: &mut Ledger,
+    ) {
+        assert_eq!(
+            tiles.delivered(request, true, ledger),
+            Delivery::Ready(key.clone())
+        );
+        tiles.uploaded(key, image, ledger);
+    }
+
+    fn plan_over_base(
+        tiles: &mut Tiles<u32>,
+        sharp: &TileKey,
+        base: &TileKey,
+        ledger: &mut Ledger,
+    ) {
+        tiles.plan_with_bases(
+            vec![sharp.clone()],
+            vec![],
+            vec![],
+            vec![],
+            vec![base.clone()],
+            ledger,
+        );
+    }
+
+    /// Two frames after the document closed, nothing is charged any more.
+    #[track_caller]
+    fn ends_empty(tiles: &mut Tiles<u32>, ledger: &mut Ledger) {
+        tiles.close(ledger);
+        tiles.frame_painted(ledger);
+        tiles.frame_painted(ledger);
+        assert!(ledger.is_empty());
     }
 
     #[test]
@@ -3668,11 +3729,7 @@ mod tests {
             } else {
                 tiles.plan_ahead(vec![page1.clone()], vec![old.clone()], &mut ledger);
                 while let Some(k) = tiles.next_request(1, &ledger) {
-                    assert_eq!(
-                        tiles.delivered(1, true, &mut ledger),
-                        Delivery::Ready(k.clone())
-                    );
-                    tiles.uploaded(&k, 10, &mut ledger);
+                    arrive(&mut tiles, 1, &k, 10, &mut ledger);
                 }
             }
             tiles.plan(vec![page1.clone()], &mut ledger);
@@ -3692,11 +3749,7 @@ mod tests {
                 "entering after plan"
             );
             let first = tiles.next_visible_request(3, &ledger).unwrap();
-            assert_eq!(
-                tiles.delivered(3, true, &mut ledger),
-                Delivery::Ready(first.clone())
-            );
-            tiles.uploaded(&first, 30, &mut ledger);
+            arrive(&mut tiles, 3, &first, 30, &mut ledger);
             assert_eq!(tiles.reveal_page(&target[0], &target), PageReveal::Shell);
             settle(&mut tiles, &mut ledger, 4);
             assert!(
@@ -3755,11 +3808,7 @@ mod tests {
         );
         settle(&mut tiles, &mut ledger, 1);
         assert_eq!(tiles.next_base_request(2), Some(base.clone()));
-        assert_eq!(
-            tiles.delivered(2, true, &mut ledger),
-            Delivery::Ready(base.clone())
-        );
-        tiles.uploaded(&base, 20, &mut ledger);
+        arrive(&mut tiles, 2, &base, 20, &mut ledger);
         let target = vec![key(1, 2, 1.0, 0), key(1, 2, 1.0, 512)];
         let PageReveal::StandIns(images) = tiles.reveal_page(&target[0], &target) else {
             panic!("base-only entrant must use complete base")
@@ -3797,19 +3846,11 @@ mod tests {
     fn settle(tiles: &mut Tiles<u32>, ledger: &mut Ledger, generation: u64) {
         let mut seq = generation * 100;
         while let Some(key) = tiles.next_request(seq, ledger) {
-            assert_eq!(
-                tiles.delivered(seq, true, ledger),
-                Delivery::Ready(key.clone())
-            );
-            tiles.uploaded(&key, 0, ledger);
+            arrive(tiles, seq, &key, 0, ledger);
             seq += 1;
         }
         while let Some(key) = tiles.next_rail_request(seq, ledger) {
-            assert_eq!(
-                tiles.delivered(seq, true, ledger),
-                Delivery::Ready(key.clone())
-            );
-            tiles.uploaded(&key, 0, ledger);
+            arrive(tiles, seq, &key, 0, ledger);
             seq += 1;
         }
         paint(tiles, ledger);
@@ -3888,11 +3929,7 @@ mod tests {
         tiles.plan_ahead(vec![visible.clone()], vec![next.clone()], &mut ledger);
         assert_eq!(tiles.next_request(1, &ledger), Some(visible.clone()));
         assert_eq!(tiles.next_request(1, &ledger), None, "one in flight");
-        assert_eq!(
-            tiles.delivered(1, true, &mut ledger),
-            Delivery::Ready(visible.clone())
-        );
-        tiles.uploaded(&visible, 1, &mut ledger);
+        arrive(&mut tiles, 1, &visible, 1, &mut ledger);
         assert_eq!(tiles.next_request(1, &ledger), Some(next.clone()));
         tiles.painted(&visible, &mut ledger);
         tiles.frame_painted(&mut ledger);
@@ -3900,11 +3937,7 @@ mod tests {
             tiles.at_rest(),
             "a read-ahead request in flight holds no rest"
         );
-        assert_eq!(
-            tiles.delivered(1, true, &mut ledger),
-            Delivery::Ready(next.clone())
-        );
-        tiles.uploaded(&next, 2, &mut ledger);
+        arrive(&mut tiles, 1, &next, 2, &mut ledger);
         assert_eq!(
             ledger.gpu(),
             PADDED_512_BYTES,
@@ -3919,14 +3952,7 @@ mod tests {
         assert_eq!(tiles.counts.requests, 2);
 
         // Room for exactly the view and one more: nothing is read ahead.
-        let mut tight = Ledger::new(Policy {
-            cpu_bytes: 2 * PADDED_512_BYTES,
-            gpu_bytes: 2 * PADDED_512_BYTES,
-            in_flight: 1,
-            read_ahead: true,
-            read_ahead_pages: 1,
-            ..Policy::CONSTRAINED
-        });
+        let mut tight = limited(2 * PADDED_512_BYTES, 1, 1);
         let mut tiles = Tiles::<u32>::default();
         tiles.plan_ahead(vec![visible.clone()], vec![next.clone()], &mut tight);
         assert_eq!(tiles.next_request(1, &tight), Some(visible));
@@ -3959,14 +3985,7 @@ mod tests {
     /// read-ahead remains bounded by share.
     #[test]
     fn visible_tiles_shed_offscreen_and_are_always_admitted_over_share() {
-        let mut ledger = Ledger::new(Policy {
-            cpu_bytes: 3 * PADDED_512_BYTES,
-            gpu_bytes: 3 * PADDED_512_BYTES,
-            in_flight: 1,
-            read_ahead: true,
-            read_ahead_pages: 1,
-            ..Policy::CONSTRAINED
-        });
+        let mut ledger = limited(3 * PADDED_512_BYTES, 1, 1);
         // Combined share holds six padded tile copies. Page 1 holds three painted tiles.
         let mut tiles = Tiles::<u32>::default();
         tiles.plan(
@@ -4022,11 +4041,7 @@ mod tests {
         assert_eq!(b.delivered(1, true, &mut ledger), Delivery::Unexpected);
         assert!(b.image(&b3).is_none());
         assert_eq!(b.next_request(1, &ledger), Some(b3.clone()));
-        assert_eq!(
-            b.delivered(1, true, &mut ledger),
-            Delivery::Ready(b3.clone())
-        );
-        b.uploaded(&b3, 7, &mut ledger);
+        arrive(&mut b, 1, &b3, 7, &mut ledger);
         assert_eq!(b.image(&b3), Some(&7));
         assert_eq!(b.stand_ins(&b3).count(), 0);
         assert_eq!(ledger.cpu(), b3.bytes());
@@ -4137,25 +4152,14 @@ mod tests {
     /// while a request still owed keeps its slot.
     #[test]
     fn undrawn_tiles_are_counted_and_renewed_without_losing_an_owed_reply() {
-        let mut ledger = Ledger::new(Policy {
-            cpu_bytes: 8 << 20,
-            gpu_bytes: 8 << 20,
-            in_flight: 1,
-            read_ahead: false,
-            read_ahead_pages: 0,
-            ..Policy::CONSTRAINED
-        });
+        let mut ledger = limited(8 << 20, 1, 0);
         let mut tiles = Tiles::<u32>::default();
         let wanted: Vec<TileKey> = (0..3).map(|x| key(1, 1, 1.0, x * 512)).collect();
         tiles.plan(wanted.clone(), &mut ledger);
         // Two tiles arrive and get images, but no frame paints them.
         for _ in 0..2 {
             let key = tiles.next_request(1, &ledger).unwrap();
-            assert_eq!(
-                tiles.delivered(1, true, &mut ledger),
-                Delivery::Ready(key.clone())
-            );
-            tiles.uploaded(&key, 0, &mut ledger);
+            arrive(&mut tiles, 1, &key, 0, &mut ledger);
         }
         let owed = tiles.next_request(2, &ledger).unwrap();
         assert_eq!((tiles.undrawn(), tiles.in_flight_len()), (2, 1));
@@ -4166,11 +4170,7 @@ mod tests {
             (0, 2, 1)
         );
         // The owed reply still lands, and the next plan asks for the rest again.
-        assert_eq!(
-            tiles.delivered(2, true, &mut ledger),
-            Delivery::Ready(owed.clone())
-        );
-        tiles.uploaded(&owed, 0, &mut ledger);
+        arrive(&mut tiles, 2, &owed, 0, &mut ledger);
         tiles.plan(wanted, &mut ledger);
         settle(&mut tiles, &mut ledger, 3);
         assert!(tiles.at_rest());
@@ -4180,14 +4180,7 @@ mod tests {
     /// except a request whose reply is still owed.
     #[test]
     fn a_hidden_view_returns_its_leases_without_painting() {
-        let mut ledger = Ledger::new(Policy {
-            cpu_bytes: 8 << 20,
-            gpu_bytes: 8 << 20,
-            in_flight: 1,
-            read_ahead: false,
-            read_ahead_pages: 0,
-            ..Policy::CONSTRAINED
-        });
+        let mut ledger = limited(8 << 20, 1, 0);
         let mut tiles = Tiles::<u32>::default();
         let wanted: Vec<TileKey> = (0..3).map(|x| key(1, 1, 1.0, x * 512)).collect();
         tiles.plan(wanted, &mut ledger);
@@ -4215,14 +4208,7 @@ mod tests {
     fn zoom_2p1_to_fit_width_reclaims_old_scale_at_rest_and_rezoom_stays_nonblank() {
         // Part A: when budget has room, settling at fitWidth keeps 2.1x warm so
         // zooming back reuses it with zero engine requests.
-        let mut ample = Ledger::new(Policy {
-            cpu_bytes: 64 << 20,
-            gpu_bytes: 64 << 20,
-            in_flight: 1,
-            read_ahead: true,
-            read_ahead_pages: 1,
-            ..Policy::CONSTRAINED
-        });
+        let mut ample = limited(64 << 20, 1, 1);
         let mut warm_tiles = Tiles::<u32>::default();
         let at_2p1: Vec<TileKey> = (0..8).map(|x| key(1, 1, 2.1, x * 512)).collect();
         let at_fit: Vec<TileKey> = (0..3).map(|x| key(1, 1, 1.0, x * 512)).collect();
@@ -4238,14 +4224,7 @@ mod tests {
         // Part B: under a tight pool (fits only the 3 fitWidth tiles),
         // settling at fitWidth sheds all 8 old 2.1x tiles at rest while keeping
         // them as stand-ins during decode, and zooming back uses fitWidth as stand-ins.
-        let mut ledger = Ledger::new(Policy {
-            cpu_bytes: 3 * PADDED_512_BYTES,
-            gpu_bytes: 3 * PADDED_512_BYTES,
-            in_flight: 1,
-            read_ahead: true,
-            read_ahead_pages: 1,
-            ..Policy::CONSTRAINED
-        });
+        let mut ledger = limited(3 * PADDED_512_BYTES, 1, 1);
         let mut tiles = Tiles::<u32>::default();
 
         // 1. Zoom to 2.1x (8 tiles = 8 MiB CPU + 8 MiB GPU).
@@ -4295,11 +4274,7 @@ mod tests {
             "fitWidth tiles cover page 1 while 2.1x redecodes"
         );
         assert_eq!(tiles.next_request(4, &ledger), Some(at_2p1[0].clone()));
-        assert_eq!(
-            tiles.delivered(4, true, &mut ledger),
-            Delivery::Ready(at_2p1[0].clone())
-        );
-        tiles.uploaded(&at_2p1[0], 99, &mut ledger);
+        arrive(&mut tiles, 4, &at_2p1[0], 99, &mut ledger);
         settle(&mut tiles, &mut ledger, 5);
         assert!(tiles.at_rest());
         // Settling at 2.1x sheds the remaining 1.0x tiles under the tight pool.
@@ -4320,14 +4295,7 @@ mod tests {
     /// them rather than leaving the page blank until `plan()` fires.
     #[test]
     fn stand_ins_cover_zoom_grace_before_plan_after_retire_other_scales() {
-        let mut ledger = Ledger::new(Policy {
-            cpu_bytes: 3 * PADDED_512_BYTES,
-            gpu_bytes: 3 * PADDED_512_BYTES,
-            in_flight: 1,
-            read_ahead: false,
-            read_ahead_pages: 0,
-            ..Policy::CONSTRAINED
-        });
+        let mut ledger = limited(3 * PADDED_512_BYTES, 1, 0);
         let mut tiles = Tiles::<u32>::default();
 
         // Settle at 1.0x, then zoom to 1.5x and settle + retire 1.0x.
@@ -4468,14 +4436,7 @@ mod tests {
     /// current zoom target.
     #[test]
     fn zoom_sheds_unpainted_read_ahead_immediately_and_keeps_active_stand_ins() {
-        let mut ledger = Ledger::new(Policy {
-            cpu_bytes: 8 * PADDED_512_BYTES,
-            gpu_bytes: 8 * PADDED_512_BYTES,
-            in_flight: 1,
-            read_ahead: true,
-            read_ahead_pages: 4,
-            ..Policy::CONSTRAINED
-        });
+        let mut ledger = limited(8 * PADDED_512_BYTES, 1, 4);
         let mut tiles = Tiles::<u32>::default();
         // Page 1 at 1.0x (2 tiles, painted) + 4 tiles unpainted read-ahead (pages 2..3).
         let page1_1x = vec![key(1, 1, 1.0, 0), key(1, 1, 1.0, 512)];
@@ -4488,11 +4449,7 @@ mod tests {
         tiles.plan_ahead(page1_1x.clone(), ahead_1x.clone(), &mut ledger);
         // Settle visible page 1 and decode (but do not paint) all 4 read-ahead tiles.
         while let Some(k) = tiles.next_request(1, &ledger) {
-            assert_eq!(
-                tiles.delivered(1, true, &mut ledger),
-                Delivery::Ready(k.clone())
-            );
-            tiles.uploaded(&k, 1, &mut ledger);
+            arrive(&mut tiles, 1, &k, 1, &mut ledger);
         }
         paint(&mut tiles, &mut ledger);
         assert_eq!(ledger.cpu(), 6 * PADDED_512_BYTES);
@@ -4711,10 +4668,7 @@ mod tests {
         );
 
         // Closing returns the ledger to zero (zero lease leaks across adoptions).
-        after_insert.close(&mut ledger);
-        after_insert.frame_painted(&mut ledger);
-        after_insert.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut after_insert, &mut ledger);
 
         // Decoded UploadPending read-ahead tiles also survive adoption when proven by PageMap::map.
         let mut with_ahead = Tiles::<u32>::default();
@@ -4752,10 +4706,7 @@ mod tests {
             1,
             "decoded UploadPending read-ahead tile on page 3 remaps to new page 2"
         );
-        adopted.close(&mut ledger);
-        adopted.frame_painted(&mut ledger);
-        adopted.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut adopted, &mut ledger);
     }
 
     /// Regression: sidebar thumbnails in `plan` must not cause `retire_other_scales`
@@ -4798,10 +4749,7 @@ mod tests {
             tiles.image(&vp_p3).is_some(),
             "off-screen viewport page 3 must remain cached when its sidebar thumbnail is visible"
         );
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     /// SB-T4 / SB-T5: the separate thumbnail lane runs up to 1/2/4 concurrent renders
@@ -4816,16 +4764,7 @@ mod tests {
             thumbnail_in_flight: 4,
             ..Policy::CONSTRAINED
         });
-        let thumb = |page: u32| TileKey {
-            document: 1,
-            revision: "r1".into(),
-            appearance: 0,
-            page,
-            rotation: 0,
-            scale: 0.25_f64.to_bits(),
-            raster: (192, 256),
-            rect: [0, 0, 192, 256],
-        };
+        let thumb = |page: u32| tile(page, 0.25_f64.to_bits(), (192, 256), [0, 0, 192, 256]);
         let mut tiles = Tiles::<u32>::default();
         let vp1 = key(1, 1, 1.0, 0);
         let visible = vec![thumb(2), thumb(3)];
@@ -4861,28 +4800,17 @@ mod tests {
         assert_eq!(tiles.next_rail_request(14, &ledger), None);
         assert_eq!(tiles.rail_in_flight_len(), 4);
         // Deliver viewport + visible thumbnails; overscan thumbnails in flight do NOT block rest.
-        assert_eq!(
-            tiles.delivered(1, true, &mut ledger),
-            Delivery::Ready(vp1.clone())
-        );
-        tiles.uploaded(&vp1, 1, &mut ledger);
+        arrive(&mut tiles, 1, &vp1, 1, &mut ledger);
         tiles.painted(&vp1, &mut ledger);
         for (req_id, k) in [(10, &visible[0]), (11, &visible[1])] {
-            assert_eq!(
-                tiles.delivered(req_id, true, &mut ledger),
-                Delivery::Ready(k.clone())
-            );
-            tiles.uploaded(k, req_id as u32, &mut ledger);
+            arrive(&mut tiles, req_id, k, req_id as u32, &mut ledger);
             tiles.painted(k, &mut ledger);
         }
         assert!(
             tiles.at_rest(),
             "render-overscan thumbnails in flight must not block rest"
         );
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
@@ -4958,16 +4886,7 @@ mod tests {
     fn thumbnail_larger_bucket_satisfies_smaller_demand_and_failures_stop_after_three_attempts() {
         let mut ledger = Ledger::new(Policy::for_memory(Some(16 << 30)));
         let mut tiles = Tiles::<u32>::default();
-        let large = TileKey {
-            document: 1,
-            revision: "r1".into(),
-            appearance: 0,
-            page: 1,
-            rotation: 0,
-            scale: 0.4_f64.to_bits(),
-            raster: (256, 320),
-            rect: [0, 0, 256, 320],
-        };
+        let large = tile(1, 0.4_f64.to_bits(), (256, 320), [0, 0, 256, 320]);
         let small = TileKey {
             scale: 0.3_f64.to_bits(),
             raster: (192, 240),
@@ -4982,11 +4901,7 @@ mod tests {
             &mut ledger,
         );
         assert_eq!(tiles.next_rail_request(1, &ledger), Some(large.clone()));
-        assert_eq!(
-            tiles.delivered(1, true, &mut ledger),
-            Delivery::Ready(large.clone())
-        );
-        tiles.uploaded(&large, 42, &mut ledger);
+        arrive(&mut tiles, 1, &large, 42, &mut ledger);
         tiles.painted(&large, &mut ledger);
         // Demand shrinks to 192 px bucket: 256 px bucket satisfies it with zero new requests.
         tiles.plan_with_rail(
@@ -5085,26 +5000,14 @@ mod tests {
         // Scrolling away to page 6 prunes offscreen failure cap on page 5.
         tiles.plan_with_rail(Vec::new(), vec![ok_p6], Vec::new(), Vec::new(), &mut ledger);
         assert!(!tiles.thumbnail_failed(&fail_p5));
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
     fn a_cached_thumbnail_never_stands_in_for_a_page() {
         let mut ledger = Ledger::new(Policy::CONSTRAINED);
         let mut tiles = Tiles::default();
-        let thumb = TileKey {
-            document: 1,
-            revision: Arc::from("r1"),
-            appearance: 0,
-            page: 42,
-            rotation: 0,
-            scale: 512,
-            raster: (512, 662),
-            rect: [0, 0, 512, 662],
-        };
+        let thumb = tile(42, 512, (512, 662), [0, 0, 512, 662]);
         // Cache a thumbnail for page 42 (retained after scrolling past it in the rail).
         tiles.plan_with_rail(
             Vec::new(),
@@ -5114,26 +5017,13 @@ mod tests {
             &mut ledger,
         );
         assert_eq!(tiles.next_rail_request(1, &ledger), Some(thumb.clone()));
-        assert_eq!(
-            tiles.delivered(1, true, &mut ledger),
-            Delivery::Ready(thumb.clone())
-        );
-        tiles.uploaded(&thumb, 77u32, &mut ledger);
+        arrive(&mut tiles, 1, &thumb, 77u32, &mut ledger);
         tiles.painted(&thumb, &mut ledger);
 
         // Full-res 2.4x viewport tiles for page 42 are planned but not yet delivered.
         let sharp_keys: Vec<TileKey> = grid(1468, 1900, [0, 0, 1468, 1900], 512)
             .into_iter()
-            .map(|rect| TileKey {
-                document: 1,
-                revision: Arc::from("r1"),
-                appearance: 0,
-                page: 42,
-                rotation: 0,
-                scale: 2400,
-                raster: (1468, 1900),
-                rect,
-            })
+            .map(|rect| tile(42, 2400, (1468, 1900), rect))
             .collect();
         let probe = TileKey {
             rect: [0, 0, 0, 0],
@@ -5148,10 +5038,7 @@ mod tests {
         );
         assert_eq!(tiles.reveal_page(&probe, &sharp_keys), PageReveal::Shell);
 
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
@@ -5159,28 +5046,10 @@ mod tests {
         let mut ledger = Ledger::new(Policy::for_memory(Some(16 * 1024 * 1024 * 1024)));
         let mut tiles = Tiles::<u32>::default();
         // Page 12 at 256% Retina (3046x4310) with a cached 1024x1449 preview.
-        let preview = TileKey {
-            document: 1,
-            revision: Arc::from("r1"),
-            appearance: 0,
-            page: 12,
-            rotation: 0,
-            scale: 1024,
-            raster: (1024, 1449),
-            rect: [0, 0, 1024, 1449],
-        };
+        let preview = tile(12, 1024, (1024, 1449), [0, 0, 1024, 1449]);
         assert!(tiles.insert_cached_thumbnail(preview.clone(), 7u32, &mut ledger));
 
-        let row0 = TileKey {
-            document: 1,
-            revision: Arc::from("r1"),
-            appearance: 0,
-            page: 12,
-            rotation: 0,
-            scale: 3046,
-            raster: (3046, 4310),
-            rect: [0, 0, 512, 512],
-        };
+        let row0 = tile(12, 3046, (3046, 4310), [0, 0, 512, 512]);
         let row1 = TileKey {
             rect: [0, 512, 512, 512],
             ..row0.clone()
@@ -5204,11 +5073,7 @@ mod tests {
 
         // Row 0 finishes and paints sharp.
         assert_eq!(tiles.next_visible_request(1, &ledger), Some(row0.clone()));
-        assert_eq!(
-            tiles.delivered(1, true, &mut ledger),
-            Delivery::Ready(row0.clone())
-        );
-        tiles.uploaded(&row0, 100u32, &mut ledger);
+        arrive(&mut tiles, 1, &row0, 100u32, &mut ledger);
         tiles.painted(&row0, &mut ledger);
         assert_eq!(
             tiles.reveal_page(&probe, std::slice::from_ref(&row0)),
@@ -5230,26 +5095,14 @@ mod tests {
             PageReveal::Complete(vec![(&row0, &100u32)]),
             "already-sharp page must never downgrade back to blurry preview when a new row scrolls in"
         );
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
     fn visible_and_ahead_requests_split_so_text_layer_dispatches_before_read_ahead() {
         let mut ledger = Ledger::new(Policy::for_memory(Some(16 * 1024 * 1024 * 1024)));
         let mut tiles = Tiles::<u32>::default();
-        let visible = TileKey {
-            document: 1,
-            revision: Arc::from("r1"),
-            appearance: 0,
-            page: 1,
-            rotation: 0,
-            scale: 1000,
-            raster: (512, 512),
-            rect: [0, 0, 512, 512],
-        };
+        let visible = tile(1, 1000, (512, 512), [0, 0, 512, 512]);
         let ahead = TileKey {
             page: 2,
             ..visible.clone()
@@ -5266,37 +5119,21 @@ mod tests {
 
         // Once visible tile completes, wanted_in_flight() == 0 && missing() == 0 so
         // send_requests dispatches page text BEFORE calling next_ahead_request().
-        assert_eq!(
-            tiles.delivered(1, true, &mut ledger),
-            Delivery::Ready(visible.clone())
-        );
-        tiles.uploaded(&visible, 10u32, &mut ledger);
+        arrive(&mut tiles, 1, &visible, 10u32, &mut ledger);
         tiles.painted(&visible, &mut ledger);
         assert_eq!(tiles.wanted_in_flight(), 0);
         assert_eq!(tiles.missing(), 0);
         assert_eq!(tiles.next_visible_request(3, &ledger), None);
         // After text settles, next_ahead_request dispatches offscreen page 2.
         assert_eq!(tiles.next_ahead_request(4, &ledger), Some(ahead));
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
     fn memory_breakdown_splits_page_and_thumbnail_bytes() {
         let mut ledger = Ledger::new(Policy::for_memory(Some(16 * 1024 * 1024 * 1024)));
         let mut tiles = Tiles::<u32>::default();
-        let page = TileKey {
-            document: 1,
-            revision: Arc::from("r1"),
-            appearance: 0,
-            page: 1,
-            rotation: 0,
-            scale: 1000,
-            raster: (512, 512),
-            rect: [0, 0, 512, 512],
-        };
+        let page = tile(1, 1000, (512, 512), [0, 0, 512, 512]);
         let thumb = TileKey {
             raster: (128, 160),
             rect: [0, 0, 128, 160],
@@ -5332,10 +5169,7 @@ mod tests {
             ledger.cpu()
         );
 
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
@@ -5345,16 +5179,7 @@ mod tests {
         let page1 = key(1, 1, 1.0, 0);
         let page2_keys: Vec<TileKey> = grid(1024, 1024, [0, 0, 1024, 1024], 512)
             .into_iter()
-            .map(|rect| TileKey {
-                document: 1,
-                revision: Arc::from("r1"),
-                appearance: 0,
-                page: 2,
-                rotation: 0,
-                scale: 1024,
-                raster: (1024, 1024),
-                rect,
-            })
+            .map(|rect| tile(2, 1024, (1024, 1024), rect))
             .collect();
         let probe2 = TileKey {
             rect: [0, 0, 0, 0],
@@ -5369,20 +5194,12 @@ mod tests {
             &mut ledger,
         );
         assert_eq!(tiles.next_request(1, &ledger), Some(page1.clone()));
-        assert_eq!(
-            tiles.delivered(1, true, &mut ledger),
-            Delivery::Ready(page1.clone())
-        );
-        tiles.uploaded(&page1, 1, &mut ledger);
+        arrive(&mut tiles, 1, &page1, 1, &mut ledger);
         tiles.painted(&page1, &mut ledger);
         tiles.frame_painted(&mut ledger);
 
         assert_eq!(tiles.next_request(2, &ledger), Some(page2_keys[0].clone()));
-        assert_eq!(
-            tiles.delivered(2, true, &mut ledger),
-            Delivery::Ready(page2_keys[0].clone())
-        );
-        tiles.uploaded(&page2_keys[0], 20, &mut ledger);
+        arrive(&mut tiles, 2, &page2_keys[0], 20, &mut ledger);
         // Replan without page 2 turns the unpainted UploadPending tile into Retained.
         tiles.plan(vec![page1.clone()], &mut ledger);
         tiles.frame_painted(&mut ledger);
@@ -5403,11 +5220,13 @@ mod tests {
         let mut partial_frames = 0usize;
         let mut generation = 3u64;
         while let Some(req) = tiles.next_visible_request(generation, &ledger) {
-            assert_eq!(
-                tiles.delivered(generation, true, &mut ledger),
-                Delivery::Ready(req.clone())
+            arrive(
+                &mut tiles,
+                generation,
+                &req,
+                20 + generation as u32,
+                &mut ledger,
             );
-            tiles.uploaded(&req, 20 + generation as u32, &mut ledger);
             generation += 1;
             if let PageReveal::Complete(shown) = tiles.reveal_page(&probe2, &page2_keys)
                 && shown.len() < page2_keys.len()
@@ -5421,37 +5240,18 @@ mod tests {
             PageReveal::Complete(ref shown) if shown.len() == page2_keys.len()
         ));
 
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
     fn partially_evicted_older_page_never_paints_patchwork_on_return() {
         // Pool holds six padded tile copies, tight enough to evict
         // part of page 1 when page 2 enters.
-        let mut ledger = Ledger::new(Policy {
-            cpu_bytes: 3 * PADDED_512_BYTES,
-            gpu_bytes: 3 * PADDED_512_BYTES,
-            in_flight: 4,
-            read_ahead: false,
-            read_ahead_pages: 0,
-            ..Policy::CONSTRAINED
-        });
+        let mut ledger = limited(3 * PADDED_512_BYTES, 4, 0);
         let mut tiles = Tiles::<u32>::default();
         let make_page = |page: u32| -> Vec<TileKey> {
             (0..2)
-                .map(|x| TileKey {
-                    document: 1,
-                    revision: Arc::from("r1"),
-                    appearance: 0,
-                    page,
-                    rotation: 0,
-                    scale: 1024,
-                    raster: (1024, 512),
-                    rect: [x * 512, 0, 512, 512],
-                })
+                .map(|x| tile(page, 1024, (1024, 512), [x * 512, 0, 512, 512]))
                 .collect()
         };
         let page1 = make_page(1);
@@ -5488,26 +5288,14 @@ mod tests {
             "returning to a partially evicted page must wait for all visible tiles"
         );
 
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
     fn incoming_row_on_already_sharp_page_reveals_whole_row_without_patchwork() {
         let mut ledger = Ledger::new(Policy::for_memory(Some(16 * 1024 * 1024 * 1024)));
         let mut tiles = Tiles::<u32>::default();
-        let make = |x: u32, y: u32| TileKey {
-            document: 1,
-            revision: Arc::from("r1"),
-            appearance: 0,
-            page: 1,
-            rotation: 0,
-            scale: 1024,
-            raster: (1024, 1024),
-            rect: [x, y, 512, 512],
-        };
+        let make = |x: u32, y: u32| tile(1, 1024, (1024, 1024), [x, y, 512, 512]);
         let row0 = vec![make(0, 0), make(512, 0)];
         let row1 = [make(0, 512), make(512, 512)];
         let probe = TileKey {
@@ -5531,11 +5319,7 @@ mod tests {
             tiles.next_visible_request(2, &ledger),
             Some(row1[0].clone())
         );
-        assert_eq!(
-            tiles.delivered(2, true, &mut ledger),
-            Delivery::Ready(row1[0].clone())
-        );
-        tiles.uploaded(&row1[0], 50, &mut ledger);
+        arrive(&mut tiles, 2, &row1[0], 50, &mut ledger);
 
         // While row1[1] is still decoding, keep row0 sharp and hold row1[0] offscreen
         // so row 1 does not pop in one tile at a time.
@@ -5554,20 +5338,13 @@ mod tests {
             tiles.next_visible_request(3, &ledger),
             Some(row1[1].clone())
         );
-        assert_eq!(
-            tiles.delivered(3, true, &mut ledger),
-            Delivery::Ready(row1[1].clone())
-        );
-        tiles.uploaded(&row1[1], 51, &mut ledger);
+        arrive(&mut tiles, 3, &row1[1], 51, &mut ledger);
         let PageReveal::Complete(all_shown) = tiles.reveal_page(&probe, &both) else {
             panic!("expected full 4-tile reveal");
         };
         assert_eq!(all_shown.len(), 4);
 
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
@@ -5580,16 +5357,7 @@ mod tests {
         let page_tiles = |page: u32| -> Vec<TileKey> {
             grid(1792, 2560, [0, 0, 1792, 2560], 512)
                 .into_iter()
-                .map(|rect| TileKey {
-                    document: 1,
-                    revision: Arc::from("r1"),
-                    appearance: 0,
-                    page,
-                    rotation: 0,
-                    scale: 1792,
-                    raster: (1792, 2560),
-                    rect,
-                })
+                .map(|rect| tile(page, 1792, (1792, 2560), rect))
                 .collect()
         };
         let page10 = page_tiles(10);
@@ -5598,16 +5366,7 @@ mod tests {
         let page12 = page_tiles(12);
         // 16 rail_overscan thumbnails (4 MiB) must NOT steal budget from viewport ahead.
         let rail_overscan: Vec<TileKey> = (1..=16)
-            .map(|p| TileKey {
-                document: 1,
-                revision: Arc::from("r1"),
-                appearance: 0,
-                page: p,
-                rotation: 0,
-                scale: 256,
-                raster: (256, 256),
-                rect: [0, 0, 256, 256],
-            })
+            .map(|p| tile(p, 256, (256, 256), [0, 0, 256, 256]))
             .collect();
 
         let mut ahead = Vec::new();
@@ -5679,14 +5438,8 @@ mod tests {
         assert_eq!(tight_tiles.missing(), 0, "visible page never delayed");
         assert!(tight.used() <= tight.share());
 
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
-        tight_tiles.close(&mut tight);
-        tight_tiles.frame_painted(&mut tight);
-        tight_tiles.frame_painted(&mut tight);
-        assert!(tight.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
+        ends_empty(&mut tight_tiles, &mut tight);
     }
 
     #[test]
@@ -5696,28 +5449,10 @@ mod tests {
         let page_tiles = |page: u32| -> Vec<TileKey> {
             grid(3072, 2048, [0, 0, 3072, 2048], 512)
                 .into_iter()
-                .map(|rect| TileKey {
-                    document: 1,
-                    revision: Arc::from("r1"),
-                    appearance: 0,
-                    page,
-                    rotation: 0,
-                    scale: 307,
-                    raster: (3072, 4362),
-                    rect,
-                })
+                .map(|rect| tile(page, 307, (3072, 4362), rect))
                 .collect()
         };
-        let base_key = |page: u32| TileKey {
-            document: 1,
-            revision: Arc::from("r1"),
-            appearance: 0,
-            page,
-            rotation: 0,
-            scale: 2048,
-            raster: (1442, 2048),
-            rect: [0, 0, 1442, 2048],
-        };
+        let base_key = |page: u32| tile(page, 2048, (1442, 2048), [0, 0, 1442, 2048]);
         let p3 = page_tiles(3);
         let p4 = page_tiles(4);
         let p5 = page_tiles(5);
@@ -5758,10 +5493,7 @@ mod tests {
             "large tier still retains behind page 3 alongside page 5"
         );
         assert!(tiles.entries.contains_key(&base_key(4)));
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
 
         // 2. Small (4 GiB) tier: no rise beyond 1 next view; behind page gives way
         // and drains before next page is admitted.
@@ -5800,10 +5532,7 @@ mod tests {
             "4 GiB tier must not keep behind page 3 as read-ahead beyond one next view"
         );
         assert!(small.used() <= small.share());
-        small_tiles.close(&mut small);
-        small_tiles.frame_painted(&mut small);
-        small_tiles.frame_painted(&mut small);
-        assert!(small.is_empty());
+        ends_empty(&mut small_tiles, &mut small);
 
         // 3. No page out of order: when the coming page (24 tiles) does not fit in
         // ledger.share(), a smaller later/passed group MUST NOT be admitted in its place.
@@ -5815,16 +5544,7 @@ mod tests {
         order_tiles.set_two_neighbour_ahead(true);
         let small_passed: Vec<TileKey> = grid(1024, 1024, [0, 0, 1024, 1024], 512)
             .into_iter()
-            .map(|rect| TileKey {
-                document: 1,
-                revision: Arc::from("r1"),
-                appearance: 0,
-                page: 2,
-                rotation: 0,
-                scale: 307,
-                raster: (1024, 1024),
-                rect,
-            })
+            .map(|rect| tile(2, 307, (1024, 1024), rect))
             .collect();
         let mut ordered_ahead = p5.clone();
         ordered_ahead.extend(small_passed.iter().cloned());
@@ -5845,10 +5565,7 @@ mod tests {
             0,
             "later/smaller passed page must never be admitted when the coming page does not fit"
         );
-        order_tiles.close(&mut tight);
-        order_tiles.frame_painted(&mut tight);
-        order_tiles.frame_painted(&mut tight);
-        assert!(tight.is_empty());
+        ends_empty(&mut order_tiles, &mut tight);
     }
 
     #[test]
@@ -5857,16 +5574,7 @@ mod tests {
         let page_4k = |page: u32| -> Vec<TileKey> {
             grid(4096, 2560, [0, 0, 3840, 2160], 512)
                 .into_iter()
-                .map(|rect| TileKey {
-                    document: 1,
-                    revision: Arc::from("r1"),
-                    appearance: 0,
-                    page,
-                    rotation: 0,
-                    scale: 307,
-                    raster: (4096, 5816),
-                    rect,
-                })
+                .map(|rect| tile(page, 307, (4096, 5816), rect))
                 .collect()
         };
         let p4 = page_4k(4);
@@ -5892,10 +5600,7 @@ mod tests {
             "4K behind page must also fit when cap scales with view size"
         );
         assert!(large.used() <= large.share());
-        tiles.close(&mut large);
-        tiles.frame_painted(&mut large);
-        tiles.frame_painted(&mut large);
-        assert!(large.is_empty());
+        ends_empty(&mut tiles, &mut large);
 
         // Small (4 GiB, 192 MiB share): page 3 painted (80.64 MiB) + page 4 (80.64 MiB) leaves
         // no room for page 5 until page 3 drains; page 3 is retired, 2 frames drain it and set
@@ -5931,10 +5636,7 @@ mod tests {
             "4 GiB tier must drop page behind to stay at one next view"
         );
         assert!(small.used() <= small.share());
-        small_tiles.close(&mut small);
-        small_tiles.frame_painted(&mut small);
-        small_tiles.frame_painted(&mut small);
-        assert!(small.is_empty());
+        ends_empty(&mut small_tiles, &mut small);
     }
 
     #[test]
@@ -5943,16 +5645,7 @@ mod tests {
         let page_tiles = |page: u32| -> Vec<TileKey> {
             grid(2048, 2560, [0, 0, 2048, 2560], 512)
                 .into_iter()
-                .map(|rect| TileKey {
-                    document: 1,
-                    revision: Arc::from("r1"),
-                    appearance: 0,
-                    page,
-                    rotation: 0,
-                    scale: 2048,
-                    raster: (2048, 2560),
-                    rect,
-                })
+                .map(|rect| tile(page, 2048, (2048, 2560), rect))
                 .collect()
         };
         let p1 = page_tiles(1);
@@ -5982,10 +5675,7 @@ mod tests {
             "right page of coming spread after single cover must be admitted whole"
         );
         assert!(small.used() <= small.share());
-        tiles.close(&mut small);
-        tiles.frame_painted(&mut small);
-        tiles.frame_painted(&mut small);
-        assert!(small.is_empty());
+        ends_empty(&mut tiles, &mut small);
 
         // 1b. Cover -> coming 2-page spread when only half the spread fits in share
         // (2 windows sharing 4 GiB pool -> 96 MiB share; cover=40 MiB, p2=40 MiB fits,
@@ -6011,10 +5701,7 @@ mod tests {
                 .count(),
             0
         );
-        tight_tiles.close(&mut tight);
-        tight_tiles.frame_painted(&mut tight);
-        tight_tiles.frame_painted(&mut tight);
-        assert!(tight.is_empty());
+        ends_empty(&mut tight_tiles, &mut tight);
 
         // 2. Two-page spread (p2, p3) -> single last page (p4) with cover (p1) behind:
         // on 4 GiB tier (ahead_views == 1), only the single coming page (p4) is primary
@@ -6048,10 +5735,7 @@ mod tests {
             "behind cover must not be treated as primary when current view is a 2-page spread"
         );
         assert!(small_spread.used() <= small_spread.share());
-        spread_tiles.close(&mut small_spread);
-        spread_tiles.frame_painted(&mut small_spread);
-        spread_tiles.frame_painted(&mut small_spread);
-        assert!(small_spread.is_empty());
+        ends_empty(&mut spread_tiles, &mut small_spread);
 
         // On Large tier (ahead_views == 2), spread -> single last page admits coming p4
         // as primary and behind p1 as the second row.
@@ -6071,26 +5755,14 @@ mod tests {
                 .count(),
             p1.len()
         );
-        large_tiles.close(&mut large);
-        large_tiles.frame_painted(&mut large);
-        large_tiles.frame_painted(&mut large);
-        assert!(large.is_empty());
+        ends_empty(&mut large_tiles, &mut large);
     }
 
     #[test]
     fn incoming_row_reveals_as_soon_as_its_row_is_complete_without_waiting_for_later_rows() {
         let mut ledger = Ledger::new(Policy::for_memory(Some(16 * 1024 * 1024 * 1024)));
         let mut tiles = Tiles::<u32>::default();
-        let make = |x: u32, y: u32| TileKey {
-            document: 1,
-            revision: Arc::from("r1"),
-            appearance: 0,
-            page: 1,
-            rotation: 0,
-            scale: 1024,
-            raster: (1024, 1536),
-            rect: [x, y, 512, 512],
-        };
+        let make = |x: u32, y: u32| tile(1, 1024, (1024, 1536), [x, y, 512, 512]);
         let row0 = [make(0, 0), make(512, 0)];
         let row1 = [make(0, 512), make(512, 512)];
         let row2 = [make(0, 1024), make(512, 1024)];
@@ -6119,11 +5791,7 @@ mod tests {
             tiles.next_visible_request(2, &ledger),
             Some(row1[0].clone())
         );
-        assert_eq!(
-            tiles.delivered(2, true, &mut ledger),
-            Delivery::Ready(row1[0].clone())
-        );
-        tiles.uploaded(&row1[0], 60, &mut ledger);
+        arrive(&mut tiles, 2, &row1[0], 60, &mut ledger);
         assert!(
             !tiles.row_can_be_shown_in_plan(&row1[0]),
             "half-decoded row 1 must not wake paint"
@@ -6139,11 +5807,7 @@ mod tests {
             tiles.next_visible_request(3, &ledger),
             Some(row1[1].clone())
         );
-        assert_eq!(
-            tiles.delivered(3, true, &mut ledger),
-            Delivery::Ready(row1[1].clone())
-        );
-        tiles.uploaded(&row1[1], 61, &mut ledger);
+        arrive(&mut tiles, 3, &row1[1], 61, &mut ledger);
         assert!(
             tiles.row_can_be_shown_in_plan(&row1[1]),
             "completing row 1 on an already-sharp page must wake paint once"
@@ -6163,11 +5827,7 @@ mod tests {
             tiles.next_visible_request(4, &ledger),
             Some(row2[0].clone())
         );
-        assert_eq!(
-            tiles.delivered(4, true, &mut ledger),
-            Delivery::Ready(row2[0].clone())
-        );
-        tiles.uploaded(&row2[0], 62, &mut ledger);
+        arrive(&mut tiles, 4, &row2[0], 62, &mut ledger);
         let PageReveal::Complete(still_two_rows) = tiles.reveal_page(&probe, &three_rows) else {
             panic!("expected row0 + row1 to remain visible");
         };
@@ -6177,26 +5837,14 @@ mod tests {
             "half-decoded row 2 must stay hidden"
         );
 
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
     fn row_can_be_shown_in_plan_ignores_first_partial_page_and_read_ahead() {
         let mut ledger = Ledger::new(Policy::for_memory(Some(16 * 1024 * 1024 * 1024)));
         let mut tiles = Tiles::<u32>::default();
-        let make = |x: u32, y: u32| TileKey {
-            document: 1,
-            revision: Arc::from("r1"),
-            appearance: 0,
-            page: 1,
-            rotation: 0,
-            scale: 1024,
-            raster: (1024, 1536),
-            rect: [x, y, 512, 512],
-        };
+        let make = |x: u32, y: u32| tile(1, 1024, (1024, 1536), [x, y, 512, 512]);
         let row0 = [make(0, 0), make(512, 0)];
         let row1 = [make(0, 512), make(512, 512)];
         let row2 = [make(0, 1024), make(512, 1024)];
@@ -6214,22 +5862,14 @@ mod tests {
             tiles.next_visible_request(1, &ledger),
             Some(row0[0].clone())
         );
-        assert_eq!(
-            tiles.delivered(1, true, &mut ledger),
-            Delivery::Ready(row0[0].clone())
-        );
-        tiles.uploaded(&row0[0], 1, &mut ledger);
+        arrive(&mut tiles, 1, &row0[0], 1, &mut ledger);
         assert!(!tiles.row_can_be_shown_in_plan(&row0[0]));
 
         assert_eq!(
             tiles.next_visible_request(2, &ledger),
             Some(row0[1].clone())
         );
-        assert_eq!(
-            tiles.delivered(2, true, &mut ledger),
-            Delivery::Ready(row0[1].clone())
-        );
-        tiles.uploaded(&row0[1], 2, &mut ledger);
+        arrive(&mut tiles, 2, &row0[1], 2, &mut ledger);
         assert!(
             !tiles.row_can_be_shown_in_plan(&row0[1]),
             "a first partly-drawn page must not wake paint before all visible rows are ready"
@@ -6239,11 +5879,7 @@ mod tests {
             tiles.next_visible_request(3, &ledger),
             Some(row1[0].clone())
         );
-        assert_eq!(
-            tiles.delivered(3, true, &mut ledger),
-            Delivery::Ready(row1[0].clone())
-        );
-        tiles.uploaded(&row1[0], 3, &mut ledger);
+        arrive(&mut tiles, 3, &row1[0], 3, &mut ledger);
         assert!(!tiles.row_can_be_shown_in_plan(&row1[0]));
 
         // Finishing the last visible tile completes the first page and wakes paint.
@@ -6251,11 +5887,7 @@ mod tests {
             tiles.next_visible_request(4, &ledger),
             Some(row1[1].clone())
         );
-        assert_eq!(
-            tiles.delivered(4, true, &mut ledger),
-            Delivery::Ready(row1[1].clone())
-        );
-        tiles.uploaded(&row1[1], 4, &mut ledger);
+        arrive(&mut tiles, 4, &row1[1], 4, &mut ledger);
         assert!(tiles.row_can_be_shown_in_plan(&row1[1]));
 
         // Paint the first two rows, then finish off-screen read-ahead row 2: never wakes paint.
@@ -6264,42 +5896,22 @@ mod tests {
         }
         tiles.frame_painted(&mut ledger);
         assert_eq!(tiles.next_ahead_request(5, &ledger), Some(row2[0].clone()));
-        assert_eq!(
-            tiles.delivered(5, true, &mut ledger),
-            Delivery::Ready(row2[0].clone())
-        );
-        tiles.uploaded(&row2[0], 5, &mut ledger);
+        arrive(&mut tiles, 5, &row2[0], 5, &mut ledger);
         assert_eq!(tiles.next_ahead_request(6, &ledger), Some(row2[1].clone()));
-        assert_eq!(
-            tiles.delivered(6, true, &mut ledger),
-            Delivery::Ready(row2[1].clone())
-        );
-        tiles.uploaded(&row2[1], 6, &mut ledger);
+        arrive(&mut tiles, 6, &row2[1], 6, &mut ledger);
         assert!(
             !tiles.row_can_be_shown_in_plan(&row2[1]),
             "off-screen read-ahead row must not wake paint"
         );
 
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
     fn painted_charges_gpu_for_unpainted_retained_and_adopted_tiles() {
         let mut ledger = Ledger::new(Policy::for_memory(Some(16 * 1024 * 1024 * 1024)));
         let mut tiles = Tiles::<u32>::default();
-        let key_a = TileKey {
-            document: 1,
-            revision: Arc::from("r1"),
-            appearance: 0,
-            page: 1,
-            rotation: 0,
-            scale: 512,
-            raster: (512, 512),
-            rect: [0, 0, 512, 512],
-        };
+        let key_a = tile(1, 512, (512, 512), [0, 0, 512, 512]);
         let key_b = TileKey {
             page: 2,
             ..key_a.clone()
@@ -6309,11 +5921,7 @@ mod tests {
         // then returns to plan and is painted. GPU must be charged once and drained cleanly.
         tiles.plan(vec![key_a.clone()], &mut ledger);
         assert_eq!(tiles.next_visible_request(1, &ledger), Some(key_a.clone()));
-        assert_eq!(
-            tiles.delivered(1, true, &mut ledger),
-            Delivery::Ready(key_a.clone())
-        );
-        tiles.uploaded(&key_a, 10, &mut ledger);
+        arrive(&mut tiles, 1, &key_a, 10, &mut ledger);
         assert_eq!(ledger.gpu(), 0, "unpainted tile must not charge GPU yet");
 
         // Move plan to page 2 before painting page 1: key_a becomes Retained with gpu == 0.
@@ -6338,11 +5946,7 @@ mod tests {
         let mut prev = Tiles::<u32>::default();
         prev.plan(vec![key_b.clone()], &mut ledger);
         assert_eq!(prev.next_visible_request(2, &ledger), Some(key_b.clone()));
-        assert_eq!(
-            prev.delivered(2, true, &mut ledger),
-            Delivery::Ready(key_b.clone())
-        );
-        prev.uploaded(&key_b, 20, &mut ledger);
+        arrive(&mut prev, 2, &key_b, 20, &mut ledger);
         assert_eq!(ledger.gpu(), key_a.bytes());
 
         let mut next = Tiles::<u32>::default();
@@ -6367,10 +5971,7 @@ mod tests {
         leftover.close(&mut ledger);
         leftover.frame_painted(&mut ledger);
         leftover.frame_painted(&mut ledger);
-        next.close(&mut ledger);
-        next.frame_painted(&mut ledger);
-        next.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut next, &mut ledger);
     }
 
     #[test]
@@ -6383,16 +5984,7 @@ mod tests {
         let zoom_tiles = |scale: u64| -> Vec<TileKey> {
             grid(2048, 2048, [0, 0, 2048, 2048], 512)
                 .into_iter()
-                .map(|rect| TileKey {
-                    document: 1,
-                    revision: Arc::from("r1"),
-                    appearance: 0,
-                    page: 1,
-                    rotation: 0,
-                    scale,
-                    raster: (2048, 2048),
-                    rect,
-                })
+                .map(|rect| tile(1, scale, (2048, 2048), rect))
                 .collect()
         };
 
@@ -6467,16 +6059,7 @@ mod tests {
         settle(&mut tiles, &mut ledger, next_gen);
         let s3: Vec<TileKey> = grid(2048, 3072, [0, 0, 2048, 3072], 512)
             .into_iter()
-            .map(|rect| TileKey {
-                document: 1,
-                revision: Arc::from("r1"),
-                appearance: 0,
-                page: 1,
-                rotation: 0,
-                scale: 2200,
-                raster: (2048, 3072),
-                rect,
-            })
+            .map(|rect| tile(1, 2200, (2048, 3072), rect))
             .collect();
         tiles.plan(s3.clone(), &mut ledger);
         tiles.frame_painted(&mut ledger);
@@ -6495,10 +6078,7 @@ mod tests {
             "superseded scale 2000 must be evicted while active stand-in 2100 survives"
         );
 
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
@@ -6506,16 +6086,7 @@ mod tests {
     {
         let mut ledger = Ledger::new(Policy::for_memory(Some(16 << 30)));
         let mut tiles = Tiles::<u32>::default();
-        let small = TileKey {
-            document: 1,
-            revision: Arc::from("r1"),
-            appearance: 0,
-            page: 1,
-            rotation: 0,
-            scale: 1.0_f64.to_bits(),
-            raster: (128, 192),
-            rect: [0, 0, 128, 192],
-        };
+        let small = tile(1, 1.0_f64.to_bits(), (128, 192), [0, 0, 128, 192]);
         let probe = TileKey {
             rect: [0, 0, 0, 0],
             ..small.clone()
@@ -6545,11 +6116,7 @@ mod tests {
         assert!(!tiles.is_thumbnail(&small));
         assert_eq!(tiles.thumbnail_image(&small), Some((&small, &10)));
 
-        assert_eq!(
-            tiles.delivered(2, true, &mut ledger),
-            Delivery::Ready(small.clone())
-        );
-        tiles.uploaded(&small, 20, &mut ledger);
+        arrive(&mut tiles, 2, &small, 20, &mut ledger);
         assert!(tiles.all_ready(std::slice::from_ref(&small)));
         assert_eq!(
             tiles.reveal_page(&probe, std::slice::from_ref(&small)),
@@ -6582,11 +6149,7 @@ mod tests {
             &mut ledger,
         );
         assert_eq!(tiles.next_rail_request(3, &ledger), Some(page2.clone()));
-        assert_eq!(
-            tiles.delivered(3, true, &mut ledger),
-            Delivery::Ready(page2.clone())
-        );
-        tiles.uploaded(&page2, 30, &mut ledger);
+        arrive(&mut tiles, 3, &page2, 30, &mut ledger);
         assert!(!tiles.insert_cached_thumbnail(page2.clone(), 99, &mut ledger));
         tiles.plan_with_rail(
             vec![page2.clone()],
@@ -6638,37 +6201,18 @@ mod tests {
         );
         assert_eq!(tiles.thumbnail_image(&page3), Some((&page3, &50)));
 
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
     fn disk_thumbnail_under_constrained_budget_still_lets_sharp_page_make_progress() {
-        let small = TileKey {
-            document: 1,
-            revision: Arc::from("r1"),
-            appearance: 0,
-            page: 1,
-            rotation: 0,
-            scale: 1.0_f64.to_bits(),
-            raster: (128, 192),
-            rect: [0, 0, 128, 192],
-        };
+        let small = tile(1, 1.0_f64.to_bits(), (128, 192), [0, 0, 128, 192]);
         let probe = TileKey {
             rect: [0, 0, 0, 0],
             ..small.clone()
         };
         // Constrained ledger with room for just one tile.
-        let mut ledger = Ledger::new(Policy {
-            cpu_bytes: small.bytes(),
-            gpu_bytes: small.bytes(),
-            in_flight: 1,
-            read_ahead: false,
-            read_ahead_pages: 0,
-            ..Policy::CONSTRAINED
-        });
+        let mut ledger = limited(small.bytes(), 1, 0);
         let mut tiles = Tiles::<u32>::default();
         assert!(tiles.insert_cached_thumbnail(small.clone(), 10, &mut ledger));
         tiles.painted(&small, &mut ledger);
@@ -6684,11 +6228,7 @@ mod tests {
         );
         assert_eq!(tiles.thumbnail_image(&small), Some((&small, &10)));
         assert_eq!(tiles.next_visible_request(1, &ledger), Some(small.clone()));
-        assert_eq!(
-            tiles.delivered(1, true, &mut ledger),
-            Delivery::Ready(small.clone())
-        );
-        tiles.uploaded(&small, 20, &mut ledger);
+        arrive(&mut tiles, 1, &small, 20, &mut ledger);
         assert_eq!(
             tiles.reveal_page(&probe, std::slice::from_ref(&small)),
             PageReveal::Complete(vec![(&small, &20)])
@@ -6699,26 +6239,14 @@ mod tests {
         assert_eq!((ledger.cpu(), ledger.gpu()), (small.bytes(), small.bytes()));
         assert!(tiles.at_rest());
 
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
     fn thumbnail_image_withholds_mismatched_rotation_and_keeps_same_turn_fallbacks() {
         let mut ledger = Ledger::new(Policy::for_memory(Some(16 << 30)));
         let mut tiles = Tiles::<u32>::default();
-        let upright = TileKey {
-            document: 1,
-            revision: Arc::from("r1"),
-            appearance: 0,
-            page: 1,
-            rotation: 0,
-            scale: 0.25_f64.to_bits(),
-            raster: (128, 200),
-            rect: [0, 0, 128, 200],
-        };
+        let upright = tile(1, 0.25_f64.to_bits(), (128, 200), [0, 0, 128, 200]);
         tiles.plan_with_rail(
             Vec::new(),
             vec![upright.clone()],
@@ -6727,11 +6255,7 @@ mod tests {
             &mut ledger,
         );
         assert_eq!(tiles.next_rail_request(1, &ledger), Some(upright.clone()));
-        assert_eq!(
-            tiles.delivered(1, true, &mut ledger),
-            Delivery::Ready(upright.clone())
-        );
-        tiles.uploaded(&upright, 11, &mut ledger);
+        arrive(&mut tiles, 1, &upright, 11, &mut ledger);
         tiles.painted(&upright, &mut ledger);
 
         // Also seed a disk thumbnail on page 2 at 0 degrees.
@@ -6794,43 +6318,20 @@ mod tests {
             &mut ledger,
         );
         assert_eq!(tiles.next_rail_request(2, &ledger), Some(turned_90.clone()));
-        assert_eq!(
-            tiles.delivered(2, true, &mut ledger),
-            Delivery::Ready(turned_90.clone())
-        );
-        tiles.uploaded(&turned_90, 90, &mut ledger);
+        arrive(&mut tiles, 2, &turned_90, 90, &mut ledger);
         assert_eq!(tiles.thumbnail_image(&turned_90), Some((&turned_90, &90)));
 
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
     fn whole_page_base_survives_deep_zoom_rest_and_paints_under_partial_stand_in_on_zoom_out() {
-        let mut ledger = Ledger::new(Policy {
-            cpu_bytes: 64 << 20,
-            gpu_bytes: 64 << 20,
-            in_flight: 1,
-            read_ahead: false,
-            read_ahead_pages: 0,
-            ..Policy::CONSTRAINED
-        });
+        let mut ledger = limited(64 << 20, 1, 0);
         let mut tiles = Tiles::<u32>::default();
         let make = |scale: f64, raster: (u32, u32), visible: [i64; 4]| -> Vec<TileKey> {
             grid(raster.0, raster.1, visible, 512)
                 .into_iter()
-                .map(|rect| TileKey {
-                    document: 1,
-                    revision: Arc::from("r1"),
-                    appearance: 0,
-                    page: 1,
-                    rotation: 0,
-                    scale: scale.to_bits(),
-                    raster,
-                    rect,
-                })
+                .map(|rect| tile(1, scale.to_bits(), raster, rect))
                 .collect()
         };
 
@@ -6898,28 +6399,12 @@ mod tests {
 
     #[test]
     fn whole_page_base_sheds_first_under_memory_pressure_and_is_not_kept_offscreen() {
-        let mut ledger = Ledger::new(Policy {
-            cpu_bytes: 12 << 20,
-            gpu_bytes: 12 << 20,
-            in_flight: 1,
-            read_ahead: false,
-            read_ahead_pages: 0,
-            ..Policy::CONSTRAINED
-        });
+        let mut ledger = limited(12 << 20, 1, 0);
         let mut tiles = Tiles::<u32>::default();
         let make = |page: u32, scale: f64, raster: (u32, u32), visible: [i64; 4]| -> Vec<TileKey> {
             grid(raster.0, raster.1, visible, 512)
                 .into_iter()
-                .map(|rect| TileKey {
-                    document: 1,
-                    revision: Arc::from("r1"),
-                    appearance: 0,
-                    page,
-                    rotation: 0,
-                    scale: scale.to_bits(),
-                    raster,
-                    rect,
-                })
+                .map(|rect| tile(page, scale.to_bits(), raster, rect))
                 .collect()
         };
 
@@ -6991,11 +6476,7 @@ mod tests {
             );
             assert_eq!(tiles.next_visible_request(2, &ledger), Some(sharp.clone()));
             assert!(tiles.next_base_request(3).is_none());
-            assert_eq!(
-                tiles.delivered(2, true, &mut ledger),
-                Delivery::Ready(sharp.clone())
-            );
-            tiles.uploaded(&sharp, 1, &mut ledger);
+            arrive(&mut tiles, 2, &sharp, 1, &mut ledger);
             tiles.painted(&sharp, &mut ledger);
             assert_eq!(tiles.next_base_request(4), Some(base.clone()));
             assert!(tiles.base_in_flight());
@@ -7003,11 +6484,7 @@ mod tests {
                 tiles.next_ahead_request(5, &ledger).is_none(),
                 "no speculative queue behind base"
             );
-            assert_eq!(
-                tiles.delivered(4, true, &mut ledger),
-                Delivery::Ready(base.clone())
-            );
-            tiles.uploaded(&base, 2, &mut ledger);
+            arrive(&mut tiles, 4, &base, 2, &mut ledger);
             assert_eq!(
                 tiles.undrawn(),
                 0,
@@ -7049,11 +6526,7 @@ mod tests {
                 "first base paint charges its full GPU image"
             );
             assert_eq!(tiles.next_visible_request(6, &ledger), Some(target.clone()));
-            assert_eq!(
-                tiles.delivered(6, true, &mut ledger),
-                Delivery::Ready(target.clone())
-            );
-            tiles.uploaded(&target, 3, &mut ledger);
+            arrive(&mut tiles, 6, &target, 3, &mut ledger);
             assert_eq!(
                 tiles.reveal_page(&target, std::slice::from_ref(&target)),
                 PageReveal::Complete(vec![(&target, &3)])
@@ -7061,10 +6534,7 @@ mod tests {
             tiles.painted(&target, &mut ledger);
             assert!(tiles.retire_other_scales(&mut ledger) > 0);
             assert!(tiles.image(&base).is_none());
-            tiles.close(&mut ledger);
-            tiles.frame_painted(&mut ledger);
-            tiles.frame_painted(&mut ledger);
-            assert!(ledger.is_empty());
+            ends_empty(&mut tiles, &mut ledger);
         }
     }
 
@@ -7073,14 +6543,7 @@ mod tests {
         let mut ledger = ledger();
         let mut tiles = Tiles::<u32>::default();
         let (sharp, base, _) = cold_partial_keys();
-        tiles.plan_with_bases(
-            vec![sharp.clone()],
-            vec![],
-            vec![],
-            vec![],
-            vec![base.clone()],
-            &mut ledger,
-        );
+        plan_over_base(&mut tiles, &sharp, &base, &mut ledger);
         settle(&mut tiles, &mut ledger, 1);
         assert_eq!(tiles.next_base_request(201), Some(base.clone()));
         let charged = ledger.used();
@@ -7090,27 +6553,13 @@ mod tests {
         assert!(!tiles.has_refusal_for_page(sharp.page));
         assert!(!tiles.base_missing(&ledger));
         assert!(tiles.next_base_request(202).is_none());
-        tiles.plan_with_bases(
-            vec![sharp.clone()],
-            vec![],
-            vec![],
-            vec![],
-            vec![base.clone()],
-            &mut ledger,
-        );
+        plan_over_base(&mut tiles, &sharp, &base, &mut ledger);
         assert!(
             tiles.next_base_request(203).is_none(),
             "failure cap stays for the visible base"
         );
         tiles.plan(vec![key(1, 2, 1., 0)], &mut ledger);
-        tiles.plan_with_bases(
-            vec![sharp.clone()],
-            vec![],
-            vec![],
-            vec![],
-            vec![base.clone()],
-            &mut ledger,
-        );
+        plan_over_base(&mut tiles, &sharp, &base, &mut ledger);
         assert_eq!(
             tiles.next_base_request(204),
             Some(base.clone()),
@@ -7131,14 +6580,7 @@ mod tests {
         let mut tiles = Tiles::<u32>::default();
         let (sharp, base, _) = cold_partial_keys();
         let external = ledger.reserve_required(ledger.share() - 4 * 1024 * 1024);
-        tiles.plan_with_bases(
-            vec![sharp.clone()],
-            vec![],
-            vec![],
-            vec![],
-            vec![base.clone()],
-            &mut ledger,
-        );
+        plan_over_base(&mut tiles, &sharp, &base, &mut ledger);
         assert!(
             tiles.entries.contains_key(&sharp),
             "required sharp admitted under pressure"
@@ -7149,40 +6591,15 @@ mod tests {
         );
         ledger.release(external);
         assert!(tiles.base_missing(&ledger));
-        tiles.plan_with_bases(
-            vec![sharp.clone()],
-            vec![],
-            vec![],
-            vec![],
-            vec![base.clone()],
-            &mut ledger,
-        );
+        plan_over_base(&mut tiles, &sharp, &base, &mut ledger);
         settle(&mut tiles, &mut ledger, 1);
         assert_eq!(tiles.next_base_request(201), Some(base.clone()));
-        assert_eq!(
-            tiles.delivered(201, true, &mut ledger),
-            Delivery::Ready(base.clone())
-        );
-        tiles.uploaded(&base, 2, &mut ledger);
+        arrive(&mut tiles, 201, &base, 2, &mut ledger);
         // Soft headroom cannot evict a base still wanted at this scale.
-        tiles.plan_with_bases(
-            vec![sharp.clone()],
-            vec![],
-            vec![],
-            vec![],
-            vec![base.clone()],
-            &mut ledger,
-        );
+        plan_over_base(&mut tiles, &sharp, &base, &mut ledger);
         assert!(tiles.image(&base).is_some());
         let external = ledger.reserve_required(ledger.share() - sharp.bytes());
-        tiles.plan_with_bases(
-            vec![sharp.clone()],
-            vec![],
-            vec![],
-            vec![],
-            vec![base.clone()],
-            &mut ledger,
-        );
+        plan_over_base(&mut tiles, &sharp, &base, &mut ledger);
         assert!(tiles.image(&sharp).is_some());
         assert!(
             tiles.image(&base).is_none(),
@@ -7219,21 +6636,10 @@ mod tests {
         let mut ledger = ledger();
         let mut tiles = Tiles::<u32>::default();
         let (sharp, base, target) = cold_partial_keys();
-        tiles.plan_with_bases(
-            vec![sharp.clone()],
-            vec![],
-            vec![],
-            vec![],
-            vec![base.clone()],
-            &mut ledger,
-        );
+        plan_over_base(&mut tiles, &sharp, &base, &mut ledger);
         settle(&mut tiles, &mut ledger, 1);
         assert_eq!(tiles.next_base_request(201), Some(base.clone()));
-        assert_eq!(
-            tiles.delivered(201, true, &mut ledger),
-            Delivery::Ready(base.clone())
-        );
-        tiles.uploaded(&base, 2, &mut ledger);
+        arrive(&mut tiles, 201, &base, 2, &mut ledger);
         // The zoom-grace frame uses the new visible target before a new demand plan.
         let remaining = ledger.share() - ledger.used();
         let competing = ledger.reserve_required(remaining - base.bytes() / 2);
@@ -7253,21 +6659,10 @@ mod tests {
         let mut ledger = ledger();
         let mut tiles = Tiles::<u32>::default();
         let (sharp, base, target) = cold_partial_keys();
-        tiles.plan_with_bases(
-            vec![sharp.clone()],
-            vec![],
-            vec![],
-            vec![],
-            vec![base.clone()],
-            &mut ledger,
-        );
+        plan_over_base(&mut tiles, &sharp, &base, &mut ledger);
         settle(&mut tiles, &mut ledger, 1);
         assert_eq!(tiles.next_base_request(201), Some(base.clone()));
-        assert_eq!(
-            tiles.delivered(201, true, &mut ledger),
-            Delivery::Ready(base.clone())
-        );
-        tiles.uploaded(&base, 2, &mut ledger);
+        arrive(&mut tiles, 201, &base, 2, &mut ledger);
         // The renderer still owns an old image; its lease will drain on a later frame.
         let mut draining = ledger.reserve_required(base.bytes() / 2);
         ledger.charge_gpu(&mut draining, base.bytes() / 2);
@@ -7289,21 +6684,10 @@ mod tests {
         let mut ledger = ledger();
         let mut tiles = Tiles::<u32>::default();
         let (sharp, base, _) = cold_partial_keys();
-        tiles.plan_with_bases(
-            vec![sharp.clone()],
-            vec![],
-            vec![],
-            vec![],
-            vec![base.clone()],
-            &mut ledger,
-        );
+        plan_over_base(&mut tiles, &sharp, &base, &mut ledger);
         settle(&mut tiles, &mut ledger, 1);
         assert_eq!(tiles.next_base_request(201), Some(base.clone()));
-        assert_eq!(
-            tiles.delivered(201, true, &mut ledger),
-            Delivery::Ready(base.clone())
-        );
-        tiles.uploaded(&base, 2, &mut ledger);
+        arrive(&mut tiles, 201, &base, 2, &mut ledger);
         let new_sharp = TileKey {
             rotation: 90,
             appearance: 42,
@@ -7314,14 +6698,7 @@ mod tests {
             appearance: 42,
             ..base.clone()
         };
-        tiles.plan_with_bases(
-            vec![new_sharp.clone()],
-            vec![],
-            vec![],
-            vec![],
-            vec![new_base.clone()],
-            &mut ledger,
-        );
+        plan_over_base(&mut tiles, &new_sharp, &new_base, &mut ledger);
         settle(&mut tiles, &mut ledger, 3);
         tiles.retire_other_scales(&mut ledger);
         assert!(
@@ -7335,11 +6712,7 @@ mod tests {
         assert_eq!(tiles.in_flight_len(), 0);
         assert_eq!(ledger.used(), charged);
         assert_eq!(tiles.next_base_request(402), Some(new_base.clone()));
-        assert_eq!(
-            tiles.delivered(402, true, &mut ledger),
-            Delivery::Ready(new_base.clone())
-        );
-        tiles.uploaded(&new_base, 4, &mut ledger);
+        arrive(&mut tiles, 402, &new_base, 4, &mut ledger);
         assert!(tiles.image(&new_base).is_some());
         assert!(
             tiles.image(&base).is_none(),
@@ -7352,14 +6725,7 @@ mod tests {
         let mut ledger = ledger();
         let mut tiles = Tiles::<u32>::default();
         let (sharp, base, _) = cold_partial_keys();
-        tiles.plan_with_bases(
-            vec![sharp.clone()],
-            vec![],
-            vec![],
-            vec![],
-            vec![base.clone()],
-            &mut ledger,
-        );
+        plan_over_base(&mut tiles, &sharp, &base, &mut ledger);
         settle(&mut tiles, &mut ledger, 1);
         assert_eq!(tiles.next_base_request(201), Some(base.clone()));
         assert_eq!(
@@ -7378,21 +6744,10 @@ mod tests {
         let mut ledger = ledger();
         let mut tiles = Tiles::<u32>::default();
         let (sharp, base, _) = cold_partial_keys();
-        tiles.plan_with_bases(
-            vec![sharp.clone()],
-            vec![],
-            vec![],
-            vec![],
-            vec![base.clone()],
-            &mut ledger,
-        );
+        plan_over_base(&mut tiles, &sharp, &base, &mut ledger);
         settle(&mut tiles, &mut ledger, 1);
         assert_eq!(tiles.next_base_request(201), Some(base.clone()));
-        assert_eq!(
-            tiles.delivered(201, true, &mut ledger),
-            Delivery::Ready(base.clone())
-        );
-        tiles.uploaded(&base, 2, &mut ledger);
+        arrive(&mut tiles, 201, &base, 2, &mut ledger);
         let target: Vec<_> = grid(
             base.raster.0,
             base.raster.1,
@@ -7421,11 +6776,7 @@ mod tests {
         assert_underlay(&tiles);
         tiles.plan(target.clone(), &mut ledger);
         let first = tiles.next_visible_request(202, &ledger).unwrap();
-        assert_eq!(
-            tiles.delivered(202, true, &mut ledger),
-            Delivery::Ready(first.clone())
-        );
-        tiles.uploaded(&first, 3, &mut ledger);
+        arrive(&mut tiles, 202, &first, 3, &mut ledger);
         assert_underlay(&tiles);
         settle(&mut tiles, &mut ledger, 3);
         let PageReveal::Complete(images) = tiles.reveal_page(&target[0], &target) else {
@@ -7751,16 +7102,9 @@ mod tests {
         let tall_raster = (512, 18 * 256);
         let tall_keys: Vec<TileKey> = (0..18u32)
             .flat_map(|row| {
-                [0u32, 256u32].into_iter().map(move |x| TileKey {
-                    document: 1,
-                    revision: Arc::from("r1"),
-                    appearance: 0,
-                    page: 1,
-                    rotation: 0,
-                    scale: 100,
-                    raster: tall_raster,
-                    rect: [x, row * 256, 256, 256],
-                })
+                [0u32, 256u32]
+                    .into_iter()
+                    .map(move |x| tile(1, 100, tall_raster, [x, row * 256, 256, 256]))
             })
             .collect();
         tiles.plan(tall_keys.clone(), &mut ledger);
@@ -7771,11 +7115,7 @@ mod tests {
                 tiles.next_visible_request(generation, &ledger).as_ref(),
                 Some(key)
             );
-            assert_eq!(
-                tiles.delivered(generation, true, &mut ledger),
-                Delivery::Ready(key.clone())
-            );
-            tiles.uploaded(key, generation as u32, &mut ledger);
+            arrive(&mut tiles, generation, key, generation as u32, &mut ledger);
             if painted {
                 tiles.painted(key, &mut ledger);
             }
@@ -7795,16 +7135,9 @@ mod tests {
         let wide_keys: Vec<TileKey> = [0u32, 256u32]
             .into_iter()
             .flat_map(|y| {
-                [0u32, 512u32].into_iter().map(move |x| TileKey {
-                    document: 1,
-                    revision: Arc::from("r1"),
-                    appearance: 0,
-                    page: 2,
-                    rotation: 0,
-                    scale: 100,
-                    raster: wide_raster,
-                    rect: [x, y, 512, 256],
-                })
+                [0u32, 512u32]
+                    .into_iter()
+                    .map(move |x| tile(2, 100, wide_raster, [x, y, 512, 256]))
             })
             .collect();
         for key in wide_keys
@@ -7815,16 +7148,7 @@ mod tests {
         }
 
         // 3. Screenful of 24 tiny pages (pages 10..=33): 8 ready, 8 cold, 8 with prior-scale stand-ins.
-        let tiny_key = |page: u32, scale: u64| TileKey {
-            document: 1,
-            revision: Arc::from("r1"),
-            appearance: 0,
-            page,
-            rotation: 0,
-            scale,
-            raster: (128, 64),
-            rect: [0, 0, 128, 64],
-        };
+        let tiny_key = |page: u32, scale: u64| tile(page, scale, (128, 64), [0, 0, 128, 64]);
         for page in 10..=17 {
             supply(&tiny_key(page, 100), false);
         }
@@ -7934,30 +7258,12 @@ mod tests {
 
         let page1 = vec![key(1, 1, 1.0, 0), key(1, 1, 1.0, 512)];
         let ahead3 = vec![key(1, 3, 1.0, 0)];
-        let thumb_key = TileKey {
-            document: 1,
-            revision: "r1".into(),
-            appearance: 0,
-            page: 4,
-            rotation: 0,
-            scale: 0.25f64.to_bits(),
-            raster: (150, 200),
-            rect: [0, 0, 150, 200],
-        };
+        let thumb_key = tile(4, 0.25f64.to_bits(), (150, 200), [0, 0, 150, 200]);
         let disk_thumb = TileKey {
             page: 5,
             ..thumb_key.clone()
         };
-        let base_key = TileKey {
-            document: 1,
-            revision: "r1".into(),
-            appearance: 0,
-            page: 1,
-            rotation: 0,
-            scale: 0.5f64.to_bits(),
-            raster: (768, 1024),
-            rect: [0, 0, 768, 1024],
-        };
+        let base_key = tile(1, 0.5f64.to_bits(), (768, 1024), [0, 0, 768, 1024]);
         tiles.plan_with_bases(
             page1.clone(),
             vec![thumb_key.clone()],
@@ -7971,11 +7277,7 @@ mod tests {
         // and uploaded before testing hidden-window vs low-memory release.
         let mut base_seq = 1050;
         while let Some(key) = tiles.next_base_request(base_seq) {
-            assert_eq!(
-                tiles.delivered(base_seq, true, &mut ledger),
-                Delivery::Ready(key.clone())
-            );
-            tiles.uploaded(&key, 0, &mut ledger);
+            arrive(&mut tiles, base_seq, &key, 0, &mut ledger);
             base_seq += 1;
         }
         settle(&mut tiles, &mut ledger, 11);
@@ -8063,18 +7365,10 @@ mod tests {
 
         // Once page 7 finishes, read-ahead still waits while page 6's abandoned tiles drain.
         for (generation, tile) in [(3, &p7[0]), (4, &p7[1])] {
-            assert_eq!(
-                tiles.delivered(generation, true, &mut ledger),
-                Delivery::Ready(tile.clone())
-            );
-            tiles.uploaded(tile, generation as u32, &mut ledger);
+            arrive(&mut tiles, generation, tile, generation as u32, &mut ledger);
         }
         assert_eq!(tiles.next_visible_request(6, &ledger), Some(p7[2].clone()));
-        assert_eq!(
-            tiles.delivered(6, true, &mut ledger),
-            Delivery::Ready(p7[2].clone())
-        );
-        tiles.uploaded(&p7[2], 6, &mut ledger);
+        arrive(&mut tiles, 6, &p7[2], 6, &mut ledger);
         assert_eq!(tiles.visible_in_flight_len(), 0);
         // Gens 1 and 2 stay charged until their own replies or cancellations arrive,
         // so read-ahead still waits for them rather than inferring completion from gen 3.
@@ -8092,11 +7386,7 @@ mod tests {
             p7.iter().map(TileKey::bytes).sum::<u64>() + p8[0].bytes()
         );
         assert_eq!(tiles.next_ahead_request(7, &ledger), Some(p8[0].clone()));
-        assert_eq!(
-            tiles.delivered(7, true, &mut ledger),
-            Delivery::Ready(p8[0].clone())
-        );
-        tiles.uploaded(&p8[0], 7, &mut ledger);
+        arrive(&mut tiles, 7, &p8[0], 7, &mut ledger);
 
         // Verify next_ahead_request waits while an abandoned tile is still in flight.
         let p9 = [key(1, 9, 1.0, 0)];
@@ -8161,10 +7451,7 @@ mod tests {
         assert_eq!(tiles.in_flight_len(), 0);
         assert_eq!(tiles.next_ahead_request(12, &ledger), Some(p11[0].clone()));
 
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
@@ -8219,11 +7506,7 @@ mod tests {
 
             // Fresh generations deliver and make A sharp without waiting for gen 2.
             for (generation, tile) in [(4, &a[0]), (5, &a[1])] {
-                assert_eq!(
-                    tiles.delivered(generation, true, &mut ledger),
-                    Delivery::Ready(tile.clone())
-                );
-                tiles.uploaded(tile, generation as u32, &mut ledger);
+                arrive(&mut tiles, generation, tile, generation as u32, &mut ledger);
             }
             assert!(matches!(
                 tiles.reveal_page(&a[0], &a),
@@ -8235,10 +7518,7 @@ mod tests {
             }
             assert_eq!(tiles.in_flight_len(), 0);
 
-            tiles.close(&mut ledger);
-            tiles.frame_painted(&mut ledger);
-            tiles.frame_painted(&mut ledger);
-            assert!(ledger.is_empty());
+            ends_empty(&mut tiles, &mut ledger);
         }
     }
 
@@ -8265,11 +7545,7 @@ mod tests {
         // Paint row 0 sharp on frame 1, then expose row 1 (still decoding).
         tiles.plan(vec![row0.clone()], &mut ledger);
         assert_eq!(tiles.next_visible_request(1, &ledger), Some(row0.clone()));
-        assert_eq!(
-            tiles.delivered(1, true, &mut ledger),
-            Delivery::Ready(row0.clone())
-        );
-        tiles.uploaded(&row0, 10, &mut ledger);
+        arrive(&mut tiles, 1, &row0, 10, &mut ledger);
         tiles.painted(&row0, &mut ledger);
         tiles.frame_painted(&mut ledger);
 
@@ -8308,10 +7584,7 @@ mod tests {
             PageReveal::Shell
         ));
 
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 
     #[test]
@@ -8320,14 +7593,7 @@ mod tests {
         // Combined pool/share = 48 tiles (COMBINED_FLOOR). Two 12-tile pages take
         // 48 tiles combined (CPU+GPU), so coming page 3 fits only once page 1's
         // abandoned decodes release their CPU leases.
-        let mut ledger = Ledger::new(Policy {
-            cpu_bytes: tile_bytes * 24,
-            gpu_bytes: tile_bytes * 24,
-            in_flight: 2,
-            read_ahead: true,
-            read_ahead_pages: 1,
-            ..Policy::CONSTRAINED
-        });
+        let mut ledger = limited(tile_bytes * 24, 2, 1);
         let mut tiles = Tiles::<u32>::default();
         let page_tiles = |page: u32, count: u32| -> Vec<TileKey> {
             (0..count).map(|i| key(1, page, 1.0, i * 512)).collect()
@@ -8396,9 +7662,6 @@ mod tests {
         );
         assert!(!tiles.needs_plan());
 
-        tiles.close(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
-        assert!(ledger.is_empty());
+        ends_empty(&mut tiles, &mut ledger);
     }
 }
