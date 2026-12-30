@@ -750,6 +750,7 @@ impl Viewer {
                 self.read_combine_sizes(page.pending_sizes(), 0, cx);
                 self.controls.combine_page = Some(*page);
                 self.open_combine_page(window, cx);
+                self.check_combine_files(cx);
             }
             Tool::Settings => self.open_settings_page(window, cx),
             Tool::TaskManager => self.open_task_manager_page(window, cx),

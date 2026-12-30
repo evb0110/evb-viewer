@@ -99,6 +99,37 @@ fn job(inputs: &[PathBuf], formats: &[&str], match_widths: bool) -> serde_json::
     json!({"kind": "images-to-pdf", "options": options})
 }
 
+/// What Combine can tell of a file before it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checked {
+    Pages(usize),
+    Damaged,
+    NeedsPassword,
+    /// Too slow, out of reach or not on this computer. That is no fault of the file.
+    Unknown,
+}
+
+/// Asks the engine's own combine about one file, which writes nothing then. On a worker.
+pub fn check(input: &Path, stopped: &dyn Fn() -> bool) -> Checked {
+    let inputs = [input.to_owned()];
+    let is_online = crate::application::online::is_online_only(input);
+    let (false, Ok(formats), Ok(scratch)) = (is_online, input_formats(&inputs), Scratch::create())
+    else {
+        return Checked::Unknown;
+    };
+    let mut job = job(&inputs, &formats, false);
+    job["options"]["checkOnly"] = json!(true);
+    match engine::run_cancellable(&[input], &scratch, job, stopped, |_, _| {}) {
+        Ok(checked) => serde_json::from_value(checked.report["pageCount"].clone())
+            .map_or(Checked::Unknown, Checked::Pages),
+        Err(error) => match classify_input_error(error, &inputs).code.as_str() {
+            "needs-password" | "encrypted" => Checked::NeedsPassword,
+            "corrupt-xref" | "invalid-request" | "native-failure" => Checked::Damaged,
+            _ => Checked::Unknown,
+        },
+    }
+}
+
 /// The result must reopen with the pages the engine reports.
 fn checked(
     output: &Path,

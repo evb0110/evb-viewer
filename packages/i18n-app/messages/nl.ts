@@ -3522,6 +3522,7 @@ export default {
             other: '{count} processen',
         }),
         sectionTasks: 'Actieve taken',
+        appProcesses: 'Processen van de app',
         sectionCaches: 'Paginageheugen en grafisch geheugen',
         sectionComputer: 'Computer en modus',
         usedAllowed: 'Gebruikt / Toegestaan',

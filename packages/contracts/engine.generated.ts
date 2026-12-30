@@ -78,7 +78,7 @@ export type Fingerprint = { bytes: number, sha256: string, };
 
 export type FormAction = "calculation" | "formatting" | "validation" | "submit" | "reset" | "button" | "signature" | "xfa" | "script" | "visibility" | "keystroke" | "import" | "field" | "tags";
 
-export type ImageOptions = { names: Array<string>, imagePageWidthPoints?: number, reportSourceText?: boolean, };
+export type ImageOptions = { names: Array<string>, imagePageWidthPoints?: number, reportSourceText?: boolean, checkOnly?: boolean, };
 
 export type ImageReport = { pageCount: number, sourceTextLost?: Array<LostText>,
 /**

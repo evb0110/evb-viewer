@@ -635,6 +635,15 @@ pub fn merge_sources<S: ByteSource, W: Write>(inputs: &[(S, u64)], output: W) ->
     })
 }
 
+/// The pages `merge_sources` takes from one input, without reading them.
+pub fn merged_pages<S: ByteSource>(source: S, len: u64) -> Result<usize> {
+    let source = evb_pdf_reader::pdf_source::RangeCacheSource::new(&source);
+    let sources = open_page_structure_sources([Ok((source, len))])?;
+    let tree = PageTreeResolver::validated(&sources[0].document)?;
+    let pages = tree.validated_pages().filter(|pages| !pages.is_empty());
+    Ok(pages.ok_or("The PDF has no pages")?.len())
+}
+
 /// Every page of every input in order, each input's outline remapped directly
 /// through the shared PDF outline graph builder and appended in source order.
 fn merge_pages<S: ByteSource>(

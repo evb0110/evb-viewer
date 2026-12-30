@@ -3508,6 +3508,7 @@ export default {
             other: '{count} procesos',
         }),
         sectionTasks: 'Tareas activas',
+        appProcesses: 'Procesos de la aplicación',
         sectionCaches: 'Memoria de páginas y gráficos',
         sectionComputer: 'Equipo y modo',
         usedAllowed: 'Usado / Permitido',

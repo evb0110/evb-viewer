@@ -3,7 +3,7 @@ use crate::{
     Result,
 };
 use evb_native_support::job::{Host, InputProgress};
-use evb_pdf_image_combine::job::{report_tiff_pages, write_images};
+use evb_pdf_image_combine::job::{count_pages, report_tiff_pages, write_images};
 use evb_pdf_page_ops::structure::{self, Operation, Report};
 use evb_pdf_reader::pdf_source::ByteSource;
 use std::{
@@ -92,8 +92,45 @@ fn is_document(name: &str) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
 }
 
+/// The pages `combine` would take from its one input, told by the readers it uses. A picture's own
+/// data is not read, so damage inside it shows only when it is combined.
+fn check(host: &impl Host, name: &str) -> Result<usize> {
+    let len = host.input_len(0)?;
+    let pages = if is_djvu(name) {
+        djvu_pages(host, len)
+    } else if is_document(name) {
+        evb_pdf_page_ops::merged_pages(evb_pdf_page_ops::job_source(host, 0), len)
+    } else {
+        count_pages(host, name)
+    };
+    if pages.is_err() {
+        // A drive that went away says nothing about the file.
+        host.read_at(0, len.saturating_sub(1), &mut [0])?;
+    }
+    pages
+}
+
+fn djvu_pages(host: &impl Host, len: u64) -> Result<usize> {
+    // The directory of a book that is all there is enough.
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    if let Ok(source) = crate::djvu_read::DjvuSource::open(host) {
+        let mut form = [0; 4];
+        host.read_at(0, 8, &mut form)?;
+        if 12 + u64::from(u32::from_be_bytes(form)) <= len {
+            return Ok(source.page_count());
+        }
+    }
+    Ok(evb_djvu::Document::open(&host.input(0)?)?.page_count)
+}
+
 pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageReport> {
     let names = &options.names;
+    if options.check_only == Some(true) {
+        return check(host, &names[0]).map(|page_count| ImageReport {
+            page_count,
+            ..Default::default()
+        });
+    }
     let width = options.image_page_width_points;
     report_tiff_pages(host, names)?;
     if !names.iter().any(|name| is_document(name)) {
@@ -104,9 +141,7 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
         }
         return result.map(|page_count| ImageReport {
             page_count,
-            source_text_lost: None,
-            damaged_attachments: None,
-            disabled_actions: None,
+            ..Default::default()
         });
     }
     // Keep a run of images together, so a mixed book is assembled once. A made part waits in
