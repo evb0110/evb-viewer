@@ -992,6 +992,8 @@ fn ocr_panic_during_engine_progress_releases_the_job_under_the_app_hook() {
         .unwrap();
     assert!(state.jobs.is_empty());
     drop(state);
+    // The finished pages nobody took are removed off the job thread.
+    cleanup_done();
     assert!(!alive(pid));
     assert!(!supervisor.prevents_idle_sleep());
     assert!(fixture.leftovers().is_empty());
