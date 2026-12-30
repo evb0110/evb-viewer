@@ -446,10 +446,10 @@ again, in one line.
   allowlist), and unsigned `package.mjs --check-only` dry-runs across Linux,
   macOS, and Windows. Triggered daily on `main` (skipped only when `main` HEAD
   already passed a full breakpoint), started in parallel with builds by
-  `cut-next.mjs --build` (`-f platform=mac` for Mac-only Nightlies, full for
-  all-platform cuts), and via `workflow_dispatch`. A red scheduled run syncs a
-  public `ci-breakpoint-failure` GitHub issue and auto-closes it on the next
-  green run.
+  `cut-next.mjs --build` (`-f platform=mac` for Mac-only Nightlies, without the
+  macOS dry-run and `desktop/tests/`; full for all-platform cuts), and via
+  `workflow_dispatch`. A red scheduled run syncs a public
+  `ci-breakpoint-failure` GitHub issue and auto-closes it on the next green run.
 - **How to get a Windows x64 executable on a branch (D25):** dispatch
   `gh workflow run platform-breakpoint.yml --ref <branch>` to upload
   `evb-viewer-next-x86_64-pc-windows-msvc`, or run
