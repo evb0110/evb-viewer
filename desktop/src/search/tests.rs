@@ -292,9 +292,16 @@ fn read(line: &str) -> (Option<Content>, ViewBox) {
     (content, ViewBox::from_view(view))
 }
 
-/// The recorded text of a page. Electron cut the one recorded word that changes its font.
-fn in_one_word(text: &serde_json::Value) -> String {
-    text.as_str().unwrap().replace("o X ce", "oXce")
+/// Desktop keeps words across font changes and counts the overprinted layer once.
+fn desktop_text(text: &Value) -> String {
+    let text = text.as_str().unwrap();
+    if text.starts_with("This layer is drawn twice at the same origin") {
+        return "This layer is drawn twice at the same origin so that search sees it once. "
+            .repeat(3)
+            .trim_end()
+            .into();
+    }
+    text.replace("o X ce", "oXce")
 }
 
 #[test]
@@ -309,7 +316,7 @@ fn page_text_equals_the_typescript_projection() {
         }
         let expected = match page.result["status"].as_str().unwrap() {
             "available" => PageText::Text {
-                text: in_one_word(&page.result["text"]),
+                text: desktop_text(&page.result["text"]),
                 incomplete: page.result["incompleteText"] == true,
             },
             _ => PageText::Unavailable,
@@ -342,7 +349,7 @@ fn indexed_text_equals_electrons_on_every_recorded_page() {
             };
             assert_eq!(
                 text::joined(&text),
-                in_one_word(&indexed["text"]),
+                desktop_text(&indexed["text"]),
                 "{} {number}",
                 document.name
             );
@@ -367,8 +374,6 @@ fn every_mapped_unit_points_at_its_source_character() {
             page.name,
             page.page
         );
-        // A second coincident layer can still occur in the index when
-        // search inserts a gap between copies. Its source is the raw item.
         let mut printed = vec![None; content.items.len()];
         content
             .printed(|i, _, _, text| {
@@ -382,7 +387,7 @@ fn every_mapped_unit_points_at_its_source_character() {
             };
             let original = printed[source.entry as usize]
                 .as_deref()
-                .unwrap_or(&item.str);
+                .expect("indexed text has a printed source");
             assert!(
                 source.start <= source.end
                     && source.end as usize <= item.str.encode_utf16().count()

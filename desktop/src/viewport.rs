@@ -1132,9 +1132,6 @@ struct HeldBefore {
     scale_factor: f32,
     focus: (f64, f64),
     page: usize,
-    continuous: bool,
-    view_mode: layout::ViewMode,
-    rotation: u16,
 }
 
 enum HoldKind {
@@ -2794,9 +2791,6 @@ impl Viewer {
             scale_factor: self.scale_factor,
             focus,
             page: self.page,
-            continuous: self.continuous,
-            view_mode: self.view_mode,
-            rotation: self.rotation,
         })
     }
 
@@ -3184,8 +3178,6 @@ impl Viewer {
         let hold = self.page_turn_hold.take().expect("checked");
         (self.zoom_settles, self.zoom_timer, self.zoom_waiting_sharp) = (None, None, false);
         self.set_current_page(before.page);
-        (self.continuous, self.view_mode, self.rotation) =
-            (before.continuous, before.view_mode, before.rotation);
         let (scroll, geom) = if self.same_surface(&before) {
             self.zoom = before.zoom;
             (before.scroll, before.geometry)
@@ -4239,10 +4231,7 @@ impl Viewer {
             && let Some(h) = &self.page_turn_hold
             && let Some(b) = h.zoom_before()
         {
-            let pages = doc.pages.len();
-            if self.page != b.page
-                || (!self.continuous && self.row() != b.view_mode.row_bounds(b.page, pages))
-            {
+            if self.page != b.page {
                 self.hold_picture(HoldKind::Turn(false));
             } else if !h.pressed
                 && h.frame.keys.iter().any(|k| {

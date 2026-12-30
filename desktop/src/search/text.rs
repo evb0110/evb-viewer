@@ -7,9 +7,9 @@
 //! UTF-16 range in that item's printed text. Highlights use that map.
 //!
 //! `tests/fixtures/search-text.json` holds pages read by the engine and the
-//! text the TypeScript produced for each of them. Two things differ on purpose:
-//! a word may change its font ([`same_word`]), and a line's last hyphen stays
-//! known ([`BROKEN_LINE`]).
+//! text the TypeScript produced for each of them. Three things differ on purpose:
+//! a word may change its font ([`same_word`]), a line's last hyphen stays
+//! known ([`BROKEN_LINE`]), and coincident layers collapse before adding spaces.
 use serde::Deserialize;
 use std::collections::HashMap;
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
@@ -659,40 +659,49 @@ fn join_lines(text: &str) -> (Vec<u16>, Vec<usize>) {
     (units, origins)
 }
 
-fn repeated_length(units: &[u16], in_place: impl Fn(usize) -> bool) -> usize {
+/// Compare whole layers before a generated space can separate two copies.
+/// Equal text drawn at different positions remains independently searchable.
+fn keep_one_layer(items: &mut Vec<Positioned>) {
     const MIN_SEGMENT: usize = 48;
     const MIN_TWO_COPY_SEGMENT: usize = 160;
     const MAX_COPIES: usize = 16;
-    let length = units.len();
-    let max_repeat = MAX_COPIES.min(length / MIN_SEGMENT);
-    for repeat in (2..=max_repeat).rev() {
-        if !length.is_multiple_of(repeat) {
+    for copies in (2..=MAX_COPIES.min(items.len())).rev() {
+        if !items.len().is_multiple_of(copies) {
             continue;
         }
-        let segment = length / repeat;
-        let min = if repeat == 2 {
-            MIN_TWO_COPY_SEGMENT
-        } else {
-            MIN_SEGMENT
-        };
-        if segment < min {
-            continue;
-        }
-        let first = &units[..segment];
-        if units.chunks(segment).all(|copy| copy == first) && in_place(segment) {
-            return segment;
+        let n = items.len() / copies;
+        if items.iter().zip(&items[n..]).all(|(a, b)| {
+            a.transform.is_some()
+                && a.transform == b.transform
+                && a.width == b.width
+                && a.height == b.height
+                && a.dir == b.dir
+                && a.line_after == b.line_after
+                && a.text == b.text
+        }) {
+            let min = if copies == 2 {
+                MIN_TWO_COPY_SEGMENT
+            } else {
+                MIN_SEGMENT
+            };
+            let length: usize = items[..n]
+                .iter()
+                .map(|i| utf16_len(&i.text) + usize::from(i.line_after))
+                .sum();
+            if length >= min {
+                items.truncate(n);
+                return;
+            }
         }
     }
-    length
 }
 
-/// Joins items into page text: separators, hyphenation and repeated layers.
-fn assemble(items: &[Positioned], entries: &[Entry], printed: bool) -> Mapped {
+fn assemble(items: &[Positioned], printed: bool) -> Mapped {
     let mut serializer = Serializer::default();
     for item in items {
         serializer.append(item, printed);
     }
-    let (mut units, mut sources) = if printed {
+    let (units, sources): (Vec<u16>, Vec<Source>) = if printed {
         (serializer.raw.encode_utf16().collect(), serializer.sources)
     } else {
         let (units, origins) = join_lines(&serializer.raw);
@@ -704,37 +713,6 @@ fn assemble(items: &[Positioned], entries: &[Entry], printed: bool) -> Mapped {
                 .collect(),
         )
     };
-    // Equal words are not evidence of a second layer. Match the source
-    // ranges and placements of all the items, not just the first line.
-    let kept = repeated_length(&units, |segment| {
-        let mut last_pair = None;
-        for (a, b) in sources.iter().zip(&sources[segment..]) {
-            if a.start != b.start || a.end != b.end {
-                return false;
-            }
-            if a.start == a.end || last_pair == Some((a.entry, b.entry)) {
-                continue;
-            }
-            let (Entry::Item(left), Entry::Item(right)) =
-                (&entries[a.entry as usize], &entries[b.entry as usize])
-            else {
-                return false;
-            };
-            if a.entry == b.entry
-                || left.transform.as_deref().is_none_or(|t| t.len() != 6)
-                || left.transform != right.transform
-                || left.width != right.width
-                || left.height != right.height
-                || left.dir != right.dir
-            {
-                return false;
-            }
-            last_pair = Some((a.entry, b.entry));
-        }
-        last_pair.is_some()
-    });
-    units.truncate(kept);
-    sources.truncate(kept);
     Mapped {
         text: String::from_utf16(&units).unwrap_or_else(|_| String::from_utf16_lossy(&units)),
         sources,
@@ -824,14 +802,15 @@ pub fn project(content: &Content, view: impl Into<Option<ViewBox>>) -> Result<Ma
         }
         accepted.push(Positioned::new(entry, item));
     }
+    keep_one_layer(&mut accepted);
     let restored = restore_rtl(&accepted);
     if printed {
         for (item, text) in accepted.iter_mut().zip(restored) {
             item.parts[0].text = text;
         }
-        return Ok(assemble(&accepted, &content.items, true));
+        return Ok(assemble(&accepted, true));
     }
-    Ok(assemble(&merge(accepted, restored), &content.items, false))
+    Ok(assemble(&merge(accepted, restored), false))
 }
 
 /// The page's index entry.
