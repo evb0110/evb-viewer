@@ -69,7 +69,6 @@ let migrationContext: IScanCleanupPreferencesStoreOptions = {};
 let applyingRemotePreferences = false;
 let acknowledgedPreferences: IScanCleanupGlobalPreferences | null = null;
 let observedPreferences: IScanCleanupGlobalPreferences | null = null;
-let unsubscribeCommittedGlobalPreferences: (() => void) | null = null;
 
 const pendingGlobalFields = new Map<keyof IScanCleanupGlobalPreferences, unknown>();
 interface IPendingDocumentUpdate {
@@ -635,14 +634,6 @@ function registerLifecycleListeners() {
     window.addEventListener('pagehide', handleWindowLifecycle);
 }
 
-function unregisterLifecycleListeners() {
-    if (!lifecycleListenersRegistered || typeof window === 'undefined') {
-        return;
-    }
-    lifecycleListenersRegistered = false;
-    window.removeEventListener('pagehide', handleWindowLifecycle);
-}
-
 /** Renderer-wide global preferences shared by every mounted scan-cleanup surface. */
 export function getScanCleanupPreferencesStore(options?: IScanCleanupPreferencesStoreOptions) {
     updateMigrationContext(options);
@@ -673,7 +664,7 @@ export function getScanCleanupPreferencesStore(options?: IScanCleanupPreferences
     });
     registerLifecycleListeners();
     if (desktopStore) {
-        unsubscribeCommittedGlobalPreferences = currentScanCleanupCapability().onSettingsChanged((change) => {
+        currentScanCleanupCapability().onSettingsChanged((change) => {
             applyCommittedGlobalPreferences(change.settings, change.requestId);
         });
     }
@@ -920,43 +911,4 @@ export async function flushScanCleanupDocumentPreferencesStore() {
         schedulePersistenceRetry();
         throw firstError instanceof Error ? firstError : new Error('Scan cleanup document persistence failed');
     }
-}
-
-/** Re-loads the singleton on its next access. Primarily useful for isolated tests. */
-export function resetScanCleanupPreferencesStore() {
-    pendingPreferences = null;
-    if (persistenceTimer !== null) {
-        clearTimeout(persistenceTimer);
-    }
-    persistenceTimer = null;
-    persistenceScope?.stop();
-    persistenceScope = null;
-    unregisterLifecycleListeners();
-    unsubscribeCommittedGlobalPreferences?.();
-    unsubscribeCommittedGlobalPreferences = null;
-    preferences = null;
-    preferencesHydrated = false;
-    preferencesHydrationPromise = null;
-    remoteSettingsFile = null;
-    remoteWriteQueue = Promise.resolve();
-    pendingDocumentUpdates.clear();
-    pendingLegacyDocumentUpdates.clear();
-    pendingGlobalFields.clear();
-    pendingRemoteGlobalWrite = null;
-    persistenceRetryAttempt = 0;
-    if (persistenceRetryTimer !== null) {
-        clearTimeout(persistenceRetryTimer);
-        persistenceRetryTimer = null;
-    }
-    acknowledgedPreferences = null;
-    observedPreferences = null;
-    nextDocumentUpdateVersion = 0;
-    if (documentPersistenceTimer !== null) {
-        clearTimeout(documentPersistenceTimer);
-        documentPersistenceTimer = null;
-    }
-    migrationContext = {};
-    desktopStore = false;
-    applyingRemotePreferences = false;
-    documentPersistenceEpochs.clear();
 }

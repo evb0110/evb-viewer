@@ -3,14 +3,12 @@ import type {
     IScanCleanupOptions,
     IScanCleanupPageOverride,
     TScanCleanupLayoutByPage,
-    TScanCleanupLayoutClassification,
     TScanCleanupOutputHalf,
     TScanCleanupPageLayoutOverride,
     TScanCleanupPageOverrides,
 } from '@contracts/scan-cleanup/domain';
-import { SCAN_CLEANUP_OUTPUT_HALVES } from '@contracts/scan-cleanup/domain';
 import type { IScanCleanupMarginsMm } from '@contracts/scan-cleanup/geometry';
-import type { IScanCleanupPagePlanEvidence, IScanCleanupPreviewMetadata } from '@contracts/scan-cleanup/ipc';
+import type { IScanCleanupPreviewMetadata } from '@contracts/scan-cleanup/ipc';
 import {
     attachScanCleanupPageOverrideDefaults,
     createScanCleanupPageOverride,
@@ -39,51 +37,6 @@ export function resolveScanCleanupOutputPlacement(
     half: IScanCleanupPreviewMetadata['half'],
 ) {
     return override.placementOverrides?.[half] ?? documentDefault;
-}
-
-/**
- * The halves a sheet is printed as. A forced layout decides by itself; an
- * automatic one follows the sheet's classification. An offcut keeps the half
- * its evidence names, else the wider side of its cutter, as native cuts it (a
- * detected offcut drops under 30% of the sheet, so never a near tie). A manual
- * box on a half the layout no longer produces is not an output to place.
- */
-export function resolveScanCleanupProducedHalves(
-    options: Pick<IScanCleanupOptions, 'layoutMode'>,
-    pageOverride: IScanCleanupPageOverride,
-    sheet: {
-        layoutClassification: TScanCleanupLayoutClassification | undefined;
-        evidence: Pick<IScanCleanupPagePlanEvidence, 'outputs' | 'automaticSplit'> | undefined;
-    },
-): readonly TScanCleanupOutputHalf[] {
-    const layout = resolveScanCleanupPageLayout(options.layoutMode, pageOverride.layoutOverride);
-    if (layout === 'keep-left' || layout === 'keep-right') {
-        return [layout === 'keep-left' ? 'left' : 'right'];
-    }
-    if (layout === 'force-single') {
-        return ['full'];
-    }
-    if (layout === 'force-two-page' || pageOverride.manualSplit !== null) {
-        return ['left', 'right'];
-    }
-    if (sheet.layoutClassification === 'single-uncut-page') {
-        return ['full'];
-    }
-    if (sheet.layoutClassification === 'two-page-spread') {
-        return ['left', 'right'];
-    }
-    if (sheet.layoutClassification !== 'page-with-offcut') {
-        return SCAN_CLEANUP_OUTPUT_HALVES;
-    }
-    const reported = SCAN_CLEANUP_OUTPUT_HALVES.filter((half) => half !== 'full' && sheet.evidence?.outputs[half] !== undefined);
-    if (reported.length > 0) {
-        return reported;
-    }
-    const cutter = sheet.evidence?.automaticSplit?.xNormalized;
-    if (cutter !== undefined) {
-        return [cutter >= 0.5 ? 'left' : 'right'];
-    }
-    return SCAN_CLEANUP_OUTPUT_HALVES;
 }
 
 export function resolveScanCleanupPageLayout(layoutMode: IScanCleanupOptions['layoutMode'], override: TScanCleanupPageLayoutOverride) {

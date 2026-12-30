@@ -3,7 +3,6 @@ import { OCR_BLOCK_ROLE_SCHEMA, OCR_HEADING_LEVEL_SCHEMA, OCR_TABLE_CELL_SCHEMA 
 
 export const PDF_OCR_TEXT_VISIBILITY_FORMAT = 'evb-pdf-ocr-text-visibility';
 export const PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION = 5;
-export const PDF_OCR_TEXT_VISIBILITY_REPORT_MAX_BYTES = 64 * 1024 * 1024;
 
 const UNIT_COORD_SCHEMA = v.pipe(v.number(), v.finite(), v.minValue(0), v.maxValue(1));
 
@@ -73,19 +72,6 @@ export const PDF_OCR_TEXT_VISIBILITY_WORKER_REQUEST_SCHEMA = v.object({
     evbOcrTextOnly: v.optional(v.boolean()),
     stripEvbOcrIncrement: v.optional(v.boolean()),
 });
-
-/** Encodes the optional wire tail for `OP_OCR_TEXT_VISIBILITY` requests. */
-export function encodeOcrTextVisibilityTail(options: object): Uint8Array | undefined {
-    const record = options as { withEvbOcrText?: boolean; evbOcrTextOnly?: boolean; stripEvbOcrIncrement?: boolean };
-    const flag = record.stripEvbOcrIncrement
-        ? 'strip-evb-ocr-increment'
-        : record.evbOcrTextOnly
-          ? 'evb-ocr-text-only'
-          : record.withEvbOcrText
-            ? 'with-evb-ocr-text'
-            : null;
-    return flag === null ? undefined : new TextEncoder().encode(flag);
-}
 
 export function decodePdfOcrTextVisibilityReport(value: unknown) {
     return v.parse(PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA, value);

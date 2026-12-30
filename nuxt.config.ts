@@ -57,10 +57,6 @@ const analyticsEnabled = !isClientShellBuild && buildEnv.NUXT_PUBLIC_ANALYTICS_E
 const analyticsEndpoint = isClientShellBuild ? '' : buildEnv.NUXT_PUBLIC_ANALYTICS_ENDPOINT?.trim() || USAGE_ANALYTICS_DEFAULT_ENDPOINT;
 const analyticsWebsiteId = isClientShellBuild ? '' : buildEnv.NUXT_PUBLIC_ANALYTICS_WEBSITE_ID?.trim() || USAGE_ANALYTICS_WEBSITE_IDS.web;
 const analyticsOrigin = parseUsageAnalyticsOrigin(analyticsEndpoint);
-// Shared release builds only pack `nuxt-output/public` for the root SPA
-// (`/`). Trimming web-only prerendered routes and Nitro `node-server` bundling
-// avoids unused work on every cut.
-const isDesktopOnlyBuild = buildEnv.EVB_DESKTOP_ONLY_BUILD === '1';
 const isNoIndexBuild = buildEnv.EVB_NOINDEX === '1';
 const isolatedNuxtViteCacheDir = buildEnv.EVB_NUXT_VITE_CACHE_DIR?.trim();
 const enableNuxtCompatibilityV5 = buildEnv.EVB_NUXT_COMPATIBILITY_VERSION === '5';
@@ -323,7 +319,7 @@ export default defineNuxtConfig({
     runtimeConfig: {
         public: {
             appVersion,
-            standaloneWebAppEnabled: !isClientShellBuild && !isDesktopOnlyBuild,
+            standaloneWebAppEnabled: !isClientShellBuild,
             sentry: {
                 dsn: sentryBrowserDsn,
                 release: `evb-viewer-web@${appVersion}`,
@@ -339,50 +335,43 @@ export default defineNuxtConfig({
         },
     },
 
-    routeRules: isDesktopOnlyBuild
-        ? {
-              '/': {
-                  prerender: true,
-                  headers: withAppSecurityHeaders({ ...appShellCacheHeaders, ...workspaceCameraHeaders }),
-              },
-          }
-        : {
-              '/robots.txt': { prerender: true, headers: withAppSecurityHeaders() },
-              ...(isNoIndexBuild ? {} : { '/sitemap.xml': { prerender: true, headers: withAppSecurityHeaders() } }),
-              '/': {
-                  prerender: true,
-                  headers: withAppSecurityHeaders({ ...appShellCacheHeaders, ...workspaceCameraHeaders }),
-              },
-              '/about': {
-                  prerender: true,
-                  headers: withAppSecurityHeaders({
-                      ...appShellCacheHeaders,
-                      'X-Robots-Tag': 'noindex, nofollow',
-                  }),
-              },
-              '/wasm/by-content/**': {
-                  headers: withAppSecurityHeaders({ 'cache-control': BROWSER_WASM_IMMUTABLE_CACHE }),
-              },
-              '/_nuxt/builds/**': {
-                  headers: withAppSecurityHeaders(appShellCacheHeaders),
-              },
-              '/workspace': {
-                  // Compatibility entry only. Redirect to the canonical workspace root.
-                  redirect: { to: '/', statusCode: 302 },
-                  headers: withAppSecurityHeaders({
-                      ...appShellCacheHeaders,
-                      ...workspaceCameraHeaders,
-                      'X-Robots-Tag': 'noindex, nofollow',
-                  }),
-              },
-              '/privacy': {
-                  prerender: true,
-                  headers: withAppSecurityHeaders(),
-              },
-              '/**': {
-                  headers: appSecurityHeaders,
-              },
-          },
+    routeRules: {
+        '/robots.txt': { prerender: true, headers: withAppSecurityHeaders() },
+        ...(isNoIndexBuild ? {} : { '/sitemap.xml': { prerender: true, headers: withAppSecurityHeaders() } }),
+        '/': {
+            prerender: true,
+            headers: withAppSecurityHeaders({ ...appShellCacheHeaders, ...workspaceCameraHeaders }),
+        },
+        '/about': {
+            prerender: true,
+            headers: withAppSecurityHeaders({
+                ...appShellCacheHeaders,
+                'X-Robots-Tag': 'noindex, nofollow',
+            }),
+        },
+        '/wasm/by-content/**': {
+            headers: withAppSecurityHeaders({ 'cache-control': BROWSER_WASM_IMMUTABLE_CACHE }),
+        },
+        '/_nuxt/builds/**': {
+            headers: withAppSecurityHeaders(appShellCacheHeaders),
+        },
+        '/workspace': {
+            // Compatibility entry only. Redirect to the canonical workspace root.
+            redirect: { to: '/', statusCode: 302 },
+            headers: withAppSecurityHeaders({
+                ...appShellCacheHeaders,
+                ...workspaceCameraHeaders,
+                'X-Robots-Tag': 'noindex, nofollow',
+            }),
+        },
+        '/privacy': {
+            prerender: true,
+            headers: withAppSecurityHeaders(),
+        },
+        '/**': {
+            headers: appSecurityHeaders,
+        },
+    },
 
     sourcemap: {
         server: false,
@@ -706,11 +695,9 @@ export default defineNuxtConfig({
                   // Canonical filenames are staging inputs and desktop worker resources.
                   ignore: ['**/wasm/evb-*'],
               }
-            : isDesktopOnlyBuild
-              ? { preset: 'static' }
-              : {}),
+            : {}),
         prerender: {
-            routes: isDesktopOnlyBuild ? ['/'] : ['/', '/about', '/privacy', '/robots.txt', ...(isNoIndexBuild ? [] : ['/sitemap.xml'])],
+            routes: ['/', '/about', '/privacy', '/robots.txt', ...(isNoIndexBuild ? [] : ['/sitemap.xml'])],
         },
     },
 

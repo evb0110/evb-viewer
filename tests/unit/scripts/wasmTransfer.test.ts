@@ -23,21 +23,14 @@ const { buildExpectedRestoreTransfer } = (await import(pathToFileURL(path.resolv
         env?: Record<string, string | undefined>;
     }) => IExpectedTransfer;
 };
-const {
-    BROWSER_WASM_PUBLIC_PATHS,
-    DESKTOP_VIEWER_WASM,
-    getPrebuiltWasmPublicPaths,
-    PREBUILT_WASM_FILES,
-    REQUIRED_WEB_WASM_ASSETS,
-    WASM_ARTIFACTS,
-} = (await import(pathToFileURL(path.resolve('scripts/wasm-artifacts.mjs')).href)) as {
-    BROWSER_WASM_PUBLIC_PATHS: string[];
-    DESKTOP_VIEWER_WASM: string[];
-    getPrebuiltWasmPublicPaths: (pin: unknown) => string[];
-    PREBUILT_WASM_FILES: unknown[];
-    REQUIRED_WEB_WASM_ASSETS: unknown[];
-    WASM_ARTIFACTS: { id: string; publicRelativePath: string }[];
-};
+const { BROWSER_WASM_PUBLIC_PATHS, getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, REQUIRED_WEB_WASM_ASSETS, WASM_ARTIFACTS } =
+    (await import(pathToFileURL(path.resolve('scripts/wasm-artifacts.mjs')).href)) as {
+        BROWSER_WASM_PUBLIC_PATHS: string[];
+        getPrebuiltWasmPublicPaths: (pin: unknown) => string[];
+        PREBUILT_WASM_FILES: unknown[];
+        REQUIRED_WEB_WASM_ASSETS: unknown[];
+        WASM_ARTIFACTS: { id: string; publicRelativePath: string }[];
+    };
 const prebuiltWasmPathSet = new Set(PREBUILT_WASM_FILES.flatMap((pin) => getPrebuiltWasmPublicPaths(pin)));
 
 const buildIdsPath = '.tmp/wasm-build-ids.json';
@@ -53,10 +46,6 @@ const sharedWasmPaths = [...BROWSER_WASM_PUBLIC_PATHS, buildIdsPath];
 const browserPaths = [...sharedWasmPaths, simdOraclePath, evbMlSimdOraclePath];
 // Installers ship no OCR model; a release transfer carrying one is rejected.
 const ocrModelPath = 'resources/tesseract/tessdata/eng.traineddata';
-const desktopViewerWasmPaths = DESKTOP_VIEWER_WASM.map((name) => `public/wasm/${name}`);
-const releaseContents: Record<string, string | Uint8Array> = {
-    'nuxt-output/public/index.html': '<html></html>',
-};
 const scratch = mkdtempSync(path.join(tmpdir(), 'evb-wasm-transfer-test-'));
 const source = path.join(scratch, 'source');
 
@@ -192,15 +181,9 @@ beforeAll(() => {
     write(source, buildIdsPath, `${JSON.stringify(buildIds, null, 2)}\n`);
     write(source, simdOraclePath, simdOracleFixtureBytes);
     write(source, evbMlSimdOraclePath, simdOracleFixtureBytes);
-    for (const relative of desktopViewerWasmPaths) {
-        releaseContents['nuxt-output/' + relative] = readFileSync(path.join(source, relative));
-    }
-    for (const [relative, data] of Object.entries(releaseContents)) {
-        write(source, relative, data);
-    }
     sharedBrowserArchive = archive('browser-shared', manifest('browser', browserPaths));
     sharedBrowserDigest = cachedArchiveSha256(sharedBrowserArchive);
-    const releaseTransferManifest = manifest('release', [...sharedWasmPaths, ...Object.keys(releaseContents)]);
+    const releaseTransferManifest = manifest('release', sharedWasmPaths);
     sharedReleaseArchive = archive('release-shared', releaseTransferManifest);
     cachedArchiveSha256(sharedReleaseArchive);
     sharedReleaseManifestOnlyArchive = archive('release-manifest-only', releaseTransferManifest, { manifestOnly: true });
@@ -245,8 +228,8 @@ describe('WASM transfer verification', () => {
         expect(existsSync(path.join(root, 'public'))).toBe(false);
     });
 
-    it('stages required Rust PDF release assets without OCR models, and rejects PDF.js payloads, OCR models or digest mismatches', async () => {
-        const releasePaths = [...sharedWasmPaths, ...Object.keys(releaseContents)];
+    it('stages required Rust WASM release assets without renderer outputs or OCR models, and rejects extra members', async () => {
+        const releasePaths = sharedWasmPaths;
         const root = destination('release-out');
         const release: IExpectedTransfer = { kind: 'release', commits: [commit], tree, tag };
         const manifestOnlyOptions = {
@@ -266,59 +249,34 @@ describe('WASM transfer verification', () => {
             expected: release,
             verify: (subject: string) => attest(subject),
         });
-        for (const relative of desktopViewerWasmPaths) {
-            expect(sha256(readFileSync(path.join(root, 'nuxt-output', relative)))).toBe(readFileMetadata(relative).sha256);
-        }
+        expect(() => assertTransferredWasm(root)).not.toThrow();
+        expect(existsSync(path.join(root, 'nuxt-output'))).toBe(false);
         expect(existsSync(path.join(root, simdOraclePath))).toBe(false);
         expect(existsSync(path.join(root, evbMlSimdOraclePath))).toBe(false);
         expect(existsSync(path.join(root, 'resources/tesseract'))).toBe(false);
 
-        for (const missingPath of [
-            'nuxt-output/public/index.html',
-            'nuxt-output/public/wasm/evb-pdf-reader.wasm',
-            'nuxt-output/public/wasm/evb-pdf-tile.wasm',
-            'nuxt-output/public/wasm/evb-pdf-search.wasm',
-            'nuxt-output/public/wasm/evb-djvu.wasm',
-        ]) {
-            const incompleteArchive = archive(
-                `release-missing-${path.basename(missingPath)}`,
-                manifest(
-                    'release',
-                    releasePaths.filter((entry) => entry !== missingPath),
-                ),
-                { manifestOnly: true },
-            );
-            await expect(
-                restoreWasmTransfer({
-                    archive: incompleteArchive,
-                    destination: destination(`release-missing-${path.basename(missingPath)}-out`),
-                    expected: release,
-                    verify: (subject: string) => attest(subject),
-                }),
-            ).rejects.toThrow(`Transfer is missing required members: ${missingPath}`);
-        }
-
-        for (const staleRendererPath of ['nuxt-output/public/wasm/evb-pdf-reader.wasm', 'nuxt-output/public/wasm/evb-pdf-tile.wasm']) {
-            const mismatchedRenderer = manifest('release', releasePaths);
-            mismatchedRenderer.files.find((entry) => entry.path === staleRendererPath)!.sha256 = '0'.repeat(64);
-            const mismatchedRendererArchive = archive(`release-mismatched-${path.basename(staleRendererPath)}`, mismatchedRenderer, {
-                manifestOnly: true,
-            });
-            await expect(
-                restoreWasmTransfer({
-                    archive: mismatchedRendererArchive,
-                    destination: destination(`release-mismatched-${path.basename(staleRendererPath)}-out`),
-                    expected: release,
-                    verify: (subject: string) => attest(subject),
-                }),
-            ).rejects.toThrow(`Release renderer WASM differs from transferred public WASM: ${staleRendererPath}`);
-        }
+        const missingPath = 'public/wasm/evb-pdf-tile.wasm';
+        const incompleteArchive = archive(
+            'release-missing-tile',
+            manifest(
+                'release',
+                releasePaths.filter((entry) => entry !== missingPath),
+            ),
+            { manifestOnly: true },
+        );
+        await expect(
+            restoreWasmTransfer({
+                archive: incompleteArchive,
+                destination: destination('release-missing-tile-out'),
+                expected: release,
+                verify: (subject: string) => attest(subject),
+            }),
+        ).rejects.toThrow(`Transfer is missing required members: ${missingPath}`);
 
         for (const forbiddenReleasePath of [
+            'nuxt-output/public/index.html',
             'nuxt-output/public/wasm/evb-engine.wasm',
-            'nuxt-output/public/wasm/evb-engine-threads.wasm',
             'nuxt-output/public/pdf/assets.json',
-            'nuxt-output/public/pdf/pdf.worker.min.mjs',
             'nuxt-output/public/pdfjs/web/viewer.mjs',
             ocrModelPath,
         ]) {
@@ -338,7 +296,7 @@ describe('WASM transfer verification', () => {
             ).rejects.toThrow(`Invalid or duplicate transfer member: ${forbiddenReleasePath}`);
         }
 
-        const pollutedRelease = archive('release-polluted', manifest('release', [...browserPaths, ...Object.keys(releaseContents)]), {
+        const pollutedRelease = archive('release-polluted', manifest('release', browserPaths), {
             manifestOnly: true,
         });
         const pollutedRoot = destination('release-polluted-out');
