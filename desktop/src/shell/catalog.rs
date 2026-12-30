@@ -36,19 +36,39 @@ pub struct Strings {
     entries: Arc<HashMap<String, Value>>,
 }
 
-/// Only a known write location identifies the full volume. A child process
-/// can also run out of space while reading an evicted input.
-pub(crate) fn disk_full_key(error: &crate::engine::Error) -> Option<&'static str> {
+/// Only a known write location identifies the full volume. Combine may carry a file name
+/// instead of diagnostics, so never interpret that name as an OS error.
+pub(crate) fn file_code(error: &crate::engine::Error) -> &str {
     use crate::engine::UserReason;
     match (&error.user_reason, error.code.as_str()) {
-        (Some(UserReason::AppDiskFull(_)), _) | (_, "app-disk-full") => Some("errors.disk.appFull"),
-        (Some(UserReason::TemporaryDiskFull(_)), _) | (_, "temporary-disk-full") => {
-            Some("errors.disk.temporaryFull")
-        }
-        (_, "disk-full") => Some("errors.disk.full"),
-        _ if crate::pilot_edit::is_full_disk(&error.message) => Some("errors.disk.full"),
-        _ => None,
+        (Some(UserReason::AppDiskFull(_)), _) => "app-disk-full",
+        (Some(UserReason::TemporaryDiskFull(_)), _) => "temporary-disk-full",
+        (_, code) if code == "input" || file_key(code).is_some() => code,
+        (_, code) => crate::application::online::os_error_code(&error.message)
+            .map(|number| {
+                crate::pilot_edit::write_error_code(&std::io::Error::from_raw_os_error(number))
+            })
+            .filter(|cause| file_key(cause).is_some())
+            .unwrap_or(code),
     }
+}
+
+pub(crate) fn file_error_key(error: &crate::engine::Error) -> Option<&'static str> {
+    file_key(file_code(error))
+}
+
+pub(crate) fn file_key(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "app-disk-full" => "errors.disk.appFull",
+        "temporary-disk-full" => "errors.disk.temporaryFull",
+        "disk-full" => "errors.disk.full",
+        "online-only" => "errors.file.onlineOnly",
+        "online-only-part" => "errors.file.partDownloadFailed",
+        "file-changed" | "revision" | "stale-revision" => "errors.file.changed",
+        "file-busy" => "errors.file.busy",
+        "permission-denied" => "errors.file.accessDenied",
+        _ => return None,
+    })
 }
 
 /// Only catalogue text with typed values is a user-facing notice. Error details are not one.

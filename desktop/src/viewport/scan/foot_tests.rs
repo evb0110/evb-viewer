@@ -428,10 +428,7 @@ fn a_failed_check_offers_retry_and_a_failed_cleanup_can_be_dismissed(cx: &mut Te
 
     cx.simulate_accessibility_activation();
     scan(&view, cx, |review, _| {
-        review.set_ran(RunEnd::Failed(
-            "scanCleanup.errors.io",
-            Some("Page 3".into()),
-        ));
+        review.set_ran(RunEnd::Failed("scanCleanup.errors.io", Some(3)));
     });
     let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
     assert!(tree.contains("(Page 3)"));

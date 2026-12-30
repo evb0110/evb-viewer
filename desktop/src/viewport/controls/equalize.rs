@@ -20,7 +20,11 @@ use crate::{
     jobs::Stop,
     layout::PageBox,
     pilot_edit::{EqualizeOutcome, EqualizePage, PageOp, PageProgress, Paged},
-    shell::{catalog::LANGUAGES, settings::Settings, theme::Theme},
+    shell::{
+        catalog::{LANGUAGES, NoticeText},
+        settings::Settings,
+        theme::Theme,
+    },
     ui::{
         self, DialogButton, Disclosure, NumberField, NumberFieldConfig, ProgressBar, SegmentOption,
         SegmentedControl, Select, SelectChanged, SelectOption, ToastItem, ToastLifetime, ToastTone,
@@ -285,8 +289,7 @@ pub(in crate::viewport) struct EqualizeDialog {
     /// What the two fields show for them, rounded: only another number is an edit.
     shown: [Option<f64>; 2],
     state: State,
-    /// Localized catalog key for the last failure, if any.
-    error_key: Option<&'static str>,
+    error: Option<NoticeText>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -580,23 +583,6 @@ pub(crate) fn format_page_list(pages: &[u32], max_runs: usize) -> String {
     out
 }
 
-/// Maps engine/page-op errors to a localized catalog key so the dialog never
-/// displays raw English `error.message` strings.
-pub(crate) fn equalize_error_key(error: &crate::engine::Error) -> &'static str {
-    if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) {
-        return "errors.pageOps.uncertain";
-    }
-    match error.code.as_str() {
-        "busy" if error.message == "errors.pageOps.prepare" => "errors.pageOps.prepare",
-        "busy" if error.message == "annotations.inventoryIncompleteDocumentParseFailure" => {
-            "annotations.inventoryIncompleteDocumentParseFailure"
-        }
-        "busy" => "pageOps.operationInProgress",
-        "stale" | "revision" => "errors.pageOps.changed",
-        _ => "errors.pageOps.equalizeSizes",
-    }
-}
-
 fn target_options(
     most_common: (f64, f64),
     unit: Unit,
@@ -679,7 +665,7 @@ impl EqualizeDialog {
                     {
                         dialog.shown[side] = value;
                         dialog.custom_pt[side] = value.map(|v| dialog.unit.unit_to_points(v));
-                        dialog.error_key = None;
+                        dialog.error = None;
                         dialog.reclassify();
                         cx.notify();
                     }
@@ -697,7 +683,7 @@ impl EqualizeDialog {
                     return;
                 };
                 dialog.target = event.0;
-                dialog.error_key = None;
+                dialog.error = None;
                 dialog.reclassify();
                 cx.notify();
             },
@@ -719,7 +705,7 @@ impl EqualizeDialog {
             custom_pt,
             shown,
             state: State::Choosing,
-            error_key: None,
+            error: None,
             _subscriptions: subscriptions,
         }
     }
@@ -1007,12 +993,12 @@ impl Viewer {
                 return;
             }
             let Some(instructions) = dialog.build_instructions() else {
-                dialog.error_key = Some("equalizeSizes.invalidTarget");
+                dialog.error = Some(NoticeText::Key("equalizeSizes.invalidTarget"));
                 cx.notify();
                 return;
             };
             if instructions.is_empty() {
-                dialog.error_key = Some("equalizeSizes.nothingSelected");
+                dialog.error = Some(NoticeText::Key("equalizeSizes.nothingSelected"));
                 cx.notify();
                 return;
             }
@@ -1054,16 +1040,12 @@ impl Viewer {
         let task = match started {
             Ok(task) => task,
             Err(error) => {
-                if let Some(dialog) = self.equalize_dialog() {
-                    dialog.error_key = Some(equalize_error_key(&error));
-                }
-                self.page_op_failed("equalizeSizes", &error, cx);
-                cx.notify();
+                self.equalize_failed(&error, cx);
                 return;
             }
         };
         if let Some(dialog) = self.equalize_dialog() {
-            dialog.error_key = None;
+            dialog.error = None;
             dialog.state = State::Running {
                 stop,
                 completed: 0,
@@ -1189,18 +1171,21 @@ impl Viewer {
                             "operation": "equalizeSizes",
                         }));
                     }
-                    Err(error) => {
-                        if let Some(dialog) = viewer.equalize_dialog() {
-                            dialog.state = State::Choosing;
-                            dialog.error_key = Some(equalize_error_key(&error));
-                        }
-                        viewer.page_op_failed("equalizeSizes", &error, cx);
-                    }
+                    Err(error) => viewer.equalize_failed(&error, cx),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn equalize_failed(&mut self, error: &crate::engine::Error, cx: &mut Context<Self>) {
+        self.page_op_failed("equalizeSizes", error, cx);
+        let notice = self.editor.feedback_state().cloned();
+        if let Some(dialog) = self.equalize_dialog() {
+            dialog.state = State::Choosing;
+            dialog.error = notice;
+        }
     }
 
     pub(super) fn equalize_overlay(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1474,7 +1459,7 @@ impl Viewer {
                                 && let Some(cat) = eq.categories.get_mut(cat_idx)
                             {
                                 cat.action = next;
-                                eq.error_key = None;
+                                eq.error = None;
                             }
                             cx.notify();
                         });
@@ -1651,7 +1636,7 @@ impl Viewer {
         body = body.child(categories_col);
 
         // Summary line or localized error banner.
-        if let Some(err_key) = eq.error_key {
+        if let Some(error) = &eq.error {
             body = body.child(
                 div()
                     .px(pad(tokens::SPACE_6XL))
@@ -1663,7 +1648,7 @@ impl Viewer {
                     .text_size(pad(tokens::FONT_SIZE_XS))
                     .text_color(theme.error)
                     .whitespace_normal()
-                    .child(text(cx, err_key)),
+                    .child(error.render(&active.strings)),
             );
         } else if !target_valid {
             body = body.child(
@@ -2079,20 +2064,5 @@ mod tests {
             .find(|c| c.kind == GroupKind::MatchesTarget)
             .expect("MatchesTarget category");
         assert_eq!(matched.page_count, 6);
-    }
-
-    #[test]
-    fn equalize_error_key_maps_engine_errors_to_localized_catalog_keys() {
-        let err = crate::engine::Error::new("engine", "Raw English engine failure detail");
-        assert_eq!(equalize_error_key(&err), "errors.pageOps.equalizeSizes");
-        let busy = crate::engine::Error::new("busy", "errors.pageOps.prepare");
-        assert_eq!(equalize_error_key(&busy), "errors.pageOps.prepare");
-        let other_busy = crate::engine::Error::new("busy", "another job running");
-        assert_eq!(
-            equalize_error_key(&other_busy),
-            "pageOps.operationInProgress"
-        );
-        let stale = crate::engine::Error::new("stale", "changed");
-        assert_eq!(equalize_error_key(&stale), "errors.pageOps.changed");
     }
 }

@@ -385,7 +385,10 @@ impl OutputDialog {
                 .wanted_key()
                 .or_else(|| self.picture.shown_key())
                 == Some(key)
-            && !matches!(self.picture.current(), Some(Err("print.planFailed")))
+            && matches!(
+                self.picture.current(),
+                None | Some(Ok(_) | Err("print.previewFailed"))
+            )
     }
 
     fn retry_preview(&self) -> bool {
@@ -1196,6 +1199,9 @@ impl Viewer {
                         Ok((n, p, size, img.map(super::optimize::image_of)))
                     }
                     Ok(Err(_)) if current(v, key, cx) => Err("print.previewFailed"),
+                    Err(error) if current(v, key, cx) => Err(
+                        crate::output::OutputNotice::preparation_key(error, "print.planFailed"),
+                    ),
                     _ => Err("print.planFailed"),
                 })
             },
@@ -3140,6 +3146,7 @@ mod tests {
         cx.update(|w, cx| view.update(cx, |v, cx| v.open_output(Action::ExportPdf, w, cx)));
         for (result, allowed) in [
             (Err("print.planFailed"), false),
+            (Err("errors.export.documentChanged"), false),
             (Err("print.previewFailed"), true),
             (Ok((1, vec![1], [612., 792.], None)), true),
         ] {

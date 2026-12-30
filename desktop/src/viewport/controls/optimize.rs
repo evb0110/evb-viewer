@@ -199,8 +199,6 @@ pub(in crate::viewport) struct OptimizeDialog {
     body_scroll: ScrollHandle,
     reveal_max_resolution: Rc<Cell<bool>>,
     reveal_notice: Rc<Cell<bool>>,
-    notice_detail: Option<String>,
-    notice_details_open: bool,
     /// Whether the "Custom" DPI segment is explicitly selected.
     custom_dpi_chosen: bool,
     /// The PDF/A level the copy would lose, and whether the reader accepted it.
@@ -334,8 +332,6 @@ impl OptimizeDialog {
             body_scroll: ScrollHandle::new(),
             reveal_max_resolution: Rc::new(Cell::new(false)),
             reveal_notice: Rc::new(Cell::new(false)),
-            notice_detail: None,
-            notice_details_open: false,
             custom_dpi_chosen: false,
             pdfa: None,
             protected: false,
@@ -1157,8 +1153,6 @@ impl Viewer {
                 return;
             }
             // A new Optimize attempt never carries an earlier diagnostic.
-            dialog.notice_detail = None;
-            dialog.notice_details_open = false;
             dialog.reveal_notice.set(false);
         }
         let dirty = self.shared().is_some_and(|shared| shared.read(cx).dirty());
@@ -1320,8 +1314,6 @@ impl Viewer {
             return;
         };
         *selected = 0;
-        dialog.notice_detail = None;
-        dialog.notice_details_open = false;
         if result.is_ok()
             && shared.is_some_and(|shared| !dialog.current(generation, shared.read(cx)))
         {
@@ -1420,17 +1412,9 @@ impl Viewer {
             }
             Err(None) => (State::Choosing, json!({"event": "optimize-cancelled"})),
             Err(Some(error)) => {
-                dialog.notice_detail = Some(error.to_string());
                 crate::app_log::error(&format!("optimization failed: {error}"));
-                let message_key = if let Some(key) = crate::shell::catalog::disk_full_key(&error) {
-                    key
-                } else if error.code == "online-only"
-                    || crate::application::online::is_cloud_error_message(&error.message)
-                {
-                    "errors.file.onlineOnly"
-                } else {
-                    "optimizePdf.notice.failed"
-                };
+                let message_key = crate::shell::catalog::file_error_key(&error)
+                    .unwrap_or("optimizePdf.notice.failed");
                 (
                     State::Notice(
                         "optimizePdf.notice.failedTitle",
@@ -2143,34 +2127,6 @@ impl Viewer {
                                 }),
                             }
                         });
-                        let details = dialog
-                            .notice_detail
-                            .as_ref()
-                            .filter(|_| *title_key == "optimizePdf.notice.failedTitle")
-                            .map(|message| {
-                                let detail_entity = entity.clone();
-                                Disclosure::new(
-                                    "optimize-notice-details",
-                                    strings.text("activity.details").to_owned(),
-                                    dialog.notice_details_open,
-                                    move |open, _, cx| {
-                                        detail_entity.update(cx, |viewer, cx| {
-                                            if let Some((_, dialog)) = viewer.optimize_dialog() {
-                                                dialog.notice_details_open = open;
-                                                dialog.reveal_notice.set(open);
-                                                cx.notify();
-                                            }
-                                        });
-                                    },
-                                )
-                                .child(
-                                    div()
-                                        .debug_selector(|| "optimize-detail-text".into())
-                                        .whitespace_normal()
-                                        .child(message.clone()),
-                                )
-                                .into_any_element()
-                            });
                         let notice = render_alert(
                             "optimize-notice",
                             if is_info {
@@ -2185,7 +2141,7 @@ impl Viewer {
                             },
                             strings.text(title_key).to_owned(),
                             message.clone(),
-                            details,
+                            None,
                             action,
                             dark,
                             scale,
@@ -4567,7 +4523,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn optimize_error_is_revealed_with_technical_details(cx: &mut gpui::TestAppContext) {
+    fn optimize_error_is_revealed_without_engine_prose(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) =
             crate::viewport::tab::tests::editable_tab("optimize-error-reveal", cx);
         cx.simulate_resize(gpui::size(px(800.), px(480.)));
@@ -4603,11 +4559,9 @@ mod tests {
         let body = cx.debug_bounds("dialog-body").unwrap();
         let notice = cx.debug_bounds("optimize-notice").unwrap();
         assert!(notice.top() >= body.top() && notice.bottom() <= body.bottom());
-        let details = cx.debug_bounds("optimize-notice-details-trigger").unwrap();
-        cx.simulate_click(details.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(cx.debug_bounds("optimize-detail-text").is_some());
+        cx.simulate_accessibility_activation();
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(!tree.contains("OPTIMIZE_SENTINEL"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -5168,83 +5122,6 @@ fn optimize_failure_uses_the_active_language(cx: &mut gpui::TestAppContext) {
         let state = &viewer.optimize_dialog().unwrap().1.state;
         assert!(
             matches!(state,State::Notice("optimizePdf.notice.failedTitle",message,None) if message==strings.text("optimizePdf.notice.failed"))
-        );
-
-        #[cfg(unix)]
-        let enospc = std::io::Error::from_raw_os_error(28);
-        #[cfg(windows)]
-        let enospc = std::io::Error::from_raw_os_error(112);
-        viewer.optimize_ran(
-            Err(Some(crate::engine::Error::new(
-                "io",
-                format!("write failed: {enospc}"),
-            ))),
-            Choice::Preset(0),
-            generation,
-            cx,
-        );
-        let full_state = &viewer.optimize_dialog().unwrap().1.state;
-        assert!(
-            matches!(full_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.full"))
-        );
-        viewer.optimize_ran(
-            Err(Some(
-                crate::engine::Error::new("temporary-disk-full", "scratch full").with_reason(
-                    crate::engine::UserReason::TemporaryDiskFull(std::path::PathBuf::from("/tmp")),
-                ),
-            )),
-            Choice::Preset(0),
-            generation,
-            cx,
-        );
-        let temp_state = &viewer.optimize_dialog().unwrap().1.state;
-        assert!(
-            matches!(temp_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.temporaryFull"))
-        );
-    });
-}
-
-#[cfg(test)]
-#[gpui::test]
-fn optimize_failure_distinguishes_app_disk_full_and_online_only(cx: &mut gpui::TestAppContext) {
-    use crate::shell::catalog::{Strings, language};
-    crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
-        let strings = Strings::new(language("de"));
-        cx.global_mut::<Settings>().active.strings = strings.clone();
-        viewer.optimize_open(window, cx);
-        let generation = viewer.shared().unwrap().read(cx).generation;
-
-        #[cfg(unix)]
-        let enospc = std::io::Error::from_raw_os_error(28);
-        #[cfg(windows)]
-        let enospc = std::io::Error::from_raw_os_error(112);
-        viewer.optimize_ran(
-            Err(Some(
-                crate::engine::Error::new("app-disk-full", format!("store full: {enospc}"))
-                    .with_reason(crate::engine::UserReason::AppDiskFull(
-                        std::path::PathBuf::from("/app/data"),
-                    )),
-            )),
-            Choice::Preset(0),
-            generation,
-            cx,
-        );
-        let app_state = &viewer.optimize_dialog().unwrap().1.state;
-        assert!(
-            matches!(app_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.appFull")),
-            "app-disk-full must not be misreported as temporaryFull"
-        );
-
-        viewer.optimize_ran(
-            Err(Some(crate::engine::Error::new("online-only", "remote.pdf"))),
-            Choice::Preset(0),
-            generation,
-            cx,
-        );
-        let cloud_state = &viewer.optimize_dialog().unwrap().1.state;
-        assert!(
-            matches!(cloud_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.file.onlineOnly")),
-            "online-only must report errors.file.onlineOnly"
         );
     });
 }

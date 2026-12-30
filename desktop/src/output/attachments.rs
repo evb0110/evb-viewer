@@ -7,7 +7,7 @@ use super::{
 use crate::{
     engine::Error,
     jobs::{self, Spec, Stop},
-    shell::catalog::{self, Strings},
+    shell::catalog::Strings,
 };
 use serde_json::{Value, json};
 use std::{
@@ -106,13 +106,10 @@ impl Source {
             Ok(written) => written,
             Err(_) if stop.stopped() => return Ok(None),
             Err(error) => {
-                let key = match error.code.as_str() {
-                    "revision" => "errors.export.documentChanged",
-                    _ => catalog::disk_full_key(&error).unwrap_or("errors.export.writeFailed"),
-                };
-                return Err(OutputNotice::diagnostic(
-                    strings.text(key).to_owned(),
+                return Err(OutputNotice::failed(
                     error,
+                    "errors.export.writeFailed",
+                    strings,
                 ));
             }
         };

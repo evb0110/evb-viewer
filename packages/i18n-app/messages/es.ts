@@ -2910,6 +2910,9 @@ export default {
                 'Este archivo no es un documento DjVu. Comprueba el tipo de archivo o vuelve a descargar el documento desde su origen.',
             invalidDjvu: 'Este documento DjVu está incompleto o dañado. Vuelve a descargar o copiar el documento completo.',
 
+            changed: 'El archivo se modificó fuera de EVB Viewer. Vuelve a abrirlo.',
+            busy: 'Otro programa está usando el archivo. Ciérralo y vuelve a intentarlo.',
+            accessDenied: 'El sistema denegó el acceso al archivo.',
             openPermissionDenied: 'El sistema denegó el acceso a «{name}».',
             openLimit: plural({
                 one: 'Has seleccionado {count} archivo y has superado el límite de {limit}. No se ha abierto ningún archivo.',

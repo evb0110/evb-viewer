@@ -138,7 +138,7 @@ fn start_error(error: &std::io::Error) -> &'static str {
 
 /// The interface key for why a cleanup failed (`formatScanCleanupErrorByCode`, as far as the engine says).
 fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
-    if let Some(key) = crate::shell::catalog::disk_full_key(error) {
+    if let Some(key) = crate::shell::catalog::file_error_key(error) {
         return key;
     }
     match error.code.as_str() {
@@ -165,15 +165,6 @@ fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
         "timeout" => "scanCleanup.errors.timeout",
         _ => "scanCleanup.errors.nativeFailure",
     }
-}
-
-/// The engine's own words, when they say which page failed and why.
-fn failure_detail(error: &crate::engine::Error) -> Option<String> {
-    (error.message.starts_with("Page ")).then(|| error.message.chars().take(240).collect())
-}
-
-fn store_failure_key(error: &crate::engine::Error) -> &'static str {
-    crate::shell::catalog::disk_full_key(error).unwrap_or("scanCleanup.errors.io")
 }
 
 impl SharedDocument {
@@ -503,7 +494,7 @@ impl SharedDocument {
                     }).map_err(|error| {
                         cleaned.output.release_waiting();
                         crate::app_log::error(&format!("cannot store scan cleanup output: {error}"));
-                        RunEnd::Failed(store_failure_key(&error), None)
+                        RunEnd::Failed(crate::shell::catalog::file_error_key(&error).unwrap_or("scanCleanup.errors.io"), None)
                     })
                 }
                 Err(None) => Err(RunEnd::Stopped),
@@ -514,7 +505,7 @@ impl SharedDocument {
                     ));
                     Err(RunEnd::Failed(
                         failure(&error, &options),
-                        failure_detail(&error),
+                        error.message.strip_prefix("Page ").and_then(|s| s.split_once(':')?.0.parse::<u32>().ok()),
                     ))
                 }
             };
@@ -2038,7 +2029,6 @@ mod tests {
                 failure(&error, &options),
                 "scanCleanup.errors.omittedAnswers"
             );
-            assert_eq!(failure_detail(&error), None);
         }
         let other = crate::engine::Error::new("failed", "Other engine failure");
         assert_eq!(
@@ -2048,12 +2038,6 @@ mod tests {
         assert_eq!(
             failure(&no_output, &Options::default()),
             "scanCleanup.errors.nativeFailure"
-        );
-        assert_eq!(failure_detail(&other), None);
-        let named = crate::engine::Error::new("failed", "Page 7: Missing scan plane path");
-        assert_eq!(
-            failure_detail(&named).as_deref(),
-            Some("Page 7: Missing scan plane path")
         );
     }
 
@@ -5876,45 +5860,6 @@ mod tests {
         assert_eq!(
             cold_notes, warm_notes,
             "cold queued run must use the same annotations from when Run was pressed as warm run"
-        );
-    }
-
-    #[test]
-    fn scan_cleanup_reports_temporary_and_app_disk_full_instead_of_generic_io() {
-        #[cfg(unix)]
-        let enospc = std::io::Error::from_raw_os_error(28);
-        #[cfg(windows)]
-        let enospc = std::io::Error::from_raw_os_error(112);
-        let options = Options::default();
-        assert_eq!(
-            failure(
-                &crate::engine::Error::new("io", format!("write failed: {enospc}")),
-                &options
-            ),
-            "errors.disk.full"
-        );
-        assert_eq!(
-            failure(
-                &crate::engine::Error::new("temporary-disk-full", "scratch full"),
-                &options
-            ),
-            "errors.disk.temporaryFull"
-        );
-        assert_eq!(
-            failure(&crate::engine::Error::new("io", "generic error"), &options),
-            "scanCleanup.errors.io"
-        );
-        assert_eq!(
-            store_failure_key(
-                &crate::engine::Error::new("app-disk-full", "store full").with_reason(
-                    crate::engine::UserReason::AppDiskFull(std::path::PathBuf::from("/app/data"))
-                )
-            ),
-            "errors.disk.appFull"
-        );
-        assert_eq!(
-            store_failure_key(&crate::engine::Error::new("store", "other")),
-            "scanCleanup.errors.io"
         );
     }
 

@@ -871,14 +871,12 @@ fn open_granted(
 }
 
 fn classify_open_error(path: &Path, mut error: Error) -> Error {
-    if matches!(
-        error.code.as_str(),
-        "replaced" | "unverified" | "app-disk-full" | "temporary-disk-full" | "disk-full"
-    ) {
+    if matches!(error.code.as_str(), "replaced" | "unverified") {
         return error;
     }
-    if crate::pilot_edit::is_full_disk(&error.message) {
-        error.code = "disk-full".into();
+    let code = crate::shell::catalog::file_code(&error);
+    if code != error.code {
+        error.code = code.to_owned();
         return error;
     }
     if online::is_online_only_engine_error(path, &error.code, &error.message) {
@@ -893,10 +891,6 @@ pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
         "not-found" => "errors.file.openNotFound",
         "recent-missing" => "errors.recent.notFoundDescription",
         "permission-denied" => "errors.file.openPermissionDenied",
-        "online-only" => "errors.file.onlineOnly",
-        "app-disk-full" => "errors.disk.appFull",
-        "temporary-disk-full" => "errors.disk.temporaryFull",
-        "disk-full" => "errors.disk.full",
         "file-type" | "invalid-source" => "errors.file.unsupportedFileType",
         "replaced" => "errors.file.replacedAfterExtract",
         "unverified" => "errors.file.extractedUnchecked",
@@ -918,7 +912,7 @@ pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
         "native-failure" | "invalid-request" | "validation" | "corrupt-xref" => {
             "errors.file.invalid"
         }
-        _ => "errors.file.open",
+        _ => crate::shell::catalog::file_key(code).unwrap_or("errors.file.open"),
     }
 }
 
@@ -2238,13 +2232,6 @@ mod tests {
         // Format/password errors on an online-only file stay format/password errors.
         let password = classify_open_error(&path, Error::new("needs-password", "encrypted"));
         assert_eq!(password.code, "needs-password");
-
-        assert_eq!(open_error_key("app-disk-full", None), "errors.disk.appFull");
-        assert_eq!(
-            open_error_key("temporary-disk-full", None),
-            "errors.disk.temporaryFull"
-        );
-        assert_eq!(open_error_key("disk-full", None), "errors.disk.full");
     }
 
     #[test]

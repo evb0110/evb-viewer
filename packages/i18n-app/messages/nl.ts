@@ -2918,6 +2918,9 @@ export default {
                 'Dit bestand is geen DjVu-document. Controleer het bestandstype of download het document opnieuw van de oorspronkelijke bron.',
             invalidDjvu: 'Dit DjVu-document is onvolledig of beschadigd. Download of kopieer het volledige document opnieuw.',
 
+            changed: 'Het bestand is buiten EVB Viewer gewijzigd. Open het opnieuw.',
+            busy: 'Een ander programma gebruikt het bestand. Sluit dat programma en probeer het opnieuw.',
+            accessDenied: 'Het systeem heeft de toegang tot het bestand geweigerd.',
             openPermissionDenied: 'Het systeem heeft de toegang tot ‘{name}’ geweigerd.',
             openLimit: plural({
                 one: 'U hebt {count} bestand geselecteerd. Dat is meer dan de limiet van {limit}. Er zijn geen bestanden geopend.',

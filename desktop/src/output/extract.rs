@@ -34,13 +34,6 @@ impl ExtractOptions {
     }
 }
 
-fn failed(error: Error) -> Error {
-    Error {
-        code: "extract".into(),
-        ..error
-    }
-}
-
 impl Source {
     /// Approves `path` with the file that is there now, but none that came after the chooser `closed`.
     pub fn choose_copy(
@@ -49,7 +42,7 @@ impl Source {
         path: PathBuf,
         strings: &Strings,
     ) -> Result<PdfCopy, Error> {
-        PdfCopy::select_since(closed, path, self, strings).map_err(failed)
+        PdfCopy::select_since(closed, path, self, strings)
     }
 
     /// `stop` ends the engine. The destination then stays as it was, unless the new file was complete.
@@ -93,13 +86,6 @@ impl Source {
             .map(|written| Written {
                 signature_warning,
                 ..written
-            })
-            .map_err(|error| {
-                if error.code == "cancelled" {
-                    error
-                } else {
-                    failed(error)
-                }
             })?;
         if let Some(file) = file_name(&written.path) {
             written.losses = losses

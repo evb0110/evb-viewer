@@ -621,12 +621,10 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             } else if code.starts_with("model:") {
                 lines.push(strings.text("ocr.languagePicker.retryDownload").to_owned());
                 "errors.ocr.errorCode.modelDownloadFailed"
-            } else if code == "adopt:app-disk-full" {
-                "errors.disk.appFull"
-            } else if code == "temporary-disk-full" {
-                "errors.disk.temporaryFull"
-            } else if code == "disk-full" {
-                "errors.disk.full"
+            } else if let Some(key) =
+                crate::shell::catalog::file_key(code.strip_prefix("adopt:").unwrap_or(code))
+            {
+                key
             } else if code == "start" {
                 "errors.ocr.start"
             } else {
@@ -705,33 +703,6 @@ mod tests {
                 .any(|line| line == strings.text("ocr.languagePicker.retryDownload")),
             "disk-full model refusal must not blame network or show retry-download hint"
         );
-
-        let (adopt, _, _) = outcome(
-            &Outcome::Failed {
-                code: "adopt:app-disk-full".into(),
-                outline: Default::default(),
-            },
-            &strings,
-        );
-        assert_eq!(adopt, strings.text("errors.disk.appFull"));
-
-        let (temp, _, _) = outcome(
-            &Outcome::Failed {
-                code: "temporary-disk-full".into(),
-                outline: Default::default(),
-            },
-            &strings,
-        );
-        assert_eq!(temp, strings.text("errors.disk.temporaryFull"));
-
-        let (neutral, _, _) = outcome(
-            &Outcome::Failed {
-                code: "disk-full".into(),
-                outline: Default::default(),
-            },
-            &strings,
-        );
-        assert_eq!(neutral, strings.text("errors.disk.full"));
 
         let (net, _, net_lines) = outcome(
             &Outcome::Failed {

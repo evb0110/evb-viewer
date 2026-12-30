@@ -418,7 +418,7 @@ impl Viewer {
                     Ok(Outcome::Saved { .. }) => Ok(serde_json::json!({})),
                     Ok(Outcome::NoText) => Err(strings.text("errors.ocr.noText").to_owned()),
                     Ok(Outcome::Cancelled) => Err("DOCX export was cancelled.".into()),
-                    Err(message) => Err(message.receipt_text()),
+                    Err(message) => Err(message.line.clone()),
                 });
                 let mut description = None;
                 let mut detail = None;
@@ -1426,7 +1426,7 @@ impl Viewer {
                 let strings = &cx.global::<Settings>().active.strings;
                 viewer.export.last_result = Some(match &result {
                     output::Outcome::Saved { .. } => Ok(serde_json::json!({})),
-                    output::Outcome::Warning(message) => Err(message.receipt_text()),
+                    output::Outcome::Warning(message) => Err(message.line.clone()),
                     output::Outcome::Cancelled => Err("The export was cancelled.".into()),
                 });
                 let mut detail = None;
@@ -1738,12 +1738,14 @@ impl Viewer {
                 .text("print.missing")
                 .replace("{page}", &error.message),
             "denied" => strings.text("print.denied").to_owned(),
-            _ => strings.text("print.failed").to_owned(),
+            _ => strings
+                .text(crate::shell::catalog::file_error_key(&error).unwrap_or("print.failed"))
+                .to_owned(),
         };
         self.export.outcome = Some(ExportOutcome {
             seq: next_export_outcome_seq(),
             description: None,
-            detail: Some(detail),
+            detail: None,
             line: message,
             warn: true,
             retry: None,
@@ -3787,7 +3789,7 @@ print(json.dumps(dict(type="result", result=dict(output=out, report=dict(data=da
 
 #[cfg(test)]
 #[gpui::test]
-fn print_failure_uses_localized_title_and_keeps_technical_reason(cx: &mut gpui::TestAppContext) {
+fn print_failure_uses_localized_title_without_engine_prose(cx: &mut gpui::TestAppContext) {
     use crate::shell::{
         catalog::{Strings, language},
         settings::Settings,
@@ -3802,12 +3804,7 @@ fn print_failure_uses_localized_title_and_keeps_technical_reason(cx: &mut gpui::
             toast.title.as_ref(),
             Strings::new(language("en")).text("print.failed")
         );
-        assert!(
-            toast
-                .details
-                .as_ref()
-                .is_some_and(|d| d.contains("PRINT_SENTINEL"))
-        );
+        assert!(toast.details.is_none());
         assert!(!toast.title.contains("PRINT_SENTINEL"));
 
         viewer.print_failure(
