@@ -265,8 +265,7 @@ impl Viewer {
             .document
             .as_ref()
             .map_or(0, |doc| doc.labels.widest_label());
-        let start_tool =
-            self.is_settings_page() || self.is_combine_page() || self.is_task_manager_page();
+        let start_tool = self.is_tool_page();
         if key.pane != self.pane
             || key.viewport != viewport
             || key.docked_widths != docked_widths
@@ -327,9 +326,7 @@ impl Viewer {
             rotation: self.rotation,
             status_opening: matches!(self.status, Status::Opening),
             keeping_start: self.keeping_start_while_opening(cx),
-            start_tool: self.is_settings_page()
-                || self.is_combine_page()
-                || self.is_task_manager_page(),
+            start_tool: self.is_tool_page(),
             dialog_more_tools: self.controls.dialog_kind() == Some("more-tools"),
             workspace_context: self.tab.context,
             focus: self.visual_chrome_focus(page, cx),
@@ -340,10 +337,7 @@ impl Viewer {
         if self.review_open() {
             return false;
         }
-        let is_start_tool = self.is_settings_page()
-            || self.is_combine_page()
-            || self.is_task_manager_page()
-            || self.keeping_start_while_opening(cx);
+        let is_start_tool = self.is_tool_page() || self.keeping_start_while_opening(cx);
         let has_document = !is_start_tool && self.document.is_some();
         let visual_pending = matches!(self.status, Status::Opening | Status::Presenting);
         let revision_bytes = self
@@ -405,10 +399,7 @@ impl Viewer {
         if self.review_open() {
             return None;
         }
-        let is_start_tool = self.is_settings_page()
-            || self.is_combine_page()
-            || self.is_task_manager_page()
-            || self.keeping_start_while_opening(cx);
+        let is_start_tool = self.is_tool_page() || self.keeping_start_while_opening(cx);
         let has_document = !is_start_tool && self.document.is_some();
         let visual_pending = matches!(self.status, Status::Opening | Status::Presenting);
         let revision_bytes = self

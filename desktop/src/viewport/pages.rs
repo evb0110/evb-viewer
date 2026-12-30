@@ -598,7 +598,7 @@ impl Viewer {
             return Some(item.description(strings.text("pageOps.canceling").to_owned()));
         }
         item.progress_percent = at.fraction().map(|fraction| (fraction * 100.) as u8);
-        item = item.description(at.line(strings));
+        item.phase = Some((at.phase(), at.line(strings).into()));
         if at.is_finishing() {
             return Some(item);
         }
@@ -1621,7 +1621,7 @@ mod tests {
                 toasts.remove(0)
             })
         };
-        let words = |item: &ui::ToastItem| item.description.clone().unwrap_or_default();
+        let words = |item: &ui::ToastItem| item.phase.clone().unwrap().1;
         let stop = Stop::default();
         view.update(cx, |viewer, _| {
             viewer.inserting = Some(Inserting {
@@ -1639,7 +1639,7 @@ mod tests {
             pages: Some(8),
         };
         let mut counter = combine_progress::Counter::new(3);
-        let at = counter.engine(&engine, std::time::Instant::now());
+        let at = counter.engine(&engine, &mut Default::default(), std::time::Instant::now());
         view.update(cx, |viewer, _| viewer.inserting.as_mut().unwrap().at = at);
         let shown = toast(cx);
         assert_eq!(words(&shown), "Page 4 of 8 · File 2 of 3");
@@ -1657,7 +1657,7 @@ mod tests {
         cx.update(|window, cx| (shown.actions[0].on_click)(window, cx));
         assert!(stop.stopped());
         let stopping = toast(cx);
-        assert_eq!(words(&stopping), "Canceling…");
+        assert_eq!(stopping.description.as_deref(), Some("Canceling…"));
         assert!(stopping.actions.is_empty());
 
         view.update(cx, |viewer, cx| {

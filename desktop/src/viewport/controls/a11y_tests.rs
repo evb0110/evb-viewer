@@ -170,7 +170,7 @@ fn every_screen_without_a_document_names_its_controls(cx: &mut TestAppContext) {
     });
     bad.extend(look("settings", &view, cx, |viewer, window, cx| {
         viewer.open_settings_page(window, cx);
-        let page = viewer.controls.settings_page.as_mut().unwrap();
+        let page = viewer.settings_page_mut().unwrap();
         page.shortcuts_open = true;
         page.about = Some(super::settings_page::AboutFrom::Settings);
     }));

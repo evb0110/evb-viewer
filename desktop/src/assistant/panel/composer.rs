@@ -1364,6 +1364,7 @@ pub(super) fn render_composer(
                 }
             },
         )
+        .child(crate::ui::stop_place::StopPlace)
     });
 
     let placeholder = if has_document {

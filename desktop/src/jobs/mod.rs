@@ -20,6 +20,7 @@ pub mod shutdown;
 use crate::engine::{
     Error, JobBudget, Progress, RUN_EXIT_TIMEOUT, RunEvent, RunProcess, engine_path, run_budget,
 };
+use crate::pilot_edit::combine_progress;
 use checkpoint::{CheckpointStore, DirCheckpoints, Identity, Slot};
 use scratch::OwnedScratch;
 use serde_json::Value;
@@ -187,7 +188,7 @@ pub enum Report {
         /// The engine process this attempt owns.
         engine: u32,
     },
-    Progress(Progress),
+    Progress(Progress, Option<combine_progress::Progress>),
     Completed {
         output: Option<Output>,
         report: Value,
@@ -835,7 +836,7 @@ impl Supervisor {
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Result<(Option<Output>, Value), Option<Error>> {
-        self.run_with_progress(spec, stop, &mut |p| progress(p.completed, p.total))
+        self.run_with_progress(spec, stop, &mut |p, _| progress(p.completed, p.total))
     }
 
     /// Runs a short read the user waits for, such as the one a Save needs first. It goes before
@@ -846,7 +847,7 @@ impl Supervisor {
         spec: Spec,
         stop: &Stop,
     ) -> Result<(Option<Output>, Value), Option<Error>> {
-        self.run_with_progress_named(spec, None, true, stop, &mut |_| {})
+        self.run_with_progress_named(spec, None, true, stop, &mut |_, _| {})
     }
 
     /// The same run with an optional name for Task Manager, not the engine.
@@ -857,7 +858,7 @@ impl Supervisor {
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Result<(Option<Output>, Value), Option<Error>> {
-        self.run_with_progress_named(spec, display_name, false, stop, &mut |p| {
+        self.run_with_progress_named(spec, display_name, false, stop, &mut |p, _| {
             progress(p.completed, p.total)
         })
     }
@@ -866,7 +867,7 @@ impl Supervisor {
         &self,
         spec: Spec,
         stop: &Stop,
-        progress: &mut dyn FnMut(Progress),
+        progress: &mut dyn FnMut(Progress, Option<combine_progress::Progress>),
     ) -> Result<(Option<Output>, Value), Option<Error>> {
         self.run_with_progress_named(spec, None, false, stop, progress)
     }
@@ -877,7 +878,7 @@ impl Supervisor {
         display_name: Option<String>,
         short: bool,
         stop: &Stop,
-        progress: &mut dyn FnMut(Progress),
+        progress: &mut dyn FnMut(Progress, Option<combine_progress::Progress>),
     ) -> Result<(Option<Output>, Value), Option<Error>> {
         let (tx, rx) = mpsc::channel();
         let id = self
@@ -915,7 +916,7 @@ impl Supervisor {
             };
             match update.report {
                 Report::Started { .. } => {}
-                Report::Progress(p) => progress(p),
+                Report::Progress(p, at) => progress(p, at),
                 Report::Completed { output, report } => break Ok((output, report)),
                 Report::Failed { error, .. } => break Err(Some(error)),
                 Report::Cancelled => {
@@ -1191,7 +1192,7 @@ impl Shared {
     }
 
     /// Forwards a running attempt's report; anything else is stale.
-    fn report(&self, id: JobId, attempt: AttemptId, report: Report) {
+    fn report(&self, id: JobId, attempt: AttemptId, report: impl FnOnce(&mut Job) -> Report) {
         #[cfg(test)]
         {
             let (waiting, notify) = &self.report_waiting;
@@ -1206,14 +1207,7 @@ impl Shared {
         }
         match state.jobs.get_mut(&id) {
             Some(job) if job.attempt == attempt && job.phase == Phase::Running => {
-                match &report {
-                    Report::Started { engine, .. } => job.engine_pid = Some(*engine),
-                    Report::Progress(p) => {
-                        job.progress = Some((p.completed, p.total));
-                        job.estimate.observe(p.completed, p.total);
-                    }
-                    _ => {}
-                }
+                let report = report(job);
                 Self::send_to(id, job, report)
             }
             _ => state.stale += 1,
@@ -1329,13 +1323,25 @@ impl Shared {
             }
         };
         let engine = process.id();
-        self.report(id, attempt, Report::Started { resumed, engine });
+        self.report(id, attempt, |job| {
+            job.engine_pid = Some(engine);
+            Report::Started { resumed, engine }
+        });
+        let mut combine = (spec.job["kind"] == "images-to-pdf")
+            .then(|| combine_progress::Counter::new(inputs.len()));
         let inactivity = self.config.inactivity_timeout;
         let result = loop {
             match inbox.recv_timeout(inactivity) {
-                Ok(Msg::Engine(RunEvent::Progress(p))) => {
-                    self.report(id, attempt, Report::Progress(p))
-                }
+                Ok(Msg::Engine(RunEvent::Progress(p))) => self.report(id, attempt, |job| {
+                    job.progress = Some((p.completed, p.total));
+                    let at = if let Some(counter) = &mut combine {
+                        Some(counter.engine(&p, &mut job.estimate, Instant::now()))
+                    } else {
+                        job.estimate.observe(p.completed, p.total);
+                        None
+                    };
+                    Report::Progress(p, at)
+                }),
                 Ok(Msg::Engine(RunEvent::Finished(result))) => break result,
                 Ok(Msg::Stop { keep_checkpoint }) => {
                     let asked = Instant::now();

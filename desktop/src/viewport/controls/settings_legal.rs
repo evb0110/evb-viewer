@@ -100,7 +100,7 @@ impl Viewer {
                 let Some(pieces) = read else {
                     return cx.open_url(NOTICES_URL);
                 };
-                if let Some(page) = &mut viewer.controls.settings_page {
+                if let Some(page) = viewer.settings_page_mut() {
                     page.legal = Some(LegalText::new(pieces));
                     window.focus(&viewer.focus, cx);
                     cx.notify();
@@ -112,7 +112,7 @@ impl Viewer {
 
     /// Scrolls the open text with the keyboard. False for any other key.
     pub(in crate::viewport::controls) fn legal_text_key(&self, key: &str) -> bool {
-        let page = self.controls.settings_page.as_ref();
+        let page = self.settings_page();
         let Some(LegalText { list, .. }) = page.and_then(|page| page.legal.as_ref()) else {
             return false;
         };
@@ -187,7 +187,7 @@ mod tests {
     /// The characters a reader sees in a piece of the open text.
     fn shown(view: &Entity<Viewer>, piece: usize, cx: &mut VisualTestContext) -> String {
         cx.update(|_, cx| {
-            let page = view.read(cx).controls.settings_page.as_ref().unwrap();
+            let page = view.read(cx).settings_page().unwrap();
             let markdown = page.legal.as_ref().unwrap().pieces[piece].clone();
             let state = cx.new(|cx| TextViewState::markdown(&markdown, cx));
             state.update(cx, |state, cx| {
@@ -199,7 +199,7 @@ mod tests {
 
     fn top(view: &Entity<Viewer>, cx: &mut VisualTestContext) -> usize {
         cx.update(|_, cx| {
-            let page = view.read(cx).controls.settings_page.as_ref().unwrap();
+            let page = view.read(cx).settings_page().unwrap();
             page.legal
                 .as_ref()
                 .unwrap()
@@ -262,7 +262,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let text = pieces(&(odd.to_owned() + &long));
-                let page = viewer.controls.settings_page.as_mut().unwrap();
+                let page = viewer.settings_page_mut().unwrap();
                 page.legal = Some(LegalText::new(text));
                 window.focus(&viewer.focus, cx);
                 cx.notify();
@@ -270,7 +270,7 @@ mod tests {
         });
         cx.run_until_parked();
         let below = cx.update(|_, cx| {
-            let page = view.read(cx).controls.settings_page.as_ref().unwrap();
+            let page = view.read(cx).settings_page().unwrap();
             let list = &page.legal.as_ref().unwrap().list;
             list.max_offset_for_scrollbar().y
         });

@@ -1,6 +1,6 @@
 //! Where a combine or an image import is, in the words and the bar the reader sees. Combine, Insert
 //! and opening an image as a document show it.
-use crate::{engine, shell::catalog::Strings};
+use crate::{engine, jobs::eta, shell::catalog::Strings};
 use futures::{
     Stream, StreamExt,
     channel::mpsc::{UnboundedSender, unbounded},
@@ -13,9 +13,6 @@ use std::{
 
 /// The least time between two shown steps: ten a second.
 const STEP: Duration = Duration::from_millis(100);
-/// How long, and over how much of the work, the speed is measured before a time left is shown.
-const MEASURED: (Duration, f32) = (Duration::from_secs(5), 0.01);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Reading,
@@ -39,10 +36,6 @@ pub struct Counter {
     place: Option<(usize, u32)>,
     /// The weight of the files before it.
     before: u64,
-    /// The first counted step: when, and the share of the work done by then.
-    began: Option<(Instant, f32)>,
-    /// When the time left was worked out. It changes at most once a second.
-    told: Option<Instant>,
     at: Progress,
 }
 
@@ -53,13 +46,16 @@ impl Counter {
             all: files as u64,
             place: None,
             before: 0,
-            began: None,
-            told: None,
             at: Progress::new(files),
         }
     }
 
-    pub fn engine(&mut self, event: &engine::Progress, now: Instant) -> Progress {
+    pub fn engine(
+        &mut self,
+        event: &engine::Progress,
+        estimate: &mut eta::Estimate,
+        now: Instant,
+    ) -> Progress {
         let input = event.input.unwrap_or(event.completed) as usize;
         match event.phase.as_deref() {
             Some("reading-pages") => {
@@ -73,6 +69,7 @@ impl Counter {
                 return self.at;
             }
             Some("writing") => {
+                *estimate = eta::Estimate::default();
                 self.at.step = Step::Writing;
                 return self.at;
             }
@@ -102,26 +99,8 @@ impl Counter {
         let part = f64::from(page) / f64::from(self.at.pages.unwrap_or(1).max(1));
         let done = self.before as f64 + part.min(1.) * weight(known) as f64;
         self.at.share = (done / self.all.max(1) as f64) as f32;
-        self.time_left(now);
-        self.at
-    }
-
-    fn time_left(&mut self, now: Instant) {
-        let share = self.at.share;
-        let (began, from) = *self.began.get_or_insert((now, share));
-        let spent = now.saturating_duration_since(began);
-        let due = self
-            .told
-            .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(1));
-        if spent >= MEASURED.0 && share - from >= MEASURED.1 && due {
-            self.told = Some(now);
-            self.at.left = Some(spent.mul_f32(((1. - share) / (share - from)).max(0.)));
-        }
-    }
-
-    /// The result is made and the application takes it over.
-    pub fn opening(&mut self) -> Progress {
-        self.at.step = Step::Opening;
+        estimate.observe_at(done as u32, self.all.min(u32::MAX.into()) as u32, now);
+        self.at.left = estimate.left();
         self.at
     }
 }
@@ -140,7 +119,7 @@ pub struct Progress {
     /// Whether a file told its pages before the work began.
     counted: bool,
     share: f32,
-    left: Option<Duration>,
+    left: Option<u64>,
 }
 
 impl Progress {
@@ -168,6 +147,13 @@ impl Progress {
         self.files = total;
         self.left = None;
         Some(self)
+    }
+
+    pub fn opening(files: usize) -> Self {
+        Self {
+            step: Step::Opening,
+            ..Self::new(files)
+        }
     }
 
     /// The files are read, and their pages go into the document.
@@ -235,21 +221,7 @@ impl Progress {
         if parts.is_empty() {
             return strings.text("combinePdf.progressReading").to_owned();
         }
-        if let Some(left) = self.left {
-            let seconds = left.as_secs();
-            // Steps of five seconds, then whole minutes: a figure that changes too often says less.
-            parts.push(if seconds < 90 {
-                let seconds = seconds.div_ceil(5).max(1) * 5;
-                strings
-                    .text("scanCleanup.activity.etaSeconds")
-                    .replace("{seconds}", &strings.format_uint(seconds))
-            } else {
-                strings
-                    .text("scanCleanup.activity.etaMinutes")
-                    .replace("{minutes}", &strings.format_uint(seconds.div_ceil(60)))
-            });
-        }
-        parts.join(" · ")
+        eta::with_time(parts.join(" · "), self.left, strings)
     }
 }
 
@@ -342,39 +314,61 @@ mod tests {
         let strings = Strings::default();
         let start = Instant::now();
         let mut counter = Counter::new(1);
+        let mut estimate = eta::Estimate::default();
         let progress = Progress::new(1);
         assert_eq!(progress.line(&strings), "Reading pages…");
         assert_eq!(progress.fraction(), None, "the bar moves without an end");
 
         let progress = counter.engine(
             &event(Some("reading-pages"), Some(0), None, Some(2280)),
+            &mut estimate,
             start,
         );
         assert_eq!(progress.line(&strings), "Reading pages…");
-        let progress = counter.engine(&event(Some("pages"), Some(0), None, None), start);
+        let progress = counter.engine(
+            &event(Some("pages"), Some(0), None, None),
+            &mut estimate,
+            start,
+        );
         assert_eq!(progress.line(&strings), "Page 1 of 2,280");
         assert_eq!(progress.fraction(), Some(0.));
 
         let after = |seconds| start + Duration::from_secs(seconds);
-        let progress = counter.engine(&event(Some("pages"), Some(0), Some(100), None), after(1));
+        let progress = counter.engine(
+            &event(Some("pages"), Some(0), Some(100), None),
+            &mut estimate,
+            after(1),
+        );
         assert_eq!(progress.line(&strings), "Page 100 of 2,280", "too early");
         let early = progress.fraction().unwrap();
-        let progress = counter.engine(&event(Some("pages"), Some(0), Some(412), None), after(40));
+        let progress = counter.engine(
+            &event(Some("pages"), Some(0), Some(412), None),
+            &mut estimate,
+            after(40),
+        );
         assert_eq!(
             progress.line(&strings),
             "Page 412 of 2,280 · about 4 min left"
         );
         assert!(progress.fraction().unwrap() > early);
-        let progress = counter.engine(&event(Some("pages"), Some(0), Some(2200), None), after(214));
+        let progress = counter.engine(
+            &event(Some("pages"), Some(0), Some(2200), None),
+            &mut estimate,
+            after(214),
+        );
         assert_eq!(
             progress.line(&strings),
             "Page 2,200 of 2,280 · about 10 s left"
         );
 
-        let progress = counter.engine(&event(Some("writing"), None, None, None), after(220));
+        let progress = counter.engine(
+            &event(Some("writing"), None, None, None),
+            &mut estimate,
+            after(220),
+        );
         assert_eq!(progress.line(&strings), "Writing the PDF…");
         assert_eq!(progress.fraction(), None);
-        let progress = counter.opening();
+        let progress = Progress::opening(1);
         assert_eq!(progress.line(&strings), "Opening document...");
         assert_eq!(progress.fraction(), None);
     }
@@ -384,7 +378,12 @@ mod tests {
         let strings = Strings::default();
         let now = Instant::now();
         let mut counter = Counter::new(3);
-        counter.engine(&event(Some("reading-pages"), Some(1), None, Some(8)), now);
+        let mut estimate = eta::Estimate::default();
+        counter.engine(
+            &event(Some("reading-pages"), Some(1), None, Some(8)),
+            &mut estimate,
+            now,
+        );
         let mut last = 0.;
         let mut seen = |progress: Progress, line: &str| {
             assert_eq!(progress.line(&strings), line);
@@ -392,17 +391,25 @@ mod tests {
             assert!(fraction >= last, "{line}: {fraction} after {last}");
             last = fraction;
         };
-        let at = counter.engine(&event(Some("pages"), Some(0), None, None), now);
+        let at = counter.engine(
+            &event(Some("pages"), Some(0), None, None),
+            &mut estimate,
+            now,
+        );
         seen(at, "File 1 of 3");
         // A file that says nothing of its pages reports only that it is done.
-        counter.engine(&event(None, None, None, None), now);
+        counter.engine(&event(None, None, None, None), &mut estimate, now);
         for page in [1, 8] {
-            let at = counter.engine(&event(Some("pages"), Some(1), Some(page), None), now);
+            let at = counter.engine(
+                &event(Some("pages"), Some(1), Some(page), None),
+                &mut estimate,
+                now,
+            );
             seen(at, &format!("Page {page} of 8 · File 2 of 3"));
         }
         let mut done = event(None, None, None, None);
         done.completed = 3;
-        let at = counter.engine(&done, now);
+        let at = counter.engine(&done, &mut estimate, now);
         seen(at, "File 3 of 3");
         assert_eq!(at.fraction(), Some(1.));
     }
@@ -413,11 +420,19 @@ mod tests {
         let now = Instant::now();
         // A PDF, then a DjVu of 100 pages, which tells its pages only when its turn comes.
         let mut counter = Counter::new(2);
+        let mut estimate = eta::Estimate::default();
         let mut done = event(None, None, None, None);
         done.completed = 1;
-        assert_eq!(counter.engine(&done, now).fraction(), Some(0.5));
+        assert_eq!(
+            counter.engine(&done, &mut estimate, now).fraction(),
+            Some(0.5)
+        );
         for (page, share) in [(1, 0.505), (50, 0.75), (100, 1.)] {
-            let at = counter.engine(&event(Some("pages"), Some(1), Some(page), Some(100)), now);
+            let at = counter.engine(
+                &event(Some("pages"), Some(1), Some(page), Some(100)),
+                &mut estimate,
+                now,
+            );
             assert_eq!(at.fraction(), Some(share));
             assert_eq!(
                 at.line(&strings),
@@ -429,7 +444,10 @@ mod tests {
             event(Some("pages"), Some(1), Some(3), None),
             event(Some("pages"), Some(0), None, None),
         ] {
-            assert_eq!(counter.engine(&old, now).fraction(), Some(1.));
+            assert_eq!(
+                counter.engine(&old, &mut estimate, now).fraction(),
+                Some(1.)
+            );
         }
     }
 
@@ -437,11 +455,20 @@ mod tests {
     async fn overtaken_progress_is_dropped_and_the_ending_is_not(cx: &mut gpui::TestAppContext) {
         let (reporter, mut events) = reports(cx.executor());
         let mut counter = Counter::new(1);
+        let mut estimate = eta::Estimate::default();
         let now = Instant::now();
-        counter.engine(&event(Some("reading-pages"), Some(0), None, Some(500)), now);
+        counter.engine(
+            &event(Some("reading-pages"), Some(0), None, Some(500)),
+            &mut estimate,
+            now,
+        );
         let mut say = |pages: std::ops::RangeInclusive<u32>| {
             for page in pages {
-                let at = counter.engine(&event(Some("pages"), Some(0), Some(page), None), now);
+                let at = counter.engine(
+                    &event(Some("pages"), Some(0), Some(page), None),
+                    &mut estimate,
+                    now,
+                );
                 reporter.progress(at);
             }
         };

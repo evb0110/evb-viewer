@@ -209,7 +209,7 @@ fn cleanup_progress_reports_every_phase_and_heartbeat() {
         .run_with_progress(
             spec(1, json!({"steps": 0, "events": wire}), false),
             &Stop::default(),
-            &mut |progress| {
+            &mut |progress, _| {
                 observed.push((
                     progress.completed,
                     progress.total,
@@ -286,7 +286,7 @@ fn a_job_reports_progress_and_hands_over_its_output() {
         let update = next(&updates);
         assert_eq!(update.job, id);
         assert!(
-            matches!(update.report, Report::Progress(Progress { completed, total: 3, .. }) if completed == step)
+            matches!(update.report, Report::Progress(Progress { completed, total: 3, .. }, _) if completed == step)
         );
     }
     let Report::Completed { output, report } = next(&updates).report else {

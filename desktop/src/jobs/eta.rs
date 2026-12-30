@@ -32,7 +32,7 @@ impl Estimate {
         self.observe_at(done, total, Instant::now());
     }
 
-    fn observe_at(&mut self, done: u32, total: u32, now: Instant) {
+    pub(crate) fn observe_at(&mut self, done: u32, total: u32, now: Instant) {
         let last = self.recent.back().map(|(_, done)| *done);
         if self.total != total || last.is_none_or(|last| done < last) {
             *self = Self {

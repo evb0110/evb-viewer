@@ -417,14 +417,14 @@ impl SettingsPage {
         ));
         subscriptions.push(
             cx.on_blur(&author.focus_handle(cx), window, |viewer, window, cx| {
-                if let Some(page) = viewer.controls.settings_page.as_mut() {
+                if let Some(page) = viewer.settings_page_mut() {
                     page.sync_author_from_settings(window, cx);
                 }
             }),
         );
         subscriptions.push(
             cx.observe_global_in::<Settings>(window, |viewer, window, cx| {
-                if let Some(page) = viewer.controls.settings_page.as_mut() {
+                if let Some(page) = viewer.settings_page_mut() {
                     page.sync_from_settings(cx);
                     page.sync_author_from_settings(window, cx);
                 }
@@ -673,8 +673,22 @@ fn settings_button(
 }
 
 impl Viewer {
+    pub(super) fn settings_page(&self) -> Option<&SettingsPage> {
+        match &self.controls.tool {
+            Some(super::Tool::Settings(page)) => Some(page),
+            _ => None,
+        }
+    }
+
+    pub(super) fn settings_page_mut(&mut self) -> Option<&mut SettingsPage> {
+        match &mut self.controls.tool {
+            Some(super::Tool::Settings(page)) => Some(page),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_settings_page(&self) -> bool {
-        self.controls.settings_page.is_some()
+        self.settings_page().is_some()
     }
 
     pub(crate) fn open_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -684,13 +698,12 @@ impl Viewer {
         self.close_menu(window, cx);
         self.controls.dialog = None;
         self.leave_combine_page();
-        self.controls.task_manager_page = None;
-        if self.controls.settings_page.is_none() {
-            self.controls.settings_page = Some(SettingsPage::new(window, cx));
-            crate::default_app::settings_page_opened(cx);
-        } else if let Some(page) = &mut self.controls.settings_page {
+        if let Some(page) = self.settings_page_mut() {
             (page.about, page.legal) = (None, None);
             window.focus(&page.search.focus_handle(cx), cx);
+        } else {
+            self.controls.tool = Some(super::Tool::Settings(SettingsPage::new(window, cx)));
+            crate::default_app::settings_page_opened(cx);
         }
         self.record(serde_json::json!({"event": "settings-page", "open": true}));
         cx.notify();
@@ -699,7 +712,7 @@ impl Viewer {
     /// Brings the open Settings page to About, its last section.
     #[cfg(test)]
     pub(crate) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = &mut self.controls.settings_page {
+        if let Some(page) = self.settings_page_mut() {
             (page.about, page.legal) = (None, None);
             page.search.update(cx, |s, cx| s.clear(window, cx));
             page.scroll.scroll_to_bottom();
@@ -709,7 +722,7 @@ impl Viewer {
 
     /// Opens About and Acknowledgements on the open Settings page.
     pub(crate) fn show_acknowledgements(&mut self, from: AboutFrom, cx: &mut Context<Self>) {
-        if let Some(page) = &mut self.controls.settings_page {
+        if let Some(page) = self.settings_page_mut() {
             (page.about, page.legal) = (Some(from), None);
             cx.notify();
         }
@@ -717,7 +730,7 @@ impl Viewer {
 
     /// Unfolds Keyboard Shortcuts on the open Settings page and brings it to the top.
     pub(crate) fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = &mut self.controls.settings_page {
+        if let Some(page) = self.settings_page_mut() {
             (page.about, page.legal) = (None, None);
             page.shortcuts_open = true;
             page.search.update(cx, |s, cx| s.clear(window, cx));
@@ -728,7 +741,7 @@ impl Viewer {
 
     /// Brings the open Settings page to EVB Assistant.
     pub(crate) fn show_assistant_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = &mut self.controls.settings_page {
+        if let Some(page) = self.settings_page_mut() {
             (page.about, page.legal) = (None, None);
             page.search.update(cx, |s, cx| s.clear(window, cx));
             page.show_assistant.set(true);
@@ -737,7 +750,7 @@ impl Viewer {
     }
 
     pub(crate) fn about_shown(&self) -> bool {
-        let page = self.controls.settings_page.as_ref();
+        let page = self.settings_page();
         page.is_some_and(|page| page.about.is_some())
     }
 
@@ -766,18 +779,13 @@ impl Viewer {
 
     /// Back, or Escape, on a legal text or About. False when neither is open.
     pub(super) fn leave_about(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let page = self.controls.settings_page.as_mut();
+        let page = self.settings_page_mut();
         if page.is_some_and(|page| page.legal.take().is_some()) {
             window.focus(&self.focus, cx);
             cx.notify();
             return true;
         }
-        let Some(from) = self
-            .controls
-            .settings_page
-            .as_mut()
-            .and_then(|page| page.about.take())
-        else {
+        let Some(from) = self.settings_page_mut().and_then(|page| page.about.take()) else {
             return false;
         };
         match from {
@@ -798,19 +806,15 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         self.sync_author_name(cx);
-        if let Some(assistant) = self
-            .controls
-            .settings_page
-            .as_ref()
-            .map(|page| page.assistant.clone())
-        {
+        if let Some(assistant) = self.settings_page().map(|page| page.assistant.clone()) {
             assistant.update(cx, |assistant, cx| assistant.commit_all(window, cx));
         }
     }
 
     pub(super) fn close_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_settings_inline_editors(window, cx);
-        if self.controls.settings_page.take().is_some() {
+        if self.is_settings_page() {
+            self.controls.tool = None;
             crate::assistant::runtime::recheck_on_return(cx);
             window.focus(&self.focus, cx);
             self.record(serde_json::json!({"event": "settings-page", "open": false}));
@@ -819,7 +823,7 @@ impl Viewer {
     }
 
     fn sync_author_name(&mut self, cx: &mut Context<Self>) {
-        let Some(page) = self.controls.settings_page.as_mut() else {
+        let Some(page) = self.settings_page_mut() else {
             return;
         };
         let author = page.author.read(cx);
@@ -1109,9 +1113,7 @@ impl Viewer {
             );
 
         let settings_scroll = self
-            .controls
-            .settings_page
-            .as_ref()
+            .settings_page()
             .filter(|_| page_scrolls && active == StartRailSection::Settings)
             .map(|page| page.scroll.clone());
         let shell = if let Some(scroll) = settings_scroll {
@@ -1252,7 +1254,7 @@ impl Viewer {
         } else {
             SETTINGS_LIST_MIN_PANE_HEIGHT + 2.0 * START_RAIL_ITEM_HEIGHT
         };
-        let page = self.controls.settings_page.as_ref();
+        let page = self.settings_page();
         height < needed * scale && page.is_none_or(|page| page.legal.is_none())
     }
 
@@ -1260,9 +1262,7 @@ impl Viewer {
     fn start_scroll(&self, active: StartRailSection) -> Option<ScrollHandle> {
         match active {
             StartRailSection::Settings => self
-                .controls
-                .settings_page
-                .as_ref()
+                .settings_page()
                 .filter(|page| page.about.is_none() && page.legal.is_none())
                 .map(|page| page.scroll.clone()),
             StartRailSection::Recent => Some(self.controls.recent_scroll.clone()),
@@ -1340,7 +1340,7 @@ impl Viewer {
                             )
                             .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                 Settings::reload(cx);
-                                if let Some(page) = &viewer.controls.settings_page
+                                if let Some(page) = viewer.settings_page()
                                     && cx.global::<Settings>().error.is_none()
                                 {
                                     window.focus(&page.search.focus_handle(cx), cx);
@@ -2214,7 +2214,7 @@ impl Viewer {
                 expanded,
                 move |next, _, cx| {
                     viewer_handle.update(cx, |viewer, cx| {
-                        if let Some(page) = viewer.controls.settings_page.as_mut() {
+                        if let Some(page) = viewer.settings_page_mut() {
                             page.shortcuts_open = next;
                             cx.notify();
                         }
@@ -2692,12 +2692,10 @@ impl Viewer {
             .min_h_0()
             .on_action(cx.listener(|viewer, _: &field::CancelSearch, window, cx| {
                 let had_text = viewer
-                    .controls
-                    .settings_page
-                    .as_ref()
+                    .settings_page()
                     .is_some_and(|p| !p.search.read(cx).text(cx).is_empty());
                 if had_text {
-                    if let Some(page) = &viewer.controls.settings_page {
+                    if let Some(page) = viewer.settings_page() {
                         page.search.update(cx, |s, cx| s.clear(window, cx));
                     }
                     cx.notify();
@@ -2865,36 +2863,18 @@ mod tests {
             assert!(viewer.overlay(window, cx).is_some());
 
             // SearchField updates and clears cleanly; Escape closes back to Start page.
-            let search = viewer
-                .controls
-                .settings_page
-                .as_ref()
-                .unwrap()
-                .search
-                .clone();
+            let search = viewer.settings_page().unwrap().search.clone();
             search.update(cx, |s, cx| s.set_text("dark", window, cx));
             assert_eq!(search.read(cx).text(cx), "dark");
             search.update(cx, |s, cx| s.clear(window, cx));
             assert_eq!(search.read(cx).text(cx), "");
 
             // Select entities sync when Settings changes externally.
-            let language = viewer
-                .controls
-                .settings_page
-                .as_ref()
-                .unwrap()
-                .language
-                .clone();
-            let view_mode = viewer
-                .controls
-                .settings_page
-                .as_ref()
-                .unwrap()
-                .view_mode
-                .clone();
+            let language = viewer.settings_page().unwrap().language.clone();
+            let view_mode = viewer.settings_page().unwrap().view_mode.clone();
             Settings::set_preference(PreferenceEdit::Locale(3), cx);
             Settings::set_preference(PreferenceEdit::DefaultViewMode(ViewMode::Facing), cx);
-            if let Some(page) = viewer.controls.settings_page.as_mut() {
+            if let Some(page) = viewer.settings_page_mut() {
                 page.sync_from_settings(cx);
             }
             assert_eq!(language.read(cx).selected(), Some(&3));
@@ -2946,13 +2926,7 @@ mod tests {
                     .update(cx, |w, window, cx| {
                         w.active_viewer().unwrap().update(cx, |viewer, cx| {
                             viewer.open_settings_page(window, cx);
-                            viewer
-                                .controls
-                                .settings_page
-                                .as_ref()
-                                .unwrap()
-                                .author
-                                .clone()
+                            viewer.settings_page().unwrap().author.clone()
                         })
                     })
                     .unwrap()
@@ -2975,7 +2949,7 @@ mod tests {
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         let (author, search) = cx.update(|window, cx| {
-            let page = view.read(cx).controls.settings_page.as_ref().unwrap();
+            let page = view.read(cx).settings_page().unwrap();
             let pair = (page.author.clone(), page.search.clone());
             window.focus(&pair.0.focus_handle(cx), cx);
             pair
@@ -3008,7 +2982,7 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("author-ime", cx);
         open_on_empty_tab(&view, cx);
         let author = cx.update(|_, cx| {
-            let page = view.read(cx).controls.settings_page.as_ref();
+            let page = view.read(cx).settings_page();
             page.unwrap().author.clone()
         });
         cx.update(|window, cx| {
@@ -3052,13 +3026,7 @@ mod tests {
         cx.simulate_input("codex");
         cx.run_until_parked();
         view.update_in(cx, |viewer, window, cx| {
-            let assistant = viewer
-                .controls
-                .settings_page
-                .as_ref()
-                .unwrap()
-                .assistant
-                .clone();
+            let assistant = viewer.settings_page().unwrap().assistant.clone();
             assistant.update(cx, |state, cx| state.confirm_remove(window, cx));
             assert!(assistant.read(cx).modal.is_some());
             viewer.open_save_log_dialog(window, cx);
@@ -3134,7 +3102,7 @@ mod tests {
         let page = cx.debug_bounds("settings-page").unwrap();
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                let page = viewer.controls.settings_page.as_ref().unwrap();
+                let page = viewer.settings_page().unwrap();
                 assert!(page.scroll.max_offset().y > px(320.));
                 page.scroll.set_offset(gpui::point(px(0.), px(-300.)));
                 cx.notify();
@@ -3166,7 +3134,7 @@ mod tests {
             cx.simulate_resize(window_size);
             open_on_empty_tab(&view, cx);
             let scroll = cx.read(|cx| {
-                let page = view.read(cx).controls.settings_page.as_ref().unwrap();
+                let page = view.read(cx).settings_page().unwrap();
                 page.scroll.clone()
             });
             scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -3515,7 +3483,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("swatch-check-3b82f6").is_some());
         let handles = cx.update(|_, cx| {
-            let page = view.read(cx).controls.settings_page.as_ref();
+            let page = view.read(cx).settings_page();
             page.unwrap().swatches.clone()
         });
         cx.update(|window, cx| window.focus(&handles[6], cx));
@@ -3721,7 +3689,7 @@ mod tests {
             assert_eq!(store.error, None);
             assert!(store.active.dark);
             assert_eq!(store.active.author_name, "Grace");
-            let page = view.read(cx).controls.settings_page.as_ref().unwrap();
+            let page = view.read(cx).settings_page().unwrap();
             assert_eq!(page.author.read(cx).text(), "Grace");
             assert_eq!(page.zoom.read(cx).selected(), Some(&4));
         });
@@ -3737,7 +3705,7 @@ mod tests {
         for (product, shown) in [(crate::version::NEXT_NAME, false), ("EVB Viewer", true)] {
             cx.update(|_, cx| {
                 view.update(cx, |viewer, cx| {
-                    let page = viewer.controls.settings_page.as_mut().unwrap();
+                    let page = viewer.settings_page_mut().unwrap();
                     page.product_override = Some(product);
                     cx.notify();
                 });
@@ -3786,7 +3754,7 @@ mod tests {
         assert!(cx.debug_bounds("settings-section-privacy").is_none());
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                let page = viewer.controls.settings_page.as_mut().unwrap();
+                let page = viewer.settings_page_mut().unwrap();
                 page.reports_override = true;
                 cx.notify();
             });
@@ -3815,7 +3783,7 @@ mod tests {
         // Scroll to About and verify stable build shows Open About button and omits Nightly badge/Sentry.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                if let Some(page) = viewer.controls.settings_page.as_mut() {
+                if let Some(page) = viewer.settings_page_mut() {
                     page.nightly_override = Some(false);
                 }
                 viewer.show_about(window, cx);
@@ -3852,7 +3820,7 @@ mod tests {
         // Nightly build shows the subtle Nightly pill badge beside the version line.
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                if let Some(page) = viewer.controls.settings_page.as_mut() {
+                if let Some(page) = viewer.settings_page_mut() {
                     page.nightly_override = Some(true);
                 }
                 cx.notify();
@@ -3902,7 +3870,7 @@ mod tests {
         open_on_empty_tab(&view, cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let scroll = cx.read(|cx| {
-            let page = view.read(cx).controls.settings_page.as_ref().unwrap();
+            let page = view.read(cx).settings_page().unwrap();
             page.scroll.clone()
         });
         let grid = cx.debug_bounds("settings-grid").unwrap();
@@ -3949,7 +3917,7 @@ mod tests {
             .unwrap();
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                if let Some(page) = viewer.controls.settings_page.as_ref() {
+                if let Some(page) = viewer.settings_page() {
                     let mut offset = page.scroll.offset();
                     offset.y -= trigger.top() - px(300.);
                     page.scroll.set_offset(offset);
@@ -3987,14 +3955,7 @@ mod tests {
 
         // Filtering Settings by a shortcut label auto-expands the disclosure.
         cx.update(|window, cx| {
-            let search = view
-                .read(cx)
-                .controls
-                .settings_page
-                .as_ref()
-                .unwrap()
-                .search
-                .clone();
+            let search = view.read(cx).settings_page().unwrap().search.clone();
             search.update(cx, |s, cx| s.set_text("Zoom", window, cx));
         });
         cx.run_until_parked();

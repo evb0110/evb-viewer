@@ -441,14 +441,13 @@ pub fn combine(
         storage: crate::jobs::Storage::Scratch,
     };
     let mut done = 0;
-    let mut place = Counter::new(inputs.len());
-    let ran = supervisor.run_with_progress(spec, stop, &mut |event| {
+    let ran = supervisor.run_with_progress(spec, stop, &mut |event, at| {
         done = event.completed;
-        progress(place.engine(&event, Instant::now()))
+        progress(at.expect("images-to-pdf progress"))
     });
     let (output, report) = ran.map_err(|error| error.map(|error| named(error, inputs, done)))?;
     let output = output.ok_or_else(no_pdf)?;
-    progress(place.opening());
+    progress(Progress::opening(inputs.len()));
     let pages = checked(&output.path, &report, &|| stop.stopped())
         .map_err(|error| (!stop.stopped()).then(|| classify_engine_disk_full(error)))?;
     Ok(Combined {
@@ -499,6 +498,7 @@ pub fn one_pdf_reporting(
             let scratch = Scratch::create().map_err(|e| Some(super::scratch_error(e)))?;
             let mut done = 0;
             let mut place = Counter::new(sources.len());
+            let mut estimate = Default::default();
             let result = engine::run_reporting(
                 &effective.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
                 &scratch,
@@ -506,7 +506,7 @@ pub fn one_pdf_reporting(
                 &stopped,
                 |event| {
                     done = event.completed;
-                    progress(place.engine(&event, Instant::now()))
+                    progress(place.engine(&event, &mut estimate, Instant::now()))
                 },
             )
             .map_err(|error| {
@@ -518,7 +518,7 @@ pub fn one_pdf_reporting(
                     classify_input_error(error, target)
                 })
             })?;
-            progress(place.opening());
+            progress(Progress::opening(sources.len()));
             let output = result.output.ok_or_else(no_pdf)?;
             checked(&output, &result.report, &stopped).map_err(ended)?;
             let lost = losses(sources, converted_lost, &result.report);
