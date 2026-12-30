@@ -7691,106 +7691,104 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = tab::tests::editable_tab("colliding-text-and-thumb", cx);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let doc = viewer.document.as_mut().unwrap();
-                let doc_id = doc.id;
-                let thumb = TileKey {
-                    document: doc_id,
-                    revision: doc.revision.clone(),
-                    appearance: 0,
-                    page: 2,
-                    rotation: 0,
-                    scale: 0.25f64.to_bits(),
-                    raster: (64, 64),
-                    rect: [0, 0, 64, 64],
-                };
-                doc.tiles.close(&mut viewer.ledger);
-                doc.tiles.frame_painted(&mut viewer.ledger);
-                doc.tiles.frame_painted(&mut viewer.ledger);
-                doc.tiles.plan_with_rail(
-                    vec![],
-                    vec![thumb.clone()],
-                    vec![],
-                    vec![],
-                    &mut viewer.ledger,
-                );
-                assert_eq!(
-                    doc.tiles.next_rail_request(5, &viewer.ledger),
-                    Some(thumb.clone())
-                );
-                doc.text.place(std::iter::once(Placement {
-                    number: 1,
-                    matrix: [1., 0., 0., -1., 0., 792.],
-                    bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
-                    view: [0., 0., 612., 792.],
-                }));
-                assert!(doc.text.request(5, 1).is_some(), "text read is owed");
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            let doc_id = doc.id;
+            let thumb = TileKey {
+                document: doc_id,
+                revision: doc.revision.clone(),
+                appearance: 0,
+                page: 2,
+                rotation: 0,
+                scale: 0.25f64.to_bits(),
+                raster: (64, 64),
+                rect: [0, 0, 64, 64],
+            };
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.plan_with_rail(
+                vec![],
+                vec![thumb.clone()],
+                vec![],
+                vec![],
+                &mut viewer.ledger,
+            );
+            assert_eq!(
+                doc.tiles.next_rail_request(5, &viewer.ledger),
+                Some(thumb.clone())
+            );
+            doc.text.place(std::iter::once(Placement {
+                number: 1,
+                matrix: [1., 0., 0., -1., 0., 792.],
+                bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
+                view: [0., 0., 612., 792.],
+            }));
+            assert!(doc.text.request(5, 1).is_some(), "text read is owed");
 
-                // The text read overtakes the queued thumbnail and fails with the
-                // same generation number 5.
-                answer(
-                    viewer,
-                    doc_id,
-                    reader::RequestKind::Text,
-                    failed(5, "unsupported", "no text"),
-                    cx,
-                );
-                let doc = viewer.document.as_mut().unwrap();
-                assert!(
-                    !doc.text.reading(),
-                    "failed text read must release its owed slot"
-                );
-                assert_eq!(
-                    doc.tiles.pending(5),
-                    Some(&thumb),
-                    "pending thumbnail with colliding generation must stay tracked"
-                );
-                assert!(
-                    !doc.tiles.refused(&thumb),
-                    "text failure must never refuse the colliding thumbnail"
-                );
+            // The text read overtakes the queued thumbnail and fails with the
+            // same generation number 5.
+            answer(
+                viewer,
+                doc_id,
+                reader::RequestKind::Text,
+                failed(5, "unsupported", "no text"),
+                cx,
+            );
+            let doc = viewer.document.as_mut().unwrap();
+            assert!(
+                !doc.text.reading(),
+                "failed text read must release its owed slot"
+            );
+            assert_eq!(
+                doc.tiles.pending(5),
+                Some(&thumb),
+                "pending thumbnail with colliding generation must stay tracked"
+            );
+            assert!(
+                !doc.tiles.refused(&thumb),
+                "text failure must never refuse the colliding thumbnail"
+            );
 
-                // Conversely, a cancelled tile with the same generation as an owed
-                // text read frees only the tile slot and leaves the text read owed.
-                let visible = TileKey {
-                    page: 1,
-                    scale: 1.0f64.to_bits(),
-                    ..thumb.clone()
-                };
-                doc.tiles.plan_with_rail(
-                    vec![visible.clone()],
-                    vec![],
-                    vec![],
-                    vec![],
-                    &mut viewer.ledger,
-                );
-                assert_eq!(
-                    doc.tiles.next_visible_request(7, &viewer.ledger),
-                    Some(visible.clone())
-                );
-                doc.text = Layer::default();
-                doc.text.place(std::iter::once(Placement {
-                    number: 1,
-                    matrix: [1., 0., 0., -1., 0., 792.],
-                    bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
-                    view: [0., 0., 612., 792.],
-                }));
-                assert!(doc.text.request(7, 1).is_some());
-                answer(
-                    viewer,
-                    doc_id,
-                    reader::RequestKind::Tile,
-                    failed(7, "cancelled", "moved"),
-                    cx,
-                );
-                let doc = viewer.document.as_ref().unwrap();
-                assert_eq!(doc.tiles.in_flight_len(), 0, "cancelled tile slot freed");
-                assert!(
-                    doc.text.reading() && doc.text.awaits(7),
-                    "tile cancellation must leave the colliding text read owed"
-                );
-            });
+            // Conversely, a cancelled tile with the same generation as an owed
+            // text read frees only the tile slot and leaves the text read owed.
+            let visible = TileKey {
+                page: 1,
+                scale: 1.0f64.to_bits(),
+                ..thumb.clone()
+            };
+            doc.tiles.plan_with_rail(
+                vec![visible.clone()],
+                vec![],
+                vec![],
+                vec![],
+                &mut viewer.ledger,
+            );
+            assert_eq!(
+                doc.tiles.next_visible_request(7, &viewer.ledger),
+                Some(visible.clone())
+            );
+            doc.text = Layer::default();
+            doc.text.place(std::iter::once(Placement {
+                number: 1,
+                matrix: [1., 0., 0., -1., 0., 792.],
+                bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
+                view: [0., 0., 612., 792.],
+            }));
+            assert!(doc.text.request(7, 1).is_some());
+            answer(
+                viewer,
+                doc_id,
+                reader::RequestKind::Tile,
+                failed(7, "cancelled", "moved"),
+                cx,
+            );
+            let doc = viewer.document.as_ref().unwrap();
+            assert_eq!(doc.tiles.in_flight_len(), 0, "cancelled tile slot freed");
+            assert!(
+                doc.text.reading() && doc.text.awaits(7),
+                "tile cancellation must leave the colliding text read owed"
+            );
         });
         let _ = fs::remove_dir_all(dir);
     }
@@ -8676,32 +8674,28 @@ mod tests {
     #[gpui::test]
     fn a_cancelled_tile_is_asked_again_at_once(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = tab::tests::editable_tab("cancelled-tile", cx);
-        let key = cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let key = viewer
-                    .document
-                    .as_mut()
-                    .unwrap()
-                    .tiles
-                    .next_visible_request(101, &viewer.ledger)
-                    .unwrap();
-                answer(
-                    viewer,
-                    key.document,
-                    reader::RequestKind::Tile,
-                    failed(101, "cancelled", "interrupted"),
-                    cx,
-                );
-                key
-            })
+        let key = view.update(cx, |viewer, cx| {
+            let key = viewer
+                .document
+                .as_mut()
+                .unwrap()
+                .tiles
+                .next_visible_request(101, &viewer.ledger)
+                .unwrap();
+            answer(
+                viewer,
+                key.document,
+                reader::RequestKind::Tile,
+                failed(101, "cancelled", "interrupted"),
+                cx,
+            );
+            key
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                assert!(!viewer.retry_delayed());
-                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
-                assert_eq!(tiles.next_visible_request(102, &viewer.ledger), Some(key));
-            });
+        view.update(cx, |viewer, _| {
+            assert!(!viewer.retry_delayed());
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            assert_eq!(tiles.next_visible_request(102, &viewer.ledger), Some(key));
         });
         let _ = fs::remove_dir_all(dir);
     }
@@ -9859,55 +9853,53 @@ mod tests {
     #[gpui::test]
     fn free_memory_releases_hidden_thumbnails_without_another_paint(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = tab::tests::uneditable_tab("free-hidden-thumbnail", cx);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let key = TileKey {
-                    document: 1,
-                    revision: Arc::from("rev-1"),
-                    appearance: 0,
-                    page: 3,
-                    rotation: 0,
-                    scale: 1.0f64.to_bits(),
-                    raster: (16, 16),
-                    rect: [0, 0, 16, 16],
-                };
-                // First paint a cached thumbnail, then hide this tab. It will not paint
-                // again during Free Memory. Retired stand-ins on that tab must go too.
-                viewer.set_pane_visible(true);
-                let make = || page_picture(image::RgbaImage::new(16, 16)).unwrap();
-                let thumbnail = make();
-                let rotated = make();
-                let already_retired = make();
-                let thumbnails_ref = Arc::downgrade(&thumbnail);
-                let rotated_ref = Arc::downgrade(&rotated);
-                let retired_ref = Arc::downgrade(&already_retired);
-                let document = viewer.document.as_mut().unwrap();
-                assert!(document.tiles.insert_cached_thumbnail(
-                    key.clone(),
-                    thumbnail,
-                    &mut viewer.ledger,
-                ));
-                document.tiles.painted(&key, &mut viewer.ledger);
-                document.rotated_stand_ins.insert((key, 90), rotated);
-                document.dropped_stand_ins.push(already_retired);
-                let page = viewer.page;
-                viewer.set_pane_visible(false);
-                let freed = viewer.free_rebuildable_caches(cx).0;
-                assert_eq!(viewer.page, page);
-                assert!(freed >= 16 * 16 * 4);
-                assert!(
-                    thumbnails_ref.upgrade().is_none(),
-                    "a freed thumbnail is still held"
-                );
-                assert!(
-                    rotated_ref.upgrade().is_none(),
-                    "a freed stand-in is still held"
-                );
-                assert!(
-                    retired_ref.upgrade().is_none(),
-                    "a previously retired stand-in is still held"
-                );
-            });
+        view.update(cx, |viewer, cx| {
+            let key = TileKey {
+                document: 1,
+                revision: Arc::from("rev-1"),
+                appearance: 0,
+                page: 3,
+                rotation: 0,
+                scale: 1.0f64.to_bits(),
+                raster: (16, 16),
+                rect: [0, 0, 16, 16],
+            };
+            // First paint a cached thumbnail, then hide this tab. It will not paint
+            // again during Free Memory. Retired stand-ins on that tab must go too.
+            viewer.set_pane_visible(true);
+            let make = || page_picture(image::RgbaImage::new(16, 16)).unwrap();
+            let thumbnail = make();
+            let rotated = make();
+            let already_retired = make();
+            let thumbnails_ref = Arc::downgrade(&thumbnail);
+            let rotated_ref = Arc::downgrade(&rotated);
+            let retired_ref = Arc::downgrade(&already_retired);
+            let document = viewer.document.as_mut().unwrap();
+            assert!(document.tiles.insert_cached_thumbnail(
+                key.clone(),
+                thumbnail,
+                &mut viewer.ledger,
+            ));
+            document.tiles.painted(&key, &mut viewer.ledger);
+            document.rotated_stand_ins.insert((key, 90), rotated);
+            document.dropped_stand_ins.push(already_retired);
+            let page = viewer.page;
+            viewer.set_pane_visible(false);
+            let freed = viewer.free_rebuildable_caches(cx).0;
+            assert_eq!(viewer.page, page);
+            assert!(freed >= 16 * 16 * 4);
+            assert!(
+                thumbnails_ref.upgrade().is_none(),
+                "a freed thumbnail is still held"
+            );
+            assert!(
+                rotated_ref.upgrade().is_none(),
+                "a freed stand-in is still held"
+            );
+            assert!(
+                retired_ref.upgrade().is_none(),
+                "a previously retired stand-in is still held"
+            );
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -9962,25 +9954,23 @@ mod tests {
                 view.update(cx, |viewer, _| viewer.jump(2));
                 window.draw(cx).clear(cx);
             });
-            let [start, end] = cx.update(|_, cx| {
-                view.update(cx, |viewer, _| {
-                    assert!(viewer.page_turn_hold.is_some());
-                    let text = &mut viewer.document.as_mut().unwrap().text;
-                    let placement = text.placement(2).unwrap();
-                    if tool.is_some() {
-                        let start = placement.bounds.center();
-                        return [start, start + point(px(8.), px(0.))];
-                    }
-                    *text = Default::default();
-                    text.place(std::iter::once(placement));
-                    assert!(text.request(1, 2).is_some());
-                    assert_eq!(
-                        text.receive(1, Some(PageData::Text(inventory_partial()))),
-                        Some(2)
-                    );
-                    let [a, _, _, d, x, y] = placement.matrix;
-                    [110., 130.].map(|u| point(px((a * u + x) as f32), px((d * 700. + y) as f32)))
-                })
+            let [start, end] = view.update(cx, |viewer, _| {
+                assert!(viewer.page_turn_hold.is_some());
+                let text = &mut viewer.document.as_mut().unwrap().text;
+                let placement = text.placement(2).unwrap();
+                if tool.is_some() {
+                    let start = placement.bounds.center();
+                    return [start, start + point(px(8.), px(0.))];
+                }
+                *text = Default::default();
+                text.place(std::iter::once(placement));
+                assert!(text.request(1, 2).is_some());
+                assert_eq!(
+                    text.receive(1, Some(PageData::Text(inventory_partial()))),
+                    Some(2)
+                );
+                let [a, _, _, d, x, y] = placement.matrix;
+                [110., 130.].map(|u| point(px((a * u + x) as f32), px((d * 700. + y) as f32)))
             });
             let gesture = |cx: &mut gpui::VisualTestContext| {
                 PointerSample::new(source).dispatch(|| {
@@ -10145,17 +10135,15 @@ mod tests {
         });
         cx.executor().advance_clock(PAGE_TURN_HOLD_LIMIT / 2);
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                assert!(viewer.page_turn_hold.is_none());
-                let bounds = viewer.page_hitbox.as_ref().unwrap().bounds;
-                let frame = viewer.prepare(bounds, 2.0, false, cx);
-                assert!(!frame.held);
-                assert_eq!(
-                    frame.shell_labels.first().map(|(_, label)| label.as_ref()),
-                    Some("11")
-                );
-            });
+        view.update(cx, |viewer, cx| {
+            assert!(viewer.page_turn_hold.is_none());
+            let bounds = viewer.page_hitbox.as_ref().unwrap().bounds;
+            let frame = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(!frame.held);
+            assert_eq!(
+                frame.shell_labels.first().map(|(_, label)| label.as_ref()),
+                Some("11")
+            );
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -10592,30 +10580,28 @@ mod tests {
             let draw = |cx: &mut gpui::VisualTestContext| {
                 cx.update(|window, cx| window.draw(cx).clear(cx));
             };
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.zoom = Zoom::Manual(1.0);
-                    let document = viewer.document.as_mut().unwrap();
-                    let link = json!([{"subtype":"Link","id":"a",
-                        "rect":[100,680,150,720],"dest":[1]}]);
-                    let links = if case == "link" { link } else { json!([]) };
-                    document.text = crate::selection::tests::linked_page(links);
-                    if case == "annotation" {
-                        let entity = serde_json::from_value(json!({
-                            "kind":"shape", "identity":{"id":ID,"pdfRef":"15 0 R"}, "pageIndex":0,
-                            "revision":1,"persistedRevision":1,"deleted":false,"tool":"rectangle",
-                            "rect":{"left":0.1,"top":0.1,"width":0.2,"height":0.2},
-                            "strokeColor":"#ff0000","strokeWidth":2,"fill":null,"opacity":1
-                        }))
-                        .unwrap();
-                        let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                        edits.import(vec![entity], "rev-1").unwrap();
-                        viewer.commit_edits(edits, cx);
-                    }
-                    viewer.area_armed = case == "area";
-                    viewer.hand = case == "pan";
-                    cx.notify();
-                });
+            view.update(cx, |viewer, cx| {
+                viewer.zoom = Zoom::Manual(1.0);
+                let document = viewer.document.as_mut().unwrap();
+                let link = json!([{"subtype":"Link","id":"a",
+                    "rect":[100,680,150,720],"dest":[1]}]);
+                let links = if case == "link" { link } else { json!([]) };
+                document.text = crate::selection::tests::linked_page(links);
+                if case == "annotation" {
+                    let entity = serde_json::from_value(json!({
+                        "kind":"shape", "identity":{"id":ID,"pdfRef":"15 0 R"}, "pageIndex":0,
+                        "revision":1,"persistedRevision":1,"deleted":false,"tool":"rectangle",
+                        "rect":{"left":0.1,"top":0.1,"width":0.2,"height":0.2},
+                        "strokeColor":"#ff0000","strokeWidth":2,"fill":null,"opacity":1
+                    }))
+                    .unwrap();
+                    let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                    edits.import(vec![entity], "rev-1").unwrap();
+                    viewer.commit_edits(edits, cx);
+                }
+                viewer.area_armed = case == "area";
+                viewer.hand = case == "pan";
+                cx.notify();
             });
             draw(cx);
             cx.update(|_, cx| view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation)));
@@ -10627,11 +10613,9 @@ mod tests {
                 })
             };
             let old = place(cx);
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    let at = viewer.page_hitbox.as_ref().unwrap().bounds.center();
-                    viewer.zoom_by(1.5, at, Duration::ZERO, cx);
-                })
+            view.update(cx, |viewer, cx| {
+                let at = viewer.page_hitbox.as_ref().unwrap().bounds.center();
+                viewer.zoom_by(1.5, at, Duration::ZERO, cx);
             });
             draw(cx);
             assert_eq!(place(cx).matrix, old.matrix, "{case}: the zoom is held");
@@ -10652,11 +10636,9 @@ mod tests {
             let left = MouseButton::Left;
             cx.simulate_mouse_down(start, left, Modifiers::none());
             // The sharp picture and the limit both arrive while the button is down.
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    deliver_tiles(viewer, &mut generation);
-                    cx.notify();
-                })
+            view.update(cx, |viewer, cx| {
+                deliver_tiles(viewer, &mut generation);
+                cx.notify();
             });
             draw(cx);
             cx.executor().advance_clock(Duration::from_secs(2));
@@ -10732,11 +10714,9 @@ mod tests {
             view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
             window.draw(cx).clear(cx);
         });
-        let old = cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let bounds = viewer.page_hitbox.as_ref().unwrap().bounds;
-                shown(&viewer.prepare(bounds, viewer.scale_factor, false, cx))
-            })
+        let old = view.update(cx, |viewer, cx| {
+            let bounds = viewer.page_hitbox.as_ref().unwrap().bounds;
+            shown(&viewer.prepare(bounds, viewer.scale_factor, false, cx))
         });
         let zoom = |factor: f64, grace: Duration, cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
@@ -10768,11 +10748,9 @@ mod tests {
         assert!(cx.read(|cx| view.read(cx).page_turn_hold.is_none()));
 
         // A pinch also holds the sharp picture at its exact size (never stretched).
-        let before_pinch = cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let bounds = viewer.page_hitbox.as_ref().unwrap().bounds;
-                shown(&viewer.prepare(bounds, viewer.scale_factor, false, cx))
-            })
+        let before_pinch = view.update(cx, |viewer, cx| {
+            let bounds = viewer.page_hitbox.as_ref().unwrap().bounds;
+            shown(&viewer.prepare(bounds, viewer.scale_factor, false, cx))
         });
         let (holding, frame) = zoom(1.2, ZOOM_GRACE, cx);
         assert!(holding, "a pinch holds the last sharp picture");
@@ -11074,50 +11052,46 @@ mod tests {
         // Multi-packet pinch keeps the 100% picture sharp during settling, preserves the
         // pointer anchor without drift, and settles on the exact non-round target.
         let exact_target = 2.13_f64;
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                for factor in [1.3, 1.3, exact_target / 1.69] {
-                    v.zoom_by(factor, focus_pt, ZOOM_GRACE, cx);
-                }
-                let frame = v.prepare(bounds, sf, false, cx);
-                assert!(v.page_turn_hold.is_some());
-                assert!((frame.zoom - 1.0).abs() < 1e-4, "still showing 100%");
-                let g = v.geometry.as_ref().unwrap();
-                let ptr = (
-                    f64::from(f32::from(focus_pt.x) - v.origin.0),
-                    f64::from(f32::from(focus_pt.y) - v.origin.1),
-                );
-                let final_anchor = g.anchor_from_scroll(
-                    v.scroll,
-                    (
-                        ptr.0 / g.viewport_width.max(1.0),
-                        ptr.1 / g.viewport_height.max(1.0),
-                    ),
-                );
-                assert_eq!(final_anchor.page, initial_anchor.page);
-                assert!(
-                    (final_anchor.page_x_fraction - initial_anchor.page_x_fraction).abs() < 0.01
-                        && (final_anchor.page_y_fraction - initial_anchor.page_y_fraction).abs()
-                            < 0.01,
-                    "pointer anchor stays locked to shown picture: {final_anchor:?} vs {initial_anchor:?}"
-                );
-            });
+        view.update(cx, |v, cx| {
+            for factor in [1.3, 1.3, exact_target / 1.69] {
+                v.zoom_by(factor, focus_pt, ZOOM_GRACE, cx);
+            }
+            let frame = v.prepare(bounds, sf, false, cx);
+            assert!(v.page_turn_hold.is_some());
+            assert!((frame.zoom - 1.0).abs() < 1e-4, "still showing 100%");
+            let g = v.geometry.as_ref().unwrap();
+            let ptr = (
+                f64::from(f32::from(focus_pt.x) - v.origin.0),
+                f64::from(f32::from(focus_pt.y) - v.origin.1),
+            );
+            let final_anchor = g.anchor_from_scroll(
+                v.scroll,
+                (
+                    ptr.0 / g.viewport_width.max(1.0),
+                    ptr.1 / g.viewport_height.max(1.0),
+                ),
+            );
+            assert_eq!(final_anchor.page, initial_anchor.page);
+            assert!(
+                (final_anchor.page_x_fraction - initial_anchor.page_x_fraction).abs() < 0.01
+                    && (final_anchor.page_y_fraction - initial_anchor.page_y_fraction).abs()
+                        < 0.01,
+                "pointer anchor stays locked to shown picture: {final_anchor:?} vs {initial_anchor:?}"
+            );
         });
         cx.executor()
             .advance_clock(ZOOM_GRACE + Duration::from_millis(5));
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.prepare(bounds, sf, false, cx);
-                deliver_tiles(v, &mut generation);
-                let settled = v.prepare(bounds, sf, false, cx);
-                assert!(v.page_turn_hold.is_none());
-                assert!(
-                    (f64::from(settled.zoom) - exact_target).abs() < 1e-3,
-                    "final zoom is exact target {exact_target}, got {}",
-                    settled.zoom
-                );
-            });
+        view.update(cx, |v, cx| {
+            v.prepare(bounds, sf, false, cx);
+            deliver_tiles(v, &mut generation);
+            let settled = v.prepare(bounds, sf, false, cx);
+            assert!(v.page_turn_hold.is_none());
+            assert!(
+                (f64::from(settled.zoom) - exact_target).abs() < 1e-3,
+                "final zoom is exact target {exact_target}, got {}",
+                settled.zoom
+            );
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -11257,11 +11231,9 @@ mod tests {
                     .unwrap_or_else(|| panic!("missing {id}"))
             })
         };
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.zoom = Zoom::Manual(1.0);
-                cx.notify();
-            })
+        view.update(cx, |v, cx| {
+            v.zoom = Zoom::Manual(1.0);
+            cx.notify();
         });
         places(cx);
         cx.update(|_, cx| view.update(cx, |v, _| deliver_tiles(v, &mut generation)));
@@ -11285,11 +11257,9 @@ mod tests {
         }
         // A pinch, up to numbers with one digit more.
         for factor in [1.9, 3.1, 2.3, 0.4] {
-            cx.update(|_, cx| {
-                view.update(cx, |v, cx| {
-                    let at = v.page_hitbox.as_ref().unwrap().bounds.center();
-                    v.zoom_by(factor, at, Duration::ZERO, cx)
-                })
+            view.update(cx, |v, cx| {
+                let at = v.page_hitbox.as_ref().unwrap().bounds.center();
+                v.zoom_by(factor, at, Duration::ZERO, cx)
             });
             assert_eq!(places(cx), still, "pinch {factor}");
             assert!(waits(cx));
@@ -11312,17 +11282,15 @@ mod tests {
         let draw = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| window.draw(cx).clear(cx));
         };
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                repeat_page(viewer, 10);
-                let doc = viewer.document.as_mut().unwrap();
-                let link = json!([{"subtype":"Link","id":"a",
-                    "rect":[100,680,150,720],"dest":[4]}]);
-                doc.text = crate::selection::tests::linked_page(link);
-                viewer.continuous = false;
-                viewer.zoom = Zoom::Manual(1.0);
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            repeat_page(viewer, 10);
+            let doc = viewer.document.as_mut().unwrap();
+            let link = json!([{"subtype":"Link","id":"a",
+                "rect":[100,680,150,720],"dest":[4]}]);
+            doc.text = crate::selection::tests::linked_page(link);
+            viewer.continuous = false;
+            viewer.zoom = Zoom::Manual(1.0);
+            cx.notify();
         });
         draw(cx);
         cx.update(|_, cx| view.update(cx, |v, _| deliver_tiles(v, &mut generation)));
@@ -11341,41 +11309,35 @@ mod tests {
         });
 
         // Start a slow zoom on page 1, then turn to page 2 before it finishes.
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                let c = v.centre();
-                v.zoom_to(Zoom::Manual(2.0), c);
-                cx.notify();
-            });
+        view.update(cx, |v, cx| {
+            let c = v.centre();
+            v.zoom_to(Zoom::Manual(2.0), c);
+            cx.notify();
         });
         draw(cx);
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.turn(true);
-                cx.notify();
-            });
+        view.update(cx, |v, cx| {
+            v.turn(true);
+            cx.notify();
         });
         draw(cx);
 
         // Toolbar now names page 2: hold must be a non-interactive bounded turn hold,
         // pending zoom indicator is cleared, and Escape must not revert page 1's zoom onto page 2.
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                assert_eq!(v.page, 2);
-                assert!(
-                    v.page_turn_hold
-                        .as_ref()
-                        .is_none_or(|hold| hold.zoom_before().is_none())
-                );
-                let bounds = v.page_hitbox.as_ref().unwrap().bounds;
-                let frame = v.prepare(bounds, v.scale_factor, false, cx);
-                assert!(frame.held, "page turn during zoom must be non-interactive");
-                assert!(
-                    !v.restore_zoom_hold(false, Some(cx)),
-                    "Escape must not roll back old page zoom onto page 2"
-                );
-                assert_eq!(v.page, 2);
-            });
+        view.update(cx, |v, cx| {
+            assert_eq!(v.page, 2);
+            assert!(
+                v.page_turn_hold
+                    .as_ref()
+                    .is_none_or(|hold| hold.zoom_before().is_none())
+            );
+            let bounds = v.page_hitbox.as_ref().unwrap().bounds;
+            let frame = v.prepare(bounds, v.scale_factor, false, cx);
+            assert!(frame.held, "page turn during zoom must be non-interactive");
+            assert!(
+                !v.restore_zoom_hold(false, Some(cx)),
+                "Escape must not roll back old page zoom onto page 2"
+            );
+            assert_eq!(v.page, 2);
         });
 
         // Clicking page 1's link while page 2 is pending must be consumed, not follow page 1's link to page 5.
@@ -11388,22 +11350,18 @@ mod tests {
         });
 
         // Also check the bounded turn deadline expires a turn-converted zoom hold.
-        cx.update(|_, cx| {
-            view.update(cx, |v, _| {
-                v.jump(1);
-                v.zoom = Zoom::Manual(1.0);
-            });
+        view.update(cx, |v, _| {
+            v.jump(1);
+            v.zoom = Zoom::Manual(1.0);
         });
         draw(cx);
         cx.update(|_, cx| view.update(cx, |v, _| deliver_tiles(v, &mut generation)));
         draw(cx);
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                let c = v.centre();
-                v.zoom_to(Zoom::Manual(2.0), c);
-                v.turn(true);
-                cx.notify();
-            });
+        view.update(cx, |v, cx| {
+            let c = v.centre();
+            v.zoom_to(Zoom::Manual(2.0), c);
+            v.turn(true);
+            cx.notify();
         });
         draw(cx);
         assert!(cx.read(|cx| view.read(cx).page_turn_hold.is_some()));
@@ -11435,34 +11393,30 @@ mod tests {
         let focus = bounds.center();
         for _ in 0..16 {
             cx.executor().advance_clock(Duration::from_millis(20));
-            cx.update(|_, cx| {
-                view.update(cx, |v, cx| {
-                    v.zoom_by(1.02, focus, ZOOM_GRACE, cx);
-                    let frame = v.prepare(bounds, sf, false, cx);
-                    assert!((frame.zoom - 1.0).abs() < 1e-4, "holds 100% during pinch");
-                    assert!(
-                        v.document
-                            .as_mut()
-                            .unwrap()
-                            .tiles
-                            .next_visible_request(generation, &v.ledger)
-                            .is_none(),
-                        "no intermediate pinch candidate is admitted during settling"
-                    );
-                });
+            view.update(cx, |v, cx| {
+                v.zoom_by(1.02, focus, ZOOM_GRACE, cx);
+                let frame = v.prepare(bounds, sf, false, cx);
+                assert!((frame.zoom - 1.0).abs() < 1e-4, "holds 100% during pinch");
+                assert!(
+                    v.document
+                        .as_mut()
+                        .unwrap()
+                        .tiles
+                        .next_visible_request(generation, &v.ledger)
+                        .is_none(),
+                    "no intermediate pinch candidate is admitted during settling"
+                );
             });
         }
         cx.executor()
             .advance_clock(ZOOM_GRACE + Duration::from_millis(5));
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.prepare(bounds, sf, false, cx);
-                deliver_tiles(v, &mut generation);
-                let settled = v.prepare(bounds, sf, false, cx);
-                assert!(v.page_turn_hold.is_none());
-                assert!((f64::from(settled.zoom) - 1.02_f64.powi(16)).abs() < 1e-3);
-            });
+        view.update(cx, |v, cx| {
+            v.prepare(bounds, sf, false, cx);
+            deliver_tiles(v, &mut generation);
+            let settled = v.prepare(bounds, sf, false, cx);
+            assert!(v.page_turn_hold.is_none());
+            assert!((f64::from(settled.zoom) - 1.02_f64.powi(16)).abs() < 1e-3);
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -11917,29 +11871,25 @@ mod tests {
                 px((b * x + d * y + f) as f32),
             )
         };
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                repeat_page(viewer, 5);
-                let doc = viewer.document.as_mut().unwrap();
-                let links = json!([
-                    {"subtype":"Link","id":"center","rect":[200,320,420,480],"dest":[4]},
-                    {"subtype":"Link","id":"corner","rect":[80,620,220,740],"dest":[3]}
-                ]);
-                doc.text = crate::selection::tests::linked_page(links);
-                viewer.continuous = false;
-                viewer.zoom = Zoom::Manual(3.0);
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            repeat_page(viewer, 5);
+            let doc = viewer.document.as_mut().unwrap();
+            let links = json!([
+                {"subtype":"Link","id":"center","rect":[200,320,420,480],"dest":[4]},
+                {"subtype":"Link","id":"corner","rect":[80,620,220,740],"dest":[3]}
+            ]);
+            doc.text = crate::selection::tests::linked_page(links);
+            viewer.continuous = false;
+            viewer.zoom = Zoom::Manual(3.0);
+            cx.notify();
         });
         draw(cx);
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                let g = v.geometry.as_ref().unwrap().clone();
-                let rect = g.page_rects[0];
-                v.scroll.left = rect.left + rect.width * 0.25;
-                v.scroll.top = rect.top + rect.height * 0.20;
-                cx.notify();
-            });
+        view.update(cx, |v, cx| {
+            let g = v.geometry.as_ref().unwrap().clone();
+            let rect = g.page_rects[0];
+            v.scroll.left = rect.left + rect.width * 0.25;
+            v.scroll.top = rect.top + rect.height * 0.20;
+            cx.notify();
         });
         draw(cx);
         cx.update(|_, cx| view.update(cx, |v, _| deliver_tiles(v, &mut generation)));
@@ -11952,47 +11902,43 @@ mod tests {
         });
 
         // 1. Rotate 90 degrees on the same page with the 0° picture held.
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.rotate(1);
-                cx.notify();
-            });
+        view.update(cx, |v, cx| {
+            v.rotate(1);
+            cx.notify();
         });
         draw(cx);
 
-        let new_center_link_pt = cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                assert_eq!(v.page, 1);
-                assert_eq!(v.rotation, 90);
-                assert!(
-                    matches!(
-                        v.page_turn_hold.as_ref().map(|h| &h.kind),
-                        Some(HoldKind::Turn(false))
-                    ),
-                    "rotation hold must be non-interactive HoldKind::Turn(false)"
-                );
-                let bounds = v.page_hitbox.as_ref().unwrap().bounds;
-                let frame = v.prepare(bounds, v.scale_factor, false, cx);
-                assert!(frame.held, "rotation hold frame must not be interactive");
-                let target_point = v.reading_point(1, true).unwrap();
-                assert!(
-                    (target_point[0] - old_point[0]).abs() > 20.0
-                        || (target_point[1] - old_point[1]).abs() > 20.0,
-                    "90° target reading point {target_point:?} must differ from 0° {old_point:?}"
-                );
-                // Bookmark created while rotation is held records the target 90° view.
-                let bookmark = v.current_bookmark("RotatedHeld");
-                let coords = bookmark["originalDestination"]["coordinates"]
-                    .as_array()
-                    .expect("XYZ coordinates");
-                let bx = coords[0].as_f64().unwrap();
-                let by = coords[1].as_f64().unwrap();
-                assert!(
-                    (bx - target_point[0]).abs() < 0.1 && (by - target_point[1]).abs() < 0.1,
-                    "bookmark recorded {bx:?},{by:?} instead of target {target_point:?} (old {old_point:?})"
-                );
-                pdf_to_screen(v, 310.0, 400.0)
-            })
+        let new_center_link_pt = view.update(cx, |v, cx| {
+            assert_eq!(v.page, 1);
+            assert_eq!(v.rotation, 90);
+            assert!(
+                matches!(
+                    v.page_turn_hold.as_ref().map(|h| &h.kind),
+                    Some(HoldKind::Turn(false))
+                ),
+                "rotation hold must be non-interactive HoldKind::Turn(false)"
+            );
+            let bounds = v.page_hitbox.as_ref().unwrap().bounds;
+            let frame = v.prepare(bounds, v.scale_factor, false, cx);
+            assert!(frame.held, "rotation hold frame must not be interactive");
+            let target_point = v.reading_point(1, true).unwrap();
+            assert!(
+                (target_point[0] - old_point[0]).abs() > 20.0
+                    || (target_point[1] - old_point[1]).abs() > 20.0,
+                "90° target reading point {target_point:?} must differ from 0° {old_point:?}"
+            );
+            // Bookmark created while rotation is held records the target 90° view.
+            let bookmark = v.current_bookmark("RotatedHeld");
+            let coords = bookmark["originalDestination"]["coordinates"]
+                .as_array()
+                .expect("XYZ coordinates");
+            let bx = coords[0].as_f64().unwrap();
+            let by = coords[1].as_f64().unwrap();
+            assert!(
+                (bx - target_point[0]).abs() < 0.1 && (by - target_point[1]).abs() < 0.1,
+                "bookmark recorded {bx:?},{by:?} instead of target {target_point:?} (old {old_point:?})"
+            );
+            pdf_to_screen(v, 310.0, 400.0)
         });
 
         // Clicking the link at the new rotated coordinates must be consumed:
@@ -12020,11 +11966,9 @@ mod tests {
         cx.update(|_, cx| view.update(cx, |v, _| deliver_tiles(v, &mut generation)));
         draw(cx);
         let held_90_link_pt = cx.read(|cx| pdf_to_screen(view.read(cx), 310.0, 400.0));
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.rotate(1);
-                cx.notify();
-            });
+        view.update(cx, |v, cx| {
+            v.rotate(1);
+            cx.notify();
         });
         draw(cx);
         assert!(cx.read(|cx| {
@@ -12051,42 +11995,38 @@ mod tests {
     ) {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
         let (_dir, view, cx) = tab::tests::editable_tab("dot564-zoom-during-turn", cx);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                repeat_page(viewer, 3);
-                viewer.continuous = false;
-            });
+        view.update(cx, |viewer, _| {
+            repeat_page(viewer, 3);
+            viewer.continuous = false;
         });
 
         let mut generation = 1;
         // 1. Cache a lower-scale (0.5x) complete raster for page 2.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.zoom = Zoom::Manual(0.5);
-                viewer.jump(2);
-                viewer.prepare(bounds, 2.0, false, cx);
-                deliver_tiles(viewer, &mut generation);
-                let f = viewer.prepare(bounds, 2.0, false, cx);
-                let ks: Vec<_> = f.images.iter().filter_map(|(_, _, k)| k.clone()).collect();
-                let _ = viewer.retire_painted_tiles(&ks, cx);
+        view.update(cx, |viewer, cx| {
+            viewer.zoom = Zoom::Manual(0.5);
+            viewer.jump(2);
+            viewer.prepare(bounds, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let f = viewer.prepare(bounds, 2.0, false, cx);
+            let ks: Vec<_> = f.images.iter().filter_map(|(_, _, k)| k.clone()).collect();
+            let _ = viewer.retire_painted_tiles(&ks, cx);
 
-                // 2. Settle page 1 at 1.0x so page 1 can be held during a turn.
-                viewer.zoom = Zoom::Manual(1.0);
-                viewer.jump(1);
-                viewer.prepare(bounds, 2.0, false, cx);
-                deliver_tiles(viewer, &mut generation);
-                let f1 = viewer.prepare(bounds, 2.0, false, cx);
-                let k1: Vec<_> = f1.images.iter().filter_map(|(_, _, k)| k.clone()).collect();
-                let _ = viewer.retire_painted_tiles(&k1, cx);
+            // 2. Settle page 1 at 1.0x so page 1 can be held during a turn.
+            viewer.zoom = Zoom::Manual(1.0);
+            viewer.jump(1);
+            viewer.prepare(bounds, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let f1 = viewer.prepare(bounds, 2.0, false, cx);
+            let k1: Vec<_> = f1.images.iter().filter_map(|(_, _, k)| k.clone()).collect();
+            let _ = viewer.retire_painted_tiles(&k1, cx);
 
-                // 3. Turn 1 -> 2 (starts bounded 1s Turn hold), then pinch before page 2 arrives.
-                viewer.jump(2);
-                let during_turn = viewer.prepare(bounds, 2.0, false, cx);
-                assert!(viewer.page_turn_hold.is_some());
-                assert!((during_turn.zoom - 1.0).abs() < 1e-4);
-                viewer.zoom_by(2.0, bounds.center(), ZOOM_GRACE, cx);
-                let _ = viewer.prepare(bounds, 2.0, false, cx);
-            });
+            // 3. Turn 1 -> 2 (starts bounded 1s Turn hold), then pinch before page 2 arrives.
+            viewer.jump(2);
+            let during_turn = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(viewer.page_turn_hold.is_some());
+            assert!((during_turn.zoom - 1.0).abs() < 1e-4);
+            viewer.zoom_by(2.0, bounds.center(), ZOOM_GRACE, cx);
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
         });
 
         // 4. Let the 1-second page-turn deadline expire while target 2.0x tiles are NOT ready.
@@ -12094,29 +12034,27 @@ mod tests {
             .advance_clock(PAGE_TURN_HOLD_LIMIT + Duration::from_millis(50));
         cx.run_until_parked();
 
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                assert!(
-                    viewer.page_turn_hold.is_none(),
-                    "bounded page-turn hold must expire after 1s"
-                );
-                let after_deadline = viewer.prepare(bounds, 2.0, false, cx);
-                assert!(
-                    after_deadline.images.is_empty(),
-                    "after turn deadline expires during a zoom, must NOT stretch cached 0.5x raster"
-                );
-                assert!(
-                    !after_deadline.shell_labels.is_empty(),
-                    "must show neutral loading shell until sharp 2.0x arrives"
-                );
+        view.update(cx, |viewer, cx| {
+            assert!(
+                viewer.page_turn_hold.is_none(),
+                "bounded page-turn hold must expire after 1s"
+            );
+            let after_deadline = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(
+                after_deadline.images.is_empty(),
+                "after turn deadline expires during a zoom, must NOT stretch cached 0.5x raster"
+            );
+            assert!(
+                !after_deadline.shell_labels.is_empty(),
+                "must show neutral loading shell until sharp 2.0x arrives"
+            );
 
-                // 5. Deliver sharp 2.0x tiles -> reveals sharply at exact scale.
-                deliver_tiles(viewer, &mut generation);
-                let sharp = viewer.prepare(bounds, 2.0, false, cx);
-                assert!(!sharp.images.is_empty());
-                assert!(sharp.shell_labels.is_empty());
-                assert!((sharp.zoom - 2.0).abs() < 1e-4);
-            });
+            // 5. Deliver sharp 2.0x tiles -> reveals sharply at exact scale.
+            deliver_tiles(viewer, &mut generation);
+            let sharp = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(!sharp.images.is_empty());
+            assert!(sharp.shell_labels.is_empty());
+            assert!((sharp.zoom - 2.0).abs() < 1e-4);
         });
     }
 
@@ -12407,108 +12345,102 @@ mod tests {
                 .cache
                 .with_max_bytes(200),
         );
-        let doc_id = cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                set_pages(viewer, pages.clone());
-                let doc = viewer.document.as_mut().unwrap();
-                doc.session = opened.reader.subscribe().0;
-                doc.preview_cache = Some(Arc::clone(&tiny_cache));
-                doc.tiles.close(&mut viewer.ledger);
-                doc.tiles.frame_painted(&mut viewer.ledger);
-                doc.tiles.frame_painted(&mut viewer.ledger);
-                let key = doc.idle_preview_key(1).unwrap();
-                doc.idle_preview_in_flight = Some((501, key));
-                let id = doc.id;
-                viewer.rested = true;
-                viewer.backdate_last_input_for_test(Duration::from_secs(3));
-                answer(
-                    viewer,
-                    id,
-                    reader::RequestKind::Tile,
-                    Ok(Reply::Tile(crate::engine::Tile {
-                        generation: 501,
-                        width: 128,
-                        height: 166,
-                        reused: false,
-                        fonts: None,
-                        pixels: bgra.clone(),
-                    })),
-                    cx,
-                );
-                // While the background write is still held (before run_until_parked):
-                let doc = viewer.document.as_ref().unwrap();
-                assert!(
-                    !doc.preview_cached_pages.contains(&1),
-                    "page must not count as cached before disk write succeeds"
-                );
-                assert!(
-                    doc._preview_warm_task.is_none(),
-                    "pacing must wait for write acknowledgement"
-                );
-                viewer.prepare_rail(rail_bounds, 1.0, cx);
-                let doc = viewer.document.as_ref().unwrap();
-                assert!(
-                    !doc.preview_loading_pages.contains(&1),
-                    "uncommitted page must never be offered to a disk reader"
-                );
-                id
-            })
-        });
-        cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let doc = viewer.document.as_ref().unwrap();
-                assert!(!doc.preview_cached_pages.contains(&1));
-                assert!(doc._preview_warm_task.is_none());
-                viewer.prepare_rail(rail_bounds, 1.0, cx);
-                assert!(
-                    !viewer
-                        .document
-                        .as_ref()
-                        .unwrap()
-                        .preview_loading_pages
-                        .contains(&1)
-                );
-                // Trying to warm again must not retry the refused page in this open pass.
-                let before_queued = opened.reader.queued_tiles().len();
-                viewer.dispatch_next_idle_preview(doc_id, cx);
-                let after_queued = opened.reader.queued_tiles();
-                assert!(
-                    !after_queued[before_queued..].iter().any(|&(p, _)| p == 1),
-                    "refused warm page must not be retried in the same open pass: {after_queued:?}"
-                );
-                // On-demand engine rendering of page 1 remains eligible (not refused in Tiles).
-                let doc = viewer.document.as_ref().unwrap();
-                let key = doc.idle_preview_key(1).unwrap();
-                assert!(!doc.tiles.refused(&key));
-            });
-        });
-
-        // A page with a cut picture is never stored, and not asked for again.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.idle_preview_in_flight = Some((601, doc.idle_preview_key(3).unwrap()));
-                let tile = crate::engine::Tile {
-                    generation: 601,
+        let doc_id = view.update(cx, |viewer, cx| {
+            set_pages(viewer, pages.clone());
+            let doc = viewer.document.as_mut().unwrap();
+            doc.session = opened.reader.subscribe().0;
+            doc.preview_cache = Some(Arc::clone(&tiny_cache));
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            let key = doc.idle_preview_key(1).unwrap();
+            doc.idle_preview_in_flight = Some((501, key));
+            let id = doc.id;
+            viewer.rested = true;
+            viewer.backdate_last_input_for_test(Duration::from_secs(3));
+            answer(
+                viewer,
+                id,
+                reader::RequestKind::Tile,
+                Ok(Reply::Tile(crate::engine::Tile {
+                    generation: 501,
                     width: 128,
                     height: 166,
                     reused: false,
                     fonts: None,
                     pixels: bgra.clone(),
-                };
-                answer(
-                    viewer,
-                    doc_id,
-                    reader::RequestKind::Tile,
-                    Ok(Reply::PartialTile(tile)),
-                    cx,
-                );
-                let doc = viewer.document.as_mut().unwrap();
-                assert!(!doc.preview_writing_pages.contains(&3));
-                assert!(doc.preview_skip_warm(3));
-                doc._preview_warm_task = None;
-            });
+                })),
+                cx,
+            );
+            // While the background write is still held (before run_until_parked):
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(
+                !doc.preview_cached_pages.contains(&1),
+                "page must not count as cached before disk write succeeds"
+            );
+            assert!(
+                doc._preview_warm_task.is_none(),
+                "pacing must wait for write acknowledgement"
+            );
+            viewer.prepare_rail(rail_bounds, 1.0, cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(
+                !doc.preview_loading_pages.contains(&1),
+                "uncommitted page must never be offered to a disk reader"
+            );
+            id
+        });
+        cx.run_until_parked();
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(!doc.preview_cached_pages.contains(&1));
+            assert!(doc._preview_warm_task.is_none());
+            viewer.prepare_rail(rail_bounds, 1.0, cx);
+            assert!(
+                !viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .preview_loading_pages
+                    .contains(&1)
+            );
+            // Trying to warm again must not retry the refused page in this open pass.
+            let before_queued = opened.reader.queued_tiles().len();
+            viewer.dispatch_next_idle_preview(doc_id, cx);
+            let after_queued = opened.reader.queued_tiles();
+            assert!(
+                !after_queued[before_queued..].iter().any(|&(p, _)| p == 1),
+                "refused warm page must not be retried in the same open pass: {after_queued:?}"
+            );
+            // On-demand engine rendering of page 1 remains eligible (not refused in Tiles).
+            let doc = viewer.document.as_ref().unwrap();
+            let key = doc.idle_preview_key(1).unwrap();
+            assert!(!doc.tiles.refused(&key));
+        });
+
+        // A page with a cut picture is never stored, and not asked for again.
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.idle_preview_in_flight = Some((601, doc.idle_preview_key(3).unwrap()));
+            let tile = crate::engine::Tile {
+                generation: 601,
+                width: 128,
+                height: 166,
+                reused: false,
+                fonts: None,
+                pixels: bgra.clone(),
+            };
+            answer(
+                viewer,
+                doc_id,
+                reader::RequestKind::Tile,
+                Ok(Reply::PartialTile(tile)),
+                cx,
+            );
+            let doc = viewer.document.as_mut().unwrap();
+            assert!(!doc.preview_writing_pages.contains(&3));
+            assert!(doc.preview_skip_warm(3));
+            doc._preview_warm_task = None;
         });
         cx.run_until_parked();
         cx.update(|_, cx| {
@@ -12523,37 +12455,35 @@ mod tests {
                 .unwrap()
                 .cache,
         );
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.id += 1;
-                doc.preview_cache = Some(Arc::clone(&ok_cache));
-                doc.preview_cached_pages.clear();
-                doc.preview_cached_jpegs.clear();
-                doc.preview_cached_jpeg_bytes = 0;
-                doc.preview_writing_pages.clear();
-                doc.preview_warm_failed_pages.clear();
-                doc.idle_preview_in_flight = Some((502, doc.idle_preview_key(1).unwrap()));
-                doc._preview_warm_task = None;
-                let id = doc.id;
-                answer(
-                    viewer,
-                    id,
-                    reader::RequestKind::Tile,
-                    Ok(Reply::Tile(crate::engine::Tile {
-                        generation: 502,
-                        width: 128,
-                        height: 166,
-                        reused: false,
-                        fonts: None,
-                        pixels: bgra.clone(),
-                    })),
-                    cx,
-                );
-                let doc = viewer.document.as_ref().unwrap();
-                assert!(!doc.preview_cached_pages.contains(&1));
-                assert!(doc._preview_warm_task.is_none());
-            });
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.id += 1;
+            doc.preview_cache = Some(Arc::clone(&ok_cache));
+            doc.preview_cached_pages.clear();
+            doc.preview_cached_jpegs.clear();
+            doc.preview_cached_jpeg_bytes = 0;
+            doc.preview_writing_pages.clear();
+            doc.preview_warm_failed_pages.clear();
+            doc.idle_preview_in_flight = Some((502, doc.idle_preview_key(1).unwrap()));
+            doc._preview_warm_task = None;
+            let id = doc.id;
+            answer(
+                viewer,
+                id,
+                reader::RequestKind::Tile,
+                Ok(Reply::Tile(crate::engine::Tile {
+                    generation: 502,
+                    width: 128,
+                    height: 166,
+                    reused: false,
+                    fonts: None,
+                    pixels: bgra.clone(),
+                })),
+                cx,
+            );
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(!doc.preview_cached_pages.contains(&1));
+            assert!(doc._preview_warm_task.is_none());
         });
         cx.run_until_parked();
         cx.update(|_, cx| {
@@ -12567,33 +12497,31 @@ mod tests {
         });
 
         // 3. Reopen before write acknowledgement ignores the stale callback.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.preview_cached_pages.clear();
-                doc.preview_cached_jpegs.clear();
-                doc.preview_cached_jpeg_bytes = 0;
-                doc.idle_preview_in_flight = Some((503, doc.idle_preview_key(2).unwrap()));
-                doc._preview_warm_task = None;
-                let stale_id = doc.id;
-                answer(
-                    viewer,
-                    stale_id,
-                    reader::RequestKind::Tile,
-                    Ok(Reply::Tile(crate::engine::Tile {
-                        generation: 503,
-                        width: 128,
-                        height: 166,
-                        reused: false,
-                        fonts: None,
-                        pixels: bgra.clone(),
-                    })),
-                    cx,
-                );
-                // Reopen (new document id) before background write completes.
-                let doc = viewer.document.as_mut().unwrap();
-                doc.id = stale_id + 1;
-            });
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.preview_cached_pages.clear();
+            doc.preview_cached_jpegs.clear();
+            doc.preview_cached_jpeg_bytes = 0;
+            doc.idle_preview_in_flight = Some((503, doc.idle_preview_key(2).unwrap()));
+            doc._preview_warm_task = None;
+            let stale_id = doc.id;
+            answer(
+                viewer,
+                stale_id,
+                reader::RequestKind::Tile,
+                Ok(Reply::Tile(crate::engine::Tile {
+                    generation: 503,
+                    width: 128,
+                    height: 166,
+                    reused: false,
+                    fonts: None,
+                    pixels: bgra.clone(),
+                })),
+                cx,
+            );
+            // Reopen (new document id) before background write completes.
+            let doc = viewer.document.as_mut().unwrap();
+            doc.id = stale_id + 1;
         });
         cx.run_until_parked();
         cx.update(|_, cx| {
@@ -13395,17 +13323,15 @@ mod tests {
         // 2. Sidebar Annotations panel + inspector + Pages numbering form at 100%, 125%, 150%.
         let (dir, view, cx) = tab::tests::editable_tab("class3-sidebar-ocr", cx);
         cx.simulate_resize(size(px(1280.0), px(800.0)));
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                let mut meta = edits.metadata().clone();
-                meta.labels = Some(crate::history::metadata::normalize(
-                    &[],
-                    viewer.pages().len() as u32,
-                ));
-                edits.set_metadata(meta).unwrap();
-                viewer.commit_edits(edits, cx);
-            });
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            let mut meta = edits.metadata().clone();
+            meta.labels = Some(crate::history::metadata::normalize(
+                &[],
+                viewer.pages().len() as u32,
+            ));
+            edits.set_metadata(meta).unwrap();
+            viewer.commit_edits(edits, cx);
         });
         for (scale, dark, lang_code) in matrix {
             let ring = px(tokens::FOCUS_RING_WIDTH * scale);
@@ -14313,37 +14239,35 @@ mod tests {
         let mut generation = 1u64;
         let mut old_images = Vec::new();
         let mut old_zoom = 0.0f32;
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.zoom = Zoom::FitWidth;
-                let _ = viewer.prepare(windowed, 2.0, false, cx);
-                deliver_tiles(viewer, &mut generation);
-                let settled = viewer.prepare(windowed, 2.0, false, cx);
-                assert!(viewer.page_turn_hold.is_none());
-                old_images = settled
-                    .images
-                    .iter()
-                    .map(|(_, img, _)| Arc::as_ptr(img) as usize)
-                    .collect();
-                old_zoom = settled.zoom;
-                assert!(!old_images.is_empty());
+        view.update(cx, |viewer, cx| {
+            viewer.zoom = Zoom::FitWidth;
+            let _ = viewer.prepare(windowed, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let settled = viewer.prepare(windowed, 2.0, false, cx);
+            assert!(viewer.page_turn_hold.is_none());
+            old_images = settled
+                .images
+                .iter()
+                .map(|(_, img, _)| Arc::as_ptr(img) as usize)
+                .collect();
+            old_zoom = settled.zoom;
+            assert!(!old_images.is_empty());
 
-                // Resize to 4K fullscreen without delivering the new tiles yet.
-                let during = viewer.prepare(fullscreen_4k, 2.0, false, cx);
-                assert!(
-                    viewer.zoom_hold_before().is_some(),
-                    "resize must enter a zoom hold (not a timed turn hold)"
-                );
-                let during_images: Vec<_> = during
-                    .images
-                    .iter()
-                    .map(|(_, img, _)| Arc::as_ptr(img) as usize)
-                    .collect();
-                assert_eq!(
-                    during_images, old_images,
-                    "resize must paint the old picture"
-                );
-            });
+            // Resize to 4K fullscreen without delivering the new tiles yet.
+            let during = viewer.prepare(fullscreen_4k, 2.0, false, cx);
+            assert!(
+                viewer.zoom_hold_before().is_some(),
+                "resize must enter a zoom hold (not a timed turn hold)"
+            );
+            let during_images: Vec<_> = during
+                .images
+                .iter()
+                .map(|(_, img, _)| Arc::as_ptr(img) as usize)
+                .collect();
+            assert_eq!(
+                during_images, old_images,
+                "resize must paint the old picture"
+            );
         });
 
         // Advance well past PAGE_TURN_HOLD_LIMIT: unlike a page turn, a resize hold must not
@@ -14351,30 +14275,28 @@ mod tests {
         cx.executor().advance_clock(PAGE_TURN_HOLD_LIMIT * 3);
         cx.run_until_parked();
 
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                assert!(
-                    viewer.zoom_hold_before().is_some(),
-                    "resize hold must survive past PAGE_TURN_HOLD_LIMIT"
-                );
-                let still_waiting = viewer.prepare(fullscreen_4k, 2.0, false, cx);
-                let waiting_images: Vec<_> = still_waiting
-                    .images
-                    .iter()
-                    .map(|(_, img, _)| Arc::as_ptr(img) as usize)
-                    .collect();
-                assert_eq!(
-                    waiting_images, old_images,
-                    "old picture must remain painted until replacement tiles arrive"
-                );
+        view.update(cx, |viewer, cx| {
+            assert!(
+                viewer.zoom_hold_before().is_some(),
+                "resize hold must survive past PAGE_TURN_HOLD_LIMIT"
+            );
+            let still_waiting = viewer.prepare(fullscreen_4k, 2.0, false, cx);
+            let waiting_images: Vec<_> = still_waiting
+                .images
+                .iter()
+                .map(|(_, img, _)| Arc::as_ptr(img) as usize)
+                .collect();
+            assert_eq!(
+                waiting_images, old_images,
+                "old picture must remain painted until replacement tiles arrive"
+            );
 
-                // Once replacement tiles finally arrive, the resize settles cleanly.
-                deliver_tiles(viewer, &mut generation);
-                let after = viewer.prepare(fullscreen_4k, 2.0, false, cx);
-                assert!(viewer.page_turn_hold.is_none());
-                assert!(after.zoom > old_zoom);
-                assert!(!after.images.is_empty());
-            });
+            // Once replacement tiles finally arrive, the resize settles cleanly.
+            deliver_tiles(viewer, &mut generation);
+            let after = viewer.prepare(fullscreen_4k, 2.0, false, cx);
+            assert!(viewer.page_turn_hold.is_none());
+            assert!(after.zoom > old_zoom);
+            assert!(!after.images.is_empty());
         });
         let _ = std::fs::remove_dir_all(dir);
     }

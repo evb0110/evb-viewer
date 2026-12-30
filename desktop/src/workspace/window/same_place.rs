@@ -151,10 +151,8 @@ fn everywhere(
                 if offset < 0.0 && !continuous {
                     continue;
                 }
-                rig.view.update(|_, cx| {
-                    viewer.update(cx, |viewer, cx| {
-                        viewer.show_place_for_test(continuous, zoom, page, offset, cx)
-                    })
+                viewer.update(&mut rig.view, |viewer, cx| {
+                    viewer.show_place_for_test(continuous, zoom, page, offset, cx)
                 });
                 rig.draw();
                 let what = format!("{zoom:?}, continuous {continuous}, page {page} at {offset}");
@@ -263,10 +261,8 @@ fn a_narrow_page_at_the_top_edge_leaves_the_place_across(cx: &mut TestAppContext
     let mut rig = Rig::new("narrow-top", vec![PAGE, WIDE, PAGE], cx);
     let first = rig.front();
     let viewer = rig.viewer(&first);
-    rig.view.update(|_, cx| {
-        viewer.update(cx, |viewer, cx| {
-            viewer.show_place_for_test(true, Zoom::Manual(1.5), 2, -30.0, cx)
-        })
+    viewer.update(&mut rig.view, |viewer, cx| {
+        viewer.show_place_for_test(true, Zoom::Manual(1.5), 2, -30.0, cx)
     });
     rig.draw();
     rig.view.simulate_event(gpui::ScrollEvent {

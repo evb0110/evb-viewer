@@ -183,11 +183,9 @@ fn the_list_button_copies_all_annotations_or_only_those_found(cx: &mut gpui::Tes
     press("menu-row-Copy all annotations", cx);
     let all = "\"A😀\"\nCheck\np. 1\n\n\"😀\"\np. 1";
     assert_eq!(copied(cx).as_deref(), Some(all));
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
-            assert_eq!(toast.title.to_string(), "2 annotations copied");
-        })
+    view.update(cx, |viewer, cx| {
+        let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+        assert_eq!(toast.title.to_string(), "2 annotations copied");
     });
     cx.update(|window, cx| {
         let filter = view.update(cx, |viewer, cx| {
@@ -217,15 +215,13 @@ fn the_list_is_saved_as_text_and_as_a_word_file(cx: &mut gpui::TestAppContext) {
         assert!(cx.did_prompt_for_new_path());
         cx.simulate_new_path_selection(|_| Some(path.clone()));
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                assert!(!viewer.exporting());
-                let outcome = viewer.export.outcome.as_ref().unwrap();
-                assert_eq!(outcome.line, "Annotations saved", "{:?}", outcome.detail);
-                assert_eq!(outcome.description.as_deref(), Some(name));
-                assert_eq!(outcome.reveal.as_ref(), Some(&path));
-                cx.notify();
-            })
+        view.update(cx, |viewer, cx| {
+            assert!(!viewer.exporting());
+            let outcome = viewer.export.outcome.as_ref().unwrap();
+            assert_eq!(outcome.line, "Annotations saved", "{:?}", outcome.detail);
+            assert_eq!(outcome.description.as_deref(), Some(name));
+            assert_eq!(outcome.reveal.as_ref(), Some(&path));
+            cx.notify();
         });
     }
     let text = std::fs::read_to_string(dir.join("notes.txt")).unwrap();
@@ -256,10 +252,8 @@ fn a_file_that_appears_or_changes_after_the_choice_is_not_replaced(cx: &mut gpui
     });
     let path = dir.join("notes.txt");
     let save = |cx: &mut gpui::VisualTestContext| {
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.take_out_annotations(TakeOut::Text, cx)
-            })
+        view.update(cx, |viewer, cx| {
+            viewer.take_out_annotations(TakeOut::Text, cx)
         });
         cx.simulate_new_path_selection(|_| Some(path.clone()));
         cx.run_until_parked();
@@ -351,20 +345,18 @@ fn marks_on_a_partly_readable_page_say_that_words_may_be_missing(cx: &mut gpui::
         assert_eq!(item["previewText"], words);
         assert_eq!(item["previewTextComplete"], false);
     }
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            assert!(viewer.filter_gaps(true).unwrap().partial);
-            let copied = viewer.annotation_copy_text(&mark("bare", "", 0.18));
-            assert_eq!(copied, ("😀".to_owned(), true));
-            viewer.controls.say_marked_words_copied(copied.1);
-            assert_eq!(
-                viewer.controls.copy_notice_key(),
-                Some("annotations.partlyReadMarks")
-            );
-            let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
-            let warning = "Some text under the marks could not be read, so words may be missing.";
-            assert_eq!(toast.description.as_deref(), Some(warning));
-        })
+    view.update(cx, |viewer, cx| {
+        assert!(viewer.filter_gaps(true).unwrap().partial);
+        let copied = viewer.annotation_copy_text(&mark("bare", "", 0.18));
+        assert_eq!(copied, ("😀".to_owned(), true));
+        viewer.controls.say_marked_words_copied(copied.1);
+        assert_eq!(
+            viewer.controls.copy_notice_key(),
+            Some("annotations.partlyReadMarks")
+        );
+        let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+        let warning = "Some text under the marks could not be read, so words may be missing.";
+        assert_eq!(toast.description.as_deref(), Some(warning));
     });
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -463,10 +455,8 @@ fn the_assistant_and_the_copy_of_a_mark_get_the_marked_words(cx: &mut gpui::Test
     assert_eq!(reply["previewTextComplete"], false);
     let error = reply["previewTextError"].as_str().unwrap();
     assert!(error.starts_with("The file changed"), "{error}");
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.take_out_annotations(TakeOut::Copy, cx)
-        })
+    view.update(cx, |viewer, cx| {
+        viewer.take_out_annotations(TakeOut::Copy, cx)
     });
     cx.run_until_parked();
     cx.update(|_, cx| {
@@ -493,26 +483,24 @@ fn page_worker_superseded_highlights_never_match_the_filter(cx: &mut gpui::TestA
         });
     });
     cx.run_until_parked();
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            assert_eq!(viewer.annotations_to_take_out(cx).len(), 1);
-            use crate::viewport::controls::Choice;
-            let copy = |c: &Choice| matches!(c, Choice::TakeOut(TakeOut::Copy));
-            assert!(viewer.controls.menu_choice_matching(copy, cx).is_some());
-            for left in [0.6, 0.18] {
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                let quad = mark("noted", "Check", left).fields["quadPoints"].clone();
-                edits
-                    .update(
-                        "noted",
-                        json!({"quadPoints":quad}).as_object().unwrap().clone(),
-                    )
-                    .unwrap();
-                viewer.commit_edits(edits, cx);
-                viewer.read_marked_words(cx);
-                assert!(viewer.annotations_to_take_out(cx).is_empty());
-            }
-        });
+    view.update(cx, |viewer, cx| {
+        assert_eq!(viewer.annotations_to_take_out(cx).len(), 1);
+        use crate::viewport::controls::Choice;
+        let copy = |c: &Choice| matches!(c, Choice::TakeOut(TakeOut::Copy));
+        assert!(viewer.controls.menu_choice_matching(copy, cx).is_some());
+        for left in [0.6, 0.18] {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            let quad = mark("noted", "Check", left).fields["quadPoints"].clone();
+            edits
+                .update(
+                    "noted",
+                    json!({"quadPoints":quad}).as_object().unwrap().clone(),
+                )
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+            viewer.read_marked_words(cx);
+            assert!(viewer.annotations_to_take_out(cx).is_empty());
+        }
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -550,12 +538,10 @@ fn page_worker_copy_never_waits_for_a_held_folder(cx: &mut gpui::TestAppContext)
     assert_eq!(lane.waiting_count(), 0);
     let copied = cx.read_from_clipboard().unwrap().text().unwrap();
     assert!(copied.contains("A😀"));
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.tab.sidebar.as_mut().unwrap().marked_words.forget();
-            viewer.document.as_mut().unwrap().text = Default::default();
-            viewer.take_out_annotations(TakeOut::Copy, cx);
-        })
+    view.update(cx, |viewer, cx| {
+        viewer.tab.sidebar.as_mut().unwrap().marked_words.forget();
+        viewer.document.as_mut().unwrap().text = Default::default();
+        viewer.take_out_annotations(TakeOut::Copy, cx);
     });
     cx.run_until_parked();
     assert_eq!(lane.waiting_count(), 1);

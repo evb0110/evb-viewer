@@ -265,21 +265,19 @@ fn clean_up_page_label_matches_selected_pages_after_toggling_page_twice(cx: &mut
     cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.simulate_accessibility_activation();
     cx.simulate_resize(size(px(1280.), px(3200.)));
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            let toggle = Modifiers {
-                control: true,
-                ..Modifiers::default()
-            };
-            viewer.scan_select_page(2, toggle, cx);
-            viewer.scan_select_page(2, toggle, cx);
-            assert_eq!(viewer.scan.page, 1);
-            assert_eq!(viewer.scan_selected_pages(), vec![1]);
-            assert!(!viewer.scan_scope(cx).selected);
-            viewer.scan.settings_tab = SettingsTab::Page;
-            viewer.scan.advanced_open = true;
-            cx.notify();
-        });
+    view.update(cx, |viewer, cx| {
+        let toggle = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        viewer.scan_select_page(2, toggle, cx);
+        viewer.scan_select_page(2, toggle, cx);
+        assert_eq!(viewer.scan.page, 1);
+        assert_eq!(viewer.scan_selected_pages(), vec![1]);
+        assert!(!viewer.scan_scope(cx).selected);
+        viewer.scan.settings_tab = SettingsTab::Page;
+        viewer.scan.advanced_open = true;
+        cx.notify();
     });
     check(&view, cx, 2);
     editable(&view, cx);
@@ -1456,31 +1454,29 @@ fn scan_one_row_screenshots() {
                 cx.run_until_parked();
                 cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
                     .unwrap();
-                cx.update(|cx| {
-                    viewer.update(cx, |v, cx| {
-                        let Some(doc) = v.document.as_mut() else {
-                            return;
+                viewer.update(cx, |v, cx| {
+                    let Some(doc) = v.document.as_mut() else {
+                        return;
+                    };
+                    let mut uploaded_any = false;
+                    while let Some(key) = doc.tiles.next_rail_request(seq, &v.ledger) {
+                        let _ = doc.tiles.delivered(seq, true, &mut v.ledger);
+                        seq += 1;
+                        let rgba = if key.page == 1 {
+                            spread_orig.clone()
+                        } else {
+                            synthetic_original_spread(320, 220, key.page)
                         };
-                        let mut uploaded_any = false;
-                        while let Some(key) = doc.tiles.next_rail_request(seq, &v.ledger) {
-                            let _ = doc.tiles.delivered(seq, true, &mut v.ledger);
-                            seq += 1;
-                            let rgba = if key.page == 1 {
-                                spread_orig.clone()
-                            } else {
-                                synthetic_original_spread(320, 220, key.page)
-                            };
-                            let mut rgba = rgba;
-                            crate::viewport::rgba_to_bgra(&mut rgba);
-                            let pic = Arc::new(gpui::RenderImage::new([image::Frame::new(rgba)]));
-                            doc.tiles.uploaded(&key, pic, &mut v.ledger);
-                            doc.tiles.painted(&key, &mut v.ledger);
-                            uploaded_any = true;
-                        }
-                        if uploaded_any {
-                            cx.notify();
-                        }
-                    });
+                        let mut rgba = rgba;
+                        crate::viewport::rgba_to_bgra(&mut rgba);
+                        let pic = Arc::new(gpui::RenderImage::new([image::Frame::new(rgba)]));
+                        doc.tiles.uploaded(&key, pic, &mut v.ledger);
+                        doc.tiles.painted(&key, &mut v.ledger);
+                        uploaded_any = true;
+                    }
+                    if uploaded_any {
+                        cx.notify();
+                    }
                 });
             }
             cx.run_until_parked();
@@ -1648,11 +1644,9 @@ fn scan_one_row_screenshots() {
         });
 
         // 7. page-tab: Page 1 tab unmodified ("Same as all pages", helper line, Advanced, Use These Settings For).
-        cx.update(|cx| {
-            viewer.update(cx, |v, cx| {
-                v.scan.settings_tab = SettingsTab::Page;
-                cx.notify();
-            });
+        viewer.update(&mut cx, |v, cx| {
+            v.scan.settings_tab = SettingsTab::Page;
+            cx.notify();
         });
         save_shot(&mut cx, window, &viewer, "page-tab");
 
@@ -1797,13 +1791,11 @@ fn scan_one_row_screenshots() {
 
         // 12. selected-scope: 2 spreads selected -> primary says "Clean up 2 selected pages",
         //     middle says "2 scans become 4 pages" (never the whole book's count).
-        cx.update(|cx| {
-            viewer.update(cx, |v, cx| {
-                v.scan.selected.replace(BTreeSet::from([2, 4]));
-                v.scan.page = 2;
-                v.scan.settings_tab = SettingsTab::Document;
-                cx.notify();
-            });
+        viewer.update(&mut cx, |v, cx| {
+            v.scan.selected.replace(BTreeSet::from([2, 4]));
+            v.scan.page = 2;
+            v.scan.settings_tab = SettingsTab::Document;
+            cx.notify();
         });
         save_shot(&mut cx, window, &viewer, "selected-scope");
 
@@ -1873,16 +1865,14 @@ fn top_row_caches_text_shaping_across_frames_and_resizes(cx: &mut TestAppContext
 
     // Repeated frames, Original <-> Cleaned switches, and single-page navigation must not re-shape.
     for page in 1..=6 {
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.scan_page_to(page, cx);
-                v.scan.preview_view_mode = if page % 2 == 0 {
-                    PreviewViewMode::Cleaned
-                } else {
-                    PreviewViewMode::Original
-                };
-                cx.notify();
-            });
+        view.update(cx, |v, cx| {
+            v.scan_page_to(page, cx);
+            v.scan.preview_view_mode = if page % 2 == 0 {
+                PreviewViewMode::Cleaned
+            } else {
+                PreviewViewMode::Original
+            };
+            cx.notify();
         });
         draw(cx);
     }
@@ -1905,11 +1895,9 @@ fn top_row_caches_text_shaping_across_frames_and_resizes(cx: &mut TestAppContext
     );
 
     // Changing to a multi-page selection shapes ONLY the new primary button label (+1).
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.scan.selected.replace(BTreeSet::from([2, 3, 5]));
-            cx.notify();
-        });
+    view.update(cx, |v, cx| {
+        v.scan.selected.replace(BTreeSet::from([2, 3, 5]));
+        cx.notify();
     });
     draw(cx);
     let after_scope = shape_calls(cx);
@@ -2054,16 +2042,14 @@ fn top_row_does_not_walk_pages_on_repeated_frames_or_single_page_navigation(
     // Ten repeated frames with paging, Original <-> Cleaned toggles, zone toggles, and resizes
     // must trigger ZERO document page walks, ZERO scope walks, and ZERO preview plan rebuilds.
     for step in 0..10u32 {
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.scan_page_to(step + 1, cx);
-                v.scan.preview_view_mode = if step % 2 == 0 {
-                    PreviewViewMode::Cleaned
-                } else {
-                    PreviewViewMode::Original
-                };
-                cx.notify();
-            });
+        view.update(cx, |v, cx| {
+            v.scan_page_to(step + 1, cx);
+            v.scan.preview_view_mode = if step % 2 == 0 {
+                PreviewViewMode::Cleaned
+            } else {
+                PreviewViewMode::Original
+            };
+            cx.notify();
         });
         cx.simulate_resize(gpui::size(px(1100. + (step as f32) * 15.), px(780.)));
         draw(cx);
@@ -2075,11 +2061,9 @@ fn top_row_does_not_walk_pages_on_repeated_frames_or_single_page_navigation(
     );
 
     // Multi-selecting a subset walks ONLY the selected pages once and leaves doc_summary intact.
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.scan.selected.replace(BTreeSet::from([3, 4, 5]));
-            cx.notify();
-        });
+    view.update(cx, |v, cx| {
+        v.scan.selected.replace(BTreeSet::from([3, 4, 5]));
+        cx.notify();
     });
     draw(cx);
     assert_eq!(
@@ -2096,10 +2080,8 @@ fn top_row_does_not_walk_pages_on_repeated_frames_or_single_page_navigation(
     );
 
     // Editing an option invalidates doc_summary once and updates exact counts immediately.
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.scan_edit(|o| o.edit_page(1, |p| p.excluded = true), cx);
-        });
+    view.update(cx, |v, cx| {
+        v.scan_edit(|o| o.edit_page(1, |p| p.excluded = true), cx);
     });
     draw(cx);
     let (walks_after_edit, scope_after_edit, plan_after_edit) = counts(cx);
@@ -2119,10 +2101,8 @@ fn top_row_does_not_walk_pages_on_repeated_frames_or_single_page_navigation(
     );
 
     // Toggling skip_blank_pages invalidates once and hides exact count.
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.scan_edit(|o| o.skip_blank_pages = true, cx);
-        });
+    view.update(cx, |v, cx| {
+        v.scan_edit(|o| o.skip_blank_pages = true, cx);
     });
     draw(cx);
     assert_eq!(counts(cx).0, walks_after_edit + 1);
@@ -2289,11 +2269,9 @@ fn selected_pages_count_matches_chosen_scope_or_hides_when_unknown(cx: &mut Test
     );
 
     // Selecting 2 spreads must show "2 scans become 4 pages", never the whole book's count.
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.scan.selected.replace(BTreeSet::from([2, 4]));
-            cx.notify();
-        });
+    view.update(cx, |v, cx| {
+        v.scan.selected.replace(BTreeSet::from([2, 4]));
+        cx.notify();
     });
     draw(cx);
     let tree_sel = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
@@ -2448,11 +2426,9 @@ fn retry_is_idempotent_and_dismiss_only_clears_its_own_failure(cx: &mut TestAppC
     assert!(!shown(cx, "scan-error-trigger"));
 
     // 4. Stale Dismiss from an earlier refusal cannot clear a later refusal.
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.scan_set_refused(Some("scanCleanup.noDocument"));
-            cx.notify();
-        });
+    view.update(cx, |v, cx| {
+        v.scan_set_refused(Some("scanCleanup.noDocument"));
+        cx.notify();
     });
     draw(cx);
     click(cx, "scan-error-trigger");
@@ -2460,10 +2436,8 @@ fn retry_is_idempotent_and_dismiss_only_clears_its_own_failure(cx: &mut TestAppC
     let old_refused_token = cx
         .update(|_, cx| view.update(cx, |v, cx| v.scan_displayed_failure_token_for_test(cx)))
         .expect("earlier frame displayed refusal token");
-    cx.update(|_, cx| {
-        view.update(cx, |v, _| {
-            v.scan_set_refused(Some("scanCleanup.noDocument"));
-        });
+    view.update(cx, |v, _| {
+        v.scan_set_refused(Some("scanCleanup.noDocument"));
     });
     cx.update(|window, cx| {
         if let Some(pop) = view.read(cx).scan.toolbar_error_popover.clone() {
@@ -2496,10 +2470,8 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     assert!(shown(cx, "scan-cleanup"));
     let old_whole =
         cx.update(|_, cx| view.update(cx, |v, cx| v.scan_displayed_run_scope_for_test(cx)));
-    cx.update(|_, cx| {
-        view.update(cx, |v, _| {
-            v.scan.selected.replace(BTreeSet::from([2, 4]));
-        });
+    view.update(cx, |v, _| {
+        v.scan.selected.replace(BTreeSet::from([2, 4]));
     });
     let started =
         cx.update(|_, cx| view.update(cx, |v, cx| v.scan_start_displayed_run(&old_whole, cx)));
@@ -2522,10 +2494,8 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     assert!(shown(cx, "scan-cleanup"));
     let old_selected =
         cx.update(|_, cx| view.update(cx, |v, cx| v.scan_displayed_run_scope_for_test(cx)));
-    cx.update(|_, cx| {
-        view.update(cx, |v, _| {
-            v.scan.selected.replace(BTreeSet::from([2]));
-        });
+    view.update(cx, |v, _| {
+        v.scan.selected.replace(BTreeSet::from([2]));
     });
     let started =
         cx.update(|_, cx| view.update(cx, |v, cx| v.scan_start_displayed_run(&old_selected, cx)));
@@ -2538,11 +2508,9 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     // 3. Excluding a selected page before redraw changes the included page set, so the click
     //    refreshes instead of admitting a stale count, and the next click freezes only the
     //    included pages.
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.scan.selected.replace(BTreeSet::from([2, 3, 5]));
-            cx.notify();
-        });
+    view.update(cx, |v, cx| {
+        v.scan.selected.replace(BTreeSet::from([2, 3, 5]));
+        cx.notify();
     });
     draw(cx);
     let old_three =
@@ -2572,11 +2540,9 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     //    margin and starts immediately with 14 mm (never requiring a second click).
     click(cx, "scan-stoprun");
     click(cx, "scan-advanced");
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.scan.selected.replace(BTreeSet::from([1]));
-            cx.notify();
-        });
+    view.update(cx, |v, cx| {
+        v.scan.selected.replace(BTreeSet::from([1]));
+        cx.notify();
     });
     draw(cx);
     cx.update(|window, cx| {
@@ -2919,27 +2885,23 @@ fn loading_page_redraws_build_no_detection_signature(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("loading-no-sig", total_pages, cx);
 
     // Turn all 1,000 pages by hand while detection runs with no records yet.
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.scan_edit(
-                |o| {
-                    for page in 1..=total_pages as u32 {
-                        o.edit_page(page, |p| p.rotation_degrees = 90);
-                    }
-                },
-                cx,
-            );
-        });
+    view.update(cx, |v, cx| {
+        v.scan_edit(
+            |o| {
+                for page in 1..=total_pages as u32 {
+                    o.edit_page(page, |p| p.rotation_degrees = 90);
+                }
+            },
+            cx,
+        );
     });
     scan(&view, cx, |review, generation| {
         review.begin(basis(generation), total_pages as u32);
     });
     // An unvisited page already shows its source while detection is pending.
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.scan_page_to(2, cx);
-            cx.notify();
-        });
+    view.update(cx, |v, cx| {
+        v.scan_page_to(2, cx);
+        cx.notify();
     });
     draw(cx);
     assert!(shown(cx, "scan-original"));
@@ -2947,15 +2909,13 @@ fn loading_page_redraws_build_no_detection_signature(cx: &mut TestAppContext) {
 
     let before_empty = crate::scan::settings::detection_signature_calls();
     for step in 0..20u32 {
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.scan.settings_tab = if step % 2 == 0 {
-                    SettingsTab::Document
-                } else {
-                    SettingsTab::Page
-                };
-                cx.notify();
-            });
+        view.update(cx, |v, cx| {
+            v.scan.settings_tab = if step % 2 == 0 {
+                SettingsTab::Document
+            } else {
+                SettingsTab::Page
+            };
+            cx.notify();
         });
         draw(cx);
     }
@@ -2972,11 +2932,9 @@ fn loading_page_redraws_build_no_detection_signature(cx: &mut TestAppContext) {
         assert!(review.settle(serial, Ok(stale)));
         review.begin(basis(generation), total_pages as u32);
     });
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.scan_page_to(3, cx);
-            cx.notify();
-        });
+    view.update(cx, |v, cx| {
+        v.scan_page_to(3, cx);
+        cx.notify();
     });
     draw(cx);
     assert!(shown(cx, "scan-original"));
@@ -2984,15 +2942,13 @@ fn loading_page_redraws_build_no_detection_signature(cx: &mut TestAppContext) {
 
     let before_stale = crate::scan::settings::detection_signature_calls();
     for step in 0..20u32 {
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.scan.settings_tab = if step % 2 == 0 {
-                    SettingsTab::Document
-                } else {
-                    SettingsTab::Page
-                };
-                cx.notify();
-            });
+        view.update(cx, |v, cx| {
+            v.scan.settings_tab = if step % 2 == 0 {
+                SettingsTab::Document
+            } else {
+                SettingsTab::Page
+            };
+            cx.notify();
         });
         draw(cx);
     }

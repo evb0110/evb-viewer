@@ -1043,12 +1043,10 @@ mod tests {
                 views.dir.clone(),
             )
         });
-        cx.update(|_, cx| {
-            a.update(cx, |viewer, cx| {
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                edits.ocr_adopted(crate::pilot_edit::Adopted { after: 2 });
-                viewer.commit_edits(edits, cx);
-            });
+        a.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.ocr_adopted(crate::pilot_edit::Adopted { after: 2 });
+            viewer.commit_edits(edits, cx);
         });
         cx.run_until_parked();
         cx.update(|_, cx| {

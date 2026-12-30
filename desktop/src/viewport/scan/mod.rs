@@ -1549,18 +1549,16 @@ mod tests {
                 (LoadState::Loading, true),
                 (LoadState::Failed, false),
             ] {
-                cx.update(|_, cx| {
-                    view.update(cx, |viewer, cx| {
-                        viewer.scan.advanced_open = true;
-                        viewer.scan.settings_tab = tab;
-                        viewer.scan.refused = None;
-                        viewer
-                            .shared()
-                            .unwrap()
-                            .clone()
-                            .update(cx, |document, _| document.scan.load_state = state);
-                        cx.notify();
-                    });
+                view.update(cx, |viewer, cx| {
+                    viewer.scan.advanced_open = true;
+                    viewer.scan.settings_tab = tab;
+                    viewer.scan.refused = None;
+                    viewer
+                        .shared()
+                        .unwrap()
+                        .clone()
+                        .update(cx, |document, _| document.scan.load_state = state);
+                    cx.notify();
                 });
                 crate::viewport::NO_LOADING_INDICATORS.set(true);
                 cx.refresh().unwrap();
@@ -1575,14 +1573,12 @@ mod tests {
                 let pressed = cx.read(|cx| view.read(cx).scan.refused.is_some());
                 assert_eq!(pressed, !held, "{state:?}: the button waits from the start");
                 crate::viewport::NO_LOADING_INDICATORS.set(false);
-                cx.update(|_, cx| {
-                    view.update(cx, |viewer, cx| {
-                        viewer.scan.refused = None;
-                        viewer
-                            .scan_choices_loading
-                            .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
-                        cx.notify();
-                    });
+                view.update(cx, |viewer, cx| {
+                    viewer.scan.refused = None;
+                    viewer
+                        .scan_choices_loading
+                        .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
+                    cx.notify();
                 });
                 cx.refresh().unwrap();
                 cx.run_until_parked();
@@ -1616,17 +1612,15 @@ mod tests {
                 (SettingsTab::Document, "scan-doc-rotation-1"),
                 (SettingsTab::Page, "scan-page-rotation-seg-1"),
             ] {
-                cx.update(|_, cx| {
-                    view.update(cx, |viewer, cx| {
-                        viewer.scan.settings_tab = tab;
-                        viewer.scan.advanced_open = true;
-                        viewer.scan.preview_view_mode = PreviewViewMode::Original;
-                        viewer.shared().unwrap().clone().update(cx, |document, _| {
-                            document.scan.options = Options::default();
-                            document.scan.load_state = state;
-                        });
-                        cx.notify();
+                view.update(cx, |viewer, cx| {
+                    viewer.scan.settings_tab = tab;
+                    viewer.scan.advanced_open = true;
+                    viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                    viewer.shared().unwrap().clone().update(cx, |document, _| {
+                        document.scan.options = Options::default();
+                        document.scan.load_state = state;
                     });
+                    cx.notify();
                 });
                 cx.refresh().unwrap();
                 cx.run_until_parked();
@@ -1640,30 +1634,28 @@ mod tests {
             }
 
             // A pull at the spread cutter of the original.
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.shared().unwrap().clone().update(cx, |document, _| {
-                        document.scan.edit(|options| {
-                            *options = Options::default();
-                            options.edit_page(1, |page| page.layout_override = PageLayout::Spread);
-                        });
-                        document.scan.load_state = state;
+            view.update(cx, |viewer, cx| {
+                viewer.shared().unwrap().clone().update(cx, |document, _| {
+                    document.scan.edit(|options| {
+                        *options = Options::default();
+                        options.edit_page(1, |page| page.layout_override = PageLayout::Spread);
                     });
-                    viewer.scan_refresh_preview(cx);
-                    viewer.scan.image = Some(Bounds::new(
-                        point(px(100.), px(50.)),
-                        size(px(400.), px(300.)),
-                    ));
-                    viewer.scan.preview_ui.stage_bounds = None;
-                    let press = gpui::MouseDownEvent {
-                        position: point(px(300.), px(150.)),
-                        button: MouseButton::Left,
-                        ..Default::default()
-                    };
-                    viewer.scan.fix_tool = FixTool::Fold;
-                    assert_eq!(viewer.scan_press(&press, cx), !held, "{state:?}");
-                    assert_eq!(viewer.scan.cutter_drag.take().is_some(), !held, "{state:?}");
+                    document.scan.load_state = state;
                 });
+                viewer.scan_refresh_preview(cx);
+                viewer.scan.image = Some(Bounds::new(
+                    point(px(100.), px(50.)),
+                    size(px(400.), px(300.)),
+                ));
+                viewer.scan.preview_ui.stage_bounds = None;
+                let press = gpui::MouseDownEvent {
+                    position: point(px(300.), px(150.)),
+                    button: MouseButton::Left,
+                    ..Default::default()
+                };
+                viewer.scan.fix_tool = FixTool::Fold;
+                assert_eq!(viewer.scan_press(&press, cx), !held, "{state:?}");
+                assert_eq!(viewer.scan.cutter_drag.take().is_some(), !held, "{state:?}");
             });
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -1687,11 +1679,9 @@ mod tests {
                 window.refresh();
             });
             for (width, height) in [(480., 320.), (600., 800.), (1024., 684.)] {
-                cx.update(|_, cx| {
-                    view.update(cx, |viewer, cx| {
-                        viewer.scan.settings_tab = SettingsTab::Document;
-                        cx.notify();
-                    });
+                view.update(cx, |viewer, cx| {
+                    viewer.scan.settings_tab = SettingsTab::Document;
+                    cx.notify();
                 });
                 cx.simulate_resize(size(px(width), px(height)));
                 cx.run_until_parked();
@@ -1738,12 +1728,10 @@ mod tests {
                     "{locale} {width}×{height}: button {button:?}, toolbar {toolbar:?}"
                 );
                 // The Page tab keeps its own cleanup command under Advanced.
-                cx.update(|_, cx| {
-                    view.update(cx, |viewer, cx| {
-                        viewer.scan.settings_tab = SettingsTab::Page;
-                        viewer.scan.advanced_open = true;
-                        cx.notify();
-                    });
+                view.update(cx, |viewer, cx| {
+                    viewer.scan.settings_tab = SettingsTab::Page;
+                    viewer.scan.advanced_open = true;
+                    cx.notify();
                 });
                 cx.run_until_parked();
                 cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -2593,12 +2581,10 @@ mod tests {
         let title = cx.read(|cx| text(cx, "scanCleanup.pages.title"));
         tab_to_role(&title, Some("List"), cx);
         cx.simulate_keystrokes("down space down down space down down down space");
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                assert_eq!(v.scan_selected_pages(), vec![2, 4, 7]);
-                assert_eq!(v.scan.page, 7);
-                assert!(!v.scan_options(cx).page(7).excluded);
-            })
+        view.update(cx, |v, cx| {
+            assert_eq!(v.scan_selected_pages(), vec![2, 4, 7]);
+            assert_eq!(v.scan.page, 7);
+            assert!(!v.scan_options(cx).page(7).excluded);
         });
         cx.run_until_parked();
         cx.simulate_keystrokes("up shift-up");
@@ -2641,11 +2627,9 @@ mod tests {
         }
         cx.simulate_keystrokes("escape");
         assert!(zones(cx).picture.is_empty());
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                assert!(v.scan_open());
-                v.scan_set_zoom(3., cx);
-            })
+        view.update(cx, |v, cx| {
+            assert!(v.scan_open());
+            v.scan_set_zoom(3., cx);
         });
         cx.run_until_parked();
         let erase = cx.read(|cx| text(cx, "scanCleanup.pages.repair.erase"));
@@ -2753,11 +2737,9 @@ mod tests {
             assert!(viewer.scan_open() && viewer.scan_focused(window));
         });
 
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.scan.fix_tool = FixTool::Fold;
-                cx.notify();
-            })
+        view.update(cx, |v, cx| {
+            v.scan.fix_tool = FixTool::Fold;
+            cx.notify();
         });
         cx.run_until_parked();
         let cutter = name("scanCleanup.preview.cutter", &[], cx);
@@ -2773,11 +2755,9 @@ mod tests {
         });
 
         // The content box belongs to the source page, in the default output mode too.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.scan.fix_tool = FixTool::Crop;
-                cx.notify();
-            })
+        view.update(cx, |viewer, cx| {
+            viewer.scan.fix_tool = FixTool::Crop;
+            cx.notify();
         });
         cx.run_until_parked();
         let left = "scanCleanup.preview.outputHalf.left";
@@ -2805,13 +2785,11 @@ mod tests {
         assert_eq!(offered, 0, "the result has no crop handles");
 
         // A zoomed preview scrolls to the handle that gets the keyboard.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.scan_fix_page(1, cx);
-                viewer.scan.fix_tool = FixTool::Crop;
-                cx.notify();
-                viewer.scan_set_zoom(4.0, cx);
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.scan_fix_page(1, cx);
+            viewer.scan.fix_tool = FixTool::Crop;
+            cx.notify();
+            viewer.scan_set_zoom(4.0, cx);
         });
         cx.run_until_parked();
         let corner_in_view = |cx: &gpui::VisualTestContext| {
@@ -3628,11 +3606,9 @@ mod tests {
         // Nothing clear from the page alone: no sheet that looks done and nothing to edit.
         show(false, cx);
         assert_eq!(stage(cx), (true, false, 0));
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.scan.preview_view_mode = PreviewViewMode::Original;
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.scan.preview_view_mode = PreviewViewMode::Original;
+            cx.notify();
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -3830,10 +3806,8 @@ mod tests {
             &selectors,
             Some(std::time::Duration::from_millis(40)),
             |cx| {
-                cx.update(|_, cx| {
-                    view.update(cx, |viewer, cx| {
-                        viewer.scan_page_to(2, cx);
-                    });
+                view.update(cx, |viewer, cx| {
+                    viewer.scan_page_to(2, cx);
                 });
             },
         );
@@ -3849,10 +3823,8 @@ mod tests {
             &selectors,
             Some(std::time::Duration::from_millis(40)),
             |cx| {
-                cx.update(|_, cx| {
-                    view.update(cx, |viewer, cx| {
-                        viewer.scan_edit(|o| o.output_mode = OutputMode::Grayscale, cx);
-                    });
+                view.update(cx, |viewer, cx| {
+                    viewer.scan_edit(|o| o.output_mode = OutputMode::Grayscale, cx);
                 });
             },
         );
@@ -3990,12 +3962,10 @@ mod tests {
         //    bounded scan renders, immediate first/phase/end updates, and immediate cancel.
         crate::ui::motion::set_software_for_test(Some(true));
         let pages: Vec<u32> = (1..=100).collect();
-        let serial = visual.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                let serial = doc.scan.begin_run(pages.clone(), Options::default()).serial;
-                cx.notify();
-                serial
-            })
+        let serial = shared.update(&mut visual, |doc, cx| {
+            let serial = doc.scan.begin_run(pages.clone(), Options::default()).serial;
+            cx.notify();
+            serial
         });
         visual.run_until_parked();
         // Let one-shot `tab_busy_loading` 300 ms reveal timers fire before measuring progress ticks.
@@ -4026,14 +3996,12 @@ mod tests {
                 input: None,
                 pages: None,
             };
-            visual.update(|_, cx| {
-                shared.update(cx, |doc, cx| {
-                    let (changed, urgent) =
-                        doc.apply_scan_run_progress(serial, &progress, &mut had_progress);
-                    if changed {
-                        doc.notify_scan_progress_for_test(urgent, cx);
-                    }
-                });
+            shared.update(&mut visual, |doc, cx| {
+                let (changed, urgent) =
+                    doc.apply_scan_run_progress(serial, &progress, &mut had_progress);
+                if changed {
+                    doc.notify_scan_progress_for_test(urgent, cx);
+                }
             });
             visual.run_until_parked();
 
@@ -4117,13 +4085,11 @@ mod tests {
             after_stop_renders,
             "no stale progress timer may fire after cancel"
         );
-        visual.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                doc.scan
-                    .end_run(serial, crate::scan::review::RunEnd::Stopped);
-                doc.clear_scan_progress_for_test();
-                cx.notify();
-            });
+        shared.update(&mut visual, |doc, cx| {
+            doc.scan
+                .end_run(serial, crate::scan::review::RunEnd::Stopped);
+            doc.clear_scan_progress_for_test();
+            cx.notify();
         });
         visual.run_until_parked();
 
@@ -4132,12 +4098,10 @@ mod tests {
         //    a 100-page / 2-second cleanup stream.
         let mut measure = |optimized: bool| -> (usize, usize, usize, usize, f64) {
             crate::ui::motion::set_software_for_test(Some(optimized));
-            let serial = visual.update(|_, cx| {
-                shared.update(cx, |doc, cx| {
-                    let serial = doc.scan.begin_run(pages.clone(), Options::default()).serial;
-                    cx.notify();
-                    serial
-                })
+            let serial = shared.update(&mut visual, |doc, cx| {
+                let serial = doc.scan.begin_run(pages.clone(), Options::default()).serial;
+                cx.notify();
+                serial
             });
             visual.run_until_parked();
             visual
@@ -4160,18 +4124,16 @@ mod tests {
                     input: None,
                     pages: None,
                 };
-                visual.update(|_, cx| {
-                    shared.update(cx, |doc, cx| {
-                        if optimized {
-                            let (changed, urgent) =
-                                doc.apply_scan_run_progress(serial, &progress, &mut had);
-                            if changed {
-                                doc.notify_scan_progress_for_test(urgent, cx);
-                            }
-                        } else if doc.scan.run_progress(serial, &progress) {
-                            cx.notify();
+                shared.update(&mut visual, |doc, cx| {
+                    if optimized {
+                        let (changed, urgent) =
+                            doc.apply_scan_run_progress(serial, &progress, &mut had);
+                        if changed {
+                            doc.notify_scan_progress_for_test(urgent, cx);
                         }
-                    });
+                    } else if doc.scan.run_progress(serial, &progress) {
+                        cx.notify();
+                    }
                 });
                 visual.run_until_parked();
                 visual
@@ -4190,13 +4152,11 @@ mod tests {
                 anim_frames,
                 elapsed_ms,
             );
-            visual.update(|_, cx| {
-                shared.update(cx, |doc, cx| {
-                    doc.scan
-                        .end_run(serial, crate::scan::review::RunEnd::Stopped);
-                    doc.clear_scan_progress_for_test();
-                    cx.notify();
-                });
+            shared.update(&mut visual, |doc, cx| {
+                doc.scan
+                    .end_run(serial, crate::scan::review::RunEnd::Stopped);
+                doc.clear_scan_progress_for_test();
+                cx.notify();
             });
             visual.run_until_parked();
             // Drain any pending next-frame callback queued by the previous hardware glide run

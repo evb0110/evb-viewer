@@ -560,10 +560,8 @@ mod tests {
             .map(|h| cx.read(|cx| h.read(cx).unwrap().active_viewer().cloned().unwrap()))
             .collect();
         for viewer in &viewers {
-            cx.update(|cx| {
-                viewer.update(cx, |v, cx| {
-                    v.seed_memory_test_tiles_for_test(&[3, 4], 64 * 1024, cx);
-                });
+            viewer.update(cx, |v, cx| {
+                v.seed_memory_test_tiles_for_test(&[3, 4], 64 * 1024, cx);
             });
         }
         for handle in &handles {
@@ -665,10 +663,8 @@ mod tests {
         cx.run_until_parked();
 
         let viewer = cx.read(|cx| handle.read(cx).unwrap().active_viewer().cloned().unwrap());
-        cx.update(|cx| {
-            viewer.update(cx, |v, cx| {
-                v.seed_memory_test_tiles_for_test(&[3, 4], 64 * 1024, cx);
-            });
+        viewer.update(cx, |v, cx| {
+            v.seed_memory_test_tiles_for_test(&[3, 4], 64 * 1024, cx);
         });
 
         // First pressure signal fires immediately and starts the 5s cooldown.
@@ -685,10 +681,8 @@ mod tests {
 
         // Case A: pressure recovers before cooldown expires -> deferred check skips
         // release even when new off-screen caches exist.
-        cx.update(|cx| {
-            viewer.update(cx, |v, cx| {
-                v.seed_memory_test_tiles_for_test(&[5, 6], 64 * 1024, cx);
-            });
+        viewer.update(cx, |v, cx| {
+            v.seed_memory_test_tiles_for_test(&[5, 6], 64 * 1024, cx);
         });
         cx.run_until_parked();
         let used_with_new_tiles = cx.read(|cx| viewer.read(cx).ledger_used_for_test());
@@ -714,10 +708,8 @@ mod tests {
         let used_clean = cx.read(|cx| viewer.read(cx).ledger_used_for_test());
         cx.executor().advance_clock(Duration::from_secs(1));
         assert_eq!(cx.update(notify_low_memory), 0);
-        cx.update(|cx| {
-            viewer.update(cx, |v, cx| {
-                v.seed_memory_test_tiles_for_test(&[9, 10], 64 * 1024, cx);
-            });
+        viewer.update(cx, |v, cx| {
+            v.seed_memory_test_tiles_for_test(&[9, 10], 64 * 1024, cx);
         });
         let used_before_deferred = cx.read(|cx| viewer.read(cx).ledger_used_for_test());
         assert!(used_before_deferred > used_clean);
@@ -783,16 +775,14 @@ mod tests {
         available.set(Some(256 * MIB));
         let _ = cx.update(maybe_release_on_low_available);
         assert_eq!(cx.read(viewport::pool_tier), crate::ledger::Tier::Large);
-        let _ = cx.update(|cx| {
-            handle.update(cx, |ws, window, cx| {
-                let tabs: Vec<String> = ws
-                    .agent_tabs()
-                    .1
-                    .into_iter()
-                    .map(|(id, _, _, _)| id.to_owned())
-                    .collect();
-                ws.select_pane(&tabs[0], window, cx);
-            })
+        let _ = handle.update(cx, |ws, window, cx| {
+            let tabs: Vec<String> = ws
+                .agent_tabs()
+                .1
+                .into_iter()
+                .map(|(id, _, _, _)| id.to_owned())
+                .collect();
+            ws.select_pane(&tabs[0], window, cx);
         });
         cx.run_until_parked();
         let all_warm = cx.read(|cx| {
@@ -833,10 +823,8 @@ mod tests {
         cx.run_until_parked();
 
         let viewer = cx.read(|cx| handle.read(cx).unwrap().active_viewer().cloned().unwrap());
-        cx.update(|cx| {
-            viewer.update(cx, |v, cx| {
-                v.seed_memory_test_tiles_for_test(&[3, 4], 32 * 1024, cx);
-            });
+        viewer.update(cx, |v, cx| {
+            v.seed_memory_test_tiles_for_test(&[3, 4], 32 * 1024, cx);
         });
         draw_window(handle.window(), cx);
         cx.run_until_parked();

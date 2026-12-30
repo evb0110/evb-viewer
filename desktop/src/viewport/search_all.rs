@@ -3242,10 +3242,8 @@ mod tests {
         for hidden in [true, false] {
             let next =
                 cx.update(|cx| shared.update(cx, |doc, _| doc.search.observe_requests(&revision)));
-            cx.update(|cx| {
-                shared.update(cx, |doc, cx| {
-                    doc.commit_moved(crate::history::pages::PageMap::touch(24, &[0]).unwrap(), cx);
-                })
+            shared.update(cx, |doc, cx| {
+                doc.commit_moved(crate::history::pages::PageMap::touch(24, &[0]).unwrap(), cx);
             });
             cx.run_until_parked();
             assert!(!cx.read(|cx| view.read(cx).reopening()));
@@ -4512,11 +4510,9 @@ mod tests {
             assert!(view_1.read(cx).cold_search_info().is_some());
         })
         .unwrap();
-        cx.update(|cx| {
-            s1.update(cx, |doc, cx| {
-                doc.generation += 1;
-                cx.notify();
-            });
+        s1.update(cx, |doc, cx| {
+            doc.generation += 1;
+            cx.notify();
         });
         cx.run_until_parked();
         assert!(
@@ -4582,12 +4578,10 @@ mod tests {
             state.generation
         });
         assert!(request().is_none());
-        cx.update(|cx| {
-            viewer.update(cx, |v, cx| {
-                v.document = Some(doc);
-                v.status = Status::Open;
-                assert!(v.notify_all_search_document_ready(None, cx));
-            })
+        viewer.update(cx, |v, cx| {
+            v.document = Some(doc);
+            v.status = Status::Open;
+            assert!(v.notify_all_search_document_ready(None, cx));
         });
         cx.run_until_parked();
         assert!(request().is_some());

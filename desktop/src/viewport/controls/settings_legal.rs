@@ -214,10 +214,8 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("legal-texts", cx);
         cx.simulate_resize(gpui::size(px(1024.), px(900.)));
         super::super::tests::open_on_empty_tab(&view, cx);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.show_acknowledgements(AboutFrom::Settings, cx)
-            })
+        view.update(cx, |viewer, cx| {
+            viewer.show_acknowledgements(AboutFrom::Settings, cx)
         });
         cx.run_until_parked();
 

@@ -1068,10 +1068,8 @@ fn first_draft_receipt_checkpoints_both_windows_before_a_crash(cx: &mut TestAppC
         (shared, tab)
     });
     disk.settle(cx);
-    cx.update(|cx| {
-        shared.update(cx, |doc, cx| {
-            doc.set_note(&tab, Some(written("First edit")), cx)
-        });
+    shared.update(cx, |doc, cx| {
+        doc.set_note(&tab, Some(written("First edit")), cx)
     });
     disk.settle(cx);
     let records = || {
@@ -1084,11 +1082,9 @@ fn first_draft_receipt_checkpoints_both_windows_before_a_crash(cx: &mut TestAppC
     assert!(records().all(|record| record.directories.is_empty()));
     assert!(disk.store.document_ids().unwrap().is_empty());
 
-    let receipt = cx.update(|cx| {
-        shared.update(cx, |doc, cx| {
-            doc.enable_draft_persistence_for_test();
-            doc.flush_drafts(cx)
-        })
+    let receipt = shared.update(cx, |doc, cx| {
+        doc.enable_draft_persistence_for_test();
+        doc.flush_drafts(cx)
     });
     disk.settle(cx);
     assert!(receipt.now_or_never().unwrap().unwrap());
@@ -1216,10 +1212,8 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         };
         let revision = crate::engine::file_revision(&file).unwrap();
         let pages = std::sync::Arc::from([PAGE, PAGE]);
-        let ticket = cx.update(|cx| {
-            shared.update(cx, |shared, cx| {
-                shared.begin_save(intent, &revision, pages, cx).unwrap()
-            })
+        let ticket = shared.update(cx, |shared, cx| {
+            shared.begin_save(intent, &revision, pages, cx).unwrap()
         });
         let ticket = ticket.unwrap();
         let (hangs, hung) = mpsc::channel();
@@ -1332,10 +1326,8 @@ fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppConte
         };
         let revision = crate::engine::file_revision(&file).unwrap();
         let pages = std::sync::Arc::from([PAGE, PAGE]);
-        let ticket = cx.update(|cx| {
-            shared.update(cx, |shared, cx| {
-                shared.begin_save(intent, &revision, pages, cx).unwrap()
-            })
+        let ticket = shared.update(cx, |shared, cx| {
+            shared.begin_save(intent, &revision, pages, cx).unwrap()
         });
         let ticket = ticket.unwrap();
         let (hangs, hung) = mpsc::channel();
@@ -1477,12 +1469,10 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
     let mut early = cx.update(|cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
     cx.run_until_parked();
     assert_eq!(early.try_recv().unwrap(), None);
-    cx.update(|cx| {
-        shared.update(cx, |shared, cx| {
-            shared.age_save_for_test();
-            shared.settle_flushes();
-            cx.notify();
-        });
+    shared.update(cx, |shared, cx| {
+        shared.age_save_for_test();
+        shared.settle_flushes();
+        cx.notify();
     });
     assert_eq!(early.try_recv().unwrap(), Some(false));
 
@@ -1544,31 +1534,29 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
     );
 
     // 3. Place an unprotectable picture so `with_drafts` produces a partial draft (`partial == true`).
-    let lease = cx.update(|cx| {
-        shared.update(cx, |shared, cx| {
-            let generation = shared.generation;
-            let lease = shared.reserve_picture(generation, cx).unwrap();
-            shared.set_picture(
-                &lease,
-                Some(Entity {
-                    kind: Kind::PlacedImage,
-                    identity: Identity {
-                        id: "unprotectable-picture".into(),
-                        pdf_ref: None,
-                    },
-                    page_index: 0,
-                    revision: 1,
-                    persisted_revision: -1,
-                    deleted: false,
-                    author: None,
-                    materialized: false,
-                    image_data: None,
-                    fields: Default::default(),
-                }),
-                cx,
-            );
-            lease
-        })
+    let lease = shared.update(cx, |shared, cx| {
+        let generation = shared.generation;
+        let lease = shared.reserve_picture(generation, cx).unwrap();
+        shared.set_picture(
+            &lease,
+            Some(Entity {
+                kind: Kind::PlacedImage,
+                identity: Identity {
+                    id: "unprotectable-picture".into(),
+                    pdf_ref: None,
+                },
+                page_index: 0,
+                revision: 1,
+                persisted_revision: -1,
+                deleted: false,
+                author: None,
+                materialized: false,
+                image_data: None,
+                fields: Default::default(),
+            }),
+            cx,
+        );
+        lease
     });
     cx.run_until_parked();
     let mut partial_flush = cx.update(|cx| shared.update(cx, |shared, cx| shared.flush_drafts(cx)));
@@ -1607,10 +1595,8 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
 
     // 5. Typing while the local disk refuses side writes immediately withdraws the promise.
     drill::on("meanwhile", || Err(io::Error::other("full")));
-    cx.update(|cx| {
-        viewer.update(cx, |viewer, cx| {
-            viewer.type_note_for_test("After disk full", cx);
-        });
+    viewer.update(cx, |viewer, cx| {
+        viewer.type_note_for_test("After disk full", cx);
     });
     cx.run_until_parked();
     assert!(!cx.read(|cx| shared.read(cx).is_kept_beside_save()));
@@ -2118,21 +2104,17 @@ fn reviewed_book(
     });
     disk.settle(cx);
     if save {
-        let ticket = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                doc.begin_save(document::SaveIntent::Save, &revision, Arc::from([PAGE]), cx)
-                    .unwrap()
-                    .unwrap()
-            })
+        let ticket = shared.update(cx, |doc, cx| {
+            doc.begin_save(document::SaveIntent::Save, &revision, Arc::from([PAGE]), cx)
+                .unwrap()
+                .unwrap()
         });
         let done = ticket.run();
-        cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                assert_eq!(
-                    doc.finish_save(done, cx).unwrap(),
-                    crate::pilot_edit::Saved::Done
-                );
-            })
+        shared.update(cx, |doc, cx| {
+            assert_eq!(
+                doc.finish_save(done, cx).unwrap(),
+                crate::pilot_edit::Saved::Done
+            );
         });
         disk.settle(cx);
         assert_eq!(
@@ -2235,14 +2217,12 @@ fn cancel_and_a_superseded_discard_keep_the_latest_review_on_disk(cx: &mut TestA
         view.run_until_parked();
         let expected = if changed {
             // The button still names the earlier generation. It must ask again.
-            view.update(|_, cx| {
-                shared.update(cx, |doc, cx| {
-                    doc.edit_review(
-                        &page,
-                        |draft| draft.edit(0, "Later".into(), crate::ocr::review::Choice::Auto),
-                        cx,
-                    );
-                })
+            shared.update(&mut view, |doc, cx| {
+                doc.edit_review(
+                    &page,
+                    |draft| draft.edit(0, "Later".into(), crate::ocr::review::Choice::Auto),
+                    cx,
+                );
             });
             press_review_close(&mut view, "dialog-button-1");
             "Later"
@@ -2319,14 +2299,12 @@ fn a_review_edit_while_the_saved_pdf_reopens_holds_update_restart(cx: &mut TestA
     assert_eq!(ready.get(), None);
     assert!(!cx.read(|cx| shared.read(cx).dirty()));
     let page = review_page();
-    cx.update(|cx| {
-        shared.update(cx, |doc, cx| {
-            doc.edit_review(
-                &page,
-                |draft| draft.edit(0, "Later".into(), crate::ocr::review::Choice::Auto),
-                cx,
-            );
-        })
+    shared.update(cx, |doc, cx| {
+        doc.edit_review(
+            &page,
+            |draft| draft.edit(0, "Later".into(), crate::ocr::review::Choice::Auto),
+            cx,
+        );
     });
     gate.send(Ok(())).unwrap();
     cx.run_until_parked();
@@ -2956,21 +2934,19 @@ fn a_failed_save_does_not_grant_a_second_unverified_copy(cx: &mut TestAppContext
         .is_none()
     );
     assert!(lease::is_left_locked(&path));
-    let ticket = cx.update(|cx| {
-        shared.update(cx, |doc, cx| {
-            let intent = document::SaveIntent::SaveAs {
-                path: path.clone(),
-                fact: None,
-            };
-            doc.begin_save(
-                intent,
-                &crate::engine::file_revision(&source).unwrap(),
-                std::sync::Arc::from([PAGE]),
-                cx,
-            )
-            .unwrap()
-            .unwrap()
-        })
+    let ticket = shared.update(cx, |doc, cx| {
+        let intent = document::SaveIntent::SaveAs {
+            path: path.clone(),
+            fact: None,
+        };
+        doc.begin_save(
+            intent,
+            &crate::engine::file_revision(&source).unwrap(),
+            std::sync::Arc::from([PAGE]),
+            cx,
+        )
+        .unwrap()
+        .unwrap()
     });
     let done = ticket.run();
     drive.answer();
@@ -3133,17 +3109,15 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let is_refused =
         |cx: &mut TestAppContext| cx.read(|cx| shared.read(cx).recovery_failure().is_some());
-    let ticket = cx.update(|cx| {
-        shared.update(cx, |document, cx| {
-            let choice = document::SaveIntent::SaveAs {
-                path: root.join("Copy.pdf"),
-                fact: None,
-            };
-            let revision = crate::engine::file_revision(&root.join("Book.pdf")).unwrap();
-            let pages = std::sync::Arc::from([PAGE]);
-            let ticket = document.begin_save(choice, &revision, pages, cx);
-            ticket.unwrap().unwrap()
-        })
+    let ticket = shared.update(cx, |document, cx| {
+        let choice = document::SaveIntent::SaveAs {
+            path: root.join("Copy.pdf"),
+            fact: None,
+        };
+        let revision = crate::engine::file_revision(&root.join("Book.pdf")).unwrap();
+        let pages = std::sync::Arc::from([PAGE]);
+        let ticket = document.begin_save(choice, &revision, pages, cx);
+        ticket.unwrap().unwrap()
     });
     // The document hears of the end only below, as when the last step takes long.
     let during = ticket.during();
@@ -3154,10 +3128,8 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
     testing::on("manifest-temp-written", || {
         Err(std::io::ErrorKind::StorageFull.into())
     });
-    cx.update(|cx| {
-        shared.update(cx, |document, cx| {
-            document.set_note(&tab, write("Later"), cx)
-        })
+    shared.update(cx, |document, cx| {
+        document.set_note(&tab, write("Later"), cx)
     });
     cx.run_until_parked();
     assert!(is_refused(cx), "the later words are only in memory");
@@ -3174,13 +3146,11 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
     testing::on("manifest-temp-written", || {
         Err(io::ErrorKind::StorageFull.into())
     });
-    let mut retry = cx.update(|cx| {
-        shared.update(cx, |document, cx| {
-            document.set_note(&tab, write("Retry unchanged"), cx);
-            assert_eq!(during.write(), Some(false));
-            testing::clear();
-            document.flush_drafts(cx)
-        })
+    let mut retry = shared.update(cx, |document, cx| {
+        document.set_note(&tab, write("Retry unchanged"), cx);
+        assert_eq!(during.write(), Some(false));
+        testing::clear();
+        document.flush_drafts(cx)
     });
     cx.run_until_parked();
     assert_eq!(retry.try_recv().unwrap(), Some(true));
@@ -3190,13 +3160,11 @@ fn a_refused_write_is_told_while_the_save_still_runs(cx: &mut TestAppContext) {
     testing::on("manifest-temp-written", || {
         Err(std::io::ErrorKind::StorageFull.into())
     });
-    cx.update(|cx| {
-        shared.update(cx, |document, cx| {
-            document.set_note(&tab, write("Typed on"), cx);
-            assert_eq!(during.write(), Some(false));
-            testing::clear();
-            document.set_note(&tab, write("And on"), cx);
-        })
+    shared.update(cx, |document, cx| {
+        document.set_note(&tab, write("Typed on"), cx);
+        assert_eq!(during.write(), Some(false));
+        testing::clear();
+        document.set_note(&tab, write("And on"), cx);
     });
     cx.run_until_parked();
     assert!(!is_refused(cx), "the newest words are on the disk");

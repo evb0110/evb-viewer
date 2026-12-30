@@ -513,12 +513,10 @@ mod tests {
             (1.18, 28, 1),
             (1.18, 28, 2),
         ] {
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.zoom_to(Zoom::Manual(zoom), viewer.centre());
-                    viewer.jump(1);
-                    viewer.arm(Tool::Text, cx);
-                })
+            view.update(cx, |viewer, cx| {
+                viewer.zoom_to(Zoom::Manual(zoom), viewer.centre());
+                viewer.jump(1);
+                viewer.arm(Tool::Text, cx);
             });
             cx.run_until_parked();
             let at = cx.read(|cx| {
@@ -533,10 +531,8 @@ mod tests {
                 cx.simulate_input("Second line");
             }
             if size != 22 {
-                cx.update(|_, cx| {
-                    view.update(cx, |viewer, cx| {
-                        viewer.restyle_label("fontSize", serde_json::json!(size), cx);
-                    })
+                view.update(cx, |viewer, cx| {
+                    viewer.restyle_label("fontSize", serde_json::json!(size), cx);
                 });
             }
             cx.run_until_parked();
@@ -645,20 +641,18 @@ mod tests {
             crate::field::test_text_system(),
         );
         let (dir, view, cx) = editable_tab("label-on-label", &mut app);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                let first = json!({
-                    "text": "First",
-                    "rect": {"left": 0.15, "top": 0.1, "width": 0.3, "height": 0.1},
-                    "rotation": 0,
-                    "fontSize": 14.0,
-                    "color": "#111827",
-                });
-                edits.create(Kind::TextBox, 0, first).unwrap();
-                viewer.commit_edits(edits, cx);
-                viewer.arm(Tool::Text, cx);
-            })
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            let first = json!({
+                "text": "First",
+                "rect": {"left": 0.15, "top": 0.1, "width": 0.3, "height": 0.1},
+                "rotation": 0,
+                "fontSize": 14.0,
+                "color": "#111827",
+            });
+            edits.create(Kind::TextBox, 0, first).unwrap();
+            viewer.commit_edits(edits, cx);
+            viewer.arm(Tool::Text, cx);
         });
         cx.run_until_parked();
         // On the box, then on the free page beside it.

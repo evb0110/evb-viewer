@@ -683,10 +683,9 @@ mod tests {
             height: 0.04,
         };
         let (note_id, rect_id, draw_id, text_id, highlight_id, underline_id) =
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    let mut edits = viewer.edit_snapshot().unwrap().1;
-                    let note_id = edits
+            view.update(cx, |viewer, cx| {
+                let mut edits = viewer.edit_snapshot().unwrap().1;
+                let note_id = edits
                     .create(
                         Kind::Note,
                         0,
@@ -697,80 +696,79 @@ mod tests {
                         }),
                     )
                     .unwrap();
-                    let rect_id = edits
-                        .create(
-                            Kind::Shape,
-                            0,
-                            json!({
-                                "tool": "rectangle",
-                                "rect": { "left": 0.1, "top": 0.4, "width": 0.2, "height": 0.2 },
-                                "strokeColor": "#ef4444",
-                                "strokeWidth": 2.0,
-                                "opacity": 1.0,
-                                "fill": null,
-                            }),
-                        )
-                        .unwrap();
-                    let draw_id = edits
-                        .create(
-                            Kind::Shape,
-                            0,
-                            json!({
-                                "tool": "draw",
-                                "strokes": [[[0.1, 0.5], [0.2, 0.55]]],
-                                "strokeColor": "#2563eb",
-                                "strokeWidth": 2.0,
-                                "opacity": 1.0,
-                            }),
-                        )
-                        .unwrap();
-                    let text_id = edits
-                        .create(
-                            Kind::TextBox,
-                            0,
-                            json!({
-                                "rect": { "left": 0.4, "top": 0.4, "width": 0.25, "height": 0.1 },
-                                "text": "hello",
-                                "color": "#111827",
-                                "fontSize": 14.0,
-                                "rotation": 0.0,
-                            }),
-                        )
-                        .unwrap();
-                    let highlight_id = edits
-                        .create(
-                            Kind::TextMarkup,
-                            0,
-                            json!({
-                                "subtype": "Highlight",
-                                "quadPoints": [rect],
-                                "color": "#f59e0b",
-                                "contents": "Highlight comment",
-                            }),
-                        )
-                        .unwrap();
-                    let underline_id = edits
-                        .create(
-                            Kind::TextMarkup,
-                            0,
-                            json!({
-                                "subtype": "Underline",
-                                "quadPoints": [rect],
-                                "color": "#ef4444",
-                                "contents": "Underline comment",
-                            }),
-                        )
-                        .unwrap();
-                    viewer.commit_edits(edits, cx);
-                    (
-                        note_id,
-                        rect_id,
-                        draw_id,
-                        text_id,
-                        highlight_id,
-                        underline_id,
+                let rect_id = edits
+                    .create(
+                        Kind::Shape,
+                        0,
+                        json!({
+                            "tool": "rectangle",
+                            "rect": { "left": 0.1, "top": 0.4, "width": 0.2, "height": 0.2 },
+                            "strokeColor": "#ef4444",
+                            "strokeWidth": 2.0,
+                            "opacity": 1.0,
+                            "fill": null,
+                        }),
                     )
-                })
+                    .unwrap();
+                let draw_id = edits
+                    .create(
+                        Kind::Shape,
+                        0,
+                        json!({
+                            "tool": "draw",
+                            "strokes": [[[0.1, 0.5], [0.2, 0.55]]],
+                            "strokeColor": "#2563eb",
+                            "strokeWidth": 2.0,
+                            "opacity": 1.0,
+                        }),
+                    )
+                    .unwrap();
+                let text_id = edits
+                    .create(
+                        Kind::TextBox,
+                        0,
+                        json!({
+                            "rect": { "left": 0.4, "top": 0.4, "width": 0.25, "height": 0.1 },
+                            "text": "hello",
+                            "color": "#111827",
+                            "fontSize": 14.0,
+                            "rotation": 0.0,
+                        }),
+                    )
+                    .unwrap();
+                let highlight_id = edits
+                    .create(
+                        Kind::TextMarkup,
+                        0,
+                        json!({
+                            "subtype": "Highlight",
+                            "quadPoints": [rect],
+                            "color": "#f59e0b",
+                            "contents": "Highlight comment",
+                        }),
+                    )
+                    .unwrap();
+                let underline_id = edits
+                    .create(
+                        Kind::TextMarkup,
+                        0,
+                        json!({
+                            "subtype": "Underline",
+                            "quadPoints": [rect],
+                            "color": "#ef4444",
+                            "contents": "Underline comment",
+                        }),
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                (
+                    note_id,
+                    rect_id,
+                    draw_id,
+                    text_id,
+                    highlight_id,
+                    underline_id,
+                )
             });
 
         let heading = |property: Property, cx: &mut gpui::VisualTestContext| {
@@ -913,10 +911,8 @@ mod tests {
         );
 
         // 5. Multiple selected annotations of mixed kinds -> truthful plural count.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                viewer.editor.selected = vec![rect_id.clone(), text_id.clone()];
-            });
+        view.update(cx, |viewer, _| {
+            viewer.editor.selected = vec![rect_id.clone(), text_id.clone()];
         });
         assert_eq!(
             heading(Property::Color, cx),
@@ -975,11 +971,9 @@ mod tests {
         );
 
         // 7. Unarmed with no selection -> default for new annotations.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                viewer.editor.disarm();
-                viewer.editor.select(None);
-            });
+        view.update(cx, |viewer, _| {
+            viewer.editor.disarm();
+            viewer.editor.select(None);
         });
         assert_eq!(
             heading(Property::Color, cx),
@@ -1117,12 +1111,10 @@ mod tests {
 
         // Start a Save on the shared document (as if initiated in a linked pane, so this
         // viewer's own `editor.busy()` is still false) while the colour picker is open.
-        let ticket = cx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                doc.begin_save(SaveIntent::Save, "rev-1", [PAGE; 4].into(), cx)
-                    .unwrap()
-                    .unwrap()
-            })
+        let ticket = shared.update(cx, |doc, cx| {
+            doc.begin_save(SaveIntent::Save, "rev-1", [PAGE; 4].into(), cx)
+                .unwrap()
+                .unwrap()
         });
         cx.read(|cx| {
             assert!(!view.read(cx).editor.busy());
@@ -1252,14 +1244,12 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let (page_focus, color_trigger, fill_trigger) = cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                (
-                    viewer.focus_handle(cx),
-                    viewer.ensure_style_trigger_focus(Property::Color, cx),
-                    viewer.ensure_style_trigger_focus(Property::Fill, cx),
-                )
-            })
+        let (page_focus, color_trigger, fill_trigger) = view.update(cx, |viewer, cx| {
+            (
+                viewer.focus_handle(cx),
+                viewer.ensure_style_trigger_focus(Property::Color, cx),
+                viewer.ensure_style_trigger_focus(Property::Fill, cx),
+            )
         });
 
         // 1. Escape on Color picker returns focus to the custom colour trigger, not the page.

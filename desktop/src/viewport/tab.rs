@@ -3844,12 +3844,10 @@ pub(super) mod tests {
         cx: &mut gpui::VisualTestContext,
         moves: &[gpui::Point<gpui::Pixels>],
     ) {
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                for &position in moves {
-                    assert!(viewer.stroke_to(position));
-                }
-            })
+        view.update(cx, |viewer, _| {
+            for &position in moves {
+                assert!(viewer.stroke_to(position));
+            }
         });
     }
 
@@ -3869,10 +3867,8 @@ pub(super) mod tests {
         view: &Entity<Viewer>,
         cx: &mut gpui::VisualTestContext,
     ) -> gpui::Bounds<gpui::Pixels> {
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.arm(super::super::editor::Tool::Draw, cx)
-            })
+        view.update(cx, |viewer, cx| {
+            viewer.arm(super::super::editor::Tool::Draw, cx)
         });
         cx.run_until_parked();
         page_bounds(view, cx).expect("page 1 laid out")
@@ -3924,19 +3920,15 @@ pub(super) mod tests {
         let page = arm_draw(&view, cx);
         let x = |x: f32| page.origin.x + page.size.width * x;
         let y = page.origin.y + page.size.height * 0.5;
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                assert!(viewer.stroke_from(gpui::point(x(0.2), y)))
-            })
+        view.update(cx, |viewer, _| {
+            assert!(viewer.stroke_from(gpui::point(x(0.2), y)))
         });
         draw(&view, cx, &[gpui::point(x(0.3), y), gpui::point(x(0.4), y)]);
         // The page scrolls out of view while the pen keeps moving, then back, higher up.
         let scroll = |by: f64, cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.scroll_by(0., by);
-                    cx.notify();
-                })
+            view.update(cx, |viewer, cx| {
+                viewer.scroll_by(0., by);
+                cx.notify();
             });
             cx.run_until_parked();
         };
@@ -4076,13 +4068,11 @@ pub(super) mod tests {
                 .readers
                 .inert_pdf_pages(next.clone(), vec![PAGE; 4])
         });
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let mut saved = viewer.capture_view(false);
-                saved.page = 3;
-                saved.zoom = Zoom::Manual(1.5);
-                viewer.open_path_with_view(dir.join("missing.pdf"), saved, cx);
-            });
+        view.update(cx, |viewer, cx| {
+            let mut saved = viewer.capture_view(false);
+            saved.page = 3;
+            saved.zoom = Zoom::Manual(1.5);
+            viewer.open_path_with_view(dir.join("missing.pdf"), saved, cx);
         });
         cx.run_until_parked();
         cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.open_path(next.clone(), cx)));
@@ -4210,18 +4200,16 @@ pub(super) mod tests {
         });
         let candidate = dir.join("candidate.pdf");
         fs::write(&candidate, crate::whiteboard::build_blank_pdf(1)).unwrap();
-        let r2 = cx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                let mut edits = doc.edits.clone().unwrap();
-                let basis = edits.ocr_basis().unwrap();
-                edits
-                    .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
-                    .unwrap();
-                edits.apply_pages_for_test(PageMap::delete(2, &[1]).unwrap(), Vec::new());
-                let r2 = edits.working().unwrap().path.clone();
-                doc.set_edits("agent", edits, cx);
-                r2
-            })
+        let r2 = shared.update(cx, |doc, cx| {
+            let mut edits = doc.edits.clone().unwrap();
+            let basis = edits.ocr_basis().unwrap();
+            edits
+                .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+                .unwrap();
+            edits.apply_pages_for_test(PageMap::delete(2, &[1]).unwrap(), Vec::new());
+            let r2 = edits.working().unwrap().path.clone();
+            doc.set_edits("agent", edits, cx);
+            r2
         });
         let _r2 = cx.update(|_, cx| {
             cx.global::<session::Session>()
@@ -4402,12 +4390,10 @@ pub(super) mod tests {
             );
         });
         // Even when the other pane deletes the annotation, recovery keeps zeta's text.
-        cx.update(|_, cx| {
-            alpha.update(cx, |view, cx| {
-                let (_, mut edits) = view.edit_snapshot().unwrap();
-                edits.remove(&note_id).unwrap();
-                view.commit_edits(edits, cx);
-            });
+        alpha.update(cx, |view, cx| {
+            let (_, mut edits) = view.edit_snapshot().unwrap();
+            edits.remove(&note_id).unwrap();
+            view.commit_edits(edits, cx);
         });
         cx.run_until_parked();
         let check_recovery = || {
@@ -4511,18 +4497,16 @@ pub(super) mod tests {
             let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, None, cx));
             test_tab("gone", shared, &grant, window, cx)
         });
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                let gone = Some(dir.join("gone.pdf"));
-                v.open_error("errors.recent.notFoundDescription", gone, cx);
-                let toast = v.notice(cx).unwrap();
-                assert_eq!(toast.tone, crate::ui::toast::ToastTone::Warning);
-                assert_eq!(toast.title.as_ref(), "Recent file is no longer available");
-                assert_eq!(
-                    toast.description.as_deref(),
-                    Some("\"\u{2068}gone.pdf\u{2069}\" could not be found and was removed from recent files")
-                );
-            })
+        view.update(cx, |v, cx| {
+            let gone = Some(dir.join("gone.pdf"));
+            v.open_error("errors.recent.notFoundDescription", gone, cx);
+            let toast = v.notice(cx).unwrap();
+            assert_eq!(toast.tone, crate::ui::toast::ToastTone::Warning);
+            assert_eq!(toast.title.as_ref(), "Recent file is no longer available");
+            assert_eq!(
+                toast.description.as_deref(),
+                Some("\"\u{2068}gone.pdf\u{2069}\" could not be found and was removed from recent files")
+            );
         });
         fs::remove_dir_all(dir).unwrap();
     }
@@ -4555,26 +4539,22 @@ pub(super) mod tests {
                 fs::remove_file(&root).unwrap();
             }
             note.text = text.into();
-            cx.update(|_, cx| {
-                view.update(cx, |v, cx| {
-                    v.editor.restore_note(note.clone(), cx);
-                    v.sync_note(cx);
-                })
+            view.update(cx, |v, cx| {
+                v.editor.restore_note(note.clone(), cx);
+                v.sync_note(cx);
             });
             cx.run_until_parked();
             if text == "another edit" {
                 assert_eq!(cx.read(|cx| view.read(cx).shared_changed_count()), before);
             }
-            cx.update(|_, cx| {
-                view.update(cx, |v, cx| {
-                    assert_eq!(v.note_draft(cx).as_ref(), Some(&note));
-                    assert_eq!(
-                        v.notice(cx).is_some(),
-                        warning,
-                        "recovery protection after {text}"
-                    );
-                    assert_eq!(v.shared().unwrap().read(cx).directory().is_none(), warning);
-                })
+            view.update(cx, |v, cx| {
+                assert_eq!(v.note_draft(cx).as_ref(), Some(&note));
+                assert_eq!(
+                    v.notice(cx).is_some(),
+                    warning,
+                    "recovery protection after {text}"
+                );
+                assert_eq!(v.shared().unwrap().read(cx).directory().is_none(), warning);
             });
         }
         fs::remove_dir_all(dir).unwrap();
@@ -4631,12 +4611,10 @@ pub(super) mod tests {
 
         // Moving to another page re-arms debounce; moving again mid-window delays
         // settlement until SETTLE elapses after the final movement.
-        cx.update(|_, cx| {
-            viewer.update(cx, |viewer, cx| {
-                viewer.jump(4);
-                viewer.rested = true;
-                cx.notify();
-            });
+        viewer.update(cx, |viewer, cx| {
+            viewer.jump(4);
+            viewer.rested = true;
+            cx.notify();
         });
         cx.run_until_parked();
         assert!(
@@ -4652,12 +4630,10 @@ pub(super) mod tests {
         );
         assert_eq!(paints.load(Ordering::Relaxed), paints_mid_debounce);
 
-        cx.update(|_, cx| {
-            viewer.update(cx, |viewer, cx| {
-                viewer.scroll_by(0.0, 120.0);
-                viewer.rested = true;
-                cx.notify();
-            });
+        viewer.update(cx, |viewer, cx| {
+            viewer.scroll_by(0.0, 120.0);
+            viewer.rested = true;
+            cx.notify();
         });
         cx.run_until_parked();
         let paints_after_scroll = paints.load(Ordering::Relaxed);
@@ -4698,12 +4674,10 @@ pub(super) mod tests {
         );
 
         // Detaching clears debounce state and drops any pending task.
-        cx.update(|_, cx| {
-            viewer.update(cx, |viewer, cx| {
-                viewer.detach(true, cx);
-                assert!(viewer.tab.settle_mark.is_none());
-                assert!(viewer.tab.settle_task.is_none());
-            });
+        viewer.update(cx, |viewer, cx| {
+            viewer.detach(true, cx);
+            assert!(viewer.tab.settle_mark.is_none());
+            assert!(viewer.tab.settle_task.is_none());
         });
 
         let _ = fs::remove_dir_all(&dir);
@@ -4818,12 +4792,10 @@ pub(super) mod tests {
         );
 
         // Once 300 ms elapse while tiles are still missing, the indicator reveals.
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.opening_delay
-                    .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
-                cx.notify();
-            });
+        viewer.update(cx, |v, cx| {
+            v.opening_delay
+                .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
+            cx.notify();
         });
         cx.run_until_parked();
         assert!(
@@ -4835,23 +4807,21 @@ pub(super) mod tests {
         // The indicator must clear in that EXACT same frame so it is never drawn
         // on top of the painted page.
         let paints_before_ready = paints.load(Ordering::Relaxed);
-        cx.update(|_, cx| {
-            viewer.update(cx, |viewer, cx| {
-                let mut generation = 1u64;
-                while let Some(key) = viewer
-                    .document
-                    .as_mut()
-                    .and_then(|doc| doc.tiles.next_request(generation, &viewer.ledger))
-                {
-                    let image = crate::viewport::page_picture(image::RgbaImage::new(1, 1)).unwrap();
-                    let doc = viewer.document.as_mut().unwrap();
-                    let delivered = doc.tiles.delivered(generation, true, &mut viewer.ledger);
-                    assert!(matches!(delivered, crate::tiles::Delivery::Ready(_)));
-                    doc.tiles.uploaded(&key, image, &mut viewer.ledger);
-                    generation += 1;
-                }
-                cx.notify();
-            });
+        viewer.update(cx, |viewer, cx| {
+            let mut generation = 1u64;
+            while let Some(key) = viewer
+                .document
+                .as_mut()
+                .and_then(|doc| doc.tiles.next_request(generation, &viewer.ledger))
+            {
+                let image = crate::viewport::page_picture(image::RgbaImage::new(1, 1)).unwrap();
+                let doc = viewer.document.as_mut().unwrap();
+                let delivered = doc.tiles.delivered(generation, true, &mut viewer.ledger);
+                assert!(matches!(delivered, crate::tiles::Delivery::Ready(_)));
+                doc.tiles.uploaded(&key, image, &mut viewer.ledger);
+                generation += 1;
+            }
+            cx.notify();
         });
         cx.run_until_parked();
 
@@ -5028,11 +4998,9 @@ pub(super) mod tests {
             [3, 4],
             "the moved pages stay selected where they landed"
         );
-        cx.update(|_, cx| {
-            a.update(cx, |viewer, cx| {
-                let targets = viewer.page_targets();
-                viewer.delete_pages(targets, None, cx);
-            })
+        a.update(cx, |viewer, cx| {
+            let targets = viewer.page_targets();
+            viewer.delete_pages(targets, None, cx);
         });
         assert_eq!(
             operated(&log, "tab-a").last(),
@@ -5293,12 +5261,10 @@ pub(super) mod tests {
                 });
                 opened
             };
-            cx.update(|_, cx| {
-                a.update(cx, |viewer, cx| {
-                    viewer.page = 2;
-                    let note = NoteDraft::sticky(1, PAGE, [30., 150.], "#ffd400").unwrap();
-                    viewer.editor.restore_note(note, cx);
-                })
+            a.update(cx, |viewer, cx| {
+                viewer.page = 2;
+                let note = NoteDraft::sticky(1, PAGE, [30., 150.], "#ffd400").unwrap();
+                viewer.editor.restore_note(note, cx);
             });
             // The registry finds a reader only while somebody holds it.
             let mut opened = None;
@@ -5369,12 +5335,10 @@ pub(super) mod tests {
         let moved = crate::history::pages::PageMap::move_pages(4, &[1], 4).unwrap();
         cx.update(|_, cx| shared.update(cx, |shared, cx| shared.commit_moved(moved, cx)));
         // B still shows the old bytes: its page 2 is now page 4, and page 3 sits at 2.
-        cx.update(|_, cx| {
-            b.update(cx, |viewer, cx| {
-                let targets = viewer.page_targets();
-                assert_eq!(targets.pages, [1]);
-                viewer.delete_pages(targets, None, cx);
-            })
+        b.update(cx, |viewer, cx| {
+            let targets = viewer.page_targets();
+            assert_eq!(targets.pages, [1]);
+            viewer.delete_pages(targets, None, cx);
         });
         assert!(
             !cx.update(|_, cx| shared.read(cx).paging()),
@@ -5494,14 +5458,12 @@ pub(super) mod tests {
                     .unwrap()
             })
         });
-        cx.update(|_, cx| {
-            shared.update(cx, |shared, cx| {
-                shared.edits = None;
-                shared.commit_moved(
-                    crate::history::pages::PageMap::move_pages(4, &[2], 0).unwrap(),
-                    cx,
-                );
-            })
+        shared.update(cx, |shared, cx| {
+            shared.edits = None;
+            shared.commit_moved(
+                crate::history::pages::PageMap::move_pages(4, &[2], 0).unwrap(),
+                cx,
+            );
         });
         cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.chosen(delete, window, cx)));
         assert!(operated(&log, "tab-a").is_empty());
@@ -5941,11 +5903,9 @@ pub(super) mod tests {
         use crate::{pilot_edit::NoteDraft, viewport::editor::Tool};
         let (dir, view, cx) = editable_tab("while-reading", cx);
         let shared = cx.update(|_, cx| view.read(cx).shared().unwrap().clone());
-        cx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                doc.edits = Some(PilotEdit::new(dir.join("sample.pdf"), None));
-                cx.notify();
-            })
+        shared.update(cx, |doc, cx| {
+            doc.edits = Some(PilotEdit::new(dir.join("sample.pdf"), None));
+            cx.notify();
         });
         cx.run_until_parked();
         let bounds = page_bounds(&view, cx).unwrap();
@@ -5965,34 +5925,31 @@ pub(super) mod tests {
         });
         cx.simulate_input("Made during import");
         cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.commit_note(window, cx)));
-        cx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                let edits = doc.edits.as_mut().unwrap();
-                assert_eq!(edits.live().count(), 2);
-                assert!(!edits.needs_import_for_save(), "both are new");
-                let mut saved = NoteDraft::sticky(3, PAGE, [62., 188.], "#00ffff")
-                    .unwrap()
-                    .annotation()
-                    .clone();
-                saved.fields["contents"] = json!("From the PDF");
-                saved.identity.pdf_ref = Some("17 0 R".into());
-                edits.import(vec![saved], "rev-1").unwrap();
-                assert!(!edits.needs_import_for_save());
-                assert!(
-                    edits
-                        .live()
-                        .any(|note| note.fields.get("contents")
-                            == Some(&json!("Made during import")))
-                );
-                assert_eq!(edits.live().count(), 3);
-                assert!(edits.undo() && edits.undo());
-                assert_eq!(edits.live().count(), 1);
-                assert_eq!(edits.live().next().unwrap().page_index, 3);
-                assert!(!edits.dirty());
-                assert!(edits.redo() && edits.redo());
-                assert_eq!(edits.live().count(), 3);
-                cx.notify();
-            })
+        shared.update(cx, |doc, cx| {
+            let edits = doc.edits.as_mut().unwrap();
+            assert_eq!(edits.live().count(), 2);
+            assert!(!edits.needs_import_for_save(), "both are new");
+            let mut saved = NoteDraft::sticky(3, PAGE, [62., 188.], "#00ffff")
+                .unwrap()
+                .annotation()
+                .clone();
+            saved.fields["contents"] = json!("From the PDF");
+            saved.identity.pdf_ref = Some("17 0 R".into());
+            edits.import(vec![saved], "rev-1").unwrap();
+            assert!(!edits.needs_import_for_save());
+            assert!(
+                edits
+                    .live()
+                    .any(|note| note.fields.get("contents") == Some(&json!("Made during import")))
+            );
+            assert_eq!(edits.live().count(), 3);
+            assert!(edits.undo() && edits.undo());
+            assert_eq!(edits.live().count(), 1);
+            assert_eq!(edits.live().next().unwrap().page_index, 3);
+            assert!(!edits.dirty());
+            assert!(edits.redo() && edits.redo());
+            assert_eq!(edits.live().count(), 3);
+            cx.notify();
         });
         let _ = fs::remove_dir_all(dir);
     }
@@ -6028,10 +5985,8 @@ pub(super) mod tests {
             viewer.stroke_end(cx);
         };
         fs::rename(&path, &away).unwrap();
-        cx.update(|_, cx| {
-            shared.update(cx, |shared, cx| {
-                shared.commit_moved(PageMap::move_pages(4, &[0], 2).unwrap(), cx);
-            })
+        shared.update(cx, |shared, cx| {
+            shared.commit_moved(PageMap::move_pages(4, &[0], 2).unwrap(), cx);
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -6127,12 +6082,10 @@ pub(super) mod tests {
             "the reopen failed"
         );
         assert_eq!(selected(&b, cx), [1]);
-        cx.update(|_, cx| {
-            b.update(cx, |viewer, cx| {
-                let targets = viewer.page_targets();
-                assert_eq!(targets.pages, [0]);
-                viewer.delete_pages(targets, None, cx);
-            })
+        b.update(cx, |viewer, cx| {
+            let targets = viewer.page_targets();
+            assert_eq!(targets.pages, [0]);
+            viewer.delete_pages(targets, None, cx);
         });
         assert!(
             !cx.update(|_, cx| shared.read(cx).paging()),
@@ -6152,13 +6105,11 @@ pub(super) mod tests {
         assert_eq!((targets.pages, targets.generation), (vec![1], generation));
         // B misses 33 page maps: where page 1 went is unknown, so nothing stays selected.
         fs::rename(&path, &away).unwrap();
-        cx.update(|_, cx| {
-            shared.update(cx, |shared, cx| {
-                shared.commit_moved(PageMap::move_pages(4, &[1], 4).unwrap(), cx);
-                for _ in 0..32 {
-                    shared.commit_moved(PageMap::touch(4, &[0]).unwrap(), cx);
-                }
-            })
+        shared.update(cx, |shared, cx| {
+            shared.commit_moved(PageMap::move_pages(4, &[1], 4).unwrap(), cx);
+            for _ in 0..32 {
+                shared.commit_moved(PageMap::touch(4, &[0]).unwrap(), cx);
+            }
         });
         cx.run_until_parked();
         fs::rename(&away, &path).unwrap();
@@ -6296,26 +6247,24 @@ pub(super) mod tests {
             "text": "end", "color": "#ff0000", "fontSize": 12, "rotation": 0
         });
         // A visible cold tab wakes on its next draw, so the file changes in the same update.
-        let (old_key, _new) = cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                let shared = v.shared().unwrap().clone();
-                shared.update(cx, |shared, cx| {
-                    shared.cancel_import(cx);
-                    let edits = shared.edits.as_mut().unwrap();
-                    edits
-                        .import(vec![serde_json::from_value(box_on_page_5).unwrap()], "old")
-                        .unwrap();
-                    cx.notify();
-                });
-                v.jump(5);
-                v.editor.selected = vec!["last".into()];
-                assert!(v.release_cold(cx));
-                // Another program writes a shorter version in place.
-                fs::write(&file, b"%PDF-1.4\n%shorter\n%%EOF\n").unwrap();
-                let new = readers.inert_pdf_pages(file.clone(), vec![PAGE; 2]).reader;
-                assert!(v.resume_if_cold(cx));
-                (shared.read(cx).key, new)
-            })
+        let (old_key, _new) = viewer.update(cx, |v, cx| {
+            let shared = v.shared().unwrap().clone();
+            shared.update(cx, |shared, cx| {
+                shared.cancel_import(cx);
+                let edits = shared.edits.as_mut().unwrap();
+                edits
+                    .import(vec![serde_json::from_value(box_on_page_5).unwrap()], "old")
+                    .unwrap();
+                cx.notify();
+            });
+            v.jump(5);
+            v.editor.selected = vec!["last".into()];
+            assert!(v.release_cold(cx));
+            // Another program writes a shorter version in place.
+            fs::write(&file, b"%PDF-1.4\n%shorter\n%%EOF\n").unwrap();
+            let new = readers.inert_pdf_pages(file.clone(), vec![PAGE; 2]).reader;
+            assert!(v.resume_if_cold(cx));
+            (shared.read(cx).key, new)
         });
         cx.run_until_parked();
 
@@ -6417,27 +6366,25 @@ pub(super) mod tests {
 
         // Navigate to page 4, zoom 1.75x, rotate 90°, facing mode, then release cold
         // and immediately resume (simulating background release + re-activation).
-        let resumed_page_and_zoom = cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.viewport = (1000.0, 760.0);
-                v.jump(4);
-                v.zoom = Zoom::Manual(1.75);
-                v.rotation = 90;
-                v.view_mode = ViewMode::Facing;
-                assert!(v.release_cold(cx));
-                assert!(v.is_cold());
-                assert!(v.document.is_none());
-                assert_eq!(v.title(cx), "cold-resume.pdf");
-                let cp = v.checkpoint_tab("cold-1", "pane-1", cx);
-                assert_eq!(cp.current_page, Some(4));
-                assert_eq!(cp.zoom, Some(1.75));
-                assert_eq!(cp.view_mode.as_deref(), Some("facing"));
-                assert_eq!(cp.view_rotation, Some(90));
-                assert_eq!(ViewState::from_checkpoint(&cp).view_mode, ViewMode::Facing);
-                assert!(v.resume_if_cold(cx));
-                assert!(!v.is_cold());
-                true
-            })
+        let resumed_page_and_zoom = viewer.update(cx, |v, cx| {
+            v.viewport = (1000.0, 760.0);
+            v.jump(4);
+            v.zoom = Zoom::Manual(1.75);
+            v.rotation = 90;
+            v.view_mode = ViewMode::Facing;
+            assert!(v.release_cold(cx));
+            assert!(v.is_cold());
+            assert!(v.document.is_none());
+            assert_eq!(v.title(cx), "cold-resume.pdf");
+            let cp = v.checkpoint_tab("cold-1", "pane-1", cx);
+            assert_eq!(cp.current_page, Some(4));
+            assert_eq!(cp.zoom, Some(1.75));
+            assert_eq!(cp.view_mode.as_deref(), Some("facing"));
+            assert_eq!(cp.view_rotation, Some(90));
+            assert_eq!(ViewState::from_checkpoint(&cp).view_mode, ViewMode::Facing);
+            assert!(v.resume_if_cold(cx));
+            assert!(!v.is_cold());
+            true
         });
         assert!(resumed_page_and_zoom);
         cx.run_until_parked();
@@ -6453,11 +6400,9 @@ pub(super) mod tests {
         });
 
         // Verify that rendering a cold tab also auto-resumes it at its saved state.
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                assert!(v.release_cold(cx));
-                assert!(v.is_cold());
-            });
+        viewer.update(cx, |v, cx| {
+            assert!(v.release_cold(cx));
+            assert!(v.is_cold());
         });
         cx.run_until_parked();
         cx.update(|_, cx| {
@@ -6724,11 +6669,9 @@ pub(super) mod tests {
     ) {
         let (dir, path, viewer, cx) = open_remembering("replaced-position", cx);
         let remember = |mode: ViewMode, cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| {
-                viewer.update(cx, |v, cx| {
-                    v.view_mode = mode;
-                    v.remember(cx);
-                })
+            viewer.update(cx, |v, cx| {
+                v.view_mode = mode;
+                v.remember(cx);
             });
             cx.run_until_parked();
         };
@@ -6756,11 +6699,9 @@ pub(super) mod tests {
     ) {
         let (dir, path, viewer, cx) = open_remembering("moved-position", cx);
         let remember = |mode: ViewMode, cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| {
-                viewer.update(cx, |v, cx| {
-                    v.view_mode = mode;
-                    v.remember(cx);
-                })
+            viewer.update(cx, |v, cx| {
+                v.view_mode = mode;
+                v.remember(cx);
             });
             cx.run_until_parked();
             cx.update(|_, cx| kept_view(&path, cx))
@@ -6793,16 +6734,14 @@ pub(super) mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, path, viewer, cx) = open_remembering("view-mode-persist", cx);
-        let (hot_cp, cold_cp) = cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.viewport = (1000.0, 760.0);
-                v.view_mode = ViewMode::FacingFirstSingle;
-                let hot = v.checkpoint_tab("vm-1", "pane-1", cx);
-                v.remember(cx);
-                assert!(v.release_cold(cx));
-                let cold = v.checkpoint_tab("vm-1", "pane-1", cx);
-                (hot, cold)
-            })
+        let (hot_cp, cold_cp) = viewer.update(cx, |v, cx| {
+            v.viewport = (1000.0, 760.0);
+            v.view_mode = ViewMode::FacingFirstSingle;
+            let hot = v.checkpoint_tab("vm-1", "pane-1", cx);
+            v.remember(cx);
+            assert!(v.release_cold(cx));
+            let cold = v.checkpoint_tab("vm-1", "pane-1", cx);
+            (hot, cold)
         });
         cx.run_until_parked();
 
@@ -6851,37 +6790,31 @@ pub(super) mod tests {
         };
 
         // 1. Interactive zoom hold (FitWidth -> Manual(3.0) on page 2, heavy page tiles pending).
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.continuous = true;
-                v.view_mode = ViewMode::Single;
-                v.rotation = 0;
-                v.zoom = Zoom::FitWidth;
-                v.jump(2);
-                let rect = v.geometry.as_ref().unwrap().page_rects[1];
-                v.scroll.top = rect.top + rect.height * 0.30;
-                cx.notify();
-            });
+        viewer.update(cx, |v, cx| {
+            v.continuous = true;
+            v.view_mode = ViewMode::Single;
+            v.rotation = 0;
+            v.zoom = Zoom::FitWidth;
+            v.jump(2);
+            let rect = v.geometry.as_ref().unwrap().page_rects[1];
+            v.scroll.top = rect.top + rect.height * 0.30;
+            cx.notify();
         });
         settle(cx, &mut generation);
         // Request a heavy zoom; do not deliver its tiles.
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.zoom_to(Zoom::Manual(3.0), (420.0, 260.0));
-                cx.notify();
-            });
+        viewer.update(cx, |v, cx| {
+            v.zoom_to(Zoom::Manual(3.0), (420.0, 260.0));
+            cx.notify();
         });
         draw(cx);
-        let (closed, cp, seed) = cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                assert!(v.zoom_hold_before().is_some());
-                assert_eq!(v.zoom, Zoom::Manual(3.0));
-                let closed = v.closed_tab_record(cx).expect("closed tab record");
-                let cp = v.checkpoint_tab("vm-1", "pane-1", cx);
-                let seed = v.snapshot(cx).expect("tab transfer seed");
-                v.remember(cx);
-                (closed, cp, seed)
-            })
+        let (closed, cp, seed) = viewer.update(cx, |v, cx| {
+            assert!(v.zoom_hold_before().is_some());
+            assert_eq!(v.zoom, Zoom::Manual(3.0));
+            let closed = v.closed_tab_record(cx).expect("closed tab record");
+            let cp = v.checkpoint_tab("vm-1", "pane-1", cx);
+            let seed = v.snapshot(cx).expect("tab transfer seed");
+            v.remember(cx);
+            (closed, cp, seed)
         });
         cx.run_until_parked();
         let kept = cx
@@ -6933,25 +6866,21 @@ pub(super) mod tests {
 
         // 2. Interactive same-page jump hold (HoldKind::Turn(true) at high zoom).
         settle(cx, &mut generation);
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.zoom = Zoom::Manual(3.0);
-                v.jump(2);
-                let rect = v.geometry.as_ref().unwrap().page_rects[1];
-                v.scroll.top = rect.top + rect.height * 0.10;
-                cx.notify();
-            });
+        viewer.update(cx, |v, cx| {
+            v.zoom = Zoom::Manual(3.0);
+            v.jump(2);
+            let rect = v.geometry.as_ref().unwrap().page_rects[1];
+            v.scroll.top = rect.top + rect.height * 0.10;
+            cx.notify();
         });
         settle(cx, &mut generation);
         let jump_displayed = cx.read(|cx| viewer.read(cx).live_anchor());
         assert!(jump_displayed.page_y_fraction < 0.25);
 
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                let target = v.destination_anchor(2, 0.2, 0.85);
-                v.explicit_anchor(target, None, cx);
-                cx.notify();
-            });
+        viewer.update(cx, |v, cx| {
+            let target = v.destination_anchor(2, 0.2, 0.85);
+            v.explicit_anchor(target, None, cx);
+            cx.notify();
         });
         draw(cx);
         // Page 2 is selected, but placing its 20% mark 85% down the window
@@ -6959,18 +6888,16 @@ pub(super) mod tests {
         let wanted = cx.read(|cx| viewer.read(cx).live_anchor());
         assert_eq!(wanted.page, 1);
         assert!(wanted.page_y_fraction > 0.65);
-        let (jump_closed, jump_cp, jump_seed) = cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                assert!(matches!(
-                    v.page_turn_hold.as_ref().map(|h| &h.kind),
-                    Some(HoldKind::Turn(true))
-                ));
-                let closed = v.closed_tab_record(cx).expect("closed tab record");
-                let cp = v.checkpoint_tab("vm-1", "pane-1", cx);
-                let seed = v.snapshot(cx).expect("tab transfer seed");
-                v.remember(cx);
-                (closed, cp, seed)
-            })
+        let (jump_closed, jump_cp, jump_seed) = viewer.update(cx, |v, cx| {
+            assert!(matches!(
+                v.page_turn_hold.as_ref().map(|h| &h.kind),
+                Some(HoldKind::Turn(true))
+            ));
+            let closed = v.closed_tab_record(cx).expect("closed tab record");
+            let cp = v.checkpoint_tab("vm-1", "pane-1", cx);
+            let seed = v.snapshot(cx).expect("tab transfer seed");
+            v.remember(cx);
+            (closed, cp, seed)
         });
         cx.run_until_parked();
         let jump_kept = cx
@@ -6988,25 +6915,21 @@ pub(super) mod tests {
 
         // 3. Non-interactive holds (page turn, rotation, layout switch) must store the accepted target.
         settle(cx, &mut generation);
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.jump(5);
-                cx.notify();
-            });
+        viewer.update(cx, |v, cx| {
+            v.jump(5);
+            cx.notify();
         });
         draw(cx);
-        let (turn_closed, turn_cp, turn_seed) = cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                assert!(matches!(
-                    v.page_turn_hold.as_ref().map(|h| &h.kind),
-                    Some(HoldKind::Turn(false))
-                ));
-                let closed = v.closed_tab_record(cx).unwrap();
-                let cp = v.checkpoint_tab("vm-1", "pane-1", cx);
-                let seed = v.snapshot(cx).unwrap();
-                v.remember(cx);
-                (closed, cp, seed)
-            })
+        let (turn_closed, turn_cp, turn_seed) = viewer.update(cx, |v, cx| {
+            assert!(matches!(
+                v.page_turn_hold.as_ref().map(|h| &h.kind),
+                Some(HoldKind::Turn(false))
+            ));
+            let closed = v.closed_tab_record(cx).unwrap();
+            let cp = v.checkpoint_tab("vm-1", "pane-1", cx);
+            let seed = v.snapshot(cx).unwrap();
+            v.remember(cx);
+            (closed, cp, seed)
         });
         cx.run_until_parked();
         let turn_kept = cx.update(|_, cx| kept_view(&path, cx)).unwrap();
@@ -7016,25 +6939,21 @@ pub(super) mod tests {
         assert_eq!(turn_seed.view.unwrap().page, 5);
 
         settle(cx, &mut generation);
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.rotate(1);
-                cx.notify();
-            });
+        viewer.update(cx, |v, cx| {
+            v.rotate(1);
+            cx.notify();
         });
         draw(cx);
-        let (rot_closed, rot_cp, rot_seed) = cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                assert!(matches!(
-                    v.page_turn_hold.as_ref().map(|h| &h.kind),
-                    Some(HoldKind::Turn(false))
-                ));
-                let closed = v.closed_tab_record(cx).unwrap();
-                let cp = v.checkpoint_tab("vm-1", "pane-1", cx);
-                let seed = v.snapshot(cx).unwrap();
-                v.remember(cx);
-                (closed, cp, seed)
-            })
+        let (rot_closed, rot_cp, rot_seed) = viewer.update(cx, |v, cx| {
+            assert!(matches!(
+                v.page_turn_hold.as_ref().map(|h| &h.kind),
+                Some(HoldKind::Turn(false))
+            ));
+            let closed = v.closed_tab_record(cx).unwrap();
+            let cp = v.checkpoint_tab("vm-1", "pane-1", cx);
+            let seed = v.snapshot(cx).unwrap();
+            v.remember(cx);
+            (closed, cp, seed)
         });
         cx.run_until_parked();
         let rot_kept = cx.update(|_, cx| kept_view(&path, cx)).unwrap();
@@ -7043,32 +6962,26 @@ pub(super) mod tests {
         assert_eq!(rot_kept.view_rotation, 90);
         assert_eq!(rot_seed.view.unwrap().rotation, 90);
 
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.zoom = Zoom::FitWidth;
-                cx.notify();
-            });
+        viewer.update(cx, |v, cx| {
+            v.zoom = Zoom::FitWidth;
+            cx.notify();
         });
         settle(cx, &mut generation);
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.set_view_mode(ViewMode::Facing);
-                cx.notify();
-            });
+        viewer.update(cx, |v, cx| {
+            v.set_view_mode(ViewMode::Facing);
+            cx.notify();
         });
         draw(cx);
-        let (layout_closed, layout_cp, layout_seed) = cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                assert!(matches!(
-                    v.page_turn_hold.as_ref().map(|h| &h.kind),
-                    Some(HoldKind::Turn(false))
-                ));
-                let closed = v.closed_tab_record(cx).unwrap();
-                let cp = v.checkpoint_tab("vm-1", "pane-1", cx);
-                let seed = v.snapshot(cx).unwrap();
-                v.remember(cx);
-                (closed, cp, seed)
-            })
+        let (layout_closed, layout_cp, layout_seed) = viewer.update(cx, |v, cx| {
+            assert!(matches!(
+                v.page_turn_hold.as_ref().map(|h| &h.kind),
+                Some(HoldKind::Turn(false))
+            ));
+            let closed = v.closed_tab_record(cx).unwrap();
+            let cp = v.checkpoint_tab("vm-1", "pane-1", cx);
+            let seed = v.snapshot(cx).unwrap();
+            v.remember(cx);
+            (closed, cp, seed)
         });
         cx.run_until_parked();
         let layout_kept = cx.update(|_, cx| kept_view(&path, cx)).unwrap();
@@ -7106,25 +7019,21 @@ pub(super) mod tests {
 
         // 1. Pending zoom (FitWidth -> Manual(3.0)) followed by a Save reopen (Ok(None)):
         //    both the reopened document and a split keep the requested place.
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.continuous = true;
-                v.view_mode = ViewMode::Single;
-                v.rotation = 0;
-                v.zoom = Zoom::FitWidth;
-                v.jump(2);
-                let rect = v.geometry.as_ref().unwrap().page_rects[1];
-                v.scroll.top = rect.top + rect.height * 0.25;
-                cx.notify();
-            });
+        viewer.update(cx, |v, cx| {
+            v.continuous = true;
+            v.view_mode = ViewMode::Single;
+            v.rotation = 0;
+            v.zoom = Zoom::FitWidth;
+            v.jump(2);
+            let rect = v.geometry.as_ref().unwrap().page_rects[1];
+            v.scroll.top = rect.top + rect.height * 0.25;
+            cx.notify();
         });
         settle(cx, &mut generation);
 
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.zoom_to(Zoom::Manual(3.0), (420.0, 260.0));
-                cx.notify();
-            });
+        viewer.update(cx, |v, cx| {
+            v.zoom_to(Zoom::Manual(3.0), (420.0, 260.0));
+            cx.notify();
         });
         draw(cx);
         let (wanted_zoom_scroll, wanted_zoom_anchor, split_during_zoom) = cx.read(|cx| {
@@ -7144,10 +7053,8 @@ pub(super) mod tests {
         );
 
         let cur_gen = cx.read(|cx| viewer.read(cx).shown_generation());
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.reopen(path.clone(), None, cur_gen, Ok(None), cx);
-            });
+        viewer.update(cx, |v, cx| {
+            v.reopen(path.clone(), None, cur_gen, Ok(None), cx);
         });
         cx.run_until_parked();
         draw(cx);
@@ -7178,25 +7085,21 @@ pub(super) mod tests {
         // 2. Pending same-page jump (HoldKind::Turn(true)) followed by a Save reopen and then
         //    a page-move reopen through SharedDocument::commit_moved -> shared_changed -> reopen.
         settle(cx, &mut generation);
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.zoom = Zoom::Manual(3.0);
-                v.jump(2);
-                let rect = v.geometry.as_ref().unwrap().page_rects[1];
-                v.scroll.top = rect.top + rect.height * 0.10;
-                cx.notify();
-            });
+        viewer.update(cx, |v, cx| {
+            v.zoom = Zoom::Manual(3.0);
+            v.jump(2);
+            let rect = v.geometry.as_ref().unwrap().page_rects[1];
+            v.scroll.top = rect.top + rect.height * 0.10;
+            cx.notify();
         });
         settle(cx, &mut generation);
         let jump_displayed = cx.read(|cx| viewer.read(cx).live_anchor());
         assert!(jump_displayed.page_y_fraction < 0.25);
 
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                let target = v.destination_anchor(2, 0.2, 0.85);
-                v.explicit_anchor(target, None, cx);
-                cx.notify();
-            });
+        viewer.update(cx, |v, cx| {
+            let target = v.destination_anchor(2, 0.2, 0.85);
+            v.explicit_anchor(target, None, cx);
+            cx.notify();
         });
         draw(cx);
         let (wanted_jump_scroll, wanted_jump_anchor, split_during_jump) = cx.read(|cx| {
@@ -7218,10 +7121,8 @@ pub(super) mod tests {
         );
 
         let cur_gen = cx.read(|cx| viewer.read(cx).shown_generation());
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.reopen(path.clone(), None, cur_gen, Ok(None), cx);
-            });
+        viewer.update(cx, |v, cx| {
+            v.reopen(path.clone(), None, cur_gen, Ok(None), cx);
         });
         cx.run_until_parked();
         draw(cx);
@@ -7248,21 +7149,17 @@ pub(super) mod tests {
         // Also test a real SharedDocument page-op reopen while a same-page jump hold is active:
         // move page 1 to the end so old page 3 becomes page 2, keeping the wanted y~0.85 jump target.
         settle(cx, &mut generation);
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.jump(3);
-                let rect = v.geometry.as_ref().unwrap().page_rects[2];
-                v.scroll.top = rect.top + rect.height * 0.10;
-                cx.notify();
-            });
+        viewer.update(cx, |v, cx| {
+            v.jump(3);
+            let rect = v.geometry.as_ref().unwrap().page_rects[2];
+            v.scroll.top = rect.top + rect.height * 0.10;
+            cx.notify();
         });
         settle(cx, &mut generation);
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                let target = v.destination_anchor(3, 0.2, 0.85);
-                v.explicit_anchor(target, None, cx);
-                cx.notify();
-            });
+        viewer.update(cx, |v, cx| {
+            let target = v.destination_anchor(3, 0.2, 0.85);
+            v.explicit_anchor(target, None, cx);
+            cx.notify();
         });
         draw(cx);
         let wanted_moved_anchor = cx.read(|cx| {
@@ -7602,11 +7499,9 @@ pub(super) mod tests {
                 cx.new(|cx| test_tab("right", shared.clone(), &grant, window, cx))
             })
         });
-        cx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                doc.set_pages(Arc::from([PAGE]));
-                doc.import(cx);
-            })
+        shared.update(cx, |doc, cx| {
+            doc.set_pages(Arc::from([PAGE]));
+            doc.import(cx);
         });
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while std::time::Instant::now() < deadline
@@ -7769,12 +7664,10 @@ pub(super) mod tests {
             viewer
         });
         cx.update(|_, cx| shared.update(cx, |doc, _| doc.set_pages(Arc::from([PAGE]))));
-        let ticket = cx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                doc.begin_save(SaveIntent::Save, &revision, Arc::from([PAGE]), cx)
-                    .unwrap()
-                    .unwrap()
-            })
+        let ticket = shared.update(cx, |doc, cx| {
+            doc.begin_save(SaveIntent::Save, &revision, Arc::from([PAGE]), cx)
+                .unwrap()
+                .unwrap()
         });
         let done = ticket.run();
         let gate = cx.update(|_, cx| cx.global::<session::Session>().readers.push_open_gate());
@@ -7873,41 +7766,35 @@ pub(super) mod tests {
             for (count, _) in &paints {
                 count.set(0);
             }
-            cx.update(|_, cx| {
-                shared.update(cx, |doc, cx| {
-                    doc.deliver_draft_receipt_for_test(proven, result, projection, cx);
-                })
+            shared.update(cx, |doc, cx| {
+                doc.deliver_draft_receipt_for_test(proven, result, projection, cx);
             });
             assert_eq!(cx.read(counts), before);
             for (count, _) in &paints {
                 assert_eq!(count.get() != 0, refresh);
             }
         };
-        cx.update(|_, cx| {
-            panes[0].update(cx, |view, _| {
-                view.tab.lost_work = Some(LostWork {
-                    directory: "old".into(),
-                    source_ref: None,
-                });
-            })
+        panes[0].update(cx, |view, _| {
+            view.tab.lost_work = Some(LostWork {
+                directory: "old".into(),
+                source_ref: None,
+            });
         });
         let stored = || Ok(Some("current".to_owned()));
         receipt(cx, false, stored(), None, true);
         assert!(cx.read(|cx| panes[0].read(cx).tab.lost_work.is_none()));
 
         for undo in [false, true] {
-            cx.update(|_, cx| {
-                shared.update(cx, |doc, cx| {
-                    let mut edits = doc.edits.clone().unwrap();
-                    if undo {
-                        assert!(edits.undo());
-                    } else {
-                        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-                        note.text = "Review".into();
-                        edits.accept_sticky(note).unwrap();
-                    }
-                    assert!(doc.set_edits("tab-a", edits, cx));
-                })
+            shared.update(cx, |doc, cx| {
+                let mut edits = doc.edits.clone().unwrap();
+                if undo {
+                    assert!(edits.undo());
+                } else {
+                    let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                    note.text = "Review".into();
+                    edits.accept_sticky(note).unwrap();
+                }
+                assert!(doc.set_edits("tab-a", edits, cx));
             });
             receipt(cx, false, stored(), None, false);
             for pane in &panes {
@@ -7927,12 +7814,10 @@ pub(super) mod tests {
         }
 
         let before = cx.read(counts);
-        cx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                let mut projection = doc.edits.as_ref().unwrap().projection();
-                projection.destination = dir.join("moved.pdf");
-                doc.deliver_draft_receipt_for_test(false, stored(), Some(projection), cx);
-            })
+        shared.update(cx, |doc, cx| {
+            let mut projection = doc.edits.as_ref().unwrap().projection();
+            projection.destination = dir.join("moved.pdf");
+            doc.deliver_draft_receipt_for_test(false, stored(), Some(projection), cx);
         });
         assert_eq!(cx.read(counts), before.map(|n| n + 1));
         let _ = fs::remove_dir_all(dir);
@@ -7980,12 +7865,10 @@ pub(super) mod tests {
         });
 
         // 2. A refused stroke during Rechecking does NOT stay visible and shows the restarting notice.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                assert!(viewer.stroke_from(at));
-                viewer.stroke_to(at + gpui::point(px(30.), px(45.)));
-                viewer.stroke_end(cx);
-            });
+        view.update(cx, |viewer, cx| {
+            assert!(viewer.stroke_from(at));
+            viewer.stroke_to(at + gpui::point(px(30.), px(45.)));
+            viewer.stroke_end(cx);
         });
         cx.read(|cx| {
             let viewer = view.read(cx);

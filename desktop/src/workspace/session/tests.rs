@@ -3773,19 +3773,14 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
     };
 
     // 1. Running OCR refuses even on a dirty tab without showing ConfirmClose.
-    cx.update(|cx| {
-        shared.update(cx, |doc, _| {
-            doc.ocr.status =
-                crate::ocr::session::Status::Running(crate::ocr::run::Phase::Preparing);
-        });
+    shared.update(cx, |doc, _| {
+        doc.ocr.status = crate::ocr::session::Status::Running(crate::ocr::run::Phase::Preparing);
     });
     assert_refused("running OCR", cx);
     assert!(cx.read(unsaved));
     assert_eq!(cx.read(restart_hold_key), "updates.restartHeldDescription");
-    cx.update(|cx| {
-        shared.update(cx, |doc, _| {
-            doc.ocr.status = crate::ocr::session::Status::Idle;
-        });
+    shared.update(cx, |doc, _| {
+        doc.ocr.status = crate::ocr::session::Status::Idle;
     });
     assert!(cx.read(can_restart));
 
@@ -4246,13 +4241,11 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
     view.run_until_parked();
     // Leaving B shared its text with the document. A note can still be unfinished there: the
     // engine may refuse it.
-    view.update(|_, cx| {
-        viewer_b.update(cx, |viewer, cx| {
-            assert!(!viewer.has_unsaved_note(cx), "leaving B shared its note");
-            let mut note = viewer.note_draft(cx).unwrap();
-            note.text = "keep this uncommitted line".into();
-            viewer.restore_note_for_test(note, cx);
-        });
+    viewer_b.update(&mut view, |viewer, cx| {
+        assert!(!viewer.has_unsaved_note(cx), "leaving B shared its note");
+        let mut note = viewer.note_draft(cx).unwrap();
+        note.text = "keep this uncommitted line".into();
+        viewer.restore_note_for_test(note, cx);
     });
     assert_eq!(panes(handle, &mut view).len(), 2);
     assert_eq!(
@@ -5455,10 +5448,8 @@ fn opening_a_replacement_uses_a_new_document(cx: &mut gpui::TestAppContext) {
     let viewer = handle
         .update(&mut view, |w, _, _| w.active_viewer().unwrap().clone())
         .unwrap();
-    view.update(|_, cx| {
-        viewer.update(cx, |v, _| {
-            v.set_view_for_test(1, crate::viewport::Zoom::Manual(1.5))
-        });
+    viewer.update(&mut view, |v, _| {
+        v.set_view_for_test(1, crate::viewport::Zoom::Manual(1.5))
     });
     view.update(|window, cx| window.draw(cx).clear(cx));
     view.update(|window, cx| {
@@ -5616,11 +5607,9 @@ fn reopen_proof_cold_split_keeps_its_owner_on_a_weak_clock(cx: &mut gpui::TestAp
         );
         tabs[0].3.clone()
     });
-    view.update(|_, cx| {
-        viewer.update(cx, |v, cx| {
-            assert!(v.release_cold(cx));
-            assert!(v.resume_if_cold(cx));
-        })
+    viewer.update(&mut view, |v, cx| {
+        assert!(v.release_cold(cx));
+        assert!(v.resume_if_cold(cx));
     });
     view.run_until_parked();
     view.read(|cx| {
@@ -5768,12 +5757,10 @@ fn reopen_sampled_file_reloads_when_bytes_between_samples_change(cx: &mut gpui::
         witness::read_approved(&path, |file, _| crate::pilot_edit::sample_file(file))
             .unwrap()
             .unwrap();
-    view.update(|_, cx| {
-        owner.update(cx, |doc, _| {
-            let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
-            edits.remember_sample(0);
-            doc.edits = Some(edits);
-        });
+    owner.update(&mut view, |doc, _| {
+        let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+        edits.remember_sample(0);
+        doc.edits = Some(edits);
     });
 
     // Modify one byte between sampled blocks, restore mtime so fact matches while ctime moves.
@@ -6011,10 +5998,8 @@ fn present_extracted(
     let viewer = handle
         .update(view, |w, _, _| w.active_viewer().unwrap().clone())
         .unwrap();
-    view.update(|_, cx| {
-        viewer.update(cx, |viewer, cx| {
-            viewer.pages_extracted_for_test(written, cx)
-        });
+    viewer.update(view, |viewer, cx| {
+        viewer.pages_extracted_for_test(written, cx)
     });
     // The probe runs on its own thread.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -6642,15 +6627,13 @@ fn opening_in_a_new_tab_keeps_the_view_it_came_from(cx: &mut gpui::TestAppContex
         .update(&mut view, |w, _, _| w.agent_tabs().1[1].0.clone())
         .unwrap();
     // A second view of this document.
-    view.update(|_, cx| {
-        viewer.update(cx, |viewer, cx| {
-            let seed = viewer.linked_seed(cx).unwrap();
-            cx.emit(crate::viewport::TabEvent::OpenView {
-                document: seed.shared,
-                path: None,
-                view: Box::new(seed.view.unwrap()),
-            });
-        })
+    viewer.update(&mut view, |viewer, cx| {
+        let seed = viewer.linked_seed(cx).unwrap();
+        cx.emit(crate::viewport::TabEvent::OpenView {
+            document: seed.shared,
+            path: None,
+            view: Box::new(seed.view.unwrap()),
+        });
     });
     view.run_until_parked();
     // A document asked into a new tab leaves an empty tab in front as it is, whether it opens
@@ -6926,11 +6909,9 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
     use crate::ocr::{run::Phase, session::Status};
     let (_, mut view) = first_window(cx);
     let read_text = |status, cx: &mut gpui::VisualTestContext| {
-        cx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                doc.ocr.status = status;
-                cx.notify();
-            });
+        shared.update(cx, |doc, cx| {
+            doc.ocr.status = status;
+            cx.notify();
         });
         cx.run_until_parked();
     };
@@ -6989,13 +6970,11 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
     assert!(cx.read(|cx| shared.read(cx).dirty()));
 
     // 2. Retry Quit with a controlled successful publish: quit finishes and closes the workspace.
-    cx.update(|cx| {
-        shared.update(cx, |doc, _| {
-            doc.edits
-                .as_mut()
-                .expect("whiteboard edits")
-                .set_fake_publish_for_test();
-        });
+    shared.update(cx, |doc, _| {
+        doc.edits
+            .as_mut()
+            .expect("whiteboard edits")
+            .set_fake_publish_for_test();
     });
     cx.update(quit);
     assert_eq!(
@@ -7089,11 +7068,9 @@ fn hidden_tab_does_not_report_stall_when_settings_opens_or_tab_is_backgrounded(
     // 2. Even if a hidden tab IS unrested (e.g. switched away before rest or
     //    `release_if_hidden` cleared `rested`), it must never report a stall
     //    after >4 seconds in the background.
-    view.update(|_, cx| {
-        pdf_viewer.update(cx, |v, _| {
-            v.set_rested_for_test(false);
-            v.backdate_last_input_for_test(std::time::Duration::from_secs(6));
-        });
+    pdf_viewer.update(&mut view, |v, _| {
+        v.set_rested_for_test(false);
+        v.backdate_last_input_for_test(std::time::Duration::from_secs(6));
     });
     let hidden_stall = view.read(|cx| {
         pdf_viewer
@@ -7128,10 +7105,8 @@ fn hidden_tab_does_not_report_stall_when_settings_opens_or_tab_is_backgrounded(
         !immediate_stall,
         "returning from a hidden tab must start a fresh stall window instead of stalling immediately"
     );
-    view.update(|_, cx| {
-        pdf_viewer.update(cx, |v, _| {
-            v.backdate_last_input_for_test(std::time::Duration::from_secs(6));
-        });
+    pdf_viewer.update(&mut view, |v, _| {
+        v.backdate_last_input_for_test(std::time::Duration::from_secs(6));
     });
     let visible_stall = view.read(|cx| {
         pdf_viewer
@@ -8434,10 +8409,8 @@ fn confirm_close_window_save_discard_and_composing_error_toast(cx: &mut gpui::Te
     );
 
     // 3. A commit error while composing still surfaces as a visible error toast.
-    cx.update(|cx| {
-        err_viewer.update(cx, |v, _| {
-            v.set_editor_feedback_for_test("Could not save note");
-        });
+    err_viewer.update(cx, |v, _| {
+        v.set_editor_feedback_for_test("Could not save note");
     });
     let composing_toast = cx.read(|cx| {
         err_viewer
@@ -8949,23 +8922,21 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
     // and settling the shared edits clears unsaved state on both views at once.
     let revision = crate::engine::file_revision(&pdf).unwrap();
     let pages: std::sync::Arc<[crate::layout::PageBox]> = std::sync::Arc::from([PAGE]);
-    cx.update(|cx| {
-        shared.update(cx, |doc, cx| {
-            let mut clean = doc.edits.as_ref().unwrap().clone();
-            clean.undo();
-            let first = doc.begin_save(document::SaveIntent::Save, &revision, pages.clone(), cx);
-            assert!(
-                matches!(first, Some(Ok(_))),
-                "first Save on shared document starts"
-            );
-            assert!(
-                doc.begin_save(document::SaveIntent::Save, &revision, pages.clone(), cx)
-                    .is_none(),
-                "second view cannot start a concurrent Save on the same SharedDocument"
-            );
-            assert!(!clean.dirty());
-            doc.set_edits("tab-1", clean, cx);
-        });
+    shared.update(cx, |doc, cx| {
+        let mut clean = doc.edits.as_ref().unwrap().clone();
+        clean.undo();
+        let first = doc.begin_save(document::SaveIntent::Save, &revision, pages.clone(), cx);
+        assert!(
+            matches!(first, Some(Ok(_))),
+            "first Save on shared document starts"
+        );
+        assert!(
+            doc.begin_save(document::SaveIntent::Save, &revision, pages.clone(), cx)
+                .is_none(),
+            "second view cannot start a concurrent Save on the same SharedDocument"
+        );
+        assert!(!clean.dirty());
+        doc.set_edits("tab-1", clean, cx);
     });
     cx.run_until_parked();
     cx.read(|cx| {
@@ -9459,14 +9430,12 @@ fn reopen_proof_uses_the_published_bytes_after_save(cx: &mut gpui::TestAppContex
     let root = crate::store::testing::scratch("reopen-published");
     let (handle, saved) = saved_as(&root, cx);
     let path = root.join("b.pdf");
-    cx.update(|cx| {
-        saved.update(cx, |doc, _| {
-            let mut note =
-                crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-            note.text = "Added after Save".into();
-            doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
-            assert!(doc.dirty());
-        })
+    saved.update(cx, |doc, _| {
+        let mut note =
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        note.text = "Added after Save".into();
+        doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
+        assert!(doc.dirty());
     });
     // Force the same ambiguous comparison as an immediate Open on a coarse clock.
     std::fs::File::options()
@@ -9842,14 +9811,12 @@ fn w45_update_restart_holds_on_edit_or_draft_during_reopen_wait(cx: &mut gpui::T
     assert_eq!(ready_a.get(), None);
 
     // Apply a new edit while the reopen wait is in flight.
-    cx.update(|cx| {
-        shared_a.update(cx, |doc, cx| {
-            let mut note =
-                crate::pilot_edit::NoteDraft::sticky(0, PAGE, [90., 220.], "#38bdf8").unwrap();
-            note.text = "New edit during wait".into();
-            doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
-            cx.notify();
-        });
+    shared_a.update(cx, |doc, cx| {
+        let mut note =
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [90., 220.], "#38bdf8").unwrap();
+        note.text = "New edit during wait".into();
+        doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
+        cx.notify();
     });
     gate_a.send(Ok(())).unwrap();
     cx.run_until_parked();
@@ -9876,13 +9843,11 @@ fn w45_update_restart_holds_on_edit_or_draft_during_reopen_wait(cx: &mut gpui::T
     cx.run_until_parked();
     assert_eq!(ready_b.get(), None);
 
-    cx.update(|cx| {
-        viewer_a.update(cx, |viewer, cx| {
-            let mut draft =
-                crate::pilot_edit::NoteDraft::sticky(0, PAGE, [120., 260.], "#ffd400").unwrap();
-            draft.text = "Half-typed draft during wait".into();
-            viewer.restore_note_for_test(draft, cx);
-        });
+    viewer_a.update(cx, |viewer, cx| {
+        let mut draft =
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [120., 260.], "#ffd400").unwrap();
+        draft.text = "Half-typed draft during wait".into();
+        viewer.restore_note_for_test(draft, cx);
     });
     gate_b.send(Ok(())).unwrap();
     cx.run_until_parked();
@@ -11792,10 +11757,8 @@ fn shared_chrome_skips_unchanged_scroll_and_updates_on_visible_state_changes(
 
     // 5. Free Memory clears rebuildable caches (including toolbar label widths) cleanly,
     //    and a subsequent mode change repaints the toolbar without needing a status bar repaint.
-    view.update(|_, cx| {
-        viewer.update(cx, |v, cx| {
-            let _ = v.free_rebuildable_caches(cx);
-        });
+    viewer.update(&mut view, |v, cx| {
+        let _ = v.free_rebuildable_caches(cx);
     });
     view.update(|window, cx| window.draw(cx).clear(cx));
     let (tb6, sb6) = chrome(&mut view);
@@ -12160,15 +12123,13 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
 
     // 3. Unsaved mark + Undo / Redo: both toolbar and status bar update on edit, undo, redo.
     let (tb4, sb4) = chrome(&mut view);
-    view.update(|_, cx| {
-        shared_a.update(cx, |doc, cx| {
-            doc.edits
-                .as_mut()
-                .unwrap()
-                .highlight(0, PAGE, &[[50., 700., 200., 700., 50., 680., 200., 680.]])
-                .unwrap();
-            cx.notify();
-        });
+    shared_a.update(&mut view, |doc, cx| {
+        doc.edits
+            .as_mut()
+            .unwrap()
+            .highlight(0, PAGE, &[[50., 700., 200., 700., 50., 680., 200., 680.]])
+            .unwrap();
+        cx.notify();
     });
     settle_and_draw(&mut view);
     let (tb5, sb5) = chrome(&mut view);
@@ -12573,10 +12534,8 @@ fn r17_1_clicking_toolbar_keeps_active_pane_and_text_selection(cx: &mut gpui::Te
     let root = crate::store::testing::scratch("r17-1-toolbar-selection");
     let (handle, mut view, (_, tab_a, viewer_a), (_, _, viewer_b)) = two_pane_pdf_split(&root, cx);
 
-    view.update(|_, cx| {
-        viewer_a.update(cx, |v, cx| {
-            v.mount_selectable_text_for_test(cx);
-        });
+    viewer_a.update(&mut view, |v, cx| {
+        v.mount_selectable_text_for_test(cx);
     });
     view.update(|window, cx| window.draw(cx).clear(cx));
     let selected_before = view.read(|cx| viewer_a.read(cx).selected_text_for_test());
@@ -13003,15 +12962,13 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
     // until the last is gone, and then the focus returns to the document.
     view.update(|window, _| window.activate_window());
     let toasts = view.read(|cx| handle.read(cx).unwrap().toasts());
-    view.update(|_, cx| {
-        toasts.update(cx, |host, cx| {
-            for id in ["one", "two"] {
-                host.push(
-                    crate::ui::ToastItem::new(id, crate::ui::ToastTone::Info, id),
-                    cx,
-                );
-            }
-        });
+    toasts.update(&mut view, |host, cx| {
+        for id in ["one", "two"] {
+            host.push(
+                crate::ui::ToastItem::new(id, crate::ui::ToastTone::Info, id),
+                cx,
+            );
+        }
     });
     let draw = |view: &mut gpui::VisualTestContext| {
         for _ in 0..3 {
@@ -13525,10 +13482,8 @@ fn reopen_closed_tab_restores_page_and_zoom_skips_missing_files_and_updates_menu
             (tabs[1].0.clone(), tabs[2].0.clone(), tabs[1].3.clone())
         })
         .unwrap();
-    view.update(|_, cx| {
-        beta_viewer.update(cx, |v, _| {
-            v.set_view_for_test(3, crate::viewport::Zoom::Manual(1.5));
-        });
+    beta_viewer.update(&mut view, |v, _| {
+        v.set_view_for_test(3, crate::viewport::Zoom::Manual(1.5));
     });
 
     handle
@@ -14610,19 +14565,15 @@ fn quit_is_blocked_during_text_review_apply_ocr_adoption_and_page_operations(
     cx.update(|cx| shared.update(cx, |doc, _| doc.edits.as_mut().unwrap().set_paging(false)));
 
     // 3. OCR adoption (`ocr.applying()`) blocks Quit.
-    cx.update(|cx| {
-        shared.update(cx, |doc, _| {
-            doc.ocr.status = crate::ocr::session::Status::Applying;
-        });
+    shared.update(cx, |doc, _| {
+        doc.ocr.status = crate::ocr::session::Status::Applying;
     });
     cx.update(quit);
     cx.run_until_parked();
     assert_eq!(cx.read(workspaces).len(), 1, "OCR adoption must block Quit");
     assert!(!cx.read(is_quitting));
-    cx.update(|cx| {
-        shared.update(cx, |doc, _| {
-            doc.ocr.status = crate::ocr::session::Status::Idle;
-        });
+    shared.update(cx, |doc, _| {
+        doc.ocr.status = crate::ocr::session::Status::Idle;
     });
 
     // 4. Positive control: once idle, Quit closes the window cleanly.
@@ -14692,11 +14643,9 @@ fn local_ocr_adoption_finishes_behind_three_held_folder_calls_and_allows_quit(
             Default::default(),
         ));
     });
-    cx.update(|cx| {
-        shared.update(cx, |doc, cx| {
-            doc.start_ocr(crate::ocr::chooser::Pages::All { count: 1 }, cx)
-                .unwrap();
-        });
+    shared.update(cx, |doc, cx| {
+        doc.start_ocr(crate::ocr::chooser::Pages::All { count: 1 }, cx)
+            .unwrap();
     });
     for _ in 0..400 {
         cx.run_until_parked();
@@ -14806,11 +14755,9 @@ fn local_text_review_apply_and_queued_cancel_behind_three_held_folder_calls(
         guard.hold(folder.join(format!("{n}.pdf")));
     }
 
-    let _rx = cx.update(|cx| {
-        local_shared.update(cx, |doc, cx| {
-            doc.apply_correction(review_page.clone(), serde_json::json!({}), cx)
-                .unwrap()
-        })
+    let _rx = local_shared.update(cx, |doc, cx| {
+        doc.apply_correction(review_page.clone(), serde_json::json!({}), cx)
+            .unwrap()
     });
     for _ in 0..400 {
         cx.run_until_parked();
@@ -14899,11 +14846,9 @@ fn queued_folder_text_review_apply_cancels_on_quit_without_losing_draft(
         guard.hold(folder.join(format!("{n}.pdf")));
     }
 
-    let _apply = cx.update(|cx| {
-        disk_shared.update(cx, |doc, cx| {
-            doc.apply_correction(review_page.clone(), serde_json::json!({}), cx)
-                .unwrap()
-        })
+    let _apply = disk_shared.update(cx, |doc, cx| {
+        doc.apply_correction(review_page.clone(), serde_json::json!({}), cx)
+            .unwrap()
     });
     assert!(cx.read(|cx| disk_shared.read(cx).correcting));
     assert_eq!(guard.waiting_count(), 1);
@@ -14997,21 +14942,19 @@ fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_fol
         guard.hold(folder.join(format!("{n}.pdf")));
     }
 
-    let op_task = cx.update(|cx| {
-        shared.update(cx, |doc, cx| {
-            let generation = doc.generation;
-            doc.run_pages(
-                crate::pilot_edit::PageOp::Rotate {
-                    pages: vec![0],
-                    angle: 90,
-                },
-                [PAGE, PAGE].into(),
-                generation,
-                false,
-                cx,
-            )
-            .unwrap()
-        })
+    let op_task = shared.update(cx, |doc, cx| {
+        let generation = doc.generation;
+        doc.run_pages(
+            crate::pilot_edit::PageOp::Rotate {
+                pages: vec![0],
+                angle: 90,
+            },
+            [PAGE, PAGE].into(),
+            generation,
+            false,
+            cx,
+        )
+        .unwrap()
     });
     assert!(cx.read(|cx| shared.read(cx).paging()));
     assert_eq!(guard.waiting_count(), 1);
@@ -15069,20 +15012,18 @@ fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_fol
         guard2.hold(folder2.join(format!("{n}.pdf")));
     }
 
-    let step_task = cx.update(|cx| {
-        shared2.update(cx, |doc, cx| {
-            let ticket = match doc
-                .edits
-                .as_mut()
-                .unwrap()
-                .begin_step(crate::history::ledger::Direction::Undo, false)
-                .unwrap()
-            {
-                crate::pilot_edit::Step::File(ticket) => *ticket,
-                crate::pilot_edit::Step::Done(_) => panic!("expected file Undo step"),
-            };
-            doc.run_step(ticket, None, cx).unwrap()
-        })
+    let step_task = shared2.update(cx, |doc, cx| {
+        let ticket = match doc
+            .edits
+            .as_mut()
+            .unwrap()
+            .begin_step(crate::history::ledger::Direction::Undo, false)
+            .unwrap()
+        {
+            crate::pilot_edit::Step::File(ticket) => *ticket,
+            crate::pilot_edit::Step::Done(_) => panic!("expected file Undo step"),
+        };
+        doc.run_step(ticket, None, cx).unwrap()
     });
     assert!(cx.read(|cx| shared2.read(cx).paging()));
     assert_eq!(guard2.waiting_count(), 1);
@@ -15149,14 +15090,12 @@ fn keep_copy_deduplicates_while_waiting_behind_three_held_folder_calls(
     // must persist its new draft, yet at most one keep_copy may wait in the folder lane.
     for round in 1..=3u64 {
         let expected = format!("draft {round}");
-        let mut flushed = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                let mut note =
-                    crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-                note.text = expected.clone();
-                doc.set_note("tab-1", Some(note), cx);
-                doc.flush_drafts(cx)
-            })
+        let mut flushed = shared.update(cx, |doc, cx| {
+            let mut note =
+                crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+            note.text = expected.clone();
+            doc.set_note("tab-1", Some(note), cx);
+            doc.flush_drafts(cx)
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let stored = loop {
@@ -15996,20 +15935,18 @@ fn combined_suggestion_never_matches_a_disk_grant_and_save_as_establishes_the_de
         assert!(!shared.read(cx).shows(&outside_grant));
         shared
     });
-    let ticket = cx.update(|cx| {
-        shared.update(cx, |doc, cx| {
-            doc.begin_save(
-                document::SaveIntent::SaveAs {
-                    path: target.clone(),
-                    fact: None,
-                },
-                "",
-                std::sync::Arc::from([]),
-                cx,
-            )
-            .unwrap()
-            .unwrap()
-        })
+    let ticket = shared.update(cx, |doc, cx| {
+        doc.begin_save(
+            document::SaveIntent::SaveAs {
+                path: target.clone(),
+                fact: None,
+            },
+            "",
+            std::sync::Arc::from([]),
+            cx,
+        )
+        .unwrap()
+        .unwrap()
     });
     let done = ticket.run();
     cx.update(|cx| {
@@ -16108,12 +16045,10 @@ fn a_recovered_incomplete_copy_says_so_and_never_replaces_its_file(cx: &mut gpui
             "incomplete-original",
         ),
     ] {
-        let ticket = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                doc.begin_save(intent, "", std::sync::Arc::from([]), cx)
-                    .unwrap()
-                    .unwrap()
-            })
+        let ticket = shared.update(cx, |doc, cx| {
+            doc.begin_save(intent, "", std::sync::Arc::from([]), cx)
+                .unwrap()
+                .unwrap()
         });
         let done = ticket.run();
         cx.update(|cx| {
@@ -16438,16 +16373,14 @@ fn moved_file_draft_settlement_releases_the_old_disk_name(cx: &mut gpui::TestApp
     });
     assert!(cx.read(|cx| shared.read(cx).published_path().is_some()));
     std::fs::rename(&path, root.path().join("Moved.pdf")).unwrap();
-    let receipt = cx.update(|cx| {
-        shared.update(cx, |doc, cx| {
-            let mut edits = doc.edits.clone().unwrap();
-            let mut note =
-                crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
-            note.text = "Keep this note".into();
-            edits.accept_sticky(note).unwrap();
-            doc.set_edits("tab", edits, cx);
-            doc.flush_drafts(cx)
-        })
+    let receipt = shared.update(cx, |doc, cx| {
+        let mut edits = doc.edits.clone().unwrap();
+        let mut note =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        note.text = "Keep this note".into();
+        edits.accept_sticky(note).unwrap();
+        doc.set_edits("tab", edits, cx);
+        doc.flush_drafts(cx)
     });
     cx.run_until_parked();
     assert!(futures::executor::block_on(receipt).unwrap());
@@ -19960,13 +19893,11 @@ fn assistant_pending_and_queued_sends_follow_moved_tab_and_refuse_closed_tab(
 
     // Change the document's page order before moving the tab: content revision advances,
     // but PendingSend and queued steers must keep the content guard captured at submission.
-    cx.update(|cx| {
-        shared1.update(cx, |doc, _| {
-            doc.edits.as_mut().unwrap().apply_pages_for_test(
-                crate::history::pages::PageMap::reorder(&[1, 0]).unwrap(),
-                Vec::new(),
-            );
-        });
+    shared1.update(cx, |doc, _| {
+        doc.edits.as_mut().unwrap().apply_pages_for_test(
+            crate::history::pages::PageMap::reorder(&[1, 0]).unwrap(),
+            Vec::new(),
+        );
     });
 
     // Move tabs[1] to a new Window 2, then close Window 1 so win1_id is dead.

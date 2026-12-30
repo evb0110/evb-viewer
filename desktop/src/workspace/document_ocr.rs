@@ -741,15 +741,13 @@ mod tests {
             cx.new(|cx| SharedDocument::new(pdf, "rev".into(), None, cx))
         });
 
-        cx.update(|cx| {
-            document.update(cx, |doc, cx| {
-                doc.correcting = true;
-                assert_eq!(
-                    doc.start_ocr(Pages::All { count: 1 }, cx).err(),
-                    Some("errors.ocr.disabled"),
-                    "OCR must not start while a text-review Apply is writing (PR-P06)"
-                );
-            });
+        document.update(cx, |doc, cx| {
+            doc.correcting = true;
+            assert_eq!(
+                doc.start_ocr(Pages::All { count: 1 }, cx).err(),
+                Some("errors.ocr.disabled"),
+                "OCR must not start while a text-review Apply is writing (PR-P06)"
+            );
         });
     }
 
@@ -803,29 +801,27 @@ mod tests {
             cx.new(|cx| SharedDocument::new(pdf, "rev".into(), None, cx))
         });
 
-        cx.update(|cx| {
-            document.update(cx, |doc, _| {
-                let mut draft = review::Draft::new(&p1);
-                draft.edit(0, "Edited scan".into(), review::Choice::Auto);
-                doc.review.put(&p1, draft);
+        document.update(cx, |doc, _| {
+            let mut draft = review::Draft::new(&p1);
+            draft.edit(0, "Edited scan".into(), review::Choice::Auto);
+            doc.review.put(&p1, draft);
 
-                let swap = PageMap::reorder(&[1, 0]).unwrap();
-                doc.moved(Some(Arc::new(swap)), Some(10));
-                assert!(doc.review.correction(&p1).is_none());
-                assert!(doc.review.correction(&p2).is_some());
+            let swap = PageMap::reorder(&[1, 0]).unwrap();
+            doc.moved(Some(Arc::new(swap)), Some(10));
+            assert!(doc.review.correction(&p1).is_none());
+            assert!(doc.review.correction(&p2).is_some());
 
-                let delete_p2 = PageMap::delete(2, &[1]).unwrap();
-                doc.moved(Some(Arc::new(delete_p2.clone())), Some(11));
-                assert!(doc.review.correction(&p1).is_none());
-                assert!(doc.review.correction(&p2).is_none());
+            let delete_p2 = PageMap::delete(2, &[1]).unwrap();
+            doc.moved(Some(Arc::new(delete_p2.clone())), Some(11));
+            assert!(doc.review.correction(&p1).is_none());
+            assert!(doc.review.correction(&p2).is_none());
 
-                doc.moved(Some(Arc::new(delete_p2.invert())), Some(11));
-                assert!(doc.review.correction(&p2).is_some());
+            doc.moved(Some(Arc::new(delete_p2.invert())), Some(11));
+            assert!(doc.review.correction(&p2).is_some());
 
-                doc.moved(None, None);
-                assert!(doc.review.correction(&p2).is_none());
-                assert_eq!(doc.review.retained_unmapped_count(), 1);
-            });
+            doc.moved(None, None);
+            assert!(doc.review.correction(&p2).is_none());
+            assert_eq!(doc.review.retained_unmapped_count(), 1);
         });
     }
 
@@ -902,50 +898,48 @@ mod tests {
                 .expect("adopt ocr")
         });
 
-        cx.update(|cx| {
-            document.update(cx, |doc, cx| {
-                let mut d1 = review::Draft::new(&p1);
-                d1.edit(0, "Page one edited".into(), review::Choice::Auto);
-                doc.review.put(&p1, d1);
+        document.update(cx, |doc, cx| {
+            let mut d1 = review::Draft::new(&p1);
+            d1.edit(0, "Page one edited".into(), review::Choice::Auto);
+            doc.review.put(&p1, d1);
 
-                let mut d2 = review::Draft::new(&p2);
-                d2.edit(0, "Page two edited".into(), review::Choice::Auto);
-                doc.review.put(&p2, d2);
+            let mut d2 = review::Draft::new(&p2);
+            d2.edit(0, "Page two edited".into(), review::Choice::Auto);
+            doc.review.put(&p2, d2);
 
-                let mut d3 = review::Draft::new(&p3_ocr);
-                d3.edit(0, "Page three edited".into(), review::Choice::Auto);
-                doc.review.put(&p3_ocr, d3);
+            let mut d3 = review::Draft::new(&p3_ocr);
+            d3.edit(0, "Page three edited".into(), review::Choice::Auto);
+            doc.review.put(&p3_ocr, d3);
 
-                doc.bytes_committed(adopted, cx);
-                assert!(doc.review.correction(&p1).is_some());
-                assert!(doc.review.correction(&p2).is_some());
+            doc.bytes_committed(adopted, cx);
+            assert!(doc.review.correction(&p1).is_some());
+            assert!(doc.review.correction(&p2).is_some());
 
-                let mut edits = doc.edits.clone().expect("edits");
-                assert!(
-                    edits.step(Direction::Undo, false).expect("undo ocr"),
-                    "OCR file entry must undo"
-                );
-                assert!(edits.same_page_order());
-                doc.set_edits("tab-1", edits, cx);
+            let mut edits = doc.edits.clone().expect("edits");
+            assert!(
+                edits.step(Direction::Undo, false).expect("undo ocr"),
+                "OCR file entry must undo"
+            );
+            assert!(edits.same_page_order());
+            doc.set_edits("tab-1", edits, cx);
 
-                assert!(
-                    doc.review.correction(&p1).is_some(),
-                    "Undo of OCR on page 3 must keep page 1 review draft"
-                );
-                assert!(
-                    doc.review.correction(&p2).is_some(),
-                    "Undo of OCR on page 3 must keep page 2 review draft"
-                );
-                assert_eq!(
-                    doc.review.retained_unmapped_count(),
-                    0,
-                    "Undo of OCR must not move drafts to unmapped"
-                );
-                assert!(
-                    doc.review.correction(&p3_reverted).is_none(),
-                    "reverted page 3 text must not match the OCR draft"
-                );
-            });
+            assert!(
+                doc.review.correction(&p1).is_some(),
+                "Undo of OCR on page 3 must keep page 1 review draft"
+            );
+            assert!(
+                doc.review.correction(&p2).is_some(),
+                "Undo of OCR on page 3 must keep page 2 review draft"
+            );
+            assert_eq!(
+                doc.review.retained_unmapped_count(),
+                0,
+                "Undo of OCR must not move drafts to unmapped"
+            );
+            assert!(
+                doc.review.correction(&p3_reverted).is_none(),
+                "reverted page 3 text must not match the OCR draft"
+            );
         });
 
         let _ = std::fs::remove_dir_all(root);
@@ -995,22 +989,20 @@ mod tests {
         let adopted = edits
             .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
             .unwrap();
-        cx.update(|cx| {
-            document.update(cx, |doc, cx| {
-                doc.ocr.origin = ocr_session::Origin::Suggested(vec!["fra"]);
-                doc.ocr.settings.languages = vec!["deu"];
-                let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
-                let before = doc.edits.as_ref().unwrap().content();
-                doc.ocr_committed(&run, adopted, run::Outline::default(), cx);
-                let edits = doc.edits.as_ref().unwrap();
-                doc.ocr.offer_languages(cx);
-                assert_eq!(doc.ocr.settings.languages, ["deu"]);
-                let after = edits.content();
-                assert_ne!(before, after);
-                assert_eq!(run.commit.get(), Some(&Committed { before, after }));
-                assert!(!edits.ocr_holds(&basis), "the document moved on");
-                assert!(matches!(run.outcome(), Some(Outcome::Applied { .. })));
-            });
+        document.update(cx, |doc, cx| {
+            doc.ocr.origin = ocr_session::Origin::Suggested(vec!["fra"]);
+            doc.ocr.settings.languages = vec!["deu"];
+            let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
+            let before = doc.edits.as_ref().unwrap().content();
+            doc.ocr_committed(&run, adopted, run::Outline::default(), cx);
+            let edits = doc.edits.as_ref().unwrap();
+            doc.ocr.offer_languages(cx);
+            assert_eq!(doc.ocr.settings.languages, ["deu"]);
+            let after = edits.content();
+            assert_ne!(before, after);
+            assert_eq!(run.commit.get(), Some(&Committed { before, after }));
+            assert!(!edits.ocr_holds(&basis), "the document moved on");
+            assert!(matches!(run.outcome(), Some(Outcome::Applied { .. })));
         });
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1019,19 +1011,17 @@ mod tests {
     #[gpui::test]
     fn a_late_result_of_an_older_reading_does_not_end_the_newer_one(cx: &mut gpui::TestAppContext) {
         let (root, document) = cleaned("late-older-reading", cx);
-        cx.update(|cx| {
-            document.update(cx, |document, cx| {
-                let older = document.admit_ocr_for_test(Pages::Ranges(vec![(1, 1)]));
-                let newer = document.admit_ocr_for_test(Pages::Ranges(vec![(2, 2)]));
-                let nothing = || Finish::NothingToDo(run::Outline::default());
-                document.end_ocr(&older, nothing(), 1, cx);
-                assert!(matches!(older.outcome(), Some(Outcome::NothingToDo { .. })));
-                assert!(newer.outcome().is_none(), "the newer reading goes on");
-                assert!(document.ocr.active());
-                document.end_ocr(&newer, nothing(), 1, cx);
-                assert!(newer.outcome().is_some());
-                assert!(!document.ocr.active());
-            })
+        document.update(cx, |document, cx| {
+            let older = document.admit_ocr_for_test(Pages::Ranges(vec![(1, 1)]));
+            let newer = document.admit_ocr_for_test(Pages::Ranges(vec![(2, 2)]));
+            let nothing = || Finish::NothingToDo(run::Outline::default());
+            document.end_ocr(&older, nothing(), 1, cx);
+            assert!(matches!(older.outcome(), Some(Outcome::NothingToDo { .. })));
+            assert!(newer.outcome().is_none(), "the newer reading goes on");
+            assert!(document.ocr.active());
+            document.end_ocr(&newer, nothing(), 1, cx);
+            assert!(newer.outcome().is_some());
+            assert!(!document.ocr.active());
         });
         let _ = std::fs::remove_dir_all(root);
     }

@@ -1477,19 +1477,17 @@ mod tests {
         cx.simulate_new_path_selection(|_| Some(dir.join("taken")));
         cx.run_until_parked();
         assert_eq!(std::fs::read(taken).unwrap(), b"original");
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let toast = viewer
-                    .collect_toasts("t", &cx.entity(), cx)
-                    .into_iter()
-                    .find(|toast| toast.id.as_ref() == "viewer-editor-t")
-                    .unwrap();
-                let strings = &cx.global::<Settings>().active.strings;
-                assert_eq!(
-                    toast.title.as_ref(),
-                    strings.text("errors.export.nameTaken")
-                );
-            });
+        view.update(cx, |viewer, cx| {
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|toast| toast.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            let strings = &cx.global::<Settings>().active.strings;
+            assert_eq!(
+                toast.title.as_ref(),
+                strings.text("errors.export.nameTaken")
+            );
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1734,50 +1732,44 @@ mod tests {
         });
 
         // Single PDF or raster-only insert with no text loss stays silent.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.finish_page_op(
-                    "insert",
-                    Ok(Paged::Done {
-                        losses: Vec::new(),
-                        change: crate::pilot_edit::Committed {
-                            before: 0,
-                            after: 1,
-                        },
-                    }),
-                    cx,
-                );
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.finish_page_op(
+                "insert",
+                Ok(Paged::Done {
+                    losses: Vec::new(),
+                    change: crate::pilot_edit::Committed {
+                        before: 0,
+                        after: 1,
+                    },
+                }),
+                cx,
+            );
         });
         assert_eq!(emitted.load(Ordering::SeqCst), 0);
 
         // Cancelled or failed insert never emits the warning.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.finish_page_op("insert", Err(Error::new("cancelled", "Cancelled")), cx);
-                viewer.finish_page_op("insert", Err(Error::new("insert", "failed")), cx);
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.finish_page_op("insert", Err(Error::new("cancelled", "Cancelled")), cx);
+            viewer.finish_page_op("insert", Err(Error::new("insert", "failed")), cx);
         });
         assert_eq!(emitted.load(Ordering::SeqCst), 0);
 
         // Committed insert whose DjVu text was not preserved emits the warning once.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.finish_page_op(
-                    "insert",
-                    Ok(Paged::Done {
-                        losses: vec![crate::pilot_edit::combine::FileLoss {
-                            file: "book.djvu".into(),
-                            lost: crate::pilot_edit::combine::Lost::Text(vec![1]),
-                        }],
-                        change: crate::pilot_edit::Committed {
-                            before: 1,
-                            after: 2,
-                        },
-                    }),
-                    cx,
-                );
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.finish_page_op(
+                "insert",
+                Ok(Paged::Done {
+                    losses: vec![crate::pilot_edit::combine::FileLoss {
+                        file: "book.djvu".into(),
+                        lost: crate::pilot_edit::combine::Lost::Text(vec![1]),
+                    }],
+                    change: crate::pilot_edit::Committed {
+                        before: 1,
+                        after: 2,
+                    },
+                }),
+                cx,
+            );
         });
         assert_eq!(emitted.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_dir_all(dir);
@@ -2012,33 +2004,31 @@ mod tests {
     #[gpui::test]
     fn page_op_failed_reports_online_only_without_save_actions(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("page-op-online-only", cx);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.page_op_failed(
-                    "insert",
-                    &Error::new("online-only-part", "component read timed out"),
-                    cx,
-                );
-                assert_eq!(
-                    viewer.editor.feedback_state().map(|n| n.key()),
-                    Some("errors.file.partDownloadFailed")
-                );
-                assert!(viewer.editor.feedback_detail().is_none());
-                viewer.page_op_failed("insert", &Error::new("online-only", "remote.pdf"), cx);
-                assert_eq!(
-                    viewer.editor.feedback_state().map(|n| n.key()),
-                    Some("errors.file.onlineOnly")
-                );
-                let toast = viewer
-                    .collect_toasts("t", &cx.entity(), cx)
-                    .into_iter()
-                    .find(|t| t.id.as_ref() == "viewer-editor-t")
-                    .unwrap();
-                assert!(
-                    toast.actions.is_empty(),
-                    "non-save online-only notice must not attach Save Retry / Save As buttons"
-                );
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.page_op_failed(
+                "insert",
+                &Error::new("online-only-part", "component read timed out"),
+                cx,
+            );
+            assert_eq!(
+                viewer.editor.feedback_state().map(|n| n.key()),
+                Some("errors.file.partDownloadFailed")
+            );
+            assert!(viewer.editor.feedback_detail().is_none());
+            viewer.page_op_failed("insert", &Error::new("online-only", "remote.pdf"), cx);
+            assert_eq!(
+                viewer.editor.feedback_state().map(|n| n.key()),
+                Some("errors.file.onlineOnly")
+            );
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            assert!(
+                toast.actions.is_empty(),
+                "non-save online-only notice must not attach Save Retry / Save As buttons"
+            );
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2046,15 +2036,13 @@ mod tests {
     #[gpui::test]
     fn failed_page_undo_keeps_the_action(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("retry-undo", cx);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                // The inert reader has history but no stored revision to restore.
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                edits.record_rotation_for_test(viewer.pages(), Default::default());
-                let content = edits.content();
-                assert!(viewer.commit_edits(edits, cx));
-                viewer.record_undo_notice(content, "pageOps.rotatedDone", Some(1));
-            })
+        view.update(cx, |viewer, cx| {
+            // The inert reader has history but no stored revision to restore.
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.record_rotation_for_test(viewer.pages(), Default::default());
+            let content = edits.content();
+            assert!(viewer.commit_edits(edits, cx));
+            viewer.record_undo_notice(content, "pageOps.rotatedDone", Some(1));
         });
         let action = |cx: &gpui::App| {
             view.read(cx)
@@ -2573,11 +2561,9 @@ mod tests {
         assert_eq!(bar_disabled(cx), (Some(false), Some(false)));
 
         // At 300 ms: buttons turn disabled.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.force_busy_elapsed_for_test(Duration::from_millis(300));
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.force_busy_elapsed_for_test(Duration::from_millis(300));
+            cx.notify();
         });
         assert_eq!(bar_disabled(cx), (Some(true), Some(true)));
 

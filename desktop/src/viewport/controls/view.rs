@@ -5188,15 +5188,13 @@ mod tests {
         };
         settle(cx);
         for earlier in [false, true] {
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.continuous = true;
-                    viewer.set_view_mode(crate::layout::ViewMode::Single);
-                    viewer.zoom_to(super::super::Zoom::Manual(2.), viewer.centre());
-                    viewer.tab.history = navigation::History::default();
-                    viewer.jump(if earlier { 1 } else { 2 });
-                    cx.notify();
-                })
+            view.update(cx, |viewer, cx| {
+                viewer.continuous = true;
+                viewer.set_view_mode(crate::layout::ViewMode::Single);
+                viewer.zoom_to(super::super::Zoom::Manual(2.), viewer.centre());
+                viewer.tab.history = navigation::History::default();
+                viewer.jump(if earlier { 1 } else { 2 });
+                cx.notify();
             });
             settle(cx);
             if earlier {
@@ -5205,13 +5203,11 @@ mod tests {
             }
             cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.sidebar_jump(3, cx)));
             settle(cx);
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    // Leave just the bottom of page two above the visible part of page three.
-                    let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
-                    viewer.scroll.top = rect.top + rect.height - 8.;
-                    cx.notify();
-                })
+            view.update(cx, |viewer, cx| {
+                // Leave just the bottom of page two above the visible part of page three.
+                let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+                viewer.scroll.top = rect.top + rect.height - 8.;
+                cx.notify();
             });
             settle(cx);
             cx.update(|window, cx| {
@@ -5764,15 +5760,13 @@ mod tests {
         // Install printed Roman labels ("i", "ii", ...) across all pages.
         let total_pages = cx.read(|cx| view.read(cx).pages().len());
         assert!(total_pages >= 2);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                if let Some(doc) = &mut viewer.document {
-                    doc.labels = crate::page_labels::PageLabels::from_report(
-                        serde_json::json!([{"pageIndex": 0, "style": "r", "start": 1}]),
-                        total_pages,
-                    );
-                }
-            });
+        view.update(cx, |viewer, _| {
+            if let Some(doc) = &mut viewer.document {
+                doc.labels = crate::page_labels::PageLabels::from_report(
+                    serde_json::json!([{"pageIndex": 0, "style": "r", "start": 1}]),
+                    total_pages,
+                );
+            }
         });
 
         // Open on page 1 -> prefilled with "i"; typing "ii" + Enter jumps to page 2.
@@ -6257,12 +6251,10 @@ mod tests {
             })
         };
         let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
-        cx.update(|_, cx| {
-            shared.update(cx, |doc, _| {
-                doc.scan
-                    .edit(|o| o.edit_page(1, |page| page.excluded = true));
-                doc.scan.not_stored = Some(crate::scan::preferences::NotStored::Failed);
-            })
+        shared.update(cx, |doc, _| {
+            doc.scan
+                .edit(|o| o.edit_page(1, |page| page.excluded = true));
+            doc.scan.not_stored = Some(crate::scan::preferences::NotStored::Failed);
         });
         assert_eq!(close(true, cx), Decision::Ready);
         assert_eq!(close(false, cx), Decision::Prompted);
@@ -6277,11 +6269,9 @@ mod tests {
         cx.run_until_parked();
         assert!(!answers.borrow().is_empty());
         assert_eq!(close(false, cx), Decision::Ready);
-        cx.update(|_, cx| {
-            shared.update(cx, |doc, _| {
-                doc.scan
-                    .edit(|o| o.edit_page(2, |page| page.excluded = true));
-            })
+        shared.update(cx, |doc, _| {
+            doc.scan
+                .edit(|o| o.edit_page(2, |page| page.excluded = true));
         });
         assert_eq!(close(false, cx), Decision::Prompted);
         cx.simulate_keystrokes("escape");
@@ -6806,39 +6796,37 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("one-primary", cx);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let (doc, mut edits) = viewer.edit_snapshot().unwrap();
-                edits
-                    .highlight(
-                        0,
-                        doc.pages[0],
-                        &[[20., 180., 100., 180., 20., 166., 100., 166.]],
-                    )
-                    .unwrap();
-                viewer.commit_edits(edits, cx);
-                viewer.options.file = Some(dir.join("editable.pdf"));
-                viewer.document = None;
-                viewer.status = Status::Failed("failed to open".into());
-                let toasts = viewer.notice_toasts("tab-1", &cx.entity(), cx);
-                let toast = toasts
-                    .iter()
-                    .find(|t| t.id.as_ref() == "viewer-open-tab-1")
-                    .expect("failed open toast present");
-                let ids: Vec<&str> = toast.actions.iter().map(|a| a.id.as_ref()).collect();
-                assert_eq!(ids, vec!["save-output", "retry-open"]);
-                let primaries: Vec<&str> = toast
-                    .actions
-                    .iter()
-                    .filter(|a| a.is_primary())
-                    .map(|a| a.id.as_ref())
-                    .collect();
-                assert_eq!(
-                    primaries,
-                    vec!["save-output"],
-                    "retained unsaved output toast must have only Save As as primary button"
-                );
-            });
+        view.update(cx, |viewer, cx| {
+            let (doc, mut edits) = viewer.edit_snapshot().unwrap();
+            edits
+                .highlight(
+                    0,
+                    doc.pages[0],
+                    &[[20., 180., 100., 180., 20., 166., 100., 166.]],
+                )
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+            viewer.options.file = Some(dir.join("editable.pdf"));
+            viewer.document = None;
+            viewer.status = Status::Failed("failed to open".into());
+            let toasts = viewer.notice_toasts("tab-1", &cx.entity(), cx);
+            let toast = toasts
+                .iter()
+                .find(|t| t.id.as_ref() == "viewer-open-tab-1")
+                .expect("failed open toast present");
+            let ids: Vec<&str> = toast.actions.iter().map(|a| a.id.as_ref()).collect();
+            assert_eq!(ids, vec!["save-output", "retry-open"]);
+            let primaries: Vec<&str> = toast
+                .actions
+                .iter()
+                .filter(|a| a.is_primary())
+                .map(|a| a.id.as_ref())
+                .collect();
+            assert_eq!(
+                primaries,
+                vec!["save-output"],
+                "retained unsaved output toast must have only Save As as primary button"
+            );
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -7177,161 +7165,159 @@ mod tests {
         };
 
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("markup-errors", cx);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                // 1. A selection over a page break marks each page, as one Undo step.
-                {
-                    let doc = viewer.document.as_mut().unwrap();
-                    let p0 = doc.pages[0];
-                    doc.pages.push(p0);
-                    doc.text.place(
-                        [
-                            placement_for(1, p0.view_box),
-                            placement_for(2, p0.view_box),
-                        ]
-                        .into_iter(),
-                    );
-                    assert!(doc.text.request(1, 1).is_some());
-                    assert_eq!(
-                        doc.text.receive(
-                            1,
-                            Some(PageData::Text(make_text(serde_json::json!([{
-                                "str": "Page one",
-                                "dir": "ltr",
-                                "transform": [12., 0., 0., 12., 20., 150.],
-                                "width": 60.,
-                                "height": 12.,
-                                "fontName": "f1",
-                                "hasEOL": false
-                            }])))),
-                        ),
-                        Some(1)
-                    );
-                    assert!(doc.text.request(2, 1).is_some());
-                    assert_eq!(
-                        doc.text.receive(
-                            2,
-                            Some(PageData::Text(make_text(serde_json::json!([{
-                                "str": "Page two",
-                                "dir": "ltr",
-                                "transform": [12., 0., 0., 12., 20., 150.],
-                                "width": 60.,
-                                "height": 12.,
-                                "fontName": "f1",
-                                "hasEOL": false
-                            }])))),
-                        ),
-                        Some(2)
-                    );
-                    assert!(doc.text.select_all());
-                    assert_eq!(doc.text.selected().len(), 2);
-                }
-                assert!(viewer.mark_selection(Action::Underline, cx).is_some());
-                let underlined = |viewer: &Viewer| -> Vec<u32> {
-                    let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
-                    let mut pages: Vec<_> = edits.live().map(|entry| entry.page_index).collect();
-                    pages.sort_unstable();
-                    pages
-                };
-                assert_eq!(underlined(viewer), [0, 1], "one mark on each page");
-                viewer.history(false, cx);
-                assert!(underlined(viewer).is_empty(), "one Undo takes both");
-                viewer.history(true, cx);
-                assert_eq!(underlined(viewer), [0, 1]);
-                viewer.history(false, cx);
-
-                // 2. Single-page selection whose only glyph sits fully outside the crop box ->
-                //    errors.annotation.create message and no
-                //    redundant Technical details / Copy details.
-                {
-                    let doc = viewer.document.as_mut().unwrap();
-                    let p0 = doc.pages[0];
-                    doc.text = crate::viewport::Layer::default();
-                    doc.text
-                        .place(std::iter::once(placement_for(1, p0.view_box)));
-                    assert!(doc.text.request(1, 1).is_some());
-                    assert_eq!(
-                        doc.text.receive(
-                            1,
-                            Some(PageData::Text(make_text(serde_json::json!([{
-                                "str": "Outside",
-                                "dir": "ltr",
-                                "transform": [12., 0., 0., 12., 900., 900.],
-                                "width": 60.,
-                                "height": 12.,
-                                "fontName": "f1",
-                                "hasEOL": false
-                            }])))),
-                        ),
-                        Some(1)
-                    );
-                    assert!(doc.text.select_all());
-                    assert_eq!(doc.text.selected().len(), 1);
-                }
-                assert!(viewer.mark_selection(Action::Underline, cx).is_none());
-                let toasts = viewer.notice_toasts("tab-1", &cx.entity(), cx);
-                let empty_toast = toasts
-                    .iter()
-                    .find(|t| t.id.as_ref() == "viewer-editor-tab-1")
-                    .expect("unusable selection error toast");
+        view.update(cx, |viewer, cx| {
+            // 1. A selection over a page break marks each page, as one Undo step.
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                let p0 = doc.pages[0];
+                doc.pages.push(p0);
+                doc.text.place(
+                    [
+                        placement_for(1, p0.view_box),
+                        placement_for(2, p0.view_box),
+                    ]
+                    .into_iter(),
+                );
+                assert!(doc.text.request(1, 1).is_some());
                 assert_eq!(
-                    empty_toast.title.as_ref(),
-                    text(cx, "errors.annotation.create")
+                    doc.text.receive(
+                        1,
+                        Some(PageData::Text(make_text(serde_json::json!([{
+                            "str": "Page one",
+                            "dir": "ltr",
+                            "transform": [12., 0., 0., 12., 20., 150.],
+                            "width": 60.,
+                            "height": 12.,
+                            "fontName": "f1",
+                            "hasEOL": false
+                        }])))),
+                    ),
+                    Some(1)
                 );
-                assert!(empty_toast.details.is_none());
-                assert!(empty_toast.copy_text.is_none());
+                assert!(doc.text.request(2, 1).is_some());
+                assert_eq!(
+                    doc.text.receive(
+                        2,
+                        Some(PageData::Text(make_text(serde_json::json!([{
+                            "str": "Page two",
+                            "dir": "ltr",
+                            "transform": [12., 0., 0., 12., 20., 150.],
+                            "width": 60.,
+                            "height": 12.,
+                            "fontName": "f1",
+                            "hasEOL": false
+                        }])))),
+                    ),
+                    Some(2)
+                );
+                assert!(doc.text.select_all());
+                assert_eq!(doc.text.selected().len(), 2);
+            }
+            assert!(viewer.mark_selection(Action::Underline, cx).is_some());
+            let underlined = |viewer: &Viewer| -> Vec<u32> {
+                let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+                let mut pages: Vec<_> = edits.live().map(|entry| entry.page_index).collect();
+                pages.sort_unstable();
+                pages
+            };
+            assert_eq!(underlined(viewer), [0, 1], "one mark on each page");
+            viewer.history(false, cx);
+            assert!(underlined(viewer).is_empty(), "one Undo takes both");
+            viewer.history(true, cx);
+            assert_eq!(underlined(viewer), [0, 1]);
+            viewer.history(false, cx);
 
-                // 3. Single-page tilted (2°) + mirrored RTL OCR selection -> succeeds for Underline
-                //    with no error toast.
-                {
-                    let doc = viewer.document.as_mut().unwrap();
-                    let p0 = doc.pages[0];
-                    doc.text = crate::viewport::Layer::default();
-                    doc.text
-                        .place(std::iter::once(placement_for(1, p0.view_box)));
-                    assert!(doc.text.request(1, 1).is_some());
-                    let rad = 2.0_f64.to_radians();
-                    let (cos, sin) = (rad.cos(), rad.sin());
-                    assert_eq!(
-                        doc.text.receive(
-                            1,
-                            Some(PageData::Text(make_text(serde_json::json!([
-                                {
-                                    "str": "Tilted OCR",
-                                    "dir": "ltr",
-                                    "transform": [12. * cos, 12. * sin, -12. * sin, 12. * cos, 20., 140.],
-                                    "width": 70.,
-                                    "height": 12.,
-                                    "fontName": "f1",
-                                    "hasEOL": false
-                                },
-                                {
-                                    "str": "ܫܠܳܡܳܐ",
-                                    "dir": "rtl",
-                                    "transform": [-12., 0., 0., 12., 160., 120.],
-                                    "width": 50.,
-                                    "height": 12.,
-                                    "fontName": "f1",
-                                    "hasEOL": false
-                                }
-                            ])))),
-                        ),
-                        Some(1)
-                    );
-                    assert!(doc.text.select_all());
-                }
-                assert!(
-                    viewer.mark_selection(Action::Underline, cx).is_some(),
-                    "tilted + RTL OCR selection on one page must create Underline"
+            // 2. Single-page selection whose only glyph sits fully outside the crop box ->
+            //    errors.annotation.create message and no
+            //    redundant Technical details / Copy details.
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                let p0 = doc.pages[0];
+                doc.text = crate::viewport::Layer::default();
+                doc.text
+                    .place(std::iter::once(placement_for(1, p0.view_box)));
+                assert!(doc.text.request(1, 1).is_some());
+                assert_eq!(
+                    doc.text.receive(
+                        1,
+                        Some(PageData::Text(make_text(serde_json::json!([{
+                            "str": "Outside",
+                            "dir": "ltr",
+                            "transform": [12., 0., 0., 12., 900., 900.],
+                            "width": 60.,
+                            "height": 12.,
+                            "fontName": "f1",
+                            "hasEOL": false
+                        }])))),
+                    ),
+                    Some(1)
                 );
-                assert!(
-                    viewer
-                        .notice_toasts("tab-1", &cx.entity(), cx)
-                        .iter()
-                        .all(|t| t.id.as_ref() != "viewer-editor-tab-1"),
-                    "successful markup must clear error toast"
+                assert!(doc.text.select_all());
+                assert_eq!(doc.text.selected().len(), 1);
+            }
+            assert!(viewer.mark_selection(Action::Underline, cx).is_none());
+            let toasts = viewer.notice_toasts("tab-1", &cx.entity(), cx);
+            let empty_toast = toasts
+                .iter()
+                .find(|t| t.id.as_ref() == "viewer-editor-tab-1")
+                .expect("unusable selection error toast");
+            assert_eq!(
+                empty_toast.title.as_ref(),
+                text(cx, "errors.annotation.create")
+            );
+            assert!(empty_toast.details.is_none());
+            assert!(empty_toast.copy_text.is_none());
+
+            // 3. Single-page tilted (2°) + mirrored RTL OCR selection -> succeeds for Underline
+            //    with no error toast.
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                let p0 = doc.pages[0];
+                doc.text = crate::viewport::Layer::default();
+                doc.text
+                    .place(std::iter::once(placement_for(1, p0.view_box)));
+                assert!(doc.text.request(1, 1).is_some());
+                let rad = 2.0_f64.to_radians();
+                let (cos, sin) = (rad.cos(), rad.sin());
+                assert_eq!(
+                    doc.text.receive(
+                        1,
+                        Some(PageData::Text(make_text(serde_json::json!([
+                            {
+                                "str": "Tilted OCR",
+                                "dir": "ltr",
+                                "transform": [12. * cos, 12. * sin, -12. * sin, 12. * cos, 20., 140.],
+                                "width": 70.,
+                                "height": 12.,
+                                "fontName": "f1",
+                                "hasEOL": false
+                            },
+                            {
+                                "str": "ܫܠܳܡܳܐ",
+                                "dir": "rtl",
+                                "transform": [-12., 0., 0., 12., 160., 120.],
+                                "width": 50.,
+                                "height": 12.,
+                                "fontName": "f1",
+                                "hasEOL": false
+                            }
+                        ])))),
+                    ),
+                    Some(1)
                 );
-            });
+                assert!(doc.text.select_all());
+            }
+            assert!(
+                viewer.mark_selection(Action::Underline, cx).is_some(),
+                "tilted + RTL OCR selection on one page must create Underline"
+            );
+            assert!(
+                viewer
+                    .notice_toasts("tab-1", &cx.entity(), cx)
+                    .iter()
+                    .all(|t| t.id.as_ref() != "viewer-editor-tab-1"),
+                "successful markup must clear error toast"
+            );
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -8454,11 +8440,9 @@ mod tests {
         let look = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
             // As if the dialog had been open longer than the 300 ms grace.
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.sync_loading_delays(cx);
-                    viewer.force_busy_elapsed_for_test(std::time::Duration::from_secs(1));
-                });
+            view.update(cx, |viewer, cx| {
+                viewer.sync_loading_delays(cx);
+                viewer.force_busy_elapsed_for_test(std::time::Duration::from_secs(1));
             });
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
@@ -8717,32 +8701,30 @@ fn damaged_open_notice_is_localized_and_keeps_technical_reason(cx: &mut gpui::Te
         settings::Settings,
     };
     let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("localized-open-failure", cx);
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
-            viewer.status = super::super::Status::Failed("DAMAGED_XREF_SENTINEL".into());
-            let toast = viewer
-                .collect_toasts("t", &cx.entity(), cx)
-                .into_iter()
-                .find(|t| t.id.as_ref() == "viewer-open-t")
-                .unwrap();
-            let s = &cx.global::<Settings>().active.strings;
-            assert_eq!(toast.title.as_ref(), s.text("errors.file.open"));
-            assert_ne!(
-                toast.title.as_ref(),
-                Strings::new(language("en")).text("errors.file.open")
-            );
-            assert_eq!(
-                toast.description.as_ref().unwrap().as_ref(),
-                s.text("errors.file.openDescription")
-            );
-            assert!(
-                toast
-                    .details
-                    .as_ref()
-                    .is_some_and(|d| d.contains("DAMAGED_XREF_SENTINEL"))
-            );
-        })
+    view.update(cx, |viewer, cx| {
+        cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
+        viewer.status = super::super::Status::Failed("DAMAGED_XREF_SENTINEL".into());
+        let toast = viewer
+            .collect_toasts("t", &cx.entity(), cx)
+            .into_iter()
+            .find(|t| t.id.as_ref() == "viewer-open-t")
+            .unwrap();
+        let s = &cx.global::<Settings>().active.strings;
+        assert_eq!(toast.title.as_ref(), s.text("errors.file.open"));
+        assert_ne!(
+            toast.title.as_ref(),
+            Strings::new(language("en")).text("errors.file.open")
+        );
+        assert_eq!(
+            toast.description.as_ref().unwrap().as_ref(),
+            s.text("errors.file.openDescription")
+        );
+        assert!(
+            toast
+                .details
+                .as_ref()
+                .is_some_and(|d| d.contains("DAMAGED_XREF_SENTINEL"))
+        );
     });
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -8861,15 +8843,13 @@ fn design4_page_and_zoom_buttons_stay_fixed_and_separated_across_preface_body_an
         rotation: 0,
         user_unit: 1.,
     };
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            let doc = viewer.document.as_mut().unwrap();
-            doc.pages = vec![page_box; 134];
-            doc.labels = preface_labels;
-            viewer.zoom_to(Zoom::Manual(1.0), viewer.centre());
-            viewer.jump(18);
-            cx.notify();
-        });
+    view.update(cx, |viewer, cx| {
+        let doc = viewer.document.as_mut().unwrap();
+        doc.pages = vec![page_box; 134];
+        doc.labels = preface_labels;
+        viewer.zoom_to(Zoom::Manual(1.0), viewer.centre());
+        viewer.jump(18);
+        cx.notify();
     });
 
     let snapshot = |cx: &mut gpui::VisualTestContext| -> Vec<(&'static str, Bounds<Pixels>)> {
@@ -8919,12 +8899,10 @@ fn design4_page_and_zoom_buttons_stay_fixed_and_separated_across_preface_body_an
         (1, Zoom::Manual(0.5)),
         (18, Zoom::Manual(64.0)),
     ] {
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.zoom_to(zoom, viewer.centre());
-                viewer.jump(page);
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.zoom_to(zoom, viewer.centre());
+            viewer.jump(page);
+            cx.notify();
         });
         let now = snapshot(cx);
         assert_eq!(

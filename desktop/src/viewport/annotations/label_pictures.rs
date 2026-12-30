@@ -411,24 +411,22 @@ mod tests {
     #[gpui::test]
     fn a_dragged_label_stays_on_the_page_until_its_picture_moves(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("label-picture", cx);
-        let start = cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let label = serde_json::from_value(json!({
-                    "kind":"text-box","identity":{"id":ID,"pdfRef":"42 0 R"},
-                    "pageIndex":0,"revision":1,"persistedRevision":1,"deleted":false,
-                    "text":"Original","fontSize":14,"color":"#111827","rotation":0,
-                    "rect":{"left":0.2,"top":0.15,"width":0.3,"height":0.06}
-                }))
-                .unwrap();
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                edits.import(vec![label], "rev-1").unwrap();
-                viewer.commit_edits(edits, cx);
-                viewer.editor.select(Some(ID.into()));
-                cx.notify();
-                let page = viewer.document.as_ref().unwrap().text.placement(1).unwrap();
-                let page = page.bounds;
-                page.origin + point(page.size.width * 0.3, page.size.height * 0.18)
-            })
+        let start = view.update(cx, |viewer, cx| {
+            let label = serde_json::from_value(json!({
+                "kind":"text-box","identity":{"id":ID,"pdfRef":"42 0 R"},
+                "pageIndex":0,"revision":1,"persistedRevision":1,"deleted":false,
+                "text":"Original","fontSize":14,"color":"#111827","rotation":0,
+                "rect":{"left":0.2,"top":0.15,"width":0.3,"height":0.06}
+            }))
+            .unwrap();
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.import(vec![label], "rev-1").unwrap();
+            viewer.commit_edits(edits, cx);
+            viewer.editor.select(Some(ID.into()));
+            cx.notify();
+            let page = viewer.document.as_ref().unwrap().text.placement(1).unwrap();
+            let page = page.bounds;
+            page.origin + point(page.size.width * 0.3, page.size.height * 0.18)
         });
         cx.run_until_parked();
         cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());

@@ -1480,29 +1480,25 @@ mod pointer_tests {
         let (dir, view, cx) = editable_tab("footnote", cx);
         let handle = cx.update(|window, _| window.window_handle());
         cx.simulate_window_resize(handle, gpui::size(px(900.), px(672.)));
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.set_view_mode(mode);
-                v.set_continuous(true);
-                v.zoom_to(super::Zoom::Manual(1.5), v.centre());
-                v.jump(1);
-                v.scroll.left = 0.;
-                cx.notify();
-            })
+        view.update(cx, |v, cx| {
+            v.set_view_mode(mode);
+            v.set_continuous(true);
+            v.zoom_to(super::Zoom::Manual(1.5), v.centre());
+            v.jump(1);
+            v.scroll.left = 0.;
+            cx.notify();
         });
         cx.run_until_parked();
         let notch = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                view.update(cx, |v, cx| {
-                    v.on_wheel(
-                        &gpui::ScrollEvent {
-                            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-24.))),
-                            touch_phase: gpui::TouchPhase::Started,
-                            ..Default::default()
-                        },
-                        cx,
-                    )
-                })
+            view.update(cx, |v, cx| {
+                v.on_wheel(
+                    &gpui::ScrollEvent {
+                        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-24.))),
+                        touch_phase: gpui::TouchPhase::Started,
+                        ..Default::default()
+                    },
+                    cx,
+                )
             });
             cx.run_until_parked();
         };
@@ -1748,11 +1744,9 @@ mod pointer_tests {
 
         // Middle-drag also pans while an annotation tool (Draw) is armed with a mouse,
         // without drawing a stroke or disarming the tool.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.editor.tool = Some(Tool::Draw);
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.editor.tool = Some(Tool::Draw);
+            cx.notify();
         });
         cx.run_until_parked();
         let before_draw_pan = cx.read(|cx| view.read(cx).scroll);

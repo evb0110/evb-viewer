@@ -1770,11 +1770,9 @@ mod tests {
             .expect("swatch 4-2 bounds")
             .center();
 
-        cx.update(|_, cx| {
-            host.update(cx, |h, cx| {
-                h.show = false;
-                cx.notify();
-            });
+        host.update(cx, |h, cx| {
+            h.show = false;
+            cx.notify();
         });
         redraw(cx);
         cx.simulate_mouse_move(swatch_a, None, gpui::Modifiers::none());

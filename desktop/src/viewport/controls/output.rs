@@ -3150,14 +3150,12 @@ mod tests {
             (Err("print.previewFailed"), true),
             (Ok((1, vec![1], [612., 792.], None)), true),
         ] {
-            cx.update(|_, cx| {
-                view.update(cx, |v, cx| {
-                    let revision = v.pdf_revision(cx);
-                    let d = v.output_dialog_mut().unwrap();
-                    let pages = d.pages(cx).unwrap();
-                    d.picture.set_ready(d.request(revision, pages), result);
-                    cx.notify();
-                })
+            view.update(cx, |v, cx| {
+                let revision = v.pdf_revision(cx);
+                let d = v.output_dialog_mut().unwrap();
+                let pages = d.pages(cx).unwrap();
+                d.picture.set_ready(d.request(revision, pages), result);
+                cx.notify();
             });
             cx.run_until_parked();
             let save = cx.debug_bounds("dialog-button-2").unwrap();
@@ -3891,22 +3889,20 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let dialog = viewer.output_dialog_mut().unwrap();
-                assert!(dialog.djvu_info.is_waiting());
-                let key = dialog.djvu_info_gen;
-                dialog.djvu_info.set_ready(
-                    key,
-                    Ok(DjvuConvertInfo {
-                        page_count: 2,
-                        source_dpi: 300,
-                        has_bookmarks: false,
-                        page_sizes: None,
-                    }),
-                );
-                viewer.set_advanced_open(true, cx);
-            });
+        view.update(cx, |viewer, cx| {
+            let dialog = viewer.output_dialog_mut().unwrap();
+            assert!(dialog.djvu_info.is_waiting());
+            let key = dialog.djvu_info_gen;
+            dialog.djvu_info.set_ready(
+                key,
+                Ok(DjvuConvertInfo {
+                    page_count: 2,
+                    source_dpi: 300,
+                    has_bookmarks: false,
+                    page_sizes: None,
+                }),
+            );
+            viewer.set_advanced_open(true, cx);
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -4327,10 +4323,8 @@ mod tests {
 
         let selectors = ["djvu-convert-meta", "djvu-preserve-bookmarks"];
         let frames = crate::ui::kept::assert_stable_across_frames(cx, &selectors, |cx| {
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.set_advanced_open(true, cx);
-                });
+            view.update(cx, |viewer, cx| {
+                viewer.set_advanced_open(true, cx);
             });
         });
         assert!(

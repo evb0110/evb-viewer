@@ -2100,42 +2100,40 @@ mod tests {
     ) {
         let (dir, view, cx) = editable_tab("stale-reveal-action", cx);
         let exported = dir.join("old-export.docx");
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.export.outcome = Some(ExportOutcome {
-                    seq: next_export_outcome_seq(),
-                    description: None,
-                    detail: None,
-                    line: "Exported".into(),
-                    warn: false,
-                    retry: None,
-                    reveal: Some(exported.clone()),
-                });
-                let first = viewer
-                    .export_toast("tab-1", &cx.entity(), cx)
-                    .expect("first export toast");
-                assert!(
-                    first
-                        .actions
-                        .iter()
-                        .any(|a| a.id.as_ref() == "export-reveal-in-folder"),
-                    "completed export toast offers Show in Folder"
-                );
-
-                // Print is later cancelled without dismissing the earlier export toast.
-                viewer.print_cancelled(cx);
-                let second = viewer
-                    .export_toast("tab-1", &cx.entity(), cx)
-                    .expect("cancelled print toast");
-                assert!(
-                    !second
-                        .actions
-                        .iter()
-                        .any(|a| a.id.as_ref() == "export-reveal-in-folder"
-                            || a.id.as_ref() == "export-open"),
-                    "later print result must not offer file actions for an older exported file"
-                );
+        view.update(cx, |viewer, cx| {
+            viewer.export.outcome = Some(ExportOutcome {
+                seq: next_export_outcome_seq(),
+                description: None,
+                detail: None,
+                line: "Exported".into(),
+                warn: false,
+                retry: None,
+                reveal: Some(exported.clone()),
             });
+            let first = viewer
+                .export_toast("tab-1", &cx.entity(), cx)
+                .expect("first export toast");
+            assert!(
+                first
+                    .actions
+                    .iter()
+                    .any(|a| a.id.as_ref() == "export-reveal-in-folder"),
+                "completed export toast offers Show in Folder"
+            );
+
+            // Print is later cancelled without dismissing the earlier export toast.
+            viewer.print_cancelled(cx);
+            let second = viewer
+                .export_toast("tab-1", &cx.entity(), cx)
+                .expect("cancelled print toast");
+            assert!(
+                !second
+                    .actions
+                    .iter()
+                    .any(|a| a.id.as_ref() == "export-reveal-in-folder"
+                        || a.id.as_ref() == "export-open"),
+                "later print result must not offer file actions for an older exported file"
+            );
         });
         let _ = fs::remove_dir_all(dir);
     }
@@ -2230,15 +2228,13 @@ mod tests {
             .unwrap()
         };
 
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let (djvu, pages) = make_djvu_source();
-                let doc = viewer.document.as_mut().unwrap();
-                doc.source = crate::viewport::Source::Djvu(djvu);
-                doc.pages = pages;
-                doc.pages_generation += 1;
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            let (djvu, pages) = make_djvu_source();
+            let doc = viewer.document.as_mut().unwrap();
+            doc.source = crate::viewport::Source::Djvu(djvu);
+            doc.pages = pages;
+            doc.pages_generation += 1;
+            cx.notify();
         });
         cx.run_until_parked();
 
@@ -2405,20 +2401,16 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.scroll.top = 120.;
-                cx.notify();
-            })
+        view.update(cx, |viewer, cx| {
+            viewer.scroll.top = 120.;
+            cx.notify();
         });
         cx.run_until_parked();
         let before = (placed(cx), cx.update(|_, cx| view.read(cx).scroll));
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.export.running =
-                    Some((Running::Engine(stop.clone(), output::Format::Pdf), 1, 3));
-                cx.notify();
-            })
+        view.update(cx, |viewer, cx| {
+            viewer.export.running =
+                Some((Running::Engine(stop.clone(), output::Format::Pdf), 1, 3));
+            cx.notify();
         });
         cx.run_until_parked();
         let button = cx.debug_bounds("dialog-button-0").expect("one Cancel");
@@ -2441,11 +2433,9 @@ mod tests {
         assert!(!stop.stopped());
         cx.simulate_keystrokes("escape");
         assert!(stop.stopped(), "Escape cancels, as in Stable");
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.export.running = None;
-                cx.notify();
-            })
+        view.update(cx, |viewer, cx| {
+            viewer.export.running = None;
+            cx.notify();
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("dialog-button-0").is_none());
@@ -2461,20 +2451,18 @@ mod tests {
     #[gpui::test]
     fn an_image_export_keeps_its_toast_and_a_picker_shows_none(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("image-toast", cx);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let quiet = viewer.collect_toasts("t", &cx.entity(), cx).len();
-                viewer.controls.set_picker(true);
-                assert_eq!(viewer.collect_toasts("t", &cx.entity(), cx).len(), quiet);
-                viewer.controls.set_picker(false);
-                viewer.export.running =
-                    Some((Running::Engine(Stop::default(), output::Format::Png), 1, 3));
-                assert_eq!(
-                    viewer.collect_toasts("t", &cx.entity(), cx).len(),
-                    quiet + 1
-                );
-                assert!(viewer.conversion_dialog(cx).is_none());
-            })
+        view.update(cx, |viewer, cx| {
+            let quiet = viewer.collect_toasts("t", &cx.entity(), cx).len();
+            viewer.controls.set_picker(true);
+            assert_eq!(viewer.collect_toasts("t", &cx.entity(), cx).len(), quiet);
+            viewer.controls.set_picker(false);
+            viewer.export.running =
+                Some((Running::Engine(Stop::default(), output::Format::Png), 1, 3));
+            assert_eq!(
+                viewer.collect_toasts("t", &cx.entity(), cx).len(),
+                quiet + 1
+            );
+            assert!(viewer.conversion_dialog(cx).is_none());
         });
         let _ = fs::remove_dir_all(dir);
     }
@@ -2484,22 +2472,18 @@ mod tests {
         let (dir, view, cx) = editable_tab("converted-view", cx);
         let path = dir.join("converted.pdf");
         fs::write(&path, b"%PDF-1.4\n").unwrap();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.zoom = super::super::Zoom::Manual(2.);
-                viewer.jump(3);
-                cx.notify();
-            })
+        view.update(cx, |viewer, cx| {
+            viewer.zoom = super::super::Zoom::Manual(2.);
+            viewer.jump(3);
+            cx.notify();
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let pages = vec![crate::viewport::tab::tests::PAGE; 3];
-                let pdf = crate::viewport::reader::Readers::default()
-                    .inert_pdf_pages(path.clone(), pages);
-                // Source pages 2 to 4 were converted: page 3 is the second.
-                viewer.open_converted(pdf, &[2, 3, 4], cx);
-            })
+        view.update(cx, |viewer, cx| {
+            let pages = vec![crate::viewport::tab::tests::PAGE; 3];
+            let pdf =
+                crate::viewport::reader::Readers::default().inert_pdf_pages(path.clone(), pages);
+            // Source pages 2 to 4 were converted: page 3 is the second.
+            viewer.open_converted(pdf, &[2, 3, 4], cx);
         });
         cx.run_until_parked();
         cx.update(|_, cx| {
@@ -2588,14 +2572,12 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                assert!(
-                    viewer.exporting(),
-                    "print ran despite a blocked source folder"
-                );
-                viewer.cancel_export(cx);
-            })
+        view.update(cx, |viewer, cx| {
+            assert!(
+                viewer.exporting(),
+                "print ran despite a blocked source folder"
+            );
+            viewer.cancel_export(cx);
         });
         assert_eq!(guard.waiting_count(), 0, "Stop withdraws a queued print");
         cx.run_until_parked();
@@ -2848,14 +2830,12 @@ mod tests {
                 // 1. First correction (review draft) creates the store directory (cloned on APFS
                 // or copied by keep_copy when NO_CLONE is set). Both the pane and a split clone
                 // produce real snapshots of the exact bytes on screen.
-                view.update(|_, cx| {
-                    shared.update(cx, |doc, cx| {
-                        doc.edit_review(
-                            &page,
-                            |draft| draft.edit(0, "Help".into(), Choice::Auto),
-                            cx,
-                        );
-                    });
+                shared.update(view, |doc, cx| {
+                    doc.edit_review(
+                        &page,
+                        |draft| draft.edit(0, "Help".into(), Choice::Auto),
+                        cx,
+                    );
                 });
                 view.run_until_parked();
                 let dir_id = view.update(|_, cx| {
@@ -2973,19 +2953,17 @@ mod tests {
 
                 // Helper: run one real Undo or Redo file step and let the viewer reopen it.
                 let run_file_step = |direction: Direction, view: &mut gpui::VisualTestContext| {
-                    let task = view.update(|_, cx| {
-                        shared.update(cx, |doc, cx| {
-                            let step = doc
-                                .edits
-                                .as_mut()
-                                .unwrap()
-                                .begin_step(direction, false)
-                                .unwrap();
-                            let Step::File(ticket) = step else {
-                                panic!("expected file step for {direction:?}");
-                            };
-                            doc.run_step(*ticket, None, cx).unwrap()
-                        })
+                    let task = shared.update(view, |doc, cx| {
+                        let step = doc
+                            .edits
+                            .as_mut()
+                            .unwrap()
+                            .begin_step(direction, false)
+                            .unwrap();
+                        let Step::File(ticket) = step else {
+                            panic!("expected file step for {direction:?}");
+                        };
+                        doc.run_step(*ticket, None, cx).unwrap()
                     });
                     let gate = view.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
                     view.run_until_parked();
@@ -3043,13 +3021,11 @@ mod tests {
                 });
                 let done = ticket.run();
                 let gate = view.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
-                view.update(|_, cx| {
-                    shared.update(cx, |doc, cx| {
-                        assert_eq!(
-                            doc.finish_save(done, cx).unwrap(),
-                            crate::pilot_edit::Saved::Done
-                        );
-                    });
+                shared.update(view, |doc, cx| {
+                    assert_eq!(
+                        doc.finish_save(done, cx).unwrap(),
+                        crate::pilot_edit::Saved::Done
+                    );
                 });
                 let (saved_path, _hold_saved) = register_inert(view);
                 gate.send(Ok(())).unwrap();
@@ -3131,14 +3107,12 @@ mod tests {
 
             // Pause reopen so we can register the inert reader for the newly created r1.pdf.
             let gate = view.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
-            view.update(|_, cx| {
-                shared.update(cx, |doc, cx| {
-                    doc.edit_review(
-                        &page,
-                        |draft| draft.edit(0, "Help".into(), Choice::Auto),
-                        cx,
-                    );
-                });
+            shared.update(view, |doc, cx| {
+                doc.edit_review(
+                    &page,
+                    |draft| draft.edit(0, "Help".into(), Choice::Auto),
+                    cx,
+                );
             });
             view.run_until_parked();
 

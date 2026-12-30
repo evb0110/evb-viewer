@@ -2675,11 +2675,9 @@ mod tests {
         );
 
         // Widen the pane to 1400 px: header actions move back beside the heading.
-        cx.update(|_, cx| {
-            host.update(cx, |h, cx| {
-                h.width = px(1400.);
-                cx.notify();
-            });
+        host.update(cx, |h, cx| {
+            h.width = px(1400.);
+            cx.notify();
         });
         cx.refresh().unwrap();
         cx.run_until_parked();
@@ -2886,10 +2884,8 @@ mod tests {
             "{footer:?}"
         );
 
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.combine_add_paths(files[3..].to_vec(), cx)
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.combine_add_paths(files[3..].to_vec(), cx)
         });
         cx.run_until_parked();
         assert_eq!(
@@ -3228,14 +3224,12 @@ mod tests {
             event.pages = None;
             event.page = Some(page);
             let at = counter.engine(&event, &mut Default::default(), Instant::now());
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.combine_event(Ran::Progress(at), cx);
-                    let page = viewer.controls.combine_page.as_ref().unwrap();
-                    let strings = &cx.global::<Settings>().active.strings;
-                    assert_eq!(page.running.as_ref().unwrap().1.line(strings), line);
-                    cx.notify();
-                });
+            view.update(cx, |viewer, cx| {
+                viewer.combine_event(Ran::Progress(at), cx);
+                let page = viewer.controls.combine_page.as_ref().unwrap();
+                let strings = &cx.global::<Settings>().active.strings;
+                assert_eq!(page.running.as_ref().unwrap().1.line(strings), line);
+                cx.notify();
             });
             cx.run_until_parked();
             // The bar glides, one drawn frame after the other.
@@ -3250,16 +3244,14 @@ mod tests {
             assert!((filled - share).abs() < 0.01, "{filled} for {share}");
         }
 
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                assert!(viewer.combining(&stop));
-                viewer.combine_cancel(cx);
-                assert!(stop.stopped() && !viewer.combining(&stop));
-                let page = viewer.controls.combine_page.as_ref().unwrap();
-                assert!(!page.is_busy());
-                assert_eq!(page.file_names(), vec!["scan.tif"]);
-                assert!(page.notice.is_none());
-            });
+        view.update(cx, |viewer, cx| {
+            assert!(viewer.combining(&stop));
+            viewer.combine_cancel(cx);
+            assert!(stop.stopped() && !viewer.combining(&stop));
+            let page = viewer.controls.combine_page.as_ref().unwrap();
+            assert!(!page.is_busy());
+            assert_eq!(page.file_names(), vec!["scan.tif"]);
+            assert!(page.notice.is_none());
         });
         let _ = std::fs::remove_dir_all(dir);
     }

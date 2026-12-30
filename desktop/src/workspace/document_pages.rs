@@ -631,17 +631,15 @@ mod draft_receipts {
     }
 
     fn deliver(shared: &Entity<SharedDocument>, receipt: Receipt, cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                doc.settle_draft_receipt(
-                    receipt.permit,
-                    receipt.wanted,
-                    false,
-                    receipt.result,
-                    receipt.projection,
-                    cx,
-                );
-            })
+        shared.update(cx, |doc, cx| {
+            doc.settle_draft_receipt(
+                receipt.permit,
+                receipt.wanted,
+                false,
+                receipt.result,
+                receipt.projection,
+                cx,
+            );
         });
     }
 
@@ -661,19 +659,17 @@ mod draft_receipts {
     }
 
     fn delete_second_page(shared: &Entity<SharedDocument>, cx: &mut TestAppContext) -> PagesDone {
-        let ticket = cx.update(|cx| {
-            shared.update(cx, |doc, _| {
-                let edits = doc.edits.as_mut().unwrap();
-                let ticket = edits
-                    .begin_pages(
-                        PageOp::Delete { pages: vec![1] },
-                        &doc.revision,
-                        Arc::from([PAGE; 2]),
-                    )
-                    .unwrap();
-                edits.set_paging(true);
-                ticket
-            })
+        let ticket = shared.update(cx, |doc, _| {
+            let edits = doc.edits.as_mut().unwrap();
+            let ticket = edits
+                .begin_pages(
+                    PageOp::Delete { pages: vec![1] },
+                    &doc.revision,
+                    Arc::from([PAGE; 2]),
+                )
+                .unwrap();
+            edits.set_paging(true);
+            ticket
         });
         // Run the actual engine and commit the private file; the caller chooses when
         // the UI receives its normal page-operation settlement.
@@ -681,13 +677,11 @@ mod draft_receipts {
     }
 
     fn finish_delete(shared: &Entity<SharedDocument>, done: PagesDone, cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                assert!(matches!(
-                    doc.finish_pages("delete", false, done, cx).unwrap(),
-                    Paged::Done { .. }
-                ));
-            })
+        shared.update(cx, |doc, cx| {
+            assert!(matches!(
+                doc.finish_pages("delete", false, done, cx).unwrap(),
+                Paged::Done { .. }
+            ));
         });
     }
 
@@ -701,19 +695,17 @@ mod draft_receipts {
             note.text = text.into();
             note
         };
-        let during = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                doc.persist = true;
-                doc.set_note("a", Some(note("before the Save")), cx);
-                let target = root.path().join("copy.pdf");
-                let intent = SaveIntent::SaveAs {
-                    path: target,
-                    fact: None,
-                };
-                let revision = doc.revision.clone();
-                let ticket = doc.begin_save(intent, &revision, Arc::from([PAGE; 2]), cx);
-                ticket.unwrap().unwrap().during()
-            })
+        let during = shared.update(cx, |doc, cx| {
+            doc.persist = true;
+            doc.set_note("a", Some(note("before the Save")), cx);
+            let target = root.path().join("copy.pdf");
+            let intent = SaveIntent::SaveAs {
+                path: target,
+                fact: None,
+            };
+            let revision = doc.revision.clone();
+            let ticket = doc.begin_save(intent, &revision, Arc::from([PAGE; 2]), cx);
+            ticket.unwrap().unwrap().during()
         });
         let texts = |during: &crate::pilot_edit::DuringSave| {
             let notes = during.notes_for_test();
@@ -724,10 +716,8 @@ mod draft_receipts {
         };
         let a = ("a".to_owned(), "before the Save".to_owned());
         assert_eq!(texts(&during), std::slice::from_ref(&a));
-        cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                doc.set_note("b", Some(note("while it runs")), cx)
-            })
+        shared.update(cx, |doc, cx| {
+            doc.set_note("b", Some(note("while it runs")), cx)
         });
         assert_eq!(texts(&during), [a, ("b".into(), "while it runs".into())]);
     }
@@ -742,13 +732,11 @@ mod draft_receipts {
             crate::pilot_edit::geometry::Rect::from_pdf(PAGE, [30., 100., 130., 130.]).unwrap();
         let mut label = NoteDraft::label(1, rect, 12., 0);
         label.restyle_label("fontSize", json!(20.));
-        cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                doc.set_note("other", Some(label), cx);
-                assert!(doc.note("other").is_some() && !doc.has_open_note());
-                doc.commit_moved(PageMap::delete(2, &[1]).unwrap(), cx);
-                assert!(doc.notes.is_empty());
-            });
+        shared.update(cx, |doc, cx| {
+            doc.set_note("other", Some(label), cx);
+            assert!(doc.note("other").is_some() && !doc.has_open_note());
+            doc.commit_moved(PageMap::delete(2, &[1]).unwrap(), cx);
+            assert!(doc.notes.is_empty());
         });
     }
 
@@ -870,13 +858,11 @@ mod draft_receipts {
     fn a_crash_after_a_note_and_a_page_change_brings_both_back(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let shared = open_generated(root.path(), cx);
-        cx.update(|cx| {
-            shared.update(cx, |doc, _| {
-                let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-                note.text = "Before the page change".into();
-                let edits = doc.edits.as_mut().unwrap();
-                edits.accept_sticky(note).unwrap();
-            })
+        shared.update(cx, |doc, _| {
+            let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+            note.text = "Before the page change".into();
+            let edits = doc.edits.as_mut().unwrap();
+            edits.accept_sticky(note).unwrap();
         });
         let deleted = delete_second_page(&shared, cx);
         finish_delete(&shared, deleted, cx);
@@ -968,20 +954,18 @@ mod draft_receipts {
             })
         };
         assert_eq!(reread(cx), 1);
-        let ticket = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-                note.text = "After the page change".into();
-                doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
-                let revision = doc.revision.clone();
-                let intent = SaveIntent::SaveAs {
-                    path: target.clone(),
-                    fact: None,
-                };
-                doc.begin_save(intent, &revision, Arc::from([PAGE]), cx)
-                    .unwrap()
-                    .unwrap()
-            })
+        let ticket = shared.update(cx, |doc, cx| {
+            let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+            note.text = "After the page change".into();
+            doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
+            let revision = doc.revision.clone();
+            let intent = SaveIntent::SaveAs {
+                path: target.clone(),
+                fact: None,
+            };
+            doc.begin_save(intent, &revision, Arc::from([PAGE]), cx)
+                .unwrap()
+                .unwrap()
         });
         let done = ticket.run();
         cx.update(|cx| shared.update(cx, |doc, cx| doc.finish_save(done, cx).unwrap()));
@@ -991,23 +975,21 @@ mod draft_receipts {
         let step = |undo: bool, times: usize, cx: &mut TestAppContext| {
             let before = cx.read(|cx| shared.read(cx).generation);
             for _ in 0..times {
-                cx.update(|cx| {
-                    shared.update(cx, |doc, cx| {
-                        use crate::{history::ledger::Direction, pilot_edit::Step};
-                        let mut edits = doc.edits.clone().unwrap();
-                        let direction = if undo {
-                            Direction::Undo
-                        } else {
-                            Direction::Redo
-                        };
-                        match edits.begin_step(direction, false).unwrap() {
-                            Step::Done(changed) => {
-                                assert!(changed);
-                                doc.set_edits("left", edits, cx);
-                            }
-                            Step::File(ticket) => doc.run_step(*ticket, None, cx).unwrap().detach(),
+                shared.update(cx, |doc, cx| {
+                    use crate::{history::ledger::Direction, pilot_edit::Step};
+                    let mut edits = doc.edits.clone().unwrap();
+                    let direction = if undo {
+                        Direction::Undo
+                    } else {
+                        Direction::Redo
+                    };
+                    match edits.begin_step(direction, false).unwrap() {
+                        Step::Done(changed) => {
+                            assert!(changed);
+                            doc.set_edits("left", edits, cx);
                         }
-                    })
+                        Step::File(ticket) => doc.run_step(*ticket, None, cx).unwrap().detach(),
+                    }
                 });
                 cx.run_until_parked();
             }
@@ -1054,17 +1036,15 @@ mod draft_receipts {
         let edits = cx.read(|cx| shared.read(cx).edits.clone().unwrap());
         // A worker holds the directory: starting must not wait for it.
         let task = edits.with_directory_held_for_test(|| begin(cx).unwrap());
-        cx.update(|cx| {
-            shared.update(cx, |doc, _| {
-                assert!(doc.paging() && !doc.edits.as_ref().unwrap().editable());
-                assert_eq!(doc.generation, generation);
-                let refused = doc
-                    .edits
-                    .clone()
-                    .unwrap()
-                    .begin_step(Direction::Undo, false);
-                assert_eq!(refused.err().unwrap().code, "busy");
-            })
+        shared.update(cx, |doc, _| {
+            assert!(doc.paging() && !doc.edits.as_ref().unwrap().editable());
+            assert_eq!(doc.generation, generation);
+            let refused = doc
+                .edits
+                .clone()
+                .unwrap()
+                .begin_step(Direction::Undo, false);
+            assert_eq!(refused.err().unwrap().code, "busy");
         });
         cx.run_until_parked();
         futures::executor::block_on(task).unwrap();
@@ -1102,19 +1082,17 @@ mod draft_receipts {
         use crate::store::directory::DocumentDirectory;
         let root = tempfile::tempdir().unwrap();
         let shared = open_generated(root.path(), cx);
-        let task = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                // Only the page worker can write. Reopen its result before any draft persistence.
-                doc.persist = false;
-                doc.run_pages(
-                    PageOp::Delete { pages: vec![1] },
-                    Arc::from([PAGE; 2]),
-                    doc.generation,
-                    true,
-                    cx,
-                )
-                .unwrap()
-            })
+        let task = shared.update(cx, |doc, cx| {
+            // Only the page worker can write. Reopen its result before any draft persistence.
+            doc.persist = false;
+            doc.run_pages(
+                PageOp::Delete { pages: vec![1] },
+                Arc::from([PAGE; 2]),
+                doc.generation,
+                true,
+                cx,
+            )
+            .unwrap()
         });
         cx.run_until_parked();
         assert!(matches!(
@@ -1133,14 +1111,12 @@ mod draft_receipts {
     fn the_assistants_removal_is_stored_though_a_write_runs(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let shared = open_generated(root.path(), cx);
-        cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                doc.persist = true;
-                let read = doc.generation;
-                record_deletion(root.path(), doc, cx);
-                assert!(doc.drafts.writing);
-                doc.changed_by_agent(read, cx);
-            })
+        shared.update(cx, |doc, cx| {
+            doc.persist = true;
+            let read = doc.generation;
+            record_deletion(root.path(), doc, cx);
+            assert!(doc.drafts.writing);
+            doc.changed_by_agent(read, cx);
         });
         cx.run_until_parked();
         cx.read(|cx| {
@@ -1158,38 +1134,36 @@ mod draft_receipts {
         use crate::{history::ledger::Direction, pilot_edit::Step};
         let root = tempfile::tempdir().unwrap();
         let shared = open_generated(root.path(), cx);
-        cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                record_deletion(root.path(), doc, cx);
-                for kind in ["note", "ime", "picture"] {
-                    let Step::File(ticket) = doc
-                        .edits
-                        .clone()
-                        .unwrap()
-                        .begin_step(Direction::Undo, false)
-                        .unwrap()
-                    else {
-                        panic!()
-                    };
-                    let view = cx.entity_id();
-                    let _picture = if kind == "picture" {
-                        Some(doc.reserve_picture(doc.generation, cx).unwrap())
-                    } else {
-                        let mut n = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-                        if kind == "note" {
-                            n.text = "pending".into();
-                        }
-                        doc.sync_cards("other", view, vec![(n, kind == "ime")], cx);
-                        None
-                    };
-                    assert_eq!(
-                        doc.run_step(*ticket, None, cx).err().unwrap().code,
-                        if kind == "picture" { "picture" } else { "note" }
-                    );
-                    assert!(!doc.paging());
-                    doc.sync_cards("other", view, vec![], cx);
-                }
-            })
+        shared.update(cx, |doc, cx| {
+            record_deletion(root.path(), doc, cx);
+            for kind in ["note", "ime", "picture"] {
+                let Step::File(ticket) = doc
+                    .edits
+                    .clone()
+                    .unwrap()
+                    .begin_step(Direction::Undo, false)
+                    .unwrap()
+                else {
+                    panic!()
+                };
+                let view = cx.entity_id();
+                let _picture = if kind == "picture" {
+                    Some(doc.reserve_picture(doc.generation, cx).unwrap())
+                } else {
+                    let mut n = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                    if kind == "note" {
+                        n.text = "pending".into();
+                    }
+                    doc.sync_cards("other", view, vec![(n, kind == "ime")], cx);
+                    None
+                };
+                assert_eq!(
+                    doc.run_step(*ticket, None, cx).err().unwrap().code,
+                    if kind == "picture" { "picture" } else { "note" }
+                );
+                assert!(!doc.paging());
+                doc.sync_cards("other", view, vec![], cx);
+            }
         });
         cx.run_until_parked();
     }
@@ -1203,24 +1177,20 @@ mod draft_receipts {
             let root = tempfile::tempdir().unwrap();
             let shared = open_generated(root.path(), cx);
             cx.update(|cx| shared.update(cx, |doc, _| doc.persist = true));
-            cx.update(|cx| {
-                shared.update(cx, |doc, cx| {
-                    record_deletion(root.path(), doc, cx);
-                })
+            shared.update(cx, |doc, cx| {
+                record_deletion(root.path(), doc, cx);
             });
             cx.run_until_parked();
             // Hold a reader draft until Redo brings back the very revision it names.
             let delayed = queue_draft(&shared, cx);
             assert_eq!(delayed.edits.removed_by_assistant(), 0);
             let step = |direction: Direction, commit: Option<Commit>, cx: &mut TestAppContext| {
-                let task = cx.update(|cx| {
-                    shared.update(cx, |doc, cx| {
-                        let mut edits = doc.edits.clone().unwrap();
-                        let Step::File(ticket) = edits.begin_step(direction, false).unwrap() else {
-                            panic!("a file step needs a worker");
-                        };
-                        doc.run_step(*ticket, commit, cx).unwrap()
-                    })
+                let task = shared.update(cx, |doc, cx| {
+                    let mut edits = doc.edits.clone().unwrap();
+                    let Step::File(ticket) = edits.begin_step(direction, false).unwrap() else {
+                        panic!("a file step needs a worker");
+                    };
+                    doc.run_step(*ticket, commit, cx).unwrap()
                 });
                 cx.run_until_parked();
                 futures::executor::block_on(task).unwrap();
@@ -1279,13 +1249,11 @@ mod draft_receipts {
         let shared = open_generated(root.path(), cx);
         let before = cx.read(|cx| shared.read(cx).view_path());
         let generation = cx.read(|cx| shared.read(cx).generation);
-        let wanted = cx.update(|cx| {
-            shared.update(cx, |doc, _| {
-                let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-                note.text = "Persisted note".into();
-                doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
-                doc.edits.as_ref().unwrap().generation()
-            })
+        let wanted = shared.update(cx, |doc, _| {
+            let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+            note.text = "Persisted note".into();
+            doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
+            doc.edits.as_ref().unwrap().generation()
         });
         let receipt = write_receipt(&shared, cx);
         assert!(receipt.projection.is_none());
@@ -1314,20 +1282,18 @@ mod draft_receipts {
             })
         });
         let target = root.path().join("Published.pdf");
-        let ticket = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                doc.begin_save(
-                    SaveIntent::SaveAs {
-                        path: target.clone(),
-                        fact: None,
-                    },
-                    "",
-                    Arc::from([PAGE; 2]),
-                    cx,
-                )
-                .unwrap()
-                .unwrap()
-            })
+        let ticket = shared.update(cx, |doc, cx| {
+            doc.begin_save(
+                SaveIntent::SaveAs {
+                    path: target.clone(),
+                    fact: None,
+                },
+                "",
+                Arc::from([PAGE; 2]),
+                cx,
+            )
+            .unwrap()
+            .unwrap()
         });
         let done = ticket.run();
         cx.update(|cx| shared.update(cx, |doc, cx| doc.finish_save(done, cx).unwrap()));
@@ -1432,12 +1398,10 @@ mod draft_receipts {
                 Default::default(),
             ))
         });
-        let run = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                let run = doc.start_ocr(Pages::All { count: 2 }, cx).unwrap();
-                doc.saving = true;
-                run
-            })
+        let run = shared.update(cx, |doc, cx| {
+            let run = doc.start_ocr(Pages::All { count: 2 }, cx).unwrap();
+            doc.saving = true;
+            run
         });
         cx.run_until_parked();
         cx.update(|cx| shared.update(cx, |doc, cx| doc.cancel_ocr(cx)));
@@ -1498,11 +1462,9 @@ mod draft_receipts {
                 Default::default(),
             ))
         });
-        let run = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                doc.persist = true;
-                doc.start_ocr(Pages::All { count: 2 }, cx).unwrap()
-            })
+        let run = shared.update(cx, |doc, cx| {
+            doc.persist = true;
+            doc.start_ocr(Pages::All { count: 2 }, cx).unwrap()
         });
         cx.run_until_parked();
         // Startup and keep-copy requests share the queue. Only one entry
@@ -1512,11 +1474,9 @@ mod draft_receipts {
         assert_eq!(guard.waiting_for(&lane), 1);
         let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = "typed while queued".into();
-        cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                fs::write(folder.join("id"), doc.directory().unwrap()).unwrap();
-                doc.set_note("right", Some(note), cx);
-            })
+        shared.update(cx, |doc, cx| {
+            fs::write(folder.join("id"), doc.directory().unwrap()).unwrap();
+            doc.set_note("right", Some(note), cx);
         });
         cx.run_until_parked();
         if child.is_some() {
@@ -1574,11 +1534,9 @@ mod draft_receipts {
         });
         admitted.recv_timeout(limit).unwrap();
         change("A", cx);
-        cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                doc.persist = true;
-                doc.handover(during, cx);
-            })
+        shared.update(cx, |doc, cx| {
+            doc.persist = true;
+            doc.handover(during, cx);
         });
         resume.send(()).unwrap();
         deliver(&shared, task.join().unwrap(), cx);
@@ -1601,26 +1559,22 @@ mod draft_receipts {
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
         let picture = PilotEdit::image_draft(0, PAGE, png.get_ref()).unwrap();
-        let (lease, mut flush) = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                let lease = doc.reserve_picture(doc.generation, cx).unwrap();
-                doc.edits
-                    .as_mut()
-                    .unwrap()
-                    .accept_image(picture.clone())
-                    .unwrap();
-                doc.set_picture(&lease, Some(picture), cx);
-                doc.persist = true;
-                (lease, doc.flush_drafts(cx))
-            })
+        let (lease, mut flush) = shared.update(cx, |doc, cx| {
+            let lease = doc.reserve_picture(doc.generation, cx).unwrap();
+            doc.edits
+                .as_mut()
+                .unwrap()
+                .accept_image(picture.clone())
+                .unwrap();
+            doc.set_picture(&lease, Some(picture), cx);
+            doc.persist = true;
+            (lease, doc.flush_drafts(cx))
         });
         cx.run_until_parked();
         assert_eq!(flush.try_recv().unwrap(), Some(false));
-        let mut complete = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                doc.set_picture(&lease, None, cx);
-                doc.flush_drafts(cx)
-            })
+        let mut complete = shared.update(cx, |doc, cx| {
+            doc.set_picture(&lease, None, cx);
+            doc.flush_drafts(cx)
         });
         cx.run_until_parked();
         assert_eq!(complete.try_recv().unwrap(), Some(true));
@@ -1648,16 +1602,13 @@ mod draft_receipts {
                 &recognized(root.path()),
                 || {
                     let during = crate::pilot_edit::DuringSave::new(edits.clone());
-                    let mut flush = cx.update(|cx| {
-                        shared.update(cx, |doc, cx| {
-                            doc.persist = true;
-                            doc.handover(during.clone(), cx);
-                            let mut note =
-                                NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-                            note.text = "typed after the reply".into();
-                            doc.set_note("right", Some(note), cx);
-                            doc.flush_drafts(cx)
-                        })
+                    let mut flush = shared.update(cx, |doc, cx| {
+                        doc.persist = true;
+                        doc.handover(during.clone(), cx);
+                        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                        note.text = "typed after the reply".into();
+                        doc.set_note("right", Some(note), cx);
+                        doc.flush_drafts(cx)
                     });
                     // The worker has no side file yet. Let every scheduled writer and
                     // the shutdown request finish whatever they can do without it.
@@ -1686,11 +1637,9 @@ mod draft_receipts {
                     Some("typed after the reply")
                 );
                 assert_eq!(flush.try_recv().unwrap(), Some(true));
-                cx.update(|cx| {
-                    shared.update(cx, |doc, cx| {
-                        doc.end_handover(cx, false);
-                        doc.bytes_committed(adopted, cx);
-                    })
+                shared.update(cx, |doc, cx| {
+                    doc.end_handover(cx, false);
+                    doc.bytes_committed(adopted, cx);
                 });
             } else {
                 assert_eq!(
@@ -1729,12 +1678,10 @@ mod draft_receipts {
         let edits = old.edits.clone();
         let basis = edits.ocr_basis().unwrap();
         let during = crate::pilot_edit::DuringSave::new(edits.clone());
-        let id = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                doc.persist = true;
-                doc.handover(during.clone(), cx);
-                doc.directory().unwrap()
-            })
+        let id = shared.update(cx, |doc, cx| {
+            doc.persist = true;
+            doc.handover(during.clone(), cx);
+            doc.directory().unwrap()
         });
         crate::store::drill::testing::on("meanwhile", || {
             Err(std::io::ErrorKind::StorageFull.into())
@@ -1750,11 +1697,9 @@ mod draft_receipts {
         crate::store::drill::testing::clear();
         assert!(result.is_err());
         note.text = "newest".into();
-        cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                doc.set_note("right", Some(note), cx);
-                doc.end_handover(cx, true);
-            })
+        shared.update(cx, |doc, cx| {
+            doc.set_note("right", Some(note), cx);
+            doc.end_handover(cx, true);
         });
         cx.run_until_parked();
         assert_eq!(recovered_note(root.path(), &id).as_deref(), Some("newest"));
@@ -1808,17 +1753,15 @@ mod draft_receipts {
                 Default::default(),
             ))
         });
-        let (run, lease) = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                let lease = doc.reserve_picture(doc.generation, cx).unwrap();
-                doc.edits
-                    .as_mut()
-                    .unwrap()
-                    .accept_image(picture.clone())
-                    .unwrap();
-                doc.set_picture(&lease, Some(picture), cx);
-                (doc.start_ocr(Pages::All { count: 2 }, cx).unwrap(), lease)
-            })
+        let (run, lease) = shared.update(cx, |doc, cx| {
+            let lease = doc.reserve_picture(doc.generation, cx).unwrap();
+            doc.edits
+                .as_mut()
+                .unwrap()
+                .accept_image(picture.clone())
+                .unwrap();
+            doc.set_picture(&lease, Some(picture), cx);
+            (doc.start_ocr(Pages::All { count: 2 }, cx).unwrap(), lease)
         });
         let waiting = || Status::Running(run::Phase::FinishPicture);
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -1829,12 +1772,10 @@ mod draft_receipts {
             std::thread::yield_now();
         }
         assert!(path.exists());
-        cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                assert_eq!(doc.ocr.status, waiting());
-                assert!(doc.during_save.is_none());
-                doc.set_picture(&lease, None, cx);
-            })
+        shared.update(cx, |doc, cx| {
+            assert_eq!(doc.ocr.status, waiting());
+            assert!(doc.during_save.is_none());
+            doc.set_picture(&lease, None, cx);
         });
         while run.outcome().is_none() && std::time::Instant::now() < until {
             cx.run_until_parked();
@@ -1971,18 +1912,16 @@ mod draft_receipts {
         let shared = open_generated(root, cx);
         let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = "A".into();
-        let (edits, revision, during, lease) = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                let lease = doc.reserve_picture(doc.generation, cx).unwrap();
-                doc.set_picture(&lease, Some(picture.clone()), cx);
-                doc.set_note("right", Some(note.clone()), cx);
-                doc.persist = true;
-                let edits = doc.edits.clone().unwrap();
-                fs::write(root.join("id"), doc.directory().unwrap()).unwrap();
-                let during = crate::pilot_edit::DuringSave::new(edits.clone());
-                doc.handover(during.clone(), cx);
-                (edits, doc.revision.clone(), during, lease)
-            })
+        let (edits, revision, during, lease) = shared.update(cx, |doc, cx| {
+            let lease = doc.reserve_picture(doc.generation, cx).unwrap();
+            doc.set_picture(&lease, Some(picture.clone()), cx);
+            doc.set_note("right", Some(note.clone()), cx);
+            doc.persist = true;
+            let edits = doc.edits.clone().unwrap();
+            fs::write(root.join("id"), doc.directory().unwrap()).unwrap();
+            let during = crate::pilot_edit::DuringSave::new(edits.clone());
+            doc.handover(during.clone(), cx);
+            (edits, doc.revision.clone(), during, lease)
         });
         let basis = edits.ocr_basis().unwrap();
         let candidate = recognized(root);
@@ -2014,16 +1953,14 @@ mod draft_receipts {
                 .unwrap();
         });
         snapshot.recv_timeout(limit).unwrap();
-        cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                note.text = "AB".into();
-                doc.set_note("right", Some(note.clone()), cx);
-                note.text = std::env::var("EVB_TEST_OCR_NOTE").unwrap();
-                doc.set_note("right", (!note.text.is_empty()).then_some(note), cx);
-                picture.page_index = 1;
-                doc.set_picture(&lease, Some(picture), cx);
-                assert_eq!(doc.edits.as_ref().unwrap().live().count(), 0);
-            })
+        shared.update(cx, |doc, cx| {
+            note.text = "AB".into();
+            doc.set_note("right", Some(note.clone()), cx);
+            note.text = std::env::var("EVB_TEST_OCR_NOTE").unwrap();
+            doc.set_note("right", (!note.text.is_empty()).then_some(note), cx);
+            picture.page_index = 1;
+            doc.set_picture(&lease, Some(picture), cx);
+            assert_eq!(doc.edits.as_ref().unwrap().live().count(), 0);
         });
         assert_eq!(during.write(), Some(true));
         resume.send(()).unwrap();
@@ -2051,15 +1988,13 @@ mod draft_receipts {
             deliver(&shared, write_receipt(&shared, cx), cx);
             change(Some("AB"), cx);
             let queued = queue_draft(&shared, cx);
-            let (edits, revision, id) = cx.update(|cx| {
-                shared.update(cx, |doc, _| {
-                    doc.persist = true;
-                    (
-                        doc.edits.clone().unwrap(),
-                        doc.revision.clone(),
-                        doc.directory().unwrap(),
-                    )
-                })
+            let (edits, revision, id) = shared.update(cx, |doc, _| {
+                doc.persist = true;
+                (
+                    doc.edits.clone().unwrap(),
+                    doc.revision.clone(),
+                    doc.directory().unwrap(),
+                )
             });
             let basis = edits.ocr_basis().unwrap();
             let during = crate::pilot_edit::DuringSave::new(edits.clone());
@@ -2118,10 +2053,8 @@ mod draft_receipts {
             let edit = |text: &str, cx: &mut TestAppContext| {
                 let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
                 note.text = text.into();
-                cx.update(|cx| {
-                    shared.update(cx, |doc, _| {
-                        doc.edits.as_mut().unwrap().accept_sticky(note).unwrap()
-                    })
+                shared.update(cx, |doc, _| {
+                    doc.edits.as_mut().unwrap().accept_sticky(note).unwrap()
                 });
             };
             if old_dirty {
@@ -2186,10 +2119,8 @@ mod draft_receipts {
             })
         };
         let older = write_receipt(&shared, cx);
-        cx.update(|cx| {
-            shared.update(cx, |doc, _| {
-                doc.drafts.reset();
-            })
+        shared.update(cx, |doc, _| {
+            doc.drafts.reset();
         });
         let newer = write_receipt(&shared, cx);
         assert!(!deliver(newer, false, cx), "written, but not read back");
@@ -2251,10 +2182,8 @@ mod draft_receipts {
         let add_note = |shared: &Entity<SharedDocument>, cx: &mut TestAppContext| {
             let mut note = NoteDraft::sticky(0, PAGE, [80., 700.], "#ffd400").unwrap();
             note.text = "First draft".into();
-            cx.update(|cx| {
-                shared.update(cx, |doc, cx| {
-                    doc.set_note("tab", Some(note), cx);
-                })
+            shared.update(cx, |doc, cx| {
+                doc.set_note("tab", Some(note), cx);
             });
         };
 
@@ -2311,10 +2240,8 @@ mod draft_receipts {
         let adopted = edits
             .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
             .unwrap();
-        cx.update(|cx| {
-            ocr_doc.update(cx, |doc, cx| {
-                doc.bytes_committed(adopted, cx);
-            })
+        ocr_doc.update(cx, |doc, cx| {
+            doc.bytes_committed(adopted, cx);
         });
         cx.read(|cx| {
             let doc = ocr_doc.read(cx);

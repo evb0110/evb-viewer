@@ -266,33 +266,29 @@ pub(super) mod tests {
             });
             // Next, Previous, a click on a result (Enter selects the same way).
             for (step, select) in [1, 2, 1, 0, 1].into_iter().enumerate() {
-                cx.update(|_, cx| {
-                    view.update(cx, |viewer, cx| {
-                        let now = viewer.found().unwrap().current.unwrap_or(0);
-                        match step {
-                            1 => viewer.step_match(true, cx),
-                            2 => viewer.step_match(false, cx),
-                            _ => viewer.select_match(select, cx),
-                        }
-                        assert_eq!(viewer.found().unwrap().current, Some(select), "from {now}");
-                    })
+                view.update(cx, |viewer, cx| {
+                    let now = viewer.found().unwrap().current.unwrap_or(0);
+                    match step {
+                        1 => viewer.step_match(true, cx),
+                        2 => viewer.step_match(false, cx),
+                        _ => viewer.select_match(select, cx),
+                    }
+                    assert_eq!(viewer.found().unwrap().current, Some(select), "from {now}");
                 });
                 cx.run_until_parked();
                 // The page's zones arrive, as the view session would send them.
-                cx.update(|_, cx| {
-                    view.update(cx, |viewer, cx| {
-                        let page = viewer.found().unwrap().results[select].page_number;
-                        let text = &mut viewer.document.as_mut().unwrap().text;
-                        if !text.settled(page as usize) {
-                            text.answer_djvu_for_test(
-                                page as usize,
-                                json!({"text": "hit hit",
-                                    "pageWidth": raw.0, "pageHeight": raw.1,
-                                    "zones": [zone(head), zone(foot)]}),
-                            );
-                        }
-                        cx.notify();
-                    })
+                view.update(cx, |viewer, cx| {
+                    let page = viewer.found().unwrap().results[select].page_number;
+                    let text = &mut viewer.document.as_mut().unwrap().text;
+                    if !text.settled(page as usize) {
+                        text.answer_djvu_for_test(
+                            page as usize,
+                            json!({"text": "hit hit",
+                                "pageWidth": raw.0, "pageHeight": raw.1,
+                                "zones": [zone(head), zone(foot)]}),
+                        );
+                    }
+                    cx.notify();
                 });
                 cx.run_until_parked();
                 cx.update(|_, cx| {
@@ -537,22 +533,20 @@ pub(super) mod tests {
             });
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            b.update(cx, |view, cx| {
-                assert!(requests().is_some(), "the woken tab asks again");
-                for answered in [false, true] {
-                    if answered {
-                        answer(view, cx);
-                    }
-                    let found = view.found().unwrap();
-                    assert_eq!(found.query, regex);
-                    assert_eq!((found.searching, found.results.len()), (!answered, 3));
-                    assert_eq!(view.current_mark_json()["ordinal"], 501);
-                    assert_eq!(view.page, 4, "waking a search must not move the page");
-                    let folded = &view.found().unwrap().folded;
-                    assert!(folded.contains(&1), "a folded page stays folded");
+        b.update(cx, |view, cx| {
+            assert!(requests().is_some(), "the woken tab asks again");
+            for answered in [false, true] {
+                if answered {
+                    answer(view, cx);
                 }
-            });
+                let found = view.found().unwrap();
+                assert_eq!(found.query, regex);
+                assert_eq!((found.searching, found.results.len()), (!answered, 3));
+                assert_eq!(view.current_mark_json()["ordinal"], 501);
+                assert_eq!(view.page, 4, "waking a search must not move the page");
+                let folded = &view.found().unwrap().folded;
+                assert!(folded.contains(&1), "a folded page stays folded");
+            }
         });
         crate::store::drill::testing::clear();
         let _ = std::fs::remove_dir_all(dir);
@@ -640,11 +634,9 @@ pub(super) mod tests {
                 );
             });
         });
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                assert!(viewer.reopening());
-                meanwhile(viewer, cx);
-            });
+        view.update(cx, |viewer, cx| {
+            assert!(viewer.reopening());
+            meanwhile(viewer, cx);
         });
         cx.run_until_parked();
         cx.update(|_, cx| assert!(!view.read(cx).reopening()));
@@ -716,11 +708,9 @@ pub(super) mod tests {
         // A hit chosen while the index is built stays chosen.
         change_the_document(&view, cx, |_, _| {});
         three_matches(&view, cx, true);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.select_match(0, cx);
-                viewer.jump(4);
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.select_match(0, cx);
+            viewer.jump(4);
         });
         three_matches(&view, cx, false);
         assert_eq!(state(cx), (3, Some(0), 4));
@@ -759,41 +749,39 @@ pub(super) mod tests {
     ) {
         use super::{Event, Hit, search};
 
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let found = viewer.found().unwrap();
-                let results = (0..count)
-                    .map(|index| Hit {
-                        page_number: 1,
-                        page_match_index: index,
-                        match_index: index,
-                        start_offset: 4 * index,
-                        end_offset: 4 * index + 3,
-                        excerpt: Excerpt {
-                            matched: "Row".into(),
-                            before: String::new(),
-                            after: String::new(),
-                            prefix: false,
-                            suffix: false,
-                        },
-                    })
-                    .collect();
-                viewer.search_event(
-                    found.document,
-                    Event::Results {
-                        generation: found.generation,
-                        window: search::Window {
-                            results,
-                            truncated: false,
-                            page_count: 1,
-                            coverage: None,
-                        },
-                        elapsed: Default::default(),
-                        provisional,
+        view.update(cx, |viewer, cx| {
+            let found = viewer.found().unwrap();
+            let results = (0..count)
+                .map(|index| Hit {
+                    page_number: 1,
+                    page_match_index: index,
+                    match_index: index,
+                    start_offset: 4 * index,
+                    end_offset: 4 * index + 3,
+                    excerpt: Excerpt {
+                        matched: "Row".into(),
+                        before: String::new(),
+                        after: String::new(),
+                        prefix: false,
+                        suffix: false,
                     },
-                    cx,
-                );
-            });
+                })
+                .collect();
+            viewer.search_event(
+                found.document,
+                Event::Results {
+                    generation: found.generation,
+                    window: search::Window {
+                        results,
+                        truncated: false,
+                        page_count: 1,
+                        coverage: None,
+                    },
+                    elapsed: Default::default(),
+                    provisional,
+                },
+                cx,
+            );
         });
         cx.run_until_parked();
     }

@@ -40,12 +40,10 @@ fn image_placement_changes_nothing_until_apply_and_then_undo_removes_it(
     image::RgbaImage::from_fn(160, 80, |x, _| image::Rgba([x as u8, 42, 90, 255]))
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .unwrap();
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.zoom_to(crate::viewport::Zoom::FitHeight, viewer.centre());
-            viewer.jump(1);
-            cx.notify();
-        })
+    view.update(cx, |viewer, cx| {
+        viewer.zoom_to(crate::viewport::Zoom::FitHeight, viewer.centre());
+        viewer.jump(1);
+        cx.notify();
     });
     cx.run_until_parked();
     for key in ["escape", "enter"] {
@@ -417,15 +415,13 @@ fn mixed_label_angles_turn_as_one_command(cx: &mut gpui::TestAppContext) {
             })
             .expect("both selected labels can turn");
         cx.simulate_click(button, Modifiers::none());
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                for (id, angle) in ["first", "second"].into_iter().zip(angles) {
-                    assert_eq!(edits.get(id).unwrap().fields["rotation"], angle);
-                }
-                assert!(edits.undo() && !edits.dirty());
-                viewer.commit_edits(edits, cx);
-            })
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            for (id, angle) in ["first", "second"].into_iter().zip(angles) {
+                assert_eq!(edits.get(id).unwrap().fields["rotation"], angle);
+            }
+            assert!(edits.undo() && !edits.dirty());
+            viewer.commit_edits(edits, cx);
         });
         cx.run_until_parked();
     }
@@ -534,28 +530,26 @@ fn every_resize_handle_moves_its_edges_and_keeps_the_opposite_fixed(cx: &mut gpu
         cx.simulate_mouse_down(from, Left, Modifiers::none());
         cx.simulate_mouse_move(to, Left, Modifiers::none());
         cx.simulate_mouse_up(to, Left, Modifiers::none());
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                let rect = crate::pilot_edit::kinds::bounds(edits.get(ID).unwrap()).unwrap();
-                let expected = [
-                    if x < 0. { 0.05 } else { 0.1 },
-                    if y < 0. { 0.05 } else { 0.1 },
-                    if x == 0. { 0.2 } else { 0.25 },
-                    if y == 0. { 0.2 } else { 0.25 },
-                ];
-                for (value, target) in [rect.left, rect.top, rect.width, rect.height]
-                    .into_iter()
-                    .zip(expected)
-                {
-                    assert!(
-                        (value - target).abs() < 1e-5,
-                        "grip ({x},{y}) produced {rect:?}"
-                    );
-                }
-                assert!(edits.undo() && !edits.dirty());
-                viewer.commit_edits(edits, cx);
-            })
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            let rect = crate::pilot_edit::kinds::bounds(edits.get(ID).unwrap()).unwrap();
+            let expected = [
+                if x < 0. { 0.05 } else { 0.1 },
+                if y < 0. { 0.05 } else { 0.1 },
+                if x == 0. { 0.2 } else { 0.25 },
+                if y == 0. { 0.2 } else { 0.25 },
+            ];
+            for (value, target) in [rect.left, rect.top, rect.width, rect.height]
+                .into_iter()
+                .zip(expected)
+            {
+                assert!(
+                    (value - target).abs() < 1e-5,
+                    "grip ({x},{y}) produced {rect:?}"
+                );
+            }
+            assert!(edits.undo() && !edits.dirty());
+            viewer.commit_edits(edits, cx);
         });
         cx.run_until_parked();
     }
@@ -702,20 +696,18 @@ fn primary_click_toggles_and_drag_stops_the_group_at_the_first_edge(cx: &mut gpu
         );
     });
     cx.simulate_mouse_up(end, Left, Modifiers::none());
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            let (_, mut edits) = viewer.edit_snapshot().unwrap();
-            for (id, left) in [(ID, 0.48), ("pin", 0.96)] {
-                let moved = crate::pilot_edit::kinds::bounds(edits.get(id).unwrap()).unwrap();
-                assert!(
-                    (moved.left - left).abs() < 1e-6,
-                    "{id} moved to {}",
-                    moved.left
-                );
-            }
-            assert!(edits.undo() && !edits.dirty());
-            viewer.commit_edits(edits, cx);
-        })
+    view.update(cx, |viewer, cx| {
+        let (_, mut edits) = viewer.edit_snapshot().unwrap();
+        for (id, left) in [(ID, 0.48), ("pin", 0.96)] {
+            let moved = crate::pilot_edit::kinds::bounds(edits.get(id).unwrap()).unwrap();
+            assert!(
+                (moved.left - left).abs() < 1e-6,
+                "{id} moved to {}",
+                moved.left
+            );
+        }
+        assert!(edits.undo() && !edits.dirty());
+        viewer.commit_edits(edits, cx);
     });
     cx.simulate_click(q, primary);
     cx.simulate_keystrokes("delete");
@@ -727,20 +719,18 @@ fn primary_click_toggles_and_drag_stops_the_group_at_the_first_edge(cx: &mut gpu
 }
 
 fn saved_square(view: &Entity<Viewer>, cx: &mut VisualTestContext) -> Point<Pixels> {
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            let entity = serde_json::from_value(json!({
-                "kind":"shape", "identity":{"id":ID,"pdfRef":"15 0 R"}, "pageIndex":0,
-                "revision":1,"persistedRevision":1,"deleted":false,"tool":"rectangle",
-                "rect":{"left":0.1,"top":0.1,"width":0.2,"height":0.2},
-                "strokeColor":"#ff0000","strokeWidth":2,"fill":null,"opacity":1
-            }))
-            .unwrap();
-            let (_, mut edits) = viewer.edit_snapshot().unwrap();
-            edits.import(vec![entity], "rev-1").unwrap();
-            viewer.commit_edits(edits, cx);
-            cx.notify();
-        })
+    view.update(cx, |viewer, cx| {
+        let entity = serde_json::from_value(json!({
+            "kind":"shape", "identity":{"id":ID,"pdfRef":"15 0 R"}, "pageIndex":0,
+            "revision":1,"persistedRevision":1,"deleted":false,"tool":"rectangle",
+            "rect":{"left":0.1,"top":0.1,"width":0.2,"height":0.2},
+            "strokeColor":"#ff0000","strokeWidth":2,"fill":null,"opacity":1
+        }))
+        .unwrap();
+        let (_, mut edits) = viewer.edit_snapshot().unwrap();
+        edits.import(vec![entity], "rev-1").unwrap();
+        viewer.commit_edits(edits, cx);
+        cx.notify();
     });
     cx.run_until_parked();
     at(view, cx, 0.1, 0.2)
@@ -792,15 +782,13 @@ fn tablet_eraser_and_barrel_sweep_shapes_as_one_undo_without_a_menu(cx: &mut gpu
     ] {
         let (dir, view, cx) = editable_tab("tablet-sweep", cx);
         group(&view, cx);
-        let ink = cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                let id = edits
-                    .ink(0, &[vec![[0.42, 0.1], [0.42, 0.3]]], "#123456", 2., 1.)
-                    .unwrap();
-                viewer.commit_edits(edits, cx);
-                id
-            })
+        let ink = view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            let id = edits
+                .ink(0, &[vec![[0.42, 0.1], [0.42, 0.3]]], "#123456", 2., 1.)
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+            id
         });
         tablet_mode(&view, cx, tool);
         let start = at(&view, cx, 0.06, 0.2);
@@ -1309,17 +1297,15 @@ fn carrying_an_annotation_at_the_edge_scrolls_only_its_page_until_release(
     use std::time::Duration;
     let (dir, view, cx) = editable_tab("annotation-edge-scroll", cx);
     let start = saved_square(&view, cx);
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.zoom_to(
-                crate::viewport::Zoom::Manual(4.),
-                (
-                    f64::from(f32::from(start.x) - viewer.origin.0),
-                    f64::from(f32::from(start.y) - viewer.origin.1),
-                ),
-            );
-            cx.notify();
-        })
+    view.update(cx, |viewer, cx| {
+        viewer.zoom_to(
+            crate::viewport::Zoom::Manual(4.),
+            (
+                f64::from(f32::from(start.x) - viewer.origin.0),
+                f64::from(f32::from(start.y) - viewer.origin.1),
+            ),
+        );
+        cx.notify();
     });
     cx.run_until_parked();
     let start = at(&view, cx, 0.1, 0.2);
@@ -1681,11 +1667,9 @@ fn dragging_the_note_window_keeps_the_page_and_the_annotation_still(cx: &mut gpu
     assert_eq!(at(&view, cx, 0.2, 0.2), page);
     clean(&view, cx);
     for target in [3, 1] {
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.jump(target);
-                cx.notify();
-            })
+        view.update(cx, |viewer, cx| {
+            viewer.jump(target);
+            cx.notify();
         });
         cx.run_until_parked();
         assert_eq!(
@@ -1745,11 +1729,9 @@ fn placing_a_label_waits_for_the_drag_width_before_editing(cx: &mut gpui::TestAp
     // The first sentence may itself wrap. Each additional line adds 1.35 em.
     let six_lines = empty.size.height * (6. * 1.35 / 1.65);
     assert!((taller.size.height - frame.size.height - six_lines).abs() < px(3.));
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.scroll_by(0., 38.);
-            cx.notify();
-        })
+    view.update(cx, |v, cx| {
+        v.scroll_by(0., 38.);
+        cx.notify();
     });
     cx.run_until_parked();
     let moved = cx.debug_bounds("label-editor").unwrap();
@@ -2159,15 +2141,13 @@ fn one_undo_removes_a_label_finished_with_escape(cx: &mut gpui::TestAppContext) 
     type_label(&view, cx, "Keep this");
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            assert!(!viewer.editor.composing());
-            assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 1);
-            viewer.history(false, cx);
-            let (_, edits) = viewer.edit_snapshot().unwrap();
-            assert_eq!(edits.live().count(), 0);
-            assert!(!edits.can_undo());
-        })
+    view.update(cx, |viewer, cx| {
+        assert!(!viewer.editor.composing());
+        assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 1);
+        viewer.history(false, cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        assert_eq!(edits.live().count(), 0);
+        assert!(!edits.can_undo());
     });
     let _ = fs::remove_dir_all(dir);
 }
@@ -2633,11 +2613,9 @@ fn presets_and_figure_styles_survive_a_reload_independently(cx: &mut gpui::TestA
     });
     cx.run_until_parked();
     style_button(&view, cx, "style-marker");
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.arm(Tool::Shape(Figure::Rectangle), cx);
-            v.pick_color("#3b82f6", cx);
-        })
+    view.update(cx, |v, cx| {
+        v.arm(Tool::Shape(Figure::Rectangle), cx);
+        v.pick_color("#3b82f6", cx);
     });
     cx.run_until_parked();
     style_button(&view, cx, "style-fill-custom");
@@ -2692,15 +2670,13 @@ fn the_three_draw_presets_set_the_next_stroke_width_and_opacity(cx: &mut gpui::T
         cx.simulate_mouse_down(p, Left, Modifiers::none());
         cx.simulate_mouse_move(q, Left, Modifiers::none());
         cx.simulate_mouse_up(q, Left, Modifiers::none());
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                let ink = edits.live().next().unwrap();
-                assert_eq!(ink.fields["strokeWidth"], width, "{id}");
-                assert_eq!(ink.fields["opacity"], opacity, "{id}");
-                assert!(edits.undo() && !edits.dirty());
-                viewer.commit_edits(edits, cx);
-            })
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            let ink = edits.live().next().unwrap();
+            assert_eq!(ink.fields["strokeWidth"], width, "{id}");
+            assert_eq!(ink.fields["opacity"], opacity, "{id}");
+            assert!(edits.undo() && !edits.dirty());
+            viewer.commit_edits(edits, cx);
         });
         cx.run_until_parked();
     }
@@ -2710,12 +2686,10 @@ fn the_three_draw_presets_set_the_next_stroke_width_and_opacity(cx: &mut gpui::T
 #[gpui::test]
 fn zoomed_ink_keeps_visible_small_pointer_movements(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("zoomed-ink-detail", cx);
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.zoom_to(crate::viewport::Zoom::Manual(8.), viewer.centre());
-            viewer.arm(Tool::Draw, cx);
-            cx.notify();
-        })
+    view.update(cx, |viewer, cx| {
+        viewer.zoom_to(crate::viewport::Zoom::Manual(8.), viewer.centre());
+        viewer.arm(Tool::Draw, cx);
+        cx.notify();
     });
     cx.run_until_parked();
     // Use the middle of the measured canvas (not a marker fraction that may
@@ -2796,11 +2770,9 @@ fn a_tap_or_a_tiny_stroke_draws_a_dot_without_a_notice(cx: &mut gpui::TestAppCon
 #[gpui::test]
 fn escape_peels_the_stroke_then_the_tool_and_keeps_styles(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("ink-escape", cx);
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.arm(Tool::Draw, cx);
-            viewer.pick_color("#ff0000", cx);
-        })
+    view.update(cx, |viewer, cx| {
+        viewer.arm(Tool::Draw, cx);
+        viewer.pick_color("#ff0000", cx);
     });
     cx.run_until_parked();
     let p = at(&view, cx, 0.2, 0.2);
@@ -2914,10 +2886,8 @@ fn a_pinch_zooms_while_a_figure_or_a_text_box_is_drawn(cx: &mut gpui::TestAppCon
 #[gpui::test]
 fn releasing_after_scroll_uses_the_new_page_placement(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("sketch-release", cx);
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.arm(Tool::Shape(Figure::Rectangle), cx)
-        })
+    view.update(cx, |viewer, cx| {
+        viewer.arm(Tool::Shape(Figure::Rectangle), cx)
     });
     cx.run_until_parked();
     let p = at(&view, cx, 0.15, 0.12);
@@ -2949,18 +2919,16 @@ fn annotation_parity_whiteboard_draws_on_the_first_drag_and_keeps_tools(
     use crate::shell::{catalog::Command, commands::Action};
     let (dir, view, cx) = editable_tab("board-first-drag", cx);
     let board = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.shared()
-                .unwrap()
-                .clone()
-                .update(cx, |shared, _| shared.set_test_destination(board.clone()));
-            v.document.as_mut().unwrap().grant =
-                crate::application::grant::Grant::acquire(board).unwrap();
-            v.hand = true;
-            v.attach(None, cx);
-            cx.notify();
-        })
+    view.update(cx, |v, cx| {
+        v.shared()
+            .unwrap()
+            .clone()
+            .update(cx, |shared, _| shared.set_test_destination(board.clone()));
+        v.document.as_mut().unwrap().grant =
+            crate::application::grant::Grant::acquire(board).unwrap();
+        v.hand = true;
+        v.attach(None, cx);
+        cx.notify();
     });
     cx.run_until_parked();
     let start = at(&view, cx, 0.3, 0.2);
@@ -2989,7 +2957,7 @@ fn unselected_unfilled_shapes_and_diagonal_lines_hit_and_hover_only_on_stroke_wh
     use crate::history::annotations::Kind;
     use gpui::CursorStyle;
     let (dir, view, cx) = editable_tab("shape-hollow-hit", cx);
-    let (hollow_rect, hollow_circle, diag_line, filled_rect, filled_circle) = cx.update(|_, cx| {
+    let (hollow_rect, hollow_circle, diag_line, filled_rect, filled_circle) =
         view.update(cx, |v, cx| {
             v.hand = false;
             v.editor.tool = None;
@@ -3029,32 +2997,31 @@ fn unselected_unfilled_shapes_and_diagonal_lines_hit_and_hover_only_on_stroke_wh
                 )
                 .unwrap();
             let fr = edits
-                .create(
-                    Kind::Shape,
-                    0,
-                    json!({
-                        "tool": "rectangle",
-                        "rect": {"left": 0.1, "top": 0.28, "width": 0.22, "height": 0.14},
-                        "strokeColor": "#ef4444", "strokeWidth": 2.0, "fill": "#fde047", "opacity": 1.0
-                    }),
-                )
-                .unwrap();
+            .create(
+                Kind::Shape,
+                0,
+                json!({
+                    "tool": "rectangle",
+                    "rect": {"left": 0.1, "top": 0.28, "width": 0.22, "height": 0.14},
+                    "strokeColor": "#ef4444", "strokeWidth": 2.0, "fill": "#fde047", "opacity": 1.0
+                }),
+            )
+            .unwrap();
             let fc = edits
-                .create(
-                    Kind::Shape,
-                    0,
-                    json!({
-                        "tool": "circle",
-                        "rect": {"left": 0.4, "top": 0.28, "width": 0.22, "height": 0.14},
-                        "strokeColor": "#2563eb", "strokeWidth": 2.0, "fill": "#93c5fd", "opacity": 1.0
-                    }),
-                )
-                .unwrap();
+            .create(
+                Kind::Shape,
+                0,
+                json!({
+                    "tool": "circle",
+                    "rect": {"left": 0.4, "top": 0.28, "width": 0.22, "height": 0.14},
+                    "strokeColor": "#2563eb", "strokeWidth": 2.0, "fill": "#93c5fd", "opacity": 1.0
+                }),
+            )
+            .unwrap();
             v.commit_edits(edits, cx);
             v.editor.select(None);
             (hr, hc, dl, fr, fc)
-        })
-    });
+        });
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -3211,21 +3178,17 @@ fn pen_and_shape_tools_share_one_line_colour_while_other_tools_and_existing_mark
     let square_pt = saved_square(&view, cx);
 
     // Give highlight its own yellow colour before touching the line colour.
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.arm(Tool::Highlight, cx);
-            viewer.pick_color("#ffd400", cx);
-            viewer.arm(Tool::Draw, cx);
-        });
+    view.update(cx, |viewer, cx| {
+        viewer.arm(Tool::Highlight, cx);
+        viewer.pick_color("#ffd400", cx);
+        viewer.arm(Tool::Draw, cx);
     });
     cx.run_until_parked();
 
     // Pick green on the pen (and switch pen type): rectangle and arrow draw green too.
     style_button(&view, cx, "style-marker");
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            assert!(viewer.pick_color("#22c55e", cx));
-        });
+    view.update(cx, |viewer, cx| {
+        assert!(viewer.pick_color("#22c55e", cx));
     });
     cx.run_until_parked();
 
@@ -3237,11 +3200,9 @@ fn pen_and_shape_tools_share_one_line_colour_while_other_tools_and_existing_mark
     cx.run_until_parked();
 
     for (figure, y_frac) in [(Figure::Rectangle, 0.30), (Figure::Arrow, 0.48)] {
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.arm(Tool::Shape(figure), cx);
-                assert_eq!(viewer.current_color(cx), Some("#22c55e"), "{figure:?}");
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.arm(Tool::Shape(figure), cx);
+            assert_eq!(viewer.current_color(cx), Some("#22c55e"), "{figure:?}");
         });
         cx.run_until_parked();
         let start = at(&view, cx, 0.45, y_frac);
@@ -3290,11 +3251,9 @@ fn pen_and_shape_tools_share_one_line_colour_while_other_tools_and_existing_mark
     });
 
     // Picking yellow on highlight must not turn rectangle or pen yellow.
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.arm(Tool::Highlight, cx);
-            viewer.pick_color("#f59e0b", cx);
-        });
+    view.update(cx, |viewer, cx| {
+        viewer.arm(Tool::Highlight, cx);
+        viewer.pick_color("#f59e0b", cx);
     });
     cx.read(|cx| {
         let viewer = view.read(cx);
@@ -3310,10 +3269,8 @@ fn pen_and_shape_tools_share_one_line_colour_while_other_tools_and_existing_mark
 
     // Choosing a custom colour on ellipse sets the colour for pen and every shape too,
     // while keeping thickness, opacity and fill per tool.
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.arm(Tool::Shape(Figure::Circle), cx);
-        });
+    view.update(cx, |viewer, cx| {
+        viewer.arm(Tool::Shape(Figure::Circle), cx);
     });
     cx.run_until_parked();
     style_button(&view, cx, "style-color-custom");
@@ -3341,11 +3298,9 @@ fn pen_and_shape_tools_share_one_line_colour_while_other_tools_and_existing_mark
     });
     cx.simulate_click(square_pt, Modifiers::none());
     cx.run_until_parked();
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            assert_eq!(viewer.editor.selected, vec![ID.to_owned()]);
-            assert!(viewer.pick_color("#8b5cf6", cx));
-        });
+    view.update(cx, |viewer, cx| {
+        assert_eq!(viewer.editor.selected, vec![ID.to_owned()]);
+        assert!(viewer.pick_color("#8b5cf6", cx));
     });
     cx.read(|cx| {
         let viewer = view.read(cx);
@@ -3403,18 +3358,14 @@ fn shared_line_colour_updates_second_window_and_survives_restart(cx: &mut gpui::
     cx2.run_until_parked();
 
     // Arm pen in window 1 and rectangle in window 2; choose green in window 1.
-    cx1.update(|_, cx| {
-        win1.update(cx, |viewer, cx| {
-            viewer.arm(Tool::Draw, cx);
-            assert!(viewer.pick_color("#22c55e", cx));
-        });
+    win1.update(&mut cx1, |viewer, cx| {
+        viewer.arm(Tool::Draw, cx);
+        assert!(viewer.pick_color("#22c55e", cx));
     });
     cx1.run_until_parked();
-    cx2.update(|_, cx| {
-        win2.update(cx, |viewer, cx| {
-            viewer.arm(Tool::Shape(Figure::Rectangle), cx);
-            assert_eq!(viewer.current_color(cx), Some("#22c55e"));
-        });
+    win2.update(&mut cx2, |viewer, cx| {
+        viewer.arm(Tool::Shape(Figure::Rectangle), cx);
+        assert_eq!(viewer.current_color(cx), Some("#22c55e"));
     });
     cx2.run_until_parked();
 
@@ -3475,11 +3426,9 @@ fn old_settings_with_distinct_ink_and_shape_colours_open_without_jump_then_join_
     });
 
     // First new colour choice joins them together and persists both keys.
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.arm(Tool::Draw, cx);
-            assert!(viewer.pick_color("#22c55e", cx));
-        });
+    view.update(cx, |viewer, cx| {
+        viewer.arm(Tool::Draw, cx);
+        assert!(viewer.pick_color("#22c55e", cx));
     });
     cx.run_until_parked();
     cx.read(|cx| {
@@ -3607,11 +3556,9 @@ fn pen_stays_active_when_keep_tool_active_is_on_and_in_whiteboard_and_tablet_mod
     // 1. Box on: pen stays active across strokes.
     {
         let (dir, view, wcx) = editable_tab("pen-keep-active-on", cx);
-        wcx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                assert!(viewer.set_keep_tool_active(true, cx));
-                viewer.arm(Tool::Draw, cx);
-            });
+        view.update(wcx, |viewer, cx| {
+            assert!(viewer.set_keep_tool_active(true, cx));
+            viewer.arm(Tool::Draw, cx);
         });
         wcx.run_until_parked();
         assert_eq!(keep_active_menu_state(&view, wcx), (true, false));
@@ -3624,17 +3571,15 @@ fn pen_stays_active_when_keep_tool_active_is_on_and_in_whiteboard_and_tablet_mod
     {
         let (dir, view, wcx) = editable_tab("pen-keep-active-whiteboard", cx);
         let board = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
-        wcx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.shared()
-                    .unwrap()
-                    .clone()
-                    .update(cx, |shared, _| shared.set_test_destination(board.clone()));
-                v.document.as_mut().unwrap().grant =
-                    crate::application::grant::Grant::acquire(board).unwrap();
-                v.attach(None, cx);
-                cx.notify();
-            });
+        view.update(wcx, |v, cx| {
+            v.shared()
+                .unwrap()
+                .clone()
+                .update(cx, |shared, _| shared.set_test_destination(board.clone()));
+            v.document.as_mut().unwrap().grant =
+                crate::application::grant::Grant::acquire(board).unwrap();
+            v.attach(None, cx);
+            cx.notify();
         });
         wcx.run_until_parked();
         assert_eq!(keep_active_menu_state(&view, wcx), (true, true));

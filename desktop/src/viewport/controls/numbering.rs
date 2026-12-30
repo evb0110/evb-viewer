@@ -1028,12 +1028,10 @@ mod tests {
         assert_eq!(selected.into_iter().collect::<Vec<_>>(), [2, 3]);
 
         // Selecting another page drops the typed range.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.rail.selection.clear();
-                viewer.rail.selection.toggle(6);
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.rail.selection.clear();
+            viewer.rail.selection.toggle(6);
+            cx.notify();
         });
         settle(cx);
         assert_eq!(target(cx), (Some((6, 6)), "6".to_owned()));
@@ -1057,11 +1055,9 @@ mod tests {
         use gpui::{EntityInputHandler, VisualTestContext};
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("printed-as", cx);
         let show_page = |number: usize, cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.position_page(number);
-                    cx.notify();
-                });
+            view.update(cx, |viewer, cx| {
+                viewer.position_page(number);
+                cx.notify();
             });
         };
         let settle = |cx: &mut VisualTestContext| {
@@ -1195,11 +1191,9 @@ mod tests {
             });
         });
         settle(cx);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.position_page(5);
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.position_page(5);
+            cx.notify();
         });
         settle(cx);
         let (printed, start) = cx.update(|_, cx| {
@@ -1464,14 +1458,12 @@ mod tests {
             )
         });
         // Initialize editable page labels on the shared 4-page PDF.
-        cx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                let edits = doc.edits.as_mut().unwrap();
-                let mut meta = edits.metadata().clone();
-                meta.labels = Some(metadata::normalize(&[], 4));
-                edits.set_metadata(meta).unwrap();
-                cx.notify();
-            });
+        shared.update(cx, |doc, cx| {
+            let edits = doc.edits.as_mut().unwrap();
+            let mut meta = edits.metadata().clone();
+            meta.labels = Some(metadata::normalize(&[], 4));
+            edits.set_metadata(meta).unwrap();
+            cx.notify();
         });
         cx.run_until_parked();
 

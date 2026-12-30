@@ -3100,13 +3100,11 @@ mod tests {
         cx.simulate_resize(gpui::size(px(480.), px(320.)));
         open_on_empty_tab(&view, cx);
         let page = cx.debug_bounds("settings-page").unwrap();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let page = viewer.settings_page().unwrap();
-                assert!(page.scroll.max_offset().y > px(320.));
-                page.scroll.set_offset(gpui::point(px(0.), px(-300.)));
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            let page = viewer.settings_page().unwrap();
+            assert!(page.scroll.max_offset().y > px(320.));
+            page.scroll.set_offset(gpui::point(px(0.), px(-300.)));
+            cx.notify();
         });
         cx.run_until_parked();
         let general = cx.debug_bounds("settings-section-general").unwrap();
@@ -3703,12 +3701,10 @@ mod tests {
         open_on_empty_tab(&view, cx);
         cx.run_until_parked();
         for (product, shown) in [(crate::version::NEXT_NAME, false), ("EVB Viewer", true)] {
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    let page = viewer.settings_page_mut().unwrap();
-                    page.product_override = Some(product);
-                    cx.notify();
-                });
+            view.update(cx, |viewer, cx| {
+                let page = viewer.settings_page_mut().unwrap();
+                page.product_override = Some(product);
+                cx.notify();
             });
             cx.run_until_parked();
             assert_eq!(
@@ -3752,12 +3748,10 @@ mod tests {
         open_on_empty_tab(&view, cx);
         cx.run_until_parked();
         assert!(cx.debug_bounds("settings-section-privacy").is_none());
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let page = viewer.settings_page_mut().unwrap();
-                page.reports_override = true;
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            let page = viewer.settings_page_mut().unwrap();
+            page.reports_override = true;
+            cx.notify();
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("settings-privacy-policy").is_some());
@@ -3818,13 +3812,11 @@ mod tests {
         assert!(cx.debug_bounds("settings-open-about").is_some());
 
         // Nightly build shows the subtle Nightly pill badge beside the version line.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                if let Some(page) = viewer.settings_page_mut() {
-                    page.nightly_override = Some(true);
-                }
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            if let Some(page) = viewer.settings_page_mut() {
+                page.nightly_override = Some(true);
+            }
+            cx.notify();
         });
         cx.run_until_parked();
         assert!(
@@ -3915,15 +3907,13 @@ mod tests {
         let trigger = cx
             .debug_bounds("settings-shortcuts-disclosure-trigger")
             .unwrap();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                if let Some(page) = viewer.settings_page() {
-                    let mut offset = page.scroll.offset();
-                    offset.y -= trigger.top() - px(300.);
-                    page.scroll.set_offset(offset);
-                }
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            if let Some(page) = viewer.settings_page() {
+                let mut offset = page.scroll.offset();
+                offset.y -= trigger.top() - px(300.);
+                page.scroll.set_offset(offset);
+            }
+            cx.notify();
         });
         cx.run_until_parked();
 

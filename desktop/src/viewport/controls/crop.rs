@@ -2166,12 +2166,10 @@ mod tests {
         );
 
         // Collapse margins -> invalid alert appears and clicking Apply does not close the dialog.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let (_, crop) = viewer.crop_dialog().unwrap();
-                crop.margins_pt = [10000.0, 10000.0, 0.0, 0.0];
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            let (_, crop) = viewer.crop_dialog().unwrap();
+            crop.margins_pt = [10000.0, 10000.0, 0.0, 0.0];
+            cx.notify();
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -2189,14 +2187,12 @@ mod tests {
         );
 
         // Restore valid margins, switch to Range with out-of-bounds value -> range error renders and Apply is disabled.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let (_, crop) = viewer.crop_dialog().unwrap();
-                crop.margins_pt = [10.0, 10.0, 10.0, 10.0];
-                crop.scope = Scope::Range;
-                crop.range = "999-1000".into();
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            let (_, crop) = viewer.crop_dialog().unwrap();
+            crop.margins_pt = [10.0, 10.0, 10.0, 10.0];
+            crop.scope = Scope::Range;
+            crop.range = "999-1000".into();
+            cx.notify();
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -2450,14 +2446,12 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("crop-preview-mirror-page").is_none());
-        cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                let mut geometry = Geometry::from_page_box(&page(0));
-                geometry.crop_box = Some(Geometry::from_page_box(&v.pages()[1]).media_box);
-                let kept = &mut v.crop_dialog().unwrap().1.fields.as_mut().unwrap().opposite;
-                assert!(kept.land(2, Some(geometry)));
-                cx.notify();
-            })
+        view.update(cx, |v, cx| {
+            let mut geometry = Geometry::from_page_box(&page(0));
+            geometry.crop_box = Some(Geometry::from_page_box(&v.pages()[1]).media_box);
+            let kept = &mut v.crop_dialog().unwrap().1.fields.as_mut().unwrap().opposite;
+            assert!(kept.land(2, Some(geometry)));
+            cx.notify();
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
