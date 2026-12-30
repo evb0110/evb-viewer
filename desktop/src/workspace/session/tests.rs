@@ -30,13 +30,14 @@ pub(in crate::workspace) fn use_profile(root: Option<PathBuf>, cx: &mut App) {
     cx.global_mut::<Session>().profile = root;
 }
 
-pub(crate) fn test_session(cx: &mut App) -> Options {
-    crate::field::install(cx);
-    cx.set_global(Settings::load(None));
-    crate::ui::install(cx);
-    crate::application::install_test_workspace(cx);
-    crate::assistant::runtime::install_with(None, true, vec![], cx);
-    let options = Options {
+const PAGE: crate::layout::PageBox = crate::layout::PageBox {
+    view_box: [0., 0., 612., 792.],
+    rotation: 0,
+    user_unit: 1.,
+};
+
+fn plain_options() -> Options {
+    Options {
         pilot: false,
         file: None,
         tile: 512,
@@ -45,8 +46,46 @@ pub(crate) fn test_session(cx: &mut App) -> Options {
         script: Vec::new(),
         pause: std::time::Duration::ZERO,
         edits: None,
+        memory: None,
+    }
+}
+
+/// A session with its settings and recent files in `root`.
+fn session_in(root: &std::path::Path, store: Option<Store>, cx: &mut App) -> Options {
+    cx.set_global(Settings::load(Some(root)));
+    crate::ui::install(cx);
+    crate::application::install_test_workspace(cx);
+    crate::assistant::runtime::install_with(None, true, vec![], cx);
+    let options = plain_options();
+    install(
+        Some(root.to_owned()),
+        store,
+        Recent::load(Some(root), false).unwrap(),
+        options.clone(),
+        (900., 672.),
+        cx,
+    );
+    options
+}
+
+/// The app started with that session.
+fn start_in(root: &std::path::Path, store: Store, cx: &mut gpui::TestAppContext) {
+    let options = cx.update(|cx| session_in(root, Some(store), cx));
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+}
+
+pub(crate) fn test_session(cx: &mut App) -> Options {
+    crate::field::install(cx);
+    cx.set_global(Settings::load(None));
+    crate::ui::install(cx);
+    crate::application::install_test_workspace(cx);
+    crate::assistant::runtime::install_with(None, true, vec![], cx);
+    let options = Options {
         // Keep inactive tabs warm. An evicted inert reader cannot reopen without the engine.
         memory: Some(16 << 30),
+        ..plain_options()
     };
     install(
         None,
@@ -75,17 +114,12 @@ fn assistant_provider_notice_never_covers_input_or_send_at_minimum_window(
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("document.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
         let options = test_session(cx);
         Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
         runtime::install_with(Some(root.path().to_path_buf()), true, vec![], cx);
         assert!(runtime::enabled(cx));
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
@@ -202,16 +236,11 @@ fn assistant_with_attachment(
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("document.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
         let options = test_session(cx);
         Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
         runtime::install_with(Some(root.path().to_path_buf()), true, vec![], cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
@@ -557,13 +586,8 @@ fn start_without_its_file(
             sender,
             ledger: Ledger::new(checkpoints.clone()),
         });
-        let page = crate::layout::PageBox {
-            view_box: [0., 0., 612., 792.],
-            rotation: 0,
-            user_unit: 1.,
-        };
         let readers = &cx.global::<Session>().readers;
-        let opened = readers.inert_pdf(path.clone(), page);
+        let opened = readers.inert_pdf(path.clone(), PAGE);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
@@ -1043,20 +1067,15 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
             sender,
             ledger: Ledger::new(Checkpoints::new(Store::open(&root).unwrap())),
         });
-        let page = crate::layout::PageBox {
-            view_box: [0., 0., 612., 792.],
-            rotation: 0,
-            user_unit: 1.,
-        };
         let path = root.join("moving.pdf");
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![], &revision).unwrap();
         let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
         let mut note =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = "Captured edit".into();
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared);
@@ -1504,24 +1523,19 @@ fn noted_tab(
     label: bool,
     cx: &mut gpui::App,
 ) -> (Seed, gpui::Entity<SharedDocument>) {
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     std::fs::write(path, b"%PDF-1.4\n").unwrap();
     let opened = cx
         .global::<Session>()
         .readers
-        .inert_pdf(path.to_owned(), page);
+        .inert_pdf(path.to_owned(), PAGE);
     let revision = crate::engine::file_revision(path).unwrap();
     let mut edits = PilotEdit::new(path.to_owned(), None);
     edits.import(vec![], &revision).unwrap();
     let shared = cx.new(|cx| SharedDocument::new(path.to_owned(), revision, Some(edits), cx));
     let mut note = if label {
-        crate::pilot_edit::NoteDraft::new(0, page, [60., 600., 260., 660.], 14.)
+        crate::pilot_edit::NoteDraft::new(0, PAGE, [60., 600., 260., 660.], 14.)
     } else {
-        crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400")
+        crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400")
     }
     .unwrap();
     note.text = text.into();
@@ -1804,11 +1818,6 @@ fn a_failed_checkpoint_stays_unwritten_until_it_is_written_again(cx: &mut gpui::
     let root = crate::store::testing::scratch("checkpoint-retry");
     let store = Store::open(&root).unwrap();
     let checkpoints = Checkpoints::new(store);
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("book.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     // A file where the checkpoints' folder belongs fails every write.
@@ -1818,7 +1827,7 @@ fn a_failed_checkpoint_stays_unwritten_until_it_is_written_again(cx: &mut gpui::
     cx.update(|cx| {
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer::start(checkpoints.clone()));
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
@@ -1886,11 +1895,6 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
     let store = Store::open(&root).unwrap();
     let checkpoints = Checkpoints::new(store.clone());
     let (sender, writes) = mpsc::channel();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("note.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
@@ -1900,13 +1904,13 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
             sender,
             ledger: Ledger::new(checkpoints.clone()),
         });
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
         edits.import(vec![], &revision).unwrap();
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
         let mut note =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = "Unsaved at shutdow".into();
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared);
@@ -1968,7 +1972,7 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
         &store,
         DocumentDirectory::open(&store, directory).unwrap(),
         &tab.tab_id,
-        |_| Some(page),
+        |_| Some(PAGE),
     )
     .unwrap();
     let recovered = notes
@@ -2016,34 +2020,7 @@ fn unreadable_checkpoint_surfaces_session_restore_notice(cx: &mut gpui::TestAppC
     std::fs::write(workspaces_dir.join("window-corrupt.json"), b"{ not json").unwrap();
 
     let store = Store::open(&store_dir).unwrap();
-    let options = cx.update(|cx| {
-        cx.set_global(Settings::load(Some(&root)));
-        crate::application::install_test_workspace(cx);
-        crate::assistant::runtime::install_with(None, true, vec![], cx);
-        let options = Options {
-            pilot: false,
-            file: None,
-            tile: 512,
-            log: None,
-            cycles: None,
-            script: Vec::new(),
-            pause: std::time::Duration::ZERO,
-            edits: None,
-            memory: None,
-        };
-        install(
-            Some(root.clone()),
-            Some(store),
-            Recent::load(Some(&root), false).unwrap(),
-            options.clone(),
-            (900., 672.),
-            cx,
-        );
-        options
-    });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_in(&root, store, cx);
 
     let expected = cx.read(|cx| {
         cx.global::<Settings>()
@@ -2294,34 +2271,7 @@ fn start_with_refused_drafts(name: &str, record: &[u8], cx: &mut gpui::TestAppCo
     Checkpoints::new(store.clone())
         .write("window-one", &window)
         .unwrap();
-    let options = cx.update(|cx| {
-        cx.set_global(Settings::load(Some(&root)));
-        crate::application::install_test_workspace(cx);
-        crate::assistant::runtime::install_with(None, true, vec![], cx);
-        let options = Options {
-            pilot: false,
-            file: None,
-            tile: 512,
-            log: None,
-            cycles: None,
-            script: Vec::new(),
-            pause: std::time::Duration::ZERO,
-            edits: None,
-            memory: None,
-        };
-        install(
-            Some(root.clone()),
-            Some(store),
-            Recent::load(Some(&root), false).unwrap(),
-            options.clone(),
-            (900., 672.),
-            cx,
-        );
-        options
-    });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_in(&root, store, cx);
 
     let notices = cx.read(|cx| {
         workspaces(cx)
@@ -2370,34 +2320,7 @@ fn the_reader_ends_the_notice_of_a_document_that_cannot_open(cx: &mut gpui::Test
     let list = store_dir.join("left-out/left-out.json");
     std::fs::write(&list, br#"{"documents":{"book":"due"}}"#).unwrap();
     let store = Store::open(&store_dir).unwrap();
-    let options = cx.update(|cx| {
-        cx.set_global(Settings::load(Some(&root)));
-        crate::application::install_test_workspace(cx);
-        crate::assistant::runtime::install_with(None, true, vec![], cx);
-        let options = Options {
-            pilot: false,
-            file: None,
-            tile: 512,
-            log: None,
-            cycles: None,
-            script: Vec::new(),
-            pause: std::time::Duration::ZERO,
-            edits: None,
-            memory: None,
-        };
-        install(
-            Some(root.clone()),
-            Some(store),
-            Recent::load(Some(&root), false).unwrap(),
-            options.clone(),
-            (900., 672.),
-            cx,
-        );
-        options
-    });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_in(&root, store, cx);
 
     let due = || {
         !left_out::untold(&store_dir)
@@ -2452,34 +2375,7 @@ fn failed_session_claim_surfaces_session_restore_notice(cx: &mut gpui::TestAppCo
     std::fs::write(store_dir.join(checkpoint::WORKSPACES_DIR), b"not a dir").unwrap();
 
     let store = Store::open(&store_dir).unwrap();
-    let options = cx.update(|cx| {
-        cx.set_global(Settings::load(Some(&root)));
-        crate::application::install_test_workspace(cx);
-        crate::assistant::runtime::install_with(None, true, vec![], cx);
-        let options = Options {
-            pilot: false,
-            file: None,
-            tile: 512,
-            log: None,
-            cycles: None,
-            script: Vec::new(),
-            pause: std::time::Duration::ZERO,
-            edits: None,
-            memory: None,
-        };
-        install(
-            Some(root.clone()),
-            Some(store),
-            Recent::load(Some(&root), false).unwrap(),
-            options.clone(),
-            (900., 672.),
-            cx,
-        );
-        options
-    });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
+    start_in(&root, store, cx);
 
     let expected = cx.read(|cx| {
         cx.global::<Settings>()
@@ -2574,36 +2470,9 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
     let failed = KeptOriginal::new(&pdf, copy, KeptCause::FailedSave);
     crate::store::kept_notices::remember(&root, &failed).unwrap();
 
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
-        cx.set_global(Settings::load(Some(&root)));
-        crate::ui::install(cx);
-        crate::application::install_test_workspace(cx);
-        crate::assistant::runtime::install_with(None, true, vec![], cx);
-        let options = Options {
-            pilot: false,
-            file: None,
-            tile: 512,
-            log: None,
-            cycles: None,
-            script: Vec::new(),
-            pause: std::time::Duration::ZERO,
-            edits: None,
-            memory: None,
-        };
-        install(
-            Some(root.clone()),
-            None,
-            Recent::load(Some(&root), false).unwrap(),
-            options.clone(),
-            (900., 672.),
-            cx,
-        );
-        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        let options = session_in(&root, None, cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
@@ -2670,36 +2539,9 @@ fn dismissed_kept_notice_stays_gone_before_write_and_after_late_lookup(
     std::fs::write(&first_kept, b"%PDF-1.4 first\n").unwrap();
     std::fs::write(&second_kept, b"%PDF-1.4 second\n").unwrap();
 
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
-        cx.set_global(Settings::load(Some(&root)));
-        crate::ui::install(cx);
-        crate::application::install_test_workspace(cx);
-        crate::assistant::runtime::install_with(None, true, vec![], cx);
-        let options = Options {
-            pilot: false,
-            file: None,
-            tile: 512,
-            log: None,
-            cycles: None,
-            script: Vec::new(),
-            pause: std::time::Duration::ZERO,
-            edits: None,
-            memory: None,
-        };
-        install(
-            Some(root.clone()),
-            None,
-            Recent::load(Some(&root), false).unwrap(),
-            options.clone(),
-            (900., 672.),
-            cx,
-        );
-        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        let options = session_in(&root, None, cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
@@ -2822,36 +2664,9 @@ fn captured_dismiss_action_of_earlier_receipt_keeps_replacement(cx: &mut gpui::T
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
     std::fs::write(&kept, b"%PDF-1.4 version-a\n").unwrap();
 
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
-        cx.set_global(Settings::load(Some(&root)));
-        crate::ui::install(cx);
-        crate::application::install_test_workspace(cx);
-        crate::assistant::runtime::install_with(None, true, vec![], cx);
-        let options = Options {
-            pilot: false,
-            file: None,
-            tile: 512,
-            log: None,
-            cycles: None,
-            script: Vec::new(),
-            pause: std::time::Duration::ZERO,
-            edits: None,
-            memory: None,
-        };
-        install(
-            Some(root.clone()),
-            None,
-            Recent::load(Some(&root), false).unwrap(),
-            options.clone(),
-            (900., 672.),
-            cx,
-        );
-        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        let options = session_in(&root, None, cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
@@ -3012,12 +2827,7 @@ fn windows_are_named_by_their_active_document(cx: &mut gpui::TestAppContext) {
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
         let options = test_session(cx);
-        let page = crate::layout::PageBox {
-            view_box: [0., 0., 612., 792.],
-            rotation: 0,
-            user_unit: 1.,
-        };
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         window::open(options.clone(), vec![Seed::opened(Ok(opened))], None, cx);
         window::open(options, vec![Seed::blank()], None, cx);
     });
@@ -3074,17 +2884,12 @@ pub(crate) fn three_tabs(
 ) -> (WorkspaceHandle, Vec<String>) {
     cx.update(|cx| {
         let options = test_session(cx);
-        let page = crate::layout::PageBox {
-            view_box: [0., 0., 612., 792.],
-            rotation: 0,
-            user_unit: 1.,
-        };
         let seeds = ["One.pdf", "Two.pdf", "Three.pdf"]
             .into_iter()
             .map(|name| {
                 let path = root.join(name);
                 std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-                Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+                Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, PAGE)))
             })
             .collect();
         window::open(options, seeds, None, cx);
@@ -3233,14 +3038,9 @@ fn clean_pdf_save_as_opens_new_path_prompt(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("c4-clean-save-as");
     let pdf = root.join("clean.pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
         let options = test_session(cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
         let revision = crate::engine::file_revision(&pdf).unwrap();
         let mut edits = PilotEdit::new(pdf.clone(), None);
         edits.import(vec![], &revision).unwrap();
@@ -3272,19 +3072,14 @@ fn edit_undo_redo_acts_on_focused_text_field_before_document(cx: &mut gpui::Test
     let root = crate::store::testing::scratch("c4-undo-field-first");
     let pdf = root.join("book.pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let shared = cx.update(|cx| {
         let options = test_session(cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
         let revision = crate::engine::file_revision(&pdf).unwrap();
         let mut edits = PilotEdit::new(pdf.clone(), None);
         edits.import(vec![], &revision).unwrap();
         let mut draft =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         draft.text = "Saved doc note".into();
         edits.accept_sticky(draft).unwrap();
         assert!(edits.can_undo(), "document has one undoable edit");
@@ -3527,11 +3322,6 @@ fn w45_clean_open_tab_allows_update_restart_and_checkpoint_lists_it(cx: &mut gpu
     let store = Store::open(&root).unwrap();
     let checkpoints = Checkpoints::new(store.clone());
     let (sender, writes) = mpsc::channel();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("clean.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
@@ -3544,7 +3334,7 @@ fn w45_clean_open_tab_allows_update_restart_and_checkpoint_lists_it(cx: &mut gpu
         let opened = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(path.clone(), vec![page; 5]);
+            .inert_pdf_pages(path.clone(), vec![PAGE; 5]);
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.view = Some(crate::viewport::ViewState::from_checkpoint(
             &checkpoint::TabState {
@@ -3719,15 +3509,10 @@ fn deferred_restore(picture: bool, cx: &mut gpui::TestAppContext) {
                 restoring: false,
             },
         };
-        let page = crate::layout::PageBox {
-            view_box: [0., 0., 612., 792.],
-            rotation: 0,
-            user_unit: 1.,
-        };
         let reader = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(path, vec![page; 4]);
+            .inert_pdf_pages(path, vec![PAGE; 4]);
         let seeds = window::seeds(
             &stored,
             &BTreeMap::new(),
@@ -3770,11 +3555,6 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
     let store = Store::open(&root).unwrap();
     let checkpoints = Checkpoints::new(store.clone());
     let (sender, writes) = mpsc::channel();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("dirty.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     let shared = cx.update(|cx| {
@@ -3787,12 +3567,12 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         let opened = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(path.clone(), vec![page; 3]);
+            .inert_pdf_pages(path.clone(), vec![PAGE; 3]);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
         edits.import(vec![], &revision).unwrap();
         let mut draft =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         draft.text = "Unsaved edit".into();
         edits.accept_sticky(draft).unwrap();
         assert!(edits.dirty());
@@ -3898,7 +3678,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         let edits = PilotEdit::generated_in(&store, name.clone(), &gen_source).unwrap();
         let doc = document::recovered(name, edits, Default::default(), cx);
         let working = doc.read(cx).view_path();
-        let opened = cx.global::<Session>().readers.inert_pdf(working, page);
+        let opened = cx.global::<Session>().readers.inert_pdf(working, PAGE);
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(doc.clone());
         let options = cx.global::<Session>().options.clone();
@@ -3942,22 +3722,17 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("w45-busy-restart");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("busy.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     let shared = cx.update(|cx| {
         let options = test_session(cx);
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![], &revision).unwrap();
         let mut draft =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         draft.text = "Dirty edit".into();
         edits.accept_sticky(draft).unwrap();
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
@@ -4038,9 +3813,9 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
         let opened = cx
             .global::<Session>()
             .readers
-            .inert_pdf(note_root.clone(), page);
+            .inert_pdf(note_root.clone(), PAGE);
         let mut note =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = "Composing".into();
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.notes.push(note);
@@ -4404,15 +4179,10 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
     let root = crate::store::testing::scratch("join-panes-unfinished-note");
     let pdf = root.join("book.pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
         let options = test_session(cx);
-        let opened_a = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
-        let opened_b = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        let opened_a = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
+        let opened_b = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
         let revision = crate::engine::file_revision(&pdf).unwrap();
         let mut edits = PilotEdit::new(pdf.clone(), None);
         edits.import(vec![], &revision).unwrap();
@@ -4420,7 +4190,7 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
         let mut seed_a = Seed::opened(Ok(opened_a));
         seed_a.tab.shared = Some(shared.clone());
         let mut note =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = "a first line".into();
         let mut seed_b = Seed::opened(Ok(opened_b));
         seed_b.tab.shared = Some(shared);
@@ -4463,7 +4233,7 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
             let pane = w.agent_tabs().1[1].1.clone();
             let path = root.join("other.pdf");
             std::fs::write(&path, b"%PDF-1.4").unwrap();
-            let other = cx.global::<Session>().readers.inert_pdf(path, page);
+            let other = cx.global::<Session>().readers.inert_pdf(path, PAGE);
             w.open_document(other, false, true, Some(&pane), window, cx);
             let unique = w.agent_tabs().0.unwrap().clone();
             w.activate_tab(&tab_b, window, cx);
@@ -4832,36 +4602,9 @@ fn toast_dismiss_all_forgets_kept_original_notice_and_clears_errors(cx: &mut gpu
     let kept = KeptOriginal::new(&pdf, kept, KeptCause::OtherProgram);
     crate::store::kept_notices::remember(&root, &kept).unwrap();
 
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
-        cx.set_global(Settings::load(Some(&root)));
-        crate::ui::install(cx);
-        crate::application::install_test_workspace(cx);
-        crate::assistant::runtime::install_with(None, true, vec![], cx);
-        let options = Options {
-            pilot: false,
-            file: None,
-            tile: 512,
-            log: None,
-            cycles: None,
-            script: Vec::new(),
-            pause: std::time::Duration::ZERO,
-            edits: None,
-            memory: None,
-        };
-        install(
-            Some(root.clone()),
-            None,
-            Recent::load(Some(&root), false).unwrap(),
-            options.clone(),
-            (900., 672.),
-            cx,
-        );
-        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        let options = session_in(&root, None, cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
@@ -4916,22 +4659,7 @@ fn live_menu_bar_rebuilds_on_document_open_load_tab_switch_restore_and_activatio
     std::fs::write(&pdf_a, b"%PDF-1.4\n").unwrap();
     std::fs::write(&pdf_b, b"%PDF-1.4\n").unwrap();
 
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
-    let options = Options {
-        pilot: false,
-        file: None,
-        tile: 512,
-        log: None,
-        cycles: None,
-        script: Vec::new(),
-        pause: std::time::Duration::ZERO,
-        edits: None,
-        memory: None,
-    };
+    let options = plain_options();
     // The menus for PDFs stay in the bar. Text review works on every PDF, so it tells whether the
     // menus are those of one.
     let pdf_menus = |cx: &gpui::App| -> bool {
@@ -4973,7 +4701,7 @@ fn live_menu_bar_rebuilds_on_document_open_load_tab_switch_restore_and_activatio
         let _keep_a = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(pdf_a.clone(), vec![page; 2]);
+            .inert_pdf_pages(pdf_a.clone(), vec![PAGE; 2]);
         std::mem::forget(_keep_a);
         let mut seed = Seed::of(crate::viewport::TabSeed {
             path: Some(pdf_a.clone()),
@@ -5012,7 +4740,7 @@ fn live_menu_bar_rebuilds_on_document_open_load_tab_switch_restore_and_activatio
         let _keep_b = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(pdf_b.clone(), vec![page; 2]);
+            .inert_pdf_pages(pdf_b.clone(), vec![PAGE; 2]);
         std::mem::forget(_keep_b);
         win_a
             .update(cx, |workspace, window, cx| {
@@ -5081,19 +4809,14 @@ fn left_app_menu_edit_paste_undo_redo_targets_focused_field(cx: &mut gpui::TestA
     let root = crate::store::testing::scratch("left-menu-edit-field");
     let pdf = root.join("sample.pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let shared = cx.update(|cx| {
         let options = test_session(cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
         let revision = crate::engine::file_revision(&pdf).unwrap();
         let mut edits = PilotEdit::new(pdf.clone(), None);
         edits.import(vec![], &revision).unwrap();
         let mut draft =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         draft.text = "Saved doc note".into();
         edits.accept_sticky(draft).unwrap();
         let shared = cx.new(|cx| SharedDocument::new(pdf.clone(), revision, Some(edits), cx));
@@ -5254,16 +4977,11 @@ fn escape_on_a_finished_ocr_run_acknowledges_it(cx: &mut gpui::TestAppContext) {
     use crate::ocr::session::{Outcome, Status};
 
     let root = crate::store::testing::scratch("ocr-escape");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("scan.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     let shared = cx.update(|cx| {
         let options = test_session(cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![], &revision).unwrap();
@@ -5395,11 +5113,6 @@ fn tab_middle_click_closes_inactive_tab_without_activating_and_ignores_drags_or_
 #[gpui::test]
 fn tab_middle_click_on_dirty_tab_prompts_before_closing(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("tab-middle-dirty");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let dirty_path = root.join("Dirty.pdf");
     let clean_path = root.join("Clean.pdf");
     std::fs::write(&dirty_path, b"%PDF-1.4\n").unwrap();
@@ -5410,16 +5123,16 @@ fn tab_middle_click_on_dirty_tab_prompts_before_closing(cx: &mut gpui::TestAppCo
         let opened_dirty = cx
             .global::<Session>()
             .readers
-            .inert_pdf(dirty_path.clone(), page);
+            .inert_pdf(dirty_path.clone(), PAGE);
         let opened_clean = cx
             .global::<Session>()
             .readers
-            .inert_pdf(clean_path.clone(), page);
+            .inert_pdf(clean_path.clone(), PAGE);
         let revision = crate::engine::file_revision(&dirty_path).unwrap();
         let mut edits = PilotEdit::new(dirty_path.clone(), None);
         edits.import(vec![], &revision).unwrap();
         let mut draft =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         draft.text = "Unsaved edit".into();
         edits.accept_sticky(draft).unwrap();
         let shared =
@@ -5714,11 +5427,6 @@ fn window_of(
     cx: &mut gpui::TestAppContext,
 ) -> (PathBuf, WorkspaceHandle, gpui::VisualTestContext) {
     let root = crate::store::testing::scratch(scratch);
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
         let options = test_session(cx);
         let seeds = names
@@ -5726,7 +5434,7 @@ fn window_of(
             .map(|name| {
                 let path = root.join(name);
                 std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-                Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+                Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, PAGE)))
             })
             .collect();
         window::open(options, seeds, None, cx);
@@ -5746,17 +5454,12 @@ fn opening_a_replacement_uses_a_new_document(cx: &mut gpui::TestAppContext) {
     crate::store::drill::testing::let_time_pass();
     let (root, handle, mut view) = window_of("open-replaced-file", &["document.pdf"], cx);
     let path = root.join("document.pdf");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let show = |pages, view: &mut gpui::VisualTestContext| {
         gpui::TestAppContext::update(view, |cx| {
             let opened = cx
                 .global::<Session>()
                 .readers
-                .inert_pdf_pages(path.clone(), vec![page; pages]);
+                .inert_pdf_pages(path.clone(), vec![PAGE; pages]);
             present(opened, false, cx);
         });
         view.run_until_parked();
@@ -5827,12 +5530,7 @@ fn opening_a_retimestamped_file_preserves_the_editing_owner(cx: &mut gpui::TestA
         .unwrap();
     drop(file);
     let readers = view.read(|cx| cx.global::<Session>().readers.clone());
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
-    let opened = readers.inert_pdf(path.clone(), page);
+    let opened = readers.inert_pdf(path.clone(), PAGE);
     #[cfg(target_os = "linux")]
     crate::store::testing::mark_used(&path);
     crate::store::drill::testing::take_read();
@@ -5859,15 +5557,10 @@ fn explicit_reopen_rechecks_a_second_write_during_comparison(cx: &mut gpui::Test
     let edits = view.read(|cx| owner.read(cx).edits.clone().unwrap());
     edits.remember_content(1024);
     let readers = view.read(|cx| cx.global::<Session>().readers.clone());
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     std::fs::write(&path, b"%PDF-1.5\n").unwrap();
-    let candidate = readers.inert_pdf_pages(path.clone(), vec![page; 2]);
+    let candidate = readers.inert_pdf_pages(path.clone(), vec![PAGE; 2]);
     std::fs::write(&path, b"%PDF-1.6\n% final revision\n").unwrap();
-    let _latest = readers.inert_pdf_pages(path, vec![page; 3]);
+    let _latest = readers.inert_pdf_pages(path, vec![PAGE; 3]);
     gpui::TestAppContext::update(&view, |cx| present(candidate, false, cx));
     view.run_until_parked();
     let count = handle
@@ -5889,12 +5582,7 @@ fn reopen_proof_belongs_only_to_the_owner_that_read_those_bytes(cx: &mut gpui::T
         register(&dirty, cx);
         window::open(options.clone(), vec![first], None, cx);
         std::fs::write(&path, b"%PDF-1.4\n% newer edition\n").unwrap();
-        let page = crate::layout::PageBox {
-            view_box: [0., 0., 612., 792.],
-            rotation: 0,
-            user_unit: 1.,
-        };
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.from_disk = true;
         window::open(options, vec![seed], None, cx);
@@ -5976,12 +5664,7 @@ fn reopen_proof_implicit_open_joins_the_saved_bytes_on_a_weak_clock(cx: &mut gpu
     cx.update(|cx| {
         saved.update(cx, |doc, _| doc.saved_for_test());
         let session = cx.global::<Session>();
-        let page = crate::layout::PageBox {
-            view_box: [0., 0., 612., 792.],
-            rotation: 0,
-            user_unit: 1.,
-        };
-        let opened = session.readers.inert_pdf(root.join("b.pdf"), page);
+        let opened = session.readers.inert_pdf(root.join("b.pdf"), PAGE);
         window::open(
             session.options.clone(),
             vec![Seed::opened(Ok(opened))],
@@ -6004,12 +5687,7 @@ fn reopen_proof_first_open_does_not_join_the_old_clean_revision(cx: &mut gpui::T
     std::fs::write(&path, b"%PDF-1.5\n% new revision\n").unwrap();
     gpui::TestAppContext::update(&view, |cx| {
         let session = cx.global::<Session>();
-        let page = crate::layout::PageBox {
-            view_box: [0., 0., 612., 792.],
-            rotation: 0,
-            user_unit: 1.,
-        };
-        let next = session.readers.inert_pdf_pages(path, vec![page; 2]);
+        let next = session.readers.inert_pdf_pages(path, vec![PAGE; 2]);
         window::open(
             session.options.clone(),
             vec![Seed::opened(Ok(next))],
@@ -6027,16 +5705,11 @@ fn reopen_proof_first_open_does_not_join_the_old_clean_revision(cx: &mut gpui::T
 fn reopen_proof_checks_an_owner_arriving_after_the_queue_started(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("reopen-late-owner");
     let path = root.join("book.pdf");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let (options, readers) =
         cx.update(|cx| (test_session(cx), cx.global::<Session>().readers.clone()));
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     let time = std::fs::metadata(&path).unwrap().modified().unwrap();
-    let first = readers.inert_pdf(path.clone(), page);
+    let first = readers.inert_pdf(path.clone(), PAGE);
     // Both writes can fall into one tick of the file system's clock. Then nothing tells them apart.
     let before = crate::store::witness::approval(&path).unwrap();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -6053,7 +5726,7 @@ fn reopen_proof_checks_an_owner_arriving_after_the_queue_started(cx: &mut gpui::
             break;
         }
     }
-    let next = readers.inert_pdf_pages(path, vec![page; 2]);
+    let next = readers.inert_pdf_pages(path, vec![PAGE; 2]);
     cx.update(|cx| window::open(options, vec![Seed::opened(Ok(first))], None, cx));
     cx.run_until_parked();
     cx.update(|cx| present(next, false, cx));
@@ -6100,17 +5773,12 @@ fn reopen_sampled_file_reloads_when_bytes_between_samples_change(cx: &mut gpui::
         .unwrap()
         .set_len(12 << 20)
         .unwrap();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
         let options = test_session(cx);
         let seed = Seed::opened(Ok(cx
             .global::<Session>()
             .readers
-            .inert_pdf(path.clone(), page)));
+            .inert_pdf(path.clone(), PAGE)));
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
@@ -6218,15 +5886,10 @@ fn opening_a_rewritten_dirty_file_keeps_the_note_and_offers_save_as(cx: &mut gpu
         .unwrap();
     std::fs::write(&path, b"%PDF-1.4\n% another revision\n").unwrap();
     gpui::TestAppContext::update(&view, |cx| {
-        let page = crate::layout::PageBox {
-            view_box: [0., 0., 612., 792.],
-            rotation: 0,
-            user_unit: 1.,
-        };
         let opened = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(path, vec![page; 2]);
+            .inert_pdf_pages(path, vec![PAGE; 2]);
         present(opened, false, cx);
     });
     view.run_until_parked();
@@ -6354,12 +6017,7 @@ fn only_a_shortened_tab_title_offers_its_full_name(cx: &mut gpui::TestAppContext
         .update(&mut view, |w, window, cx| {
             let path = root.join(&long);
             std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-            let page = crate::layout::PageBox {
-                view_box: [0., 0., 612., 792.],
-                rotation: 0,
-                user_unit: 1.,
-            };
-            let opened = cx.global::<Session>().readers.inert_pdf(path, page);
+            let opened = cx.global::<Session>().readers.inert_pdf(path, PAGE);
             w.open_document(opened, false, false, None, window, cx);
         })
         .unwrap();
@@ -6422,14 +6080,9 @@ fn open_extracted(
         path: path.clone(),
     };
     std::fs::write(&path, found).unwrap();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let _reader = view.update(|_, cx| {
         let readers = &cx.global::<Session>().readers;
-        readers.inert_written(path, page)
+        readers.inert_written(path, PAGE)
     });
     let source = handle
         .update(&mut view, |w, _, _| w.agent_tabs().0.unwrap().to_owned())
@@ -6512,11 +6165,6 @@ fn an_extracted_pdf_never_opens_as_an_older_version_of_its_name(cx: &mut gpui::T
     };
     let (_, before) = shown(&mut view);
     let (old, book) = (before[0].clone(), before[1].0.clone());
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     for saved in [false, true] {
         if saved {
             view.update(|_, cx| old.1.update(cx, |document, _| document.saved_for_test()));
@@ -6538,7 +6186,7 @@ fn an_extracted_pdf_never_opens_as_an_older_version_of_its_name(cx: &mut gpui::T
         std::fs::rename(&staged, &path).unwrap();
         let _reader = view.update(|_, cx| {
             let readers = &cx.global::<Session>().readers;
-            readers.inert_written(path.clone(), page)
+            readers.inert_written(path.clone(), PAGE)
         });
         present_extracted(handle, written, &mut view);
 
@@ -6584,11 +6232,6 @@ fn an_extracted_pdf_opens_beside_one_that_looks_the_same_on_a_share_without_ids(
     let (_, before) = tabs(&mut view);
     let (chapter, book) = (before[0].clone(), before[1].0.clone());
     let same = write("chapter.pdf");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     // As a Save leaves the open document: by its version alone.
     view.update(|_, cx| {
         chapter
@@ -6606,7 +6249,7 @@ fn an_extracted_pdf_opens_beside_one_that_looks_the_same_on_a_share_without_ids(
     };
     let _reader = view.update(|_, cx| {
         let readers = &cx.global::<Session>().readers;
-        readers.inert_written(path, page)
+        readers.inert_written(path, PAGE)
     });
     handle
         .update(&mut view, |w, window, cx| w.activate_tab(&book, window, cx))
@@ -6953,16 +6596,11 @@ fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
     let first = root.join("first.pdf");
     let second = root.join("second.pdf");
     let good = root.join("good.pdf");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let seed_pdf = |path: &std::path::Path, cx: &mut App| {
         std::fs::write(path, b"%PDF-1.4\n").unwrap();
         cx.global::<Session>()
             .readers
-            .inert_pdf(path.to_owned(), page)
+            .inert_pdf(path.to_owned(), PAGE)
     };
     let good_reader = view.update(|_, cx| seed_pdf(&good, cx));
     let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
@@ -7051,15 +6689,10 @@ fn opening_in_a_new_tab_keeps_the_view_it_came_from(cx: &mut gpui::TestAppContex
             w.activate_tab(&start, window, cx)
         })
         .unwrap();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     gpui::TestAppContext::update(&view, |cx| {
         let path = root.join("two.pdf");
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-        let opened = cx.global::<Session>().readers.inert_pdf(path, page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path, PAGE);
         crate::workspace::session::present(opened, true, cx);
     });
     view.run_until_parked();
@@ -7092,18 +6725,13 @@ fn opening_in_a_new_tab_keeps_the_view_it_came_from(cx: &mut gpui::TestAppContex
 #[gpui::test]
 fn the_shown_tab_stays_in_view_when_cycled_to_or_the_window_narrows(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("tab-strip-into-view");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
         let options = test_session(cx);
         let seeds: Vec<_> = (1..=8)
             .map(|i| {
                 let path = root.join(format!("Document-{i:02}.pdf"));
                 std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-                Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+                Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, PAGE)))
             })
             .collect();
         window::open(options, seeds, None, cx);
@@ -7199,18 +6827,13 @@ fn the_shown_tab_stays_in_view_when_cycled_to_or_the_window_narrows(cx: &mut gpu
 #[gpui::test]
 fn tab_strip_wheel_scrolls_overflowing_tabs(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("tab-strip-wheel");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
         let options = test_session(cx);
         let seeds: Vec<_> = (1..=16)
             .map(|i| {
                 let path = root.join(format!("Document-{i:02}.pdf"));
                 std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-                Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+                Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, PAGE)))
             })
             .collect();
         window::open(options, seeds, None, cx);
@@ -7441,16 +7064,11 @@ fn hidden_tab_does_not_report_stall_when_settings_opens_or_tab_is_backgrounded(
     cx: &mut gpui::TestAppContext,
 ) {
     let root = crate::store::testing::scratch("hidden-tab-stall");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("sample.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
         let options = test_session(cx);
-        let seed = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)));
+        let seed = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, PAGE)));
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
@@ -7571,11 +7189,6 @@ fn hidden_tab_does_not_report_stall_when_settings_opens_or_tab_is_backgrounded(
 #[gpui::test]
 fn about_opens_settings_at_about_beside_a_document(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("help-about");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("open.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
@@ -7583,7 +7196,7 @@ fn about_opens_settings_at_about_beside_a_document(cx: &mut gpui::TestAppContext
         let opened = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(path.clone(), vec![page; 2]);
+            .inert_pdf_pages(path.clone(), vec![PAGE; 2]);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
@@ -7862,11 +7475,6 @@ fn help_opens_the_guide_the_report_form_and_the_shortcut_list(cx: &mut gpui::Tes
 #[gpui::test]
 fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("app-menu-close-all");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("doc.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
@@ -7874,7 +7482,7 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
         let opened = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(path.clone(), vec![page; 2]);
+            .inert_pdf_pages(path.clone(), vec![PAGE; 2]);
         window::open(
             options,
             vec![Seed::blank(), Seed::opened(Ok(opened))],
@@ -8103,11 +7711,6 @@ fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::T
 #[gpui::test]
 fn search_commands_opens_from_shortcut_and_help_menu_and_filters(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("search-commands");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("doc.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
@@ -8117,7 +7720,7 @@ fn search_commands_opens_from_shortcut_and_help_menu_and_filters(cx: &mut gpui::
         let opened = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(path.clone(), vec![page; 2]);
+            .inert_pdf_pages(path.clone(), vec![PAGE; 2]);
         window::open(
             options,
             vec![Seed::blank(), Seed::opened(Ok(opened))],
@@ -8279,11 +7882,6 @@ fn fullscreen_command_search_paints_filters_and_escape_closes_before_exiting_ful
     cx: &mut gpui::TestAppContext,
 ) {
     let root = crate::store::testing::scratch("fullscreen-search-commands");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("doc.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
@@ -8292,7 +7890,7 @@ fn fullscreen_command_search_paints_filters_and_escape_closes_before_exiting_ful
         let opened = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(path.clone(), vec![page; 3]);
+            .inert_pdf_pages(path.clone(), vec![PAGE; 3]);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
@@ -8437,11 +8035,6 @@ fn a_tool_page_opens_beside_the_document(cx: &mut gpui::TestAppContext) {
     use crate::shell::{catalog::Command, commands::Action};
 
     let root = crate::store::testing::scratch("tool-pages");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("open.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
@@ -8449,7 +8042,7 @@ fn a_tool_page_opens_beside_the_document(cx: &mut gpui::TestAppContext) {
         let opened = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(path.clone(), vec![page; 2]);
+            .inert_pdf_pages(path.clone(), vec![PAGE; 2]);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
@@ -8503,11 +8096,6 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
     use crate::application::update::{Command as UpdateCommand, StateSummary, test_support};
 
     let root = crate::store::testing::scratch("rehearsal-settings-updates");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("sample.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
@@ -8515,7 +8103,7 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
         crate::field::install(cx);
         crate::shell::commands::bind_keys(cx);
         test_support::install_mock(StateSummary::Idle, cx);
-        let seed = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)));
+        let seed = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, PAGE)));
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
@@ -8652,11 +8240,6 @@ fn confirm_close_save_commits_half_typed_note_across_tab_window_and_two_window_q
     cx: &mut gpui::TestAppContext,
 ) {
     let root = crate::store::testing::scratch("confirm-close-half-note");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let make_doc_with_note = |name: &str,
                               text: &str,
                               committed: bool,
@@ -8664,12 +8247,12 @@ fn confirm_close_save_commits_half_typed_note_across_tab_window_and_two_window_q
      -> (Entity<SharedDocument>, String, Seed) {
         let path = root.join(name);
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![], &revision).unwrap();
         let mut note =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = text.into();
         let note_id = note.id().to_owned();
         if committed {
@@ -8788,21 +8371,16 @@ fn confirm_close_save_commits_half_typed_note_across_tab_window_and_two_window_q
 #[gpui::test]
 fn confirm_close_save_commits_half_typed_note_on_tab_close(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("confirm-close-tab-note");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("tab-close.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     let (tab_shared, tab_note_id) = cx.update(|cx| {
         let options = test_session(cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![], &revision).unwrap();
         let mut note =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = "Tab close note".into();
         let note_id = note.id().to_owned();
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
@@ -8810,7 +8388,7 @@ fn confirm_close_save_commits_half_typed_note_on_tab_close(cx: &mut gpui::TestAp
         seed.tab.shared = Some(shared.clone());
         seed.tab.notes.push(note);
         let mut sibling =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [200., 400.], "#ffd400").unwrap();
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [200., 400.], "#ffd400").unwrap();
         sibling.text = "Same tab".into();
         seed.tab.notes.push(sibling);
         window::open(options, vec![Seed::blank(), seed], None, cx);
@@ -8884,20 +8462,15 @@ fn confirm_close_save_commits_half_typed_note_on_tab_close(cx: &mut gpui::TestAp
 #[gpui::test]
 fn confirm_close_window_save_discard_and_composing_error_toast(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("confirm-close-window-note");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let make_seed = |name: &str, text: &str, cx: &mut gpui::App| {
         let path = root.join(name);
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![], &revision).unwrap();
         let mut note =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         note.text = text.into();
         let note_id = note.id().to_owned();
         let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
@@ -9015,17 +8588,12 @@ fn confirm_close_window_save_discard_and_composing_error_toast(cx: &mut gpui::Te
 fn closing_a_window_puts_its_idle_dialog_away_and_still_asks(cx: &mut gpui::TestAppContext) {
     use crate::shell::commands::{Action, Origin};
     let root = crate::store::testing::scratch("close-with-dialog");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let shared = cx.update(|cx| {
         let options = test_session(cx);
         let clean = |name: &str, cx: &App| {
             let path = root.join(name);
             std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-            Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+            Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, PAGE)))
         };
         let (shared, edited) = seed_dirty_for_restart(&root, "edited.pdf", false, cx);
         let (alone, beside) = (clean("alone.pdf", cx), clean("beside.pdf", cx));
@@ -9087,21 +8655,16 @@ fn closing_a_window_puts_its_idle_dialog_away_and_still_asks(cx: &mut gpui::Test
 #[gpui::test]
 fn empty_note_on_clean_doc_closes_tab_without_asking(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("confirm-close-empty-note");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("empty-note.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
         let options = test_session(cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![], &revision).unwrap();
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
-        let note = crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+        let note = crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared);
         seed.tab.notes.push(note);
@@ -9147,18 +8710,13 @@ fn empty_note_on_clean_doc_closes_tab_without_asking(cx: &mut gpui::TestAppConte
 #[gpui::test]
 fn an_xfa_form_is_announced_once_until_its_notice_is_closed(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("xfa-notice");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("form.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
         let options = test_session(cx);
         let opened = cx.global::<Session>().readers.inert_pdf_catalog(
             path.clone(),
-            page,
+            PAGE,
             serde_json::json!({"xfaForm": "pure"}),
         );
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
@@ -9353,17 +8911,12 @@ fn split_open_file_preserves_destination_pane_after_focus_switches(cx: &mut gpui
     view.run_until_parked();
 
     // Now present beta.pdf targeting the split pane (using the app context directly so the window is not borrowed).
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let app: &mut gpui::TestAppContext = &mut view;
     app.update(|cx| {
         let opened = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(beta.clone(), vec![page]);
+            .inert_pdf_pages(beta.clone(), vec![PAGE]);
         present_in(
             opened,
             false,
@@ -9429,19 +8982,14 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
     let root = crate::store::testing::scratch("split-open-dirty-shared");
     let pdf = root.join("shared.pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let shared = cx.update(|cx| {
         let options = test_session(cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
         let revision = crate::engine::file_revision(&pdf).unwrap();
         let mut edits = PilotEdit::new(pdf.clone(), None);
         edits.import(vec![], &revision).unwrap();
         let mut draft =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
         draft.text = "Unsaved shared note".into();
         edits.accept_sticky(draft).unwrap();
         assert!(edits.dirty());
@@ -9474,7 +9022,7 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
 
     // Present the already-open dirty file into the newly split pane.
     cx.update(|cx| {
-        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
         present_in(
             opened,
             false,
@@ -9526,7 +9074,7 @@ fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
     // Both views share one Save lock: a second begin_save while one is in flight is refused,
     // and settling the shared edits clears unsaved state on both views at once.
     let revision = crate::engine::file_revision(&pdf).unwrap();
-    let pages: std::sync::Arc<[crate::layout::PageBox]> = std::sync::Arc::from([page]);
+    let pages: std::sync::Arc<[crate::layout::PageBox]> = std::sync::Arc::from([PAGE]);
     cx.update(|cx| {
         shared.update(cx, |doc, cx| {
             let mut clean = doc.edits.as_ref().unwrap().clone();
@@ -9581,11 +9129,6 @@ fn unsaved_tabs(
     root: &std::path::Path,
     cx: &mut gpui::TestAppContext,
 ) -> (WorkspaceHandle, gpui::VisualTestContext) {
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
         let options = test_session(cx);
         let mut seeds = Vec::new();
@@ -9600,7 +9143,7 @@ fn unsaved_tabs(
             } else {
                 let path = root.join(name);
                 std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-                Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+                Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, PAGE)))
             });
         }
         window::open(options, seeds, None, cx);
@@ -9965,17 +9508,12 @@ fn saved_as(
     root: &std::path::Path,
     cx: &mut gpui::TestAppContext,
 ) -> (WorkspaceHandle, Entity<SharedDocument>) {
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let (a, b) = (root.join("a.pdf"), root.join("b.pdf"));
     std::fs::write(&a, b"%PDF-1.4\n").unwrap();
     let revision = crate::engine::file_revision(&a).unwrap();
     let shared = cx.update(|cx| {
         let options = test_session(cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(a.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(a.clone(), PAGE);
         // Recent files are kept for a profile only; this one's list stays in memory.
         cx.global_mut::<Session>().profile = Some(root.to_owned());
         let store = Store::open(&root.join("store")).unwrap();
@@ -9998,7 +9536,7 @@ fn saved_as(
                         fact: None,
                     },
                     &revision,
-                    [page].into(),
+                    [PAGE].into(),
                     cx,
                 )
             })
@@ -10006,7 +9544,7 @@ fn saved_as(
             .unwrap();
         let done = ticket.run();
         // The tab reopens this reader instead of starting the engine.
-        let _reader = cx.global::<Session>().readers.inert_pdf(b.clone(), page);
+        let _reader = cx.global::<Session>().readers.inert_pdf(b.clone(), PAGE);
         shared.update(cx, |doc, cx| doc.finish_save(done, cx).unwrap());
     });
     cx.run_until_parked();
@@ -10019,16 +9557,11 @@ fn present_path(
     target: Option<crate::application::OpenTarget>,
     cx: &mut gpui::TestAppContext,
 ) {
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
         let opened = cx
             .global::<Session>()
             .readers
-            .inert_pdf(path.to_owned(), page);
+            .inert_pdf(path.to_owned(), PAGE);
         present_in(opened, false, target, cx);
     });
     cx.run_until_parked();
@@ -10058,13 +9591,8 @@ fn reopen_proof_uses_the_published_bytes_after_save(cx: &mut gpui::TestAppContex
     let path = root.join("b.pdf");
     cx.update(|cx| {
         saved.update(cx, |doc, _| {
-            let page = crate::layout::PageBox {
-                view_box: [0., 0., 612., 792.],
-                rotation: 0,
-                user_unit: 1.,
-            };
             let mut note =
-                crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+                crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
             note.text = "Added after Save".into();
             doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
             assert!(doc.dirty());
@@ -10168,21 +9696,16 @@ fn seed_dirty_for_restart(
     fake_publish: bool,
     cx: &mut gpui::App,
 ) -> (Entity<SharedDocument>, Seed) {
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join(name);
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-    let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+    let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
     let revision = crate::engine::file_revision(&path).unwrap();
     let mut edits = PilotEdit::new(path.clone(), None);
     if fake_publish {
         edits.set_fake_publish_for_test();
     }
     edits.import(vec![], &revision).unwrap();
-    let mut note = crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+    let mut note = crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
     note.text = format!("Unsaved note for {name}");
     edits.accept_sticky(note).unwrap();
     assert!(edits.dirty());
@@ -10437,11 +9960,6 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
 #[gpui::test]
 fn w45_update_restart_holds_on_edit_or_draft_during_reopen_wait(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("w45-save-reopen-edit-during-wait");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
 
     // Subcase A: a new committed edit arrives during the post-save reopen wait -> stays open (false).
     let (shared_a, gate_a) = cx.update(|cx| {
@@ -10468,7 +9986,7 @@ fn w45_update_restart_holds_on_edit_or_draft_during_reopen_wait(cx: &mut gpui::T
     cx.update(|cx| {
         shared_a.update(cx, |doc, cx| {
             let mut note =
-                crate::pilot_edit::NoteDraft::sticky(0, page, [90., 220.], "#38bdf8").unwrap();
+                crate::pilot_edit::NoteDraft::sticky(0, PAGE, [90., 220.], "#38bdf8").unwrap();
             note.text = "New edit during wait".into();
             doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
             cx.notify();
@@ -10504,7 +10022,7 @@ fn w45_update_restart_holds_on_edit_or_draft_during_reopen_wait(cx: &mut gpui::T
     cx.update(|cx| {
         viewer_a.update(cx, |viewer, cx| {
             let mut draft =
-                crate::pilot_edit::NoteDraft::sticky(0, page, [120., 260.], "#ffd400").unwrap();
+                crate::pilot_edit::NoteDraft::sticky(0, PAGE, [120., 260.], "#ffd400").unwrap();
             draft.text = "Half-typed draft during wait".into();
             viewer.restore_note_for_test(draft, cx);
         });
@@ -10745,11 +10263,6 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     use serde_json::json;
 
     let root = crate::store::testing::scratch("unchanged-open-note-lifecycle");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let saved_note = Entity {
         identity: Identity {
             id: "note-read-1".into(),
@@ -10776,7 +10289,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
     let make_seed = |name: &str, cx: &mut gpui::App| {
         let path = root.join(name);
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![saved_note.clone()], &revision).unwrap();
@@ -11723,14 +11236,9 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
 
     // Open a document while another notice is showing -> offer must stay blocked even after rest.
     let _keep = cx.read(|cx| {
-        cx.global::<Session>().readers.inert_pdf_pages(
-            pdf.clone(),
-            vec![crate::layout::PageBox {
-                view_box: [0., 0., 612., 792.],
-                rotation: 0,
-                user_unit: 1.,
-            }],
-        )
+        cx.global::<Session>()
+            .readers
+            .inert_pdf_pages(pdf.clone(), vec![PAGE])
     });
     let opened = crate::viewport::Opened::open(
         pdf,
@@ -12086,11 +11594,6 @@ pub(crate) fn two_pane_pdf_split(
     SplitPane,
     SplitPane,
 ) {
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path_a = root.join("alpha.pdf");
     let path_b = root.join("beta.pdf");
     std::fs::write(&path_a, b"%PDF-1.4\n%alpha\n").unwrap();
@@ -12100,7 +11603,7 @@ pub(crate) fn two_pane_pdf_split(
         let opened_a = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(path_a.clone(), vec![page; 3]);
+            .inert_pdf_pages(path_a.clone(), vec![PAGE; 3]);
         let rev_a = crate::engine::file_revision(&path_a).unwrap();
         let mut edits_a = PilotEdit::new(path_a.clone(), None);
         edits_a.import(vec![], &rev_a).unwrap();
@@ -12111,7 +11614,7 @@ pub(crate) fn two_pane_pdf_split(
         let opened_b = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(path_b.clone(), vec![page; 3]);
+            .inert_pdf_pages(path_b.clone(), vec![PAGE; 3]);
         let rev_b = crate::engine::file_revision(&path_b).unwrap();
         let mut edits_b = PilotEdit::new(path_b.clone(), None);
         edits_b.import(vec![], &rev_b).unwrap();
@@ -12386,11 +11889,7 @@ fn shared_chrome_skips_unchanged_scroll_and_updates_on_visible_state_changes(
     let root = crate::store::testing::scratch("shared-chrome-dirty-filter");
     let path = root.join("mixed-heights.pdf");
     std::fs::write(&path, b"%PDF-1.4\n%mixed\n").unwrap();
-    let standard = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
+    let standard = PAGE;
     let tall = crate::layout::PageBox {
         view_box: [0., 0., 612., 1584.],
         rotation: 0,
@@ -12552,11 +12051,7 @@ fn audit_3840_sidebar_page_highlight_follows_scroll_in_second_pane_and_fullscree
     cx: &mut gpui::TestAppContext,
 ) {
     let root = crate::store::testing::scratch("audit-3840-sidebar-highlight");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
+    let page = PAGE;
     let path_a = root.join("pane-a.pdf");
     let path_b = root.join("pane-b.pdf");
     std::fs::write(&path_a, b"%PDF-1.4\n%a\n").unwrap();
@@ -12774,11 +12269,6 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
     };
 
     let root = crate::store::testing::scratch("audit-3840-chrome-values");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path_a = root.join("doc-a.pdf");
     let path_b = root.join("doc-b.pdf");
     std::fs::write(&path_a, b"%PDF-1.4\n%doc-a\n").unwrap();
@@ -12789,7 +12279,7 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
         let opened_a = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(path_a.clone(), vec![page; 10]);
+            .inert_pdf_pages(path_a.clone(), vec![PAGE; 10]);
         let rev_a = crate::engine::file_revision(&path_a).unwrap();
         let mut edits_a = PilotEdit::new(path_a.clone(), None);
         edits_a.import(vec![], &rev_a).unwrap();
@@ -12800,7 +12290,7 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
         let opened_b = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(path_b.clone(), vec![page; 5]);
+            .inert_pdf_pages(path_b.clone(), vec![PAGE; 5]);
         let rev_b = crate::engine::file_revision(&path_b).unwrap();
         let mut edits_b = PilotEdit::new(path_b.clone(), None);
         edits_b.import(vec![], &rev_b).unwrap();
@@ -12901,7 +12391,7 @@ fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
             doc.edits
                 .as_mut()
                 .unwrap()
-                .highlight(0, page, &[[50., 700., 200., 700., 50., 680., 200., 680.]])
+                .highlight(0, PAGE, &[[50., 700., 200., 700., 50., 680., 200., 680.]])
                 .unwrap();
             cx.notify();
         });
@@ -13292,17 +12782,12 @@ fn r17_1_non_document_and_whiteboard_tabs_match_stable_shared_chrome(
 
     // Open a real whiteboard PDF in a tab and verify full reader toolbar is shown.
     let wb_path = crate::whiteboard::create_whiteboard_file(&root).expect("whiteboard file");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     handle
         .update(&mut view, |w, window, cx| {
             let opened = cx
                 .global::<Session>()
                 .readers
-                .inert_pdf(wb_path.clone(), page);
+                .inert_pdf(wb_path.clone(), PAGE);
             w.open_document(opened, false, true, None, window, cx);
         })
         .unwrap();
@@ -13585,11 +13070,6 @@ fn r17_1_scan_cleanup_in_one_pane_and_document_in_other_swaps_shared_toolbar(
     let root = crate::store::testing::scratch("r17-1-scan-split");
     // Use uneditable SharedDocuments (`edits: None`) as `scan.rs` does so the
     // real-thread scan detector is not spawned inside GPUI's TestScheduler.
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path_a = root.join("scan-a.pdf");
     let path_b = root.join("doc-b.pdf");
     std::fs::write(&path_a, b"%PDF-1.4\n%scan-a\n").unwrap();
@@ -13599,7 +13079,7 @@ fn r17_1_scan_cleanup_in_one_pane_and_document_in_other_swaps_shared_toolbar(
         let opened_a = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(path_a.clone(), vec![page; 2]);
+            .inert_pdf_pages(path_a.clone(), vec![PAGE; 2]);
         let rev_a = crate::engine::file_revision(&path_a).unwrap();
         let shared_a = cx.new(|cx| SharedDocument::new(path_a.clone(), rev_a, None, cx));
         let mut seed_a = Seed::opened(Ok(opened_a));
@@ -13608,7 +13088,7 @@ fn r17_1_scan_cleanup_in_one_pane_and_document_in_other_swaps_shared_toolbar(
         let opened_b = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(path_b.clone(), vec![page; 2]);
+            .inert_pdf_pages(path_b.clone(), vec![PAGE; 2]);
         let rev_b = crate::engine::file_revision(&path_b).unwrap();
         let shared_b = cx.new(|cx| SharedDocument::new(path_b.clone(), rev_b, None, cx));
         let mut seed_b = Seed::opened(Ok(opened_b));
@@ -13870,11 +13350,6 @@ fn r17_1_cached_inactive_pane_repaints_for_external_changes(cx: &mut gpui::TestA
     use crate::shell::settings::PreferenceEdit;
 
     let root = crate::store::testing::scratch("r17-1-cached-invalidation");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("shared.pdf");
     std::fs::write(&path, b"%PDF-1.4\n%shared\n").unwrap();
     let shared = cx.update(|cx| {
@@ -13882,7 +13357,7 @@ fn r17_1_cached_inactive_pane_repaints_for_external_changes(cx: &mut gpui::TestA
         let opened = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(path.clone(), vec![page; 2]);
+            .inert_pdf_pages(path.clone(), vec![PAGE; 2]);
         let rev = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![], &rev).unwrap();
@@ -13991,7 +13466,7 @@ fn r17_1_cached_inactive_pane_repaints_for_external_changes(cx: &mut gpui::TestA
     view.update(|_, cx| {
         let mut next = shared.read(cx).edits.clone().unwrap();
         let mut draft =
-            crate::pilot_edit::NoteDraft::sticky(0, page, [100., 200.], "#ffd400").unwrap();
+            crate::pilot_edit::NoteDraft::sticky(0, PAGE, [100., 200.], "#ffd400").unwrap();
         draft.text = "Linked view edit".into();
         next.accept_sticky(draft).unwrap();
         shared.update(cx, |doc, cx| doc.set_edits(&tab_a, next, cx));
@@ -14160,14 +13635,9 @@ fn reopen_closed_tab_absent_volume_stays_without_blocking_earlier_tabs(
             .path = absent_path.clone();
     });
     let _b = view.update(|_, cx| {
-        cx.global::<Session>().readers.inert_pdf_pages(
-            root.join("b.pdf"),
-            vec![crate::layout::PageBox {
-                view_box: [0., 0., 612., 792.],
-                rotation: 0,
-                user_unit: 1.,
-            }],
-        )
+        cx.global::<Session>()
+            .readers
+            .inert_pdf_pages(root.join("b.pdf"), vec![PAGE])
     });
 
     // First press hits the file on the absent drive: report it and keep it in the list.
@@ -14292,14 +13762,9 @@ fn reopen_closed_tab_keeps_a_temporarily_unavailable_path(cx: &mut gpui::TestApp
     );
     std::fs::set_permissions(&root, access).unwrap();
     let _beta = view.update(|_, cx| {
-        cx.global::<Session>().readers.inert_pdf_pages(
-            path.clone(),
-            vec![crate::layout::PageBox {
-                view_box: [0., 0., 612., 792.],
-                rotation: 0,
-                user_unit: 1.,
-            }],
-        )
+        cx.global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![PAGE])
     });
     view.dispatch_action(crate::shell::commands::ReopenClosedTab);
     view.run_until_parked();
@@ -14377,13 +13842,8 @@ fn reopen_closed_tab_restores_page_and_zoom_skips_missing_files_and_updates_menu
     // The stub cannot load, and a failed open removes its tab. A held test reader lets the
     // reopened beta.pdf join a document with enough pages for page 3.
     let _beta = view.update(|_, cx| {
-        let page = crate::layout::PageBox {
-            view_box: [0., 0., 612., 792.],
-            rotation: 0,
-            user_unit: 1.,
-        };
         let readers = &cx.global::<Session>().readers;
-        readers.inert_pdf_pages(root.join("beta.pdf"), vec![page; 5])
+        readers.inert_pdf_pages(root.join("beta.pdf"), vec![PAGE; 5])
     });
     view.dispatch_action(crate::shell::commands::ReopenClosedTab);
     view.run_until_parked();
@@ -14457,11 +13917,6 @@ fn ordinary_quit_holds_on_failed_checkpoint_and_allows_explicit_quit_preserving_
     let store = Store::open(&root).unwrap();
     let checkpoints = Checkpoints::new(store.clone());
     let (sender, writes) = mpsc::channel();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("book.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
@@ -14470,7 +13925,7 @@ fn ordinary_quit_holds_on_failed_checkpoint_and_allows_explicit_quit_preserving_
             sender,
             ledger: Ledger::new(checkpoints.clone()),
         });
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
@@ -14562,11 +14017,6 @@ fn a_quit_held_by_the_record_of_the_tabs_says_the_documents_are_safe(
     let checkpoints = Checkpoints::new(Store::open(&root).unwrap());
     let ledger = Ledger::new(checkpoints);
     let (sender, writes) = mpsc::channel();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("book.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
@@ -14575,7 +14025,7 @@ fn a_quit_held_by_the_record_of_the_tabs_says_the_documents_are_safe(
             sender,
             ledger: ledger.clone(),
         });
-        let opened = cx.global::<Session>().readers.inert_pdf(path, page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path, PAGE);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
@@ -14845,11 +14295,6 @@ fn opening_changed_file_into_other_pane_reloads_and_receives_the_new_owner(
     use crate::application::OpenTarget;
     let (root, handle, mut view) = window_of("two-pane-changed-file", &[], cx);
     let path = root.join("shared.pdf");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     view.dispatch_action(crate::shell::commands::NewPaneRight);
     view.run_until_parked();
     let (pane_a, pane_b) = view.read(|cx| {
@@ -14862,7 +14307,7 @@ fn opening_changed_file_into_other_pane_reloads_and_receives_the_new_owner(
             let opened = cx
                 .global::<Session>()
                 .readers
-                .inert_pdf_pages(path.clone(), vec![page; count]);
+                .inert_pdf_pages(path.clone(), vec![PAGE; count]);
             present_in(
                 opened,
                 false,
@@ -14936,11 +14381,6 @@ fn same_file_queued_into_two_panes_reaches_both_while_identical_destinations_ded
     let (root, handle, mut view) = window_of("two-pane-open-queue", &[], cx);
     let pdf = root.join("shared.pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
 
     // Split into two live panes.
     view.dispatch_action(crate::shell::commands::NewPaneRight);
@@ -15003,7 +14443,7 @@ fn same_file_queued_into_two_panes_reaches_both_while_identical_destinations_ded
     );
     for (path, new_tab, target) in reverse {
         cx.update(|cx| {
-            let opened = cx.global::<Session>().readers.inert_pdf(path, page);
+            let opened = cx.global::<Session>().readers.inert_pdf(path, PAGE);
             present_in(opened, new_tab, target, cx);
         });
     }
@@ -15068,11 +14508,6 @@ fn edits_typed_during_quit_preservation_reenter_confirm_close(cx: &mut gpui::Tes
     let store = Store::open(&root).unwrap();
     let checkpoints = Checkpoints::new(store.clone());
     let (sender, writes) = mpsc::channel();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("live.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
@@ -15081,7 +14516,7 @@ fn edits_typed_during_quit_preservation_reenter_confirm_close(cx: &mut gpui::Tes
             sender,
             ledger: Ledger::new(checkpoints.clone()),
         });
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let revision = crate::engine::file_revision(&path).unwrap();
         let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
         edits.import(vec![], &revision).unwrap();
@@ -15143,11 +14578,6 @@ fn dont_save_before_failed_checkpoint_retires_refused_edits_on_explicit_quit_kee
     let store = Store::open(&root.join("document-store")).unwrap();
     let checkpoints = Checkpoints::new(store.clone());
     let (sender, writes) = mpsc::channel();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     const ORIG: &[u8] = b"%PDF-1.7\n% orig\n%%EOF\n";
     const EDIT: &[u8] = b"\n% edit\n%%EOF\n";
 
@@ -15202,7 +14632,7 @@ fn dont_save_before_failed_checkpoint_retires_refused_edits_on_explicit_quit_kee
         let opened = cx
             .global::<Session>()
             .readers
-            .inert_pdf(refused_path.clone(), page);
+            .inert_pdf(refused_path.clone(), PAGE);
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared);
         window::open(options, vec![seed], None, cx);
@@ -15266,11 +14696,6 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
     let store = Store::open(&root.join("document-store")).unwrap();
     let checkpoints = Checkpoints::new(store.clone());
     let (sender, _writes) = mpsc::channel();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("late.pdf");
     std::fs::write(&path, b"%PDF-1.7\n% orig\n%%EOF\n").unwrap();
     let mut directory = DocumentDirectory::create(
@@ -15296,7 +14721,7 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
             ledger: Ledger::new(checkpoints.clone()),
         });
         let shared = document::recovered(path.clone(), edits, Default::default(), cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared);
         window::open(options, vec![seed], None, cx);
@@ -15349,7 +14774,7 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
         cx.global_mut::<Session>().quitting = Some(quit);
         shared.update(cx, |doc, cx| {
             let mut note =
-                crate::pilot_edit::NoteDraft::new(0, page, [72., 80., 192., 118.], 18.).unwrap();
+                crate::pilot_edit::NoteDraft::new(0, PAGE, [72., 80., 192., 118.], 18.).unwrap();
             note.text = "Not asked about".into();
             doc.set_note("tab", Some(note), cx);
         });
@@ -15381,11 +14806,6 @@ fn discarded_work_does_not_come_back_after_a_quit_whose_traces_hang(cx: &mut gpu
     let root = crate::store::testing::scratch("quit-discard-hanging-traces");
     let store = Store::open(&root.join("document-store")).unwrap();
     let (sender, _writes) = mpsc::channel();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("discarded.pdf");
     std::fs::write(&path, b"%PDF-1.7\n% orig\n%%EOF\n").unwrap();
     let mut directory = DocumentDirectory::create(
@@ -15410,7 +14830,7 @@ fn discarded_work_does_not_come_back_after_a_quit_whose_traces_hang(cx: &mut gpu
             ledger: Ledger::new(Checkpoints::new(store.clone())),
         });
         let shared = document::recovered(path.clone(), edits, Default::default(), cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared);
         window::open(options, vec![seed], None, cx);
@@ -15466,16 +14886,11 @@ fn quit_is_blocked_during_text_review_apply_ocr_adoption_and_page_operations(
     cx: &mut gpui::TestAppContext,
 ) {
     let root = crate::store::testing::scratch("quit-busy-doc-ops");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("busy.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     let shared = cx.update(|cx| {
         let options = test_session(cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let revision = crate::engine::file_revision(&path).unwrap();
         let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
@@ -15534,11 +14949,6 @@ fn local_ocr_adoption_finishes_behind_three_held_folder_calls_and_allows_quit(
     cx.executor().allow_parking();
     let root = crate::store::testing::scratch("ocr-lane-folder");
     let store_root = crate::store::testing::scratch("ocr-lane-store");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("doc4.pdf");
     let seed_pdf = store_root.join("seed.pdf");
     std::fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
@@ -15560,7 +14970,7 @@ fn local_ocr_adoption_finishes_behind_three_held_folder_calls_and_allows_quit(
 
     let shared = cx.update(|cx| {
         let options = test_session(cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let shared =
             cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(edits), cx));
         let mut seed = Seed::opened(Ok(opened));
@@ -15640,11 +15050,6 @@ fn local_text_review_apply_and_queued_cancel_behind_three_held_folder_calls(
     cx.executor().allow_parking();
     let root = crate::store::testing::scratch("review-lane-folder");
     let store_root = crate::store::testing::scratch("review-lane-store");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let review_page = match catalog::from_evb_ocr_lines(
         1,
         &[layout::Line {
@@ -15690,7 +15095,7 @@ fn local_text_review_apply_and_queued_cancel_behind_three_held_folder_calls(
         let opened = cx
             .global::<Session>()
             .readers
-            .inert_pdf(local_pdf.clone(), page);
+            .inert_pdf(local_pdf.clone(), PAGE);
         let shared = cx.new(|cx| {
             SharedDocument::new(local_pdf.clone(), local_rev.clone(), Some(local_edits), cx)
         });
@@ -15750,11 +15155,6 @@ fn queued_folder_text_review_apply_cancels_on_quit_without_losing_draft(
     cx.executor().allow_parking();
     let root = crate::store::testing::scratch("review-queued-folder");
     let store_root = crate::store::testing::scratch("review-queued-store");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let review_page = match catalog::from_evb_ocr_lines(
         1,
         &[layout::Line {
@@ -15784,7 +15184,7 @@ fn queued_folder_text_review_apply_cancels_on_quit_without_losing_draft(
         let opened = cx
             .global::<Session>()
             .readers
-            .inert_pdf(disk_pdf.clone(), page);
+            .inert_pdf(disk_pdf.clone(), PAGE);
         let shared = cx.new(|cx| {
             let mut doc =
                 SharedDocument::new(disk_pdf.clone(), disk_rev.clone(), Some(disk_edits), cx);
@@ -15884,11 +15284,6 @@ fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_fol
     cx.executor().allow_parking();
     let root = crate::store::testing::scratch("paging-lane-folder");
     let store_root = crate::store::testing::scratch("paging-lane-store");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = root.join("doc4.pdf");
     std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
     let revision = crate::engine::file_revision(&path).unwrap();
@@ -15896,7 +15291,7 @@ fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_fol
     // Part 1: Queued page operation (Rotate) on a published document behind 3 held folder calls.
     let shared = cx.update(|cx| {
         let options = test_session(cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let store = crate::store::Store::open(&store_root.join("store1")).unwrap();
         let mut edits = crate::pilot_edit::PilotEdit::new(path.clone(), Some(store));
         edits.import(vec![], &revision).unwrap();
@@ -15928,7 +15323,7 @@ fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_fol
                     pages: vec![0],
                     angle: 90,
                 },
-                [page, page].into(),
+                [PAGE, PAGE].into(),
                 generation,
                 false,
                 cx,
@@ -15972,7 +15367,7 @@ fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_fol
         let opened = cx
             .global::<Session>()
             .readers
-            .inert_pdf(path2.clone(), page);
+            .inert_pdf(path2.clone(), PAGE);
         let shared =
             cx.new(|cx| SharedDocument::new(path2.clone(), rev2.clone(), Some(edits2), cx));
         let mut seed = Seed::opened(Ok(opened));
@@ -16042,11 +15437,6 @@ fn keep_copy_deduplicates_while_waiting_behind_three_held_folder_calls(
     cx.executor().allow_parking();
     let root = crate::store::testing::scratch("keep-copy-folder");
     let store_root = crate::store::testing::scratch("keep-copy-store");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = full_name(&root.join("doc4.pdf"));
     let folder = path.parent().unwrap().to_path_buf();
     std::fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
@@ -16059,7 +15449,7 @@ fn keep_copy_deduplicates_while_waiting_behind_three_held_folder_calls(
     let shared = cx.update(|cx| {
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer::start(checkpoints));
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         let shared =
             cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(edits), cx));
         let mut seed = Seed::opened(Ok(opened));
@@ -16082,7 +15472,7 @@ fn keep_copy_deduplicates_while_waiting_behind_three_held_folder_calls(
         let mut flushed = cx.update(|cx| {
             shared.update(cx, |doc, cx| {
                 let mut note =
-                    crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+                    crate::pilot_edit::NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
                 note.text = expected.clone();
                 doc.set_note("tab-1", Some(note), cx);
                 doc.flush_drafts(cx)
@@ -16151,17 +15541,12 @@ fn tab_switch_does_not_restart_or_revive_tab_toast_and_shows_new_outcome(
     cx: &mut gpui::TestAppContext,
 ) {
     let root = crate::store::testing::scratch("toast-tab-switch");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
         let options = test_session(cx);
         let seed = |name: &str, cx: &App| {
             let path = root.join(name);
             std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-            Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+            Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, PAGE)))
         };
         let first = seed("first.pdf", cx);
         let second = seed("second.pdf", cx);
@@ -16292,11 +15677,6 @@ fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
     cx: &mut gpui::TestAppContext,
 ) {
     let root = crate::store::testing::scratch("undo-after-tab-move-textbox");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let (shared_label, shared_sticky) = cx.update(|cx| {
         let options = test_session(cx);
         let path_a = root.join("doc-a.pdf");
@@ -16331,9 +15711,9 @@ fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
         let mut edits_b = crate::pilot_edit::PilotEdit::new(path_b.clone(), None);
         edits_b.import(vec![], &rev_b).unwrap();
         let shared_b = cx.new(|cx| SharedDocument::new(path_b.clone(), rev_b, Some(edits_b), cx));
-        let mut seed_a = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path_a, page)));
+        let mut seed_a = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path_a, PAGE)));
         seed_a.tab.shared = Some(shared_a.clone());
-        let mut seed_b = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path_b, page)));
+        let mut seed_b = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path_b, PAGE)));
         seed_b.tab.shared = Some(shared_b.clone());
         window::open(options, vec![seed_a, seed_b], None, cx);
         (shared_a, shared_b)
@@ -16447,7 +15827,7 @@ fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
         window.activate_window();
         assert!(w.activate_tab(&tab_b, window, cx));
         viewer_b.update(cx, |v, cx| {
-            let mut draft = crate::pilot_edit::NoteDraft::sticky(0, page, [120., 620.], "#f59e0b")
+            let mut draft = crate::pilot_edit::NoteDraft::sticky(0, PAGE, [120., 620.], "#f59e0b")
                 .expect("sticky draft");
             draft.text = "Unsaved moved draft".into();
             v.restore_note_for_test(draft, cx);
@@ -16549,22 +15929,7 @@ fn an_open_from_start_changes_the_window_only_when_its_first_page_is_ready(
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
         path
     });
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
-    let options = Options {
-        pilot: false,
-        file: None,
-        tile: 512,
-        log: None,
-        cycles: None,
-        script: Vec::new(),
-        pause: std::time::Duration::ZERO,
-        edits: None,
-        memory: None,
-    };
+    let options = plain_options();
     let _keep = cx.update(|cx| {
         cx.set_global(Settings::load(Some(&root)));
         crate::field::install(cx);
@@ -16584,7 +15949,7 @@ fn an_open_from_start_changes_the_window_only_when_its_first_page_is_ready(
         let reader = cx
             .global::<Session>()
             .readers
-            .inert_pdf_pages(next.clone(), vec![page; 2]);
+            .inert_pdf_pages(next.clone(), vec![PAGE; 2]);
         window::open(options.clone(), vec![], None, cx);
         reader
     });
@@ -16701,11 +16066,6 @@ fn crash_after_combine_before_first_checkpoint_restores_the_pdf_for_save_as() {
 #[test]
 fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
     use crate::store::directory::DraftGuard;
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     for (left, is_named) in [
         ("typed", true),
         ("typed", false),
@@ -16724,7 +16084,7 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
         let mut edits = PilotEdit::new(path, Some(store.clone()));
         edits.import(vec![], &revision).unwrap();
         let mut note =
-            crate::pilot_edit::NoteDraft::sticky(1, page, [80., 700.], "#ffd400").unwrap();
+            crate::pilot_edit::NoteDraft::sticky(1, PAGE, [80., 700.], "#ffd400").unwrap();
         note.text = "Typed while it saved".into();
         let notes = [("tab".to_owned(), note)].into_iter().collect();
         let permit = Arc::new(());
@@ -16759,7 +16119,7 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
 
         // There is no engine here to read the pages.
         let mut restored = claim_reading(&checkpoints, &Waiting::default(), move |_| {
-            Box::new(move |_| Some(page))
+            Box::new(move |_| Some(PAGE))
         })
         .unwrap();
         let recovered = restored.recovered.remove(&directory);
@@ -16794,11 +16154,6 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
 #[test]
 fn a_note_written_during_a_save_as_of_an_unchanged_document_comes_back() {
     use crate::store::drill::{Forced, testing};
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let points = [
         "s2a-committed",
         "s3-reserved",
@@ -16821,10 +16176,10 @@ fn a_note_written_during_a_save_as_of_an_unchanged_document_comes_back() {
             edits.import(vec![], &revision).unwrap();
             assert!(!edits.dirty() && edits.directory_id().is_none(), "{case}");
             let ticket = edits
-                .begin_save(Some(&copy), &revision, vec![page; 2].into(), false)
+                .begin_save(Some(&copy), &revision, vec![PAGE; 2].into(), false)
                 .unwrap();
             let mut note =
-                crate::pilot_edit::NoteDraft::sticky(1, page, [80., 700.], "#ffd400").unwrap();
+                crate::pilot_edit::NoteDraft::sticky(1, PAGE, [80., 700.], "#ffd400").unwrap();
             note.text = "Typed while it saved".into();
             let notes: crate::pilot_edit::NoteDrafts =
                 [("tab".to_owned(), note)].into_iter().collect();
@@ -16856,7 +16211,7 @@ fn a_note_written_during_a_save_as_of_an_unchanged_document_comes_back() {
 
             // There is no engine here to read the pages.
             let restored = claim_reading(&checkpoints, &Waiting::default(), move |_| {
-                Box::new(move |_| Some(page))
+                Box::new(move |_| Some(PAGE))
             })
             .unwrap();
             assert_eq!(restored.recovered.len(), 1, "{case}");
@@ -16873,11 +16228,6 @@ fn a_note_written_during_a_save_as_of_an_unchanged_document_comes_back() {
 #[test]
 fn a_note_written_during_a_save_outlives_a_start_on_a_full_disk() {
     use crate::store::drill::{Forced, testing};
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(&root.path().join("store")).unwrap();
     let checkpoints = Checkpoints::new(store.clone());
@@ -16887,9 +16237,9 @@ fn a_note_written_during_a_save_outlives_a_start_on_a_full_disk() {
     let mut edits = PilotEdit::new(path, Some(store));
     edits.import(vec![], &revision).unwrap();
     let ticket = edits
-        .begin_save(Some(&copy), &revision, vec![page; 2].into(), false)
+        .begin_save(Some(&copy), &revision, vec![PAGE; 2].into(), false)
         .unwrap();
-    let mut note = crate::pilot_edit::NoteDraft::sticky(1, page, [80., 700.], "#ffd400").unwrap();
+    let mut note = crate::pilot_edit::NoteDraft::sticky(1, PAGE, [80., 700.], "#ffd400").unwrap();
     note.text = "Typed while it saved".into();
     let notes: crate::pilot_edit::NoteDrafts = [("tab".to_owned(), note)].into_iter().collect();
     let (during, typed) = (ticket.during(), edits.clone());
@@ -16905,7 +16255,7 @@ fn a_note_written_during_a_save_outlives_a_start_on_a_full_disk() {
 
     let start = || {
         claim_reading(&checkpoints, &Waiting::default(), move |_| {
-            Box::new(move |_| Some(page))
+            Box::new(move |_| Some(PAGE))
         })
         .unwrap()
         .recovered
@@ -17108,15 +16458,10 @@ fn a_recovered_incomplete_copy_says_so_and_never_replaces_its_file(cx: &mut gpui
         cx.run_until_parked();
         assert_eq!(std::fs::read(&source).unwrap(), b"%PDF-1.4 cut off");
     }
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
         let options = cx.global::<Session>().options.clone();
         let working = shared.read(cx).view_path();
-        let opened = cx.global::<Session>().readers.inert_pdf(working, page);
+        let opened = cx.global::<Session>().readers.inert_pdf(working, PAGE);
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared.clone());
         window::open(options, vec![seed], None, cx);
@@ -18215,11 +17560,6 @@ fn a_restored_whiteboard_on_a_renumbered_volume_asks_once_where_nothing_is_known
 }
 
 fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let base = tempfile::tempdir().unwrap();
     let root = base.path().canonicalize().unwrap();
     let store = Store::open(&root.join("store")).unwrap();
@@ -18259,7 +17599,7 @@ fn restored_on_a_renumbered_volume(known: bool, cx: &mut gpui::TestAppContext) {
         cx.global_mut::<Session>().profile = Some(root.clone());
         let doc = document::recovered(recovered.source, recovered.edits, recovered.notes, cx);
         let working = doc.read(cx).view_path();
-        let opened = cx.global::<Session>().readers.inert_pdf(working, page);
+        let opened = cx.global::<Session>().readers.inert_pdf(working, PAGE);
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(doc.clone());
         window::open(options, vec![seed], None, cx);
@@ -18322,11 +17662,6 @@ fn a_refused_name_is_asked_again_by_save_and_by_quit(cx: &mut gpui::TestAppConte
 }
 
 fn refused_name_is_asked_again(signed: bool, cx: &mut gpui::TestAppContext) {
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let base = tempfile::tempdir().unwrap();
     let root = base.path().canonicalize().unwrap();
     let store = Store::open(&root.join("store")).unwrap();
@@ -18368,7 +17703,7 @@ fn refused_name_is_asked_again(signed: bool, cx: &mut gpui::TestAppContext) {
         cx.global_mut::<Session>().profile = Some(root.clone());
         let doc = document::recovered(recovered.source, recovered.edits, recovered.notes, cx);
         let working = doc.read(cx).view_path();
-        let opened = cx.global::<Session>().readers.inert_pdf(working, page);
+        let opened = cx.global::<Session>().readers.inert_pdf(working, PAGE);
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(doc.clone());
         window::open(options, vec![seed], None, cx);
@@ -18517,11 +17852,6 @@ fn end_with_unconfirmed_changes(end: End, cx: &mut gpui::TestAppContext) {
     let store = Store::open(&root.join("store")).unwrap();
     let checkpoints = Checkpoints::new(store.clone());
     let (sender, writes) = mpsc::channel();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
         let options = test_session(cx);
         cx.global_mut::<Session>().writer = Some(Writer {
@@ -18532,7 +17862,7 @@ fn end_with_unconfirmed_changes(end: End, cx: &mut gpui::TestAppContext) {
             let path = root.join(name);
             let (edits, revision, access) = unconfirmed(&store, &path, landed);
             access();
-            let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+            let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
             let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
             assert!(shared.read(cx).directory().is_some());
             let mut seed = Seed::opened(Ok(opened));
@@ -18844,13 +18174,8 @@ fn a_refusal_does_not_hide_an_edit_made_after_the_work_was_written(cx: &mut gpui
         |cx| Settings::set_preference(PreferenceEdit::UsageCount(false), cx),
         cx,
     );
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let path = profile.path().join("Book.pdf");
-    let mut note = NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+    let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
     note.text = "late".into();
     let _document = cx.update(|cx| {
         let edits = PilotEdit::new(path.clone(), None);
@@ -19203,16 +18528,11 @@ fn assistant_start_screen_stays_silent_on_check_announces_failure_above_composer
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("document.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
         let options = test_session(cx);
         Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
         runtime::install_with(Some(root.path().to_path_buf()), true, vec![], cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), PAGE);
         window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
     });
     cx.run_until_parked();
@@ -19362,11 +18682,6 @@ fn assistant_panel_stays_open_when_view_is_split(cx: &mut gpui::TestAppContext) 
     let path_b = root.path().join("second.pdf");
     std::fs::write(&path_a, b"%PDF-1.4\n").unwrap();
     std::fs::write(&path_b, b"%PDF-1.4\n").unwrap();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     cx.update(|cx| {
         let options = test_session(cx);
         Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
@@ -19374,11 +18689,11 @@ fn assistant_panel_stays_open_when_view_is_split(cx: &mut gpui::TestAppContext) 
         let opened_a = cx
             .global::<Session>()
             .readers
-            .inert_pdf(path_a.clone(), page);
+            .inert_pdf(path_a.clone(), PAGE);
         let opened_b = cx
             .global::<Session>()
             .readers
-            .inert_pdf(path_b.clone(), page);
+            .inert_pdf(path_b.clone(), PAGE);
         window::open(
             options,
             vec![Seed::opened(Ok(opened_a)), Seed::opened(Ok(opened_b))],
@@ -19466,7 +18781,7 @@ fn assistant_panel_stays_open_when_view_is_split(cx: &mut gpui::TestAppContext) 
     let opened_c = visual.update(|_, cx| {
         cx.global::<Session>()
             .readers
-            .inert_pdf(path_a.clone(), page)
+            .inert_pdf(path_a.clone(), PAGE)
     });
     handle
         .update(&mut visual, |workspace, window, cx| {
@@ -20661,16 +19976,11 @@ fn committed_scans_have_one_owner_before_save_or_discard(cx: &mut gpui::TestAppC
     });
     assert_eq!(docs.len(), 2);
     let saved = root.join("saved.pdf");
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     for (i, doc) in docs.into_iter().enumerate() {
         doc.update(cx, |doc, cx| {
             let edits = doc.edits.as_mut().unwrap();
             if i == 0 {
-                edits.save(Some(&saved), "", &[page]).unwrap();
+                edits.save(Some(&saved), "", &[PAGE]).unwrap();
             }
             doc.detach(i == 1, cx);
         });
@@ -21328,17 +20638,12 @@ fn edited_picture_close_prompt_save_opens_save_dialog_and_keeps_tab_on_cancel(
     edits.apply_pages_for_test(PageMap::touch(1, &[0]).unwrap(), Vec::new());
     let name = root.join("scan.pdf");
 
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
     let shared = cx.update(|cx| {
         let options = test_session(cx);
         cx.global_mut::<Settings>().active.optimize_pdf_on_save_as = false;
         cx.global_mut::<Session>().profile = Some(root.clone());
         let doc = document::recovered(name.clone(), edits, Default::default(), cx);
-        let opened = cx.global::<Session>().readers.inert_pdf(working, page);
+        let opened = cx.global::<Session>().readers.inert_pdf(working, PAGE);
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(doc.clone());
         window::open(options, vec![seed], None, cx);
