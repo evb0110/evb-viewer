@@ -2084,7 +2084,7 @@ fn page_level_evidence_warns_only_when_copying_the_whole_single_page() {
 }
 
 #[test]
-fn whole_page_copy_keeps_pointed_words_and_only_one_coincident_layer() {
+fn selections_keep_pointed_words_and_only_one_coincident_layer() {
     let corpus: Value =
         serde_json::from_str(include_str!("../../tests/fixtures/search-text.json")).unwrap();
     for (file, expected) in [("saved-rtl-ocr.pdf", "הַקְדְשָה וְהַטְהֶרֶה"), ("joining.pdf", "")]
@@ -2104,7 +2104,48 @@ fn whole_page_copy_keeps_pointed_words_and_only_one_coincident_layer() {
         };
         assert_eq!(copy::whole_page(&data).unwrap().text, expected);
         let mut inventory = Inventory::from_data(data.clone()).unwrap();
-        inventory.index_search([0., 0., 612., 792.]);
+        inventory.index_search([0., 0., 1836., 2376.]);
+        assert_eq!(inventory.text(), expected);
+        if file == "saved-rtl-ocr.pdf" {
+            let syllables = drag(&inventory, [642., 775.], [594., 775.]);
+            assert_eq!(syllables.text, "הַקְ");
+            assert_eq!(inventory.searchable_span(&syllables), ("הַקְ", 0));
+            assert_eq!(syllables.quads.len(), 2);
+            assert!((syllables.quads[1][4] - 591.2).abs() < 0.1);
+            let (a, b) = inventory.word_at(inventory.letter_at([605., 775.]).unwrap());
+            assert_eq!(inventory.select(a, b).unwrap().text, "הַקְדְשָה");
+            let spoken: String = inventory
+                .text_nodes(placed(1).matrix, 1., accesskit::Rect::ZERO, 128)
+                .iter()
+                .map(|(_, node)| node.value().unwrap())
+                .collect();
+            assert_eq!(spoken, expected);
+
+            // A preceding Latin word leaves its space on the first mirrored item.
+            let mut mixed = data.clone();
+            let items = mixed["content"]["items"].as_array_mut().unwrap();
+            items[0]["str"] = json!("ַה ");
+            items.insert(
+                0,
+                json!({"str":"Report", "dir":"ltr", "transform":[42,0,0,42,190,757],
+                "width":126, "height":42, "hasEOL":false}),
+            );
+            let mut mixed = Inventory::from_data(mixed).unwrap();
+            mixed.index_search([0., 0., 1836., 2376.]);
+            assert_eq!(mixed.text(), format!("Report {expected}"));
+            let first = drag(&mixed, [642., 775.], [594., 775.]);
+            assert_eq!(first.text, "הַקְ");
+            assert_eq!(mixed.searchable_span(&first), ("הַקְ", 7));
+        } else {
+            let indexed = format!("{expected} {expected}");
+            let selected = inventory.select(0, inventory.end_offset()).unwrap();
+            assert_eq!(inventory.searchable_span(&selected), (expected, 0));
+            let quads = selected.quads;
+            for at in [0, expected.len() + 1] {
+                let hit = hit_with_context(&indexed, usize::from(at > 0), at, expected);
+                assert_eq!(inventory.markup_quads(&hit).unwrap(), quads);
+            }
+        }
         let mut layer = page_of(inventory, json!([]));
         assert!(layer.select_all_document(1));
         let layer::CopyPlan::Immediate(outcome) = layer.copy_plan() else {
