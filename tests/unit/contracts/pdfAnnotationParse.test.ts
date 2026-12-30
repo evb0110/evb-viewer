@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import * as v from 'valibot';
-import { PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA } from '@contracts/pdfAnnotationParseSchemas';
+import { PDF_ANNOTATION_PARSE_RESULT_SCHEMA, PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA } from '@contracts/pdfAnnotationParseSchemas';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import { PDF_ANNOTATION_PARSE_MAX_ENTRIES } from '@contracts/pdfAnnotationParseTypes';
-import { DOCUMENT_WORKING_COPY_PLATFORM_FEATURE } from '@contracts/documentsPlatformFeature';
 
 const token = requireDocumentRevisionToken('drt1:annotation-parse-test');
-const workingCopyParseCodec =
-    DOCUMENT_WORKING_COPY_PLATFORM_FEATURE.ipcCodecs[DOCUMENT_WORKING_COPY_PLATFORM_FEATURE.invokeChannels.parsePdfAnnotations]!;
+const workingCopyParseCodec = {
+    decodeResult: (value: unknown) => v.parse(PDF_ANNOTATION_PARSE_RESULT_SCHEMA, value, { abortEarly: true }),
+};
 
 // Decodes each entry through the parsePdfAnnotations result codec, keeping entry order.
 function decodeEntries<T extends { entries: ReadonlyArray<{ kind: string }> }>(chunk: T) {
@@ -225,8 +225,7 @@ describe('PDF annotation parse IPC contracts', () => {
         });
     });
 
-    it('rejects missing revisions, invalid entities, and oversized results', () => {
-        expect(() => workingCopyParseCodec.decodeArgs(['/tmp/document.pdf', {}])).toThrow(/invalid document revision options/iu);
+    it('rejects invalid entities and oversized results', () => {
         expect(() =>
             decodeEntries({
                 entries: [

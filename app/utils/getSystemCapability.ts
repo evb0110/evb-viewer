@@ -2,7 +2,6 @@ import type { ISystemCapability } from '@contracts/systemPlatformFeature';
 import { getPlatformAPI } from '@app/utils/platform';
 
 const fallbackSystemCapability: ISystemCapability = {
-    getMemoryInfo: () => null,
     onShutdownSaveFlushRequest: () => () => {},
 };
 

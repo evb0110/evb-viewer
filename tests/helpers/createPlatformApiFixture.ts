@@ -71,7 +71,6 @@ const PLATFORM_SUPPORT_METHODS: ReadonlyArray<[string, TPlatformMethodKind]> = [
     ['settings.onDebugLog', 'event'],
     ['settings.rendererLog', 'void'],
     ['system.onShutdownSaveFlushRequest', 'event'],
-    ['system.onWindowCloseRequest', 'event'],
     ['updates.onMenuCheckForUpdates', 'event'],
     ['windowTabs.notifyRendererReady', 'void'],
 ];

@@ -6,8 +6,7 @@ import { BrowserLogger } from '@app/utils/browserLogger';
 import { SerializableError } from '@contracts/serializableError';
 import { formatFailurePresentationCopy } from '@app/composables/useFailureToast';
 import { toastDescriptionContaining } from '@tests/helpers/toastDescription';
-import * as v from 'valibot';
-import { documentSaveResult, nativeSaveResult } from '@contracts/documentsPlatformFeatureSchemas';
+import type { IPdfNativeSaveResult, TDocumentSaveResult } from '@contracts/electronApiDocuments';
 
 const toastAddMock = vi.fn();
 vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
@@ -140,18 +139,18 @@ describe('useWorkspaceFailureSurface', () => {
     });
 
     it.each(['structured', 'native'] as const)('names a changed original from the decoded %s save result and offers Save As', (channel) => {
-        const result =
+        const result: TDocumentSaveResult | IPdfNativeSaveResult =
             channel === 'structured'
-                ? v.parse(documentSaveResult, {
+                ? {
                       ok: false,
                       reason: 'original-changed',
                       externalWriteCommitted: false,
-                  })
-                : v.parse(nativeSaveResult, {
+                  }
+                : {
                       applied: false,
                       reason: 'original-changed',
                       validation: null,
-                  });
+                  };
         if (!('reason' in result) || !result.reason) {
             throw new Error('The save refusal lost its reason');
         }
@@ -186,21 +185,21 @@ describe('useWorkspaceFailureSurface', () => {
         (channel) => {
             const keptFilePath = '/documents/report (original).pdf';
             const message = `The original changed elsewhere. A version was kept at ${keptFilePath}.`;
-            const result =
+            const result: TDocumentSaveResult | IPdfNativeSaveResult =
                 channel === 'structured'
-                    ? v.parse(documentSaveResult, {
+                    ? {
                           ok: false,
                           reason: 'original-changed',
                           externalWriteCommitted: true,
                           keptFilePath,
                           message,
-                      })
-                    : v.parse(nativeSaveResult, {
+                      }
+                    : {
                           applied: false,
                           reason: 'original-changed',
                           validation: null,
                           keptFilePath,
-                      });
+                      };
             if (!('reason' in result) || !result.reason || !('keptFilePath' in result)) {
                 throw new Error('The late conflict lost its kept path');
             }
@@ -236,12 +235,12 @@ describe('useWorkspaceFailureSurface', () => {
     );
 
     it('names a PDF whose opened bytes are gone from the decoded native refusal, without a Save As that would meet it again', () => {
-        const result = v.parse(nativeSaveResult, {
+        const result: IPdfNativeSaveResult = {
             applied: false,
             reason: 'source-unavailable',
             validation: null,
             error: { code: 'native-failure', message: 'The document as it was opened is no longer available' },
-        });
+        };
         if (!result.reason) {
             throw new Error('The save refusal lost its reason');
         }

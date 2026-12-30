@@ -48,32 +48,12 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
         outputPath: '/tmp/fixture.tiff',
         outputPaths: ['/tmp/fixture.tiff'],
     },
-    'windowTabs.transfer': {
-        transferId: 'transfer-1',
-        success: true,
-        targetWindowId: 2,
-    },
-    'windowTabs.transferAck': true,
-    'windowTabs.listTargetWindows': [],
-    'windowTabs.closeCurrentWindow': false,
-    'windowTabs.claimPendingExternalOpenPaths': [],
-    'windowTabs.acknowledgePendingExternalOpenPaths': undefined,
     'windowTabs.saveWorkspaceCheckpoint': true,
     'windowTabs.setDocumentDrafts': true,
     'windowTabs.discardWorkspaceCheckpoint': '1',
     'windowTabs.resumeWorkspaceCheckpoint': undefined,
     'windowTabs.claimWorkspaceCheckpoint': null,
     'windowTabs.acknowledgeWorkspaceCheckpoint': undefined,
-    'host.getResourceProfile': {
-        logicalCpus: 8,
-        totalRamBytes: 16 * 1024 ** 3,
-        safeMode: false,
-        detectedTier: 'high',
-        performanceMode: 'auto',
-        tier: 'high',
-    },
-    'host.getRasterBudget': null,
-    'host.getMemoryPressure': null,
     'host.getEnvironment': {
         platform: 'linux',
         osScaleFactor: 1,
@@ -85,11 +65,6 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
     'host.setZenMode': {
         active: false,
         supported: true,
-    },
-    'host.writeBugReportBundle': {
-        directoryName: '1970-01-01T00-00-00.000Z',
-        screenshotWritten: false,
-        written: false,
     },
     'settings.get': DEFAULT_SETTINGS,
     'settings.getRecoveryNotice': null,
@@ -186,9 +161,6 @@ function createAsyncDefault(path: string) {
             leaseId: 'rhw-fixture-1',
             generation: 1,
         }));
-    }
-    if (path.endsWith('.getMemoryInfo')) {
-        return vi.fn(() => null);
     }
     if (path.endsWith('.readFile') || path.endsWith('.readFileRange')) {
         return vi.fn(async () => new Uint8Array());
@@ -287,9 +259,6 @@ export function createDefaultPlatformApiFixtureMethod(descriptor: IPlatformMetho
         return descriptor.kind === 'async' ? vi.fn(async () => result()) : vi.fn(result);
     }
     if (descriptor.kind === 'sync') {
-        if (path.endsWith('.getMemoryInfo') || path.endsWith('.getResourceProfile')) {
-            return vi.fn(() => null);
-        }
         if (path.endsWith('.getPathForFile')) {
             return vi.fn(() => '/tmp/fixture.pdf');
         }

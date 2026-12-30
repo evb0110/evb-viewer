@@ -1,6 +1,3 @@
-/** Counted in UTF-16 code units, which is what `String.length` measures. */
-export const VIEWER_BUG_REPORT_MAX_JSON_CHARS = 256 * 1024;
-
 export const VIEWER_INVARIANT_IDS = [
     'A1-annotation-normalized-drift',
     'A1-annotation-page-containment',

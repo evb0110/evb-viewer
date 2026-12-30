@@ -6,7 +6,7 @@ import type {
     TPageOpsPageSelection,
     TPageOpsRotationAngle,
 } from '@contracts/electronApiPageOps';
-import type { PAGE_OPS_PLATFORM_FEATURE, IPageOpsCapability } from '@contracts/pageOpsPlatformFeature';
+import type { IPageOpsCapability } from '@contracts/pageOpsPlatformFeature';
 import {
     buildPageMoveOrder,
     createPageMoveRange,
@@ -15,7 +15,6 @@ import {
     isPageMoveRangesNoOp,
 } from '@pdf-core/pdfPageSelection';
 import type { IPageMoveRangeSegment } from '@pdf-core/pdfPageSelection';
-import type { TFeatureBrowserBindings } from '@contracts/platformFeature';
 import { PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA, type IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import * as v from 'valibot';
 import { readBrowserPdfCatalogPart } from '@contracts/browserPdfCatalog';
@@ -852,7 +851,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
             }
             return v.parse(v.array(PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA), readBrowserPdfCatalogPart(catalog, 'bookmarks'));
         },
-    } satisfies TFeatureBrowserBindings<typeof PAGE_OPS_PLATFORM_FEATURE>;
+    } satisfies IPageOpsCapability;
 
     return pageOps;
 }

@@ -7,13 +7,11 @@ import { isAbortError } from '@contracts/isAbortError';
 import {
     assertCaptureImageBudget,
     CAPTURE_MAX_BYTES,
-    type IMAGE_EXPORT_PLATFORM_FEATURE,
     type IImageExportCapability,
     type IImageExportLocal,
     type IImageExportProgress,
     type TImageExportProgressFormat,
 } from '@contracts/imageExportPlatformFeature';
-import type { TFeatureBrowserBindings } from '@contracts/platformFeature';
 import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
 import { runBrowserLock } from '@app/platform/browser/runBrowserLock';
 import {
@@ -548,5 +546,5 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
                 imageExportProgressListeners.delete(callback);
             };
         },
-    } satisfies TFeatureBrowserBindings<typeof IMAGE_EXPORT_PLATFORM_FEATURE>;
+    } satisfies IImageExportCapability;
 }

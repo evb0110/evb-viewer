@@ -1,5 +1,4 @@
 import type { TMenuEventCallback, TMenuEventUnsubscribe } from '@contracts/electronApiCommon';
-import { definePlatformFeature, type TFeatureCapability, type TFeatureEventMap, type TFeatureInvokeMap } from '@contracts/platformFeature';
 import { RELEASE_CHANNELS } from '@contracts/releaseChannels.mjs';
 import * as v from 'valibot';
 
@@ -74,25 +73,14 @@ export const androidAppUpdateStatusSchema = v.object(
     },
     'invalid app update status',
 );
-// Electron can report an unconfirmed installation without changing Android's locked wire schema.
-export const appUpdateStatusSchema = v.object(
-    {
-        ...androidAppUpdateStatusSchema.entries,
-        reason: v.optional(v.picklist([...ANDROID_APP_UPDATE_REASONS, 'install-not-confirmed'], 'invalid app update reason')),
-    },
-    'invalid app update status',
-);
-export type IAppUpdateStatus = v.InferOutput<typeof appUpdateStatusSchema>;
-export type TAppUpdateReason = NonNullable<IAppUpdateStatus['reason']>;
+type TAndroidAppUpdateStatus = v.InferOutput<typeof androidAppUpdateStatusSchema>;
+export type TAppUpdateReason = NonNullable<TAndroidAppUpdateStatus['reason']> | 'install-not-confirmed';
+export interface IAppUpdateStatus extends Omit<TAndroidAppUpdateStatus, 'reason'> {
+    reason?: TAppUpdateReason | undefined;
+}
 export type TAppUpdateCheckOrigin = IAppUpdateStatus['origin'];
 export type TAppUpdatePhase = IAppUpdateStatus['phase'];
 
-export function decodeAppUpdateStatus(value: unknown): IAppUpdateStatus | null {
-    const result = v.safeParse(appUpdateStatusSchema, value, { abortEarly: true });
-    return result.success ? result.output : null;
-}
-
-// Desktop-only channel selection is deliberately outside the versioned Android status ABI.
 export const updateChannelSchema = v.picklist(RELEASE_CHANNELS);
 export type TAppUpdateChannel = v.InferOutput<typeof updateChannelSchema>;
 export const updateChannelStateSchema = v.object({
@@ -102,131 +90,15 @@ export const updateChannelStateSchema = v.object({
 });
 export type IAppUpdateChannelState = v.InferOutput<typeof updateChannelStateSchema>;
 
-const noArgs = v.strictTuple([]);
-const startedResult = v.object({ started: v.boolean('expected a started result') }, 'expected a started result');
-const voidResult = v.pipe(
-    v.undefined('expected an undefined IPC result'),
-    v.transform((): void => undefined),
-);
-const browserUnsupported = {
-    unsupported: 'omitted',
-    reason: 'requires-native-backend',
-} as const;
-
-export const UPDATES_PLATFORM_FEATURE = definePlatformFeature({
-    key: 'updates',
-    required: {
-        browser: false,
-        electron: true,
-    },
-    methods: {
-        getChannel: {
-            kind: 'async',
-            ipc: { args: noArgs, result: updateChannelStateSchema },
-            main: { method: 'getUpdateChannel', context: 'sender' },
-            browser: browserUnsupported,
-            lazy: 'forwarded',
-        },
-        setChannel: {
-            kind: 'async',
-            ipc: { args: v.strictTuple([updateChannelSchema]), result: updateChannelStateSchema },
-            main: { method: 'setUpdateChannel', context: 'sender' },
-            browser: browserUnsupported,
-            lazy: 'forwarded',
-        },
-        getState: {
-            kind: 'async',
-            ipc: {
-                args: noArgs,
-                result: appUpdateStatusSchema,
-            },
-            main: {
-                method: 'getUpdateStatus',
-                context: 'sender',
-            },
-            browser: browserUnsupported,
-            lazy: 'forwarded',
-        },
-        check: {
-            kind: 'async',
-            ipc: {
-                args: noArgs,
-                result: startedResult,
-            },
-            main: {
-                method: 'triggerManualUpdateCheck',
-                context: 'sender',
-            },
-            browser: browserUnsupported,
-            lazy: 'forwarded',
-        },
-        download: {
-            kind: 'async',
-            ipc: {
-                args: noArgs,
-                result: startedResult,
-            },
-            main: {
-                method: 'downloadAvailableUpdate',
-                context: 'sender',
-            },
-            browser: browserUnsupported,
-            lazy: 'forwarded',
-        },
-        install: {
-            kind: 'async',
-            ipc: {
-                args: noArgs,
-                result: startedResult,
-            },
-            main: {
-                method: 'installDownloadedUpdate',
-                context: 'sender',
-            },
-            browser: browserUnsupported,
-            lazy: 'forwarded',
-        },
-        defer: {
-            kind: 'async',
-            ipc: {
-                args: noArgs,
-                result: voidResult,
-            },
-            main: {
-                method: 'deferDownloadedUpdate',
-                context: 'none',
-            },
-            browser: browserUnsupported,
-            lazy: 'forwarded',
-        },
-        skipVersion: {
-            kind: 'async',
-            ipc: {
-                args: v.strictTuple([v.string('expected a string')]),
-                result: voidResult,
-            },
-            main: {
-                method: 'skipUpdateVersion',
-                context: 'none',
-            },
-            browser: browserUnsupported,
-            lazy: 'forwarded',
-        },
-    },
-    events: {
-        onStatus: {
-            kind: 'event',
-            payload: appUpdateStatusSchema,
-            browser: browserUnsupported,
-            lazy: 'forwarded',
-        },
-    },
-});
-
-interface IUpdatesMenuCapability {
+export interface IUpdatesCapability {
+    getChannel: () => Promise<IAppUpdateChannelState>;
+    setChannel: (channel: TAppUpdateChannel) => Promise<IAppUpdateChannelState>;
+    getState: () => Promise<IAppUpdateStatus>;
+    check: () => Promise<{ started: boolean }>;
+    download: () => Promise<{ started: boolean }>;
+    install: () => Promise<{ started: boolean }>;
+    defer: () => Promise<void>;
+    skipVersion: (version: string) => Promise<void>;
+    onStatus: (callback: (payload: IAppUpdateStatus) => void) => () => void;
     onMenuCheckForUpdates: (callback: TMenuEventCallback) => TMenuEventUnsubscribe;
 }
-
-export type IUpdatesCapability = TFeatureCapability<typeof UPDATES_PLATFORM_FEATURE> & IUpdatesMenuCapability;
-export type IUpdatesInvokeMap = TFeatureInvokeMap<typeof UPDATES_PLATFORM_FEATURE>;
-export type IUpdatesEventMap = TFeatureEventMap<typeof UPDATES_PLATFORM_FEATURE>;

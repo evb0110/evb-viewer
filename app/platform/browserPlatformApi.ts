@@ -2,11 +2,9 @@ import type { IDjvuCapability } from '@contracts/djvuPlatformFeature';
 import type { IOcrCapability } from '@contracts/ocrPlatformFeature';
 import type { IPlatformApi } from '@contracts/platformApi';
 import { inspectAllowedExternalUrl } from '@contracts/externalUrl';
-import type { SHELL_PLATFORM_FEATURE } from '@contracts/shellPlatformFeature';
-import type { TFeatureBrowserBindings, TFeatureSyncBindings } from '@contracts/platformFeature';
+import type { IShellCapability } from '@contracts/shellPlatformFeature';
 import type { IScanCleanupCapability, IScanCleanupSupport } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import type { ISearchCapability } from '@contracts/searchPlatformFeature';
-import type { SYSTEM_PLATFORM_FEATURE } from '@contracts/systemPlatformFeature';
 import { browserWindowTabsCapability } from '@app/platform/browserWindowTabs';
 import { browserHostCapability } from '@app/platform/browser-api/browserHostCapability';
 import { browserSettingsCapability } from '@app/platform/browser-api/browserSettingsCapability';
@@ -208,11 +206,8 @@ const browserDocumentCapabilities = createBrowserDocumentsCapability({
     },
 });
 
-const browserSystemSyncBindings = { getMemoryInfo: () => null } satisfies TFeatureSyncBindings<typeof SYSTEM_PLATFORM_FEATURE>;
 const browserSystemApi: IPlatformApi['system'] = {
-    ...browserSystemSyncBindings,
     onShutdownSaveFlushRequest: () => () => {},
-    onWindowCloseRequest: () => () => {},
 };
 const browserShellApi: IPlatformApi['shell'] = {
     openExternal(url: string) {
@@ -234,7 +229,7 @@ const browserShellApi: IPlatformApi['shell'] = {
 
         return Promise.resolve(undefined);
     },
-} satisfies TFeatureBrowserBindings<typeof SHELL_PLATFORM_FEATURE>;
+} satisfies IShellCapability;
 
 export { warmBrowserPdfOpenEngines } from '@app/platform/browser-api/warmBrowserPdfOpenEngines';
 

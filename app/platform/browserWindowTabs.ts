@@ -1,4 +1,3 @@
-import * as functionUtils from 'es-toolkit/function';
 import { assertNever } from '@contracts/assertNever';
 import { stripBrowserExtensionOuterQueryParam } from '@contracts/browserExtensionLaunch';
 import type { IWindowTabsCapability } from '@contracts/windowTabsPlatformFeature';
@@ -521,19 +520,6 @@ export const browserWindowTabsCapability: IWindowTabsCapability = {
             claimBrowserWorkspaceCheckpoint(windowId, inheritedWindowId === null ? null : String(inheritedWindowId)),
         );
     },
-    async transfer(request) {
-        return {
-            transferId: '',
-            success: false,
-            targetWindowId: request.target.kind === 'window' ? request.target.windowId : -1,
-            error: 'Browser window transfer is unavailable in this runtime',
-        };
-    },
-    transferAck: () => Promise.resolve(false),
-    listTargetWindows: () => Promise.resolve([]),
-    onIncomingTransfer: () => functionUtils.noop,
-    onWindowAction: () => functionUtils.noop,
-    closeCurrentWindow: () => Promise.resolve(false),
     notifyRendererReady(phase) {
         // A failed startup is not announced to the other windows.
         if (phase.phase !== 'shell-interactive') {
@@ -542,12 +528,6 @@ export const browserWindowTabsCapability: IWindowTabsCapability = {
         initializeBrowserWindowTabs();
         isCurrentWindowReady = true;
         announceCurrentWindow();
-    },
-    claimPendingExternalOpenPaths() {
-        return Promise.resolve([]);
-    },
-    acknowledgePendingExternalOpenPaths() {
-        return Promise.resolve();
     },
     onMenuNewTab: subscribeBrowserMenuEvent('onMenuNewTab'),
     onMenuCloseTab: subscribeBrowserMenuEvent('onMenuCloseTab'),
