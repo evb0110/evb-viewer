@@ -627,6 +627,17 @@ pub(crate) fn probe_tiff_pdf_peak_bytes_from_bytes(
     peak
 }
 
+/// The frames that `visit_tiff_pdf_pages_from_reader` steps through, without their pixels.
+pub(crate) fn count_tiff_pages<R: Read + Seek>(reader: R) -> Result<usize> {
+    let mut decoder = Decoder::new(BufReader::new(reader))?;
+    let mut pages = 1;
+    while decoder.more_images() {
+        decoder.next_image()?;
+        pages += 1;
+    }
+    Ok(pages)
+}
+
 pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
     mut reader: R,
     source_label: &str,

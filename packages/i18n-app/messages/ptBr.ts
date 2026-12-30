@@ -3510,6 +3510,7 @@ export default {
             other: '{count} processos',
         }),
         sectionTasks: 'Tarefas ativas',
+        appProcesses: 'Processos do aplicativo',
         sectionCaches: 'Memória de páginas e gráficos',
         sectionComputer: 'Computador e modo',
         usedAllowed: 'Usado / Permitido',

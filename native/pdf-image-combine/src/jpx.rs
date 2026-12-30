@@ -11,7 +11,7 @@ pub(crate) struct JpxMetadata {
     pub bits_per_component: u8,
 }
 
-const SIGNATURE_BOX: &[u8; 12] = b"\0\0\0\x0cjP  \r\n\x87\n";
+pub(crate) const SIGNATURE_BOX: &[u8; 12] = b"\0\0\0\x0cjP  \r\n\x87\n";
 
 fn be_u32(bytes: &[u8], offset: usize) -> Result<u32> {
     let value = bytes

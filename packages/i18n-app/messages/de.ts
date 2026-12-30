@@ -3571,6 +3571,7 @@ export default {
             other: '{count} Prozesse',
         }),
         sectionTasks: 'Aktive Aufgaben',
+        appProcesses: 'Prozesse der App',
         sectionCaches: 'Seitenspeicher und Grafik',
         sectionComputer: 'Computer und Modus',
         usedAllowed: 'Belegt / Erlaubt',

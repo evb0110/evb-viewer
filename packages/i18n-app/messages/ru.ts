@@ -3610,6 +3610,7 @@ export default {
             other: '{count} процесса',
         }),
         sectionTasks: 'Активные задачи',
+        appProcesses: 'Процессы приложения',
         sectionCaches: 'Память страниц и графика',
         sectionComputer: 'Компьютер и режим',
         usedAllowed: 'Занято / Лимит',

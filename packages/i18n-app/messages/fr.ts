@@ -3544,6 +3544,7 @@ export default {
             other: '{count} processus',
         }),
         sectionTasks: 'Tâches actives',
+        appProcesses: 'Processus de l’application',
         sectionCaches: 'Mémoire des pages et graphique',
         sectionComputer: 'Ordinateur et mode',
         usedAllowed: 'Utilisé / Autorisé',

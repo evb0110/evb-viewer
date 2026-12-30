@@ -558,3 +558,37 @@ fn a_djvu_conversion_nobody_resumes_writes_the_same_pdf_and_no_checkpoints() {
         assert!(once == kept, "{strategy}");
     }
 }
+
+#[test]
+fn a_check_agrees_with_the_combine_it_stands_for() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let scratch = std::env::temp_dir().join(format!("evb-check-only-{}", std::process::id()));
+    fs::create_dir_all(&scratch).unwrap();
+    let pdf = fs::read(root.join("release/packaged-core-smoke.pdf")).unwrap();
+    let djvu = fs::read(root.join("djvu/sources/color-text-stamps-maps.djvu")).unwrap();
+    let cut = |bytes: &[u8]| bytes[..bytes.len() * 2 / 3].to_vec();
+    for (name, bytes, is_good) in [
+        ("cut.pdf", cut(&pdf), false),
+        ("cut.djvu", cut(&djvu), false),
+        ("cut.tif", cut(&tiff(3)), false),
+        ("wrong.png", pdf.clone(), false),
+        ("book.pdf", pdf, true),
+        ("book.djvu", djvu, true),
+        ("scan.tif", tiff(3), true),
+    ] {
+        let file = scratch.join(name);
+        fs::write(&file, bytes).unwrap();
+        let [checked, combined] = [true, false].map(|check_only| {
+            let request = json!({ "inputs": [&file], "scratch": &scratch, "job": {
+                "kind": "images-to-pdf", "options": { "names": [name], "checkOnly": check_only }
+            } })
+            .to_string();
+            serde_json::to_value(run(request.as_bytes(), &Control::default(), &|_, _| {})).unwrap()
+        });
+        let pages = |event: &Value| event["result"]["report"]["pageCount"].as_u64();
+        assert_eq!(pages(&checked), pages(&combined), "{name}: {combined}");
+        assert_eq!(pages(&checked).is_some(), is_good, "{name}: {checked}");
+        assert_ne!(checked["code"], "io", "{name}: {checked}");
+    }
+    fs::remove_dir_all(scratch).unwrap();
+}

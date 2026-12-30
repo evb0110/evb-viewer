@@ -3455,6 +3455,7 @@ export default {
             other: '{count} processes',
         }),
         sectionTasks: 'Active tasks',
+        appProcesses: 'App processes',
         sectionCaches: 'Page memory and graphics',
         sectionComputer: 'Computer and mode',
         usedAllowed: 'Used / Allowed',

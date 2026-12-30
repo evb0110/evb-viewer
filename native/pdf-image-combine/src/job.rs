@@ -1,6 +1,6 @@
 use crate::{
-    image, name_has_extension, pdf, tiff_io, too_large_error, validate_image_page_width_points,
-    Result, DEFAULT_MAX_IMAGE_PIXELS,
+    image, jpx::SIGNATURE_BOX, name_has_extension, pdf, tiff_io, too_large_error,
+    validate_image_page_width_points, Result, DEFAULT_MAX_IMAGE_PIXELS,
 };
 use evb_native_support::{
     batch::{decoded_batch_budget, run_ordered_stream, BatchOutput, BatchStep},
@@ -8,7 +8,7 @@ use evb_native_support::{
     NativeError, NativeErrorEnvelope,
 };
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     path::Path,
     sync::atomic::Ordering,
 };
@@ -108,6 +108,28 @@ pub fn report_tiff_pages(host: &impl Host, names: &[String]) -> Result<()> {
         host.progress_input(0, total, "pages", InputProgress::default())?;
     }
     Ok(())
+}
+
+/// The directories of a TIFF. Of any other picture only the signature its decoder asks for is read.
+pub fn count_pages(host: &impl Host, name: &str) -> Result<usize> {
+    let mut input = Input::open(host, 0)?;
+    let ending = name.rsplit('.').next().unwrap_or_default();
+    let signature: &[u8] = match ending.to_ascii_lowercase().as_str() {
+        "tif" | "tiff" => return tiff_io::count_tiff_pages(input),
+        "png" => b"\x89PNG\r\n\x1a\n",
+        "jpg" | "jpeg" => b"\xff\xd8",
+        "gif" => b"GIF8",
+        "bmp" => b"BM",
+        "webp" => b"RIFF",
+        "jp2" => SIGNATURE_BOX,
+        _ => b"",
+    };
+    let mut head = vec![0; signature.len()];
+    input.read_exact(&mut head)?;
+    if head != signature {
+        return Err("The picture has no readable header".into());
+    }
+    Ok(1)
 }
 
 /// Consume inputs in order, keeping huge multi-page TIFFs seekable while

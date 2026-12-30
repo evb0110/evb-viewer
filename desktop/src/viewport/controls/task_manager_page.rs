@@ -988,8 +988,20 @@ impl Viewer {
             }));
 
         if let Some(snapshot) = snapshot_opt.as_ref() {
+            let is_job = |index: usize| snapshot.rows[index].descriptor.kind.is_readers_job();
             for (display_idx, &row_idx) in ordered_indices.iter().enumerate() {
                 let row: &RowSample = &snapshot.rows[row_idx];
+                if display_idx > 0 && is_job(ordered_indices[display_idx - 1]) && !is_job(row_idx) {
+                    rows_el = rows_el.child(
+                        div()
+                            .px(s(12.0))
+                            .py(s(6.0))
+                            .bg(theme.elevated)
+                            .text_size(s(tokens::FONT_SIZE_XS))
+                            .text_color(theme.muted)
+                            .child(text(cx, "taskManager.appProcesses")),
+                    );
+                }
                 let row_id = row.descriptor.id.clone();
                 let is_selected = selected_row.as_deref() == Some(row_id.as_str());
                 let icon = row_icon(row.descriptor.kind);
@@ -1579,6 +1591,7 @@ mod tests {
             "taskManager.restart",
             "taskManager.total",
             "taskManager.sectionTasks",
+            "taskManager.appProcesses",
             "taskManager.sectionCaches",
             "taskManager.sectionComputer",
             "taskManager.usedAllowed",

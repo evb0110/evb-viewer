@@ -32,6 +32,13 @@ pub enum ProcessKind {
     AssistantServer,
 }
 
+impl ProcessKind {
+    /// Work the reader asked for, which stands before the app's own processes.
+    pub fn is_readers_job(self) -> bool {
+        (Self::OcrJob..=Self::CombineJob).contains(&self)
+    }
+}
+
 /// Safe action associated with the row's End/Restart button.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EndAction {
@@ -380,6 +387,7 @@ impl SortState {
         let mut newcomers: Vec<usize> = (0..rows.len()).filter(|&i| !seen[i]).collect();
         newcomers.sort_by(|&a, &b| compare_rows(&rows[a], &rows[b], self.column, self.descending));
         ordered.extend(newcomers);
+        ordered.sort_by_key(|&index| !rows[index].descriptor.kind.is_readers_job());
         ordered
     }
 
@@ -828,6 +836,18 @@ mod tests {
             sort.ordered_indices(&flipped, t0 + Duration::from_secs(4), false),
             vec![0, 1]
         );
+        let mut rows = flipped;
+        rows.push(row(
+            "job",
+            ProcessKind::ExportJob,
+            "Export",
+            None,
+            Some(1),
+            None,
+        ));
+        for later in [5, 9].map(Duration::from_secs) {
+            assert_eq!(sort.ordered_indices(&rows, t0 + later, false), [2, 0, 1]);
+        }
     }
 
     #[test]
