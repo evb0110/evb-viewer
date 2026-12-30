@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
 import { fingerprint, type IInstalledNote, waitForCheckpoint } from './installedProfile';
-import { type TInstalledReader, waitUntil } from './installedReader';
+import { waitUntil } from './installedReader';
 
 export async function savedNotes(file: string) {
     const pdf = await PDFDocument.load(await readFile(file));
@@ -28,7 +28,7 @@ export async function savedNotes(file: string) {
 }
 
 export async function saveAndQuit(
-    reader: Pick<TInstalledReader, 'keys' | 'profile' | 'stopped'>,
+    reader: { keys(...names: string[]): Promise<unknown>; profile: string; stopped(): Promise<void> },
     file: string,
     expected: readonly IInstalledNote[],
 ) {
