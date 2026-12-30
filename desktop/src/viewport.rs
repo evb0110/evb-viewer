@@ -3322,7 +3322,13 @@ impl Viewer {
             let Some(range) = geometry.visibility(geometry.settled(self.scroll), 0.).range else {
                 return;
             };
-            range
+            // Withdraw pages we passed. The next frame decides exactly which
+            // of the tiles ahead still meet the new view.
+            if self.page > previous {
+                (range.0, total)
+            } else {
+                (1, range.1)
+            }
         } else {
             let row = self.view_mode.row_bounds(self.page, total);
             if self.view_mode.row_bounds(previous, total) == row {
@@ -4754,7 +4760,7 @@ impl Viewer {
         let changed = wanted != self.planned;
         if changed {
             self.generation += 1;
-            self.planned = wanted.clone();
+            self.planned = wanted;
         }
         let retry = self.document.as_ref().is_some_and(|document| {
             // Retired tiles gave their bytes back, or another window joined
@@ -4769,23 +4775,6 @@ impl Viewer {
             self.ahead = ahead.clone();
             self.rail_overscan = rail_overscan.clone();
             if let Some(document) = self.document.as_mut() {
-                let mut keep = if document.tiles.all_ready(&viewport_wanted) {
-                    let mut all =
-                        Vec::with_capacity(wanted.len() + rail_overscan.len() + ahead.len());
-                    all.extend(wanted.iter().cloned());
-                    all.extend(rail_overscan.iter().cloned());
-                    all.extend(ahead.iter().cloned());
-                    all.extend(bases.iter().cloned());
-                    all
-                } else {
-                    wanted.clone()
-                };
-                keep.retain(|key| !document.tiles.refused(key));
-                let unmet = match document.source {
-                    Source::Djvu(_) => document.tiles.first_unmet(&viewport_wanted),
-                    Source::Pdf(_) => None,
-                };
-                document.session.plan(&keep, unmet);
                 document
                     .tiles
                     .set_paged_ahead((!self.continuous).then_some(primary_ahead));
@@ -4797,6 +4786,12 @@ impl Viewer {
                     bases,
                     &mut self.ledger,
                 );
+                let tiles = &document.tiles;
+                let unmet = match document.source {
+                    Source::Djvu(_) => tiles.first_unmet(tiles.viewport_plan()),
+                    Source::Pdf(_) => None,
+                };
+                document.session.plan(&tiles.reader_plan(), unmet);
             }
         }
         true
@@ -4894,6 +4889,23 @@ impl Viewer {
                 near = ahead.len();
             }
         };
+
+        // A page command lands on the start of the next row, even when
+        // most of this page lies between the two views. A wheel clears the
+        // landing and goes back to reading the adjoining strips first.
+        if self.jump_landing == Some(self.page) && !active_motion {
+            let mut page = self.page;
+            for step in 0..self.ledger.policy().read_ahead_views() {
+                let (prev, next) = self.view_mode.turn_targets(page, self.pages().len());
+                let Some(target) = (if dir_y < 0 { prev } else { next }) else {
+                    break;
+                };
+                page = target;
+                let anchor = self.turn_anchor(Anchor::page_start(page), false);
+                let scroll = geometry.settled(geometry.scroll_for_anchor(&anchor, None));
+                push_placed(&self.place_at(geometry, scroll, scale_factor), step == 0);
+            }
+        }
 
         // 1. Horizontal adjacent tiles when zoomed wider than the viewport.
         let (min_left, max_left) = geometry.visible_horizontal_bounds(self.scroll.top, None);
@@ -5159,8 +5171,30 @@ impl Viewer {
                 started_text = true;
             }
         }
-        // Priority 3: one whole-page underlay, ahead of read-ahead and rail.
-        // Do not queue speculative work behind the optional call.
+        // After a turn, read the coming sharp view before drawing the
+        // optional underlay. During scrolling the underlay still comes first.
+        let turning = !self.continuous || self.jump_landing.is_some();
+        if failed.is_none()
+            && asks.speculative
+            && !started_text
+            && let Some(document) = self.document.as_mut()
+            && document.tiles.wanted_in_flight() == 0
+            && document.tiles.visible_work_done()
+            && (turning || !document.tiles.base_pending())
+        {
+            while document.tiles.in_flight_len() < max_in_flight {
+                let next_id = self.tile_request_id.wrapping_add(1);
+                let Some(key) = document.tiles.next_ahead_request(next_id, &self.ledger) else {
+                    break;
+                };
+                self.tile_request_id = next_id;
+                if let Err(error) = send_tile(document, key, next_id) {
+                    failed = Some(error);
+                    break;
+                }
+            }
+        }
+        // A base can start only when the reader is idle.
         if failed.is_none()
             && asks.speculative
             && !started_text
@@ -5179,28 +5213,6 @@ impl Viewer {
                         retry_base = true;
                     }
                     Err(error) => failed = Some(error),
-                }
-            }
-        }
-        // Priority 4: offscreen read-ahead tiles (only once visible tiles and the
-        // current page's text/zone read are not waiting on the engine pipe).
-        if failed.is_none()
-            && asks.speculative
-            && !started_text
-            && let Some(document) = self.document.as_mut()
-            && document.tiles.wanted_in_flight() == 0
-            && document.tiles.visible_work_done()
-            && !document.tiles.base_pending()
-        {
-            while document.tiles.in_flight_len() < max_in_flight {
-                let next_id = self.tile_request_id.wrapping_add(1);
-                let Some(key) = document.tiles.next_ahead_request(next_id, &self.ledger) else {
-                    break;
-                };
-                self.tile_request_id = next_id;
-                if let Err(error) = send_tile(document, key, next_id) {
-                    failed = Some(error);
-                    break;
                 }
             }
         }
@@ -13840,6 +13852,46 @@ mod tests {
             assert_eq!(
                 tiles.delivered(1001, true, &mut viewer.ledger),
                 Delivery::Ready(target)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn two_turns_use_the_original_read_ahead_even_when_the_middle_page_is_late(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            close_tiles(viewer);
+            set_pages(viewer, vec![sheet(400., 480.); 5]);
+            viewer.ledger = Pool::for_memory(Some(8 << 30)).join();
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.zoom = Zoom::Manual(1.);
+            let area = Bounds::new(point(px(0.), px(0.)), size(px(440.), px(450.)));
+            viewer.jump(1);
+            viewer.prepare(area, 1., false, cx);
+            deliver_tiles(viewer, &mut 100);
+            let doc = viewer.document.as_mut().unwrap();
+            let (wake, _asked) = std::sync::mpsc::sync_channel(1);
+            doc.reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
+            doc.session = doc.reader.subscribe().0;
+            let reader = doc.reader.clone();
+            doc.text = crate::selection::layer::Layer::default();
+            viewer.send_requests(cx);
+            let (key, id) = tiles_of(viewer)
+                .in_flight_entries()
+                .into_iter()
+                .find(|(key, _)| key.page == 3)
+                .expect("both following pages fit in the two read-ahead slots");
+            for _ in 0..2 {
+                viewer.turn(true);
+                viewer.prepare(area, 1., false, cx);
+                assert!(reader.queued_tiles().contains(&(3, false)));
+            }
+            let doc = viewer.document.as_mut().unwrap();
+            assert_eq!(
+                doc.tiles.delivered(id, true, &mut viewer.ledger),
+                Delivery::Ready(key)
             );
         });
     }
