@@ -5,7 +5,7 @@ use super::*;
 use crate::layout::{Affinity, Rect};
 
 /// Pages measured before the book gets its box, spread over all of it.
-const SAMPLE: usize = 24;
+const SAMPLE: usize = 16;
 /// The share of the sample whose print may be too large for the box.
 const DROPPED: f64 = 0.1;
 /// Paper kept around the print, in shares of the page's width and height.
