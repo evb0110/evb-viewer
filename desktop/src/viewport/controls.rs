@@ -3390,32 +3390,63 @@ impl Viewer {
             cx.notify();
             return true;
         }
-        if key == "escape" && !m.modified() {
-            if self.controls.zoom_popover.is_some() {
-                self.close_zoom_popover(FocusReturn::Button, window, cx);
-                return true;
-            }
-            if self.controls.error.is_some() || matches!(self.status, Status::Failed(_)) {
-                self.clear_error(cx);
-                return true;
-            }
-            if application::pending(cx) != 0 {
-                application::cancel(cx);
-                return true;
-            }
-            // Escape and the progress line's Cancel action share one stop request.
-            if self.exporting() {
-                self.cancel_export(cx);
-                return true;
-            }
-            if self.controls.settings_page.is_some() {
-                if !self.leave_about(window, cx) {
-                    self.close_settings_page(window, cx);
-                }
-                return true;
-            }
+        key == "escape" && !m.modified() && (event.is_held || self.escape(window, cx))
+    }
+
+    /// Native fields get the key after the fullscreen interceptor. A menu or modal
+    /// keeps it, and the typed page number takes one press before leaving fullscreen.
+    pub(crate) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.menu_open(cx) || self.modal_open(cx) {
+            return false;
         }
-        false
+        if shell::fullscreen(window) {
+            if !self.drop_page_entry(cx) {
+                shell::toggle_fullscreen(window);
+            }
+        } else if self.controls.zoom_popover.is_some() {
+            self.close_zoom_popover(FocusReturn::Button, window, cx);
+        } else if self.controls.error.is_some() || matches!(self.status, Status::Failed(_)) {
+            self.clear_error(cx);
+        } else if application::pending(cx) != 0 {
+            application::cancel(cx);
+        } else if self.controls.settings_page.is_some() {
+            if !self.leave_about(window, cx) {
+                self.close_settings_page(window, cx);
+            }
+        } else if self.controls.entering_page()
+            || self.review_focused(window, cx)
+            || self.editor.label_draft().is_some()
+        {
+            return false;
+        } else if self
+            .document
+            .as_mut()
+            .is_some_and(|doc| doc.text.leave_link().is_some())
+            || self.drop_page_entry(cx)
+            || self.cancel_annotation()
+            || self.annotation_key("escape", false, window, cx)
+            || self.restore_zoom_hold(false, None)
+            || (self.search_visible() && self.cancel_search_run(cx))
+        {
+            cx.notify();
+            return true;
+        } else if self.editor.tool.is_some() || self.area_armed || self.drag.is_some() {
+            self.end_tool();
+        } else if let Some(doc) = self
+            .document
+            .as_mut()
+            .filter(|doc| doc.text.dragging() || doc.text.has_selection())
+        {
+            doc.text.clear();
+        } else if self.editor.note_tooltip.keyboard_focused_id().is_some() {
+            self.dismiss_note_tooltip(cx);
+        } else if self.exporting() {
+            self.cancel_export(cx);
+        } else {
+            return false;
+        }
+        cx.notify();
+        true
     }
 
     fn updates_key(

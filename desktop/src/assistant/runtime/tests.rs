@@ -122,7 +122,7 @@ fn a_busy_external_port_is_reported_in_the_guide_without_moving_clients(
                 .is_some_and(|error| !error.is_empty())
         );
     });
-    cx.update(|cx| Settings::set_agent_mcp(false, cx));
+    cx.update(|cx| Settings::set_preference(PreferenceEdit::AgentMcp(false), cx));
     cx.run_until_parked();
     assert!(cx.read(|cx| cx.global::<Assistant>().guide.error.is_none()));
     cx.update(shutdown);
@@ -1181,7 +1181,7 @@ fn external_mcp_off_after_busy_start_only_removes_a_verified_entry(cx: &mut gpui
         cli.register("evb_viewer_dev", &launch, &token).unwrap();
         let before = rig.codex_config();
         assert!(before.contains("[mcp_servers.evb_viewer_dev]"));
-        cx.update(|cx| Settings::set_agent_mcp(true, cx));
+        cx.update(|cx| Settings::set_preference(PreferenceEdit::AgentMcp(true), cx));
         cx.run_until_parked();
         cx.read(|cx| {
             assert!(cx.global::<Settings>().active.agent_mcp);

@@ -229,7 +229,7 @@ pub struct ViewState {
     hide_margins: bool,
     anchor: Option<Anchor>,
     history: History,
-    sidebar: Option<(bool, String, usize, Panel, super::search_all::SearchScope)>,
+    sidebar: Option<(bool, String, Panel, super::search_all::SearchScope)>,
     /// A split or transfer keeps the submitted search separate from unsubmitted field edits.
     search: Option<super::find::Repeat>,
     /// The scan cleanup workspace stands in for the pages (`surfaceMode: 'scan-cleanup'`).
@@ -470,7 +470,6 @@ pub(super) struct Sidebar {
     pub pen_tablet_chip: gpui::FocusHandle,
     pub query: Option<Entity<Field>>,
     pub text: String,
-    pub selected: usize,
     /// The search the query last ran, and its results (M16).
     pub found: Option<super::find::Found>,
     /// Whether Search runs on this document or across all open documents.
@@ -493,7 +492,7 @@ pub(super) struct Sidebar {
 }
 
 impl Sidebar {
-    pub(super) fn new(open: bool, text: String, selected: usize, cx: &mut gpui::App) -> Self {
+    pub(super) fn new(open: bool, text: String, cx: &mut gpui::App) -> Self {
         Self {
             open,
             panel: Panel::Pages,
@@ -506,7 +505,6 @@ impl Sidebar {
             pen_tablet_chip: cx.focus_handle().tab_stop(true),
             query: None,
             text,
-            selected,
             found: None,
             search_scope: super::search_all::SearchScope::Current,
             all_search_obs: None,
@@ -1486,7 +1484,7 @@ impl Viewer {
                 .tab
                 .sidebar
                 .as_ref()
-                .map(|s| (s.open, s.text.clone(), s.selected, s.panel, s.search_scope)),
+                .map(|s| (s.open, s.text.clone(), s.panel, s.search_scope)),
             search: None,
             scan: self.scan_open(),
             scan_review: None,
@@ -1949,7 +1947,7 @@ impl Viewer {
             if view.scan {
                 self.scan_restore(cx);
             }
-            if let Some((open, text, selected, panel, scope)) = view.sidebar {
+            if let Some((open, text, panel, scope)) = view.sidebar {
                 match &mut self.tab.sidebar {
                     // A reopen keeps the sidebar as it is now, with its focus handles, so the page
                     // list or the results list keeps the keyboard (M18). Results named the old
@@ -1959,13 +1957,12 @@ impl Viewer {
                     Some(sidebar) => {
                         sidebar.open = open;
                         sidebar.text = text;
-                        sidebar.selected = selected;
                         sidebar.panel = panel;
                         sidebar.search_scope = scope;
                         self.resume_search(cx);
                     }
                     None => {
-                        let mut sidebar = Sidebar::new(open, text, selected, cx);
+                        let mut sidebar = Sidebar::new(open, text, cx);
                         sidebar.panel = panel;
                         sidebar.search_scope = scope;
                         self.tab.sidebar = Some(sidebar);
@@ -2652,7 +2649,7 @@ impl Viewer {
         self.commit_inline_editors(window, cx);
         let page = self.page;
         if self.tab.sidebar.is_none() {
-            self.tab.sidebar = Some(Sidebar::new(false, String::new(), page, cx));
+            self.tab.sidebar = Some(Sidebar::new(false, String::new(), cx));
         }
         let sidebar = self.tab.sidebar.as_mut().unwrap();
         sidebar.open = !sidebar.open;
@@ -2680,16 +2677,13 @@ impl Viewer {
             window.focus(&self.focus, cx);
         }
         let line = json!({"event": "sidebar", "open": sidebar.open, "panel": format!("{:?}", sidebar.panel),
-            "query": sidebar.text, "selected": sidebar.selected, "page": page});
+            "query": sidebar.text, "selected": page, "page": page});
         self.record(line);
         self.search_visibility_changed(cx);
         cx.notify();
     }
 
     pub(super) fn sidebar_jump(&mut self, page: usize, cx: &mut Context<Self>) {
-        if let Some(sidebar) = &mut self.tab.sidebar {
-            sidebar.selected = page;
-        }
         self.input("sidebar", json!({"page": page}));
         self.explicit_jump(page, cx);
         cx.notify();
@@ -2703,9 +2697,6 @@ impl Viewer {
             self.tab
                 .history
                 .search_jump(key, live, self.navigation_rows());
-        }
-        if let Some(sidebar) = &mut self.tab.sidebar {
-            sidebar.selected = page;
         }
         // Text can still be placed on the held picture from the previous jump.
         let current_row = self.continuous || self.navigation_rows().same(self.page, page);
@@ -2837,12 +2828,12 @@ impl Viewer {
         }
         let closed = self.tab.sidebar.as_mut().map(|sidebar| {
             sidebar.open = false;
-            (sidebar.panel, sidebar.text.clone(), sidebar.selected)
+            (sidebar.panel, sidebar.text.clone())
         });
         self.run_search("", cx);
-        if let Some((panel, query, selected)) = closed {
+        if let Some((panel, query)) = closed {
             let line = json!({"event": "sidebar", "open": false, "panel": format!("{panel:?}"),
-                "query": query, "selected": selected, "page": self.page});
+                "query": query, "selected": self.page, "page": self.page});
             self.record(line);
             self.search_visibility_changed(cx);
         }
@@ -6079,7 +6070,7 @@ pub(super) mod tests {
             (false, false, Some("Search failed".to_owned())),
         ] {
             view.update_in(cx, |viewer, _, cx| {
-                viewer.tab.sidebar = Some(Sidebar::new(false, query.text.clone(), 0, cx));
+                viewer.tab.sidebar = Some(Sidebar::new(false, query.text.clone(), cx));
                 viewer.search_from(query.clone(), None, cx);
                 let found = viewer.found_mut().unwrap();
                 found.searching = running;

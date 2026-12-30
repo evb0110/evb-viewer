@@ -319,31 +319,22 @@ pub(crate) fn focus_after_question(viewer: &Viewer, window: &mut Window, cx: &mu
 }
 
 /// During key dispatch the window is borrowed, so read its root directly.
-pub(crate) fn has_open_menu_or_dialog(window: &Window, cx: &App) -> bool {
+pub(crate) fn escape_fullscreen(window: &mut Window, cx: &mut App) -> bool {
     if crate::application::update::sealed(cx) {
-        return true;
+        return false;
     }
-    let Some(root) = window.root::<ui::Root>().flatten() else {
-        return false;
-    };
-    let workspace = workspace(root.read(cx));
-    let workspace = workspace.read(cx);
-    workspace.split_menu_open(cx)
-        || workspace.active_viewer().is_some_and(|viewer| {
-            let viewer = viewer.read(cx);
-            viewer.menu_open(cx) || viewer.dialog_kind().is_some()
-        })
-}
-
-/// Escape in `window` drops the page number being typed over its pages. Returns whether there was one.
-pub fn drop_page_entry(window: &Window, cx: &mut App) -> bool {
-    let Some(root) = window.root::<ui::Root>().flatten() else {
-        return false;
-    };
-    let Some(viewer) = workspace(root.read(cx)).read(cx).active_viewer().cloned() else {
-        return false;
-    };
-    viewer.update(cx, |viewer, cx| viewer.drop_page_entry(cx))
+    if let Some(root) = window.root::<ui::Root>().flatten() {
+        let workspace = workspace(root.read(cx));
+        let workspace = workspace.read(cx);
+        if workspace.split_menu_open(cx) {
+            return false;
+        }
+        if let Some(viewer) = workspace.active_viewer().cloned() {
+            return viewer.update(cx, |viewer, cx| viewer.escape(window, cx));
+        }
+    }
+    crate::shell::toggle_fullscreen(window);
+    true
 }
 
 /// Opens a workspace window whose root wraps the view `build` makes.

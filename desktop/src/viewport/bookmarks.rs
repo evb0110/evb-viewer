@@ -3461,9 +3461,6 @@ impl Viewer {
             else {
                 return;
             };
-            if let Some(sidebar) = &mut self.tab.sidebar {
-                sidebar.selected = anchor.page;
-            }
             self.explicit_anchor(anchor, None, cx);
             if let Some(outline) = self.outline() {
                 outline.active = Some(row.path.clone());
