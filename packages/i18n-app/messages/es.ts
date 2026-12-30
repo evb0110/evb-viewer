@@ -2730,6 +2730,7 @@ export default {
         noNewerVersionWithLatestDescription: 'No hay ninguna versión más reciente disponible. Última versión publicada: {version}.',
         errorTitle: 'Error de actualización',
         errorDescription: 'No se pudo completar la actualización: {message}',
+        checkFailedStatus: 'No se pudo comprobar',
         checkFailed:
             'La búsqueda de actualizaciones ha fallado, pero tu versión actual sigue funcionando: inténtalo de nuevo en unos minutos.',
         checkTimedOut: 'Se agotó el tiempo de espera al buscar actualizaciones. Inténtalo de nuevo más tarde.',

@@ -2739,6 +2739,7 @@ export default {
         noNewerVersionWithLatestDescription: 'Não há nenhuma versão mais recente disponível. Última versão publicada: {version}.',
         errorTitle: 'Falha na atualização',
         errorDescription: 'Não foi possível concluir a atualização: {message}',
+        checkFailedStatus: 'Não foi possível procurar',
         checkFailed:
             'A procura de atualizações falhou, mas a sua versão atual continua a funcionar: tente novamente dentro de alguns minutos.',
         checkTimedOut: 'O tempo de espera da procura de atualizações esgotou-se. Tente novamente mais tarde.',

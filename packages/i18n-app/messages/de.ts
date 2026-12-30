@@ -2759,6 +2759,7 @@ export default {
         noNewerVersionWithLatestDescription: 'Es ist keine neuere Version verfügbar. Neueste veröffentlichte Version: {version}.',
         errorTitle: 'Update fehlgeschlagen',
         errorDescription: 'Das Update konnte nicht abgeschlossen werden: {message}',
+        checkFailedStatus: 'Suche fehlgeschlagen',
         checkFailed:
             'Die Suche nach Updates ist fehlgeschlagen, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut.',
         checkTimedOut: 'Die Suche nach Updates hat das Zeitlimit überschritten. Versuchen Sie es später erneut.',

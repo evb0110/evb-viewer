@@ -4,7 +4,7 @@ use evb_desktop::updates::Event;
 use evb_updater::{APP_VERSION, Refusal, ReleaseTag};
 use gpui::{Modifiers, px, size};
 
-fn settings_win(
+fn reader_win(
     dir: &Path,
     nightly: bool,
     state: StateSummary,
@@ -19,8 +19,19 @@ fn settings_win(
     });
     cx.run_until_parked();
     let h = cx.read(|cx| workspaces(cx)[0]);
-    let mut v = gpui::VisualTestContext::from_window(h.window(), cx);
+    let v = gpui::VisualTestContext::from_window(h.window(), cx);
     v.simulate_resize(size(px(1200.), px(3000.)));
+    v.run_until_parked();
+    (h, v)
+}
+
+fn settings_win(
+    dir: &Path,
+    nightly: bool,
+    state: StateSummary,
+    cx: &mut gpui::TestAppContext,
+) -> (WorkspaceHandle, gpui::VisualTestContext) {
+    let (h, mut v) = reader_win(dir, nightly, state, cx);
     let _ = h.update(&mut v, |w, win, cx| {
         let t = w.active_viewer().cloned().unwrap();
         t.update(cx, |v, cx| v.open_settings_page(win, cx));
@@ -95,4 +106,42 @@ fn install_failure_stays_in_status_until_opened_and_keeps_details(cx: &mut gpui:
                 .contains("installer exited 2")
         );
     });
+}
+
+#[gpui::test]
+fn clicking_the_version_checks_in_place(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (h, mut v) = reader_win(dir.path(), false, StateSummary::Idle, cx);
+    let status = |cx: &App| update::status_presentation(cx).unwrap();
+    let idle = v.read(status);
+    let button = v.debug_bounds("status-update").unwrap();
+    v.simulate_click(button.center(), Modifiers::default());
+    v.run_until_parked();
+    v.read(|cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        assert_eq!(idle.tooltip, strings.text("settings.checkForUpdates"));
+        assert_eq!(status(cx).label, strings.text("updates.checkingStatus"));
+        assert_eq!(status(cx).action, None);
+        assert_eq!(h.read(cx).unwrap().agent_tabs().1.len(), 1);
+    });
+    send(
+        Event::UpToDate(ReleaseTag::parse_version(APP_VERSION)),
+        Origin::Manual,
+        false,
+        &v,
+    );
+    v.read(|cx| {
+        assert_eq!(
+            status(cx).label,
+            cx.global::<Settings>()
+                .active
+                .strings
+                .text("updates.upToDateTitle")
+        );
+        assert_eq!(status(cx).action, idle.action);
+    });
+    v.cx.executor()
+        .advance_clock(std::time::Duration::from_secs(4));
+    v.run_until_parked();
+    assert_eq!(v.read(status), idle);
 }

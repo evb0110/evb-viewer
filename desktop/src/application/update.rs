@@ -259,6 +259,7 @@ enum LaunchHealth {
 struct Owner {
     source: Source,
     check_origin: Origin,
+    check_result: Option<gpui::Task<()>>,
     last_up_to_date: Option<UpToDateStatus>,
     last_error: Option<LastError>,
     /// Technical details start closed for every new failure.
@@ -639,6 +640,7 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
     let mut owner = Owner {
         source: Source::Live(updates),
         check_origin: Origin::Auto,
+        check_result: None,
         last_up_to_date: None,
         last_error: None,
         details_open: false,
@@ -1021,6 +1023,26 @@ pub(crate) fn status_presentation(cx: &App) -> Option<StatusPresentation> {
             item.tone = StatusTone::Warning;
             "updates.errorTitle"
         }
+        StateSummary::Checking if !owner.checking_quietly() => {
+            item.action = None;
+            "updates.checkingStatus"
+        }
+        StateSummary::Idle if owner.check_result.is_some() => {
+            item.action = Some(StatusAction::Run(Command::Check));
+            if let Some(error) = &owner.last_error {
+                item.icon = "ph:warning";
+                item.tone = StatusTone::Warning;
+                item.tooltip = format_error_text(
+                    error.key,
+                    error.version.as_deref(),
+                    Some(&error.reason),
+                    strings,
+                );
+                "updates.checkFailedStatus"
+            } else {
+                "updates.upToDateTitle"
+            }
+        }
         StateSummary::Disabled if owner.last_error.is_none() => return None,
         StateSummary::Ready { version } if !install_failed && owner.automatic(version) => {
             item.tone = StatusTone::Primary;
@@ -1050,7 +1072,10 @@ pub(crate) fn status_presentation(cx: &App) -> Option<StatusPresentation> {
         _ => {
             item.idle = true;
             item.label = format!("v{APP_VERSION}");
-            item.tooltip = strings.text("settings.updates").to_owned();
+            item.action = Command::Check
+                .enabled(cx)
+                .then_some(StatusAction::Run(Command::Check));
+            item.tooltip = strings.text(Command::Check.label(cx)).to_owned();
             return Some(item);
         }
     };
@@ -1385,7 +1410,24 @@ fn handle_event(
     version: Option<String>,
     cx: &mut App,
 ) {
+    let result = (origin == Origin::Manual
+        && !download
+        && !installing
+        && matches!(
+            event,
+            Event::UpToDate(_) | Event::NoFeed(_) | Event::Refused(_)
+        ))
+    .then(|| {
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_secs(4)).await;
+            cx.update(|cx| {
+                cx.global_mut::<Owner>().check_result = None;
+                cx.refresh_windows();
+            });
+        })
+    });
     let owner = cx.global_mut::<Owner>();
+    owner.check_result = result;
     let state = owner.summary();
     if !owner.unread_failure
         && matches!(event, Event::Available | Event::Ready | Event::UpToDate(_))
@@ -1658,6 +1700,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
         match command {
             Command::Check => {
                 owner.check_origin = Origin::Manual;
+                owner.check_result = None;
                 owner.last_up_to_date = None;
                 owner.last_error = None;
                 if let Source::Mock(mock) = &mut owner.source {
@@ -1831,6 +1874,7 @@ fn check(origin: Origin, cx: &mut App) {
     if taken_over || started {
         let owner = cx.global_mut::<Owner>();
         owner.check_origin = origin;
+        owner.check_result = None;
         owner.last_up_to_date = None;
 
         // Automatic polls bypass perform(), so invalidate the status
@@ -2223,6 +2267,7 @@ pub(crate) mod test_support {
                 performed: Vec::new(),
             }),
             check_origin: Origin::Auto,
+            check_result: None,
             last_up_to_date: None,
             last_error: None,
             details_open: false,
@@ -2713,6 +2758,7 @@ mod tests {
                 "updates.downloadingDescription",
                 "updates.retryStatus",
                 "updates.checkingStatus",
+                "updates.checkFailedStatus",
                 "errors.settings.save",
                 "updates.restartHeldDescription",
                 "updates.draftPending",
@@ -2725,6 +2771,7 @@ mod tests {
                 "updates.successorDescription",
                 "updates.successorReadyDescription",
                 "updates.successorOccupied",
+                "updates.upToDateTitle",
                 "updates.upToDateDescription",
                 "updates.noNewerVersionDescription",
                 "updates.noNewerVersionWithLatestDescription",
@@ -2885,25 +2932,29 @@ mod tests {
             use test_support::*;
             cx.set_global(Settings::load(None));
             let version = "0.2.5".to_owned();
-            install_mock(StateSummary::Checking, cx);
-            simulate_event(
-                Event::Available,
-                StateSummary::Available {
-                    version: version.clone(),
-                },
-                Origin::Auto,
-                false,
-                false,
-                false,
-                cx,
-            );
-            assert!(status_presentation(cx).unwrap().idle);
+            for origin in [Origin::Auto, Origin::Manual] {
+                install_mock(StateSummary::Checking, cx);
+                set_check_origin(origin, cx);
+                simulate_event(
+                    Event::Available,
+                    StateSummary::Available {
+                        version: version.clone(),
+                    },
+                    origin,
+                    false,
+                    false,
+                    false,
+                    cx,
+                );
+                assert!(status_presentation(cx).unwrap().idle);
+                assert_eq!(performed(cx), [Command::Download]);
+            }
             simulate_event(
                 Event::Ready,
                 StateSummary::Ready {
                     version: version.clone(),
                 },
-                Origin::Auto,
+                cx.global::<Owner>().check_origin,
                 true,
                 false,
                 false,
