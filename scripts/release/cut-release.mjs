@@ -104,10 +104,19 @@ function readMainReleaseTip(runCommand) {
     };
 }
 
-/** @param {{runCommand?: typeof run, listWorkflowRunsFn?: typeof listWorkflowRuns}} [options] */
-export function assertNoReleaseInFlight({ runCommand = run, listWorkflowRunsFn = listWorkflowRuns } = {}) {
+const NIGHTLY_RUN_TITLE_RE = /^(?:Native Nightly|Next|Nightly)\b/u;
+const STABLE_DRILL_TITLE_RE = /^Release drill\b/u;
+
+/** @param {{runCommand?: typeof run, listWorkflowRunsFn?: typeof listWorkflowRuns, channel?: 'stable' | 'nightly'}} [options] */
+export function assertNoReleaseInFlight({ runCommand = run, listWorkflowRunsFn = listWorkflowRuns, channel = 'stable' } = {}) {
     const runs = listWorkflowRunsFn('release.yml', { runCommand, limit: 100 });
-    const activeRun = runs.find((runInfo) => ACTIVE_RELEASE_RUN_STATUSES.has(String(runInfo.status ?? '')));
+    const activeRun = runs.find((runInfo) => {
+        if (!ACTIVE_RELEASE_RUN_STATUSES.has(String(runInfo.status ?? ''))) {
+            return false;
+        }
+        const title = String(runInfo.displayTitle ?? '');
+        return channel === 'nightly' ? !STABLE_DRILL_TITLE_RE.test(title) : !NIGHTLY_RUN_TITLE_RE.test(title);
+    });
     if (activeRun) {
         const label = activeRun.displayTitle || `run ${activeRun.databaseId ?? 'unknown'}`;
         throw new Error(

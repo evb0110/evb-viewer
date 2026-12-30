@@ -2,7 +2,7 @@ name: Release
 run-name: ${{ inputs.native_nightly && 'Native Nightly' || inputs.publish_next && 'Next' || inputs.channel == 'nightly' && 'Nightly' || 'Release' }}${{ inputs.dry_run && ' drill' || '' }} ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}
 
 concurrency:
-  group: release-${{ github.repository }}
+  group: release-${{ github.repository }}${{ inputs.channel == 'nightly' && '-nightly' || '' }}
   cancel-in-progress: false
 
 on:
@@ -643,9 +643,7 @@ jobs:
         env:
           EVB_RELEASE_CACHE_FINGERPRINT: profile=release;triple=${{ steps.toolchains.outputs.triple }};toolchains=${{ steps.toolchains.outputs.fingerprint }};wrapper=${{ hashFiles('scripts/lib/cargo-rustc-*') }}
         with:
-          workspaces: |
-            native -> target
-            desktop -> target
+          workspaces: ${{ matrix.part == 'app' && 'desktop -> target' || matrix.part == 'engine' && 'native -> target' || format('native -> target{0}desktop -> target', fromJSON('"\n"')) }}
           # Protected main-only third-party crate cache (`cache-all-crates: false`
           # excludes all workspace crates so evb-engine/evb-viewer-next/updater always
           # compile fresh with full thin-LTO; key covers Cargo.lock, both workspaces'
