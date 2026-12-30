@@ -474,7 +474,7 @@ export default {
             li2: 'Puoi selezionare più PDF, file DjVu o immagini insieme. L’unione nel browser è limitata dalla memoria; usa il desktop per lotti più grandi.',
             li3: 'Su desktop, un singolo file mantiene il proprio nome con .pdf e un PDF combinato si apre non salvato; Salva con nome propone un nome come {example} accanto al primo file selezionato.',
             li4: 'Su desktop, l’elenco di combinazione mostra quante pagine ha ogni file, conserva l’elenco quando guardi un’altra pagina e continua in background mentre leggi. Il PDF combinato si apre in una nuova scheda così il lavoro corrente resta intatto.',
-            li5: '{openRecent} conserva la cronologia e include un comando per cancellare i file recenti. Su desktop, i libri si riaprono da dove li avevi lasciati; disattiva «Riapri i documenti da dove li avevo lasciati» in Impostazioni se preferisci la prima pagina.',
+            li5: '{openRecent} conserva la cronologia e include un comando per cancellare i file recenti. Attiva «Riapri i documenti da dove li avevo lasciati» in Impostazioni per riaprire i libri da dove li avevi lasciati.',
             convertIntro: 'Apri un file DjVu. Fai clic su {menuPath} sopra la prima pagina e scegli le opzioni di conversione.',
         },
         tabsSplits: {

@@ -415,14 +415,8 @@ pub fn reading_views(cx: &App) -> Option<Arc<[Entry]>> {
 
 /// Remembers where the reader left `path`. `witness` names the version of it the view showed.
 pub fn remember_view(path: &Path, witness: &str, view: ReadingView, cx: &App) {
-    if cx
-        .global::<crate::shell::settings::Settings>()
-        .active
-        .remember_view
-    {
-        enqueue(
-            Request::Position(path.to_owned(), witness.to_owned(), view),
-            cx,
-        );
-    }
+    enqueue(
+        Request::Position(path.to_owned(), witness.to_owned(), view),
+        cx,
+    );
 }

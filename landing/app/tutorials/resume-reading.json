@@ -6,7 +6,7 @@
       {
         "id": "settings",
         "title": "Settings → Remember where you stopped",
-        "text": "On desktop, books already reopen where you left them; switch off “Reopen documents where I left off” in Settings if you prefer the first page. In the browser, open Settings → Viewer Defaults and turn it on."
+        "text": "From the start screen choose Settings. Viewer Defaults → Turn on “Reopen documents where I left off”."
       },
       {
         "id": "open",
@@ -32,7 +32,7 @@
       {
         "id": "settings",
         "title": "Настройки → Включите запоминание страницы",
-        "text": "На компьютере книги уже открываются с того места, где вы остановились; отключите «Открывать документы с того места, где я остановился» в настройках, если хотите начинать с первой страницы. В браузере откройте Настройки → Параметры просмотра по умолчанию и включите этот параметр."
+        "text": "На начальном экране откройте настройки. Параметры просмотра по умолчанию → Включите «Открывать документы с того места, где я остановился»."
       },
       {
         "id": "open",
@@ -58,7 +58,7 @@
       {
         "id": "settings",
         "title": "Paramètres → Mémorisez la dernière page lue",
-        "text": "Sur ordinateur, les livres se rouvrent déjà là où vous les avez laissés ; désactivez « Rouvrir les documents là où je me suis arrêté » dans Paramètres si vous préférez la première page. Dans le navigateur, ouvrez Paramètres → Paramètres par défaut du lecteur et activez cette option."
+        "text": "Sur l’écran d’accueil, ouvrez les paramètres. Paramètres par défaut du lecteur → Activez « Rouvrir les documents là où je me suis arrêté »."
       },
       {
         "id": "open",
@@ -84,7 +84,7 @@
       {
         "id": "settings",
         "title": "Einstellungen → Lassen Sie die Lesestelle speichern",
-        "text": "Auf dem Desktop öffnen sich Bücher bereits an der zuletzt gelesenen Stelle; deaktivieren Sie „Dokumente an der zuletzt gelesenen Stelle wieder öffnen“ in den Einstellungen, wenn Sie die erste Seite bevorzugen. Im Browser öffnen Sie Einstellungen → Standardansicht und aktivieren die Option."
+        "text": "Öffnen Sie am Startbildschirm die Einstellungen. Viewer-Standardwerte → Aktivieren Sie „Dokumente an der zuletzt gelesenen Stelle wieder öffnen“."
       },
       {
         "id": "open",
@@ -110,7 +110,7 @@
       {
         "id": "settings",
         "title": "Ajustes → Activa la opción de recordar la página",
-        "text": "En escritorio, los libros ya se vuelven a abrir donde los dejaste; desactiva «Reabrir los documentos donde los dejé» en Ajustes si prefieres la primera página. En el navegador, abre Ajustes → Valores predeterminados del visor y actívala."
+        "text": "Abre la configuración en la pantalla inicial. Valores predeterminados del visor → Activa «Reabrir los documentos donde los dejé»."
       },
       {
         "id": "open",
@@ -136,7 +136,7 @@
       {
         "id": "settings",
         "title": "Impostazioni → Attiva la memoria della pagina",
-        "text": "Su desktop i libri si riaprono già da dove li avevi lasciati; disattiva «Riapri i documenti da dove li avevo lasciati» in Impostazioni se preferisci la prima pagina. Nel browser apri Impostazioni → Valori predefiniti del visualizzatore e attivala."
+        "text": "Nella schermata iniziale apri le impostazioni. Valori Predefiniti del Visualizzatore → Attiva «Riapri i documenti da dove li avevo lasciati»."
       },
       {
         "id": "open",
@@ -162,7 +162,7 @@
       {
         "id": "settings",
         "title": "Definições → Ative a opção para recordar a página",
-        "text": "No computador, os livros já reabrem onde ficou; desative «Reabrir os documentos onde fiquei» nas Definições se preferir a primeira página. No navegador, abra Definições → Predefinições do visualizador e ative esta opção."
+        "text": "No ecrã inicial, abra as definições. Predefinições do Visualizador → Ative «Reabrir os documentos onde fiquei»."
       },
       {
         "id": "open",
@@ -188,7 +188,7 @@
       {
         "id": "settings",
         "title": "Configurações → Ative a opção de lembrar a página",
-        "text": "No computador, os livros já reabrem de onde você parou; desative “Reabrir os documentos de onde parei” em Configurações se preferir a primeira página. No navegador, abra Configurações → Padrões do visualizador e ative essa opção."
+        "text": "Na tela inicial, abra as configurações. Padrões do Visualizador → Ative “Reabrir os documentos de onde parei”."
       },
       {
         "id": "open",
@@ -214,7 +214,7 @@
       {
         "id": "settings",
         "title": "Instellingen → Laat de lezer je pagina onthouden",
-        "text": "Op de desktop openen boeken al waar je was gebleven; schakel ‘Documenten opnieuw openen waar ik was gebleven’ uit in Instellingen als je liever op de eerste pagina begint. Open in de browser Instellingen → Standaard viewerinstellingen en schakel de optie in."
+        "text": "Open de instellingen op het startscherm. Standaard viewerinstellingen → Schakel in ‘Documenten opnieuw openen waar ik was gebleven’."
       },
       {
         "id": "open",
