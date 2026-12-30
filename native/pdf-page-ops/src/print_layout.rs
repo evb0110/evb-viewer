@@ -1291,8 +1291,9 @@ struct Sheet {
 }
 
 /// The sheet for printing `width` by `height` of pages, and the scale of those pages on it.
-/// It adds no margins but the ones a chosen orientation needs.
+/// It adds no margins but the ones a chosen orientation needs. A damaged page can be next to nothing.
 fn printed_sheet(width: f64, height: f64, orientation: PrintOrientation) -> (f64, f64, f64) {
+    let (width, height) = (width.max(1.), height.max(1.));
     let (width, height) = match orientation {
         PrintOrientation::Auto => (width, height),
         PrintOrientation::Portrait => (width, height.max(width * LETTER_RATIO)),
