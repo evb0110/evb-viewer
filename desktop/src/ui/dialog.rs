@@ -47,6 +47,7 @@ pub struct DialogButton {
     kind: ButtonKind,
     disabled: bool,
     leading: bool,
+    stops: bool,
     on_press: Handler,
 }
 
@@ -62,6 +63,7 @@ impl DialogButton {
             kind,
             disabled: false,
             leading: false,
+            stops: false,
             on_press: Rc::new(on_press),
         }
     }
@@ -102,6 +104,12 @@ impl DialogButton {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// The button stops a running task: see [`super::stop_place`].
+    pub fn stops(mut self) -> Self {
+        self.stops = true;
         self
     }
 
@@ -797,6 +805,7 @@ impl Dialog {
                     )
                 })
                 .child(button.label.clone())
+                .children(button.stops.then_some(super::stop_place::StopPlace))
         };
         let footer = (!buttons.is_empty() || self.footer_leading.is_some()).then(|| {
             let mut row = div()

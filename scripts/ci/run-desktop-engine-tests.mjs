@@ -28,6 +28,13 @@ export const ENGINE_TEST_MODULES = Object.freeze([
     ...(process.platform === 'win32' ? ['assistant::process::tree_process_tests'] : []),
 ]);
 
+/** Standalone regression tests from modules that also contain manual fixture tests. */
+export const ENGINE_TEST_CASES = Object.freeze([
+    'scan::process_tests::converting_a_blank_scan_reports_no_output_pages',
+    'scan::process_tests::finished_scan_restarts_once',
+    'output::printing::tests::literal_preview_uses_the_actual_page_without_strict_extraction',
+]);
+
 /** Tests that assert on how fast a stop completes; run alone at the end so parallel load cannot distort them. */
 export const SERIAL_ENGINE_TESTS = Object.freeze([
     'pilot_edit::combine_process_tests::cancel_stops_a_long_djvu_conversion_at_once_and_leaves_no_scratch',
@@ -46,9 +53,10 @@ export function readTestNames(listing) {
     return listing.split(/\r?\n/u).flatMap((line) => (line.endsWith(': test') ? [line.slice(0, -': test'.length)] : []));
 }
 
-/** Every module must still have tests, or a renamed one would drop out unseen. @param {string[]} names */
-export function assertEveryModuleHasTests(names) {
+/** Require every selected module and named test, including after renames. @param {string[]} names */
+export function assertEngineTestSelection(names) {
     const empty = ENGINE_TEST_MODULES.filter((module) => !names.some((name) => name.startsWith(`${module}::`)));
+    empty.push(...ENGINE_TEST_CASES.filter((name) => !names.includes(name)));
     if (empty.length > 0) {
         throw new Error(`The test program has no engine tests in: ${empty.join(', ')}`);
     }
@@ -141,12 +149,12 @@ export async function runEngineTests({ program, tools, work, concurrency = DEFAU
         chmodSync(target, 0o755);
     }
 
-    const listing = spawnSync(executable, ['--ignored', '--list', ...ENGINE_TEST_MODULES], { encoding: 'utf8' });
+    const listing = spawnSync(executable, ['--ignored', '--list', ...ENGINE_TEST_MODULES, ...ENGINE_TEST_CASES], { encoding: 'utf8' });
     if (listing.error || listing.status !== 0) {
         throw new Error(`Cannot list the engine tests: ${listing.error?.message ?? listing.stderr}`);
     }
     const names = readTestNames(listing.stdout);
-    assertEveryModuleHasTests(names);
+    assertEngineTestSelection(names);
 
     const serialSet = new Set(SERIAL_ENGINE_TESTS);
     /** @type {Array<{index: number, name: string}>} */

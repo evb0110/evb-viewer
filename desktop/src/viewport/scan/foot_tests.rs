@@ -48,6 +48,10 @@ fn scan(view: &Entity<Viewer>, cx: &mut VisualTestContext, change: impl FnOnce(&
         });
     });
     draw(cx);
+    // Long enough for a phase to be named.
+    cx.executor()
+        .advance_clock(crate::viewport::LOADING_REVEAL_DELAY);
+    draw(cx);
 }
 
 fn basis(generation: u64) -> Basis {
@@ -160,7 +164,8 @@ fn shown(cx: &mut VisualTestContext, id: &'static str) -> bool {
 
 fn click(cx: &mut VisualTestContext, id: &'static str) {
     if matches!(id, "scan-cleanup" | "scan-stoprun") {
-        cx.executor().advance_clock(foot::CLEAN_UP_SETTLES);
+        cx.executor()
+            .advance_clock(crate::ui::stop_place::START_SETTLES);
     }
     let at = cx
         .debug_bounds(id)
@@ -804,6 +809,8 @@ fn interaction_cancel_only_stops_the_run_that_painted_the_button(cx: &mut TestAp
     scan(&view, cx, |review, _| {
         review.begin_run(vec![1], review.options.clone());
     });
+    cx.executor()
+        .advance_clock(crate::ui::stop_place::START_SETTLES);
     let button = cx.debug_bounds("scan-stoprun").unwrap();
     cx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::none());
     // Replace the run in the shared document before the other pane has painted it.

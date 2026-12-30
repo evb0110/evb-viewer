@@ -22,7 +22,6 @@ import {
     getCachedTextLayerIndex,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 import {
-    destroyPdfAnnotationLayer,
     renderPdfAnnotationLayer,
     type IRenderablePdfAnnotation,
 } from '@app/modules/pdf-viewer/runtime/rendering/createPdfAnnotationLayer';
@@ -647,7 +646,7 @@ describe('R05 mounted page identity scope for annotations and marked content', (
         expect(auditScopedIdRefs([pane]).danglingRefs).toEqual([]);
 
         // 2. OCG / hidden toggle: hide link-a -> ownership fails over cleanly to link-b with zero dangling refs.
-        await renderPdfAnnotationLayer({
+        const activeLayer = await renderPdfAnnotationLayer({
             div: annotationLayerDiv,
             page: page1,
             viewport,
@@ -698,7 +697,7 @@ describe('R05 mounted page identity scope for annotations and marked content', (
         expect(auditScopedIdRefs([pane]).danglingRefs).toEqual([]);
 
         // 5. Destroying annotation layer clears structTree annotation ownership synchronously (zero dangling refs).
-        destroyPdfAnnotationLayer(annotationLayerDiv);
+        activeLayer.destroy();
         expect(auditScopedIdRefs([pane]).danglingRefs).toEqual([]);
         expect(renderLayer.querySelector('.structTree [role="link"]')).not.toBeNull();
 

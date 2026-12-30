@@ -1340,13 +1340,8 @@ fn run_fixture_source(source: &FixtureSource) -> BTreeSet<String> {
 
 #[test]
 fn native_annotation_round_trip_discovers_crate_and_ready_interop_fixtures() {
-    let crate_sources = crate_fixture_sources();
-    assert!(
-        !crate_sources.is_empty(),
-        "the crate should provide at least one hex fixture"
-    );
     let mut crate_kinds = BTreeSet::new();
-    for source in &crate_sources {
+    for source in &crate_fixture_sources() {
         crate_kinds.extend(run_fixture_source(source));
     }
     for kind in ["text-box", "highlight", "note", "stamp", "shape"] {

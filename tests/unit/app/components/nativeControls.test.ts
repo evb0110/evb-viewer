@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Comment, createApp, createCommentVNode, defineComponent, h, nextTick, ref } from 'vue';
+import { createApp, createCommentVNode, defineComponent, h, nextTick, ref } from 'vue';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
 import AppCheckbox from '@app/components/ui/AppCheckbox.vue';
 import AppCollapsible from '@app/components/ui/AppCollapsible.vue';
@@ -302,7 +302,6 @@ describe('Native UI controls (Progress, Switch, Checkbox, Select, Collapsible)',
             expect(trigger?.getAttribute('aria-expanded')).toBe('false');
             expect(content?.hasAttribute('hidden')).toBe(true);
             expect(mounted.host.querySelector('.panel-body')).toBeNull();
-            expect(Comment).toBeDefined();
         });
 
         it('supports uncontrolled defaultOpen, unmountOnHide=false with hidden=until-found, and beforematch', async () => {

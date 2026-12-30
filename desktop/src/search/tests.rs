@@ -1030,35 +1030,6 @@ fn worker_answers_windows_from_the_real_engine() {
     }
 }
 
-/// Prints view-session replies: `M16_PDF=f.pdf cargo test -- --ignored probe_view`.
-#[test]
-#[ignore = "needs evb-engine next to the test binary"]
-fn probe_view_session_replies() {
-    use crate::{engine::Reply, session::Session};
-    let path = std::path::PathBuf::from(std::env::var("M16_PDF").unwrap());
-    let revision = crate::engine::file_revision(&path).unwrap();
-    let mut session = Session::open(path, revision).unwrap();
-    let queries = [
-        serde_json::json!({"kind": "page", "pageNumber": 1}),
-        serde_json::json!({"kind": "structure", "pageNumber": 1}),
-        serde_json::json!({"kind": "annotations", "pageNumber": 1, "intent": "display", "startIndex": 0}),
-        serde_json::json!({"kind": "structure", "pageNumber": 2}),
-        crate::selection::text_query(1),
-        serde_json::json!({"kind": "pageIndex", "ref": {"num": 6, "gen": 0}}),
-    ];
-    for (generation, query) in queries.into_iter().enumerate() {
-        session
-            .read_viewer_data(generation as u64 + 1, query.clone())
-            .unwrap();
-        match crate::djvu::answer(&mut session, std::time::Duration::from_secs(20)) {
-            Ok(Reply::Data { data, .. }) => {
-                println!("{query}\n=> {}", serde_json::to_string(&data).unwrap())
-            }
-            other => println!("{query}\n=> {other:?}"),
-        }
-    }
-}
-
 #[test]
 fn only_the_document_text_budget_ends_the_index() {
     use super::{MAX_TOTAL_TEXT_BYTES, budgeted};

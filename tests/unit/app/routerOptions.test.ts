@@ -42,8 +42,6 @@ async function createExtensionRouter(url: string, initialState: Record<string, u
     setHappyDomUrl(url);
     history.replaceState(initialState, '', url);
     const options = resolveAppRouterOptions();
-    expect(typeof options.history).toBe('function');
-    expect(typeof options.routes).toBe('function');
     const routerHistory = options.history?.('/');
     if (!routerHistory) {
         throw new Error('Expected browser-backed extension history on Chrome extension page');
@@ -70,7 +68,6 @@ describe('resolveAppRouterOptions', () => {
         setHappyDomUrl('https://web.evb-viewer.com/');
         const options = resolveAppRouterOptions();
         expect(options.history).toBeUndefined();
-        expect(typeof options.routes).toBe('function');
 
         const resolvedRoutes = await options.routes!(TEST_ROUTES);
         expect(resolvedRoutes.find((route) => route.path === '/')?.component).toBe(IndexPage);

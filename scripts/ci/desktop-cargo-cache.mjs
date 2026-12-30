@@ -157,7 +157,8 @@ export function computeCargoEnvFingerprint(env = process.env) {
             if (value === undefined || value === '') {
                 return false;
             }
-            return CACHE_ENV_EXACT.has(key) || CACHE_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
+            // A runner starts what is built and does not change it.
+            return !key.endsWith('_RUNNER') && (CACHE_ENV_EXACT.has(key) || CACHE_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)));
         })
         .sort(([left], [right]) => left.localeCompare(right));
     return sha256Hex(JSON.stringify(entries));

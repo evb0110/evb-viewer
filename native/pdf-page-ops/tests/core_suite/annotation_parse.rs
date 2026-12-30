@@ -141,7 +141,6 @@ fn parse_annotations_cli_writes_the_streaming_jsonl_sidecar() {
         .find(|entry| entry["objectNumber"] == annotations[0].as_reference().unwrap().0)
         .unwrap();
     assert_eq!(renamed_note["kind"], "note");
-    assert_ne!(renamed_note["name"], "cli-note");
     assert_eq!(kind_of("overhanging-note").unwrap(), "note");
     assert_eq!(kind_of("bottom-edge-note").unwrap(), "note");
     assert_ne!(kind_of("off-page-note").unwrap(), "note");

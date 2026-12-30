@@ -30,7 +30,6 @@ const WEIGHTS_MS = Object.freeze({
     'viewport::controls::view::chrome_layout_tests::settled_chrome_controls_fit': 9_400,
     'viewport::changed::tests::undo_of_a_page_change_goes_to_the_pages_it_changed': 7_500,
     'jobs::tests::stalled_job_times_out_and_reaps_child_while_active_progress_resets_timer': 7_000,
-    'workspace::window::first_frame::the_first_frame_after_representative_changes_is_the_settled_one': 6_400,
     'store::reach::tests::slow_work_on_a_drive_that_delivers_has_as_long_as_it_needs': 6_000,
     'store::installed::next_tests::a_store_that_cannot_open_takes_nothing_in': 5_800,
     'ui::sash::tests::all_real_edges_share_one_look_and_behaviour': 5_700,

@@ -683,7 +683,7 @@ impl Viewer {
         }
         self.close_menu(window, cx);
         self.controls.dialog = None;
-        self.controls.combine_page = None;
+        self.leave_combine_page();
         self.controls.task_manager_page = None;
         if self.controls.settings_page.is_none() {
             self.controls.settings_page = Some(SettingsPage::new(window, cx));
@@ -1008,7 +1008,7 @@ impl Viewer {
             active == StartRailSection::Combine,
         )
         .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-            viewer.open_combine_page(window, cx);
+            viewer.dispatch(Action::CombineFiles, Origin::Toolbar, None, window, cx);
         }));
 
         let settings_btn = rail_item(
