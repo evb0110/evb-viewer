@@ -251,6 +251,28 @@ fn a_recent_file_opens_while_the_history_writer_is_held_up(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_clicked_recent_row_stays_pressed_until_opening_fails(cx: &mut TestAppContext) {
+    use crate::application;
+
+    let (mut start, _readers) = start(cx);
+    start
+        .view
+        .update(|_, cx| application::install_test_workspace(cx));
+    let row = start.view.debug_bounds("recent-row-0").unwrap();
+    let name = start.row(0);
+    start.view.simulate_click(name, Modifiers::default());
+    start.point_at(1);
+    assert_eq!(start.view.debug_bounds("recent-pressed-0"), Some(row));
+    start.view.update(|_, cx| {
+        application::refuse_for_test(&[(start.files[0].clone(), "file-type")], cx);
+        application::present_for_test(cx);
+    });
+    start.view.run_until_parked();
+    assert_eq!(start.view.debug_bounds("recent-row-0"), Some(row));
+    assert!(start.view.debug_bounds("recent-pressed-0").is_none());
+}
+
+#[gpui::test]
 fn a_recent_open_is_in_the_queue_before_the_click_returns_and_cancel_keeps_the_row(
     cx: &mut TestAppContext,
 ) {

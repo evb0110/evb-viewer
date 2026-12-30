@@ -3578,6 +3578,13 @@ impl Viewer {
             let reveal_label = text(cx, "status.showInFolder");
             let unavailable_label = text(cx, "emptyState.fileUnavailable");
 
+            let busy = self.opening_in_progress(cx);
+            let held = self.controls.recent_click.as_ref().and_then(|(path, id)| {
+                (application::pending_recent(path, cx) == Some(*id)
+                    || matches!(self.status, Status::Opening | Status::Presenting)
+                        && self.options.file.as_ref() == Some(path))
+                .then_some(path)
+            });
             for (index, entry) in filtered.iter().enumerate() {
                 let location = entry.location(entries);
                 let name = recent_name(entry, cx);
@@ -3716,9 +3723,17 @@ impl Viewer {
                     } else {
                         divider
                     })
-                    .map(crate::ui::navigation_cursor)
-                    .control_states(theme.bar, false)
+                    .when(!busy, |row| {
+                        crate::ui::navigation_cursor(row).control_states(theme.bar, Held::Off)
+                    })
+                    .when(held == Some(&open_path), |row| {
+                        row.control_states(theme.bar, Held::Open)
+                    })
                     .child(name_cell);
+                #[cfg(test)]
+                if row.style().background == Some(theme.bar.pressed.into()) {
+                    row = row.debug_selector(|| format!("recent-pressed-{index}"));
+                }
 
                 if !compact_table {
                     let location_cell = {
@@ -3819,37 +3834,30 @@ impl Viewer {
                             },
                         ));
                 }
-                row =
-                    row.child(remove_btn)
-                        .on_click(cx.listener({
-                            let path = open_path.clone();
-                            move |viewer, event: &ClickEvent, _, cx| {
-                                if viewer.opening_in_progress(cx)
-                                    || viewer.controls.recent_click.as_ref().is_some_and(
-                                        |(p, at)| {
-                                            *p == path
-                                                && at.elapsed()
-                                                    < std::time::Duration::from_millis(500)
-                                        },
-                                    )
-                                {
-                                    return;
-                                }
+                row = row
+                    .child(remove_btn)
+                    .on_click(cx.listener({
+                        let path = open_path.clone();
+                        move |viewer, event: &ClickEvent, _, cx| {
+                            if viewer.opening_in_progress(cx) {
+                                return;
+                            }
+                            application::ahead::chosen(&path, cx);
+                            if event.modifiers().secondary(cx) {
+                                cx.emit(super::super::TabEvent::OpenInNewTab(path.clone()));
+                            } else {
+                                session::open_recent(path.clone(), cx);
                                 viewer.controls.recent_click =
-                                    Some((path.clone(), std::time::Instant::now()));
-                                application::ahead::chosen(&path, cx);
-                                if event.modifiers().secondary(cx) {
-                                    cx.emit(super::super::TabEvent::OpenInNewTab(path.clone()));
-                                } else {
-                                    session::open_recent(path.clone(), cx);
-                                }
+                                    application::pending_recent(&path, cx)
+                                        .map(|id| (path.clone(), id));
                             }
-                        }))
-                        .on_aux_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
-                            if event.is_middle_click() && !viewer.opening_in_progress(cx) {
-                                cx.emit(super::super::TabEvent::OpenInNewTab(open_path.clone()));
-                            }
-                        }));
+                        }
+                    }))
+                    .on_aux_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
+                        if event.is_middle_click() && !viewer.opening_in_progress(cx) {
+                            cx.emit(super::super::TabEvent::OpenInNewTab(open_path.clone()));
+                        }
+                    }));
                 list = list.child(row);
             }
 
