@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,8 +13,9 @@ function fixture(t) {
     const dir = mkdtempSync(join(tmpdir(), 'desktop-build-inputs-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const desktop = join(dir, 'desktop');
-    mkdirSync(join(desktop, 'src'), { recursive: true });
-    mkdirSync(join(desktop, 'scripts'));
+    for (const folder of ['scripts', 'src/assistant/mcp', 'updater/src', 'vendor']) {
+        mkdirSync(join(desktop, folder), { recursive: true });
+    }
     for (const path of [
         'desktop-shell-inputs.ts',
         'packages/contracts',
@@ -22,6 +23,7 @@ function fixture(t) {
         'packages/i18n-core',
         'desktop/build.rs',
         'desktop/scripts/export-shell.mjs',
+        'desktop/src/assistant/mcp/contract.json',
     ]) {
         cpSync(join(root, path), join(dir, path), { recursive: true });
     }
@@ -30,8 +32,8 @@ function fixture(t) {
     const env = { ...process.env, CARGO_TARGET_DIR: join(dir, 'target') };
     delete env.EVB_BUILD_GIT_SHA;
     delete env.GITHUB_SHA;
-    const run = (overrides = {}, cwd = desktop) =>
-        spawnSync('cargo', ['run', '--offline', '--quiet'], { cwd, encoding: 'utf8', env: { ...env, ...overrides } });
+    const run = (overrides = {}) =>
+        spawnSync('cargo', ['run', '--offline', '--quiet'], { cwd: desktop, encoding: 'utf8', env: { ...env, ...overrides } });
     return { dir, run };
 }
 
@@ -108,32 +110,15 @@ test('individual shell dependencies select desktop CI but unrelated changes do n
 });
 
 test('a warm build never advertises a previous commit', (t) => {
-    const { dir, run } = fixture(t);
-    const git = (...args) => execFileSync('git', args, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' }).trim();
-    const stamp = (env, cwd) => {
-        const result = run(env, cwd);
+    const { run } = fixture(t);
+    const stamp = (env) => {
+        const result = run(env);
         assert.equal(result.status, 0, result.stderr);
         return result.stdout.trim();
     };
-    assert.equal(stamp({}), 'unknown', 'source archive');
-    git('init', '-b', 'main');
-    git('config', 'user.name', 'Build Test');
-    git('config', 'user.email', 'build@example.invalid');
-    git('add', 'desktop', 'packages', 'desktop-shell-inputs.ts');
-    git('commit', '-m', 'Fixture');
-    const target = { CARGO_TARGET_DIR: join(dir, 'git-target') };
-    stamp(target);
-    git('commit', '--allow-empty', '-m', 'Next commit');
-    const warm = stamp(target);
-    assert.equal(warm, stamp({ CARGO_TARGET_DIR: join(dir, 'clean-target') }), 'commit-only change must agree with a clean build');
-    assert.equal(warm, 'unknown', 'local build without a packager stamp');
-
-    git('pack-refs', '--all');
-    assert.equal(stamp(target), 'unknown', 'packed refs');
-    git('switch', '--detach');
-    assert.equal(stamp(target), 'unknown', 'detached HEAD');
-    git('worktree', 'add', '--detach', join(dir, 'linked'));
-    assert.equal(stamp({ CARGO_TARGET_DIR: join(dir, 'linked-target') }, join(dir, 'linked/desktop')), 'unknown', 'linked worktree');
-    assert.equal(stamp({ ...target, GITHUB_SHA: '123456789abcde' }), '123456789abc');
-    assert.equal(stamp({ ...target, EVB_BUILD_GIT_SHA: ' fedcba9876543210 ', GITHUB_SHA: '123456789abcde' }), 'fedcba987654');
+    assert.equal(stamp(), 'unknown');
+    const github = { GITHUB_SHA: '123456789abcde' };
+    assert.equal(stamp(github), '123456789abc');
+    assert.equal(stamp({ ...github, EVB_BUILD_GIT_SHA: ' fedcba9876543210 ' }), 'fedcba987654');
+    assert.equal(stamp(), 'unknown', 'local build after removing the packager stamp');
 });

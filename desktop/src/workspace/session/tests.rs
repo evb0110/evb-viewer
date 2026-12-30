@@ -11461,54 +11461,25 @@ fn next_removal_advice_adds_default_hint_and_settings_action_when_not_default(
 
 #[gpui::test]
 fn next_removal_advice_omits_default_hint_when_already_default(cx: &mut gpui::TestAppContext) {
-    use crate::store::installed::next::Notice;
-    use evb_updater::successor::NextApp;
-
-    let dir = tempfile::tempdir().unwrap();
-    let options = cx.update(|cx| {
-        let options = test_session(cx);
-        crate::default_app::install_for_test(true, crate::default_app::Status::Default, cx);
-        options
-    });
-    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
-        .detach();
-    cx.run_until_parked();
-
-    let handle = cx.read(|cx| workspaces(cx)[0]);
-    cx.update(|cx| {
-        tell_about_next_app(
-            Notice::Complete {
-                advice: Some(NextApp::Installed(dir.path().to_owned())),
-                marks: vec![],
-            },
-            cx,
-        );
-    });
-    cx.run_until_parked();
-
-    assert_eq!(cx.read(crate::default_app::refresh_requests_for_test), 0);
-    cx.read(|cx| {
-        let toasts = handle.read(cx).unwrap().toasts();
-        let item = toasts.read(cx).item_for_test("next-app-notice").unwrap();
-        let message = item.description.as_deref().unwrap();
-        assert!(!message.contains("Settings > General"));
-        assert!(
-            item.actions
-                .iter()
-                .all(|action| action.id.as_ref() != "open-settings")
-        );
-    });
+    assert_next_advice_omits_default_hint(cx, crate::default_app::Status::Default);
 }
 
 #[gpui::test]
 fn next_removal_advice_omits_default_hint_when_status_unknown(cx: &mut gpui::TestAppContext) {
+    assert_next_advice_omits_default_hint(cx, crate::default_app::Status::Unknown);
+}
+
+fn assert_next_advice_omits_default_hint(
+    cx: &mut gpui::TestAppContext,
+    status: crate::default_app::Status,
+) {
     use crate::store::installed::next::Notice;
     use evb_updater::successor::NextApp;
 
     let dir = tempfile::tempdir().unwrap();
     let options = cx.update(|cx| {
         let options = test_session(cx);
-        crate::default_app::install_for_test(true, crate::default_app::Status::Unknown, cx);
+        crate::default_app::install_for_test(true, status, cx);
         options
     });
     cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
@@ -18083,6 +18054,65 @@ fn every_way_from_a_running_combine_leaves_it_running(cx: &mut gpui::TestAppCont
         view.dispatch_action(Close);
         view.run_until_parked();
         assert_eq!(shown(&view), combining, "{way}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn a_waiting_combine_list_is_found_again_from_every_page(cx: &mut gpui::TestAppContext) {
+    use crate::shell::commands::{CombineFiles, NewTab, Preferences, TaskManager};
+    let (root, handle, mut view) = window_of("combine-list-stays", &[], cx);
+    view.dispatch_action(CombineFiles);
+    view.run_until_parked();
+    let shown = |view: &gpui::VisualTestContext| {
+        view.read(|cx| handle.read(cx).unwrap().active_viewer().unwrap().clone())
+    };
+    let combine = shown(&view);
+    let files = ["b.png", "a.png"].map(|name| {
+        let path = root.join(name);
+        std::fs::write(&path, b"picture").unwrap();
+        path
+    });
+    combine.update(&mut view, |viewer, cx| {
+        viewer.queue_combine_for_test(files.to_vec(), cx);
+    });
+    let click = |view: &mut gpui::VisualTestContext, label| {
+        let at = view.debug_bounds(label).unwrap().center();
+        view.simulate_click(at, gpui::Modifiers::default());
+    };
+    for page in ["recent", "settings", "tasks", "new tab", "new tab settings"] {
+        match page {
+            "recent" => click(&mut view, "start-rail-recent-label"),
+            "settings" => click(&mut view, "start-rail-settings-label"),
+            "tasks" => view.dispatch_action(TaskManager),
+            _ => view.dispatch_action(NewTab),
+        }
+        if page == "new tab settings" {
+            view.run_until_parked();
+            view.dispatch_action(Preferences);
+        }
+        view.run_until_parked();
+        let now = shown(&view);
+        view.read(|cx| {
+            assert!(!now.read(cx).is_combine_page(), "{page}");
+            assert!(!combine.read(cx).can_reuse_for_open(), "{page}");
+        });
+        if page == "tasks" {
+            view.dispatch_action(CombineFiles);
+        } else {
+            click(&mut view, "start-rail-combine-label");
+        }
+        view.run_until_parked();
+        assert_eq!(shown(&view), combine, "{page}");
+        view.read(|cx| {
+            let viewer = combine.read(cx);
+            assert!(viewer.is_combine_page(), "{page}");
+            assert_eq!(
+                viewer.combine_names_for_test(),
+                ["b.png", "a.png"],
+                "{page}"
+            );
+        });
     }
     std::fs::remove_dir_all(root).unwrap();
 }

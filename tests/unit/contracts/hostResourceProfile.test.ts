@@ -4,11 +4,8 @@ import {
     decodeHostResourceProfileSnapshot,
     HOST_PRESSURE_RECOVERY_HYSTERESIS_BYTES,
     isConstrainedHostMemory,
-    resolveConstrainedEmptyEngineHostKeepaliveMs,
-    resolveConstrainedIdleStatefulLaneTtlMs,
     resolveDetectedHostResourceTier,
     resolveEffectiveHostResourceTier,
-    resolveEngineHostRetention,
     resolveEngineHostRetentionBand,
     resolveHostPhysicalMemoryClass,
     resolveHostPressureReserveBytes,
@@ -112,22 +109,11 @@ describe('host resource profile contract', () => {
         expect(resolveHostRasterPoolBytes(32 * GIB)).toBe(1536 * MIB);
         expect(resolveHostRasterPoolBytes(0)).toBeNull();
 
-        // Timeout scale and engine TTL tables.
         expect(resolveHostTimeoutScale(2 * GIB)).toBe(2);
         expect(resolveHostTimeoutScale(4 * GIB)).toBe(2);
         expect(resolveHostTimeoutScale(Math.round(4.1 * GIB))).toBe(1);
         expect(resolveHostTimeoutScale(8 * GIB)).toBe(1);
         expect(resolveHostTimeoutScale(0)).toBe(1);
-
-        expect(resolveConstrainedEmptyEngineHostKeepaliveMs(2 * GIB, 30_000)).toBe(5_000);
-        expect(resolveConstrainedEmptyEngineHostKeepaliveMs(4 * GIB, 30_000)).toBe(10_000);
-        expect(resolveConstrainedEmptyEngineHostKeepaliveMs(8 * GIB, 30_000)).toBe(30_000);
-        expect(resolveConstrainedEmptyEngineHostKeepaliveMs(0, 30_000)).toBe(30_000);
-
-        expect(resolveConstrainedIdleStatefulLaneTtlMs(2 * GIB, 30_000)).toBe(10_000);
-        expect(resolveConstrainedIdleStatefulLaneTtlMs(4 * GIB, 30_000)).toBe(20_000);
-        expect(resolveConstrainedIdleStatefulLaneTtlMs(8 * GIB, 30_000)).toBe(30_000);
-        expect(resolveConstrainedIdleStatefulLaneTtlMs(8 * GIB, 60_000)).toBe(60_000);
 
         // RAM-keyed engine host retention bands stay independent of isConstrainedHostMemory.
         expect(resolveEngineHostRetentionBand(2 * GIB)).toBe('very-low-2g');
@@ -137,32 +123,6 @@ describe('host resource profile contract', () => {
         expect(resolveEngineHostRetentionBand(Math.round(8.1 * GIB))).toBe('standard');
         expect(resolveEngineHostRetentionBand(16 * GIB)).toBe('standard');
         expect(resolveEngineHostRetentionBand(0)).toBe('standard');
-
-        expect(resolveEngineHostRetention(2 * GIB)).toEqual({
-            emptyKeepaliveMs: 5_000,
-            maxIdleFamilies: 1,
-            warmPoolIdleTtlMs: 5_000,
-        });
-        expect(resolveEngineHostRetention(4 * GIB)).toEqual({
-            emptyKeepaliveMs: 10_000,
-            maxIdleFamilies: 1,
-            warmPoolIdleTtlMs: 10_000,
-        });
-        expect(resolveEngineHostRetention(8 * GIB)).toEqual({
-            emptyKeepaliveMs: 10_000,
-            maxIdleFamilies: 2,
-            warmPoolIdleTtlMs: 10_000,
-        });
-        expect(resolveEngineHostRetention(16 * GIB)).toEqual({
-            emptyKeepaliveMs: 30_000,
-            maxIdleFamilies: null,
-            warmPoolIdleTtlMs: 30_000,
-        });
-        expect(resolveEngineHostRetention(0)).toEqual({
-            emptyKeepaliveMs: 30_000,
-            maxIdleFamilies: null,
-            warmPoolIdleTtlMs: 30_000,
-        });
 
         expect(resolveHostPressureReserveBytes(2 * GIB)).toBe(384 * MIB);
         expect(resolveHostPressureReserveBytes(4 * GIB)).toBe(512 * MIB);

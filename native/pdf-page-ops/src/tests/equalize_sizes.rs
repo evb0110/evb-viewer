@@ -1052,9 +1052,11 @@ mod equalize_sizes_tests {
                 })
             })
             .collect();
-        let start = std::time::Instant::now();
+        crate::pdf_source::reset_source_pdf_loaded_object_count();
         let meta = run_equalize(&pdf, &serde_json::json!({ "pages": instructions }));
-        let elapsed = start.elapsed();
+        // Allow the page tree and shared objects, but never a second full load.
+        let loaded = crate::pdf_source::source_pdf_loaded_object_count();
+        assert!((1..2 * 2_280).contains(&loaded), "loaded {loaded} objects");
         assert_eq!(meta["pageCount"], 2280);
         assert_eq!(meta["modifiedPages"], 6);
         let after_len = fs::metadata(&pdf).unwrap().len();
@@ -1063,10 +1065,6 @@ mod equalize_sizes_tests {
         assert!(
             added < 8_192,
             "expected tiny incremental append, got {added} bytes"
-        );
-        assert!(
-            elapsed.as_secs() < 5,
-            "expected fast 2280-page rewrite, took {elapsed:?}"
         );
 
         let after = load_pdf_path(&pdf).unwrap();

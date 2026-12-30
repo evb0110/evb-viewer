@@ -5,7 +5,7 @@ pub use evb_pdf_page_ops::FileOperation as Op;
 use evb_pdf_page_ops::{FileRequest, FileRequestIo, FileRequestRunner, Result};
 use serde_json::{json, Value};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -16,6 +16,7 @@ use std::{
 struct TestIo(Rc<Files>);
 struct Files {
     inputs: Vec<RefCell<File>>,
+    source_reads: Cell<usize>,
     input_path: PathBuf,
     output_path: Option<PathBuf>,
     stage: RefCell<Option<AtomicOutput>>,
@@ -27,6 +28,7 @@ impl FileRequestIo for TestIo {
     }
 
     fn source_read(&self, index: u32, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        self.0.source_reads.set(self.0.source_reads.get() + 1);
         let mut file = self.0.inputs[index as usize].borrow_mut();
         file.seek(SeekFrom::Start(offset))?;
         file.read_exact(buffer)
@@ -71,11 +73,23 @@ pub(crate) fn execute(
     pages: &[u32],
     payload: &[u8],
 ) -> Result<Vec<u8>> {
+    Ok(request(operation, sources, output, after_page, pages, payload)?.data)
+}
+
+fn request(
+    operation: Op,
+    sources: &[&Path],
+    output: Option<&Path>,
+    after_page: u32,
+    pages: &[u32],
+    payload: &[u8],
+) -> Result<Reply> {
     let host = TestIo(Rc::new(Files {
         inputs: sources
             .iter()
             .map(|path| File::open(path).map(RefCell::new))
             .collect::<io::Result<_>>()?,
+        source_reads: Cell::new(0),
         input_path: sources[0].to_path_buf(),
         output_path: output.map(Path::to_path_buf),
         stage: RefCell::new(None),
@@ -91,7 +105,11 @@ pub(crate) fn execute(
     if let Some(stage) = host.0.stage.take() {
         stage.publish()?;
     }
-    Ok(reply.data)
+    Ok(Reply {
+        data: reply.data,
+        error: Vec::new(),
+        source_reads: host.0.source_reads.get(),
+    })
 }
 
 pub(crate) fn run(
@@ -102,36 +120,23 @@ pub(crate) fn run(
     pages: &[u32],
     payload: &[u8],
 ) -> Reply {
-    Reply::from(execute(
-        operation, sources, output, after_page, pages, payload,
-    ))
+    request(operation, sources, output, after_page, pages, payload).unwrap_or_else(|error| Reply {
+        data: Vec::new(),
+        error: serde_json::to_vec(&NativeErrorEnvelope::from_error(error.as_ref())).unwrap(),
+        source_reads: 0,
+    })
 }
 
 #[derive(Clone)]
 pub(crate) struct Reply {
     pub data: Vec<u8>,
     pub error: Vec<u8>,
+    pub source_reads: usize,
 }
 
 impl Reply {
     pub fn is_ok(&self) -> bool {
         self.error.is_empty()
-    }
-}
-
-impl From<Result<Vec<u8>>> for Reply {
-    fn from(result: Result<Vec<u8>>) -> Self {
-        match result {
-            Ok(data) => Self {
-                data,
-                error: Vec::new(),
-            },
-            Err(error) => Self {
-                data: Vec::new(),
-                error: serde_json::to_vec(&NativeErrorEnvelope::from_error(error.as_ref()))
-                    .unwrap(),
-            },
-        }
     }
 }
 

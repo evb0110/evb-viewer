@@ -7,7 +7,6 @@ import {
     createBookmarkPageIndex,
     flattenBookmarks,
     normalizeBookmarkColor,
-    resolveActiveBookmarkForPage,
     resolveActiveBookmarkFromPageIndex,
     resolveBookmarkDestinationTarget,
     resolveBookmarkPageTargets,
@@ -266,7 +265,8 @@ describe('pdfOutlineHelpers', () => {
     it('preserves an explicitly active bookmark when multiple entries share the current page', () => {
         const bookmarks = [createBookmark('first-on-page', 4), createBookmark('last-on-page', 4), createBookmark('next-page', 5)];
 
-        expect(resolveActiveBookmarkForPage(bookmarks, 5, 'first-on-page')?.id).toBe('first-on-page');
+        const index = createBookmarkPageIndex(bookmarks);
+        expect(resolveActiveBookmarkFromPageIndex(index, 5, 'first-on-page')?.id).toBe('first-on-page');
     });
 
     it('prefers the shallower bookmark when a parent and its child share the page', () => {
@@ -274,13 +274,13 @@ describe('pdfOutlineHelpers', () => {
         const child = createBookmark('chapter-opening', 4);
         parent.items = [child];
 
-        expect(resolveActiveBookmarkForPage(flattenBookmarks([createBookmark('intro', 0), parent]), 5, 'intro')?.id).toBe('chapter');
+        const index = createBookmarkPageIndex(flattenBookmarks([createBookmark('intro', 0), parent]));
+        expect(resolveActiveBookmarkFromPageIndex(index, 5, 'intro')?.id).toBe('chapter');
     });
 
     it('ignores bookmarks with non-finite page indices', () => {
-        expect(resolveActiveBookmarkForPage([createBookmark('chapter', 4), createBookmark('invalid', Number.NaN)], 5, null)?.id).toBe(
-            'chapter',
-        );
+        const index = createBookmarkPageIndex([createBookmark('chapter', 4), createBookmark('invalid', Number.NaN)]);
+        expect(resolveActiveBookmarkFromPageIndex(index, 5, null)?.id).toBe('chapter');
     });
 
     it('uses the nearest preceding page even when outline destinations are out of order', () => {
@@ -292,10 +292,11 @@ describe('pdfOutlineHelpers', () => {
             createBookmark('back-reference', 1),
         ];
 
-        expect(resolveActiveBookmarkForPage(bookmarks, 5, 'intro')?.id).toBe('last-on-page');
+        const index = createBookmarkPageIndex(bookmarks);
+        expect(resolveActiveBookmarkFromPageIndex(index, 5, 'intro')?.id).toBe('last-on-page');
     });
 
-    it('matches full-walk active bookmark precedence across large nested, same-page, and out-of-order outlines via the page index', () => {
+    it('resolves active bookmarks in a large nested outline with shared and out-of-order destinations', () => {
         const roots: IBookmarkItem[] = [];
         for (let chapter = 0; chapter < 500; chapter += 1) {
             const chapterPage = chapter * 4;
@@ -315,23 +316,21 @@ describe('pdfOutlineHelpers', () => {
         const flat = flattenBookmarks(roots);
         const index = createBookmarkPageIndex(flat);
 
-        expect(resolveActiveBookmarkFromPageIndex(index, 5, null)?.id).toBe('ch-1');
-        expect(resolveActiveBookmarkFromPageIndex(index, 1, 'ch-0')?.id).toBe('ch-0');
-        expect(resolveActiveBookmarkFromPageIndex(index, 8, null)?.id).toBe('appendix-backref');
-        expect(resolveActiveBookmarkFromPageIndex(index, 1999, null)?.id).toBe('ch-499-b');
-
         for (const [page, activeId, expectedId] of [
             [1, null, 'ch-0-anchor-2'],
+            [1, 'ch-0', 'ch-0'],
             [1, 'ch-0-a', 'ch-0-a'],
             [3, null, 'ch-0-b'],
             [3, 'ch-0-b-1', 'ch-0-b-1'],
+            [5, null, 'ch-1'],
+            [8, null, 'appendix-backref'],
             [8, 'ch-1', 'appendix-backref'],
             [41, null, 'ch-10-anchor-2'],
             [1000, null, 'ch-249-b'],
+            [1999, null, 'ch-499-b'],
             [2000, 'ch-499-b-1', 'ch-499-b'],
         ] as const) {
             expect(resolveActiveBookmarkFromPageIndex(index, page, activeId)?.id).toBe(expectedId);
-            expect(resolveActiveBookmarkForPage(flat, page, activeId)?.id).toBe(expectedId);
         }
     });
 

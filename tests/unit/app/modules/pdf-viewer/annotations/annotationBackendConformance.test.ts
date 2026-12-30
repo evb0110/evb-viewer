@@ -3,14 +3,10 @@ import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domai
 import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
 import { buildSerializationPlan } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
 import { requirePageIndex } from '@contracts/pageNumbers';
-import {
-    ANNOTATION_PERSISTENCE_BACKENDS,
-    assertAnnotationBackendSemanticConformance,
-    projectAnnotationBackendMutations,
-} from '@app/modules/pdf-viewer/annotations/persistence/annotationBackendConformance';
+import { assertAnnotationBackendSemanticConformance } from '@app/modules/pdf-viewer/annotations/persistence/annotationBackendConformance';
 
 describe('annotation persistence backend conformance', () => {
-    it('feeds all three backends the same ordered semantic program', () => {
+    it('orders native annotation mutations and preserves note contents and geometry', () => {
         const store = new AnnotationStore();
         const noteId = asAnnotationId('annotation-note');
         const markupId = asAnnotationId('annotation-markup');
@@ -68,18 +64,14 @@ describe('annotation persistence backend conformance', () => {
         const plan = buildSerializationPlan(frontier, store.dirtyEntities());
         expect(plan.changedObjectRefs).toEqual(['12 0 R']);
 
-        const programs = ANNOTATION_PERSISTENCE_BACKENDS.map((backend) => projectAnnotationBackendMutations(plan, backend));
-        const semantics = programs.map((program) => program.map(({ backend: _backend, ...mutation }) => mutation));
-
-        const expectedSemantics = semantics[0]!;
-        expect(assertAnnotationBackendSemanticConformance(plan)).toEqual(expectedSemantics);
-        expect(expectedSemantics.map((mutation) => mutation.operation)).toEqual([
+        const mutations = assertAnnotationBackendSemanticConformance(plan);
+        expect(mutations.map((mutation) => mutation.operation)).toEqual([
             'prepare-free-text-appearance',
             'delete-annotation',
             'write-free-text-contents',
             'bind-identities',
         ]);
-        expect(expectedSemantics[2]?.fields).toMatchObject({
+        expect(mutations[2]?.fields).toMatchObject({
             contents: 'שלום — semantic note',
             position: {
                 width: 0.02,

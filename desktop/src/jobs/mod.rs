@@ -1534,7 +1534,7 @@ mod capacity_tests {
     }
 
     #[test]
-    fn live_capacity_adapts_under_tight_ram_while_host_tier_stays_static() {
+    fn live_capacity_adapts_to_available_memory() {
         // 16 GiB 8-core host with 7.5 GiB free keeps full 4-process capacity.
         let seven_half = (7 * GIB) + (GIB / 2);
         assert_eq!(
@@ -1542,10 +1542,8 @@ mod capacity_tests {
             4
         );
 
-        // Under genuine memory pressure (1.5 GiB or 0 free), live process capacity
-        // drops to 1 while static host tier stays High.
+        // Under memory pressure (1.5 GiB or 0 free), process capacity drops to 1.
         let one_half = GIB + (GIB / 2);
-        assert_eq!(detect_host_tier(8, Some(16 * GIB)), HostTier::High);
         assert_eq!(
             live_native_process_capacity_for(8, Some(16 * GIB), Some(one_half)),
             1

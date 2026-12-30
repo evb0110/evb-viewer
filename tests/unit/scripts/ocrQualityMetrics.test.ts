@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
     buildOcrQualityCaseCatalog,
-    compareWordBoxesAndConfidence,
     countSyriacWords,
     editDistance,
     evaluateCheckpointWordQuality,
@@ -367,29 +366,5 @@ describe('OCR checkpoint box, confidence, early-print and Syriac quality checks'
             expectNonEmpty: false,
         });
         expect(blankControl.passed).toBe(true);
-    });
-
-    it('compares reference and actual word boxes and confidences using the S8 IoU matching metric', () => {
-        const ref = [
-            { text: 'Alpha', bbox: [10, 10, 100, 40] as const, confidence: 94 },
-            { text: 'Beta', bbox: [110, 10, 200, 40] as const, confidence: 88 },
-        ];
-        const actual = [
-            { text: 'Alpha', bbox: [10, 10, 100, 40] as const, confidence: 93 },
-            { text: 'Beta', bbox: [112, 10, 200, 40] as const, confidence: 90 },
-        ];
-        const match = compareWordBoxesAndConfidence(ref, actual);
-        expect(match).toMatchObject({
-            exactBoxCount: 1,
-            matchedCount: 2,
-            unmatchedReferenceCount: 0,
-            unmatchedActualCount: 0,
-            textMatches: true,
-            confidenceMae: 1.5,
-        });
-
-        const missed = compareWordBoxesAndConfidence(ref, [actual[0]!]);
-        expect(missed.unmatchedReferenceCount).toBe(1);
-        expect(missed.confidenceMae).toBeGreaterThan(50);
     });
 });

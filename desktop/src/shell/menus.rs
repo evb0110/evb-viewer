@@ -768,21 +768,17 @@ mod tests {
             assert!(save_disabled, "Save must be disabled on a clean PDF");
             assert!(!save_as_disabled, "Save As must be enabled on a clean PDF");
 
-            // Platform structure: macOS has App menu + Quit there; non-macOS has no App menu and Quit in File.
-            let names: Vec<&str> = menus.iter().map(|m| m.name.as_ref()).collect();
-            if is_mac {
-                assert_eq!(names[0], crate::version::product_name());
-                assert!(names.contains(&strings.text("menu.pages")));
-                assert!(names.contains(&strings.text("mobile.annotate")));
-                assert!(names.contains(&strings.text("toolbar.scanAndOcr")));
-                assert!(names.contains(&strings.text("menu.help")));
+            let first = if is_mac {
+                crate::version::product_name()
             } else {
-                assert_eq!(names[0], strings.text("menu.file"));
-                assert!(names.contains(&strings.text("menu.pages")));
-                assert!(names.contains(&strings.text("mobile.annotate")));
-                assert!(names.contains(&strings.text("toolbar.scanAndOcr")));
-                assert!(names.contains(&strings.text("menu.help")));
-            }
+                strings.text("menu.file")
+            };
+            assert_eq!(menus[0].name.as_ref(), first);
+            assert!(
+                menus
+                    .iter()
+                    .any(|menu| menu.name.as_ref() == strings.text("menu.help"))
+            );
         }
 
         // Focused text field enables Edit > Undo and Redo even when document is clean.

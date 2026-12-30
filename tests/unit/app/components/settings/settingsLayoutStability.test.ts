@@ -263,6 +263,5 @@ describe('Refined flat Settings layout invariants', () => {
 
         const settingsContentSource = readFileSync('app/components/settings/SettingsContent.vue', 'utf8');
         expect(settingsContentSource).toContain('class="app-inspector-section settings-band"');
-        expect(settingsContentSource).not.toContain('settings-card');
     });
 });

@@ -1,11 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-    MAX_IPC_PATH_LENGTH,
-    assertAbsolutePath,
-    assertNonEmptyString,
-    assertOptionalAbsolutePath,
-    isLikelyAbsolutePath,
-} from '@contracts/ipcAssertions';
+import { MAX_IPC_PATH_LENGTH, assertAbsolutePath, assertNonEmptyString, isLikelyAbsolutePath } from '@contracts/ipcAssertions';
 
 describe('ipcAssertions', () => {
     it('trims and validates non-empty strings', () => {
@@ -26,12 +20,9 @@ describe('ipcAssertions', () => {
         expect(isLikelyAbsolutePath('relative/file.pdf')).toBe(false);
     });
 
-    it('asserts required and optional absolute paths', () => {
+    it('validates required absolute paths', () => {
         expect(assertAbsolutePath('/tmp/file.pdf', 'path')).toBe('/tmp/file.pdf');
         expect(() => assertAbsolutePath(' /tmp/file.pdf ', 'path')).toThrowError('path must be an absolute path');
-        expect(assertOptionalAbsolutePath('   ', 'path')).toBeUndefined();
-        expect(assertOptionalAbsolutePath(undefined, 'path')).toBeUndefined();
-        expect(assertOptionalAbsolutePath(' C:\\temp\\file.pdf ', 'path')).toBe('C:\\temp\\file.pdf');
         expect(() => assertAbsolutePath('relative/file.pdf', 'path')).toThrowError('path must be an absolute path');
     });
 });

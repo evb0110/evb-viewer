@@ -11,8 +11,6 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
-#[cfg(test)]
-use crate::page_sizes::dominant_full_page_image;
 use crate::page_sizes::{
     dominant_full_page_image_with_limit, object_number, page_size_entry, resolved_dictionary,
     Matrix, PageSizeEntry,
@@ -1780,69 +1778,6 @@ fn encode_inspected_pages(inspected: &InspectedPages) -> Result<Vec<u8>> {
         ));
     }
     Ok(encoded)
-}
-
-/// Scan cleanup's page facts for the browser, which has no sidecar file: the
-/// requested pages' records exactly as `write_page_sizes_sidecar_document` writes them,
-/// under the document's page count. No requested pages lists every page.
-#[cfg(test)]
-pub(crate) fn inspect_scan_cleanup_pdf_bytes(data: &[u8], page_numbers: &[u32]) -> Result<Vec<u8>> {
-    let document = crate::load_browser_pdf(data)?;
-    let resolver = PageTreeResolver::new(&document)?;
-    let entry = |page_number: u32, page_id: ObjectId, ancestors: Option<&[ObjectId]>| {
-        let page_view = resolve_page_view(&document, page_id)?;
-        let rotation = resolve_page_rotation_with_ancestors(&document, page_id, ancestors)?;
-        let poppler_rotation = crate::resolve_poppler_page_rotation(&document, page_id, ancestors);
-        let dominant_image = dominant_full_page_image(&document, page_id, page_view)?;
-        let inventory = page_raster_inventory_read(
-            &document,
-            page_id,
-            MAX_DECOMPRESSED_PDF_STREAM_BYTES,
-            borrowed_inventory_stream,
-            in_memory_stream_length,
-        )?;
-        let annotations =
-            crate::page_annotation_array(&document, document.get_dictionary(page_id)?)?;
-        Ok::<_, Box<dyn std::error::Error>>(InspectedPage {
-            entry: page_size_entry(
-                &document,
-                page_number,
-                page_id,
-                rotation,
-                poppler_rotation,
-                page_view,
-                dominant_image,
-            )?,
-            raster_uses: inventory.uses,
-            raster_inventory_complete: inventory.complete,
-            raster_inventory_incomplete_reason: inventory.incomplete_reason,
-            has_annotations: !annotations.is_empty(),
-            has_associated_files: page_has_af(document.get_dictionary(page_id)?, |id| {
-                document.get_object(id).ok().cloned()
-            }),
-            annotation_rects: marked_annotation_rects(&document, annotations, false),
-            hidden_answers: marked_annotation_rects(&document, annotations, true),
-            has_visible_text_outside_images: inventory.has_visible_text_outside_images,
-        })
-    };
-    let mut pages = Vec::new();
-    if page_numbers.is_empty() {
-        resolver.for_each_page_id_with_ancestors_and_count(&document, |page_id, ancestors| {
-            let page_number =
-                u32::try_from(pages.len() + 1).map_err(|_| "Page-size page number overflow")?;
-            pages.push(entry(page_number, page_id, Some(ancestors))?);
-            Ok(())
-        })?;
-    } else {
-        for &page_number in page_numbers {
-            let (page_id, ancestors) = resolver.page_id_with_ancestors(&document, page_number)?;
-            pages.push(entry(page_number, page_id, ancestors.as_deref())?);
-        }
-    }
-    encode_inspected_pages(&InspectedPages {
-        page_count: resolver.page_count(),
-        pages,
-    })
 }
 
 /// Range-backed I1 scan-cleanup inspection over a reusable `ScanCleanupSourceSession`.
@@ -5017,20 +4952,26 @@ mod tests {
         let mut bytes = Vec::new();
         document.save_to(&mut bytes).unwrap();
 
-        let every_page: serde_json::Value =
-            serde_json::from_slice(&inspect_scan_cleanup_pdf_bytes(&bytes, &[]).unwrap()).unwrap();
+        let every_page: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(bytes.as_slice(), bytes.len() as u64, &[]).unwrap(),
+        )
+        .unwrap();
         assert_eq!(every_page["pageCount"], 3);
         assert_eq!(every_page["pages"], sidecar);
 
-        let selected: serde_json::Value =
-            serde_json::from_slice(&inspect_scan_cleanup_pdf_bytes(&bytes, &[3, 1]).unwrap())
-                .unwrap();
+        let selected: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(bytes.as_slice(), bytes.len() as u64, &[3, 1])
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(selected["pageCount"], 3);
         assert_eq!(
             selected["pages"],
             serde_json::json!([sidecar[2], sidecar[0]])
         );
-        assert!(inspect_scan_cleanup_pdf_bytes(&bytes, &[4]).is_err());
+        assert!(
+            inspect_scan_cleanup_pdf_source(bytes.as_slice(), bytes.len() as u64, &[4]).is_err()
+        );
     }
 
     #[test]
@@ -5318,10 +5259,25 @@ mod tests {
         let mut bytes = Vec::new();
         doc.save_to(&mut bytes).unwrap();
 
+        crate::pdf_source::reset_source_pdf_loaded_object_count();
         let started = std::time::Instant::now();
-        let all_json: serde_json::Value =
-            serde_json::from_slice(&inspect_scan_cleanup_pdf_bytes(&bytes, &[]).unwrap()).unwrap();
+        let all_json: serde_json::Value = serde_json::from_slice(
+            &inspect_scan_cleanup_pdf_source(bytes.as_slice(), bytes.len() as u64, &[]).unwrap(),
+        )
+        .unwrap();
+        // A repeated in-memory walk of /Kids can be quadratic without loading
+        // another object. Keep a separate ceiling for that case in debug builds.
         let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "expected linear inspection on {TOTAL_PAGES}-page tree, took {elapsed:?}"
+        );
+        // Allow the page tree and shared objects, but never a second full load.
+        let loaded = crate::pdf_source::source_pdf_loaded_object_count();
+        assert!(
+            (1..2 * TOTAL_PAGES).contains(&loaded),
+            "loaded {loaded} objects"
+        );
 
         assert_eq!(all_json["pageCount"], TOTAL_PAGES);
         let inspected_pages = all_json["pages"].as_array().unwrap();
@@ -5342,17 +5298,11 @@ mod tests {
             );
         }
 
-        // O(N^2) rescanning on 1,200 pages takes multiple seconds in debug mode;
-        // linear ancestor forwarding finishes well within a second.
-        assert!(
-            elapsed < std::time::Duration::from_secs(2),
-            "expected linear inspection on {TOTAL_PAGES}-page tree, took {elapsed:?}"
-        );
-
-        // Selected subset path uses page_id_with_ancestors and matches full traversal.
+        // Inspect selected pages through the same reader and compare it with the full listing.
         let subset_numbers = [1_u32, 51, 101, 151, 600, 1200];
         let subset_json: serde_json::Value = serde_json::from_slice(
-            &inspect_scan_cleanup_pdf_bytes(&bytes, &subset_numbers).unwrap(),
+            &inspect_scan_cleanup_pdf_source(bytes.as_slice(), bytes.len() as u64, &subset_numbers)
+                .unwrap(),
         )
         .unwrap();
         let subset_pages = subset_json["pages"].as_array().unwrap();

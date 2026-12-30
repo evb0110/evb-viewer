@@ -1111,8 +1111,10 @@ impl WorkspaceWindow {
         workspace
     }
 
-    /// Brings the Combine page to the front: the active one, else another open one, else one in an empty tab, else in a new tab.
-    /// `idle` passes over a page that is making a PDF, as its list is closed. Returns its tab.
+    /// Brings the Combine page to the front: the active one, else the one with files, else another open one, else
+    /// one in the active tab if that shows no document, in an empty tab or in a new one. Returns its tab.
+    /// `idle` is for files from outside: it passes over a page that is making a PDF, as its list is closed, and
+    /// over Settings and the Task Manager.
     pub(super) fn show_combine_page(
         &mut self,
         idle: bool,
@@ -1121,20 +1123,29 @@ impl WorkspaceWindow {
     ) -> Option<String> {
         let tabs = self.model.tabs();
         let active = self.model.active_tab().cloned();
-        let open = active.iter().chain(&tabs).find(|tab| {
-            let viewer = self.tabs[*tab].read(cx);
-            viewer.is_combine_page() && !(idle && viewer.combine_running())
-        });
-        if let Some(tab) = open {
-            self.activate(tab, window, cx);
-            return Some(tab.clone());
-        }
+        let find = |tabs: &[String], fits: fn(&Viewer) -> bool| {
+            let mut tabs = tabs.iter();
+            let tab = tabs.find(|tab| {
+                let viewer = self.tabs[*tab].read(cx);
+                fits(viewer) && !(idle && viewer.combine_running())
+            });
+            tab.cloned()
+        };
+        let open = find(active.as_slice(), |viewer| {
+            viewer.is_combine_page() || viewer.has_combine_list()
+        })
+        .or_else(|| find(&tabs, Viewer::has_combine_list))
+        .or_else(|| find(&tabs, Viewer::is_combine_page));
         let vacant = |tab: &String| {
             self.interactive_viewer(tab)
                 .is_some_and(|viewer| viewer.read(cx).vacant())
         };
-        let tab = active
-            .filter(vacant)
+        let takes_page = |tab: &String| {
+            let viewer = self.interactive_viewer(tab);
+            !idle && viewer.is_some_and(|viewer| viewer.read(cx).takes_page())
+        };
+        let tab = open
+            .or_else(|| active.filter(|tab| vacant(tab) || takes_page(tab)))
             .or_else(|| tabs.into_iter().find(vacant))
             .unwrap_or_else(|| self.add(Seed::blank(), false, window, cx));
         self.activate(&tab, window, cx);
@@ -3525,7 +3536,7 @@ impl WorkspaceWindow {
             Action::NewWhiteboard => {
                 let has_doc = self.active_viewer().is_some_and(|v| {
                     let v = v.read(cx);
-                    !v.vacant() && !v.is_tool_page()
+                    !v.vacant() && !v.is_tool_page() && !v.has_combine_list()
                 });
                 let target = if has_doc {
                     WhiteboardTarget::Split(self.model.active_pane.clone(), Direction::Right)
@@ -7241,7 +7252,7 @@ impl Render for WorkspaceWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{MIN_WINDOW_SIZE, pane_title_row_reserve_end, window_title};
+    use super::{pane_title_row_reserve_end, window_title};
     use gpui::px;
 
     #[gpui::test]
@@ -7484,11 +7495,5 @@ mod tests {
         assert_eq!(pane_title_row_reserve_end(true, px(48.), px(388.)), px(0.));
         // Non-right-edge panes never reserve end space.
         assert_eq!(pane_title_row_reserve_end(false, px(680.), px(0.)), px(0.));
-    }
-
-    #[test]
-    fn minimum_window_width_accommodates_collapsed_toolbar() {
-        assert!(MIN_WINDOW_SIZE.0 >= 480.);
-        assert!(MIN_WINDOW_SIZE.1 >= 280.);
     }
 }

@@ -4437,7 +4437,6 @@ mod tests {
         assert_eq!(automatic.action, Some(StatusAction::Check));
         let idle =
             project_status(&StateSummary::Idle, Origin::Auto, false, false, &strings).unwrap();
-        assert!(Command::Check.admitted_summary(&StateSummary::Idle));
         assert_eq!(idle.action, Some(StatusAction::Check));
     }
 

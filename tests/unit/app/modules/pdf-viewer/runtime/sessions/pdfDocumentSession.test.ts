@@ -1645,7 +1645,7 @@ describe('PdfDocumentSession document loading', () => {
             });
 
             expect(result).not.toBeNull();
-            expect(PDF_PAGE_METRICS_DENSE_LIMIT).toBe(20_000);
+            expect(pageCount).toBeLessThan(PDF_PAGE_METRICS_DENSE_LIMIT);
             expect(documentState.numPages.value).toBe(pageCount);
             expect(rustDocuments.countQueries('page')).toBe(1);
             expect(rustDocuments.getPdfViewerData).toHaveBeenCalledWith(

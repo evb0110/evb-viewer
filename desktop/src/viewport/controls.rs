@@ -605,13 +605,7 @@ impl Viewer {
         if crate::assistant::panel::has_unsent(&self.tab.id, self, cx) {
             return RestartState::Assistant;
         }
-        if self.combine_busy()
-            || self
-                .controls
-                .combine_page
-                .as_ref()
-                .is_some_and(combine::CombinePage::has_files)
-        {
+        if self.combine_busy() || self.has_combine_list() {
             return RestartState::Combine;
         }
         let busy = (!self.reopening() && matches!(self.status, Status::Opening))
@@ -717,10 +711,11 @@ impl Viewer {
             && !self.controls.picker
             && self.controls.dialog.is_none()
             && !self.is_tool_page()
+            && !self.has_combine_list()
     }
 
     /// Whether another page may take the place of the one shown: no document, and no job that would end with it.
-    pub(super) fn takes_page(&self) -> bool {
+    pub(crate) fn takes_page(&self) -> bool {
         self.document.is_none() && matches!(self.status, Status::Empty) && !self.combine_busy()
     }
 
@@ -2865,7 +2860,8 @@ impl Viewer {
                 | CloseWindow
                 | Quit
                 | Close
-        ) || (matches!(action, Reader(Settings) | CombineFiles | TaskManager)
+                | CombineFiles
+        ) || (matches!(action, Reader(Settings) | TaskManager)
             && !self.takes_page());
         if workspace_only {
             self.record(json!({"event": "input", "kind": "command", "detail": detail}));
@@ -3088,13 +3084,7 @@ impl Viewer {
                 let pages = targets.pages.into_iter().map(|page| page + 1).collect();
                 self.start_print(Default::default(), pages, targets.generation, window, cx);
             }
-            CombineFiles => {
-                if self.takes_page() {
-                    self.open_combine_page(window, cx);
-                } else {
-                    cx.emit(super::TabEvent::Workspace(Action::CombineFiles));
-                }
-            }
+            CombineFiles => cx.emit(super::TabEvent::Workspace(Action::CombineFiles)),
             TaskManager => {
                 if self.takes_page() {
                     self.open_task_manager_page(window, cx);
@@ -3386,7 +3376,7 @@ impl Viewer {
             }
             return true;
         }
-        if self.controls.combine_page.is_some() && self.combine_key(event, window, cx) {
+        if self.is_combine_page() && self.combine_key(event, window, cx) {
             return true;
         }
         if self.controls.task_manager_page.is_some() && self.task_manager_key(event, window, cx) {

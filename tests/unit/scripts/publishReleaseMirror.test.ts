@@ -17,7 +17,6 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     cleanupMirrorPrefix,
-    FILE_UPLOAD_CONCURRENCY,
     hashObjectBody,
     LARGE_ASSET_READ_BACK_THRESHOLD_BYTES,
     MIRROR_EXCLUDED_ASSETS,
@@ -1832,8 +1831,7 @@ describe('release mirror publisher', () => {
         expect(abortedUploads).toEqual(['u-bad']);
     });
 
-    it('dispatches uploads in LPT size-descending order with default concurrency 6 while keeping sorted manifest order', async () => {
-        expect(FILE_UPLOAD_CONCURRENCY).toBe(6);
+    it('dispatches uploads in LPT size-descending order while keeping sorted manifest order', async () => {
         const artifactDirectory = await createTestTemporaryDirectory('evb-mirror-lpt-');
         await writeFile(join(artifactDirectory, 'a-tiny.yml'), 'a');
         await writeFile(join(artifactDirectory, 'b-medium.deb'), 'b'.repeat(50));

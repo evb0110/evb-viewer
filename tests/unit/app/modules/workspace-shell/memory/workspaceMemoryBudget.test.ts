@@ -20,21 +20,16 @@ describe('workspace memory budget', () => {
         expect(2 * 4 * performanceProfile.maxBufferCanvasPixels).toBeLessThanOrEqual(budget.maxRasterSurfaceBytes);
     });
 
-    it.each([
-        {
-            level: 'critical' as const,
-            targetWarmViewers: 0,
-        },
-    ])('adapts the warm-viewer target to $level pressure', ({ level, targetWarmViewers }) => {
+    it('adapts the warm-viewer target to critical pressure', () => {
         expect(
             resolveWorkspaceMemoryBudget({
                 environment: {
                     totalMemoryBytes: 32 * GIB,
                     hardwareConcurrency: 8,
                 },
-                pressure: level ? { level } : undefined,
+                pressure: { level: 'critical' },
             }).targetWarmViewers,
-        ).toBe(targetWarmViewers);
+        ).toBe(0);
     });
 
     it('enforces exact constrained desktop budgets on 2 GiB and 4 GiB hosts even under manual performance modes', () => {

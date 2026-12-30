@@ -1425,19 +1425,19 @@ fn long_outline_continuations_on_a_pdf_too_large_to_load_whole_read_only_their_p
     for (index, save) in saves.iter().enumerate() {
         let save = save.to_string().replace(r#","continuation":null"#, "");
         fs::write(&mutations, save).unwrap();
-        let started = std::time::Instant::now();
         let output = append_mutations(&large, &mutations);
         assert!(
             output.is_ok(),
             "outline save {index} failed: {}",
             String::from_utf8_lossy(&output.error)
         );
-        // A later chunk read every earlier bookmark with all it references,
-        // rescanning them after each read: about 15 s after 15,000 bookmarks.
+        // Only the last append walks 15,000 siblings to reach its parent. Allow
+        // for the catalog and cross-references, but no extra pass over a 5,000-item chunk.
+        let path_items = if index == 4 { 15_000 } else { 0 };
         assert!(
-            started.elapsed().as_secs() < 5,
-            "outline save {index} took {:?}",
-            started.elapsed()
+            output.source_reads < path_items + 5_000,
+            "outline save {index} made {} source reads",
+            output.source_reads
         );
     }
     assert_qpdf_check(&large);

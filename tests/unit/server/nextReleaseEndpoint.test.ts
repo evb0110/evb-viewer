@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isEligibleChannelRelease, selectReleaseForRollout } from '@releaseSelection';
-import { NEXT_ASSET_SPECS, parseNextReleaseVersion, selectNextRelease } from '../../../landing/shared/nextRelease';
+import { parseNextReleaseVersion, selectNextRelease } from '../../../landing/shared/nextRelease';
 
 // H3 helpers are stubbed for this in-process endpoint fixture.
 const eventStub = {} as never;
@@ -104,7 +104,6 @@ describe('EVB Viewer Next release selection', () => {
             arch: 'arm64',
             extension: 'dmg',
         });
-        expect(NEXT_ASSET_SPECS).toHaveLength(9);
     });
 
     it.each(nextAssetNames('0.2.0-nightly.20261221.3').map((omit) => ({ omit })))(
