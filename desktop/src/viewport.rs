@@ -5545,10 +5545,8 @@ impl Viewer {
                         let [tx, ty, tw, th] = key.rect.map(f64::from);
                         let rect = to_logical(x + tx, y + ty, tw, th);
                         // The bands say where the page is seen, too.
-                        painted_rects.push(match page.part {
-                            Some(_) => rect.intersect(&page_bounds),
-                            None => rect,
-                        });
+                        let seen = page.part.map_or(rect, |_| rect.intersect(&page_bounds));
+                        painted_rects.push(seen);
                         frame.images.push((rect, image.clone(), Some(key.clone())));
                     }
                     merge_painted_rects(&mut painted_rects);
@@ -6625,8 +6623,7 @@ impl Render for Viewer {
                         let mut failures = Vec::new();
                         let mut failed_rows: Vec<(u32, u32)> = Vec::new();
                         for (index, (bounds, image, key)) in frame.images.into_iter().enumerate() {
-                            let seen = frame.clips.get(index).copied();
-                            let mask = seen.map(|bounds| ContentMask { bounds });
+                            let mask = frame.clips.get(index).map(|b| ContentMask { bounds: *b });
                             match window.with_content_mask(mask, |window| {
                                 paint_page_picture(window, bounds, Corners::default(), image)
                             }) {
@@ -13457,6 +13454,7 @@ mod tests {
                 keys: Vec::new(),
                 places: Vec::new(),
                 pages: key_frame.pages.clone(),
+                clips: Vec::new(),
                 images: Vec::new(),
             });
             viewer.jump_to_page_fraction(3, 0.25, cx);
@@ -13475,6 +13473,7 @@ mod tests {
                 keys: Vec::new(),
                 places: Vec::new(),
                 pages: key_frame.pages.clone(),
+                clips: Vec::new(),
                 images: Vec::new(),
             });
             viewer.navigate(Step::Back, cx);
