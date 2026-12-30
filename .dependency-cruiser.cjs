@@ -147,8 +147,7 @@ for (const target of ['packages', 'scripts', 'server', 'landing']) {
 addZone('app/modules/pdf-viewer/engine', 'app/modules/pdf-viewer', ['./engine', './dom']);
 addZone(['app', 'packages'], 'packages/contracts/platformApi.ts');
 // These aggregate composition roots formerly carried inline exemptions.
-boundaryRules.at(-1).from.pathNot =
-    '^(app/utils/platform\\.ts|app/platform/(?:browserPlatformApi|androidPlatformApi)\\.ts|packages/contracts/electronApi\\.ts)$';
+boundaryRules.at(-1).from.pathNot = '^(app/utils/platform\\.ts|app/platform/(?:browserPlatformApi|androidPlatformApi)\\.ts)$';
 
 const browserCapabilities = /^app\/platform\/(?:browser(?:-api)?|android)\//u;
 const browserComposition = /^app\/platform\/(?:browserPlatformApi|lazyBrowserPlatformApi|androidPlatformApi)\.ts$/u;
@@ -256,18 +255,6 @@ boundaryRules.push(
         to: { path: '^packages/wasm-runtime/', pathNot: '^packages/wasm-runtime/wasmJobTelemetry\\.ts$' },
     },
 );
-
-// A worker bundles its whole static graph. The IPC schema registry would add
-// unnecessary code to every worker for nothing.
-boundaryRules.push({
-    name: 'workers-no-platform-bridge',
-    severity: 'error',
-    from: { path: '\\.worker\\.ts$' },
-    to: {
-        path: '^packages/contracts/platformApiDescriptor\\.ts$',
-        reachable: true,
-    },
-});
 
 // The workspace shell boots with the entry (app/router.options.ts inlines `/`
 // and `/electron`), so it reaches viewer and browser platform code through

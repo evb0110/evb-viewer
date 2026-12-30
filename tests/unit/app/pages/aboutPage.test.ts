@@ -34,9 +34,6 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
         },
     }),
 }));
-vi.mock('@app/composables/useRuntimeEnvironment', () => ({
-    useRuntimeEnvironment: () => ({ isDesktopRuntime: { value: false } }),
-}));
 
 const NuxtLinkStub = defineComponent({
     props: {

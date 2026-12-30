@@ -217,7 +217,7 @@ describe('registerTabsMenuBindings', () => {
 
 const shell = vi.hoisted(() => ({ showItemInFolder: vi.fn() }));
 const platform = createElectronPlatformApiFixture({ documentWindow: shell });
-vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platform, hasElectronAPI: () => false }));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platform }));
 afterEach(() => {
     vi.unstubAllGlobals();
 });

@@ -2257,7 +2257,6 @@ export default {
         columnLocation: 'Localização',
         columnOpened: 'Aberto',
         fileUnavailable: 'Indisponível',
-        locationBrowser: 'Armazenamento do navegador',
         itemsCount: plural({
             one: '{count} item',
             other: '{count} itens',

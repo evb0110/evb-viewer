@@ -148,7 +148,6 @@ export const useWorkspaceFileLifecycleController = (options: IUseWorkspaceFileLi
         recoveryDirtyBaseline,
         error: pdfError,
         failurePresentation: pdfFailurePresentation,
-        isElectron,
         pendingDjvu,
         openFile,
         openFileDirect,
@@ -379,10 +378,6 @@ export const useWorkspaceFileLifecycleController = (options: IUseWorkspaceFileLi
     }
 
     function initFromStorage() {
-        if (import.meta.dev) {
-            BrowserLogger.debug('workspace', 'Electron API available', isElectron.value);
-        }
-
         void loadRecentFiles();
     }
 

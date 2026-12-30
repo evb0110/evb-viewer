@@ -1899,7 +1899,6 @@ jobs:
       - name: Run document publication and save witness unit tests
         run: >-
           pnpm exec vitest run --project unit-core
-          tests/unit/packages/appTempNamespace.test.ts
           tests/unit/packages/documentStore.test.ts
 
   # The app's page, combine and protected-file tests against the real evb-engine.

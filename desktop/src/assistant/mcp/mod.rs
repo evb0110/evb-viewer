@@ -1,9 +1,8 @@
 //! The EVB MCP protocol core, one policy inventory for both servers (12.2).
-//! `contract.json` is captured from the TypeScript core by
-//! `scripts/export-mcp-contract.mjs`. Native discovery and the embedded role
-//! are tailored here for the native clients. Each capability is dispatched here
-//! or reported unavailable with a reason, so a client can tell what this
-//! build does without trying it.
+//! `contract.json` is the source of truth for the MCP contract. Native
+//! discovery and the embedded role are tailored here for the native clients.
+//! Each capability is dispatched here or reported unavailable with a reason,
+//! so a client can tell what this build does without trying it.
 mod advertise;
 pub mod bookmarks;
 mod input;

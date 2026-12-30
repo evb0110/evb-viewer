@@ -3,16 +3,7 @@ import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 export { isSupportedBrowserOpenFileName } from '@app/platform/browser-api/browserFileName';
 export { storeHostLaunch } from '@app/platform/browser-api/storeHostLaunch';
 export { getBrowserHostPrinter } from '@app/platform/browser/externalDocuments';
-export { browserDjvuCapability } from '@app/platform/browser-api/browserDjvuCapability';
-export { browserHostCapability } from '@app/platform/browser-api/browserHostCapability';
-export { browserOcrCapability } from '@app/platform/browser-api/browserOcrCapability';
-export { canUseBrowserOcr } from '@app/utils/browserOcrSupport';
-export { browserScanCleanupCapability } from '@app/platform/browser-api/browserScanCleanupCapability';
-
-export { browserSettingsCapability } from '@app/platform/browser-api/browserSettingsCapability';
-export { createBrowserDocumentsCapability } from '@app/platform/browser-api/createBrowserDocumentsCapability';
 export { matchBrowserSearchPageWindowInWorker } from '@app/platform/browser-api/matchBrowserSearchPageWindow';
-export { createBrowserSearchCapability } from '@app/platform/browser-api/createBrowserSearchCapability';
 export { createDjvuPagePreviewSourceFromPath } from '@app/platform/browser-api/createDjvuWorkerFromPath';
 export type { TPreparedBrowserPrintPdf } from '@app/platform/browser-api/browserPrintLayout';
 

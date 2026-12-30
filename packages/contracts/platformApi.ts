@@ -30,8 +30,6 @@ export type {
     IScanCleanupPreviewCapability,
 } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 export type { IPageOpsCapability } from '@contracts/pageOpsPlatformFeature';
-export type * from '@contracts/platformApiDescriptor';
-export { PLATFORM_API_DESCRIPTOR } from '@contracts/platformApiDescriptor';
 
 export interface IPlatformApi {
     documentPicker: IDocumentsPickerCapability;

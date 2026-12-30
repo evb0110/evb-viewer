@@ -13,7 +13,6 @@ import { BrowserLogger } from '@app/utils/browserLogger';
 import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
 import { DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA } from '@contracts/documentOpenErrors';
 import { findSerializableErrorEnvelope } from '@contracts/serializableError';
-import { hasElectronAPI } from '@app/utils/platform';
 
 export const useCombinePdfOperation = <
     T extends {
@@ -103,7 +102,7 @@ export const useCombinePdfOperation = <
             combineError.value = expected
                 ? envelope && envelope.code === 'browser-byte-limit' && envelope.maxBytes !== undefined
                     ? translate('errors.browser.documentTooLarge', { limitMiB: Math.round(envelope.maxBytes / (1024 * 1024)) })
-                    : !hasElectronAPI() && findSerializableErrorEnvelope(error.cause, NATIVE_ERROR_ENVELOPE_SCHEMA)?.code === 'too-large'
+                    : findSerializableErrorEnvelope(error.cause, NATIVE_ERROR_ENVELOPE_SCHEMA)?.code === 'too-large'
                       ? translate('errors.browser.notEnoughMemory')
                       : translate('errors.file.invalid')
                 : translate(phase.value === 'opening' ? 'errors.file.open' : 'combinePdf.combineFailed');

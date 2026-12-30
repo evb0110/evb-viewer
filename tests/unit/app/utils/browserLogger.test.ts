@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requireEpochMs } from '@contracts/timestamps';
 
@@ -15,10 +14,9 @@ function createTestReceipt(eventId = '0123456789abcdef0123456789abcdef'): IFailu
 const EXISTING_RECEIPT = createTestReceipt();
 
 function createWindowStub() {
-    const rendererLog = vi.fn();
+    const rendererLog = vi.fn<(entry: unknown) => void>();
     const windowStub = {
         localStorage: { getItem: vi.fn(() => null) },
-        electronAPI: createElectronPlatformApiFixture({ settings: { rendererLog } }),
     };
     return {
         windowStub,
@@ -35,8 +33,11 @@ function spyOnConsole() {
     };
 }
 
-async function importBrowserLogger() {
+async function importBrowserLogger(rendererLog?: (entry: unknown) => void) {
     const module = await import('@app/utils/browserLogger');
+    if (rendererLog) {
+        module.setBrowserLogSink(rendererLog);
+    }
     return module.BrowserLogger;
 }
 
@@ -56,7 +57,7 @@ describe('BrowserLogger', () => {
         const { windowStub, rendererLog } = createWindowStub();
         vi.stubGlobal('window', windowStub);
         const consoleSpies = spyOnConsole();
-        const logger = await importBrowserLogger();
+        const logger = await importBrowserLogger(rendererLog);
 
         logger.debug('section-a', 'debug message');
         logger.info('section-a', 'info message');
@@ -70,7 +71,7 @@ describe('BrowserLogger', () => {
         const { windowStub, rendererLog } = createWindowStub();
         vi.stubGlobal('window', windowStub);
         const consoleSpies = spyOnConsole();
-        const logger = await importBrowserLogger();
+        const logger = await importBrowserLogger(rendererLog);
 
         logger.warn('section-a', 'warn message', { detail: 1 });
         logger.error('section-a', 'error message', undefined, EXISTING_RECEIPT);
@@ -101,7 +102,7 @@ describe('BrowserLogger', () => {
         const { windowStub, rendererLog } = createWindowStub();
         vi.stubGlobal('window', windowStub);
         const consoleSpies = spyOnConsole();
-        const logger = await importBrowserLogger();
+        const logger = await importBrowserLogger(rendererLog);
 
         logger.diagnostic('pdf-save', 'trace message');
         logger.diagnosticThrottled('pdf-nav', 'key-1', 100, 'throttled trace');
@@ -122,7 +123,7 @@ describe('BrowserLogger', () => {
         const { windowStub, rendererLog } = createWindowStub();
         vi.stubGlobal('window', windowStub);
         spyOnConsole();
-        const logger = await importBrowserLogger();
+        const logger = await importBrowserLogger(rendererLog);
 
         logger.warn('section-a', 'failed', new Error('boom'));
 

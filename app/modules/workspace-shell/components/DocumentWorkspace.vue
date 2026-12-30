@@ -49,7 +49,6 @@
                         class="workspace-viewer-host"
                         :aria-hidden="!presentation.showWorkspaceViewerDocument.value ? 'true' : undefined"
                         :inert="!presentation.showWorkspaceViewerDocument.value"
-                        @mousedown.capture="handleViewerMouseSideButton"
                     >
                         <WorkspaceDocumentAlerts
                             :visible="surfaceMode === 'reader'"
@@ -228,7 +227,6 @@ import WorkspaceDocumentSidebar from '@app/modules/workspace-shell/components/Wo
 import WorkspaceScanCleanupSurface from '@app/modules/workspace-shell/components/WorkspaceScanCleanupSurface.vue';
 import AppProgressOverlay from '@app/components/AppProgressOverlay.vue';
 import { runDetached } from '@app/utils/asyncGuard';
-import { isBrowserPlatformActive } from '@app/utils/platform';
 import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
 import { createDocumentViewContext, documentViewStagedKey } from '@app/modules/workspace-shell/documentViewContext';
 import { requirePageNumber } from '@contracts/pageNumbers';
@@ -293,7 +291,6 @@ const {
     view,
     search,
     navigation,
-    navigationHistory,
     handleCaptureRegion,
     fileOps,
     print,
@@ -552,21 +549,6 @@ function handleZoomUpdate(scale: number) {
 function handleViewModeUpdate(nextViewMode: TPdfViewMode) {
     observeReaderCommand();
     viewMode.value = nextViewMode;
-}
-function handleViewerMouseSideButton(event: MouseEvent) {
-    if (isBrowserPlatformActive() || (event.button !== 3 && event.button !== 4)) {
-        return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    if (documentContext.isMoving.value || !presentation.toolbarHasPdf.value || presentation.toolbarDocumentBusyForDisplay.value) {
-        return;
-    }
-    if (event.button === 3) {
-        navigationHistory.goBack();
-    } else {
-        navigationHistory.goForward();
-    }
 }
 const viewerCapabilities = computed(() => documentContext.viewerCapabilities.value ?? createDefaultWorkspaceViewerCapabilities());
 // The window's reader toolbar shows this view while it is active; the window

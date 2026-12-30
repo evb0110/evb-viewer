@@ -5,7 +5,7 @@ import { useEventListener } from '@vueuse/core';
 import type { IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
 import type { IEvbTestCommandResult, IEvbTestApi, IEvbTestWorkspaceDebugState } from '@app/types/evbTestApi';
 import type { IWorkspaceAutomationStateSnapshot, IWorkspaceExpose, IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
-import { isBrowserPlatformActive, requestBrowserPdfOpenEnginePrewarm } from '@app/utils/platform';
+import { requestBrowserPdfOpenEnginePrewarm } from '@app/utils/platform';
 import { scheduleIdleWork, type TCancelIdleWork } from '@app/utils/scheduleIdleWork';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { useFatalRuntimeError } from '@app/composables/useFatalRuntimeError';
@@ -295,10 +295,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
     }
 
     function resolveRendererDocumentShortcutAction(event: KeyboardEvent): TRendererDocumentShortcutAction | null {
-        if (!isBrowserPlatformActive()) {
-            return null;
-        }
-
         const key = readShortcutKey(event);
         if (hasCommandShortcutModifiers(event)) {
             if (key === 'o') {
@@ -337,13 +333,9 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
     }
 
     function resolveTabKeyboardShortcutAction(event: KeyboardEvent): TTabKeyboardShortcutAction | null {
-        // In Electron these accelerators are handled by the app menu.
-        // Keep renderer-level handlers only as a non-Electron fallback.
-        if (isBrowserPlatformActive()) {
-            const rendererAction = resolveRendererMenuShortcutAction(event);
-            if (rendererAction) {
-                return rendererAction;
-            }
+        const rendererAction = resolveRendererMenuShortcutAction(event);
+        if (rendererAction) {
+            return rendererAction;
         }
 
         return resolveCtrlTabShortcutAction(event);

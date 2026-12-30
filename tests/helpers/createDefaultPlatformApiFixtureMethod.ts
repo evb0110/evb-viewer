@@ -1,7 +1,8 @@
 import { vi } from 'vitest';
-import type { IPlatformMethodDescriptor } from '@contracts/platformApiDescriptor';
 import { DEFAULT_SETTINGS } from '@contracts/settings';
 import { cast } from '@tests/helpers/cast';
+
+export type TPlatformFixtureMethodKind = 'async' | 'sync' | 'void' | 'event';
 
 export interface IPlatformApiFixtureEventMethod<TPayload = unknown> {
     /** Deliver a live event to the subscribers that are currently attached. */
@@ -216,8 +217,8 @@ function createAsyncDefault(path: string) {
     });
 }
 
-export function createDefaultPlatformApiFixtureMethod(descriptor: IPlatformMethodDescriptor) {
-    if (descriptor.kind === 'event') {
+export function createDefaultPlatformApiFixtureMethod(path: string, kind: TPlatformFixtureMethodKind) {
+    if (kind === 'event') {
         const subscribers = new Set<(payload: unknown) => void>();
         const method = cast<TPlatformApiFixtureEventFunction & IPlatformApiFixtureEventMethod>(
             vi.fn((callback: (payload: unknown) => void) => {
@@ -253,12 +254,11 @@ export function createDefaultPlatformApiFixtureMethod(descriptor: IPlatformMetho
         Object.assign(method, controls);
         return method;
     }
-    const path = descriptor.path.join('.');
     if (Object.hasOwn(FEATURE_RESULTS, path)) {
         const result = () => structuredClone(FEATURE_RESULTS[path]);
-        return descriptor.kind === 'async' ? vi.fn(async () => result()) : vi.fn(result);
+        return kind === 'async' ? vi.fn(async () => result()) : vi.fn(result);
     }
-    if (descriptor.kind === 'sync') {
+    if (kind === 'sync') {
         if (path.endsWith('.getPathForFile')) {
             return vi.fn(() => '/tmp/fixture.pdf');
         }
@@ -266,7 +266,7 @@ export function createDefaultPlatformApiFixtureMethod(descriptor: IPlatformMetho
             return vi.fn(() => []);
         }
     }
-    if (descriptor.kind === 'void') {
+    if (kind === 'void') {
         return vi.fn(() => undefined);
     }
     return createAsyncDefault(path);

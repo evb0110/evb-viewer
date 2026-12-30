@@ -1,9 +1,9 @@
 import type { IPlatformApi } from '@contracts/platformApi';
-import type { TPlatformBackend } from '@contracts/platformDescriptorTypes';
-import { PLATFORM_API_DESCRIPTOR } from '@contracts/platformApi';
-import type { IPlatformMethodDescriptor, TPlatformMethodKind } from '@contracts/platformApiDescriptor';
 import { isRecord } from '@contracts/runtimeGuards';
-import { createDefaultPlatformApiFixtureMethod } from '@tests/helpers/createDefaultPlatformApiFixtureMethod';
+import {
+    createDefaultPlatformApiFixtureMethod,
+    type TPlatformFixtureMethodKind,
+} from '@tests/helpers/createDefaultPlatformApiFixtureMethod';
 
 type TDeepPartialValue<T> =
     NonNullable<T> extends (...args: never[]) => unknown ? T : NonNullable<T> extends object ? TDeepPartial<NonNullable<T>> : T;
@@ -16,34 +16,80 @@ export type TDeepPartial<T> = {
 export type TPlatformApiFixtureOverrides = TDeepPartial<IPlatformApi>;
 
 interface ICreatePlatformApiFixtureOptions<TOverrides extends TPlatformApiFixtureOverrides = TPlatformApiFixtureOverrides> {
-    backend: TPlatformBackend;
+    backend?: 'electron' | 'browser';
     overrides?: TOverrides;
 }
 
-function setPath(root: Record<string, unknown>, path: readonly string[], value: unknown) {
-    let owner = root;
-    for (const segment of path.slice(0, -1)) {
-        const current = owner[segment];
-        if (isRecord(current)) {
-            owner = current;
-            continue;
-        }
-        const child: Record<string, unknown> = {};
-        owner[segment] = child;
-        owner = child;
+const CAPABILITY_NAMES = [
+    'documentPicker',
+    'documentOpen',
+    'documentWorkingCopy',
+    'documentFiles',
+    'documentPdf',
+    'documentRecentFiles',
+    'documentWindow',
+    'documentMenu',
+    'pageOps',
+    'imageExport',
+    'ocr',
+    'scanCleanup',
+    'search',
+    'djvu',
+    'settings',
+    'system',
+    'updates',
+    'windowTabs',
+    'shell',
+    'host',
+] as const satisfies ReadonlyArray<keyof IPlatformApi>;
+
+const SYNC_METHODS = new Set(['getPathForFile', 'getPathsForFiles', 'getSupport']);
+const VOID_METHODS = new Set(['rendererLog', 'notifyRendererReady']);
+const IGNORED_PROPS = new Set(['then', 'toJSON', '$$typeof']);
+
+function inferMethodKind(name: string): TPlatformFixtureMethodKind {
+    if (/^on[A-Z]/u.test(name)) {
+        return 'event';
     }
-    owner[path.at(-1)!] = value;
+    if (SYNC_METHODS.has(name)) {
+        return 'sync';
+    }
+    if (VOID_METHODS.has(name)) {
+        return 'void';
+    }
+    return 'async';
 }
 
-function readPath(root: unknown, path: readonly string[]) {
-    let value = root;
-    for (const segment of path) {
-        if (!isRecord(value)) {
-            return undefined;
+function createCapabilityProxy(prefix: string, seed: Record<string, unknown> = {}) {
+    const deleted = new Set<string>();
+    const ensureMethod = (target: Record<string, unknown>, prop: string | symbol) => {
+        if (typeof prop !== 'string' || prop in target || deleted.has(prop) || IGNORED_PROPS.has(prop) || prop.startsWith('__')) {
+            return;
         }
-        value = value[segment];
-    }
-    return value;
+        target[prop] = createDefaultPlatformApiFixtureMethod(`${prefix}.${prop}`, inferMethodKind(prop));
+    };
+    return new Proxy(seed, {
+        get(target, prop, receiver) {
+            ensureMethod(target, prop);
+            return Reflect.get(target, prop, receiver);
+        },
+        getOwnPropertyDescriptor(target, prop) {
+            ensureMethod(target, prop);
+            return Reflect.getOwnPropertyDescriptor(target, prop);
+        },
+        set(target, prop, value, receiver) {
+            if (typeof prop === 'string') {
+                deleted.delete(prop);
+            }
+            return Reflect.set(target, prop, value, receiver);
+        },
+        deleteProperty(target, prop) {
+            if (typeof prop === 'string') {
+                deleted.add(prop);
+            }
+            return Reflect.deleteProperty(target, prop);
+        },
+    });
 }
 
 function deepMerge(target: Record<string, unknown>, overrides: unknown) {
@@ -51,67 +97,33 @@ function deepMerge(target: Record<string, unknown>, overrides: unknown) {
         return target;
     }
     for (const [key, value] of Object.entries(overrides)) {
-        const current = target[key];
-        if (isRecord(current) && isRecord(value) && typeof current !== 'function' && typeof value !== 'function') {
-            deepMerge(current, value);
-            continue;
+        if (isRecord(value) && typeof value !== 'function') {
+            const current = target[key];
+            if (isRecord(current) && typeof current !== 'function') {
+                deepMerge(current, value);
+                continue;
+            }
         }
         target[key] = value;
     }
     return target;
 }
 
-// Members preload and the browser API add beside the feature specs.
-const PLATFORM_SUPPORT_METHODS: ReadonlyArray<[string, TPlatformMethodKind]> = [
-    ['documentFiles.beginDocxFileStream', 'async'],
-    ['documentFiles.writeDocxFileStreamChunk', 'async'],
-    ['documentFiles.commitDocxFileStream', 'async'],
-    ['documentFiles.cancelDocxFileStream', 'async'],
-    ['settings.getDebugLogs', 'async'],
-    ['settings.onDebugLog', 'event'],
-    ['settings.rendererLog', 'void'],
-    ['system.onShutdownSaveFlushRequest', 'event'],
-    ['updates.onMenuCheckForUpdates', 'event'],
-    ['windowTabs.notifyRendererReady', 'void'],
-];
-
 function createBasePlatformApiFixture() {
     const api: Record<string, unknown> = {};
-    const methods: readonly IPlatformMethodDescriptor[] = [
-        ...PLATFORM_API_DESCRIPTOR.methods,
-        ...PLATFORM_SUPPORT_METHODS.map(([path, kind]) => ({
-            path: path.split('.'),
-            kind,
-            required: { browser: true, electron: true },
-            browserLazy: 'forwarded' as const,
-        })),
-    ];
-    for (const descriptor of methods) {
-        setPath(api, descriptor.path, createDefaultPlatformApiFixtureMethod(descriptor));
+    for (const name of CAPABILITY_NAMES) {
+        api[name] =
+            name === 'documentRecentFiles'
+                ? createCapabilityProxy(name, { recentFiles: createCapabilityProxy(`${name}.recentFiles`) })
+                : createCapabilityProxy(name);
     }
     return api;
 }
 
-function assertPlatformApiFixture(
-    api: Record<string, unknown>,
-    backend: TPlatformBackend,
-): asserts api is Record<string, unknown> & IPlatformApi {
-    for (const descriptor of PLATFORM_API_DESCRIPTOR.methods) {
-        if (!descriptor.required[backend] || descriptor.optionalWhenImplemented) {
-            continue;
-        }
-        if (typeof readPath(api, descriptor.path) !== 'function') {
-            throw new TypeError(`Missing platform API fixture method ${descriptor.path.join('.')}`);
-        }
-    }
-}
-
 export function createPlatformApiFixture<TOverrides extends TPlatformApiFixtureOverrides = TPlatformApiFixtureOverrides>({
-    backend,
     overrides = {} as TOverrides,
-}: ICreatePlatformApiFixtureOptions<TOverrides>): IPlatformApi & TOverrides {
+}: ICreatePlatformApiFixtureOptions<TOverrides> = {}): IPlatformApi & TOverrides {
     const api = createBasePlatformApiFixture();
     deepMerge(api, overrides);
-    assertPlatformApiFixture(api, backend);
-    return api as IPlatformApi & TOverrides;
+    return api as unknown as IPlatformApi & TOverrides;
 }

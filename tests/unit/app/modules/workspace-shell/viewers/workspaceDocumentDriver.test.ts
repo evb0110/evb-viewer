@@ -79,7 +79,6 @@ describe('WorkspaceDocumentDriver', () => {
 
     it('uses the source filename when a PDF has a generic managed working copy', () => {
         const state = createDocumentSessionState({
-            isDesktopRuntime: ref(true),
             document: createWorkspaceDocumentController({ tabId: 'tab-1' }),
             admitPdfSource: (intent) => createPdfSourceJob(intent, {}),
         });

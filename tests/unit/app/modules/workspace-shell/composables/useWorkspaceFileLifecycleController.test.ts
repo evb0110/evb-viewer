@@ -52,7 +52,6 @@ vi.mock('@app/modules/workspace-shell/composables/usePdfFile', () => ({
         lastSaveMode: ref(null),
         error: state.pdfError,
         failurePresentation: state.pdfFailurePresentation,
-        isElectron: ref(true),
         pendingDjvu: state.pendingDjvu,
         publishPdfSource: vi.fn(),
         notifyPdfInitialVisualReady: vi.fn(),

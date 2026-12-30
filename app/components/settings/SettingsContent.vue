@@ -231,7 +231,6 @@ function setDisclosure(disclosure: TSettingsDisclosure, open: boolean) {
     openDisclosures.value = open ? [...openDisclosures.value, disclosure] : openDisclosures.value.filter((item) => item !== disclosure);
 }
 
-const { isDesktopRuntime } = useRuntimeEnvironment();
 const appVersion = resolveRendererAppVersion();
 const LOCALE_FLAGS = {
     en: 'i-circle-flags-gb',
@@ -368,9 +367,7 @@ watch(settingsLoadFailurePresentation, (presentation) => {
     }
 });
 const lifecycle = createDisposalFlag();
-const shortcutsDescription = computed(() =>
-    isDesktopRuntime.value ? t('settings.shortcutsDescription') : t('settings.browserShortcutsDescription'),
-);
+const shortcutsDescription = computed(() => t('settings.browserShortcutsDescription'));
 
 const localeItems = computed(() =>
     LOCALE_OPTION_DEFINITIONS.map((option) => ({

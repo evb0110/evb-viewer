@@ -59,7 +59,6 @@
                 @press-recent="pressRecentFile"
                 @open-recent="openRecentFile"
                 @remove-recent="removeRecentFile"
-                @reveal-recent="revealRecentFile"
                 @clear-recent="clearRecentFiles"
                 @retry-recent="retryRecentFiles"
             />
@@ -92,9 +91,6 @@ const DocumentWorkspace = defineAsyncComponent(() => import('@app/modules/worksp
 </script>
 
 <script setup lang="ts">
-import { captureFailureForPresentation } from '@app/utils/failureReporter';
-import { useFailureToast } from '@app/composables/useFailureToast';
-import { BrowserLogger } from '@app/utils/browserLogger';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import type { IRecentFile } from '@contracts/shared';
@@ -116,7 +112,7 @@ import type {
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import { useWorkspaceRestoreTracker } from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
 import { useRecentFiles } from '@app/composables/useRecentFiles';
-import { getDocumentPickerCapability, getDocumentWindowCapability } from '@app/utils/platformDocuments';
+import { getDocumentPickerCapability } from '@app/utils/platformDocuments';
 import { onDocumentPickerSelection } from '@app/utils/documentPickerSelection';
 import { getErrorMessage } from '@app/utils/error';
 import {
@@ -142,7 +138,6 @@ const emit = defineEmits<{
     'request-close-tab': [];
 }>();
 const { t, locale } = useTypedI18n();
-const { presentFailureToast } = useFailureToast();
 const workspaceRestoreTracker = useWorkspaceRestoreTracker();
 const {
     recentFiles,
@@ -410,23 +405,6 @@ function openInWorkspace(request: IWorkspaceOpenRequest, open: (workspace: IWork
     return documentSession
         .runOpen(request, () => withWorkspace((workspace) => (opened = open(workspace))).then(() => null))
         .finished.then(() => opened);
-}
-
-async function revealRecentFile(file: IRecentFile) {
-    try {
-        if (!(await getDocumentWindowCapability().showItemInFolder(file.originalPath))) {
-            throw new Error('File manager did not reveal the file');
-        }
-    } catch (error) {
-        BrowserLogger.warn('workspace', 'Recent-file reveal failed', error);
-        presentFailureToast({
-            ...captureFailureForPresentation({
-                code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
-                local: { source: 'workspace', message: 'Recent-file reveal failed', cause: error },
-            }),
-            title: t('errors.workspace.revealInFolderFailed'),
-        });
-    }
 }
 
 // A crash inside one tab's workspace is isolated to that tab: the tab offers a

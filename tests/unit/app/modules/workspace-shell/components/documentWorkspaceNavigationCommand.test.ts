@@ -141,14 +141,6 @@ vi.mock('@app/modules/scan-cleanup/public/workspace', () => ({
     }),
 }));
 
-vi.mock('@app/modules/scan-cleanup/public/sourceIdentity', () => ({
-    useScanCleanupSourceSha256: () => ({
-        sha256: shallowRef(null),
-        identity: { state: shallowRef('unavailable'), retry: () => {} },
-    }),
-    scanCleanupSourceIdentityKey: Symbol('scan-cleanup-source-identity'),
-}));
-
 vi.mock('@app/modules/workspace-shell/components/ScanCleanupWorkspaceLoading.vue', () => ({
     default: defineComponent({
         name: 'ScanCleanupWorkspaceLoadingStub',

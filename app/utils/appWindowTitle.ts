@@ -5,7 +5,6 @@ interface IResolveAppWindowTitleOptions {
     appTitle: string;
     webTitle: string;
     fileName?: string | null;
-    isBrowserRuntime: boolean;
 }
 
 const MAX_WINDOW_TITLE_FILE_NAME_LENGTH = 60;
@@ -48,11 +47,7 @@ export function resolveAppWindowTitle(options: IResolveAppWindowTitleOptions) {
     const fileName = truncateWindowTitleFileName(normalizeTitle(options.fileName));
 
     if (!fileName) {
-        return options.isBrowserRuntime ? webTitle : appTitle;
-    }
-
-    if (!options.isBrowserRuntime) {
-        return fileName;
+        return webTitle;
     }
 
     return formatBrowserPageTitle({

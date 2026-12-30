@@ -29,7 +29,6 @@
         :surface="toolbarSurface"
         :is-fullscreen="isFullscreen"
         :fullscreen-supported="fullscreenSupported"
-        @open-settings="emit('open-settings')"
         @open-search="emit('open-search')"
         @save="emit('save')"
         @save-as="emit('save-as')"
@@ -197,19 +196,15 @@ const emit = defineEmits<{
     'update:fitMode': [mode: TFitMode];
     'update:viewMode': [mode: TPdfViewMode];
     'update:equalizePageWidths': [value: boolean];
-    'open-settings': [];
     'open-search': [];
-    'open-scan-cleanup': [];
     save: [];
     'save-as': [];
     print: [];
-    'export-docx': [];
     'ocr-export-docx': [selectedLanguages: string[]];
     undo: [];
     redo: [];
     'navigate-back': [];
     'navigate-forward': [];
-    'toggle-text-review': [];
     'toggle-sidebar': [];
     'fit-width': [];
     'fit-height': [];
@@ -217,8 +212,6 @@ const emit = defineEmits<{
     'toggle-continuous-scroll': [];
     'enable-drag': [];
     'disable-drag': [];
-    'capture-region': [];
-    crop: [];
     'quick-note': [];
     'toggle-fullscreen': [];
     'go-to-page': [page: number];

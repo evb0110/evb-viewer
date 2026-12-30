@@ -839,7 +839,6 @@ jobs:
             esac
           else
             pnpm exec vitest run --project unit-core \
-              tests/unit/packages/appTempNamespace.test.ts \
               tests/unit/packages/documentStore.test.ts
           fi
 

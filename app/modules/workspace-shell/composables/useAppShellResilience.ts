@@ -11,7 +11,6 @@ import { useBrowserWorkspaceRecovery } from '@app/modules/workspace-shell/checkp
 interface IAppShellResilienceOptions {
     documentSessionsByTabId: Ref<Record<string, IWorkspaceDocumentController>>;
     editorPanesManager: ReturnType<typeof useEditorPanesManager>;
-    enabled: Ref<boolean>;
 }
 
 // The renderer's shutdown flush shares a 2.5 s budget with the other save-flush
@@ -22,12 +21,13 @@ export const useAppShellResilience = (options: IAppShellResilienceOptions, isSta
     const crashCheckpoint = useWorkspaceCrashCheckpoint({
         ...options.editorPanesManager,
         ...options,
+        enabled: ref(false),
         isStartupOpenClaimPending,
     });
     useBrowserWorkspaceRecovery({
         ...options.editorPanesManager,
         ...options,
-        enabled: computed(() => !options.enabled.value && !isStartupOpenClaimPending.value),
+        enabled: computed(() => !isStartupOpenClaimPending.value),
     });
     // A termination signal can arrive while a document's drafts commit or inside
     // the layout's debounce window. Finish both before the process exits. A user

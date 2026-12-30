@@ -1,13 +1,9 @@
 import type { Ref } from 'vue';
 import type { TDocumentRef } from '@contracts/documentRef';
-import type { IDocumentRevisionInfo, TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { IResolvedSearchMatchOptions, ISearchMatchOptions } from '@contracts/search';
 import type { TPdfSidebarTab } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 import { reconcileDocumentSidebarTab } from '@app/modules/document-viewer/public/sidebar';
-import { BrowserLogger } from '@app/utils/browserLogger';
-import { getPerformanceProfile } from '@app/utils/performanceProfile';
-import { getSearchCapability } from '@app/utils/getSearchCapability';
-import { isDesktopPlatformActive } from '@app/utils/platform';
 
 /**
  * The rendered sidebar's tabs. While they are not ready, shared callers keep
@@ -23,22 +19,13 @@ export interface IPageSearchSidebarTabs {
     availableTabs: Readonly<Ref<readonly TPdfSidebarTab[]>>;
 }
 
-interface IWarmIndexTarget {
-    path: TDocumentRef;
-    revision: TDocumentRevisionToken;
-}
-
-type TPageSearchRevisionInfo = Pick<IDocumentRevisionInfo, 'documentRef' | 'token'>;
-
 interface IPageSearchDeps {
     sidebarTabs: IPageSearchSidebarTabs;
-    isPdfDocument: Readonly<Ref<boolean>>;
     showSidebar: Ref<boolean>;
     sidebarTab: Ref<TPdfSidebarTab>;
     dragMode: Ref<boolean>;
     workingCopyPath: Ref<TDocumentRef | null>;
     documentRevisionToken: Ref<TDocumentRevisionToken | null>;
-    documentRevisionInfo: Readonly<Ref<TPageSearchRevisionInfo | null>>;
     totalPages: Ref<number>;
     searchQuery: Ref<string>;
     searchOptions: Ref<IResolvedSearchMatchOptions>;
@@ -57,13 +44,11 @@ interface IPageSearchDeps {
 export const usePageSearch = (deps: IPageSearchDeps) => {
     const {
         sidebarTabs,
-        isPdfDocument,
         showSidebar,
         sidebarTab,
         dragMode,
         workingCopyPath,
         documentRevisionToken,
-        documentRevisionInfo,
         totalPages,
         searchQuery,
         searchOptions,
@@ -74,66 +59,9 @@ export const usePageSearch = (deps: IPageSearchDeps) => {
     } = deps;
 
     const searchFocusRequest = ref(0);
-    let lastWarmedTarget: IWarmIndexTarget | null = null;
 
     function canOpenSearchTab() {
         return !sidebarTabs.ready.value || sidebarTabs.availableTabs.value.includes('search');
-    }
-
-    function logWarmIndexFailure(
-        path: TDocumentRef,
-        pageCount: number | undefined,
-        documentRevision: TDocumentRevisionToken | null,
-        error: unknown,
-    ) {
-        BrowserLogger.debug('pdf-search', 'Failed to prewarm search index', {
-            path,
-            pageCount,
-            documentRevision,
-            error,
-        });
-    }
-
-    function warmPdfSearchIndexIfEligible() {
-        // On low-tier hosts, skip speculative Search-sidebar index warmup so
-        // foreground renders and explicit queries (including in other tabs on
-        // 2-core CPUs) never contend with an unrequested full-document extract.
-        if (
-            !isDesktopPlatformActive() ||
-            getPerformanceProfile().tier === 'low' ||
-            !isPdfDocument.value ||
-            !showSidebar.value ||
-            sidebarTab.value !== 'search' ||
-            !canOpenSearchTab()
-        ) {
-            return;
-        }
-        const path = workingCopyPath.value;
-        if (!path) {
-            return;
-        }
-        const revisionInfo = documentRevisionInfo.value;
-        if (!revisionInfo || revisionInfo.documentRef !== path) {
-            return;
-        }
-        const revision = revisionInfo.token;
-        if (lastWarmedTarget && lastWarmedTarget.path === path && lastWarmedTarget.revision === revision) {
-            return;
-        }
-        lastWarmedTarget = { path, revision };
-
-        const pageCount = totalPages.value > 0 ? totalPages.value : undefined;
-        const warmOptions = {
-            ...(pageCount === undefined ? {} : { pageCount }),
-            documentRevision: revision,
-        };
-        try {
-            void Promise.resolve(getSearchCapability().warmIndex(path, warmOptions)).catch((error: unknown) => {
-                logWarmIndexFailure(path, pageCount, revision, error);
-            });
-        } catch (error: unknown) {
-            logWarmIndexFailure(path, pageCount, revision, error);
-        }
     }
 
     function openSearch(options?: IPageSearchOptions) {
@@ -145,7 +73,6 @@ export const usePageSearch = (deps: IPageSearchDeps) => {
             sidebarTab.value = 'search';
         }
         searchFocusRequest.value += 1;
-        warmPdfSearchIndexIfEligible();
     }
 
     function openAnnotations() {
@@ -176,23 +103,6 @@ export const usePageSearch = (deps: IPageSearchDeps) => {
     }
 
     watch(workingCopyPath, clearSearch);
-
-    watch(
-        [showSidebar, sidebarTab, sidebarTabs.ready, sidebarTabs.availableTabs, isPdfDocument, workingCopyPath, documentRevisionInfo],
-        ([, , , , , nextPath, nextRevisionInfo]) => {
-            if (
-                lastWarmedTarget &&
-                (lastWarmedTarget.path !== nextPath ||
-                    nextRevisionInfo === null ||
-                    nextRevisionInfo.documentRef !== nextPath ||
-                    lastWarmedTarget.revision !== nextRevisionInfo.token)
-            ) {
-                lastWarmedTarget = null;
-            }
-            warmPdfSearchIndexIfEligible();
-        },
-        { immediate: true },
-    );
 
     async function handleSearch(options?: IPageSearchOptions) {
         if (workingCopyPath.value) {
