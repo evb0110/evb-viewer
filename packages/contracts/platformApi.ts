@@ -64,7 +64,6 @@ export type * from '@contracts/geometry';
 export type * from '@contracts/pageNumbers';
 export type * from '@contracts/pdfPageLabels';
 export type * from '@contracts/annotations';
-export type * from '@contracts/agent';
 export type * from '@contracts/electronApiCommon';
 export type * from '@contracts/electronApiDocuments';
 export type * from '@contracts/electronApiDjvu';

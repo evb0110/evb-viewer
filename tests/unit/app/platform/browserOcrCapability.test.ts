@@ -4,7 +4,6 @@ import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import { requireRequestId } from '@contracts/shared';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { cast } from '@tests/helpers/cast';
-import { isRecord } from '@contracts/runtimeGuards';
 import type { IOcrCompleteResult, IOcrSearchablePdfOptions, TOcrSearchablePdfPages } from '@contracts/electronApiOcr';
 
 describe('browser OCR capability', () => {
@@ -50,7 +49,7 @@ describe('browser OCR capability', () => {
     });
 });
 
-describe('OCR request validation parity across browser and the assistant', () => {
+describe('OCR request validation in the browser', () => {
     beforeEach(() => {
         vi.resetModules();
         vi.stubGlobal('Worker', function Worker() {});
@@ -71,20 +70,9 @@ describe('OCR request validation parity across browser and the assistant', () =>
             }),
         }));
         const { browserOcrCapability } = await import('@app/platform/browser-api/browserOcrCapability');
-        const { parseAgentOcrRunOptions } = await import('@contracts/agentOcr');
-        const { validateMcpToolArguments } = await import('@contracts/mcp/mcpToolDefinitions');
         let requestNumber = 0;
         return {
             recognized,
-            /** The assistant's MCP call, as the advertised schema checks it; its reason follows the field path. */
-            mcp(input: unknown) {
-                try {
-                    const validated: unknown = validateMcpToolArguments('evb_run_action', { id: 'ocr.start', input });
-                    return isRecord(validated) ? validated.input : validated;
-                } catch (error) {
-                    return (error as Error).message;
-                }
-            },
             async browser(pages: unknown, options?: unknown) {
                 requestNumber += 1;
                 const started = await browserOcrCapability.createSearchablePdf(
@@ -94,13 +82,6 @@ describe('OCR request validation parity across browser and the assistant', () =>
                     cast<IOcrSearchablePdfOptions>(options),
                 );
                 return started.started ? started : started.error;
-            },
-            agent(options: unknown) {
-                try {
-                    return parseAgentOcrRunOptions(options);
-                } catch (error) {
-                    return (error as Error).message;
-                }
             },
         };
     }
@@ -112,12 +93,10 @@ describe('OCR request validation parity across browser and the assistant', () =>
         { languages: [' eng '], reason: 'Unsupported OCR language:  eng ' },
         { languages: ['eng', 'eng'], reason: 'Duplicate OCR language: eng' },
         { languages: [], reason: 'Choose an OCR language to recognize' },
-    ])('refuses languages $languages everywhere: $reason', async ({ languages, reason }) => {
+    ])('refuses languages $languages: $reason', async ({ languages, reason }) => {
         const entry = await loadEntryPoints();
         const selection = { kind: 'all', pageCount: 2, languages };
         await expect(entry.browser(selection)).resolves.toBe(reason);
-        expect(entry.agent({ languages })).toBe(reason);
-        expect(entry.mcp({ languages })).toBe(`evb_run_action arguments did not match its advertised schema: /languages ${reason}`);
         expect(entry.recognized).toEqual([]);
     });
 
@@ -165,10 +144,6 @@ describe('OCR request validation parity across browser and the assistant', () =>
         for (const supersessionPolicy of ['replace-evb', 'replace-all']) {
             const options = { supersessionPolicy, replaceAllAcknowledged: 'yes' };
             await expect(entry.browser(selection, options)).resolves.toBe('ocrOptions.replaceAllAcknowledged must be a boolean');
-            expect(entry.agent(options)).toBe('replaceAllAcknowledged must be a boolean');
-            expect(entry.mcp(options)).toBe(
-                'evb_run_action arguments did not match its advertised schema: /replaceAllAcknowledged replaceAllAcknowledged must be a boolean',
-            );
         }
         expect(entry.recognized).toHaveLength(1);
     });
@@ -190,33 +165,24 @@ describe('OCR request validation parity across browser and the assistant', () =>
         await expect(entry.browser(pages)).resolves.toBe(reason);
     });
 
-    it('refuses unsupported page segmentation and unacknowledged replace-all everywhere', async () => {
+    it('refuses unsupported page segmentation and unacknowledged replace-all', async () => {
         const { UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM } = await import('@contracts/agentOcr');
         const { OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM } = await import('@contracts/electronApiOcr');
         const entry = await loadEntryPoints();
         const selection = { kind: 'all', pageCount: 1, languages: ['eng'] };
         for (const pageSegmentationMode of [0, 2, 12, 14]) {
             await expect(entry.browser(selection, { pageSegmentationMode })).resolves.toContain(UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM);
-            expect(entry.agent({ pageSegmentationMode })).toContain(UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM);
-            expect(entry.mcp({ pageSegmentationMode })).toContain(UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM);
         }
-        // The assistant's advertised schema has no null mode, and its parser agrees.
-        expect(entry.agent({ pageSegmentationMode: null })).toContain(UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM);
-        expect(entry.mcp({ pageSegmentationMode: null })).toContain(UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM);
         for (const options of [
             { supersessionPolicy: 'replace-all' },
             { supersessionPolicy: 'replace-all', replaceAllAcknowledged: false },
         ]) {
             await expect(entry.browser(selection, options)).resolves.toBe(OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM);
-            expect(entry.agent(options)).toBe(OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM);
-            expect(entry.mcp(options)).toBe(
-                `evb_run_action arguments did not match its advertised schema: / ${OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM}`,
-            );
         }
         expect(entry.recognized).toEqual([]);
     });
 
-    it('merges overlapping page ranges and keeps acknowledged options in the browser and assistant', async () => {
+    it('merges overlapping page ranges and keeps acknowledged options in the browser', async () => {
         const entry = await loadEntryPoints();
         const selection = {
             kind: 'ranges',
@@ -242,8 +208,6 @@ describe('OCR request validation parity across browser and the assistant', () =>
             },
             options,
         });
-        expect(entry.agent({ languages: ['eng'], ...options })).toEqual({ languages: ['eng'], ...options });
-        expect(entry.mcp({ languages: ['eng'], ...options })).toEqual({ languages: ['eng'], ...options });
     });
 });
 

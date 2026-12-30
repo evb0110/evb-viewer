@@ -4,7 +4,6 @@ import type { IDiagnosticsRendererCapability } from '@contracts/diagnostics/diag
 import type { IHostEnvironmentSnapshot } from '@contracts/hostPlatformFeature';
 import type { TUiScalePreference } from '@contracts/shared';
 
-export type * from '@contracts/agent';
 export type * from '@contracts/pdfConformance';
 export type * from '@contracts/documentRevision';
 export type * from '@contracts/electronApiCommon';
