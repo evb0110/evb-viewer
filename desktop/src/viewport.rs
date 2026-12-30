@@ -4835,7 +4835,7 @@ impl Viewer {
             let (next, back) = turns(self.page);
             let second = next.and_then(|page| turns(page).0);
             let targets = if self.scroll_dir.1 == 0 {
-                [next, back.or(second)]
+                [next, back]
             } else {
                 [next, second.or(back)]
             };
@@ -4903,7 +4903,7 @@ impl Viewer {
         // A page command lands on the start of the next row, even when
         // most of this page lies between the two views. A wheel clears the
         // landing and goes back to reading the adjoining strips first.
-        if self.jump_landing == Some(self.page) && !active_motion {
+        if self.jump_landing == Some(self.page) && self.scroll_dir.1 != 0 && !active_motion {
             let mut page = self.page;
             for step in 0..self.ledger.policy().read_ahead_views() {
                 let Some(target) = turns(page).0 else {
@@ -5182,7 +5182,7 @@ impl Viewer {
         }
         // After a turn, read the coming sharp view before drawing the
         // optional underlay. During scrolling the underlay still comes first.
-        let turning = !self.continuous || self.jump_landing.is_some();
+        let turning = self.scroll_dir.1 != 0 && (!self.continuous || self.jump_landing.is_some());
         if failed.is_none()
             && asks.speculative
             && !started_text
@@ -13879,6 +13879,7 @@ mod tests {
                 viewer.zoom = Zoom::Manual(1.);
                 let area = Bounds::new(point(px(0.), px(0.)), size(px(440.), px(450.)));
                 viewer.jump(1);
+                viewer.turn(true);
                 viewer.prepare(area, 1., false, cx);
                 deliver_tiles(viewer, &mut 100);
                 let doc = viewer.document.as_mut().unwrap();
@@ -13891,12 +13892,12 @@ mod tests {
                 let (key, id) = tiles_of(viewer)
                     .in_flight_entries()
                     .into_iter()
-                    .find(|(key, _)| key.page == 3)
+                    .find(|(key, _)| key.page == 4)
                     .expect("both following pages fit in the two read-ahead slots");
                 for _ in 0..2 {
                     viewer.turn(true);
                     viewer.prepare(area, 1., false, cx);
-                    assert!(reader.queued_tiles().contains(&(3, false)));
+                    assert!(reader.queued_tiles().contains(&(4, false)));
                 }
                 let doc = viewer.document.as_mut().unwrap();
                 assert_eq!(
