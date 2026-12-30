@@ -73,9 +73,6 @@
                 :settings="settings"
                 :locale-items="localeItems"
                 :selected-flag-icon="selectedFlagIcon"
-                :show-title-bar-setting="isDesktopRuntime"
-                @update:system-title-bar="updateSettingSafely('systemTitleBar', $event)"
-                :show-windows-scale-help="isDesktopRuntime && hostSnapshot.platform === 'win32'"
                 @update:author-name="updateSettingSafely('authorName', $event)"
                 @update:theme="applyTheme"
                 @update:locale="applyLocale"
@@ -145,9 +142,7 @@
         >
             <SettingsPrivacyPanel
                 :settings="settings"
-                :show-usage-count="isDesktopRuntime"
                 @update:client-diagnostics-preference="applyClientDiagnosticsPreference"
-                @update:usage-count-enabled="updateSettingSafely('usageCountEnabled', $event)"
             />
         </section>
 
@@ -208,7 +203,6 @@ import type { TPerformanceMode } from '@contracts/hostResourceProfile';
 import { ANNOTATION_COLOR_SWATCHES } from '@app/constants/pdfColors';
 import type { IFailurePresentation } from '@app/composables/useFailureToast';
 import { useFailureToast } from '@app/composables/useFailureToast';
-import { useUiScale } from '@app/composables/useUiScale';
 import { LOCALE_DEFINITIONS } from '@i18n-core';
 import { createDisposalFlag } from '@app/utils/createDisposalFlag';
 import SettingsGeneralPanel from '@app/components/settings/SettingsGeneralPanel.vue';
@@ -238,7 +232,6 @@ function setDisclosure(disclosure: TSettingsDisclosure, open: boolean) {
 }
 
 const { isDesktopRuntime } = useRuntimeEnvironment();
-const { hostSnapshot } = useUiScale();
 const appVersion = resolveRendererAppVersion();
 const LOCALE_FLAGS = {
     en: 'i-circle-flags-gb',
@@ -443,7 +436,6 @@ const matches = computed(() => {
             t('settings.themeLight'),
             t('settings.themeDark'),
             t('settings.language'),
-            ...(isDesktopRuntime.value ? [t('settings.systemTitleBar')] : []),
             t('settings.uiScale'),
             t('settings.uiScaleAuto'),
             t('settings.uiScaleCompact'),
@@ -486,12 +478,7 @@ const matches = computed(() => {
             t('settings.performanceDescription'),
             t('settings.performanceModeDescription'),
         ),
-        privacy: includes(
-            t('settings.privacy'),
-            t('settings.clientDiagnostics'),
-            t('settings.clientDiagnosticsDescription'),
-            isDesktopRuntime.value ? t('settings.usageCount') : '',
-        ),
+        privacy: includes(t('settings.privacy'), t('settings.clientDiagnostics'), t('settings.clientDiagnosticsDescription')),
         shortcuts: includes(
             t('settings.shortcuts'),
             shortcutsDescription.value,

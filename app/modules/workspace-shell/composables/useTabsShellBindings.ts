@@ -2,11 +2,10 @@ import type { Ref } from 'vue';
 import type { TPaneDirection } from '@contracts/editorPanes';
 import { isMacClientPlatform } from '@app/utils/clientPlatform';
 import { useEventListener } from '@vueuse/core';
-import type { TDocumentRef } from '@contracts/documentRef';
 import type { IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
 import type { IEvbTestCommandResult, IEvbTestApi, IEvbTestWorkspaceDebugState } from '@app/types/evbTestApi';
 import type { IWorkspaceAutomationStateSnapshot, IWorkspaceExpose, IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
-import { isBrowserPlatformActive, requestBrowserPdfOpenEnginePrewarm, shouldPreferDesktopPlatform } from '@app/utils/platform';
+import { isBrowserPlatformActive, requestBrowserPdfOpenEnginePrewarm } from '@app/utils/platform';
 import { scheduleIdleWork, type TCancelIdleWork } from '@app/utils/scheduleIdleWork';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { useFatalRuntimeError } from '@app/composables/useFatalRuntimeError';
@@ -27,13 +26,6 @@ import type { ITab } from '@app/types/tabs';
 import { preserveBrowserExtensionLaunchForRecovery } from '@app/platform/browserExtensionLaunch';
 import { restoreWorkspaceCheckpoint } from '@app/modules/workspace-shell/checkpoint/restoreWorkspaceCheckpoint';
 import type { TWorkspaceDocumentSessions } from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
-import {
-    getWorkspaceViewerChunkTargetsForPaths,
-    scheduleDesktopViewerWarmup,
-    warmupDesktopViewerChunkForPaths,
-    type IDesktopViewerWarmupHandle,
-} from '@app/modules/workspace-shell/viewers/warmupDesktopViewerChunks';
-import { resolveStartupWorkProfile } from '@app/utils/startupWorkProfile';
 import { registerDirectOpenAutomationDelegate } from '@app/modules/workspace-shell/automation/directOpenAutomationDispatcher';
 import {
     getAutomationEvents,
@@ -73,7 +65,6 @@ interface IUseTabsShellBindingsOptions extends ITabsMenuBindingDeps {
     isStartupOpenClaimPending: Ref<boolean>;
     activateTab: (tabId: string) => void;
     isTabShown?: (tabId: string) => boolean;
-    beginOpenPathsInAppropriateTab: (paths: TDocumentRef[]) => Promise<TDocumentRef[]>;
     restoreWorkspaceCheckpointGraph: Parameters<typeof restoreWorkspaceCheckpoint>[1]['restoreGraph'];
     documentSessions: TWorkspaceDocumentSessions;
     /** Whether the active pane can split in this direction now, as desktop's menu item is enabled. */
@@ -81,7 +72,6 @@ interface IUseTabsShellBindingsOptions extends ITabsMenuBindingDeps {
 }
 
 export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
-    const route = useRoute();
     const { t } = useTypedI18n();
     const { setFatalRuntimeError } = useFatalRuntimeError();
     const { presentFailureToast, presentNoticeToast } = useFailureToast();
@@ -99,14 +89,12 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         handleFallbackToolbarOpenFile,
         openPathInAppropriateTab,
         openPathsInAppropriateTab,
-        beginOpenPathsInAppropriateTab,
         restoreWorkspaceCheckpointGraph,
         documentSessions,
         clearRecentFiles,
         loadRecentFiles,
         checkForUpdates,
         openNewPane,
-        handleWindowTabsAction,
         toggleMaximizedPane,
         togglePenTabletMode,
         openNewWhiteboard,
@@ -437,28 +425,15 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         { capture: true },
     );
     const lifecycle: { isDisposed: boolean } = { isDisposed: false };
-    let desktopViewerWarmupHandle: IDesktopViewerWarmupHandle | null = null;
     let cancelBrowserEngineWarmup: TCancelIdleWork | null = null;
 
-    // The interactive workspace owns startup warmup: desktop parses its viewer
-    // chunks, the browser fetches the PDF open engines. Informational routes
-    // mount no workspace, so they download neither.
+    // The interactive workspace owns startup warmup: the browser fetches the
+    // PDF open engines. Informational routes mount no workspace, so they
+    // download neither.
     function notifyRendererReadyAndScheduleViewerWarmup() {
         traceRendererStartup('tabs shell dispatching app:rendererReady');
         getWindowTabsCapability().notifyRendererReady({ phase: 'shell-interactive' });
-        const isDesktopRuntime = shouldPreferDesktopPlatform(route.path);
-        if (!isDesktopRuntime) {
-            cancelBrowserEngineWarmup = scheduleIdleWork(requestBrowserPdfOpenEnginePrewarm, { timeoutMs: 2_000 });
-            return;
-        }
-        const profile = resolveStartupWorkProfile();
-        desktopViewerWarmupHandle = scheduleDesktopViewerWarmup({
-            isDesktopRuntime,
-            strategy: profile.desktopViewerWarmupStrategy,
-        });
-        void desktopViewerWarmupHandle?.completion.catch((error) =>
-            BrowserLogger.warn('tabs-shell', 'Background viewer warmup failed', error),
-        );
+        cancelBrowserEngineWarmup = scheduleIdleWork(requestBrowserPdfOpenEnginePrewarm, { timeoutMs: 2_000 });
     }
 
     // A document whose restore ended the renderer comes back closed. The user
@@ -609,7 +584,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                     loadRecentFiles,
                     checkForUpdates,
                     openNewPane,
-                    handleWindowTabsAction,
                     toggleMaximizedPane,
                     togglePenTabletMode,
                     openNewWhiteboard,
@@ -624,44 +598,9 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                 return;
             }
 
-            const startupExternalPaths = await windowTabsCapability.claimPendingExternalOpenPaths();
-            if (lifecycle.isDisposed.valueOf()) {
-                return;
-            }
-            dispatchStartupOpenClaimed(startupExternalPaths.length);
-            // Opening a claimed file can wait on the reader, for a password for
-            // instance; that is not startup, so the window reports ready first.
-            const startupOpen = (async () => {
-                if (startupExternalPaths.length === 0) {
-                    return;
-                }
-                // Keep early window reveal above while preventing queued launch
-                // PDFs from overlapping a constrained background checkpoint restore.
-                await checkpointRestore.completion;
-                if (lifecycle.isDisposed.valueOf()) {
-                    return;
-                }
-                traceRendererStartup('tabs shell claimed startup external paths', { pathCount: startupExternalPaths.length });
-                const targets = getWorkspaceViewerChunkTargetsForPaths(startupExternalPaths);
-                const matchingWarmupTraceData = {
-                    pathCount: startupExternalPaths.length,
-                    targets,
-                };
-                traceRendererStartup('startup matching viewer warmup started', matchingWarmupTraceData);
-                try {
-                    await warmupDesktopViewerChunkForPaths({
-                        isDesktopRuntime: shouldPreferDesktopPlatform(route.path),
-                        paths: startupExternalPaths,
-                    });
-                } catch (error) {
-                    BrowserLogger.warn('tabs-shell', 'Matching viewer warmup failed; opening without prefetch', error);
-                }
-                traceRendererStartup('startup matching viewer warmup settled', matchingWarmupTraceData);
-                const failedPaths = await beginOpenPathsInAppropriateTab(startupExternalPaths);
-                await windowTabsCapability.acknowledgePendingExternalOpenPaths(failedPaths);
-            })();
+            dispatchStartupOpenClaimed(0);
             notifyRendererReadyAndScheduleViewerWarmup();
-            await Promise.all([startupOpen, checkpointRestore.completion]);
+            await checkpointRestore.completion;
             if (lifecycle.isDisposed.valueOf()) {
                 return;
             }
@@ -691,8 +630,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
 
     onUnmounted(() => {
         lifecycle.isDisposed = true;
-        desktopViewerWarmupHandle?.cancel();
-        desktopViewerWarmupHandle = null;
         cancelBrowserEngineWarmup?.();
         cancelBrowserEngineWarmup = null;
         cleanupDirectOpenDelegate?.();

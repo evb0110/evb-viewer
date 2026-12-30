@@ -1,7 +1,4 @@
-import type { IHostBugReportWriteResult } from '@contracts/hostPlatformFeature';
-import { resolveRendererAppVersion } from '@app/utils/appVersion';
 import { BrowserLogger } from '@app/utils/browserLogger';
-import { captureViewerBugReport } from '@app/modules/viewer-invariants/captureViewerBugReport';
 import { checkViewerInvariants, resetViewerInvariantMemory } from '@app/modules/viewer-invariants/checkViewerInvariants';
 import { disposeViewerActionLog, installViewerActionLog, readViewerUserActions } from '@app/modules/viewer-invariants/viewerActionLog';
 import { disposeViewerDiagnosticLog } from '@app/modules/viewer-invariants/viewerDiagnosticLog';
@@ -21,7 +18,6 @@ import type {
 const CHECK_THROTTLE_MS = 1_000;
 const MAX_RETAINED_VIOLATIONS = 40;
 const SETTLE_POLL_TIMEOUT_MS = 4_000;
-const BUG_REPORT_SHORTCUT_CODE = 'KeyB';
 
 export interface IViewerInvariantCheckNowOptions extends IViewerInvariantOptions {
     /** When false, evaluates without buffering violations or updating throttle state. Default true. */
@@ -29,7 +25,6 @@ export interface IViewerInvariantCheckNowOptions extends IViewerInvariantOptions
 }
 
 export interface IViewerInvariantMonitorHandle {
-    captureBugReport: () => Promise<void>;
     checkNow: (options?: IViewerInvariantCheckNowOptions) => IViewerInvariantReport;
     dispose: () => void;
     readUnresolved: () => readonly IViewerInvariantUnresolved[];
@@ -38,28 +33,11 @@ export interface IViewerInvariantMonitorHandle {
     waitForSettled: (options?: Omit<IViewerSettleOptions, 'signal'>) => Promise<IViewerSettleOutcome>;
 }
 
-/** Shows the confirmation for a written bundle. */
-export interface IViewerInvariantMonitorOptions {
-    announceBugReport?: (result: IHostBugReportWriteResult) => void;
-    appVersion?: string;
-}
-
 interface IViewerInvariantWindow extends Window {
     __evbViewerInvariants?: IViewerInvariantMonitorHandle;
 }
 
 let installed: IViewerInvariantMonitorHandle | null = null;
-
-function isBugReportShortcut(event: KeyboardEvent) {
-    return (
-        !event.isComposing &&
-        !event.repeat &&
-        event.code === BUG_REPORT_SHORTCUT_CODE &&
-        event.altKey &&
-        event.metaKey !== event.ctrlKey &&
-        !event.shiftKey
-    );
-}
 
 /**
  * Watches ordinary development use: on every settled state it runs the
@@ -67,7 +45,7 @@ function isBugReportShortcut(event: KeyboardEvent) {
  * what broke, and logs one structured warning per violation. Nothing intrusive
  * appears on screen.
  */
-export function installViewerInvariantMonitor(options: IViewerInvariantMonitorOptions = {}): IViewerInvariantMonitorHandle {
+export function installViewerInvariantMonitor(): IViewerInvariantMonitorHandle {
     if (installed) {
         return installed;
     }
@@ -142,27 +120,10 @@ export function installViewerInvariantMonitor(options: IViewerInvariantMonitorOp
         }
     }
 
-    async function captureBugReport() {
-        try {
-            const result = await captureViewerBugReport(resolveRendererAppVersion(options.appVersion));
-            options.announceBugReport?.(result);
-        } catch (error) {
-            BrowserLogger.warn('viewer-invariants', 'Bug report capture failed', { error });
-        }
-    }
-
     const handleSettleTrigger = () => {
         void checkWhenSettled();
     };
-    const handleKeydown = (event: KeyboardEvent) => {
-        if (!isBugReportShortcut(event)) {
-            return;
-        }
-        event.preventDefault();
-        void captureBugReport();
-    };
 
-    window.addEventListener('keydown', handleKeydown, { capture: true });
     for (const type of ['pointerup', 'keyup', 'wheel'] as const) {
         window.addEventListener(type, handleSettleTrigger, {
             capture: true,
@@ -172,13 +133,11 @@ export function installViewerInvariantMonitor(options: IViewerInvariantMonitorOp
     window.addEventListener('resize', handleSettleTrigger, { passive: true });
 
     const handle: IViewerInvariantMonitorHandle = {
-        captureBugReport,
         checkNow,
         dispose: () => {
             activeCheckAbort?.abort();
             activeCheckAbort = null;
             lifetime.abort();
-            window.removeEventListener('keydown', handleKeydown, { capture: true });
             for (const type of ['pointerup', 'keyup', 'wheel'] as const) {
                 window.removeEventListener(type, handleSettleTrigger, { capture: true });
             }

@@ -638,7 +638,6 @@ describe('Android document handoffs that cannot finish', () => {
                 loadRecentFiles: vi.fn(),
                 checkForUpdates: vi.fn(),
                 openNewPane: vi.fn(),
-                handleWindowTabsAction: vi.fn(),
                 toggleMaximizedPane: vi.fn(),
                 togglePenTabletMode: vi.fn(),
                 openNewWhiteboard: vi.fn(),

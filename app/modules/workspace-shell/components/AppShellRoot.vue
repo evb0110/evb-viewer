@@ -3,7 +3,6 @@
         class="app-shell-root"
         :class="{ 'is-zen-mode': isFullscreen }"
     >
-        <WindowMenuButton v-if="mounted && integratedTitleBar && hostSnapshot.platform !== 'darwin' && !isFullscreen" />
         <!-- Keep the menu mount stable across document and pane changes. A
              wide browser window shares its file row with the tab strip. -->
         <div
@@ -220,7 +219,6 @@
         />
         <DirtyTabCloseDialog
             :open="dirtyTabCloseDialogOpen"
-            :mode="dirtyTabCloseDialogMode"
             :target-name="dirtyTabCloseTargetName"
             @update:open="handleDirtyTabCloseDialogOpenUpdate"
             @discard="resolveDirtyTabCloseDialog('discard')"
@@ -273,7 +271,6 @@ import { provideManagedLibrary } from '@app/composables/useManagedLibrary';
 import { provideBackStack } from '@app/composables/androidBackStack';
 import { rememberReadingView } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import { useElementSize, useEventListener, useMediaQuery, useMounted } from '@vueuse/core';
-import WindowMenuButton from './WindowMenuButton.vue';
 import { useUiScale } from '@app/composables/useUiScale';
 import { guardAsync } from '@app/utils/asyncGuard';
 import { createDisposalFlag } from '@app/utils/createDisposalFlag';
@@ -301,7 +298,6 @@ import { useAppShellUpdatesDialog } from '@app/modules/workspace-shell/composabl
 import { useAppShellWorkspaceRouting } from '@app/modules/workspace-shell/composables/useAppShellWorkspaceRouting';
 import { useExternalFileDrop } from '@app/modules/workspace-shell/composables/useExternalFileDrop';
 import { useDirtyTabCloseDialog } from '@app/modules/workspace-shell/composables/useDirtyTabCloseDialog';
-import { useNativeWindowCloseHandshake } from '@app/modules/workspace-shell/composables/useNativeWindowCloseHandshake';
 import { useShellWorkspaceToolbar } from '@app/modules/workspace-shell/composables/useShellWorkspaceToolbar';
 import { useMenuSync } from '@app/modules/workspace-shell/composables/useMenuSync';
 import { useWorkspaceShellState } from '@app/modules/workspace-shell/composables/useWorkspaceShellState';
@@ -319,18 +315,14 @@ import { installAppShellE2EHooks } from '@app/modules/workspace-shell/automation
 import { isAutomationSession } from '@app/utils/isAutomationSession';
 import { hasNoShortcutModifiers } from '@app/utils/shortcutKey';
 import { useAppShellResilience } from '@app/modules/workspace-shell/composables/useAppShellResilience';
-import { useWorkspaceMemoryPressureMonitor } from '@app/modules/workspace-shell/composables/useWorkspaceMemoryPressureMonitor';
+import { resolveWorkspaceMemoryBudget, workspaceSurfaceBudgetController } from '@app/modules/document-viewer/public/memoryBudget';
+import { resolvePerformanceProfile } from '@app/utils/performanceProfile';
 import { useUnencryptedSaveNotice } from '@app/modules/workspace-shell/composables/useUnencryptedSaveNotice';
 import { useAppShellToolPages } from '@app/modules/workspace-shell/composables/useAppShellToolPages';
-import { useWindowTabTransfers } from '@app/modules/workspace-shell/composables/useWindowTabTransfers';
 import { useBrowserInstallHint } from '@app/modules/workspace-shell/composables/useBrowserInstallHint';
 import { useBrowserDirtyUnloadGuard } from '@app/modules/workspace-shell/composables/useShutdownSaveFlushReporting';
 import { useDirectOpenAutomationDispatcherShell } from '@app/modules/workspace-shell/automation/directOpenAutomationDispatcher';
-import {
-    describeScanCleanupTrigger,
-    flushScanCleanupDocumentPreferencesStore,
-    flushScanCleanupPreferencesStore,
-} from '@app/modules/scan-cleanup/public/runtime';
+import { describeScanCleanupTrigger } from '@app/modules/scan-cleanup/public/runtime';
 import { resolveTabLifecycleStates } from '@app/modules/workspace-shell/tabs/resolveTabLifecycleStates';
 import { useScanCleanupRunCoordinator } from '@app/modules/workspace-shell/composables/useScanCleanupRunCoordinator';
 import { pruneStartPresentationByTabId } from '@app/modules/workspace-shell/tabs/pruneStartPresentationByTabId';
@@ -503,25 +495,12 @@ onScopeDispose(
     }),
 );
 onScopeDispose(() => cancelAnimationFrame(noticeFrame));
-const { settings: appSettings, save: saveAppSettings, updateSetting } = useSettings();
+const { settings: appSettings, updateSetting } = useSettings();
 
 const equalizePageWidths = computed({
     get: () => appSettings.value.equalizePageWidths,
     set: (value: boolean) => updateSetting('equalizePageWidths', value),
 });
-
-async function flushDesktopSettings() {
-    if (!(await saveAppSettings())) {
-        return false;
-    }
-    try {
-        await flushScanCleanupDocumentPreferencesStore();
-        await flushScanCleanupPreferencesStore();
-        return true;
-    } catch {
-        return false;
-    }
-}
 const { unencryptedSaveNoticeOpen, unencryptedSaveNoticeDontShowAgain, confirmUnencryptedSaveNotice, cancelUnencryptedSaveNotice } =
     useUnencryptedSaveNotice();
 
@@ -556,7 +535,8 @@ const isEditorLayoutChanging = ref(false);
 const isWorkspaceLayoutResizing = computed(() => isEditorDividerResizing.value || isEditorLayoutChanging.value);
 const fullscreenSupported = ref(true);
 let zenModeRequestInFlight = false;
-const workspaceMemoryBudget = useWorkspaceMemoryPressureMonitor();
+const workspaceMemoryBudget = resolveWorkspaceMemoryBudget({ performanceProfile: resolvePerformanceProfile() });
+workspaceSurfaceBudgetController.setBudget({ maxBytes: workspaceMemoryBudget.maxRasterSurfaceBytes, pressureLevel: 'none' });
 const tabActivationOrder = shallowRef<string[]>([]);
 watch(
     [activeTabId, tabs],
@@ -613,8 +593,8 @@ const tabLifecycleById = computed(() => {
             openingTabIds,
             startBusyTabIds: startBusyTabIds.value,
             viewHeldTabIds,
-            tier: workspaceMemoryBudget.value.deviceTier,
-            targetWarmViewers: workspaceMemoryBudget.value.targetWarmViewers,
+            tier: workspaceMemoryBudget.deviceTier,
+            targetWarmViewers: workspaceMemoryBudget.targetWarmViewers,
         }).map((state) => [state.tabId, state]),
     );
 });
@@ -663,14 +643,8 @@ const {
     getSession: getDocumentSession,
     workspaceRefs,
 } = documentSessions;
-const {
-    dirtyTabCloseDialogOpen,
-    dirtyTabCloseDialogMode,
-    dirtyTabCloseTargetName,
-    requestDirtyTabCloseConfirmation,
-    requestDirtyWindowCloseConfirmation,
-    resolveDirtyTabCloseDialog,
-} = useDirtyTabCloseDialog({ getSession: getDocumentSession });
+const { dirtyTabCloseDialogOpen, dirtyTabCloseTargetName, requestDirtyTabCloseConfirmation, resolveDirtyTabCloseDialog } =
+    useDirtyTabCloseDialog({ getSession: getDocumentSession });
 const changeWorkspaceLayout = createWorkspaceLayoutChange({
     setWorkspaceLayoutResizing: (value) => {
         isEditorLayoutChanging.value = value;
@@ -678,12 +652,6 @@ const changeWorkspaceLayout = createWorkspaceLayoutChange({
     documentSessionsByTabId,
 });
 const documentContexts = provideDocumentContextRegistry();
-useNativeWindowCloseHandshake({
-    documentSessionsByTabId,
-    documentContexts,
-    flushSettings: flushDesktopSettings,
-    requestDirtyCloseConfirmation: requestDirtyWindowCloseConfirmation,
-});
 useBrowserDirtyUnloadGuard(
     () => isBrowserRuntime.value && Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty),
 );
@@ -705,9 +673,6 @@ const {
     removeTabFromState,
     cleanupEmptyPanes,
     isSingletonPlaceholderCloseBlocked,
-    resolveTabForAction,
-    closeTabInState,
-    handoffActiveTabBeforeClose,
     handleCloseTab,
 } = useAppShellTabLifecycle({
     panes,
@@ -875,48 +840,17 @@ const updatesDialogBindings = useAppShellUpdatesDialog({
     installUpdateNow,
 });
 
-const { handleIncomingTabTransfer, moveTabToNewWindow, moveTabToWindow, mergeWindowInto } = useWindowTabTransfers({
-    activePaneId,
-    panes,
-    tabs,
-    layout,
-    createTab,
-    getPaneById,
-    getTabById,
-    getPaneByTabId,
-    activatePane,
-    activateTab,
-    removeTabFromState,
-    cleanupEmptyPanes,
-    closeTabInState,
-    documentSessions,
-    workspaceRestoreTracker,
-    handleCloseTab,
-    handoffActiveTabBeforeClose,
-});
-const {
-    createTabInPane,
-    handleFallbackToolbarOpenFile,
-    handleOpenInNewTab,
-    openPathInAppropriateTab,
-    openPathsInAppropriateTab,
-    beginOpenPathsInAppropriateTab,
-    handleWindowTabsAction,
-} = useAppShellWorkspaceRouting({
-    activePaneId,
-    activeTabId,
-    documentSessions,
-    tabLifecycleById,
-    createTab,
-    getTabById,
-    isTabStartBusy: (tabId) => startBusyTabIds.value.has(tabId),
-    removeTabFromState,
-    resolveTabForAction,
-    handleCloseTab,
-    moveTabToNewWindow,
-    moveTabToWindow,
-    mergeWindowInto,
-});
+const { createTabInPane, handleFallbackToolbarOpenFile, handleOpenInNewTab, openPathInAppropriateTab, openPathsInAppropriateTab } =
+    useAppShellWorkspaceRouting({
+        activePaneId,
+        activeTabId,
+        documentSessions,
+        tabLifecycleById,
+        createTab,
+        getTabById,
+        isTabStartBusy: (tabId) => startBusyTabIds.value.has(tabId),
+        removeTabFromState,
+    });
 function setTabStartSection(tabId: string, section: TStartSection) {
     startPresentationByTabId.value[tabId] = { ...startPresentationByTabId.value[tabId], section };
 }
@@ -990,7 +924,7 @@ const compactToolPageActive = computed(
 const shellMenusShown = computed(() => showShellMenus.value && !compactToolPageActive.value);
 const menubarHost = useTemplateRef<HTMLElement>('menubarHost');
 const { width: menubarWidth } = useElementSize(menubarHost);
-const { effectiveScale, hostSnapshot, integratedTitleBar } = useUiScale();
+const { effectiveScale } = useUiScale();
 
 const hasMenuSpace = useMediaQuery(() => `(min-width: ${56 * effectiveScale.value}rem) and (pointer: fine)`);
 const mounted = useMounted();
@@ -1128,8 +1062,6 @@ const {
     isTabStartBusy: (tabId) => startBusyTabIds.value.has(tabId),
     enqueueTabTransition,
     changeWorkspaceLayout,
-    moveTabToNewWindow,
-    moveTabToWindow,
     handleCloseTab,
 });
 
@@ -1213,7 +1145,6 @@ useTabsShellBindings({
     handleFallbackToolbarOpenFile,
     openPathInAppropriateTab,
     openPathsInAppropriateTab,
-    beginOpenPathsInAppropriateTab,
     restoreWorkspaceCheckpointGraph,
     documentSessions,
     clearRecentFiles,
@@ -1222,7 +1153,6 @@ useTabsShellBindings({
     checkForUpdates,
     openNewPane: splitEditorEmpty,
     canOpenNewPane,
-    handleWindowTabsAction,
     toggleMaximizedPane,
     togglePenTabletMode: penTabletMode.toggle,
     openNewWhiteboard,
@@ -1243,7 +1173,6 @@ traceRendererStartup('index.vue setup wiring complete');
 useAppShellLifecycle({
     cleanupEmptyPanes,
     ensureUpdatesInitialized,
-    handleIncomingTabTransfer,
     cleanupDirectionalTabs,
     cleanupExternalFileDrop,
 });

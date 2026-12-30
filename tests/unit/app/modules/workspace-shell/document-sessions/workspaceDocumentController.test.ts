@@ -326,11 +326,6 @@ function createRoutingToNewTab() {
         removeTabFromState: (tabId) => {
             tabs.value = tabs.value.filter((tab) => tab.id !== tabId);
         },
-        resolveTabForAction: () => null,
-        handleCloseTab: vi.fn(),
-        moveTabToNewWindow: vi.fn(),
-        moveTabToWindow: vi.fn(),
-        mergeWindowInto: vi.fn(),
     });
     // The tab's workspace mounts and opens the file the way a real one does:
     // its open claims the tab, records the file, then presents it.
@@ -451,11 +446,6 @@ describe('a document assigned to a hidden tab', () => {
             removeTabFromState: (tabId) => {
                 tabs.value = tabs.value.filter((tab) => tab.id !== tabId);
             },
-            resolveTabForAction: () => null,
-            handleCloseTab: vi.fn(),
-            moveTabToNewWindow: vi.fn(),
-            moveTabToWindow: vi.fn(),
-            mergeWindowInto: vi.fn(),
         });
         documentSessions.assignDocument('tab-restored', {
             fileName: 'restored.pdf',
@@ -767,11 +757,6 @@ describe('linked views of one document', () => {
             removeTabFromState: (tabId) => {
                 tabs.value = tabs.value.filter((tab) => tab.id !== tabId);
             },
-            resolveTabForAction: () => null,
-            handleCloseTab: vi.fn(),
-            moveTabToNewWindow: vi.fn(),
-            moveTabToWindow: vi.fn(),
-            mergeWindowInto: vi.fn(),
         });
 
         const pendingOpen = routing.handleFallbackToolbarOpenFile();
