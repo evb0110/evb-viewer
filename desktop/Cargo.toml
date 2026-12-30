@@ -151,9 +151,9 @@ print_stderr = "deny"
 [profile.dev]
 debug = "line-tables-only"
 
-# Speed up full-size recovery tests. The test profile inherits this so building
-# examples first does not compile a second copy of sha2 and its dependents.
-[profile.dev.package.sha2]
+# The slow window tests spend their time in the libraries and take less than half
+# with this. The test profile inherits it, so the examples share the same builds.
+[profile.dev.package."*"]
 opt-level = 2
 
 [profile.release]
