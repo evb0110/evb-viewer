@@ -27,89 +27,64 @@ fn optional_content_invalid(message: impl Into<String>) -> Box<dyn Error> {
     domain_error(NativeErrorCode::InvalidRequest, message)
 }
 
-fn push_object_graph_children<'a>(
-    stack: &mut Vec<(&'a Object, usize)>,
-    children: impl IntoIterator<Item = &'a Object>,
-    child_depth: usize,
-    visited_nodes: usize,
-    max_depth: usize,
-    max_nodes: usize,
-) -> Result<()> {
-    if child_depth > max_depth {
-        return Err(optional_content_limit(format!(
-            "PDF optional-content graph exceeds the {max_depth}-level traversal ceiling"
-        )));
-    }
-    for child in children {
-        if visited_nodes.saturating_add(stack.len()) >= max_nodes {
-            return Err(optional_content_limit(format!(
-                "PDF optional-content graph exceeds the {max_nodes}-node traversal ceiling"
-            )));
-        }
-        stack.push((child, child_depth));
-    }
-    Ok(())
-}
-
 fn check_oc_graph_limits_with(
     document: &Document,
     root: &Object,
     max_depth: usize,
     max_nodes: usize,
 ) -> Result<()> {
+    walk_catalog(document, [root], max_depth, max_nodes, |_| Ok(true))
+}
+
+/// Visit a bounded graph once per indirect object. A caller may stop at a
+/// reference whose target it already owns (for example, a page).
+pub(crate) fn walk_catalog<'a>(
+    document: &'a Document,
+    roots: impl IntoIterator<Item = &'a Object>,
+    max_depth: usize,
+    max_nodes: usize,
+    mut descend: impl FnMut(&Object) -> Result<bool>,
+) -> Result<()> {
     let mut seen = HashSet::new();
-    let mut stack = vec![(root, 0usize)];
-    let mut visited_nodes = 0usize;
-    while let Some((object, depth)) = stack.pop() {
-        if visited_nodes >= max_nodes {
-            return Err(optional_content_limit(format!(
-                "PDF optional-content graph exceeds the {max_nodes}-node traversal ceiling"
-            )));
-        }
-        visited_nodes += 1;
-        let child_depth = depth.saturating_add(1);
-        match object {
-            Object::Reference(object_id) => {
-                if !seen.insert(*object_id) {
-                    continue;
-                }
-                let Some(referenced) = document.objects.get(object_id) else {
-                    continue;
-                };
-                push_object_graph_children(
-                    &mut stack,
-                    std::iter::once(referenced),
-                    child_depth,
-                    visited_nodes,
-                    max_depth,
-                    max_nodes,
-                )?;
+    let mut stack = Vec::new();
+    let mut remaining = max_nodes;
+    for root in roots {
+        stack.push((root, 0));
+        while let Some((object, depth)) = stack.pop() {
+            if remaining == 0 {
+                return Err(optional_content_limit(format!(
+                    "PDF catalog graph exceeds the {max_nodes}-node traversal ceiling"
+                )));
             }
-            Object::Array(items) => push_object_graph_children(
-                &mut stack,
-                items,
-                child_depth,
-                visited_nodes,
-                max_depth,
-                max_nodes,
-            )?,
-            Object::Dictionary(dictionary) => push_object_graph_children(
-                &mut stack,
-                dictionary.iter().map(|(_, value)| value),
-                child_depth,
-                visited_nodes,
-                max_depth,
-                max_nodes,
-            )?,
-            Object::Stream(stream) => push_object_graph_children(
-                &mut stack,
-                stream.dict.iter().map(|(_, value)| value),
-                child_depth,
-                visited_nodes,
-                max_depth,
-                max_nodes,
-            )?,
-            _ => {}
+            remaining -= 1;
+            if !descend(object)? {
+                continue;
+            }
+            let mut push = |child: &'a Object| -> Result<()> {
+                if depth >= max_depth {
+                    return Err(optional_content_limit(format!(
+                        "PDF catalog graph exceeds the {max_depth}-level traversal ceiling"
+                    )));
+                }
+                if stack.len() >= remaining {
+                    return Err(optional_content_limit(format!(
+                        "PDF catalog graph exceeds the {max_nodes}-node traversal ceiling"
+                    )));
+                }
+                stack.push((child, depth + 1));
+                Ok(())
+            };
+            match object {
+                Object::Reference(id) if seen.insert(*id) => {
+                    if let Some(value) = document.objects.get(id) {
+                        push(value)?;
+                    }
+                }
+                Object::Array(items) => items.iter().try_for_each(push)?,
+                Object::Dictionary(dict) => dict.iter().try_for_each(|(_, v)| push(v))?,
+                Object::Stream(stream) => stream.dict.iter().try_for_each(|(_, v)| push(v))?,
+                _ => {}
+            }
         }
     }
     Ok(())

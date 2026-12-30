@@ -93,7 +93,7 @@ pub(super) fn split_tags(
     kind: SplitCatalog,
     pages: &mut [SplitOutputPage],
     annotations: &SplitAnnotationMap,
-) -> Result<()> {
+) -> Result<HashMap<usize, HashMap<ObjectId, ObjectId>>> {
     let source_catalog = source.catalog()?;
     let source_pages = source.get_pages();
     let safe_tags = matches!(kind, SplitCatalog::Source)
@@ -183,6 +183,7 @@ pub(super) fn split_tags(
                 catalog.remove(b"MarkInfo");
                 // The caller reports tag removal in the job result.
             }
+            return Ok(rebuilt.elements);
         }
     } else {
         catalog.remove(b"StructTreeRoot");
@@ -196,5 +197,5 @@ pub(super) fn split_tags(
             }
         }
     }
-    Ok(())
+    Ok(HashMap::new())
 }
