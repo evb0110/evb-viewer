@@ -102,9 +102,7 @@ use std::{
 /// Toolbar height in logical pixels: whole device pixels at 1, 1.25, 1.5
 /// and 2, so the page area starts on the device grid.
 const TOOLBAR: f32 = crate::ui::tokens::TOOLBAR_ROW_HEIGHT;
-/// Continuous pixel-wheel and pinch gestures wait this long after the last
-/// update before requesting tiles at the new scale (coalesces 60-120 Hz
-/// gesture streams without delaying discrete wheel steps).
+/// After this pause, replace any unfinished sample with the final view.
 const ZOOM_GRACE: Duration = Duration::from_millis(28);
 
 fn wheel_zoom_grace(delta: gpui::ScrollDelta) -> Duration {
@@ -1014,7 +1012,7 @@ pub struct Viewer {
     planned: Vec<TileKey>,
     wheel: wheel::Stream,
     zoom_settles: Option<Instant>,
-    zoom_timer: Option<Task<()>>,
+    gesture: Option<ZoomGesture>,
     /// Zoom began without a complete old frame: suppress stretched stand-ins until sharp rows arrive.
     zoom_waiting_sharp: bool,
     /// The page area in the frame on screen, which a pinch must be over.
@@ -1131,6 +1129,11 @@ struct HeldBefore {
     scale_factor: f32,
     focus: (f64, f64),
     page: usize,
+}
+
+struct ZoomGesture {
+    _wake: Task<()>,
+    sample: Option<(HeldBefore, Vec<Placed>)>,
 }
 
 enum HoldKind {
@@ -1326,7 +1329,7 @@ impl Viewer {
             planned: Vec::new(),
             wheel: wheel::Stream::default(),
             zoom_settles: None,
-            zoom_timer: None,
+            gesture: None,
             zoom_waiting_sharp: false,
             page_hitbox: None,
             page_cursor: Cell::new(None),
@@ -1587,7 +1590,7 @@ impl Viewer {
             if let Some(h) = self.page_turn_hold.take() {
                 retired.extend(h.frame.images.into_iter().map(|(_, i)| i));
             }
-            (self.zoom_settles, self.zoom_timer, self.zoom_waiting_sharp) = (None, None, false);
+            (self.zoom_settles, self.gesture, self.zoom_waiting_sharp) = (None, None, false);
         }
         self.rail.stretched.clear();
         retired.extend(self.rail.stretched.left.drain(..).map(|(_, i)| i));
@@ -2936,7 +2939,7 @@ impl Viewer {
                         hold.deadline = None;
                     }
                     hold.kind = HoldKind::Turn(same_page);
-                    (self.zoom_settles, self.zoom_timer, self.zoom_waiting_sharp) =
+                    (self.zoom_settles, self.gesture, self.zoom_waiting_sharp) =
                         (None, None, false);
                     need_marks =
                         (!same_page && hold.marks.is_empty()).then(|| hold.frame.places.clone());
@@ -3017,7 +3020,7 @@ impl Viewer {
     }
 
     fn clear_page_turn_hold(&mut self) {
-        (self.zoom_settles, self.zoom_timer, self.zoom_waiting_sharp) = (None, None, false);
+        (self.zoom_settles, self.gesture, self.zoom_waiting_sharp) = (None, None, false);
         self.drop_held_frame();
     }
 
@@ -3096,14 +3099,20 @@ impl Viewer {
         ) {
             self.editor.feedback_key("");
         }
-        (self.zoom_settles, self.zoom_timer) = (None, None);
+        self.gesture = None;
+        self.zoom_settles = None;
+        self.apply_zoom(zoom, focus);
+        self.withdraw_outdated_zoom_work(None);
+    }
+
+    fn apply_zoom(&mut self, zoom: Zoom, focus: (f64, f64)) {
         match (zoom, self.geometry.clone()) {
             (Zoom::Manual(_), Some(current)) => {
                 let before = self.held_before(focus);
                 self.hold_zoom_or_wait(before);
                 let (g0, s0) = self
                     .zoom_hold_before()
-                    .filter(|b| self.same_surface(b))
+                    .filter(|b| self.gesture.is_none() && self.same_surface(b))
                     .map_or((current, self.scroll), |b| (b.geometry.clone(), b.scroll));
                 self.zoom = zoom;
                 let geometry = self.layout(self.viewport, self.scale_factor);
@@ -3124,7 +3133,6 @@ impl Viewer {
             }
             _ => self.relayout_around(focus, true, |viewer| viewer.zoom = zoom),
         }
-        self.withdraw_outdated_zoom_work(None);
     }
 
     fn withdraw_outdated_zoom_work(&mut self, geometry: Option<&Arc<Geometry>>) {
@@ -3187,7 +3195,7 @@ impl Viewer {
             return false;
         };
         let hold = self.page_turn_hold.take().expect("checked");
-        (self.zoom_settles, self.zoom_timer, self.zoom_waiting_sharp) = (None, None, false);
+        (self.zoom_settles, self.gesture, self.zoom_waiting_sharp) = (None, None, false);
         self.set_current_page(before.page);
         let (scroll, geom) = if self.same_surface(&before) {
             self.zoom = before.zoom;
@@ -3484,7 +3492,7 @@ impl Viewer {
         let hold = self
             .page_turn_hold
             .as_ref()
-            .filter(|hold| hold.interactive())?;
+            .filter(|hold| self.gesture.is_none() && hold.interactive())?;
         let centre = start + (end - start) / 2.;
         let shown = hold
             .frame
@@ -3749,9 +3757,7 @@ impl Viewer {
         }
     }
 
-    /// Zoom by `factor` keeping the point under `position` in place, then
-    /// request tiles immediately for discrete wheel notches or once a
-    /// continuous gesture pauses.
+    /// Keep the point under `position` in place as the zoom changes.
     fn zoom_by(
         &mut self,
         factor: f64,
@@ -3776,16 +3782,23 @@ impl Viewer {
         });
         let next = layout::clamp_manual_zoom(base_scale * factor);
         self.editor.note_tooltip.dismiss_on_viewport_change();
-        self.zoom_to(Zoom::Manual(next), pointer);
+
         crate::ui::dismiss_active_tooltips(cx);
         if !grace.is_zero() {
-            // Hold the sharp picture at its exact size until the gesture pauses.
+            let sample = self.gesture.take().and_then(|g| g.sample);
             self.zoom_settles = Some(cx.background_executor().now() + grace);
             let wait = cx.background_executor().timer(grace);
-            self.zoom_timer = Some(cx.spawn(async move |this, cx| {
+            let wake = cx.spawn(async move |this, cx| {
                 wait.await;
                 let _ = this.update(cx, |_, cx| cx.notify());
-            }));
+            });
+            self.gesture = Some(ZoomGesture {
+                _wake: wake,
+                sample,
+            });
+            self.apply_zoom(Zoom::Manual(next), pointer);
+        } else {
+            self.zoom_to(Zoom::Manual(next), pointer);
         }
     }
 
@@ -4242,7 +4255,7 @@ impl Viewer {
             && let Some(h) = &self.page_turn_hold
             && let Some(b) = h.zoom_before()
         {
-            if self.page != b.page {
+            if self.page != b.page && self.gesture.is_none() {
                 self.hold_picture(HoldKind::Turn(false));
             } else if !h.pressed
                 && h.frame.keys.iter().any(|k| {
@@ -4277,25 +4290,65 @@ impl Viewer {
         layout_plan_secs += place_started.elapsed().as_secs_f64();
         self.geometry = Some(geometry);
         let places = self.placements(&placed, scale_factor);
-        let settling = self.zoom_settles.is_some_and(|until| now < until);
+        let moving_zoom = self.zoom_settles.is_some_and(|until| now < until);
+        if !moving_zoom {
+            self.zoom_settles = None;
+        }
         let asks = self.engine_asks(cx);
-        let asks_pages = !settling && asks.pages > 0;
+        let asks_pages = asks.pages > 0;
         if asks_pages {
-            (self.zoom_settles, self.zoom_timer) = (None, None);
             let t = Instant::now();
+            // Finish one whole view before sampling again. A pause supersedes
+            // unfinished work immediately with the exact final view.
+            let mut sample = self.gesture.as_mut().and_then(|g| g.sample.take());
+            if self
+                .document
+                .as_ref()
+                .is_some_and(|d| d.tiles.viewport_ready())
+                && let Some((before, pages)) = sample.take()
+                && let Zoom::Manual(scale) = before.zoom
+                && let Some(hold) = &self.page_turn_hold
+                && self.same_surface(&before)
+            {
+                let target = self.scale(viewport);
+                if (scale / target).ln().abs() < (f64::from(hold.frame.zoom) / target).ln().abs()
+                    && scale != target
+                {
+                    self.frame(&pages, bounds, scale_factor, now, cx);
+                    let places = self.placements(&pages, scale_factor);
+                    if let Some(frame) = &mut self.last_complete_frame {
+                        frame.zoom = scale as f32;
+                        frame.places = places;
+                        self.hold_picture(HoldKind::Zoom(before));
+                    }
+                }
+            }
+            if !moving_zoom {
+                sample = None;
+            }
+            let wanted = sample.as_ref().map_or(placed.as_slice(), |(_, p)| p);
             if !self.plan(
-                &placed,
+                wanted,
                 viewport,
                 scale_factor,
                 driven,
-                asks.speculative,
+                asks.speculative && !moving_zoom,
                 cx,
             ) {
                 return self.prepare(bounds, scale_factor, read_notes, cx);
             }
+            if moving_zoom
+                && let Some(before) = self.held_before(self.centre())
+                && let Some(gesture) = &mut self.gesture
+            {
+                gesture.sample = sample.or_else(|| Some((before, placed.clone())));
+            }
             layout_plan_secs += t.elapsed().as_secs_f64();
         }
         let mut frame = self.frame(&placed, bounds, scale_factor, now, cx);
+        if !frame.waiting {
+            (self.zoom_settles, self.gesture) = (None, None);
+        }
         // A page still opening has one loading mark, and a fast one has none.
         if self.opening_indicator_shown(cx)
             || (matches!(self.status, Status::Presenting) && self.opening_active(cx))
@@ -4308,7 +4361,7 @@ impl Viewer {
         let zoom_held_places = self
             .page_turn_hold
             .as_ref()
-            .filter(|hold| hold.interactive())
+            .filter(|hold| self.gesture.is_none() && hold.interactive())
             .map(|hold| hold.frame.places.clone());
         let visible_places = || -> Vec<(Placement, Option<Vec<Bounds<Pixels>>>)> {
             places
@@ -5479,9 +5532,7 @@ impl Viewer {
             })
             .collect();
         let summaries = document.tiles.summarize_frame(&summary_inputs);
-        let mut all_complete = !page_plans.is_empty()
-            && !document.tiles.held_deferred()
-            && self.zoom_settles.is_none();
+        let mut all_complete = !page_plans.is_empty() && !document.tiles.held_deferred();
         let mut cannot_draw = false;
         let mut page_bounds_list = Vec::with_capacity(page_plans.len());
         for ((page, probe, _), summary) in page_plans.iter().zip(&summaries) {
@@ -5511,11 +5562,21 @@ impl Viewer {
             .page_turn_hold
             .as_ref()
             .is_some_and(|hold| hold.pressed);
-        let holding = self.page_turn_hold.is_some() && !cannot_draw && !(all_complete && !pressed);
+        let live = self.gesture.is_some()
+            && !all_complete
+            && !cannot_draw
+            && !pressed
+            && self
+                .page_turn_hold
+                .as_ref()
+                .is_none_or(|h| h.zoom_before().is_some());
+        let holding =
+            !live && self.page_turn_hold.is_some() && !cannot_draw && !(all_complete && !pressed);
         let suppress_missing = self.update_quiet(frame.waiting, holding, now);
         if !holding {
             let bare = page_plans.iter().zip(&summaries);
-            let bare = bare.filter(|(_, summary)| summary.as_ref().is_some_and(|it| !it.all_ready));
+            let bare = bare
+                .filter(|(_, summary)| summary.as_ref().is_some_and(|it| live || !it.all_ready));
             let bare: Vec<usize> = bare.map(|((page, ..), _)| page.page).collect();
             // The small picture of the page list lies under what is still missing.
             let without = (bare.iter().copied())
@@ -5545,7 +5606,7 @@ impl Viewer {
                 continue;
             };
             let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
-            if summary.all_ready {
+            if !live && summary.all_ready {
                 if count_rows {
                     frame.counts.painted_rows += summary.ready_rows;
                 }
@@ -5569,13 +5630,18 @@ impl Viewer {
             }
             let mut settled = false;
             let mut partial = false;
-            match document.tiles.reveal_page_with_summary(
-                &probe,
-                &page_keys,
-                &summary,
-                suppress_missing,
-                self.zoom_waiting_sharp,
-            ) {
+            let reveal = if live {
+                document.tiles.gesture_picture(&probe)
+            } else {
+                document.tiles.reveal_page_with_summary(
+                    &probe,
+                    &page_keys,
+                    &summary,
+                    suppress_missing,
+                    self.zoom_waiting_sharp,
+                )
+            };
+            match reveal {
                 PageReveal::Suppressed => {
                     frame.missing += page_keys.len();
                     frame.suppressed_pages.push(page.page);
@@ -5683,6 +5749,8 @@ impl Viewer {
         } else if cannot_draw {
             // The page shows its error and Retry at once.
             self.clear_page_turn_hold();
+        } else if live {
+            frame.shell_labels.clear();
         } else if let Some(hold) = &self.page_turn_hold {
             hold.show(&mut frame);
         } else {
@@ -6234,10 +6302,33 @@ impl Viewer {
         Self::format_zoom_pct(strings, self.zoom_percent())
     }
 
-    /// The zoom in whole percent, a half rounded up, as every surface shows it. It is the zoom the
-    /// reader asked for, also while the sharp picture of the zoom before is still on screen.
     fn zoom_percent(&self) -> i64 {
-        (self.scale(self.viewport) * 100.0).round() as i64
+        self.shown_percent(self.page)
+    }
+
+    fn shown_percent(&self, page: usize) -> i64 {
+        let scale = self
+            .page_turn_hold
+            .as_ref()
+            .filter(|hold| {
+                (self.gesture.is_none() || hold.zoom_before().is_none())
+                    && (hold.pressed
+                        || !self
+                            .geometry
+                            .as_ref()
+                            .zip(self.document.as_ref())
+                            .is_some_and(|(g, d)| {
+                                let keys = self.current_visible_keys(g);
+                                !keys.is_empty()
+                                    && !d.tiles.held_deferred()
+                                    && d.tiles.all_ready(&keys)
+                            }))
+            })
+            .map_or_else(
+                || self.scale_for_target(page, self.viewport),
+                |hold| f64::from(hold.frame.zoom),
+            );
+        (scale * 100.).round() as i64
     }
 }
 
@@ -10692,9 +10783,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_zoom_series_and_pinch_hold_the_sharp_picture_past_two_seconds(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_zoom_series_holds_the_sharp_picture_past_two_seconds(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = tab::tests::editable_tab("held-zoom", cx);
         let mut generation = 1000;
         cx.update(|window, cx| {
@@ -10729,33 +10818,14 @@ mod tests {
         let (holding, frame) = zoom(1.2, Duration::ZERO, cx);
         assert!(holding, "zoom hold stays sharp past 2 seconds");
         assert_eq!(frame, old);
-        assert_eq!(cx.read(|cx| view.read(cx).zoom_label()), "144%");
+        assert_eq!(cx.read(|cx| view.read(cx).zoom_label()), "100%");
         cx.update(|window, cx| {
             view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
             window.draw(cx).clear(cx);
         });
         assert!(cx.read(|cx| view.read(cx).page_turn_hold.is_none()));
 
-        // A pinch also holds the sharp picture at its exact size (never stretched).
-        let before_pinch = view.update(cx, |viewer, cx| {
-            let bounds = viewer.page_hitbox.as_ref().unwrap().bounds;
-            shown(&viewer.prepare(bounds, viewer.scale_factor, false, cx))
-        });
-        let (holding, frame) = zoom(1.2, ZOOM_GRACE, cx);
-        assert!(holding, "a pinch holds the last sharp picture");
-        assert_eq!(frame, before_pinch);
-        cx.executor().advance_clock(Duration::from_secs(2));
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            assert!(
-                view.read(cx).page_turn_hold.is_some(),
-                "pinch hold never falls back to a stretched picture"
-            );
-            view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
-            window.draw(cx).clear(cx);
-            assert!(view.read(cx).page_turn_hold.is_none());
-        });
+        assert_eq!(cx.read(|cx| view.read(cx).zoom_label()), "144%");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -10787,10 +10857,17 @@ mod tests {
 
         pinch(cx);
         let during = draw(cx);
-        assert_eq!(during, before, "old sharp picture stays until ready");
+        assert_ne!(during, before);
+        assert!(
+            before
+                .1
+                .iter()
+                .all(|(_, id)| during.1.iter().any(|(_, shown)| shown == id))
+        );
         view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
         let after = draw(cx);
-        assert_ne!(after, before);
+        assert_eq!(after.0, during.0);
+        assert_ne!(after.1, during.1);
         // Settled view asks for no extra animation frames once drained.
         for _ in 0..3 {
             cx.update(|window, cx| {
@@ -10823,7 +10900,7 @@ mod tests {
             viewer.zoom_to(Zoom::Manual(2.0), viewer.centre());
             let during = viewer.prepare(bounds, 2.0, false, cx);
             assert_eq!(shown(&during), old_1x);
-            assert_eq!(viewer.zoom_label(), "200%");
+            assert_eq!(viewer.zoom_label(), "100%");
             assert!(viewer.restore_zoom_hold(false, None));
             assert_eq!(viewer.zoom, Zoom::Manual(1.0));
             assert!(viewer.page_turn_hold.is_none());
@@ -11005,7 +11082,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn pinch_withdraws_immediately_keeps_anchor_and_settles_on_exact_target(
+    fn pinch_follows_each_packet_at_the_anchor_and_settles_on_exact_target(
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = tab::tests::editable_tab("pinch-sched", cx);
@@ -11038,16 +11115,16 @@ mod tests {
             )
         });
 
-        // Multi-packet pinch keeps the 100% picture sharp during settling, preserves the
-        // pointer anchor without drift, and settles on the exact non-round target.
         let exact_target = 2.13_f64;
         view.update(cx, |v, cx| {
-            for factor in [1.3, 1.3, exact_target / 1.69] {
+            let mut target = 1.;
+            for factor in [1.3, 1.3, 0.8, exact_target / (1.69 * 0.8)] {
                 v.zoom_by(factor, focus_pt, ZOOM_GRACE, cx);
-            }
-            let frame = v.prepare(bounds, sf, false, cx);
-            assert!(v.page_turn_hold.is_some());
-            assert!((frame.zoom - 1.0).abs() < 1e-4, "still showing 100%");
+                target *= factor;
+                let frame = v.prepare(bounds, sf, false, cx);
+                assert!((f64::from(frame.zoom) - target).abs() < 1e-4);
+                assert_eq!(v.zoom_percent(), (target * 100.).round() as i64);
+                assert!(!frame.images.is_empty());
             let g = v.geometry.as_ref().unwrap();
             let ptr = (
                 f64::from(f32::from(focus_pt.x) - v.origin.0),
@@ -11067,6 +11144,7 @@ mod tests {
                         < 0.01,
                 "pointer anchor stays locked to shown picture: {final_anchor:?} vs {initial_anchor:?}"
             );
+            }
         });
         cx.executor()
             .advance_clock(ZOOM_GRACE + Duration::from_millis(5));
@@ -11236,12 +11314,12 @@ mod tests {
         for (button, steps) in [(5, 6), (3, 9)] {
             let at = still[button].center();
             for step in 0..steps {
-                let before = cx.read(|cx| view.read(cx).zoom_percent());
+                let before = cx.read(|cx| view.read(cx).scale(view.read(cx).viewport));
                 cx.simulate_click(at, gpui::Modifiers::default());
                 assert_eq!(places(cx), still, "button {button}, click {step}");
-                let after = cx.read(|cx| view.read(cx).zoom_percent());
+                let after = cx.read(|cx| view.read(cx).scale(view.read(cx).viewport));
                 assert_eq!(after > before, button == 5, "button {button}, click {step}");
-                assert!(after != before && (waits(cx) || after == 100));
+                assert!(after != before && (waits(cx) || (after - 1.).abs() < 1e-6));
             }
         }
         // A pinch, up to numbers with one digit more.
@@ -11366,9 +11444,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn dot559_3_pinch_never_admits_or_promotes_intermediate_candidate(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn pinch_finishes_one_sample_before_requesting_another(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = tab::tests::editable_tab("dot559-no-cand", cx);
         let mut generation = 1000;
         let bounds = cx.update(|window, cx| {
@@ -11380,23 +11456,30 @@ mod tests {
         });
         let sf = cx.read(|cx| view.read(cx).scale_factor);
         let focus = bounds.center();
-        for _ in 0..16 {
-            cx.executor().advance_clock(Duration::from_millis(20));
-            view.update(cx, |v, cx| {
-                v.zoom_by(1.02, focus, ZOOM_GRACE, cx);
-                let frame = v.prepare(bounds, sf, false, cx);
-                assert!((frame.zoom - 1.0).abs() < 1e-4, "holds 100% during pinch");
-                assert!(
-                    v.document
-                        .as_mut()
-                        .unwrap()
-                        .tiles
-                        .next_visible_request(generation, &v.ledger)
-                        .is_none(),
-                    "no intermediate pinch candidate is admitted during settling"
-                );
-            });
-        }
+        view.update(cx, |v, cx| {
+            v.zoom_by(1.2, focus, ZOOM_GRACE, cx);
+            let first = v.prepare(bounds, sf, false, cx);
+            let plan = v.document.as_ref().unwrap().tiles.viewport_plan().to_vec();
+            v.zoom_by(1.2, focus, ZOOM_GRACE, cx);
+            let second = v.prepare(bounds, sf, false, cx);
+            assert_eq!(v.document.as_ref().unwrap().tiles.viewport_plan(), plan);
+            assert!(first.images.iter().all(|(_, image, _)| {
+                second
+                    .images
+                    .iter()
+                    .any(|(_, shown, _)| Arc::ptr_eq(shown, image))
+            }));
+            deliver_tiles(v, &mut generation);
+            let sharper = v.prepare(bounds, sf, false, cx);
+            assert_eq!(sharper.pages, second.pages);
+            assert!(
+                sharper
+                    .images
+                    .iter()
+                    .any(|(_, _, key)| key.as_ref().is_some_and(|k| plan.contains(k)))
+            );
+            assert_ne!(v.document.as_ref().unwrap().tiles.viewport_plan(), plan);
+        });
         cx.executor()
             .advance_clock(ZOOM_GRACE + Duration::from_millis(5));
         cx.run_until_parked();
@@ -11405,7 +11488,7 @@ mod tests {
             deliver_tiles(v, &mut generation);
             let settled = v.prepare(bounds, sf, false, cx);
             assert!(v.page_turn_hold.is_none());
-            assert!((f64::from(settled.zoom) - 1.02_f64.powi(16)).abs() < 1e-3);
+            assert!((f64::from(settled.zoom) - 1.44).abs() < 1e-3);
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -13455,22 +13538,15 @@ mod tests {
                         .any(|(_, _, key)| key.as_ref() == Some(&base))
                 );
                 let held_before = shown(&sharp_frame);
-                // One continuous gesture out: keeps the sharp 1100% picture (never a stretched base)
-                // until the sharp 100% view is complete, then switches atomically.
                 viewer.zoom_by(1. / 11., bounds.center(), ZOOM_GRACE, cx);
-                for _ in 0..3 {
-                    let frame = viewer.prepare(bounds, 1., false, cx);
-                    assert_eq!(shown(&frame), held_before);
-                    assert!(
-                        !frame
-                            .images
-                            .iter()
-                            .any(|(_, _, key)| key.as_ref() == Some(&base))
-                    );
-                }
-                viewer.zoom_settles = None;
                 let pending = viewer.prepare(bounds, 1., false, cx);
-                assert_eq!(shown(&pending), held_before);
+                assert_ne!(shown(&pending), held_before);
+                assert!(
+                    pending
+                        .images
+                        .iter()
+                        .any(|(_, _, key)| key.as_ref() == Some(&base))
+                );
                 deliver_tiles(viewer, &mut generation);
                 let done = viewer.prepare(bounds, 1., false, cx);
                 assert!(!done.waiting);
