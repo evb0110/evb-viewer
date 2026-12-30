@@ -1084,8 +1084,7 @@ impl Viewer {
                             .app_tooltip(SharedString::from(tip), "");
                         if enabled {
                             el.on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
-                                // The rows can move under the pointer between two quick clicks.
-                                if event.click_count() < 2 {
+                                if crate::ui::icon_button::first_click(event.click_count()) {
                                     viewer.execute_end_action(end_action.clone(), cx);
                                 }
                             }))

@@ -1962,8 +1962,13 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     }
                     "enter" | "space" => {
                         cx.stop_propagation();
-                        if let Some(focus) = this.highlighted.or_else(|| this.first_focus()) {
+                        if event.is_held {
+                            return;
+                        }
+                        if let Some(focus) = this.highlighted {
                             this.activate_focus(focus, window, cx);
+                        } else {
+                            this.step_row(1, cx);
                         }
                     }
                     "escape" => {
@@ -2150,7 +2155,7 @@ impl<T: Clone + 'static> Menu<T> {
 
     /// Open `entries` at `anchor`, at least `min_width` wide (a `ui::tokens`
     /// width), replacing an open menu. `label` names the menu for assistive
-    /// technology. The first arrow key selects its first row. Focus returns to
+    /// technology. Keyboard opens mark the first enabled row. Focus returns to
     /// the element that had it when the menu closes.
     pub(crate) fn open(
         &mut self,
@@ -2173,7 +2178,13 @@ impl<T: Clone + 'static> Menu<T> {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let panel_focus = focus.clone();
-        let panel = cx.new(|_| RichMenuPanel::new(label, entries, layout, panel_focus, this));
+        let panel = cx.new(|cx| {
+            let mut panel = RichMenuPanel::new(label, entries, layout, panel_focus, this);
+            if window.last_input_was_keyboard() {
+                panel.step_row(1, cx);
+            }
+            panel
+        });
         self.open = Some(Open {
             _shown: Shown::menu(window, cx),
             panel,
@@ -2182,19 +2193,6 @@ impl<T: Clone + 'static> Menu<T> {
             previous,
         });
         cx.notify();
-    }
-
-    /// Mark the first enabled row in an open menu (for keyboard opens such as
-    /// `F10`, bare `Alt`, or `Alt+<letter>` so `Right` / `Enter` work immediately
-    /// without pressing `Down` first).
-    pub fn select_first(&mut self, cx: &mut Context<Self>) {
-        let Some(open) = &self.open else {
-            return;
-        };
-        open.panel.update(cx, |panel, cx| {
-            panel.highlighted = panel.first_focus();
-            cx.notify();
-        });
     }
 
     /// Close the menu, as when what it acts on is gone. Focus returns where
@@ -2509,6 +2507,7 @@ mod tests {
         let (host, cx, seen) = setup(cx);
         cx.simulate_resize(gpui::size(px(1600.), px(500.)));
         for (preference, scale) in [(2, 1.0), (4, 1.25)] {
+            cx.simulate_mouse_move(point(px(110.), px(75.)), None, Default::default());
             let bottom = cx.update(|window, cx| {
                 Settings::set_preference(PreferenceEdit::UiScale(preference), cx);
                 let menu = host.read(cx).menu.clone();
@@ -2713,6 +2712,24 @@ mod tests {
                 })
             })
             .collect()
+    }
+
+    #[gpui::test]
+    fn activation_first_marks_an_unselected_menu_row(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        for key in ["space", "enter"] {
+            cx.simulate_mouse_move(point(px(0.), px(0.)), None, Default::default());
+            open(&host, cx);
+            let rows = ["menu-row-Open"];
+            assert!(shaded(&rows, cx).is_empty());
+            press(cx, key);
+            assert!(seen.borrow().is_empty());
+            assert_eq!(shaded(&rows, cx), rows);
+            press(cx, key);
+            assert_eq!(*seen.borrow(), ["chosen open", "closed"]);
+            seen.borrow_mut().clear();
+        }
     }
 
     /// The pointer coming back from a submenu leaves no second row shaded in it, and a held press
@@ -3416,7 +3433,7 @@ mod tests {
         assert!(!cx.read(|cx| menu.read(cx).is_open()));
         cx.update(|window, _| assert!(focus.is_focused(window)));
 
-        // Bookmark menu: Down -> edit, Down -> bold toggle, Right -> italic toggle, Enter -> italic.
+        // Keyboard-opened bookmark menu: Edit, Down -> bold toggle, Right -> italic toggle, Enter -> italic.
         seen.borrow_mut().clear();
         cx.update(|window, cx| {
             window.focus(&focus, cx);
@@ -3462,7 +3479,7 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        press(cx, "down down right enter");
+        press(cx, "down right enter");
         assert_eq!(seen.borrow().as_slice(), &["chosen italic"]);
     }
 
@@ -3766,44 +3783,6 @@ mod tests {
         assert!(widths.iter().all(|width| *width == widths[0]), "{widths:?}");
     }
 
-    #[gpui::test]
-    fn select_first_marks_first_row_so_right_opens_submenu_without_down(cx: &mut TestAppContext) {
-        let (host, cx, seen) = setup(cx);
-        let entries = vec![
-            MenuEntry::Submenu {
-                label: "File".into(),
-                icon: None,
-                disabled: false,
-                entries: vec![MenuItem::new("open-file", "Open File...").into()],
-            },
-            MenuItem::new("other", "Other").into(),
-        ];
-
-        cx.update(|window, cx| {
-            let (menu, focus) = {
-                let host = host.read(cx);
-                (host.menu.clone(), host.focus.clone())
-            };
-            window.focus(&focus, cx);
-            menu.update(cx, |menu, cx| {
-                menu.open(
-                    "Menu",
-                    entries,
-                    MenuAnchor::Point(point(px(20.), px(20.))),
-                    220.,
-                    window,
-                    cx,
-                );
-                menu.select_first(cx);
-            });
-        });
-        cx.run_until_parked();
-
-        // Right immediately opens the File submenu and Enter chooses its first row (no Down needed).
-        press(cx, "right enter");
-        assert_eq!(seen.borrow().as_slice(), &["chosen open-file", "closed"]);
-    }
-
     /// A menu that is longer than its window shows a scrollbar, the root list and a submenu alike.
     #[gpui::test]
     fn a_menu_shows_a_scrollbar_only_when_rows_are_out_of_sight(cx: &mut TestAppContext) {
@@ -3826,6 +3805,7 @@ mod tests {
                         MenuAnchor::Point(point(px(20.), px(20.))),
                     )
                 };
+                cx.simulate_mouse_move(point(px(0.), px(0.)), None, Default::default());
                 cx.simulate_resize(gpui::size(px(1400.), px(900.)));
                 let mut entries = vec![MenuEntry::Submenu {
                     label: "More".into(),

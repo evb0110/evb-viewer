@@ -1583,7 +1583,7 @@ fn render_detail_header(
         .children(action.map(|button| {
             div()
                 .debug_selector(|| "settings-provider-remove".into())
-                .child(button.on_click(move |_, window, cx| confirm(window, cx)))
+                .child(button.on_remove(move |_, window, cx| confirm(window, cx)))
         }))
         .into_any_element()
 }
@@ -2095,7 +2095,7 @@ fn render_environment_section(
                             layout,
                         )
                         .icon_color(theme.error)
-                        .on_click(move |_, window, cx| remove(window, cx)),
+                        .on_remove(move |_, window, cx| remove(window, cx)),
                     ),
             ),
         );
@@ -2392,7 +2392,7 @@ fn render_model_row(
             layout,
         )
         .icon_color(theme.error)
-        .on_click(move |_, window, cx| remove(window, cx))
+        .on_remove(move |_, window, cx| remove(window, cx))
     } else {
         let mut hidden = instance.hidden_models.clone();
         if model.is_hidden {

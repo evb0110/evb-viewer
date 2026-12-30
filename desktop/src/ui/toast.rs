@@ -1446,8 +1446,10 @@ impl Render for ToastHost {
                         .on_mouse_down(MouseButton::Left, |_, window, _| {
                             window.prevent_default();
                         })
-                        .on_click(cx.listener(move |host, _: &ClickEvent, window, cx| {
-                            host.dismiss(&dismiss_id, window, cx);
+                        .on_click(cx.listener(move |host, event: &ClickEvent, window, cx| {
+                            if super::icon_button::first_click(event.click_count()) {
+                                host.dismiss(&dismiss_id, window, cx);
+                            }
                         }))
                         .child(
                             Icon::empty()
