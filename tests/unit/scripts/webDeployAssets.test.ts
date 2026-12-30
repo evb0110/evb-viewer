@@ -310,19 +310,12 @@ describe('web deploy assets check', () => {
         }
     });
 
-    it('marks desktop-only builds to skip only the Nitro Node server boot probe', () => {
-        expect(parseWebDeployAssetOptions([], { EVB_DESKTOP_ONLY_BUILD: '1' })).toEqual({
-            desktopOnly: true,
-            outputRoots: ['nuxt-output/public'],
-            vercelOutput: false,
-        });
+    it('selects output roots for local and Vercel web deploy checks', () => {
         expect(parseWebDeployAssetOptions([], {})).toEqual({
-            desktopOnly: false,
             outputRoots: ['nuxt-output/public'],
             vercelOutput: false,
         });
-        expect(parseWebDeployAssetOptions(['--vercel-output'], { EVB_DESKTOP_ONLY_BUILD: '1' })).toEqual({
-            desktopOnly: false,
+        expect(parseWebDeployAssetOptions(['--vercel-output'], {})).toEqual({
             outputRoots: ['.vercel/output/static'],
             vercelOutput: true,
         });
