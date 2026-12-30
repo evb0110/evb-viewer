@@ -946,6 +946,7 @@ impl Viewer {
             }
         };
         self.right_to_left = None;
+        self.margins.on = false;
         self.equalize_widths = active.equalize_page_widths;
         self.zoom = match ZOOMS[active.zoom] {
             "fit-height" => Zoom::FitHeight,
@@ -1079,6 +1080,7 @@ impl Viewer {
             fit_width: self.zoom == Zoom::FitWidth,
             fit_height: self.zoom == Zoom::FitHeight,
             equalize_widths: self.equalize_widths,
+            hide_margins: self.margins.on,
             view_mode: self.view_mode,
             right_to_left: self.view_mode != crate::layout::ViewMode::Single
                 && self.right_to_left(),
@@ -2908,6 +2910,7 @@ impl Viewer {
                 self.set_view_mode(crate::layout::ViewMode::FacingFirstSingle)
             }
             RightToLeftPages => self.set_right_to_left(!self.right_to_left()),
+            HideMargins => self.set_hide_margins(!self.margins.on, cx),
             EqualizePageWidths => {
                 let next = !self.equalize_widths;
                 self.set_equalize_widths(next);

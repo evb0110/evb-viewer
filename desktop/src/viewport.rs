@@ -31,6 +31,7 @@ mod health;
 mod input;
 mod interactions;
 mod link_tip;
+mod margins;
 mod marked_words;
 mod page_entry;
 mod page_raster;
@@ -82,10 +83,10 @@ use crate::{
 };
 use futures::{StreamExt, channel::mpsc as channel};
 use gpui::{
-    Bounds, BoxShadow, Context, Corners, FocusHandle, Hitbox, HitboxBehavior, IntoElement,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, PinchEvent, Pixels, Point, Render, RenderImage, Role, ScrollEvent, Styled, Task,
-    Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, size,
+    Bounds, BoxShadow, ContentMask, Context, Corners, FocusHandle, Hitbox, HitboxBehavior,
+    IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, PinchEvent, Pixels, Point, Render, RenderImage, Role, ScrollEvent,
+    Styled, Task, Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, size,
 };
 use serde_json::{Value, json};
 use std::{
@@ -667,17 +668,36 @@ struct Placed {
     raster: (u32, u32),
     scale: f64,
     rotation: u16,
+    /// The part of the raster between hidden margins. None: all of it.
+    part: Option<[i64; 4]>,
 }
 
 impl Placed {
     fn viewport_rect(&self, viewport: (f64, f64), scale: f64) -> [i64; 4] {
         let (x, y) = self.origin;
-        [
+        self.within([
             -x,
             -y,
             (viewport.0 * scale).ceil() as i64 - x,
             (viewport.1 * scale).ceil() as i64 - y,
-        ]
+        ])
+    }
+
+    fn within(&self, [x0, y0, x1, y1]: [i64; 4]) -> [i64; 4] {
+        self.part.map_or([x0, y0, x1, y1], |[l, t, r, b]| {
+            [x0.max(l), y0.max(t), x1.min(r), y1.min(b)]
+        })
+    }
+
+    /// Where the page is seen in a window, with the page area at `area`.
+    fn seen(&self, area: Point<Pixels>, scale_factor: f32) -> Bounds<Pixels> {
+        let (w, h) = self.raster;
+        let [l, t, r, b] = self.part.unwrap_or([0, 0, w.into(), h.into()]);
+        let logical = |v: i64| px(v as f32 / scale_factor);
+        Bounds::new(
+            area + point(logical(self.origin.0 + l), logical(self.origin.1 + t)),
+            size(logical(r - l), logical(b - t)),
+        )
     }
 }
 
@@ -706,6 +726,8 @@ struct Frame {
     /// Pages that are painted, but miss rows of a damaged picture.
     damaged: Vec<(u32, Bounds<Pixels>)>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
+    /// With hidden margins, the part of its page each of `images` is seen in.
+    clips: Vec<Bounds<Pixels>>,
     /// Unsaved highlights, already multiplied into `images`: only bare paper still needs them.
     highlights: Vec<annotations::PageMark>,
     /// `images` show the page before a turn. Everything placed by the new
@@ -929,6 +951,7 @@ pub struct Viewer {
     view_mode: layout::ViewMode,
     /// Explicit reading order for this view. Otherwise follow the file.
     right_to_left: Option<bool>,
+    margins: margins::Margins,
     equalize_widths: bool,
     zoom: Zoom,
     rotation: u16,
@@ -1143,6 +1166,7 @@ impl PageTurnHold {
             p.matrix[5] = f64::from(origin.1) + (p.matrix[5] - f64::from(old.1)) * r;
         };
         self.frame.pages.iter_mut().for_each(rect);
+        self.frame.clips.iter_mut().for_each(rect);
         self.frame.images.iter_mut().for_each(|(b, _)| rect(b));
         self.frame.places.iter_mut().for_each(place);
         self.marks.iter_mut().for_each(|(p, _, _)| place(p));
@@ -1166,6 +1190,7 @@ struct HeldFrame {
     /// Where text, annotations and marks sit on this picture.
     places: Vec<Placement>,
     pages: Vec<Bounds<Pixels>>,
+    clips: Vec<Bounds<Pixels>>,
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
 }
 
@@ -1242,6 +1267,7 @@ impl Viewer {
             continuous: true,
             view_mode: layout::ViewMode::Single,
             right_to_left: None,
+            margins: Default::default(),
             equalize_widths: false,
             zoom: Zoom::FitWidth,
             rotation: 0,
@@ -1938,6 +1964,7 @@ impl Viewer {
         };
         self.reset_djvu_banner();
         self.link_tip = Default::default();
+        self.margins.opened(&pages, self.reopening());
         self.document = Some(Document {
             grant,
             lease,
@@ -2047,9 +2074,10 @@ impl Viewer {
                     // Build the inventory off the UI thread after the worker
                     // admitted the envelope and checked its generation.
                     let text = match &mut reply {
-                        Ok(Reply::Data { data, .. }) => data
-                            .take()
-                            .and_then(|data| PageData::decode_for_page(data, text_box)),
+                        Ok(Reply::Data { data, .. }) if kind != reader::RequestKind::Measure => {
+                            data.take()
+                                .and_then(|data| PageData::decode_for_page(data, text_box))
+                        }
                         _ => None,
                     };
                     if sender
@@ -2088,6 +2116,13 @@ impl Viewer {
         let Some(document) = self.document.as_mut().filter(|document| document.id == id) else {
             return;
         };
+        if kind == reader::RequestKind::Measure {
+            let Ok(Reply::Data { data, .. }) = reply else {
+                return self.margins_measured(None, cx);
+            };
+            let print = data.and_then(|data| serde_json::from_value(data).ok());
+            return self.margins_measured(print, cx);
+        }
         if let Some(digest) = rejected.as_deref()
             && let Some(edits) = &mut document.edits
             && edits.discard_preview(digest)
@@ -2309,7 +2344,7 @@ impl Viewer {
                                     .delivered(generation, false, &mut self.ledger);
                             }
                         }
-                        reader::RequestKind::Other => {}
+                        reader::RequestKind::Measure | reader::RequestKind::Other => {}
                     }
                 }
                 if error.code != "cancelled" {
@@ -2560,6 +2595,11 @@ impl Viewer {
             .map_or(&[], |document| &document.pages)
     }
 
+    /// The pages at the size they have on screen.
+    fn layout_pages(&self) -> &[PageBox] {
+        self.margins.boxes().unwrap_or_else(|| self.pages())
+    }
+
     fn viewport_pages(&self) -> &[u32] {
         self.document
             .as_ref()
@@ -2567,9 +2607,10 @@ impl Viewer {
     }
 
     fn layout_identity(&self) -> (u64, u64) {
+        let hidden = u64::from(self.margins.boxes().is_some()) << 63;
         self.document
             .as_ref()
-            .map_or((0, 0), |doc| (doc.id, doc.pages_generation))
+            .map_or((0, 0), |doc| (doc.id, doc.pages_generation | hidden))
     }
 
     /// The scale a layout of the given viewport uses now (O(1) cached, V-R12 / L06).
@@ -2578,7 +2619,7 @@ impl Viewer {
     }
 
     fn scale_for_target(&self, page: usize, viewport: (f64, f64)) -> f64 {
-        let pages = self.pages();
+        let pages = self.layout_pages();
         let (doc_id, pages_gen) = self.layout_identity();
         match self.zoom {
             Zoom::Manual(scale) => scale,
@@ -2633,7 +2674,7 @@ impl Viewer {
     /// current row alone (one page, or a facing pair) in paged mode.
     /// Reuses a cached `Arc<Geometry>` whenever inputs are unchanged (V-R12).
     fn layout(&self, viewport: (f64, f64), scale_factor: f32) -> Arc<Geometry> {
-        let pages = self.pages();
+        let pages = self.layout_pages();
         let (doc_id, pages_gen) = self.layout_identity();
         let target_row_height = self.per_row_fit_height(viewport);
         let scale = if target_row_height.is_some() {
@@ -2738,16 +2779,19 @@ impl Viewer {
         let page_before = anchor_and_hold
             .and_then(|(anchor, _)| anchor.page.checked_sub(1))
             .map(|index| self.page_of(index));
+        let place = (anchor_and_hold.zip(page_before)).map(|((anchor, hold), page)| {
+            (self.turn_anchor(Anchor { page, ..anchor }, true), hold)
+        });
         change(self);
         let geometry = self.layout(self.viewport, self.scale_factor);
-        self.scroll = match (anchor_and_hold, page_before) {
-            (Some((anchor, hold)), Some(page))
-                if self.continuous || (self.row().0..=self.row().1).contains(&page) =>
+        self.scroll = match place {
+            Some((anchor, hold))
+                if self.continuous || (self.row().0..=self.row().1).contains(&anchor.page) =>
             {
                 geometry.scroll_for_anchor(
                     &Anchor {
-                        page: self.geometry_page(page),
-                        ..anchor
+                        page: self.geometry_page(anchor.page),
+                        ..self.turn_anchor(anchor, false)
                     },
                     hold,
                 )
@@ -3133,7 +3177,7 @@ impl Viewer {
             if let Some(span) = across {
                 let geometry = viewer.geometry.as_ref().unwrap();
                 let number = viewer.geometry_page(anchor.page);
-                let sheet = geometry.page_rects[number - 1];
+                let sheet = viewer.sheet_rect(anchor.page, geometry.page_rects[number - 1]);
                 viewer.scroll = geometry.reveal_across(
                     viewer.scroll,
                     number,
@@ -3961,7 +4005,7 @@ impl Viewer {
         let page = anchor.page.clamp(1, self.pages().len().max(1));
         let anchor = Anchor {
             page: self.geometry_page(page),
-            ..*anchor
+            ..self.turn_anchor(Anchor { page, ..*anchor }, false)
         };
         self.scroll = geometry.scroll_for_anchor(&anchor, None);
         self.geometry = Some(geometry);
@@ -4304,13 +4348,7 @@ impl Viewer {
                     number: page.page,
                     view: source.view_box,
                     matrix,
-                    bounds: Bounds::new(
-                        point(px(x as f32), px(y as f32)),
-                        size(
-                            px(page.raster.0 as f32 / scale_factor),
-                            px(page.raster.1 as f32 / scale_factor),
-                        ),
-                    ),
+                    bounds: page.seen(point(px(self.origin.0), px(self.origin.1)), scale_factor),
                 }
             })
             .collect()
@@ -4350,7 +4388,7 @@ impl Viewer {
     /// The pages that meet the viewport at `scroll`, in device pixels.
     fn place_at(&self, geometry: &Geometry, scroll: Scroll, scale_factor: f32) -> Vec<Placed> {
         let sf = f64::from(scale_factor);
-        let pages = self.pages();
+        let pages = self.layout_pages();
         let Some((first, last)) = geometry.raster_candidates(scroll, sf) else {
             return Vec::new();
         };
@@ -4365,36 +4403,17 @@ impl Viewer {
             self.normalize_same_shape_outliers(),
             self.view_mode,
         );
-        let cache = self.layout_cache.borrow();
         let mut placed = Vec::new();
         let (mut largest, mut most) = (0, None);
-        for (index, rect) in geometry
-            .page_rects
-            .iter()
-            .enumerate()
-            .take(last)
-            .skip(first - 1)
-        {
+        for index in first - 1..last {
             let page = self.page_of(index);
-            let Some(page_box) = pages.get(page - 1) else {
+            let Some(placed_page) = self.place_page(geometry, index, page, scroll, base_scale, sf)
+            else {
                 continue;
             };
-            let grid = pixel_grid(rect.width, rect.height, sf);
-            let row_scale = geometry.scale_for_page(index + 1, base_scale);
-            let placed_page = Placed {
-                page,
-                origin: (
-                    ((rect.left - scroll.left) * sf).round() as i64,
-                    ((rect.top - scroll.top) * sf).round() as i64,
-                ),
-                raster: (grid.pixel_width, grid.pixel_height),
-                scale: row_scale * cache.page_scale(page) * sf,
-                rotation: (page_box.rotation + self.rotation) % 360,
-            };
+            let (width, height) = placed_page.raster;
             let visible = placed_page.viewport_rect(self.viewport, sf);
-            if let Some([l, t, r, b]) =
-                tiles::visible_raster(grid.pixel_width, grid.pixel_height, visible)
-            {
+            if let Some([l, t, r, b]) = tiles::visible_raster(width, height, visible) {
                 let area = (r - l) as u64 * (b - t) as u64;
                 if area > largest {
                     (largest, most) = (area, Some(page));
@@ -4402,12 +4421,52 @@ impl Viewer {
                 placed.push(placed_page);
             }
         }
-        drop(cache);
         // The most visible raster first: it gets its tiles first.
         if let Some(most) = most {
             placed.sort_by_key(|page| page.page != most);
         }
         placed
+    }
+
+    /// `page`, which has the box `index` of `geometry`, at `scroll`.
+    fn place_page(
+        &self,
+        geometry: &Geometry,
+        index: usize,
+        page: usize,
+        scroll: Scroll,
+        base_scale: f64,
+        sf: f64,
+    ) -> Option<Placed> {
+        let rect = geometry.page_rects.get(index)?;
+        let page_box = self.pages().get(page - 1)?;
+        let grid = pixel_grid(rect.width, rect.height, sf);
+        let row_scale = geometry.scale_for_page(index + 1, base_scale);
+        let mut placed = Placed {
+            page,
+            origin: (
+                ((rect.left - scroll.left) * sf).round() as i64,
+                ((rect.top - scroll.top) * sf).round() as i64,
+            ),
+            raster: (grid.pixel_width, grid.pixel_height),
+            scale: row_scale * self.layout_cache.borrow().page_scale(page) * sf,
+            rotation: (page_box.rotation + self.rotation) % 360,
+            part: None,
+        };
+        if let Some(([left, top, _, _], scale)) = self.sheet(page) {
+            placed.scale *= scale;
+            let (width, height) = page_box.turned_size(self.rotation);
+            let sheet = pixel_grid(width * placed.scale / sf, height * placed.scale / sf, sf);
+            let (w, h) = (i64::from(grid.pixel_width), i64::from(grid.pixel_height));
+            let (x, y) = ((left * w as f64).round(), (top * h as f64).round());
+            let (x, y) = (x as i64, y as i64);
+            placed.origin = (placed.origin.0 + x, placed.origin.1 + y);
+            placed.raster = (sheet.pixel_width, sheet.pixel_height);
+            let (right, bottom) = (sheet.pixel_width.into(), sheet.pixel_height.into());
+            placed.part = Some([0, 0, right, bottom]);
+            placed.part = Some(placed.within([-x, -y, w - x, h - y]));
+        }
+        Some(placed)
     }
 
     fn key(&self, page: &Placed, rect: [u32; 4]) -> Option<TileKey> {
@@ -4436,7 +4495,13 @@ impl Viewer {
             .filter(|key| key.same_raster(probe))
             .map(|key| u64::from(key.rect[2]) * u64::from(key.rect[3]))
             .sum();
-        if covered == u64::from(page.raster.0) * u64::from(page.raster.1) {
+        let (w, h) = page.raster;
+        let needed = page.part.map_or(u64::from(w) * u64::from(h), |part| {
+            let tiles = tiles::grid(w, h, part, self.options.tile);
+            let area = |tile: &[u32; 4]| u64::from(tile[2]) * u64::from(tile[3]);
+            tiles.iter().map(area).sum()
+        });
+        if covered == needed {
             return None;
         }
         let cap = if self.ledger.policy().read_ahead {
@@ -4606,10 +4671,6 @@ impl Viewer {
             return (Vec::new(), 0, 0);
         }
         let sf = f64::from(scale_factor);
-        let device = (
-            (viewport.0 * sf).ceil() as i64,
-            (viewport.1 * sf).ceil() as i64,
-        );
         let mut seen: std::collections::HashSet<TileKey> = wanted.iter().cloned().collect();
         let mut ahead = Vec::new();
         let dir_y = if self.scroll_dir.1 < 0 { -1 } else { 1 };
@@ -4618,7 +4679,7 @@ impl Viewer {
             // Paged mode: at rest, prepare both adjacent turn rows (direction of
             // travel first, then the opposite neighbour) at the exact geometry
             // `position_page()` will lay out so Next/Prev paints complete on Frame 1.
-            let pages = self.pages();
+            let pages = self.layout_pages();
             let (doc_id, pages_gen) = self.layout_identity();
             let (previous, next) = self.view_mode.turn_targets(self.page, pages.len());
             let targets = if dir_y < 0 {
@@ -4646,38 +4707,21 @@ impl Viewer {
                 );
                 let target_scroll = target_geom
                     .settled(target_geom.scroll_for_anchor(&Anchor::page_start(1), None));
-                let cache = self.layout_cache.borrow();
-                for (index, rect) in target_geom.page_rects.iter().enumerate() {
-                    let page = first + index;
-                    if page > last {
-                        break;
-                    }
-                    let Some(page_box) = pages.get(page - 1) else {
+                for page in first..=last {
+                    let Some(placed_page) = self.place_page(
+                        &target_geom,
+                        page - first,
+                        page,
+                        target_scroll,
+                        target_scale,
+                        sf,
+                    ) else {
                         continue;
                     };
-                    let grid = pixel_grid(rect.width, rect.height, sf);
-                    let origin = (
-                        ((rect.left - target_scroll.left) * sf).round() as i64,
-                        ((rect.top - target_scroll.top) * sf).round() as i64,
-                    );
-                    let row_scale = target_geom.scale_for_page(index + 1, target_scale);
-                    let placed_page = Placed {
-                        page,
-                        origin,
-                        raster: (grid.pixel_width, grid.pixel_height),
-                        scale: row_scale * cache.page_scale(page) * sf,
-                        rotation: (page_box.rotation + self.rotation) % 360,
-                    };
-                    let visible = [
-                        -origin.0,
-                        -origin.1,
-                        device.0 - origin.0,
-                        device.1 - origin.1,
-                    ];
                     for tile_rect in tiles::grid(
-                        grid.pixel_width,
-                        grid.pixel_height,
-                        visible,
+                        placed_page.raster.0,
+                        placed_page.raster.1,
+                        placed_page.viewport_rect(viewport, sf),
                         self.options.tile,
                     ) {
                         if let Some(key) = self.key(&placed_page, tile_rect)
@@ -4698,16 +4742,10 @@ impl Viewer {
         let mut near = 0;
         let mut push_placed = |candidates: &[Placed], immediate: bool| {
             for page in candidates {
-                let visible = [
-                    -page.origin.0,
-                    -page.origin.1,
-                    device.0 - page.origin.0,
-                    device.1 - page.origin.1,
-                ];
                 for rect in tiles::leading_edge_grid(
                     page.raster.0,
                     page.raster.1,
-                    visible,
+                    page.viewport_rect(viewport, sf),
                     self.options.tile,
                     dir_y,
                 ) {
@@ -4788,7 +4826,6 @@ impl Viewer {
             placed.iter().map(|p| p.page).max(),
         ) {
             let base_scale = self.scale(self.viewport);
-            let cache = self.layout_cache.borrow();
             let targets: Vec<usize> = if dir_y < 0 {
                 (first.saturating_sub(budget_pages).max(1)..first)
                     .rev()
@@ -4797,31 +4834,17 @@ impl Viewer {
                 ((last + 1)..=(last + budget_pages).min(pages.len())).collect()
             };
             for page in targets {
-                let (Some(rect), Some(page_box)) =
-                    (geometry.page_rects.get(page - 1), pages.get(page - 1))
+                let Some(placed_page) =
+                    self.place_page(geometry, page - 1, page, self.scroll, base_scale, sf)
                 else {
                     continue;
                 };
-                let grid = pixel_grid(rect.width, rect.height, sf);
-                let origin_x = ((rect.left - self.scroll.left) * sf).round() as i64;
-                let row_scale = geometry.scale_for_page(self.geometry_page(page), base_scale);
-                let placed_page = Placed {
-                    page,
-                    origin: (origin_x, 0),
-                    raster: (grid.pixel_width, grid.pixel_height),
-                    scale: row_scale * cache.page_scale(page) * sf,
-                    rotation: (page_box.rotation + self.rotation) % 360,
-                };
-                let visible = [
-                    -origin_x,
-                    0,
-                    device.0 - origin_x,
-                    i64::from(grid.pixel_height),
-                ];
+                let (width, height) = placed_page.raster;
+                let [left, _, right, _] = placed_page.viewport_rect(viewport, sf);
                 for tile_rect in tiles::leading_edge_grid(
-                    grid.pixel_width,
-                    grid.pixel_height,
-                    visible,
+                    width,
+                    height,
+                    placed_page.within([left, 0, right, height.into()]),
                     self.options.tile,
                     dir_y,
                 ) {
@@ -5087,6 +5110,8 @@ impl Viewer {
             self.fault(&error, cx);
         } else if retry_base {
             self.retry_base_after_idle(cx);
+        } else if asks.speculative && !started_text {
+            self.measure_margins();
         }
     }
 
@@ -5412,8 +5437,7 @@ impl Viewer {
         let mut cannot_draw = false;
         let mut page_bounds_list = Vec::with_capacity(page_plans.len());
         for ((page, probe, _), summary) in page_plans.iter().zip(&summaries) {
-            let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
-            let page_bounds = to_logical(x, y, f64::from(page.raster.0), f64::from(page.raster.1));
+            let page_bounds = page.seen(bounds.origin, sf);
             frame.pages.push(page_bounds);
             page_bounds_list.push(page_bounds);
             let Some(probe) = probe else {
@@ -5450,11 +5474,13 @@ impl Viewer {
                 .filter(|page| self.small_picture(*page).is_none())
                 .collect();
             self.hydrate_previews(without, cx);
-            for ((page, ..), bounds) in page_plans.iter().zip(&page_bounds_list) {
+            for (page, ..) in &page_plans {
                 if bare.contains(&page.page)
                     && let Some((key, image)) = self.small_picture(page.page)
                 {
-                    frame.images.push((*bounds, image, Some(key)));
+                    let ((x, y), (w, h)) = (page.origin, page.raster);
+                    let sheet = to_logical(x as f64, y as f64, f64::from(w), f64::from(h));
+                    frame.images.push((sheet, image, Some(key)));
                 }
             }
         }
@@ -5518,7 +5544,11 @@ impl Viewer {
                         settled = settled || key.revision == probe.revision;
                         let [tx, ty, tw, th] = key.rect.map(f64::from);
                         let rect = to_logical(x + tx, y + ty, tw, th);
-                        painted_rects.push(rect);
+                        // The bands say where the page is seen, too.
+                        painted_rects.push(match page.part {
+                            Some(_) => rect.intersect(&page_bounds),
+                            None => rect,
+                        });
                         frame.images.push((rect, image.clone(), Some(key.clone())));
                     }
                     merge_painted_rects(&mut painted_rects);
@@ -5573,6 +5603,14 @@ impl Viewer {
                 document.page_settled(probe.page, generation);
             }
         }
+        if placed.iter().any(|page| page.part.is_some()) {
+            let clips = frame.images.iter().map(|(.., key)| {
+                let page = (placed.iter().zip(&frame.pages))
+                    .find(|(page, _)| key.as_ref().is_some_and(|k| k.page as usize == page.page));
+                page.map_or_else(Bounds::default, |(_, seen)| *seen)
+            });
+            frame.clips = clips.collect();
+        }
         if all_complete && !pressed {
             self.zoom_waiting_sharp = false;
             self.last_complete_frame = (!frame.images.is_empty()).then(|| HeldFrame {
@@ -5588,6 +5626,7 @@ impl Viewer {
                 // `prepare` adds them once this frame's text is placed.
                 places: Vec::new(),
                 pages: frame.pages.clone(),
+                clips: frame.clips.clone(),
                 images: frame
                     .images
                     .iter()
@@ -5607,6 +5646,7 @@ impl Viewer {
             let hold = &hold.frame;
             frame.zoom = hold.zoom;
             frame.pages = hold.pages.clone();
+            frame.clips = hold.clips.clone();
             frame.images = hold
                 .images
                 .iter()
@@ -6584,8 +6624,12 @@ impl Render for Viewer {
                         // G08: a tile that cannot be painted is reported, not left white.
                         let mut failures = Vec::new();
                         let mut failed_rows: Vec<(u32, u32)> = Vec::new();
-                        for (bounds, image, key) in frame.images {
-                            match paint_page_picture(window, bounds, Corners::default(), image) {
+                        for (index, (bounds, image, key)) in frame.images.into_iter().enumerate() {
+                            let seen = frame.clips.get(index).copied();
+                            let mask = seen.map(|bounds| ContentMask { bounds });
+                            match window.with_content_mask(mask, |window| {
+                                paint_page_picture(window, bounds, Corners::default(), image)
+                            }) {
                                 Ok(()) => keys.extend(key),
                                 Err(_) if entity.read(cx).pilot.is_some() => std::process::exit(74),
                                 Err(error) => {

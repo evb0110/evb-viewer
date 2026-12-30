@@ -322,6 +322,14 @@ impl Session {
         self.send(tile.generation, &request)
     }
 
+    pub fn measure(&mut self, generation: u64, picture: Value) -> Result<(), Error> {
+        let request = Request::Measure {
+            generation,
+            picture,
+        };
+        self.send(generation, &request)
+    }
+
     /// Asks the open DjVu document one `djvu-read` task.
     pub fn read_djvu(&mut self, generation: u64, task: Value) -> Result<(), Error> {
         self.send(generation, &Request::DjvuRead { generation, task })

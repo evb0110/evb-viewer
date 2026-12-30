@@ -98,11 +98,12 @@ impl Viewer {
             top: sheet.top - geometry.physical_scroll_origin,
             ..sheet
         };
+        let full = self.sheet_rect(page, sheet);
         Some(self.turned(place).map_or(sheet, |part| Rect {
-            left: sheet.left + part.left * sheet.width,
-            top: sheet.top + part.top * sheet.height,
-            width: part.width * sheet.width,
-            height: part.height * sheet.height,
+            left: full.left + part.left * full.width,
+            top: full.top + part.top * full.height,
+            width: part.width * full.width,
+            height: part.height * full.height,
         }))
     }
 

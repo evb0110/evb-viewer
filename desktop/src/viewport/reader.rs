@@ -506,6 +506,7 @@ impl Reader {
 pub(super) enum RequestKind {
     Tile,
     Text,
+    Measure,
     Other,
 }
 
@@ -539,6 +540,8 @@ enum Work {
     Text(Value),
     /// A `djvu-read` task on the open DjVu document (M16 search zones).
     DjvuText(Value),
+    /// Where the print of a page lies on this picture of it.
+    Measure(u32, Value),
     Release,
 }
 
@@ -547,6 +550,7 @@ impl Work {
         match self {
             Self::Pdf(..) | Self::Djvu { .. } => RequestKind::Tile,
             Self::Text(_) | Self::DjvuText(_) => RequestKind::Text,
+            Self::Measure(..) => RequestKind::Measure,
             Self::Prepare(..) | Self::Release => RequestKind::Other,
         }
     }
@@ -595,7 +599,7 @@ impl Demand {
 
     fn is_preview(&self) -> bool {
         matches!(&self.work, Work::Pdf(tile, _) if tile.preview)
-            || matches!(&self.work, Work::Djvu { preview: true })
+            || matches!(&self.work, Work::Djvu { preview: true } | Work::Measure(..))
     }
 
     fn shared_with(&self, other: &Self) -> bool {
@@ -1035,6 +1039,10 @@ impl Client {
             .map(|_| ())
     }
 
+    pub fn measure(&self, generation: u64, page: u32, picture: Value) -> Result<(), Error> {
+        self.submit(Work::Measure(page, picture), None, generation)
+    }
+
     pub fn release(&self) -> Result<(), Error> {
         self.submit(Work::Release, None, 0)
     }
@@ -1271,6 +1279,7 @@ fn record_work(
             Work::Djvu { .. } => ("djvu", demand.key.as_ref().map_or(0, |key| key.page)),
             Work::Text(_) => ("text", 0),
             Work::DjvuText(_) => ("djvu_text", 0),
+            Work::Measure(page, _) => ("measure", *page),
             Work::Release => ("release", 0),
         };
         let outcome = match result {
@@ -1321,9 +1330,10 @@ fn send_pipelined_tile(session: &mut Session, demand: &Demand, serial: u64) -> R
 fn reply_matches(demand: &Demand, serial: u64, reply: &Reply) -> bool {
     match (&demand.work, reply) {
         (_, Reply::Failed { .. }) | (Work::Release, Reply::Released) => true,
-        (Work::Text(_) | Work::DjvuText(_) | Work::Prepare(..), Reply::Data { generation, .. }) => {
-            *generation == serial
-        }
+        (
+            Work::Text(_) | Work::DjvuText(_) | Work::Prepare(..) | Work::Measure(..),
+            Reply::Data { generation, .. },
+        ) => *generation == serial,
         (Work::Pdf(tile, _), Reply::Tile(answer) | Reply::PartialTile(answer)) => {
             answer.generation == serial
                 && (answer.width, answer.height) == (tile.width, tile.height)
@@ -1738,6 +1748,7 @@ fn execute(
         Work::Prepare(page, slice) => session.prepare_pipelined(serial, *page, slice.clone())?,
         Work::Text(query) => session.read_viewer_data(serial, query.clone())?,
         Work::DjvuText(task) => session.read_djvu(serial, task.clone())?,
+        Work::Measure(_, picture) => session.measure(serial, picture.clone())?,
         Work::Release => session.release()?,
     }
     let reply = next(session)?;

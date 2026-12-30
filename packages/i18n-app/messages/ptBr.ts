@@ -1131,6 +1131,7 @@ export default {
         fitWidth: 'Ajustar à largura',
         fitHeight: 'Ajustar à altura',
         equalizePageWidths: 'Igualar a largura das páginas',
+        hideMargins: 'Ocultar as margens',
         zoomToArea: 'Ampliar área',
         zoomToAreaHint: 'Arraste sobre a área para ampliá-la. Esc cancela.',
         zoomToAreaTip:

@@ -98,6 +98,11 @@ enum Request {
         generation: u64,
         task: DjvuReadTask,
     },
+    /// Draws the page of a `Render` or `DjvuRender`, and answers where its print lies.
+    Measure {
+        generation: u64,
+        picture: Box<Request>,
+    },
     /// Cancels queued requests and in-flight image bands at or below `generation`.
     Cancel {
         generation: u64,
@@ -368,6 +373,34 @@ impl View {
                 })?;
                 Ok((Reply::DjvuTile { generation, tile }, pixels))
             }
+            Request::Measure {
+                generation,
+                mut picture,
+            } => {
+                let (width, height) = match &mut *picture {
+                    Request::Render {
+                        generation: own,
+                        width,
+                        height,
+                        ..
+                    } => {
+                        *own = generation;
+                        (*width, *height)
+                    }
+                    Request::DjvuRender(tile) => {
+                        tile.generation = generation;
+                        (tile.rect[2], tile.rect[3])
+                    }
+                    _ => return Err("Only a page picture can be measured".into()),
+                };
+                let (reply, pixels) = self.respond(*picture)?;
+                let whole = !matches!(reply, Reply::Tile { partial: true, .. });
+                let print = whole
+                    .then(|| print_margins(&pixels, width as usize, height as usize))
+                    .flatten();
+                let data = Some(RawValue::from_string(serde_json::to_string(&print)?)?);
+                Ok((Reply::Data { generation, data }, Vec::new()))
+            }
             Request::DjvuRead { generation, task } => {
                 let (document, session) = self.djvu()?;
                 let data = RawValue::from_string(session.read(document, &task)?)?;
@@ -523,6 +556,33 @@ impl View {
             Request::Close => Ok((Reply::Closed, Vec::new())),
         }
     }
+}
+
+/// The share of a page's width and height beside its print: left, top, right and bottom. An empty
+/// page has its print at a point in the middle. None where that is not sure: a dark page, or marks
+/// that the detector of Scan Cleanup takes for no print.
+fn print_margins(rgba: &[u8], width: usize, height: usize) -> Option<[f64; 4]> {
+    let gray: Vec<u8> = rgba
+        .chunks_exact(4)
+        .map(|p| ((5 * u32::from(p[0]) + 9 * u32::from(p[1]) + 2 * u32::from(p[2])) >> 4) as u8)
+        .collect();
+    let count = gray.len() as f64;
+    if gray.iter().filter(|&&v| v < 128).count() * 2 > gray.len() {
+        return None;
+    }
+    let (sum, squares) = gray.iter().fold((0., 0.), |(sum, squares), &v| {
+        (sum + f64::from(v), squares + f64::from(v).powi(2))
+    });
+    if squares / count - (sum / count).powi(2) < 9. {
+        return Some([0.5; 4]);
+    }
+    let gray = scan_primitives::GrayImage::from_vec(width, height, width, gray)?;
+    let (w, h) = (width as f64, height as f64);
+    // The detector was tried with pages 512 pixels wide as sheets of six inches.
+    let found = evb_scan_cleanup::content::detect_content_and_margins(&gray, w / 6., None, None);
+    let print = found.content?;
+    let (right, bottom) = (w - print.x - print.width, h - print.y - print.height);
+    Some([print.x / w, print.y / h, right / w, bottom / h].map(|v| v.clamp(0., 1.)))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -776,7 +836,8 @@ pub fn serve_with_idle_hook(
                     Request::Render { generation, .. }
                     | Request::Prepare { generation, .. }
                     | Request::Read { generation, .. }
-                    | Request::DjvuRead { generation, .. },
+                    | Request::DjvuRead { generation, .. }
+                    | Request::Measure { generation, .. },
                 ) => Some(*generation),
                 Ok(Request::DjvuRender(request)) => Some(request.generation),
                 _ => None,
