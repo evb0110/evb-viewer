@@ -1379,7 +1379,7 @@ impl Viewer {
                 .icon_color(theme.muted)
                 .states(theme.row)
                 .focus_handle(delete_focus)
-                .on_click(move |_: &ClickEvent, window, cx| {
+                .on_remove(move |_: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     delete_entity.update(cx, |viewer, cx| {
                         viewer.delete_note(&delete_id, window, cx);

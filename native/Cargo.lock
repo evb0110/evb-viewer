@@ -329,6 +329,7 @@ version = "0.46.0"
 dependencies = [
  "djvu-pixmap",
  "djvu-zp",
+ "rayon",
  "thiserror 2.0.21",
  "wide",
 ]
@@ -425,6 +426,7 @@ dependencies = [
 name = "evb-djvu"
 version = "0.1.0"
 dependencies = [
+ "djvu-iw44",
  "djvu-rs",
  "evb-native-support",
  "jbig2-codec",

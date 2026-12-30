@@ -3835,7 +3835,7 @@ impl Viewer {
                     .radius(px(crate::ui::tokens::CONTROL_RADIUS))
                     .disabled(!editable)
                     .icon_color(theme.error)
-                    .on_click(cx.listener(
+                    .on_remove(cx.listener(
                         |viewer, _: &ClickEvent, window, cx| {
                             viewer.commit_inline_editors(window, cx);
                             viewer.remove_bookmark(cx);
@@ -4453,8 +4453,13 @@ impl Viewer {
                                                 window.prevent_default();
                                                 cx.stop_propagation();
                                             })
-                                            .on_click(move |_, _, cx| {
+                                            .on_click(move |event, _, cx| {
                                                 cx.stop_propagation();
+                                                if !crate::ui::icon_button::first_click(
+                                                    event.click_count(),
+                                                ) {
+                                                    return;
+                                                }
                                                 remove.update(cx, |viewer, cx| {
                                                     if viewer.editable()
                                                         && let Some(path) = viewer
@@ -5910,11 +5915,11 @@ mod tests {
         let selector: &'static str = Box::leak(format!("bookmark-title-{index}").into_boxed_str());
         let position = cx.debug_bounds(selector).expect("title").center();
         for click_count in 1..=count {
-            title_click(position, click_count, cx);
+            row_click(position, click_count, cx);
         }
     }
 
-    fn title_click(position: Point<Pixels>, click_count: usize, cx: &mut gpui::VisualTestContext) {
+    fn row_click(position: Point<Pixels>, click_count: usize, cx: &mut gpui::VisualTestContext) {
         cx.simulate_event(gpui::MouseDownEvent {
             button: MouseButton::Left,
             position,
@@ -6015,17 +6020,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn double_clicking_the_bin_spares_the_next_bookmark(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = outline_tab("bookmark-bin", five(), cx);
+        press_title(0, 1, cx);
+        let at = cx.debug_bounds("bookmark-delete-2").unwrap().center();
+        cx.simulate_mouse_move(at, None, Default::default());
+        for count in 1..=2 {
+            row_click(at, count, cx);
+            view.update(cx, |viewer, _| {
+                let rows = viewer.sync_outline().unwrap().0;
+                assert_eq!(
+                    rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
+                    ["A", "A1", "C", "D"]
+                );
+            });
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
     fn a_slow_double_click_never_renames_a_different_row(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = outline_tab("bookmarks-slow-click", five(), cx);
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let at = cx.debug_bounds("bookmark-title-2").unwrap().center();
-        title_click(at, 1, cx); // B
+        row_click(at, 1, cx); // B
         cx.executor().advance_clock(DOUBLE_CLICK_TIME * 2);
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(chosen(&view, cx), ["B"]);
-        title_click(at, 2, cx); // C now occupies the same spot.
+        row_click(at, 2, cx); // C now occupies the same spot.
         assert_eq!(chosen(&view, cx), ["B"]);
         view.update(cx, |viewer, _| {
             assert!(viewer.outline().unwrap().rename.is_none());

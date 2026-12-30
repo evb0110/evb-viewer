@@ -5746,7 +5746,14 @@ impl Viewer {
             });
             frame.clips = clips.collect();
         }
-        if all_complete && !pressed {
+        if all_complete && !pressed && self.margins.zoom_before.take().is_some() {
+            // The bars of this frame have the old number: number and page change in the next one.
+            if let Some(hold) = &self.page_turn_hold {
+                hold.show(&mut frame);
+            }
+            let viewer = cx.entity_id();
+            cx.defer(move |cx| cx.notify(viewer));
+        } else if all_complete && !pressed {
             self.zoom_waiting_sharp = false;
             self.last_complete_frame = (!frame.images.is_empty()).then(|| HeldFrame {
                 document_id: Some(doc_id),
@@ -5768,10 +5775,6 @@ impl Viewer {
                     .map(|(b, img, _)| (*b, Arc::clone(img)))
                     .collect(),
             });
-            if self.margins.zoom_before.is_some() {
-                let viewer = cx.entity_id();
-                cx.defer(move |cx| cx.notify(viewer));
-            }
             self.end_page_turn_hold(false);
         } else if cannot_draw {
             // The page shows its error and Retry at once.

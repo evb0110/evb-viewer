@@ -3711,7 +3711,7 @@ impl Viewer {
                         .icon_color(theme.dimmed)
                         .states(theme.row)
                         .hover_fg(theme.text)
-                        .on_click(move |_: &ClickEvent, _, cx| {
+                        .on_remove(move |_: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             session::remove_recent(remove_path.clone(), cx);
                         }),
