@@ -374,7 +374,7 @@ pub(super) fn scope_actions(
     for (input, tree) in outlines {
         let source = &mut scopes[*input];
         for node in &mut tree.nodes {
-            source.owner(target, &mut node.dict, false)?;
+            source.owner(target, &mut node.entry, false)?;
         }
     }
     // A source's expansion budget must not depend on hash iteration order.

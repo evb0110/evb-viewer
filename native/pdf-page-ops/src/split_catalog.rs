@@ -73,7 +73,7 @@ pub(crate) fn split_catalog(
         .zip(&geometry)
         .map(|(page, instruction)| (page.source_id, page.id, instruction, page.crop))
         .collect::<Vec<_>>();
-    remap_split_catalog(source, target, &mut catalog, kind, &navigation)?;
+
     if !matches!(kind, SplitCatalog::Assembly) {
         let remap = split_destination_mapper(source, &navigation, kind);
         for page in pages.iter() {
@@ -100,7 +100,8 @@ pub(crate) fn split_catalog(
     {
         catalog.set("AcroForm", form);
     }
-    split_tags::split_tags(source, target, &mut catalog, kind, pages, annotations)?;
+    let elements = split_tags::split_tags(source, target, &mut catalog, kind, pages, annotations)?;
+    remap_split_catalog(source, target, &mut catalog, kind, &navigation, &elements)?;
     catalog.set("Pages", pages_id);
     Ok((catalog, fields))
 }

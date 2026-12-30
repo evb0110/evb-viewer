@@ -59,7 +59,9 @@ pub(crate) trait StructureTarget {
     fn clone_metadata(&mut self, source_index: usize, object: Object) -> Result<Object>;
 }
 
+#[derive(Default)]
 pub(crate) struct RebuiltStructure {
+    pub(crate) elements: HashMap<usize, HashMap<ObjectId, ObjectId>>,
     pub(crate) struct_tree_root: Option<ObjectId>,
     pub(crate) mark_info: Option<Dictionary>,
 }
@@ -1712,10 +1714,7 @@ fn rebuild_structure_tree_within(
         for id in all_retained_s {
             target.set_owner_struct_parent(id, None);
         }
-        return Ok(RebuiltStructure {
-            struct_tree_root: None,
-            mark_info: None,
-        });
+        return Ok(RebuiltStructure::default());
     }
 
     // Allocate the single output StructTreeRoot and all surviving StructElem IDs first.
@@ -1965,10 +1964,7 @@ fn rebuild_structure_tree_within(
                     for id in all_retained_s {
                         target.set_owner_struct_parent(id, None);
                     }
-                    return Ok(RebuiltStructure {
-                        struct_tree_root: None,
-                        mark_info: None,
-                    });
+                    return Ok(RebuiltStructure::default());
                 }
                 let mut slots = vec![Object::Null; *orig_len];
                 for (&mcid, &src_elem_id) in slot_map {
@@ -2304,6 +2300,11 @@ fn rebuild_structure_tree_within(
     }
 
     Ok(RebuiltStructure {
+        elements: plans
+            .iter()
+            .map(|p| p.source_index)
+            .zip(elem_id_maps)
+            .collect(),
         struct_tree_root: Some(output_root_id),
         mark_info,
     })

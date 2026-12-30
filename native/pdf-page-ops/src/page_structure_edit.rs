@@ -1,7 +1,7 @@
 use super::*;
 use crate::internal_destinations::{
     collect_remapped_name_tree_dests, collect_remapped_outline, deref_local, deref_local_with_id,
-    emit_remapped_outlines, remap_action_root, remap_open_action, NamedDestinations,
+    remap_action_root, remap_open_action, NamedDestinations,
 };
 use crate::resource_pruning::{objects_reached_by_pages, prune_removed_page_resources};
 
@@ -872,7 +872,7 @@ fn page_subset<S: ByteSource>(
                 source_doc,
                 &outlines_obj,
                 &mut remap_dest,
-                &mut |val| Ok(val.clone()),
+                |id| retained.get(&id).map(|_| id),
                 |node| {
                     matches!(edit, PageStructureEdit::DeleteAndPruneBookmarks(_)) && marked(node)
                 },
@@ -882,7 +882,7 @@ fn page_subset<S: ByteSource>(
                 let mut keep = vec![false; tree.nodes.len()];
                 for (i, node) in tree.nodes.iter().enumerate().rev() {
                     keep[i] = node.children.iter().any(|&child| keep[child])
-                        || marked(source_doc.get_dictionary(node.source_id)?);
+                        || marked(source_doc.get_dictionary(node.id.unwrap())?);
                 }
                 if source_index > 0 {
                     // Discard unused payloads before copying references or scoping actions.
@@ -919,19 +919,15 @@ fn page_subset<S: ByteSource>(
             tree
         };
         if let Some(mut tree) = tree {
-            // Clone any indirect references carried inside kept outline values
-            // (e.g., Title, C, F, or non-GoTo action payloads like GoToR /F, /D).
-            for node in &mut tree.nodes {
-                for (key, value) in node.dict.iter_mut() {
-                    if key.as_slice() == b"Dest" {
-                        continue;
-                    }
-                    if key.as_slice() == b"A" {
-                        *value = clone_context.clone_action_payload(source_index, value.clone())?;
-                    } else {
-                        *value =
-                            clone_context.clone_object_references(source_index, value.clone())?;
-                    }
+            for dict in
+                std::iter::once(&mut tree.root).chain(tree.nodes.iter_mut().map(|n| &mut n.entry))
+            {
+                for (key, value) in dict.iter_mut() {
+                    *value = match key.as_slice() {
+                        b"Dest" | b"SE" => continue,
+                        b"A" => clone_context.clone_action_payload(source_index, value.clone())?,
+                        _ => clone_context.clone_object_references(source_index, value.clone())?,
+                    };
                 }
             }
             outline_trees.push((source_index, tree));
@@ -1022,13 +1018,6 @@ fn page_subset<S: ByteSource>(
         )?;
     }
 
-    let trees = outline_trees.into_iter().map(|(_, tree)| tree).collect();
-    if let Some(root_id) =
-        emit_remapped_outlines(&mut clone_context.target, trees, false, insertion)
-    {
-        catalog.set("Outlines", Object::Reference(root_id));
-    }
-
     if matches!(
         edit,
         PageStructureEdit::Merge | PageStructureEdit::Insert { .. }
@@ -1082,6 +1071,15 @@ fn page_subset<S: ByteSource>(
         &mut clone_context,
         &mut decode_stream,
     )?;
+    if let Some(id) = crate::outline::write_remapped(
+        &mut clone_context.target,
+        outline_trees,
+        &rebuilt_structure.elements,
+        false,
+        insertion,
+    )? {
+        catalog.set("Outlines", id);
+    }
     if let Some(root_id) = rebuilt_structure.struct_tree_root {
         catalog.set("StructTreeRoot", root_id);
         if let Some(mark_info) = rebuilt_structure.mark_info {

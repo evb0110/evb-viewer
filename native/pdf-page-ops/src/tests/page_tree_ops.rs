@@ -83,7 +83,16 @@ fn deleting_an_outlined_page_does_not_resurrect_it() {
             "Count" => page_ids.len() as i64,
         },
     );
+    let content = source.add_object(Stream::new(dictionary! {}, b"% removed-content".to_vec()));
+    source
+        .get_dictionary_mut(page_ids[1])
+        .unwrap()
+        .set("Contents", content);
+    let hidden = source.add_object(dictionary! {"Data" => vec![Object::Reference(content)]});
+    let note = source.add_object(dictionary! {"Value" => 42});
     let outline_item = source.add_object(dictionary! {
+        "PrivatePage" => page_ids[1], "PrivateContent" => hidden, "PrivateNote" => note,
+        "Dangling" => Object::Reference((500, 0)),
         "Title" => Object::string_literal("Deleted page"),
         "Dest" => vec![Object::Reference(page_ids[1]), Object::Name(b"Fit".to_vec())],
     });
@@ -106,43 +115,148 @@ fn deleting_an_outlined_page_does_not_resurrect_it() {
     let mut source_bytes = Vec::new();
     source.save_to(&mut source_bytes).unwrap();
 
-    let result = delete_browser_pdf_pages(&source_bytes, &[2]).unwrap();
-    let output = Document::load_mem(&result.data).unwrap();
+    for result in [
+        delete_browser_pdf_pages(&source_bytes, &[2]),
+        extract_browser_pdf_pages(&source_bytes, &[1, 3]),
+    ] {
+        let result = result.unwrap();
+        let output = Document::load_mem(&result.data).unwrap();
 
-    let page_object_count = output
-        .objects
-        .values()
-        .filter(|object| {
-            object
+        assert_eq!(output.get_pages().len(), 2);
+        assert_eq!(
+            output
+                .objects
+                .values()
+                .filter(|v| v.as_dict().is_ok_and(|d| d
+                    .get(b"Type")
+                    .and_then(Object::as_name)
+                    .ok()
+                    == Some(b"Page")))
+                .count(),
+            2
+        );
+        let root = output
+            .catalog()
+            .unwrap()
+            .get_deref(b"Outlines", &output)
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        let first_item = root
+            .get_deref(b"First", &output)
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        for key in [b"PrivatePage".as_slice(), b"PrivateContent", b"Dangling"] {
+            assert!(!first_item.has(key), "{first_item:?}");
+        }
+        assert_eq!(
+            first_item
+                .get_deref(b"PrivateNote", &output)
+                .unwrap()
                 .as_dict()
-                .ok()
-                .and_then(|dictionary| dictionary.get(b"Type").ok())
-                .and_then(|value| value.as_name().ok())
-                == Some(b"Page")
-        })
-        .count();
-    assert_eq!(page_object_count, 2);
-    assert_eq!(output.get_pages().len(), 2);
-    let outlines_id = output
-        .catalog()
+                .unwrap()
+                .get(b"Value")
+                .unwrap(),
+            &Object::Integer(42)
+        );
+        assert!(!output.objects.values().any(|v| v
+            .as_stream()
+            .is_ok_and(|s| s.content == b"% removed-content")));
+        assert_eq!(
+            first_item.get(b"Title").unwrap().as_str().unwrap(),
+            b"Deleted page"
+        );
+        assert!(
+            first_item.get(b"Dest").is_err(),
+            "excluded outline destination must be removed instead of writing [null /Fit]"
+        );
+    }
+}
+
+#[test]
+fn bookmarks_follow_their_own_structure_element_across_page_edits() {
+    let (mut doc, catalog, page, _) = ws09_two_page_doc();
+    let root = doc.new_object_id();
+    let element =
+        doc.add_object(dictionary! {"Type"=>"StructElem", "P"=>root, "Pg"=>page, "S"=>"P", "K"=>0});
+    let parents =
+        doc.add_object(dictionary! {"Nums"=>vec![0.into(), Object::Array(vec![element.into()])]});
+    doc.set_object(root, dictionary! {"Type"=>"StructTreeRoot", "K"=>vec![Object::Reference(element)], "ParentTree"=>parents});
+    doc.get_dictionary_mut(page)
         .unwrap()
-        .get(b"Outlines")
-        .unwrap()
-        .as_reference()
-        .unwrap();
-    let first_id = output
-        .get_dictionary(outlines_id)
-        .unwrap()
-        .get(b"First")
-        .unwrap()
-        .as_reference()
-        .unwrap();
-    let first_item = output.get_dictionary(first_id).unwrap();
-    assert_eq!(first_item.get(b"Title").unwrap().as_str().unwrap(), b"Deleted page");
-    assert!(
-        first_item.get(b"Dest").is_err(),
-        "excluded outline destination must be removed instead of writing [null /Fit]"
+        .set("StructParents", 0);
+    let outlines = doc.new_object_id();
+    let item = doc.add_object(
+        dictionary! {"Parent"=>outlines, "Title"=>Object::string_literal("Section"),
+        "Dest"=>vec![page.into(), Object::Name(b"Fit".to_vec())], "SE"=>element, "Private"=>9},
     );
+    doc.set_object(
+        outlines,
+        dictionary! {"Type"=>"Outlines", "First"=>item, "Last"=>item, "Count"=>1, "Custom"=>7},
+    );
+    let cat = doc.get_dictionary_mut(catalog).unwrap();
+    cat.set("Outlines", outlines);
+    cat.set("StructTreeRoot", root);
+    let bytes = ws09_save(&mut doc);
+    let preserved = crate::split_pages::split_pages_bytes(
+        &bytes,
+        &ws09_split_instructions(&[(0, 200., 100.), (1, 300., 120.)]),
+    )
+    .unwrap()
+    .data;
+    for (data, targets) in [
+        (preserved, vec![1]),
+        (
+            delete_browser_pdf_pages(&bytes, &[2]).unwrap().data,
+            vec![1],
+        ),
+        (
+            reorder_browser_pdf_pages(&bytes, &[2, 1]).unwrap().data,
+            vec![2],
+        ),
+        (
+            insert_browser_pdf_pages(&bytes, &bytes, 1).unwrap().data,
+            vec![1, 2],
+        ),
+        (
+            page_structure_bytes(PageStructureEdit::Merge, &[&bytes, &bytes])
+                .unwrap()
+                .data,
+            vec![1, 3],
+        ),
+    ] {
+        let pdf = Document::load_mem(&data).unwrap();
+        let cat = pdf.catalog().unwrap();
+        let tree = cat
+            .get_deref(b"StructTreeRoot", &pdf)
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        let elements = tree.get(b"K").unwrap().as_array().unwrap();
+        let root = cat.get_deref(b"Outlines", &pdf).unwrap().as_dict().unwrap();
+        assert_eq!(root.get(b"Custom").unwrap(), &Object::Integer(7));
+        let mut next = root.get(b"First");
+        for n in targets {
+            let item = pdf.resolved(next.unwrap()).unwrap().as_dict().unwrap();
+            let se = item.get(b"SE").unwrap();
+            assert!(elements.contains(se));
+            let page = Object::Reference(pdf.get_pages()[&n]);
+            assert_eq!(
+                pdf.resolved(se)
+                    .unwrap()
+                    .as_dict()
+                    .unwrap()
+                    .get(b"Pg")
+                    .unwrap(),
+                &page
+            );
+            assert_eq!(item.get(b"Dest").unwrap().as_array().unwrap()[0], page);
+            assert_eq!(item.get(b"Private").unwrap(), &Object::Integer(9));
+            next = item.get(b"Next");
+        }
+        assert!(next.is_err());
+    }
 }
 
 #[test]
