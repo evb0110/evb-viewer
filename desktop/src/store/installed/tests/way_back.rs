@@ -616,8 +616,8 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
             ] {
                 Settings::set_preference(edit, cx);
             }
-            Settings::set_agent_mcp(odd, cx);
-            Settings::remember_ocr_languages(&["syr", "eng"], cx);
+            Settings::set_preference(PreferenceEdit::AgentMcp(odd), cx);
+            Settings::set_preference(PreferenceEdit::OcrLanguages(vec!["syr", "eng"]), cx);
             Settings::remember_cohort("1111-abcd-3456-7890", cx);
             let day = |text: &str| text.to_owned();
             Settings::record_usage((day("2026-12-25"), day("2026-W52"), day("2026-12")), cx);

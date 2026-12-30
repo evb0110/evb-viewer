@@ -221,8 +221,10 @@ impl SharedDocument {
         // The reader has moved on to text recognition, so the cleanup notice has done its work.
         self.scan.close_notice();
         if self.ocr.origin == ocr_session::Origin::Manual {
-            crate::shell::settings::Settings::remember_ocr_languages(
-                &self.ocr.settings.languages,
+            crate::shell::settings::Settings::set_preference(
+                crate::shell::settings::PreferenceEdit::OcrLanguages(
+                    self.ocr.settings.languages.clone(),
+                ),
                 cx,
             );
         }

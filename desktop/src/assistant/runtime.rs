@@ -26,7 +26,10 @@ use super::{
 };
 use crate::{
     field::Field,
-    shell::{catalog::Strings, settings::Settings},
+    shell::{
+        catalog::Strings,
+        settings::{PreferenceEdit, Settings},
+    },
 };
 use futures::{
     StreamExt,
@@ -948,7 +951,7 @@ fn register_external(cx: &mut App) {
     assistant.guide.off = false;
     assistant.guide.busy = true;
     assistant.guide.error = None;
-    Settings::set_agent_mcp(true, cx);
+    Settings::set_preference(PreferenceEdit::AgentMcp(true), cx);
     let started = move |started: Option<Result<(), String>>, cx: &mut App| {
         let error = match started {
             Some(Ok(())) => return register_codex(cx),
@@ -1013,7 +1016,7 @@ fn register_codex(cx: &mut App) {
 /// Codex entry go afterwards, and an entry that stays is reported.
 pub fn end_external(cx: &mut App) {
     if !cx.has_global::<Assistant>() {
-        return Settings::set_agent_mcp(false, cx);
+        return Settings::set_preference(PreferenceEdit::AgentMcp(false), cx);
     }
     let assistant = cx.global_mut::<Assistant>();
     let token = assistant.external_token();
@@ -1023,7 +1026,7 @@ pub fn end_external(cx: &mut App) {
     assistant.guide.off = true;
     assistant.guide.error = None;
     let registering = assistant.registering;
-    Settings::set_agent_mcp(false, cx);
+    Settings::set_preference(PreferenceEdit::AgentMcp(false), cx);
     if !registering {
         unregister_external(token, cx);
     }

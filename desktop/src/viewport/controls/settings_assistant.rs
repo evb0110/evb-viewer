@@ -3507,7 +3507,7 @@ mod tests {
 
         // Someone who already uses it sees it at once.
         cx.update(|window, cx| {
-            Settings::set_agent_mcp(true, cx);
+            Settings::set_preference(PreferenceEdit::AgentMcp(true), cx);
             let state = AssistantSettingsState::new(ScrollHandle::new(), window, cx);
             assert!(state.read(cx).mcp_open);
         });
