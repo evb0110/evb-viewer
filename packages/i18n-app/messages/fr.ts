@@ -2751,6 +2751,7 @@ export default {
         noNewerVersionWithLatestDescription: 'Aucune version plus récente n’est disponible. Dernière version publiée : {version}.',
         errorTitle: 'Échec de la mise à jour',
         errorDescription: 'Impossible de terminer la mise à jour : {message}',
+        checkFailedStatus: 'Vérification impossible',
         checkFailed:
             'La recherche de mises à jour a échoué, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes.',
         checkTimedOut: 'Le délai de recherche des mises à jour est dépassé. Réessayez plus tard.',

@@ -2701,6 +2701,7 @@ export default {
         noNewerVersionWithLatestDescription: 'No newer version is available. Latest published version: {version}.',
         errorTitle: 'Update failed',
         errorDescription: 'Could not complete the update: {message}',
+        checkFailedStatus: 'Could not check',
         checkFailed: 'The update check failed, but your current version keeps working: try again in a few minutes.',
         checkTimedOut: 'The update check timed out. Try again later.',
         networkUnavailable:

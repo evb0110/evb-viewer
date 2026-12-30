@@ -2739,6 +2739,7 @@ export default {
         noNewerVersionWithLatestDescription: 'Er is geen nieuwere versie beschikbaar. Nieuwste gepubliceerde versie: {version}.',
         errorTitle: 'Update mislukt',
         errorDescription: 'Kan de update niet voltooien: {message}',
+        checkFailedStatus: 'Controleren mislukt',
         checkFailed: 'Het zoeken naar updates is mislukt, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
         checkTimedOut: 'Het zoeken naar updates duurde te lang. Probeer het later opnieuw.',
         networkUnavailable:

@@ -1032,8 +1032,13 @@ pub(crate) fn status_presentation(cx: &App) -> Option<StatusPresentation> {
             if let Some(error) = &owner.last_error {
                 item.icon = "ph:warning";
                 item.tone = StatusTone::Warning;
-                item.tooltip.clone_from(&error.reason);
-                "updates.errorTitle"
+                item.tooltip = format_error_text(
+                    error.key,
+                    error.version.as_deref(),
+                    Some(&error.reason),
+                    strings,
+                );
+                "updates.checkFailedStatus"
             } else {
                 "updates.upToDateTitle"
             }
@@ -2753,6 +2758,7 @@ mod tests {
                 "updates.downloadingDescription",
                 "updates.retryStatus",
                 "updates.checkingStatus",
+                "updates.checkFailedStatus",
                 "errors.settings.save",
                 "updates.restartHeldDescription",
                 "updates.draftPending",

@@ -2737,6 +2737,7 @@ export default {
         noNewerVersionWithLatestDescription: 'Nessuna versione più recente disponibile. Ultima versione pubblicata: {version}.',
         errorTitle: 'Aggiornamento non riuscito',
         errorDescription: 'Impossibile completare l’aggiornamento: {message}',
+        checkFailedStatus: 'Verifica non riuscita',
         checkFailed:
             'La ricerca degli aggiornamenti non è riuscita, ma la versione attuale continua a funzionare: riprova tra qualche minuto.',
         checkTimedOut: 'Il tempo per la ricerca degli aggiornamenti è scaduto. Riprova più tardi.',
