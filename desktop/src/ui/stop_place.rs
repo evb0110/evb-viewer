@@ -73,10 +73,8 @@ pub(crate) fn watch() -> impl IntoElement {
             if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
                 return;
             }
-            let (now, id) = (
-                cx.background_executor().now(),
-                window.window_handle().window_id(),
-            );
+            let now = cx.background_executor().now();
+            let id = window.window_handle().window_id();
             let places = &mut cx.default_global::<Places>().0;
             places.retain(|place| !place.left || now - place.since < START_SETTLES);
             // The newest one there decides: a Stop that is back is not the place of the one before.
