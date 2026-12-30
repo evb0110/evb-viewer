@@ -887,7 +887,6 @@ impl WorkspaceWindow {
         });
         let activation = cx.observe_window_activation(window, |workspace, window, cx| {
             let active = window.is_window_active();
-            workspace.sync_toasts(window, cx);
             workspace
                 .toasts
                 .update(cx, |host, cx| host.set_window_active(active, cx));
@@ -905,6 +904,9 @@ impl WorkspaceWindow {
                 let settings_shown = workspace.has_visible_settings_page(cx);
                 crate::default_app::refresh_on_activation(settings_shown, cx);
                 session::set_front(window.window_handle(), cx);
+                if crate::application::update::update_notice(window, cx).is_some() {
+                    cx.refresh_windows();
+                }
                 // Refresh the snapshot and defer menu rebuilding until this
                 // `&mut WorkspaceWindow` borrow ends; calling `shell::menus`
                 // synchronously here fails `front_handle.read(cx)` with a
@@ -2754,8 +2756,8 @@ impl WorkspaceWindow {
     fn sync_toasts(&self, window: &Window, cx: &mut Context<Self>) {
         let labels = toast_labels(cx);
         let mut items = session::finished::items(cx);
-        if window.is_window_active()
-            && let Some(item) = crate::application::update::update_notice(cx)
+        if let Some(item) = crate::application::update::update_notice(window, cx)
+            && session::front(cx).is_some_and(|front| front.window_id() == self.window)
             && !self.has_dialog(window, cx)
         {
             items.push(item);

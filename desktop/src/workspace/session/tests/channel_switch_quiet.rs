@@ -154,25 +154,41 @@ fn automatic_offer_waits_for_a_page_and_remembers_the_day(cx: &mut gpui::TestApp
         window.activate_window();
         test_support::install_mock(StateSummary::Idle, cx);
     });
-    let ready = |version: &str, origin, skipped, v: &gpui::VisualTestContext| {
+    let event = |event, state, v: &gpui::VisualTestContext| {
         v.cx.update(|cx| {
-            let state = StateSummary::Ready {
-                version: version.into(),
-            };
-            test_support::simulate_event(Event::Ready, state, origin, true, false, skipped, cx);
+            test_support::simulate_event(event, state, Origin::Auto, false, false, false, cx);
         });
         v.run_until_parked();
     };
-    let shown = |v: &mut gpui::VisualTestContext| v.debug_bounds("toast-update-offer").is_some();
-    ready("0.2.5", Origin::Auto, false, &v);
-    assert!(!shown(&mut v));
+    let ready = |version: &str| StateSummary::Ready {
+        version: version.into(),
+    };
+    let available = |version: &str| StateSummary::Available {
+        version: version.into(),
+    };
+    let bounds = |v: &mut gpui::VisualTestContext| v.debug_bounds("toast-update-offer");
+    event(Event::Ready, ready("0.2.5"), &v);
+    assert!(bounds(&mut v).is_none());
     v.cx.update(update::page_ready);
     v.run_until_parked();
-    let bounds = v.debug_bounds("toast-update-offer").unwrap();
+    let card = bounds(&mut v).unwrap();
+    v.deactivate_window();
+    v.cx.update(|cx| cx.refresh_windows());
+    v.run_until_parked();
+    assert_eq!(bounds(&mut v), Some(card));
+    v.update(|window, _| window.activate_window());
+    v.run_until_parked();
+    assert_eq!(bounds(&mut v), Some(card));
+    event(
+        Event::Refused(Refusal::Unavailable("offline".into())),
+        ready("0.2.5"),
+        &v,
+    );
+    assert_eq!(bounds(&mut v), Some(card));
     v.cx.executor()
         .advance_clock(std::time::Duration::from_secs(60));
-    ready("0.2.6", Origin::Auto, false, &v);
-    assert_eq!(v.debug_bounds("toast-update-offer"), Some(bounds));
+    event(Event::Ready, ready("0.2.6"), &v);
+    assert_eq!(bounds(&mut v), Some(card));
     v.read(|cx| {
         let host = h.read(cx).unwrap().toasts();
         assert!(
@@ -183,20 +199,24 @@ fn automatic_offer_waits_for_a_page_and_remembers_the_day(cx: &mut gpui::TestApp
                 .contains("0.2.6")
         );
     });
+    event(Event::Available, available("0.2.7"), &v);
+    assert!(bounds(&mut v).is_none());
+    event(Event::Ready, ready("0.2.7"), &v);
     let later = v.debug_bounds("toast-action-update-later").unwrap();
     v.simulate_click(later.center(), Modifiers::default());
     v.run_until_parked();
-    assert!(!shown(&mut v));
+    assert!(bounds(&mut v).is_none());
     assert!(v.read(|cx| Command::Install.enabled(cx)));
-    ready("0.2.7", Origin::Auto, false, &v);
-    assert!(!shown(&mut v));
+    event(Event::Available, available("0.2.8"), &v);
+    event(Event::Ready, ready("0.2.8"), &v);
+    assert!(bounds(&mut v).is_none());
     v.cx.update(|cx| {
         cx.set_global(Settings::load(Some(dir.path())));
         test_support::install_mock(StateSummary::Idle, cx);
         update::page_ready(cx);
     });
-    ready("0.2.8", Origin::Auto, false, &v);
-    assert!(!shown(&mut v));
+    event(Event::Ready, ready("0.2.9"), &v);
+    assert!(bounds(&mut v).is_none());
 }
 
 #[gpui::test]

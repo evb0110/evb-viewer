@@ -1022,7 +1022,7 @@ fn dismiss_notice(cx: &mut App) {
     cx.refresh_windows();
 }
 
-pub(crate) fn update_notice(cx: &App) -> Option<ToastItem> {
+pub(crate) fn update_notice(window: &gpui::Window, cx: &App) -> Option<ToastItem> {
     let owner = cx.try_global::<Owner>()?;
     if owner.notice == Notice::Off || owner.health != LaunchHealth::Page {
         return None;
@@ -1035,7 +1035,7 @@ pub(crate) fn update_notice(cx: &App) -> Option<ToastItem> {
     };
     let settings = cx.global::<Settings>();
     let pending = owner.notice == Notice::Pending;
-    if pending && settings.update_offered_today() {
+    if pending && (!window.is_window_active() || settings.update_offered_today()) {
         return None;
     }
     let strings = &settings.active.strings;
@@ -1045,18 +1045,15 @@ pub(crate) fn update_notice(cx: &App) -> Option<ToastItem> {
         ("updates.offerDescription", "settings.updates")
     };
     let title = strings.text(title).replace("{version}", version);
-    let accept = ToastAction::new(
-        "update-accept",
-        strings.text(action).to_owned(),
-        move |_, cx| {
-            if restart {
-                perform_shown(Command::Install, &shown, cx);
-            } else if shown == offer_frame(cx) {
-                dismiss_notice(cx);
-                session::show_updates(cx);
-            }
-        },
-    );
+    let action = strings.text(action).to_owned();
+    let accept = ToastAction::new("update-accept", action, move |_, cx| {
+        if restart {
+            perform_shown(Command::Install, &shown, cx);
+        } else if shown == offer_frame(cx) {
+            dismiss_notice(cx);
+            session::show_updates(cx);
+        }
+    });
     let defer = strings.text("updates.deferAction").to_owned();
     let mut item = ToastItem::new("update-offer", ToastTone::Success, title)
         .lifetime(ToastLifetime::Persistent)
@@ -1500,9 +1497,9 @@ fn handle_event(
     });
     let owner = cx.global_mut::<Owner>();
     owner.check_result = result;
-    if origin != Origin::Auto || skipped || !matches!(event, Event::Available | Event::Ready) {
+    if origin != Origin::Auto || skipped {
         owner.notice = Notice::Off;
-    } else if owner.notice != Notice::Shown {
+    } else if owner.notice == Notice::Off && matches!(event, Event::Available | Event::Ready) {
         owner.notice = Notice::Pending;
     }
     let state = owner.summary();
@@ -1757,13 +1754,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
     if !command.enabled(cx) {
         return;
     }
-    if matches!(
-        command,
-        Command::Install
-            | Command::DownloadPage
-            | Command::DownloadForMe
-            | Command::DownloadForAdministrator
-    ) {
+    if command.way().is_some() || matches!(command, Command::Install | Command::DownloadPage) {
         cx.global_mut::<Owner>().notice = Notice::Off;
     }
     // Keep following Nightly after crossing to a Stable with no previous choice.
