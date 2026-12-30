@@ -18,10 +18,8 @@ pub(super) struct LegalText {
 
 impl LegalText {
     fn new(pieces: Vec<SharedString>) -> Self {
-        // The scrollbar counts a piece as 900 px until it is seen.
-        let list = ListState::new(pieces.len(), ListAlignment::Top, px(200.));
         Self {
-            list: list.with_uniform_item_height(px(900.)),
+            list: ListState::new(pieces.len(), ListAlignment::Top, px(200.)),
             pieces: pieces.into(),
         }
     }
@@ -134,7 +132,9 @@ impl Viewer {
 }
 
 pub(super) fn element(legal: &LegalText, back: AnyElement, scale: f32) -> AnyElement {
-    let pieces = legal.pieces.clone();
+    let (pieces, state) = (legal.pieces.clone(), legal.list.clone());
+    // The scrollbar counts a piece as 900 px until it is seen. The list forgets this with its width.
+    let guess = move |_, _: &mut Window, _: &mut App| state.with_uniform_item_height(px(900.));
     let rows = list(legal.list.clone(), move |ix, _, cx| {
         let (id, body) = (("legal-text", ix), pieces[ix].clone());
         div()
@@ -166,6 +166,7 @@ pub(super) fn element(legal: &LegalText, back: AnyElement, scale: f32) -> AnyEle
                 .flex_1()
                 .min_h_0()
                 .child(rows.size_full())
+                .child(gpui::canvas(guess, |_, _, _, _| {}).absolute())
                 .vertical_scrollbar(&legal.list),
         )
         .into_any_element()
@@ -268,6 +269,13 @@ mod tests {
             })
         });
         cx.run_until_parked();
+        let below = cx.update(|_, cx| {
+            let page = view.read(cx).controls.settings_page.as_ref().unwrap();
+            let list = &page.legal.as_ref().unwrap().list;
+            list.max_offset_for_scrollbar().y
+        });
+        // The scrollbar knows of the pieces nobody has seen yet.
+        assert!(below > px(800. * (cut.len() - 1) as f32), "{below:?}");
         let text = shown(&view, 0, cx).replace('\u{a0}', " ");
         assert!(text.starts_with(odd), "{text}");
         cx.simulate_keystrokes("end");
