@@ -36,11 +36,13 @@ export async function reader(directory: string) {
         assert.ok(await input(...steps), 'Reader exited before input');
     }
     // Only a missing element returns zero. Once a control receives input it is never clicked again.
-    async function act(step: TAction, timeout = windows ? 120_000 : 25_000) {
+    async function act(step: TAction, timeout = windows ? 120_000 : 25_000, alternative?: TAction) {
+        let matched = false;
         await waitUntil(
-            step,
+            alternative ? step + ' or ' + alternative : step,
             async () => {
-                if (await input(step)) {
+                matched = Boolean(await input(step));
+                if (matched || (alternative && (await input(alternative)))) {
                     return true;
                 }
                 if (step.startsWith('see:Version ') && (await input('see:The update service could not be reached'))) {
@@ -55,6 +57,7 @@ export async function reader(directory: string) {
             }
             throw error;
         });
+        return matched;
     }
     async function settings(nightly: boolean) {
         await keys('settings', 'select-all', 'u', 'p', 'd', 'a', 't', 'e', 's');
@@ -113,10 +116,10 @@ export async function reader(directory: string) {
             });
         }
     }
-    async function restart(pid: number) {
+    async function restart(pid: number, label: string) {
         let newPid: number;
         if (mac || windows) {
-            await act('press:Install and Restart');
+            await act(`press:${label}`);
             newPid = await opened(pid);
         } else {
             const ready = join(directory, 'agent-ready');
@@ -126,7 +129,7 @@ export async function reader(directory: string) {
                 approval,
                 (async () => {
                     await waitUntil('system authentication agent', async () => existsSync(ready), 20_000);
-                    await act('press:Install and Restart');
+                    await act(`press:${label}`);
                     return opened(pid);
                 })(),
             ]);
@@ -143,6 +146,6 @@ export async function reader(directory: string) {
         assert.equal(await input(), newPid);
         return newPid;
     }
-    return { act, attempt: (step: TAction) => input(step), keys, launch, stopped, tab, settings, restart, pid: () => input() };
+    return { act, keys, launch, stopped, tab, settings, restart, pid: () => input() };
 }
 export type TReader = Awaited<ReturnType<typeof reader>>;

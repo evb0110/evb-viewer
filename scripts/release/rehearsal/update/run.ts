@@ -5,6 +5,7 @@ import { basename, join } from 'node:path';
 import { PDFDocument, rgb } from 'pdf-lib';
 import * as v from 'valibot';
 import { DEFAULT_SETTINGS } from '@contracts/settings';
+import { compareSemverTags } from '../../../../packages/contracts/releaseChannels.mjs';
 import { fingerprint, waitForCheckpoint, waitForComposition } from '../installedProfile';
 import { savedNotes } from '../installedProof';
 import { waitUntil } from '../installedReader';
@@ -120,25 +121,14 @@ async function diagnose(route: TRoute) {
     );
 }
 
-// The reader looks by itself two minutes after its start. A slow machine meets that offer before its own request.
-async function asked(app: TReader, found: Parameters<TReader['attempt']>[0]) {
-    let request = false;
-    await waitUntil(
-        'update request or ' + found,
-        async () => {
-            request = Boolean(await app.attempt('press:Check for Updates'));
-            return request || Boolean(await app.attempt(found));
-        },
-        windows ? 180_000 : 25_000,
-    );
-    return request;
-}
-
 async function exercise(app: TReader, route: TRoute, directory: string) {
     const { from, to, automatic, nightly } = route;
     console.log(route.name, from.version, 'to', to.version);
     const prefix = automatic ? 'first-' : 'next-';
     const files = await Promise.all([document(directory, prefix + 'left'), document(directory, prefix + 'right')]);
+    if (automatic) {
+        assert.ok(!existsSync(join(stage, 'stage.json')), 'Unexpected pre-existing stage');
+    }
     const old = await app.launch(files);
     const edits = [await edit(app, files[0], '2'), await edit(app, files[1], '3')];
     async function preserved() {
@@ -148,40 +138,38 @@ async function exercise(app: TReader, route: TRoute, directory: string) {
         }
     }
     await app.settings(nightly && !automatic);
+    if (automatic && nightly) {
+        await app.act('press:Get Nightly versions');
+        await app.act('choice:1');
+    }
+    await app.keys('close');
+    await preserved();
+    assert.equal(await app.pid(), old);
     let next;
     if (automatic) {
-        assert.ok(!existsSync(join(stage, 'stage.json')), 'Unexpected pre-existing stage');
-        if (nightly) {
-            await app.act('press:Get Nightly versions');
-        } else {
-            await app.keys('close');
+        const ready = `Version ${to.version} is ready. Click to install and restart.`;
+        let restart = ready;
+        // Only published readers through 0.2.4 use dialogs. The synthetic 0.1.999 runs candidate code.
+        if (from.version !== '0.1.999' && compareSemverTags('v' + from.version, 'v0.2.4') <= 0) {
+            const download = `press:Update ${to.version} is available. Click to download.` as const;
+            if (nightly) {
+                await app.act(download, 70_000);
+            } else if (await app.act('press:Check for Updates', windows ? 180_000 : 25_000, download)) {
+                await app.act(`see:Version ${to.version} is available`, 70_000);
+                await app.act('press:Download');
+            }
+            // Download closes the old dialog. Open it again so the install action outlives the toast.
+            await app.act(`press:${ready}`, 300_000);
+            restart = 'Install and Restart';
+        } else if (!nightly) {
+            // The two-minute automatic check may already be downloading or ready.
+            await app.act('press:Check for Updates', 300_000, `see:${ready}`);
         }
-        const offer = 'Version ' + to.version + ' is available';
-        if (nightly || (await asked(app, 'press:Dismiss'))) {
-            await app.act(`see:${offer}`, 70_000);
-            await app.act('press:Later');
-        }
-        if (nightly) {
-            await app.act('choice:1');
-            await app.keys('close');
-        }
-        assert.equal(await app.pid(), old);
-        await preserved();
-        if (await asked(app, `press:Update ${to.version} is available. Click to download.`)) {
-            await app.act(`see:${offer}`, 70_000);
-            await app.act('press:Download');
-        } else {
-            // The status bar downloads without its window, then offers the restart.
-            await app.act(`press:Version ${to.version} is ready. Click to install and restart.`, 300_000);
-        }
-        await app.act('see:Install and Restart', 300_000);
+        await app.act(`see:${restart}`, 300_000);
         await verifiedStage(stage, to, windows);
         await preserved();
-        next = await app.restart(old);
+        next = await app.restart(old, restart);
     } else {
-        await app.keys('close');
-        await preserved();
-        assert.equal(await app.pid(), old);
         process.kill(old, 'SIGKILL');
         await app.stopped(old);
         await install(to, directory);
