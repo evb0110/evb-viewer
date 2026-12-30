@@ -1659,43 +1659,8 @@ pub(super) fn add_held_to_combine(tab: &str, cx: &mut App) {
     });
 }
 
-/// Opens `Panel::Updates` in the front workspace window when available and not
-/// blocked by another modal dialog. Returns `true` if a window opened (or
-/// already showed) the dialog.
-pub fn open_updates_dialog(cx: &mut App) -> bool {
-    if !cx.has_global::<Session>() {
-        return false;
-    }
-    let Some(handle) = front(cx) else {
-        return false;
-    };
-    handle
-        .update(cx, |workspace, window, cx| {
-            workspace.open_updates_dialog(window, cx)
-        })
-        .unwrap_or(false)
-}
-
-/// Closes `Panel::Updates` in any workspace window that currently displays it.
-pub fn close_updates_dialog(cx: &mut App) {
-    if !cx.has_global::<Session>() {
-        return;
-    }
-    for handle in workspaces(cx) {
-        let _ = handle.update(cx, |workspace, window, cx| {
-            workspace.close_updates_dialog(window, cx);
-        });
-    }
-}
-
-pub fn shows_updates(cx: &App) -> bool {
-    cx.has_global::<Session>()
-        && front(cx).and_then(|h| h.read(cx).ok()).is_some_and(|w| {
-            w.agent_tabs().1.into_iter().any(|(_, _, shown, v)| {
-                let v = v.read(cx);
-                v.updates_dialog_open() || (shown && v.is_settings_page())
-            })
-        })
+pub fn show_updates(cx: &mut App) {
+    in_front_window(WorkspaceWindow::show_updates, cx);
 }
 
 /// Opens Settings at About in the front workspace window.

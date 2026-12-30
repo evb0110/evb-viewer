@@ -2755,7 +2755,6 @@ export default {
         successorOccupied: 'EVB Viewer ist geöffnet. Schließen Sie es und versuchen Sie es erneut.',
         upToDateTitle: 'Sie sind auf dem neuesten Stand',
         upToDateDescription: 'Sie verwenden bereits die neueste Version ({version}).',
-        noNewerVersionTitle: 'Keine neuere Version verfügbar',
         noNewerVersionDescription: 'Es ist keine neuere Version verfügbar.',
         noNewerVersionWithLatestDescription: 'Es ist keine neuere Version verfügbar. Neueste veröffentlichte Version: {version}.',
         errorTitle: 'Update fehlgeschlagen',
@@ -2805,11 +2804,9 @@ export default {
         administratorReadyDescription:
             'Die App wird beendet, Ihre Arbeit bleibt erhalten und ein Fenster mit Version {version} öffnet sich. Ziehen Sie die App auf den Ordner „Programme“ und wählen Sie „Ersetzen“. Ihr Mac fragt dann nach Name und Passwort eines Administrators. Öffnen Sie die App danach wieder.',
         quitAndOpenAction: 'Beenden und öffnen',
-        newerCopyTitle: 'Eine neuere Version ist für Sie installiert',
         newerCopyDescription:
             'Version {version} liegt im Ordner „Programme“ in Ihrem Benutzerordner. Ihre offenen Dokumente und ungespeicherten Änderungen kommen mit.',
         openNewerCopyAction: 'Öffnen',
-        copyNotStartedTitle: 'Die neuere Version ist nicht gestartet',
         copyNotStartedDescription:
             'Ihre neuere Version {version} wurde geöffnet, kam aber nicht dazu, eine Seite zu zeigen. Ihre aktuelle Version funktioniert weiter: Öffnen Sie die neuere noch einmal, oder laden Sie eine Version herunter und installieren Sie sie selbst. Die neuere liegt in diesem Ordner: {folder}',
         openAgainAction: 'Noch einmal öffnen',
@@ -2867,15 +2864,12 @@ export default {
         restartingStatus: 'Neustart für das Update...',
         retryStatus: 'Update wiederholen',
         restartHeldTitle: 'Neustart verschoben',
-        restartHeldDescription: 'Es liefen noch andere Aufgaben. Wenn sie erledigt sind, schließen Sie diesen Hinweis und starten Sie neu.',
-        draftPending:
-            'In EVB Assistant blieb eine Nachricht ungesendet. Senden oder löschen Sie die Nachricht, schließen Sie diesen Hinweis und starten Sie neu.',
+        restartHeldDescription: 'Es liefen noch andere Aufgaben. Wenn sie erledigt sind, starten Sie neu.',
+        draftPending: 'In EVB Assistant blieb eine Nachricht ungesendet. Senden oder löschen Sie die Nachricht, starten Sie neu.',
         draftOff:
-            'EVB Assistant ist aus. Eine Nachricht blieb ungesendet. Schalten Sie ihn ein und senden oder löschen Sie die Nachricht. Schließen Sie den Hinweis und starten Sie neu.',
-        combinePending:
-            'Die Liste enthielt noch Dateien. Führen Sie diese zusammen oder leeren Sie die Liste. Schließen Sie dann den Hinweis und starten Sie neu.',
-        draftNotKept:
-            'Einige Änderungen konnten nicht gespeichert werden. Speichern Sie das Dokument, schließen Sie diesen Hinweis und starten Sie neu.',
+            'EVB Assistant ist aus. Eine Nachricht blieb ungesendet. Schalten Sie ihn ein und senden oder löschen Sie die Nachricht. Starten Sie dann neu.',
+        combinePending: 'Die Liste enthielt noch Dateien. Führen Sie diese zusammen oder leeren Sie die Liste. Starten Sie dann neu.',
+        draftNotKept: 'Einige Änderungen konnten nicht gespeichert werden. Speichern Sie das Dokument, starten Sie neu.',
         appliedTitle: 'Auf {version} aktualisiert',
         appliedDescription: 'Das Update wurde installiert.',
     },

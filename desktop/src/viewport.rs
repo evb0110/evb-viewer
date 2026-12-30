@@ -13186,7 +13186,7 @@ mod tests {
         assert!(cx.debug_bounds("settings-page").is_some());
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.open_updates_dialog(window, cx);
+                viewer.open_save_log_dialog(window, cx);
             });
             window.draw(cx).clear(cx);
         });

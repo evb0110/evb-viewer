@@ -287,14 +287,17 @@ fn postponed_restart_remembers_the_attempt_across_windows(cx: &mut gpui::TestApp
         list.update(cx, |v, _| v.clear_combine_for_test());
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 1 });
         assert_eq!(
-            update::dialog_presentation(cx).description,
+            update::panel_status(cx).unwrap().text,
             cx.global::<Settings>().active.strings.text(key)
         );
-        update::perform(Command::Cancel, cx);
-        assert!(matches!(
-            test_support::summary(cx),
-            StateSummary::Ready { .. }
-        ));
+        assert!(update::accepting(cx));
+        assert_eq!(
+            update::status_presentation(cx).unwrap().label,
+            cx.global::<Settings>()
+                .active
+                .strings
+                .text("updates.restartHeldTitle")
+        );
         update::perform(Command::Install, cx);
         assert!(matches!(
             test_support::summary(cx),
@@ -1171,8 +1174,8 @@ fn update_restart_cover_blocks_all_window_input_restores_focus_and_clears_on_eve
         .debug_bounds("update-restart-cover")
         .expect("window-wide cover must mount while sealed");
     assert!(
-        view.debug_bounds("dialog-surface").is_some(),
-        "cover must use existing ui::Dialog modal surface"
+        view.debug_bounds("dialog-surface").is_none(),
+        "the handoff must not open a second dialog"
     );
 
     // Click under the cover: clicking New Tab changes nothing.
@@ -1439,7 +1442,7 @@ fn japanese_composition_holds_restart_and_survives_cancel(cx: &mut gpui::TestApp
 /// (`Exiting`), the button disappears and neither Escape/Enter/Space nor clicks cancel it.
 /// Menu Quit while cancellable cancels the install and starts Quit as on main.
 #[gpui::test]
-fn cover_cancel_by_pointer_and_keys_non_cancellable_and_menu_quit(cx: &mut gpui::TestAppContext) {
+fn escape_cancels_before_handoff_and_menu_quit_respects_the_seal(cx: &mut gpui::TestAppContext) {
     use crate::application::update::{StateSummary, sealed, test_support};
     use crate::pilot_edit::NoteDraft;
     use crate::workspace::actions::Quit;
@@ -1498,62 +1501,16 @@ fn cover_cancel_by_pointer_and_keys_non_cancellable_and_menu_quit(cx: &mut gpui:
         view.debug_bounds("update-restart-cover").is_some(),
         "cover must stay up after bare Space/Enter"
     );
-    // Clean up for the per-method cancel loop below.
+    assert!(view.debug_bounds("dialog-button-0").is_none());
     view.simulate_keystrokes("escape");
     view.run_until_parked();
     view.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(
-        !view.read(sealed),
-        "Escape must cancel immediately without Tab"
-    );
-
-    // Pointer click, Escape immediately, and Tab+Enter / Tab+Space all cancel through the
-    // cover, restore focus to the draft, keep its text whole, and allow typing again.
-    for (how, suffix) in [
-        ("click", "1"),
-        ("tab enter", "2"),
-        ("tab space", "3"),
-        ("escape", "4"),
-    ] {
-        gpui::TestAppContext::update(&view, |cx| {
-            test_support::set_state(
-                StateSummary::Rechecking {
-                    version: "0.2.1".into(),
-                },
-                cx,
-            );
-            seal_for_update_restart(cx);
-        });
-        view.update(|window, cx| window.draw(cx).clear(cx));
-        let cancel_btn = view
-            .debug_bounds("dialog-button-0")
-            .expect("cancellable cover must show Cancel button");
-        match how {
-            "click" => view.simulate_click(cancel_btn.center(), gpui::Modifiers::none()),
-            key => view.simulate_keystrokes(key),
-        }
-        view.run_until_parked();
-        view.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            !view.read(sealed),
-            "{how}: Cancel through cover must open seal"
-        );
-        assert!(
-            view.debug_bounds("update-restart-cover").is_none(),
-            "{how}: cover must disappear after Cancel"
-        );
-        view.simulate_input(suffix);
-        view.run_until_parked();
-        let text = view.read(|cx| viewer.read(cx).note_draft(cx).unwrap().text);
-        assert!(
-            text.ends_with(suffix),
-            "{how}: typing must work again into the intact draft, got {text:?}"
-        );
-    }
+    assert!(!view.read(sealed));
+    view.simulate_input("1");
+    view.run_until_parked();
     assert_eq!(
         view.read(|cx| viewer.read(cx).note_draft(cx).unwrap().text),
-        "Draft1234",
-        "draft must remain completely intact across every cancel"
+        "Draft1"
     );
 
     // Non-cancellable handoff (Exiting): no Cancel button, keys and clicks do nothing, and Quit
