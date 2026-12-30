@@ -1190,6 +1190,15 @@ impl WorkspaceWindow {
         self.check_kept_notice(&id, cx);
         self.check_missing_pages(&id, cx);
         if !placed || self.model.pane_of(&id).is_none() {
+            let target = pane.as_ref().unwrap_or(&self.model.active_pane);
+            if let Some(previous) = self
+                .model
+                .pane(target)
+                .and_then(|p| p.active.as_ref())
+                .and_then(|t| self.tabs.get(t))
+            {
+                self.tabs[&id].update(cx, |v, cx| v.hold_tab_picture(previous, cx));
+            }
             self.model.insert(id.clone(), pane.as_deref(), true);
         }
         self.record_activation(&id, cx);
@@ -1387,6 +1396,12 @@ impl WorkspaceWindow {
             prev.update(cx, |viewer, cx| {
                 viewer.leave_toolbar_transients(window, cx);
             });
+        }
+        if let Some(previous) = self.model.pane_of(tab).and_then(|p| p.active.as_ref())
+            && previous != tab
+            && let (Some(from), Some(to)) = (self.tabs.get(previous), self.tabs.get(tab))
+        {
+            to.update(cx, |v, cx| v.hold_tab_picture(from, cx));
         }
         self.model.activate(tab);
         if leaving_settings {
@@ -4574,8 +4589,20 @@ impl WorkspaceWindow {
         {
             self.middle_press = None;
         }
+        let shown = self
+            .model
+            .pane_of(tab)
+            .filter(|p| p.active.as_deref() == Some(tab))
+            .map(|p| p.id.clone());
+        let removed = self.model.remove(tab);
+        if let Some(next) = shown
+            .and_then(|id| self.model.pane(&id)?.active.as_ref())
+            .and_then(|id| self.tabs.get(id))
+        {
+            next.update(cx, |v, cx| v.hold_tab_picture(&viewer, cx));
+        }
         viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
-        if let Some(Removed::NeedsPlaceholder(pane)) = self.model.remove(tab) {
+        if let Some(Removed::NeedsPlaceholder(pane)) = removed {
             self.add(
                 Seed {
                     pane: Some(pane),
