@@ -18087,6 +18087,65 @@ fn every_way_from_a_running_combine_leaves_it_running(cx: &mut gpui::TestAppCont
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn a_waiting_combine_list_is_found_again_from_every_page(cx: &mut gpui::TestAppContext) {
+    use crate::shell::commands::{CombineFiles, NewTab, Preferences, TaskManager};
+    let (root, handle, mut view) = window_of("combine-list-stays", &[], cx);
+    view.dispatch_action(CombineFiles);
+    view.run_until_parked();
+    let shown = |view: &gpui::VisualTestContext| {
+        view.read(|cx| handle.read(cx).unwrap().active_viewer().unwrap().clone())
+    };
+    let combine = shown(&view);
+    let files = ["b.png", "a.png"].map(|name| {
+        let path = root.join(name);
+        std::fs::write(&path, b"picture").unwrap();
+        path
+    });
+    combine.update(&mut view, |viewer, cx| {
+        viewer.queue_combine_for_test(files.to_vec(), cx);
+    });
+    let click = |view: &mut gpui::VisualTestContext, label| {
+        let at = view.debug_bounds(label).unwrap().center();
+        view.simulate_click(at, gpui::Modifiers::default());
+    };
+    for page in ["recent", "settings", "tasks", "new tab", "new tab settings"] {
+        match page {
+            "recent" => click(&mut view, "start-rail-recent-label"),
+            "settings" => click(&mut view, "start-rail-settings-label"),
+            "tasks" => view.dispatch_action(TaskManager),
+            _ => view.dispatch_action(NewTab),
+        }
+        if page == "new tab settings" {
+            view.run_until_parked();
+            view.dispatch_action(Preferences);
+        }
+        view.run_until_parked();
+        let now = shown(&view);
+        view.read(|cx| {
+            assert!(!now.read(cx).is_combine_page(), "{page}");
+            assert!(!combine.read(cx).can_reuse_for_open(), "{page}");
+        });
+        if page == "tasks" {
+            view.dispatch_action(CombineFiles);
+        } else {
+            click(&mut view, "start-rail-combine-label");
+        }
+        view.run_until_parked();
+        assert_eq!(shown(&view), combine, "{page}");
+        view.read(|cx| {
+            let viewer = combine.read(cx);
+            assert!(viewer.is_combine_page(), "{page}");
+            assert_eq!(
+                viewer.combine_names_for_test(),
+                ["b.png", "a.png"],
+                "{page}"
+            );
+        });
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// macOS keeps running without windows: a file from Finder that does not open must say so.
 #[gpui::test]
 fn a_failed_open_without_windows_shows_one_with_the_error(cx: &mut gpui::TestAppContext) {
