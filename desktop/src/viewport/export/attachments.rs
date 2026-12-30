@@ -76,7 +76,7 @@ impl Viewer {
                 .flex_none()
                 .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
                 .py_2()
-                .text_xs()
+                .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                 .text_color(theme.muted)
                 .child(strings.text("sidebar.attachmentsDamaged").to_owned())
         });
@@ -143,11 +143,16 @@ impl Viewer {
                     .id(("attachment-name", at))
                     .flex_1()
                     .min_w_0()
-                    .text_sm()
+                    .text_size(ui::font_px(cx, tokens::FONT_SIZE_SM))
                     .text_color(theme.text)
                     .app_tooltip(name.clone(), "")
                     .child(shown)
-                    .children(size.map(|size| div().text_xs().text_color(theme.muted).child(size))),
+                    .children(size.map(|size| {
+                        div()
+                            .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
+                            .text_color(theme.muted)
+                            .child(size)
+                    })),
             )
             .child(
                 ui::IconButton::new(("attachment-save", at), "ph:download-simple", save)

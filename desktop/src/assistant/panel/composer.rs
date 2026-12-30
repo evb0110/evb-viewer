@@ -117,7 +117,7 @@ pub(super) fn composer_field_width(panel_width: f32) -> f32 {
 
 pub(super) fn sync_composer_width(field: &Entity<Field>, panel_width: f32, cx: &mut App) {
     let width = composer_field_width(panel_width);
-    field.update(cx, |field, _| field.set_composer_width(width));
+    field.update(cx, |field, cx| field.set_composer_layout(width, cx));
 }
 
 fn guard_of(target: &Target, cx: &App) -> Option<Guard> {
@@ -900,7 +900,7 @@ fn render_waiting_strip(
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                    .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
                     .text_color(theme.muted)
                     .child(preview_line(&shown, images, cx)),
             )
@@ -952,7 +952,7 @@ fn render_waiting_strip(
             .gap(px(tokens::SPACE_LG))
             .px(px(tokens::SPACE_7XL))
             .py(px(tokens::SPACE_MD))
-            .text_size(px(tokens::TEXT_SIZE_KICKER))
+            .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
             .text_color(theme.muted)
             .child(
                 svg()
@@ -1031,7 +1031,7 @@ fn render_stashed_strip(
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                    .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
                     .text_color(theme.muted)
                     .child(summary),
             )
@@ -1045,7 +1045,7 @@ fn render_stashed_strip(
                 )
                 .px(px(tokens::SPACE_LG))
                 .py(px(tokens::SPACE_XS))
-                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
                 .text_color(theme.text)
                 .child(restore_label),
             )
@@ -1163,12 +1163,12 @@ pub(super) fn render_presets(
                 .items_center()
                 .gap(px(tokens::SPACE_SM))
                 .px(px(tokens::SPACE_3XL))
-                .h(px(tokens::CONTROL_HEIGHT_XS))
+                .h(crate::ui::font_px(cx, tokens::CONTROL_HEIGHT_XS))
                 .rounded(px(tokens::RADIUS_SM))
                 .border_1()
                 .border_color(theme.strong_border)
                 .bg(rgba(palette.bg))
-                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
                 .text_color(theme.text)
                 .when(disabled, |el| {
                     el.opacity(tokens::OPACITY_DISABLED)
@@ -1526,10 +1526,8 @@ pub(super) fn render_composer(
                             .px(px(tokens::SPACE_9XL))
                             .py(px(tokens::SPACE_12XL))
                             .overflow_hidden()
-                            .text_size(px(tokens::TEXT_SIZE_BODY))
-                            .line_height(px(
-                                (tokens::TEXT_SIZE_BODY * tokens::LINE_HEIGHT_BODY).round()
-                            ))
+                            .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY))
+                            .line_height(px(field.read(cx).paragraph_line_height()))
                             .text_color(theme.dimmed)
                             .child(placeholder),
                     )
@@ -1560,7 +1558,7 @@ pub(super) fn render_composer(
                     .overflow_y_scroll()
                     .px(px(tokens::SPACE_12XL))
                     .py(px(tokens::SPACE_3XL))
-                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                    .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
                     .text_color(theme.error)
                     .whitespace_normal()
                     .child(error),
@@ -1787,7 +1785,7 @@ pub(super) fn render_lightbox(
                 )
                 .child(
                     div()
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                        .text_size(crate::ui::font_px(cx, tokens::TEXT_SIZE_BODY_SM))
                         .text_color(overlay_fg)
                         .child(caption),
                 ),

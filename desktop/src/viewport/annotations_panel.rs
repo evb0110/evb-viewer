@@ -533,7 +533,7 @@ impl Viewer {
                 .items_start()
                 .gap_2()
                 .py_1()
-                .text_xs()
+                .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                 .text_color(theme.muted)
                 .child(
                     svg()
@@ -611,7 +611,7 @@ impl Viewer {
             self.retain_style_numbers(&[]);
             return div()
                 .debug_selector(|| "annotation-read-only-notice".into())
-                .text_xs()
+                .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                 .text_color(theme.muted)
                 .child(labels.text("annotations.readOnlyBorderStyle").to_owned())
                 .into_any_element();
@@ -712,7 +712,7 @@ impl Viewer {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_xs()
+                    .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                     .text_color(theme.muted)
                     .control_states(theme.bar, false)
                     .child("…"),
@@ -1003,7 +1003,7 @@ impl Viewer {
                     block = block.child(
                         div()
                             .debug_selector(|| "annotation-text-resize-hint".into())
-                            .text_xs()
+                            .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                             .text_color(theme.muted)
                             .child(labels.text(hint_key).to_owned()),
                     );

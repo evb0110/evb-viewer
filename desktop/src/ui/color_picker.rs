@@ -931,7 +931,7 @@ pub fn color_picker(
         .rounded(px(CONTROL_RADIUS * scale))
         .bg(theme.overlay)
         .text_color(theme.text)
-        .text_sm()
+        .text_size(super::font_px(cx, super::tokens::FONT_SIZE_SM))
         // Title + line below saying what the colour applies to
         .child(
             div()

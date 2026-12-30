@@ -597,7 +597,7 @@ impl Viewer {
                                             .bg(theme.elevated)
                                             .border_1()
                                             .border_color(theme.error)
-                                            .text_xs()
+                                            .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
                                             .text_color(theme.error)
                                             .keyboard_control(theme_copy)
                                             .cursor_default()
