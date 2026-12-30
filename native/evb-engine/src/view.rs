@@ -172,6 +172,13 @@ struct Header {
     bytes: usize,
 }
 
+/// Threads that a page on screen may use, whatever its format. The window stays
+/// smooth only if a page being computed leaves it cores. More than half brought
+/// DjVu pages about a tenth faster.
+pub fn cores() -> usize {
+    thread::available_parallelism().map_or(1, |cores| cores.get().div_ceil(2))
+}
+
 /// The executor's `renderPageTile` payload, with the session's revision.
 #[derive(Serialize)]
 struct TilePayload<'a> {
@@ -289,7 +296,8 @@ impl View {
         let cancelled = self.cancelled_before.clone();
         let images = crate::page::image_budget(self.memory_mb, move || {
             generation < cancelled.load(Ordering::Acquire)
-        });
+        })
+        .with_cores(cores());
         let mut host = Host::new(self.document()?, &self.interned, limit, Some(images));
         host.pages_bytes = crate::page::image_cache_bytes(self.memory_mb.unwrap_or(2048));
         Ok(host)
