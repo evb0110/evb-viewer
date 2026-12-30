@@ -2,7 +2,10 @@
 //! shared TypeScript registry. Only inflate the current language.
 use flate2::read::GzDecoder;
 use serde_json::Value;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 
 #[derive(Clone, Copy)]
 struct NumberFormat {
@@ -251,7 +254,12 @@ impl Default for Strings {
 
 impl Strings {
     pub fn new(language: usize) -> Self {
-        Self::for_product(language, crate::version::product_name())
+        // Reading a catalog is slow in a debug build, and tests ask for one in every frame.
+        static READ: [OnceLock<Strings>; LANGUAGES.len()] =
+            [const { OnceLock::new() }; LANGUAGES.len()];
+        READ[language]
+            .get_or_init(|| Self::for_product(language, crate::version::product_name()))
+            .clone()
     }
 
     /// A text calls the app that shows it `{app}`. "EVB Viewer Next" is always the separate Next app.
