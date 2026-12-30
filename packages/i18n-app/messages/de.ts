@@ -2747,6 +2747,8 @@ export default {
         toolbarReadyTooltip: 'Version {version} ist bereit. Zum Installieren und Neustarten klicken.',
         downloadingTitle: 'Update wird heruntergeladen',
         downloadingDescription: 'Lade {version} herunter: {percent} %',
+        readyNotice: 'Version {version} ist bereit',
+        restartNow: 'Jetzt neu starten',
         readyTitle: 'Update bereit zur Installation',
         readyDescription: 'Version {version} wurde heruntergeladen. Jetzt neu starten, um zu installieren.',
         successorDescription:

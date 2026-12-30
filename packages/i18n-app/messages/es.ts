@@ -2719,6 +2719,8 @@ export default {
         toolbarReadyTooltip: 'La versión {version} está lista. Haz clic para instalar y reiniciar.',
         downloadingTitle: 'Descargando actualización',
         downloadingDescription: 'Descargando {version}: {percent} %',
+        readyNotice: 'La versión {version} está lista',
+        restartNow: 'Reiniciar ahora',
         readyTitle: 'Actualización lista para instalar',
         readyDescription: 'La versión {version} se ha descargado. Reinicia ahora para instalarla.',
         successorDescription: 'Descarga EVB Viewer. Recibirá tus documentos abiertos, cambios sin guardar, pizarras y ajustes.',

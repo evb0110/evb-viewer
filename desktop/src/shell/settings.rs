@@ -1390,6 +1390,20 @@ impl Settings {
         self.skipped_version() == Some(tag.version())
     }
 
+    pub fn update_offered_today(&self) -> bool {
+        self.data["updateOfferDay"] == jiff::Zoned::now().date().to_string()
+    }
+
+    pub fn remember_update_offer(cx: &mut App) {
+        let store = cx.global_mut::<Self>();
+        store.data["updateOfferDay"] = jiff::Zoned::now().date().to_string().into();
+        if store.can_persist() {
+            Preferences::migrate(&mut store.data);
+            store.pending = true;
+            Self::flush(cx);
+        }
+    }
+
     pub fn skipped_version(&self) -> Option<&str> {
         self.data["skippedUpdateVersion"]
             .as_str()

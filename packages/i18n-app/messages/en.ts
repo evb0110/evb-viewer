@@ -2690,6 +2690,8 @@ export default {
         toolbarReadyTooltip: 'Version {version} is ready. Click to install and restart.',
         downloadingTitle: 'Downloading update',
         downloadingDescription: 'Downloading {version}: {percent}%',
+        readyNotice: 'Version {version} is ready',
+        restartNow: 'Restart now',
         readyTitle: 'Update ready to install',
         readyDescription: 'Version {version} has been downloaded. Restart now to install it.',
         successorDescription: 'Download EVB Viewer. It takes over your open documents, unsaved changes, whiteboards and settings.',

@@ -2739,6 +2739,8 @@ export default {
         toolbarReadyTooltip: 'La version {version} est prête. Cliquez pour installer et redémarrer.',
         downloadingTitle: 'Téléchargement de la mise à jour',
         downloadingDescription: 'Téléchargement de {version} : {percent} %',
+        readyNotice: 'La version {version} est prête',
+        restartNow: 'Redémarrer maintenant',
         readyTitle: 'Mise à jour prête à installer',
         readyDescription: 'La version {version} a été téléchargée. Redémarrez maintenant pour l’installer.',
         successorDescription:
