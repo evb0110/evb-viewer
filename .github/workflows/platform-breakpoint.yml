@@ -160,8 +160,6 @@ jobs:
     env:
       TARGET: aarch64-apple-darwin
       CARGO_PROFILE_DEV_DEBUG: '0'
-      # Leaves the large application test program to macos_desktop_tests.
-      CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER: node ${{ github.workspace }}/scripts/ci/desktop-test-shards.mjs cargo-runner
 
     steps:
       - *bp_checkout
@@ -187,27 +185,23 @@ jobs:
         working-directory: desktop
         run: cargo clippy --no-deps --locked --offline --target "$TARGET" --workspace --all-targets -- -D warnings
 
-      - &bp_tests
-        name: Tests
+      # A Mac Nightly run leaves out desktop/tests/, whose only Mac tests make Cargo compile the
+      # whole app a second time. The full run needs that app for its package dry-run anyway.
+      - name: Build the test programs and plan their parts
         working-directory: desktop
+        env:
+          PARTS: '3'
         run: |
-          needs_desktop_integration="$(node scripts/needs-integration-tests.mjs . "${RUNNER_OS:-}")"
-          if [ "$needs_desktop_integration" = "false" ]; then
-            cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
-            # Both commands run, so one red test hides no other; the step still ends red.
-            failed=0
-            cargo test --locked --offline --target "$TARGET" -p evb-desktop --lib --bins --no-fail-fast || failed=1
-            cargo test --locked --offline --target "$TARGET" --workspace --exclude evb-desktop --no-fail-fast || failed=1
-            exit "$failed"
-          else
-            cargo test --locked --offline --target "$TARGET" --workspace --no-fail-fast
+          targets=()
+          if [ "${{ inputs.platform }}" = "mac" ]; then
+            targets=(--lib --bins)
+            for file in updater/tests/*.rs; do targets+=(--test "$(basename "$file" .rs)"); done
           fi
+          cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples --message-format=json > "$RUNNER_TEMP/examples.jsonl"
+          cargo test --no-run --locked --offline --target "$TARGET" --workspace "${targets[@]}" --message-format=json > "$RUNNER_TEMP/tests.jsonl"
+          node ../scripts/ci/desktop-test-shards.mjs plan . "$RUNNER_TEMP/desktop-parts" '' "$RUNNER_TEMP/examples.jsonl" "$RUNNER_TEMP/tests.jsonl"
 
-      - name: Plan the application test parts
-        working-directory: desktop
-        run: node ../scripts/ci/desktop-test-shards.mjs plan-main "$RUNNER_TEMP/desktop-parts" "$TARGET" 3
-
-      - name: Upload the application test program and its plan
+      - name: Upload the test programs and their plan
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: desktop-parts-aarch64-apple-darwin
@@ -220,7 +214,9 @@ jobs:
         working-directory: desktop
         run: node scripts/build-report.mjs --target "$TARGET" --tree-only
 
+      # release.yml packages, signs and starts the commit of a Mac Nightly.
       - name: Build viewer binary and run unsigned package.mjs check dry-run
+        if: ${{ inputs.platform != 'mac' }}
         run: |
           (cd desktop && cargo build --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next)
           stage_bin="$(mktemp -d)"
@@ -250,7 +246,7 @@ jobs:
       - *bp_checkout
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with: { name: desktop-parts-aarch64-apple-darwin, path: '${{ runner.temp }}/parts' }
-      - run: node scripts/ci/desktop-test-shards.mjs run "${{ matrix.part }}" "$RUNNER_TEMP/parts/plan" desktop "$RUNNER_TEMP/parts/program/desktop-tests" "$RUNNER_TEMP/receipt.json"
+      - run: node scripts/ci/desktop-test-shards.mjs run "${{ matrix.part }}" "$RUNNER_TEMP/parts/plan" desktop "$RUNNER_TEMP/parts/program/desktop-tests" "$RUNNER_TEMP/receipt.json" '' "$RUNNER_TEMP/parts/extras"
 
   windows_desktop_native:
     name: Desktop Native (Windows)
@@ -324,7 +320,8 @@ jobs:
 
       - *bp_clippy
 
-      - *bp_tests
+      - name: Tests
+        run: cargo test --locked --offline --target "$TARGET" --workspace --no-fail-fast
 
       - name: Save shared desktop Cargo registry cache on main
         if: ${{ github.ref == 'refs/heads/main' && steps.desktop_cache.outputs.registry-hit != 'true' }}

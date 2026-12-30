@@ -104,10 +104,6 @@ function cleanupActiveLayer(container: HTMLElement, expectedState?: IActiveAnnot
     }
 }
 
-export function destroyPdfAnnotationLayer(div: HTMLElement): void {
-    cleanupActiveLayer(div);
-}
-
 function shouldSkipAnnotation(annotation: IRenderablePdfAnnotation): boolean {
     if (annotation.noHTML === true) {
         return true;

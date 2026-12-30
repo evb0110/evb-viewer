@@ -673,21 +673,6 @@ pub(crate) fn dominant_full_page_image_with_limit<'d>(
     )
 }
 #[cfg(test)]
-pub(crate) fn dominant_full_page_image(
-    document: &Document,
-    page_id: ObjectId,
-    page_view: PdfRect,
-) -> Result<Option<FullPageImage>> {
-    dominant_full_page_image_with_limit(
-        document,
-        page_id,
-        page_view,
-        MAX_DECOMPRESSED_PDF_STREAM_BYTES,
-        borrowed_stream,
-    )
-}
-
-#[cfg(test)]
 pub(crate) fn collect_page_sizes(document: &Document) -> Result<PageSizesOutput> {
     let page_resolver = PageTreeResolver::new(document)?;
     let mut pages = Vec::new();

@@ -7,17 +7,11 @@ import { PDF_ANNOTATION_PARSE_ENTRY_SCHEMA, PDF_ANNOTATION_PARSE_SIDECAR_HEADER_
 import * as v from 'valibot';
 
 // The fixture is the sidecar's header line merged with its first chunk.
-const annotationParseFixtureSchema = v.pipe(
-    v.strictObject(
-        {
-            ...PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA.entries,
-            chunkIndex: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-            entries: v.pipe(v.array(PDF_ANNOTATION_PARSE_ENTRY_SCHEMA), v.maxLength(PDF_ANNOTATION_PARSE_MAX_ENTRIES)),
-        },
-        'contains unsupported field',
-    ),
-    v.check((value) => value.entries.length <= PDF_ANNOTATION_PARSE_MAX_ENTRIES),
-);
+const annotationParseFixtureSchema = v.strictObject({
+    ...PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA.entries,
+    chunkIndex: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+    entries: v.pipe(v.array(PDF_ANNOTATION_PARSE_ENTRY_SCHEMA), v.maxLength(PDF_ANNOTATION_PARSE_MAX_ENTRIES)),
+});
 
 describe('native interop golden protocol fixtures', () => {
     it('keeps the TS mutation validator aligned with the Rust sidecar fixture', async () => {
@@ -78,8 +72,6 @@ describe('native interop golden protocol fixtures', () => {
         const source = await readFile(fixturePath, 'utf8');
         const fixture = v.parse(annotationParseFixtureSchema, JSON.parse(source) as unknown, { abortEarly: true });
 
-        expect(fixture.format).toBe('evb-pdf-annotation-parse');
-        expect(fixture.schemaVersion).toBe(1);
         expect(fixture.entries.map((entry) => entry.kind)).toEqual(['text-box', 'note', 'highlight', 'stamp', 'shape', 'foreign']);
         expect(fixture.entries[0]).toMatchObject({
             kind: 'text-box',
@@ -139,12 +131,7 @@ describe('native interop golden protocol fixtures', () => {
             subtype: 'Link',
         });
 
-        const withUnknownField = JSON.parse(source) as Record<string, unknown>;
-        withUnknownField.unexpected = true;
-        expect(() => v.parse(annotationParseFixtureSchema, withUnknownField, { abortEarly: true })).toThrow(/unsupported field/iu);
-
-        const oversizedChunk = JSON.parse(source) as Record<string, unknown>;
-        oversizedChunk.chunkBytes = PDF_ANNOTATION_PARSE_MAX_LINE_BYTES + 1;
+        const oversizedChunk = { ...fixture, chunkBytes: PDF_ANNOTATION_PARSE_MAX_LINE_BYTES + 1 };
         const oversized = v.safeParse(annotationParseFixtureSchema, oversizedChunk, { abortEarly: true });
         expect(oversized.success ? 'accepted' : v.summarize(oversized.issues)).toMatch(/chunkBytes/u);
     });

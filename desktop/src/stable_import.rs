@@ -1966,7 +1966,6 @@ fn import_ocr_models_with_pins(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     fn sha256_hex(bytes: &[u8]) -> String {
         witness::hex(&Sha256::digest(bytes))
@@ -2805,7 +2804,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_import_timing_on_normal_and_large_synthetic_profiles() {
+    fn startup_import_copies_normal_and_large_profiles_and_skips_completed_parts() {
         // Normal synthetic profile: typical settings, 5 recent files, 2 providers, 1 scan config.
         let normal_dir = tempfile::tempdir().unwrap();
         let stable_normal = normal_dir.path().join("EVB Viewer");
@@ -2842,14 +2841,10 @@ mod tests {
             &json!({"version": 1, "instances": [{"id": "pi-1", "driver": "pi", "displayName": "Pi", "enabled": true}]}),
         );
 
-        let t0 = Instant::now();
         let out_normal = run_sync(&stable_normal, &next_normal);
-        let normal_elapsed = t0.elapsed();
         assert_eq!(out_normal.copied.len(), 4);
 
-        let t_second = Instant::now();
         let second = run_sync(&stable_normal, &next_normal);
-        let second_elapsed = t_second.elapsed();
         assert!(second.copied.is_empty());
 
         // Large synthetic profile: 200 recent entries, 50 scan doc overrides, 25 providers with 20 env vars each.
@@ -2911,14 +2906,8 @@ mod tests {
             &json!({"version": 1, "instances": instances}),
         );
 
-        let t1 = Instant::now();
         let out_large = run_sync(&stable_large, &next_large);
-        let large_elapsed = t1.elapsed();
         assert_eq!(out_large.copied.len(), 4);
-
-        println!(
-            "stable_import timings: normal={normal_elapsed:?}, large={large_elapsed:?}, second_start={second_elapsed:?}"
-        );
     }
 
     #[test]

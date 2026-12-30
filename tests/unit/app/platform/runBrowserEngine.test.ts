@@ -372,7 +372,6 @@ describe('runBrowserEngine and engine.worker regressions (D4/R01-2, D5/R06-1, D6
 
         // Separate parent and worker module instances so main thread and each spawned worker
         // maintain independent `readyModules` caches, matching real DedicatedWorker isolation.
-        const parentLoadWasm = await import('@app/platform/browser/loadWasmWithDeadline');
         const { runBrowserEngine } = await import('@app/platform/browser-api/runBrowserEngine');
 
         const workerLogs: Array<{
@@ -506,7 +505,7 @@ describe('runBrowserEngine and engine.worker regressions (D4/R01-2, D5/R06-1, D6
         // 4. Cancellation while a cold digest flush is pending aborts immediately and terminates the worker.
         const neverDigest = Promise.withResolvers<void>();
         pendingDigestGate = neverDigest;
-        // Use a distinct revision URL so this worker cold-compiles again (not cached by parentLoadWasm).
+        // Use a distinct revision URL so this worker cold-compiles again (not cached by the parent).
         currentEngineWasmPath = '/wasm/by-content/test-rev-2/evb-engine.wasm';
         const abortController = new AbortController();
         const abortedJob = runBrowserEngine({ kind: 'fingerprint' }, [new Blob(['fourth'])], { signal: abortController.signal });
@@ -517,8 +516,6 @@ describe('runBrowserEngine and engine.worker regressions (D4/R01-2, D5/R06-1, D6
         expect(workerLogs[3]!.terminated).toBe(true);
         neverDigest.resolve();
         await vi.waitFor(() => expect(workerLogs[3]!.droppedAfterTerminate).toBeGreaterThanOrEqual(2));
-        // Keep parentLoadWasm referenced so module cache stays live during the assertions.
-        expect(typeof parentLoadWasm.handlePrecompiledWasmModuleMessage).toBe('function');
     });
 
     it('reuses warm persistent engine workers in parallel for interactive PDF operations with zero-copy output transfer and isolated abort', async () => {

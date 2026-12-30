@@ -835,7 +835,7 @@ describe('DocumentWorkspace navigation command', () => {
         },
     );
 
-    it.each([['failed', false]] as const)('ends a generated open by its source job, without a paint: %s', async (job, opened) => {
+    it('closes the generated open transaction when its source job fails before paint', async () => {
         const { documentContext, documentSession } = await mountDocumentWorkspace();
         const path = requireDocumentRef('/tmp/combined.pdf');
 
@@ -858,17 +858,10 @@ describe('DocumentWorkspace navigation command', () => {
                         workingPath: path,
                         isGenerated: true,
                     },
-                    presentation: Promise.resolve(
-                        job === 'failed'
-                            ? {
-                                  status: 'failed',
-                                  error: new Error('The combined PDF did not load.'),
-                              }
-                            : { status: 'presented' },
-                    ),
+                    presentation: Promise.resolve({ status: 'failed', error: new Error('The combined PDF did not load.') }),
                 }),
             ),
-        ).resolves.toBe(opened);
+        ).resolves.toBe(false);
         expect(documentSession.snapshot.value.activeTransaction).toBeNull();
     });
 

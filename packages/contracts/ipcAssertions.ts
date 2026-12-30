@@ -1,4 +1,4 @@
-import { isNil, isString } from 'es-toolkit/predicate';
+import { isString } from 'es-toolkit/predicate';
 import { trim } from 'es-toolkit/string';
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 
@@ -41,27 +41,6 @@ export function assertAbsolutePath(value: unknown, fieldName: string): TDocument
         throw new Error(`${fieldName} must not contain NUL bytes`);
     }
     const normalized = value;
-    if (!isLikelyAbsolutePath(normalized)) {
-        throw new Error(`${fieldName} must be an absolute path`);
-    }
-    return (
-        parseDocumentRef(normalized) ??
-        (() => {
-            throw new Error(`${fieldName} must be a supported document reference`);
-        })()
-    );
-}
-
-export function assertOptionalAbsolutePath(value: unknown, fieldName: string): TDocumentRef | undefined {
-    if (isNil(value)) {
-        return undefined;
-    }
-
-    if (isString(value) && trim(value).length === 0) {
-        return undefined;
-    }
-
-    const normalized = assertNonEmptyString(value, fieldName);
     if (!isLikelyAbsolutePath(normalized)) {
         throw new Error(`${fieldName} must be an absolute path`);
     }

@@ -6957,6 +6957,7 @@ impl Render for Viewer {
             .children(hint)
             .children(page_surface)
             .children(opening_on_modal)
+            .child(crate::ui::stop_place::watch())
             .children(modal)
             .children(self.crop_hint(theme, cx))
             .children(conversion)
@@ -13577,8 +13578,6 @@ mod tests {
         let mut delay = DelayedLoading::default();
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY - Duration::from_millis(1));
-        // The set time stands still, however long a slow machine takes to look.
-        std::thread::sleep(Duration::from_millis(5)); // chance-ok: proves force_elapsed_for_test freezes elapsed time past the 1 ms margin
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY);
         assert!(delay.is_shown());

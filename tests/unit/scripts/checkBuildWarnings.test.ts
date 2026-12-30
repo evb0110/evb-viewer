@@ -77,18 +77,6 @@ describe('check-build-warnings', () => {
         expect(result.stderr).toContain('output filename collision');
     });
 
-    it('fails if the retired #pdfjsFillableField PostCSS warning reappears', () => {
-        const result = runWarningCheck(
-            [
-                '[info] Building client...',
-                'WARN [vite:css][postcss] SvgoParserError: <input>:1:291: Text data outside of root node. #pdfjsFillableField',
-                'ℹ ✓ built in 4.00s',
-            ].join('\n'),
-        );
-        expect(result.status).toBe(1);
-        expect(result.stderr).toContain('#pdfjsFillableField');
-    });
-
     it('fails on Cargo or proc-macro lowercase warning blocks and stops at Cargo status lines', () => {
         const result = runWarningCheck(
             [

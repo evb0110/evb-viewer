@@ -97,7 +97,7 @@ describe('imported shape canonical fidelity', () => {
         expect(returned.lineEndStyle).toBe('closedArrow');
     });
 
-    it.each(['Polygon'] as const)('preserves %s subtype and fill through canonical commands', (pdfSubtype) => {
+    it('preserves Polygon subtype and fill through canonical commands', () => {
         const points = [
             {
                 x: 0.2,
@@ -114,8 +114,8 @@ describe('imported shape canonical fidelity', () => {
         ];
         const imported = canonical(
             parsedShape({
-                pdfSubtype,
-                type: pdfSubtype === 'Polygon' ? 'polygon' : 'polyline',
+                pdfSubtype: 'Polygon',
+                type: 'polygon',
                 x: 0.2,
                 y: 0.2,
                 x2: null,
@@ -129,12 +129,12 @@ describe('imported shape canonical fidelity', () => {
         expect(imported.tool).toBe('draw');
         const projected = toLegacyShapeAnnotation(imported);
         expect(projected).toMatchObject({
-            pdfSubtype,
+            pdfSubtype: 'Polygon',
             points,
             fillColor: '#abcdef',
         });
-        expect(projected.type).toBe(pdfSubtype === 'Polygon' ? 'polygon' : 'polyline');
-        expect(toCanonicalShapeEntity(projected, imported.identity.id).pdfSubtype).toBe(pdfSubtype);
+        expect(projected.type).toBe('polygon');
+        expect(toCanonicalShapeEntity(projected, imported.identity.id).pdfSubtype).toBe('Polygon');
         expect(
             semanticEntityFingerprint({
                 ...imported,

@@ -141,7 +141,9 @@ impl RenderOnce for ProgressBar {
             .w_full()
             .h(height)
             .rounded(radius)
-            .when(!sweeps, |bar| bar.bg(track_bg))
+            .when(!sweeps && self.variant != ProgressBarVariant::Edge, |bar| {
+                bar.bg(track_bg)
+            })
             .child(indicator)
     }
 }

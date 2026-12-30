@@ -22,7 +22,7 @@ use crate::{
     },
     ui::{
         self, ControlStates as _, Popover, PopoverAlign, PopoverSide, ProgressBar,
-        ProgressBarVariant, TooltipExt as _, popover, tokens,
+        ProgressBarVariant, TooltipExt as _, motion, popover, stop_place::StopPlace, tokens,
     },
 };
 use gpui::{
@@ -31,15 +31,7 @@ use gpui::{
     rgba, svg,
 };
 
-use std::{sync::Arc, time::Duration};
-
-/// Clean up and Stop share one place, so a press soon after one became the other may be left over
-/// from before. The system's own double-click time may be far longer than either of these.
-///
-/// Stop waits only for the second half of a double-click on Clean up.
-const STOP_SETTLES: Duration = Duration::from_millis(400);
-/// Clean up waits for a pause in the presses, so that hammering Stop never starts a run again.
-pub(super) const CLEAN_UP_SETTLES: Duration = Duration::from_millis(700);
+use std::sync::Arc;
 
 /// What the primary button cleans: every included page, or the included pages chosen in the rail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,7 +113,6 @@ enum TopBarState {
         step: &'static str,
         counts: Option<String>,
         left: Option<u64>,
-        stopping: bool,
     },
 }
 
@@ -890,7 +881,6 @@ impl Viewer {
                 left: Some(run)
                     .filter(|run| !run.stop.stopped())
                     .and_then(|run| run.estimate.left()),
-                stopping: run.stop.stopped(),
             };
         }
         let checking = scan
@@ -908,7 +898,6 @@ impl Viewer {
                     .detecting
                     .as_ref()
                     .and_then(|detecting| detecting.estimate.left()),
-                stopping: false,
             };
         }
         let failed = self
@@ -1029,23 +1018,6 @@ impl Viewer {
         true
     }
 
-    /// Whether a press is meant for the action now shown, not for the one before it.
-    fn scan_action_meant(&mut self, event: &ClickEvent, cx: &App) -> bool {
-        let now = cx.background_executor().now();
-        let (running, since) = &mut self.scan.action_shown;
-        let settles = if *running {
-            STOP_SETTLES
-        } else {
-            CLEAN_UP_SETTLES
-        };
-        let meant = matches!(event, ClickEvent::Keyboard(_))
-            || since.is_none_or(|since| now.duration_since(since) >= settles);
-        if !meant && !*running {
-            *since = Some(now);
-        }
-        meant
-    }
-
     /// The pressed control is gone once the cleanup starts or ends, so the workspace takes the
     /// keyboard from it.
     fn scan_action_pressed(&self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1072,10 +1044,6 @@ impl Viewer {
         let (summary, scope_summary, displayed_scope) = self.scan_toolbar_summary(cx);
         let scope = scope_summary.scope;
         let state = self.scan_top_bar_state(&summary, &strings, cx);
-        let running = matches!(state, TopBarState::Running { .. });
-        if self.scan.action_shown.0 != running {
-            self.scan.action_shown = (running, Some(cx.background_executor().now()));
-        }
         let loading = self.scan_loading(cx);
         let has_error = matches!(state, TopBarState::Failed(..) | TopBarState::CheckFailed);
 
@@ -1426,7 +1394,10 @@ impl Viewer {
         };
 
         let exact_count = (show_middle
-            && matches!(state, TopBarState::Ready { .. } | TopBarState::Idle))
+            && matches!(
+                state,
+                TopBarState::Ready { .. } | TopBarState::Idle | TopBarState::Running { .. }
+            ))
         .then_some(scope_summary.exact_counts)
         .flatten()
         .map(|(input, output)| {
@@ -1507,23 +1478,37 @@ impl Viewer {
                         .clone()
                         .map(|counts| eta::with_time(counts, *left, &strings))
                         .or_else(|| left.map(|left| eta::phrase(left, &strings)));
-                    let step_text = strings.text(step).to_owned();
-                    Some(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .min_w_0()
-                            .max_w_full()
-                            .gap(s(tokens::SPACE_SM))
-                            .children(left.map(|_| crate::ui::motion::Countdown))
-                            .child(quiet("scan-step", Voice::Status, theme.text, step_text))
-                            .when_some(counts, |el, counts| {
-                                el.child(div().flex_none().text_color(theme.dimmed).child("·"))
-                                    .child(quiet("scan-counts", Voice::Quiet, theme.muted, counts))
-                            })
-                            .into_any_element(),
-                    )
+                    let says = (*step, counts, *left);
+                    let phase = motion::phase("scan-phase", step, says.clone(), window, cx)
+                        // Checking for the cleanup goes on from what the row said before it.
+                        .or((*step == "scanCleanup.start.step").then_some(says));
+                    let started = exact_count.map(|count| {
+                        quiet("scan-status", Voice::Quiet, theme.muted, count).into_any_element()
+                    });
+                    phase.map_or(started, |(step, counts, left)| {
+                        let step_text = strings.text(step).to_owned();
+                        Some(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .min_w_0()
+                                .max_w_full()
+                                .gap(s(tokens::SPACE_SM))
+                                .children(left.map(|_| motion::Countdown))
+                                .child(quiet("scan-step", Voice::Status, theme.text, step_text))
+                                .when_some(counts, |el, counts| {
+                                    el.child(div().flex_none().text_color(theme.dimmed).child("·"))
+                                        .child(quiet(
+                                            "scan-counts",
+                                            Voice::Quiet,
+                                            theme.muted,
+                                            counts,
+                                        ))
+                                })
+                                .into_any_element(),
+                        )
+                    })
                 }
                 TopBarState::CheckFailed => Some(
                     div()
@@ -1703,10 +1688,7 @@ impl Viewer {
                 .when_some(label, |el, label| el.child(label))
         };
 
-        let action_button: AnyElement = if let TopBarState::Running {
-            serial, stopping, ..
-        } = state
-        {
+        let action_button: AnyElement = if let TopBarState::Running { serial, .. } = state {
             let cancel = strings.text("scanCleanup.cancel").to_owned();
             div()
                 .col_start(1)
@@ -1732,21 +1714,13 @@ impl Viewer {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.strong)
                 .whitespace_nowrap()
-                .when(!stopping, |el| {
-                    el.keyboard_control(*theme)
-                        .control_states(theme.raised, false)
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
-                            if viewer.scan_action_meant(event, cx) {
-                                viewer.scan_action_pressed(event, window, cx);
-                                viewer.scan_stop_run(serial, cx);
-                            }
-                        }))
-                })
-                .when(stopping, |el| {
-                    el.opacity(tokens::OPACITY_DISABLED)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                })
+                .keyboard_control(*theme)
+                .control_states(theme.raised, false)
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+                    viewer.scan_action_pressed(event, window, cx);
+                    viewer.scan_stop_run(serial, cx);
+                }))
                 .when(compact_action, |el| {
                     el.child(
                         svg()
@@ -1757,6 +1731,7 @@ impl Viewer {
                     )
                 })
                 .when(!compact_action, |el| el.child(stop_label.clone()))
+                .child(StopPlace)
                 .into_any_element()
         } else {
             let ready = scope.pages > 0
@@ -1805,9 +1780,7 @@ impl Viewer {
                         .hover(move |style| style.bg(hover))
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(move |viewer, event, window, cx| {
-                            if viewer.scan_action_meant(event, cx)
-                                && viewer.scan_start_displayed_run(&displayed, cx)
-                            {
+                            if viewer.scan_start_displayed_run(&displayed, cx) {
                                 viewer.scan_action_pressed(event, window, cx);
                             }
                         }))
@@ -1855,47 +1828,25 @@ impl Viewer {
             .child(advanced)
             .child(action_slot);
 
-        let edge_progress: Option<AnyElement> = match state {
-            TopBarState::Running { filled, .. } => Some(
-                div()
-                    .id("scan-progress-edge")
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .child(
-                        ProgressBar::new("scan-progress", text(cx, "scanCleanup.activity.title"))
-                            .value(Some(filled))
-                            .variant(ProgressBarVariant::Edge),
-                    )
-                    .into_any_element(),
-            ),
-            TopBarState::Checking { done, total } => {
-                let ratio = if total == 0 {
-                    0.0
-                } else {
-                    (done as f32 / total as f32).clamp(0.0, 1.0)
-                };
-                Some(
-                    div()
-                        .id("scan-check-progress-edge")
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .child(
-                            ProgressBar::new(
-                                "scan-check-progress",
-                                strings.text("scanCleanup.activity.step.detect").to_owned(),
-                            )
-                            .value(Some(ratio))
-                            .variant(ProgressBarVariant::Edge),
-                        )
-                        .into_any_element(),
-                )
+        let progress = match state {
+            TopBarState::Running { filled, .. } => {
+                Some(("scan-progress", "scanCleanup.activity.title", filled))
             }
+            TopBarState::Checking { done, total } => Some((
+                "scan-check-progress",
+                "scanCleanup.activity.step.detect",
+                done as f32 / total.max(1) as f32,
+            )),
             _ => None,
         };
+        // It lies on the row's own border, so the row looks the same with and without it.
+        let edge_progress = progress.map(|(id, label, value)| {
+            div().absolute().left_0().right_0().bottom(px(-1.)).child(
+                ProgressBar::new(id, strings.text(label).to_owned())
+                    .value(Some(value))
+                    .variant(ProgressBarVariant::Edge),
+            )
+        });
 
         div()
             .id("scan-toolbar")

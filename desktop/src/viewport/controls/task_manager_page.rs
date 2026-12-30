@@ -483,7 +483,7 @@ impl Viewer {
         self.close_menu(window, cx);
         self.commit_inline_editors(window, cx);
         self.controls.settings_page = None;
-        self.controls.combine_page = None;
+        self.leave_combine_page();
         if self.controls.task_manager_page.is_none() {
             self.controls.task_manager_page = Some(TaskManagerPage::default());
         }

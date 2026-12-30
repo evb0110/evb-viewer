@@ -89,6 +89,8 @@ pub(in crate::viewport) struct CombinePage {
     /// The files being checked now.
     checking: Option<gpui::Task<()>>,
     match_widths: bool,
+    /// Another page of the tab is shown over the list.
+    is_away: bool,
     /// The active run and where it is.
     running: Option<(Stop, Progress)>,
     /// Selected row index for keyboard reordering (`Alt+Up`/`Alt+Down`) and removal (`Delete`).
@@ -209,6 +211,7 @@ impl CombinePage {
             probing: None,
             checking: None,
             match_widths: true,
+            is_away: false,
             running: None,
             selected: None,
             reordered: false,
@@ -515,7 +518,20 @@ impl Viewer {
     }
 
     pub(crate) fn is_combine_page(&self) -> bool {
-        self.controls.combine_page.is_some()
+        (self.controls.combine_page.as_ref()).is_some_and(|page| !page.is_away)
+    }
+
+    /// Whether files wait or are combined here, also behind another page of the tab.
+    pub(crate) fn has_combine_list(&self) -> bool {
+        (self.controls.combine_page.as_ref()).is_some_and(CombinePage::has_files)
+    }
+
+    /// Another page takes the place of Combine. Its list stays with the tab.
+    pub(super) fn leave_combine_page(&mut self) {
+        self.controls.combine_page.take_if(|page| !page.has_files());
+        if let Some(page) = &mut self.controls.combine_page {
+            page.is_away = true;
+        }
     }
 
     pub(crate) fn combine_busy(&self) -> bool {
@@ -546,9 +562,11 @@ impl Viewer {
         self.close_menu(window, cx);
         self.controls.settings_page = None;
         self.controls.task_manager_page = None;
-        if self.controls.combine_page.is_none() {
-            self.controls.combine_page = Some(CombinePage::new());
-        }
+        let page = self
+            .controls
+            .combine_page
+            .get_or_insert_with(CombinePage::new);
+        page.is_away = false;
         crate::application::update::combine_shown(cx);
         window.focus(&self.focus, cx);
         cx.notify();
@@ -558,7 +576,8 @@ impl Viewer {
         if self.combine_running() {
             return;
         }
-        if self.controls.combine_page.take().is_some() {
+        if self.is_combine_page() {
+            self.leave_combine_page();
             window.focus(&self.focus, cx);
             cx.notify();
         }

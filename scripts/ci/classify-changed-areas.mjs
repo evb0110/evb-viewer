@@ -552,9 +552,10 @@ function selectDesktopCrates(files, event, desktopSelected, fellBackToAll) {
 }
 
 // These crates depend on nearly every other native crate and compile last, so
-// beside the independent crates they would wait for free cores.
-const ENGINE_RUST_SHARD_CRATES = Object.freeze(['evb-engine', 'evb-scan-job']);
-const DEDICATED_RUST_SHARD_CRATES = Object.freeze(['evb-scan-cleanup', 'evb-pdf-page-ops', ...ENGINE_RUST_SHARD_CRATES]);
+// beside the independent crates they would wait for free cores. Giving
+// evb-scan-job its own shard keeps its heavy integration suite off the
+// evb-engine critical path.
+const DEDICATED_RUST_SHARD_CRATES = Object.freeze(['evb-scan-cleanup', 'evb-pdf-page-ops', 'evb-scan-job', 'evb-engine']);
 
 /**
  * Splits Rust compilation and test execution into balanced parallel shards
@@ -571,7 +572,8 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
     const fullWorkspace = rustCrates.length === 0;
     const includeScanCleanup = fullWorkspace || rustCrates.includes('evb-scan-cleanup');
     const includePdfPageOps = fullWorkspace || rustCrates.includes('evb-pdf-page-ops');
-    const engineCrates = ENGINE_RUST_SHARD_CRATES.filter((crate) => fullWorkspace || rustCrates.includes(crate));
+    const includeScanJob = fullWorkspace || rustCrates.includes('evb-scan-job');
+    const includeEngine = fullWorkspace || rustCrates.includes('evb-engine');
     const otherCrates = fullWorkspace ? [] : rustCrates.filter((crate) => !DEDICATED_RUST_SHARD_CRATES.includes(crate));
     const includeOther = fullWorkspace || otherCrates.length > 0;
 
@@ -619,17 +621,31 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
             needs_ocr_inference: false,
         });
     }
-    if (engineCrates.length > 0) {
+    if (includeScanJob) {
         shards.push({
-            shard: 'engine',
+            shard: 'scan-job',
             cache_key: 'native-test-fast-v3',
             save_cache: false,
-            crates: engineCrates,
+            crates: ['evb-scan-job'],
             exclude: [],
             targets: 'all',
             workspace_checks: false,
             needs_pdf_tools: true,
-            needs_tessdata: fullWorkspace || engineCrates.includes('evb-engine'),
+            needs_tessdata: false,
+            needs_ocr_inference: false,
+        });
+    }
+    if (includeEngine) {
+        shards.push({
+            shard: 'engine',
+            cache_key: 'native-test-fast-v3',
+            save_cache: false,
+            crates: ['evb-engine'],
+            exclude: [],
+            targets: 'all',
+            workspace_checks: false,
+            needs_pdf_tools: true,
+            needs_tessdata: true,
             needs_ocr_inference: false,
         });
     }

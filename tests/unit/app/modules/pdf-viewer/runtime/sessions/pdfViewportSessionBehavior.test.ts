@@ -1041,156 +1041,136 @@ describe('PdfViewportSession behavior', () => {
         }
     });
 
-    it.each([
-        {
-            retained: true,
-            publication: true,
-        },
-    ])(
-        'settles failed annotation rendering once with retained=$retained and publication=$publication',
-        async ({ retained, publication }) => {
-            const projectionReady = ref(!retained);
-            let failRender = !retained;
-            let failedAttempts = 0;
-            let rejectPendingAttempt!: (error: Error) => void;
-            const page = Object.assign(Object.create(null), {
-                pageNumber: 1,
-                rotate: 0,
-                getAnnotations: async () => [],
-                getViewport: ({ scale }: { scale: number }) => ({
-                    width: 600 * scale,
-                    height: 900 * scale,
-                    userUnit: 1,
-                    rawDims: {
-                        pageWidth: 600,
-                        pageHeight: 900,
-                    },
-                }),
-                render: () => {
-                    let promise = Promise.resolve();
-                    if (failRender) {
-                        failedAttempts += 1;
-                        promise = new Promise<void>((_resolve, reject) => {
-                            rejectPendingAttempt = reject;
-                        });
-                    }
-                    return {
-                        promise,
-                        cancel() {},
-                    };
+    it('retains the painted canvas through a failed annotation render and recovers on publication', async () => {
+        const projectionReady = ref(false);
+        let failRender = false;
+        let failedAttempts = 0;
+        let rejectPendingAttempt!: (error: Error) => void;
+        const page = Object.assign(Object.create(null), {
+            pageNumber: 1,
+            rotate: 0,
+            getAnnotations: async () => [],
+            getViewport: ({ scale }: { scale: number }) => ({
+                width: 600 * scale,
+                height: 900 * scale,
+                userUnit: 1,
+                rawDims: {
+                    pageWidth: 600,
+                    pageHeight: 900,
                 },
+            }),
+            render: () => {
+                let promise = Promise.resolve();
+                if (failRender) {
+                    failedAttempts += 1;
+                    promise = new Promise<void>((_resolve, reject) => {
+                        rejectPendingAttempt = reject;
+                    });
+                }
+                return {
+                    promise,
+                    cancel() {},
+                };
+            },
+        });
+        const scheduler = createPdfPageRasterScheduler({
+            documentFence: {
+                loadToken: 1,
+                documentVersion: 1,
+                documentRevision: 'revision-1',
+            },
+            maxConcurrency: 1,
+            leasePage: async () => ({
+                page,
+                release() {},
+            }),
+            surfaceBudget: createWorkspaceSurfaceBudgetController(10_000_000),
+        });
+        const animation = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(0);
+        const fixture = createViewportFixture({
+            pageCount: 1,
+            bufferPages: 0,
+            rasterScheduler: scheduler,
+        });
+        const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(Object.create(null));
+        document.body.append(fixture.container);
+        appendRasterTarget(fixture.container, 1);
+        fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
+        fixture.viewport.markPageMounted(requirePageNumber(1));
+        const rendering = fixture.rendering!;
+        const projection = {
+            annotationProjectionReady: projectionReady,
+            hiddenAnnotationIds: ref(new Set<string>()),
+            canvasHiddenAnnotationIds: ref(new Set<string>()),
+            thumbnailHiddenAnnotationIds: ref(new Set<string>()),
+            paintIdentity: () => '',
+            preparePagePaint: () => undefined,
+        };
+        rendering.attachAnnotationProjection(projection);
+        try {
+            await rendering.renderVisiblePages({
+                start: 1,
+                end: 1,
             });
-            const scheduler = createPdfPageRasterScheduler({
-                documentFence: {
-                    loadToken: 1,
-                    documentVersion: 1,
-                    documentRevision: 'revision-1',
-                },
-                maxConcurrency: 1,
-                leasePage: async () => ({
-                    page,
-                    release() {},
-                }),
-                surfaceBudget: createWorkspaceSurfaceBudgetController(10_000_000),
-            });
-            const animation = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(0);
-            const fixture = createViewportFixture({
-                pageCount: 1,
-                bufferPages: 0,
-                rasterScheduler: scheduler,
-            });
-            const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(Object.create(null));
-            document.body.append(fixture.container);
-            appendRasterTarget(fixture.container, 1);
-            fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
-            fixture.viewport.markPageMounted(requirePageNumber(1));
-            const rendering = fixture.rendering!;
-            const projection = {
-                annotationProjectionReady: projectionReady,
-                hiddenAnnotationIds: ref(new Set<string>()),
-                canvasHiddenAnnotationIds: ref(new Set<string>()),
-                thumbnailHiddenAnnotationIds: ref(new Set<string>()),
-                paintIdentity: () => '',
-                preparePagePaint: () => undefined,
-            };
-            rendering.attachAnnotationProjection(projection);
-            try {
-                if (retained) {
-                    await rendering.renderVisiblePages({
+            expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(true);
+            expect(rendering.isPageRenderedForClass(requirePageNumber(1))).toBe(true);
+            const oldCanvas = fixture.container.querySelector('canvas');
+            expect(oldCanvas).not.toBeNull();
+            projectionReady.value = true;
+            failRender = true;
+            expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(true);
+            let settled = false;
+            const wait = rendering
+                .renderVisiblePages(
+                    {
                         start: 1,
                         end: 1,
-                    });
-                    expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(true);
-                    expect(rendering.isPageRenderedForClass(requirePageNumber(1))).toBe(true);
-                }
-                const oldCanvas = fixture.container.querySelector('canvas');
-                expect(Boolean(oldCanvas)).toBe(retained);
-                projectionReady.value = true;
-                failRender = true;
-                expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(retained);
-                let settled = false;
-                const wait = rendering
-                    .renderVisiblePages(
-                        {
-                            start: 1,
-                            end: 1,
-                        },
-                        { forceRerender: true },
-                    )
-                    .then(() => {
-                        settled = true;
-                    });
-                await expect.poll(() => failedAttempts).toBe(1);
-                expect(settled).toBe(false);
-                rejectPendingAttempt(new Error('annotation appearance failed'));
-                await expect.poll(() => settled, { timeout: 1_000 }).toBe(true);
-                // A failed render is not tried again until demand changes.
-                expect(failedAttempts).toBe(1);
-                await wait;
-                expect(rendering.isPageRenderFailed(requirePageNumber(1))).toBe(true);
-                expect(fixture.container.querySelector('canvas')).toBe(oldCanvas);
-                if (oldCanvas) {
-                    expect(oldCanvas.width * oldCanvas.height).toBeGreaterThan(0);
-                }
-                failRender = false;
-                if (publication) {
-                    await expect(
-                        rendering.publishAnnotationPaint(requirePageNumber(1), {
-                            signature: '',
-                            prepare: async () => ({
-                                document: fixture.documentSession.pdfDocument.value!,
-                                original: null,
-                                annotations: [],
-                                semanticInputs: [],
-                                excludedIds: new Set<string>(),
-                                signature: '',
-                            }),
-                            isCurrent: () => true,
-                            commit: () => undefined,
-                        }),
-                    ).resolves.toBe(true);
-                } else {
-                    await rendering.renderVisiblePages(
-                        {
-                            start: 1,
-                            end: 1,
-                        },
-                        { forceRerender: true },
-                    );
-                }
-                expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(true);
-                expect(rendering.isPageRenderFailed(requirePageNumber(1))).toBe(false);
-                expect(fixture.container.querySelector('canvas')).not.toBe(oldCanvas);
-            } finally {
-                rejectPendingAttempt?.(new Error('test cleanup'));
-                await fixture.dispose();
-                await scheduler.dispose();
-                fixture.container.remove();
-                context.mockRestore();
-                animation.mockRestore();
+                    },
+                    { forceRerender: true },
+                )
+                .then(() => {
+                    settled = true;
+                });
+            await expect.poll(() => failedAttempts).toBe(1);
+            expect(settled).toBe(false);
+            rejectPendingAttempt(new Error('annotation appearance failed'));
+            await expect.poll(() => settled, { timeout: 1_000 }).toBe(true);
+            // A failed render is not tried again until demand changes.
+            expect(failedAttempts).toBe(1);
+            await wait;
+            expect(rendering.isPageRenderFailed(requirePageNumber(1))).toBe(true);
+            expect(fixture.container.querySelector('canvas')).toBe(oldCanvas);
+            if (oldCanvas) {
+                expect(oldCanvas.width * oldCanvas.height).toBeGreaterThan(0);
             }
-        },
-    );
+            failRender = false;
+            await expect(
+                rendering.publishAnnotationPaint(requirePageNumber(1), {
+                    signature: '',
+                    prepare: async () => ({
+                        document: fixture.documentSession.pdfDocument.value!,
+                        original: null,
+                        annotations: [],
+                        semanticInputs: [],
+                        excludedIds: new Set<string>(),
+                        signature: '',
+                    }),
+                    isCurrent: () => true,
+                    commit: () => undefined,
+                }),
+            ).resolves.toBe(true);
+            expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(true);
+            expect(rendering.isPageRenderFailed(requirePageNumber(1))).toBe(false);
+            expect(fixture.container.querySelector('canvas')).not.toBe(oldCanvas);
+        } finally {
+            rejectPendingAttempt?.(new Error('test cleanup'));
+            await fixture.dispose();
+            await scheduler.dispose();
+            fixture.container.remove();
+            context.mockRestore();
+            animation.mockRestore();
+        }
+    });
 
     it('keeps a shown nearby raster charged when demand narrows and disposes it under budget pressure', async () => {
         const pages = [1, 2].map((pageNumber) =>

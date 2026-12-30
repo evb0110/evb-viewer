@@ -2435,7 +2435,7 @@ impl Viewer {
         let theme = Theme::new(active.dark);
         let scale = active.scale();
         let over_page_surface = self.controls.settings_page.is_some()
-            || self.controls.combine_page.is_some()
+            || self.is_combine_page()
             || self.controls.task_manager_page.is_some();
         let status = opening_status(label, application::pending(cx) != 0, theme, scale, cx)
             .max_w_full()
@@ -4073,7 +4073,9 @@ impl Viewer {
         if let Some(page) = &self.controls.settings_page {
             return Some(self.settings_page_element(page, theme, scale, window, cx));
         }
-        if let Some(page) = &self.controls.combine_page {
+        if self.is_combine_page()
+            && let Some(page) = &self.controls.combine_page
+        {
             return Some(self.combine_page_element(page, theme, scale, window, cx));
         }
         if self.controls.task_manager_page.is_some() {
@@ -4181,7 +4183,7 @@ impl Viewer {
     #[cfg(test)]
     pub(in crate::viewport) fn overlay(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.dialog_overlay(window, cx)
@@ -4190,7 +4192,7 @@ impl Viewer {
 
     pub(in crate::viewport) fn dialog_overlay(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let settings = cx.global::<Settings>();

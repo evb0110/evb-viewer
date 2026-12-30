@@ -3,7 +3,6 @@ import { DEFAULT_SETTINGS } from '@contracts/settings';
 import {
     BROWSER_SETTINGS_COOKIE_KEY,
     expireLegacyBrowserSettingsCookie,
-    isValidBrowserSettingsStoragePayload,
     isValidLegacyBrowserSettingsPayload,
     parseBrowserSettingsPayload,
     parseBrowserSettingsStoragePayload,
@@ -112,14 +111,12 @@ describe('browserSettingsPersistence performanceMode', () => {
             ...DEFAULT_SETTINGS,
             equalizePageWidths: true,
         });
-        expect(isValidBrowserSettingsStoragePayload(storagePayload)).toBe(true);
         expect(parseBrowserSettingsStoragePayload(storagePayload)?.equalizePageWidths).toBe(true);
 
         const invalidStoragePayload = JSON.stringify({
             ...DEFAULT_SETTINGS,
             equalizePageWidths: 'true',
         });
-        expect(isValidBrowserSettingsStoragePayload(invalidStoragePayload)).toBe(false);
         expect(parseBrowserSettingsStoragePayload(invalidStoragePayload)).toBeNull();
     });
 

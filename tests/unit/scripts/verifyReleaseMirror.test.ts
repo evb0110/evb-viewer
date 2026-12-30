@@ -267,8 +267,7 @@ describe('public release mirror verification', () => {
         };
 
         await expect(verifyMirrorObjects({ tag: 'v1.2.3', fetchFn })).resolves.toMatchObject({ publicRoute: true, tag: 'v1.2.3' });
-        expect(ASSET_VERIFY_CONCURRENCY).toBe(8);
-        expect(maxActiveHeadRequests).toBe(ASSET_VERIFY_CONCURRENCY);
+        expect(maxActiveHeadRequests).toBe(8);
     });
 
     it.each([

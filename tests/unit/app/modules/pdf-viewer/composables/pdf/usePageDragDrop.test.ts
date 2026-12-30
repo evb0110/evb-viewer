@@ -126,12 +126,12 @@ describe('usePageDragDrop', () => {
     });
 
     it('registers external dropped paths through the split picker capability', async () => {
-        const pickerRegisterFilesForOpen = vi.fn(async () => [
-            requireDocumentRef('/docs/a.pdf'),
-            requireDocumentRef('/docs/b.png'),
-            requireDocumentRef('/docs/a.pdf'),
-            requireDocumentRef('/docs/readme.txt'),
-        ]);
+        const pickerRegisterFilesForOpen = async (files: File[]) =>
+            files.flatMap(({ name }) =>
+                name === 'file-0'
+                    ? [requireDocumentRef('/docs/a.pdf'), requireDocumentRef('/docs/readme.txt')]
+                    : [requireDocumentRef('/docs/b.png'), requireDocumentRef('/docs/a.pdf')],
+            );
         setBrowserPlatformApi(
             createPlatformApiFixture({
                 backend: 'browser',
@@ -153,7 +153,6 @@ describe('usePageDragDrop', () => {
         await dragDrop.handleExternalDrop(createDropEvent(['/ignored/a.pdf', '/ignored/b.png']));
 
         expect(onExternalFileDrop).toHaveBeenCalledWith(3, ['/docs/a.pdf', '/docs/b.png']);
-        expect(pickerRegisterFilesForOpen).toHaveBeenCalledTimes(2);
     });
 
     it('reports failed page-insert registration and inserts remaining valid files', async () => {

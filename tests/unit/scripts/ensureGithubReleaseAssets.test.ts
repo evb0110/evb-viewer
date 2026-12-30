@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { basename, join } from 'node:path';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { assertImmutableAsset, ensureGithubReleaseAssets, UPLOAD_CONCURRENCY } from '@scripts/release/ensure-github-release-assets.mjs';
+import { assertImmutableAsset, ensureGithubReleaseAssets } from '@scripts/release/ensure-github-release-assets.mjs';
 import { shippedUpdaterLimits } from '@scripts/release/desktopReleaseFiles.mjs';
 
 const directories: string[] = [];
@@ -109,8 +109,7 @@ describe('immutable GitHub release assets', () => {
         await expect(assertImmutableAsset(localPath, remotePath)).rejects.toThrow('Immutable release asset mismatch');
     });
 
-    it('uploads assets including SHA256SUMS in one LPT-ordered pass with deduplication and concurrency 8', async () => {
-        expect(UPLOAD_CONCURRENCY).toBe(8);
+    it('uploads assets including SHA256SUMS in one LPT-ordered pass with deduplication', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'evb-gh-assets-single-pass-'));
         directories.push(directory);
         const smallPath = join(directory, 'SHA256SUMS');

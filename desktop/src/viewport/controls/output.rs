@@ -3658,22 +3658,22 @@ mod tests {
     ) {
         use crate::shell::catalog::Command;
         use crate::shell::commands::Action;
-        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
-            viewer.open_output(Action::Reader(Command::Print), window, cx);
-            assert!(viewer.overlay(window, cx).is_some());
-            viewer.dismiss(window, cx);
-            assert!(viewer.overlay(window, cx).is_none());
-
-            viewer.open_ocr(window, cx);
-            assert!(viewer.overlay(window, cx).is_some());
-            viewer.dismiss(window, cx);
-            assert!(viewer.overlay(window, cx).is_none());
-
-            viewer.optimize_open(window, cx);
-            assert!(viewer.overlay(window, cx).is_some());
-            viewer.dismiss(window, cx);
-            assert!(viewer.overlay(window, cx).is_none());
-        });
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("dialogs-dismiss", cx);
+        let opens: [fn(&mut Viewer, &mut Window, &mut Context<Viewer>); 3] = [
+            |viewer, window, cx| viewer.open_output(Action::Reader(Command::Print), window, cx),
+            |viewer, window, cx| viewer.open_ocr(window, cx),
+            |viewer, window, cx| viewer.optimize_open(window, cx),
+        ];
+        for open in opens {
+            for (change, shown) in [(open, true), (Viewer::dismiss, false)] {
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| change(viewer, window, cx));
+                    window.draw(cx).clear(cx);
+                });
+                assert_eq!(cx.debug_bounds("dialog-surface").is_some(), shown);
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
