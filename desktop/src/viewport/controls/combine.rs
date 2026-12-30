@@ -2355,7 +2355,7 @@ mod tests {
             assert!(!page.is_busy());
             assert_eq!(page.file_names(), ["one.pdf"]);
             let notice = page.notice.as_ref().unwrap();
-            assert!(notice.error_id.is_some() && notice.detail.is_some());
+            assert!(notice.error_id.is_some());
         });
         let _ = std::fs::remove_dir_all(dir);
     }

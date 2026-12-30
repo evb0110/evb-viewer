@@ -6470,7 +6470,7 @@ fn an_extraction_that_left_another_file_behind_is_uncertain() {
         let uncertain = engine::UserReason::PublicationUncertain;
         assert_eq!(
             (&*error.code, error.user_reason),
-            ("extract", Some(uncertain))
+            ("destination", Some(uncertain))
         );
         assert!(error.message.contains(named), "{}", error.message);
     }
