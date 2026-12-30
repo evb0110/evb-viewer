@@ -1069,7 +1069,7 @@ describe('changed-area classifier', () => {
                     env?: Record<string, unknown>;
                     outputs?: Record<string, string>;
                     permissions?: Record<string, string>;
-                    strategy?: { 'fail-fast'?: boolean; matrix: { include?: string; lane?: string[]; shard?: number[] | string } };
+                    strategy?: { 'fail-fast'?: boolean; matrix: { include?: string; tests?: string[]; shard?: number[] | string } };
                     steps: {
                         name: string;
                         id?: string;
@@ -1775,18 +1775,12 @@ describe('changed-area classifier', () => {
                 );
                 expect(expandDesktopNativeMatrix(false, true)).toEqual([]);
                 expect(jobs.desktop_native_linux_build?.needs).toBe('changed_areas');
-                expect(jobs.desktop_native_linux_tests?.needs).toEqual(['changed_areas', 'desktop_native_linux_build']);
-                expect(jobs.desktop_native_linux_tests?.strategy?.matrix.lane).toEqual([
-                    'shard-1',
-                    'shard-2',
-                    'shard-3',
-                    'shard-4',
-                    'shard-5',
-                ]);
+                expect(jobs.desktop_native_linux_tests?.needs).toBe('changed_areas');
+                expect(jobs.desktop_native_linux_tests?.strategy?.matrix.tests).toEqual(['1-2/5', '3-4/5', '5/5']);
+                expect(gate.steps.some(({ name }) => name === 'Verify Linux desktop test accounting')).toBe(true);
                 expect(jobs.desktop_native_linux_roundtrip?.needs).toEqual(['changed_areas', 'desktop_native_linux_build']);
                 expect(jobs.desktop_native_parts?.needs).toEqual(['changed_areas', 'desktop_native']);
                 expect(jobs.desktop_native_parts?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
-                expect(gate.steps.some(({ name }) => name === 'Verify Linux desktop test accounting')).toBe(true);
                 expect(gate.steps.some(({ name }) => name === 'Verify macOS and Windows desktop test accounting')).toBe(true);
                 expect(jobs.desktop_native_windows_exe?.if).toContain("needs.changed_areas.outputs.complete_set == 'true'");
                 expect(jobs.desktop_engine_tests?.needs).toEqual(['changed_areas', 'desktop_native_linux_build', 'build_native_linux']);

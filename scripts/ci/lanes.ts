@@ -196,7 +196,7 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'push' },
         inputs: DESKTOP_NATIVE_INPUTS,
         platform: 'linux-x64',
-        reason: 'Compiles the Linux desktop test binaries once and emits the time-balanced shard manifest',
+        reason: 'Compiles the test program of the Linux round-trip and engine lanes, with only their tests',
     },
     {
         id: 'desktop_native_linux_tests',
@@ -204,7 +204,7 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'push' },
         inputs: DESKTOP_NATIVE_INPUTS,
         platform: 'linux-x64',
-        reason: 'Five parallel Linux test shards, balanced by measured times, from the single build',
+        reason: 'Linux lanes that each compile and run their own part of the desktop tests',
     },
     {
         id: 'desktop_native_linux_roundtrip',

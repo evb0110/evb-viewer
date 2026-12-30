@@ -134,7 +134,6 @@ impl VSyncWaker {
 mod tests {
     use super::*;
     use std::{
-        prelude::v1::test,
         sync::{Arc, Barrier, mpsc},
         thread,
         time::Duration,

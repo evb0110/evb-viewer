@@ -364,6 +364,7 @@ jobs:
             /scripts/checkDesktopLocales.ts
             /scripts/ci/desktop-cargo-cache.mjs
             /scripts/ci/desktop-test-shards.mjs
+            /scripts/ci/run-desktop-engine-tests.mjs
             /scripts/lib/hash-cargo-artifact.mjs
             /scripts/win-system-dll-pattern.sh
             /scripts/release/windows-pe-dependencies.mjs
