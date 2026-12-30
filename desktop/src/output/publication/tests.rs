@@ -1361,7 +1361,10 @@ impl Cut {
         fs::write(folder.join(".0123456789abcdef.tmp"), b"unrelated").unwrap();
         let marker = folder.join("paused");
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "output::publication::tests::interrupted_batch_child"])
+            .args([
+                "--exact",
+                "output::publication::tests::interrupted_batch_child",
+            ])
             .env(CHILD, folder.canonicalize().unwrap())
             .env(CHILD_STORE, store)
             .env(testing::PAUSE_ENV, at)
