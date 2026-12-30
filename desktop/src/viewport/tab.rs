@@ -1430,10 +1430,10 @@ impl Viewer {
             .map(|geometry| geometry.top_anchor(self.scroll));
         match anchor {
             // A paged layout holds one row: name the page by its number in the document.
-            Some(anchor) => Anchor {
-                page: self.page_of(anchor.page - 1),
-                ..anchor
-            },
+            Some(anchor) => {
+                let page = self.page_of(anchor.page - 1);
+                self.turn_anchor(Anchor { page, ..anchor }, true)
+            }
             None => Anchor::page_start(self.page),
         }
     }

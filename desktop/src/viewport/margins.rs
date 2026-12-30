@@ -284,6 +284,7 @@ mod tests {
                 assert!(shown[0] + left * shown[2] >= 0., "page {page}");
             }
             assert!(viewer.sheet(25).unwrap().1 < 1.);
+            viewer.restore_anchor(&viewer.live_anchor());
             let geometry = viewer.geometry.clone().unwrap();
             let place =
                 viewer.turn_anchor(geometry.anchor_from_scroll(viewer.scroll, (0.5, 0.5)), true);
