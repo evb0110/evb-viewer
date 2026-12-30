@@ -456,6 +456,8 @@ describe('ensure-wasm-artifacts build lanes', () => {
     it('accepts supported ensure-wasm-artifacts flags and rejects unknown or retired flags', () => {
         expect(parseEnsureWasmArgs([])).toEqual({ rebuildAll: false, restoreOnly: false });
         expect(parseEnsureWasmArgs(['--rebuild-all', '--restore-only'])).toEqual({ rebuildAll: true, restoreOnly: true });
+        expect(parseEnsureWasmArgs(['--part=threads'])).toMatchObject({ part: 'threads' });
+        expect(() => parseEnsureWasmArgs(['--part=other'])).toThrow('Unsupported ensure-wasm-artifacts option(s): --part=other');
         expect(() => parseEnsureWasmArgs(['--browser-only'])).toThrow('Unsupported ensure-wasm-artifacts option(s): --browser-only');
     });
 });

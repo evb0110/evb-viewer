@@ -363,7 +363,7 @@ export function resolveWasmLaneConcurrency(laneCount, { env = process.env, budge
  * @param {string[]} [argv]
  */
 export function parseEnsureWasmArgs(argv = process.argv.slice(2)) {
-    const supported = new Set(['--rebuild-all', '--restore-only']);
+    const supported = new Set(['--rebuild-all', '--restore-only', '--part=main', '--part=threads']);
     const unknown = argv.filter((arg) => !supported.has(arg));
     if (unknown.length > 0) {
         throw new Error(`Unsupported ensure-wasm-artifacts option(s): ${unknown.join(', ')}`);
@@ -371,6 +371,7 @@ export function parseEnsureWasmArgs(argv = process.argv.slice(2)) {
     return {
         rebuildAll: argv.includes('--rebuild-all'),
         restoreOnly: argv.includes('--restore-only'),
+        part: argv.find((arg) => arg.startsWith('--part='))?.slice('--part='.length),
     };
 }
 
@@ -491,20 +492,24 @@ export function storeCachedWasmArtifact({ artifact, bytes, cacheDir, cacheKey, s
  * `restoreOnly` restores from the local artifact cache without invoking Cargo.
  * `rebuildAll` builds every Cargo WASM artifact without restoring any from
  * the local artifact cache, so CI saves a complete Rust dependency cache.
- * @param {{rebuildAll?: boolean, restoreOnly?: boolean, env?: NodeJS.ProcessEnv, root?: string}} [options]
+ * `part` limits the build to the threaded engine or to all others, so CI can
+ * compile the two on separate machines and join them through that cache.
+ * @param {{rebuildAll?: boolean, restoreOnly?: boolean, part?: string, env?: NodeJS.ProcessEnv, root?: string}} [options]
  */
-export async function ensureWasmArtifacts({ rebuildAll = false, restoreOnly = false, env = process.env, root = projectRoot } = {}) {
+export async function ensureWasmArtifacts({ rebuildAll = false, restoreOnly = false, part, env = process.env, root = projectRoot } = {}) {
     if (env.EVB_CONSUME_WASM_TRANSFER === '1') {
         assertTransferredWasm(root);
         stageBrowserWasmCohorts(root);
         return;
     }
-    await ensureBrowserWasmArtifacts({ env, rebuildAll, restoreOnly, root });
-    stageBrowserWasmCohorts(root);
+    await ensureBrowserWasmArtifacts({ env, part, rebuildAll, restoreOnly, root });
+    if (!part) {
+        stageBrowserWasmCohorts(root);
+    }
 }
 
-/** @param {{env: NodeJS.ProcessEnv, rebuildAll?: boolean, restoreOnly?: boolean, root?: string}} options */
-async function ensureBrowserWasmArtifacts({ env, rebuildAll = false, restoreOnly = false, root = projectRoot }) {
+/** @param {{env: NodeJS.ProcessEnv, part?: string, rebuildAll?: boolean, restoreOnly?: boolean, root?: string}} options */
+async function ensureBrowserWasmArtifacts({ env, part, rebuildAll = false, restoreOnly = false, root = projectRoot }) {
     if (!existsSync(path.join(root, 'native', 'Cargo.toml'))) {
         assertWasmArtifactsCurrent(root);
         for (const artifact of WASM_ARTIFACTS) {
@@ -515,7 +520,9 @@ async function ensureBrowserWasmArtifacts({ env, rebuildAll = false, restoreOnly
     }
     await ensurePrebuiltWasmFiles(root, { env });
     const localCacheDir = resolveLocalArtifactCacheDir(env);
-    const stale = planNativeWasm(root, env, { rebuildAll, verifyAbi: true, localCacheDir });
+    const stale = planNativeWasm(root, env, { rebuildAll, verifyAbi: true, localCacheDir }).filter(
+        ({ artifact }) => !part || (part === 'threads') === (artifact.id === 'evb-engine-threads'),
+    );
     if (stale.length === 0) {
         clearVerifiedWasmTransferReceipt(root);
         return;
