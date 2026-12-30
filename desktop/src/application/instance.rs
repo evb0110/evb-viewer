@@ -661,7 +661,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     #[ignore = "started by the test of an unusable temporary folder"]
-    fn start_with_an_unusable_temporary_folder() {
+    fn unusable_temporary_folder_child() {
         let profile = PathBuf::from(std::env::var_os("EVB_TEST_PROFILE").unwrap());
         assert!(listen(&activation_path(&fsio::random_hex(16))).is_err());
         let (tx, _rx) = mpsc::unbounded();
@@ -682,7 +682,7 @@ mod tests {
         let long = profile.join("t".repeat(110));
         let run = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact"])
-            .arg("application::instance::tests::start_with_an_unusable_temporary_folder")
+            .arg("application::instance::tests::unusable_temporary_folder_child")
             .env("EVB_TEST_PROFILE", &profile)
             .env("TMP", &long)
             .env("TEMP", &long)

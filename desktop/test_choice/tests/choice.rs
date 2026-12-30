@@ -40,3 +40,12 @@ fn a_filter_leaves_other_tests_out() {
         );
     }
 }
+
+#[test]
+fn a_helper_that_another_test_starts_is_always_kept() {
+    assert!(keeps(
+        "store::tests::saves",
+        "src/viewport/tab.rs",
+        "drill_child"
+    ));
+}

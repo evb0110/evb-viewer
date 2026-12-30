@@ -1361,7 +1361,7 @@ impl Cut {
         fs::write(folder.join(".0123456789abcdef.tmp"), b"unrelated").unwrap();
         let marker = folder.join("paused");
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "output::publication::tests::interrupted_batch"])
+            .args(["--exact", "output::publication::tests::interrupted_batch_child"])
             .env(CHILD, folder.canonicalize().unwrap())
             .env(CHILD_STORE, store)
             .env(testing::PAUSE_ENV, at)
@@ -1539,7 +1539,7 @@ impl Cut {
 // The same admission and journal as a real batch. The test parent terminates the
 // process while it owns the journal lock, with no Rust destructors running.
 #[test]
-fn interrupted_batch() {
+fn interrupted_batch_child() {
     use std::env;
     if let Some(folder) = env::var_os(CHILD).map(PathBuf::from) {
         let store = PathBuf::from(env::var_os(CHILD_STORE).unwrap());

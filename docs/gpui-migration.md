@@ -258,7 +258,7 @@ fleet-preland --raw --snapshot --mem 5G --workers 4 -- desktop/scripts/test-only
   pilot_edit::tests::opening_scan_hash_and_content_check_share_one_large_read
 ```
 
-It takes `cargo test` filters and fails if one of them runs no test. `test_choice` drops the unwanted tests during macro expansion. Write `#[test]` and `#[gpui::test]` as usual. Unused code gives no warning in such a build, so run the check above too.
+It takes `cargo test` filters and fails if one of them runs no test. `test_choice` drops the unwanted tests during macro expansion. Write `#[test]` and `#[gpui::test]` as usual. If a test starts the test program again to run another test by name, end that name in `_child`, so that it is always compiled. Unused code gives no warning in such a build, so run the check above too.
 
 When you need every test, book 9G and run `cargo build --locked -p evb-desktop --example fake-provider`, then `cargo test --locked -p evb-desktop --bin evb-viewer-next`. Choose the matching package for updater or pointer changes and `--test NAME` for an integration target. Adding `--tests` broadens the selection.
 
