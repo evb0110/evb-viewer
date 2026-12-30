@@ -8503,27 +8503,28 @@ fn closing_a_window_puts_its_idle_dialog_away_and_still_asks(cx: &mut gpui::Test
         cx.run_until_parked();
         viewer
     };
-    let kind = |viewer: &gpui::Entity<crate::viewport::Viewer>, cx: &gpui::TestAppContext| {
-        dialog_of(&viewer, cx)
-    };
 
     let alone = open(0, 0, cx);
-    assert_eq!(kind(&alone, cx), Some("more-tools"));
+    assert_eq!(dialog_of(&alone, cx), Some("more-tools"));
     let mut window = gpui::VisualTestContext::from_window(handles[0].window(), cx);
     assert!(window.simulate_close(), "a clean window closes");
-    assert_eq!(kind(&alone, cx), None);
+    assert_eq!(dialog_of(&alone, cx), None);
 
     let beside = open(1, 1, cx);
     let edited = open(1, 0, cx);
-    assert_eq!(kind(&edited, cx), Some("more-tools"));
+    assert_eq!(dialog_of(&edited, cx), Some("more-tools"));
     let mut window = gpui::VisualTestContext::from_window(handles[1].window(), cx);
     assert!(!window.simulate_close(), "unsaved work asks first");
-    assert_eq!(kind(&edited, cx), Some("confirm-close"));
-    assert_eq!(kind(&beside, cx), Some("more-tools"), "not reached yet");
+    assert_eq!(dialog_of(&edited, cx), Some("confirm-close"));
+    assert_eq!(
+        dialog_of(&beside, cx),
+        Some("more-tools"),
+        "not reached yet"
+    );
     cx.run_until_parked();
     cx.simulate_keystrokes(handles[1].window(), "escape");
     cx.run_until_parked();
-    assert_eq!(kind(&edited, cx), None);
+    assert_eq!(dialog_of(&edited, cx), None);
     assert!(
         cx.read(|cx| shared.read(cx).dirty()),
         "Cancel keeps the edits"
@@ -10139,8 +10140,7 @@ fn unchanged_open_note_closes_quits_and_restarts_without_prompt_while_half_typed
         let mut edits = PilotEdit::new(path.clone(), None);
         edits.import(vec![saved_note.clone()], &revision).unwrap();
         let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
-        let seed = shared_seed(opened, shared);
-        seed
+        shared_seed(opened, shared)
     };
     let open_saved_note = |handle: WorkspaceHandle, cx: &mut gpui::TestAppContext| {
         let viewer = first_viewer(handle, cx);
