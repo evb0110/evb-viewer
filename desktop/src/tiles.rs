@@ -4803,7 +4803,7 @@ mod tests {
         arrive(&mut tiles, 1, &vp1, 1, &mut ledger);
         tiles.painted(&vp1, &mut ledger);
         for (req_id, k) in [(10, &visible[0]), (11, &visible[1])] {
-            arrive(&mut tiles, req_id, &k, req_id as u32, &mut ledger);
+            arrive(&mut tiles, req_id, k, req_id as u32, &mut ledger);
             tiles.painted(k, &mut ledger);
         }
         assert!(
@@ -7115,7 +7115,7 @@ mod tests {
                 tiles.next_visible_request(generation, &ledger).as_ref(),
                 Some(key)
             );
-            arrive(&mut tiles, generation, &key, generation as u32, &mut ledger);
+            arrive(&mut tiles, generation, key, generation as u32, &mut ledger);
             if painted {
                 tiles.painted(key, &mut ledger);
             }
@@ -7368,7 +7368,7 @@ mod tests {
             arrive(
                 &mut tiles,
                 generation,
-                &tile,
+                tile,
                 generation as u32,
                 &mut ledger,
             );
@@ -7515,7 +7515,7 @@ mod tests {
                 arrive(
                     &mut tiles,
                     generation,
-                    &tile,
+                    tile,
                     generation as u32,
                     &mut ledger,
                 );
