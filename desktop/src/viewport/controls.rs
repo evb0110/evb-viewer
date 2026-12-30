@@ -118,7 +118,6 @@ pub(super) enum Choice {
     InvertPageSelection,
     /// Toggle "Keep tool on" from the Annotations panel's `"…"` menu.
     ToggleKeepToolActive,
-    DeleteNote(String),
     /// Copy or save the annotations the list shows.
     TakeOut(TakeOut),
     /// Open the workspace Split view menu (used when Split view folds into `More tools`).
@@ -567,7 +566,6 @@ impl Choice {
             Self::InvertPageSelection => "invert-page-selection",
             Self::ToggleKeepToolActive => "annotation-keep-active",
             Self::TakeOut(form) => form.name(),
-            Self::DeleteNote(_) => "delete-note",
             Self::SplitView => "split-view",
         }
     }
@@ -1779,11 +1777,6 @@ impl Viewer {
                 }
                 self.rested = false;
                 cx.notify();
-            }
-            Choice::DeleteNote(id) => {
-                if self.editor.raise_card(&id) {
-                    self.delete_open_note(window, cx);
-                }
             }
             Choice::ToggleKeepToolActive => {
                 if let Some(previous) = previous {

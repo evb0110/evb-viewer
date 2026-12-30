@@ -6,10 +6,7 @@ use crate::{
     history::annotations::Kind,
     pilot_edit::{NoteDraft, kinds},
     ui::{self, tokens},
-    viewport::{
-        comments::{display_timestamp_ms, time_label},
-        controls::Choice,
-    },
+    viewport::comments::{display_timestamp_ms, time_label},
 };
 use gpui::{
     AnyElement, Bounds, BoxShadow, Context, CursorStyle, Focusable as _, FontWeight, MouseButton,
@@ -40,7 +37,6 @@ pub(super) struct Position {
     pub(super) size: Option<Size<Pixels>>,
     automatic: Option<(PageLayout, Point<Pixels>)>,
     last_height: Option<Pixels>,
-    hovered: bool,
     grab: Option<Point<Pixels>>,
     resize: Option<ResizeGrab>,
 }
@@ -321,7 +317,9 @@ impl Viewer {
                             cx.on_focus(&draft.field.focus_handle(cx), window, |v, window, cx| {
                                 if v.target_focused_note(window, cx) {
                                     v.sync_note(cx);
-                                    cx.notify();
+                                    // GPUI dispatches focus after painting and suppresses
+                                    // redraws until the frame ends. Refresh the inspector then.
+                                    cx.defer_in(window, |_, _, cx| cx.notify());
                                 }
                             })
                         });
@@ -535,7 +533,7 @@ impl Viewer {
             cx.notify();
             return;
         }
-        if !self.flush_cards(false, window, cx) {
+        if !self.flush_cards(false, None, window, cx) {
             return;
         }
         if comment {
@@ -649,7 +647,7 @@ impl Viewer {
         let marker_center = if missing {
             pane.center()
         } else {
-            let [a, _, c, _] = doc.note_marker_corners(&draft.note)?;
+            let [a, _, c, _] = doc.note_marker_corners(&draft.note, self.editor.carry.as_ref())?;
             a + (c - a) * 0.5
         };
         let mut origin = if let Some(anchor) = draft.window.anchor {
@@ -671,14 +669,13 @@ impl Viewer {
                 }
             };
             let origin = page.origin + offset;
+            // Limit growth above a pin, but never shrink a card when the pin moves behind it.
+            let clearance = marker_center.y - origin.y - px(tokens::NOTE_ANCHOR_SIZE * 0.5 + 8.);
             if origin.x < marker_center.x
                 && marker_center.x < origin.x + width
-                && origin.y < marker_center.y
+                && clearance >= draft.window.last_height.unwrap_or(frame.size.height)
             {
-                frame.size.height = frame
-                    .size
-                    .height
-                    .min(marker_center.y - origin.y - px(tokens::NOTE_ANCHOR_SIZE * 0.5 + 8.));
+                frame.size.height = frame.size.height.min(clearance);
             }
             origin
         };
@@ -705,9 +702,6 @@ impl Viewer {
             return left_pane(self, window, cx);
         }
         occupied.push(card_bounds);
-        let linked = focused
-            || draft.window.hovered
-            || self.editor.note_tooltip.hovered.as_deref() == Some(draft.note.id());
         let offset = origin - pane.origin;
         let moving = draft.window.grab.is_some();
         let resizing = draft.window.resize.is_some();
@@ -737,7 +731,6 @@ impl Viewer {
             .unwrap_or_else(|| active.strings.text("noteWindow.noDate").to_owned());
         let details = format!("{author} · {date}");
         let placeholder = active.strings.text("noteWindow.placeholder").to_owned();
-        let more = active.strings.text("annotations.moreOptions").to_owned();
         let delete_label = active.strings.text("noteWindow.deleteNote").to_owned();
         let minimize_label = active.strings.text("noteWindow.minimizeNote").to_owned();
         let note_notice = note_notice_key.map(|key| active.strings.text(key).to_owned());
@@ -772,30 +765,20 @@ impl Viewer {
         let header_actions = div()
             .flex()
             .items_center()
-            .gap(px(4.5))
+            .gap(px(16.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(can_delete_header, |row| {
-                let menu = button("note-more", "ph:dots-three", more.clone()).on_click(
-                    move |event, window, cx| {
-                        delete_view.update(cx, |viewer, cx| {
-                            let delete = ui::MenuItem::new(
-                                Choice::DeleteNote(delete_id.clone()),
-                                delete_label.clone(),
-                            )
-                            .icon("ph:trash")
-                            .danger();
-                            viewer.open_menu(
-                                more.clone(),
-                                vec![delete.into()],
-                                ui::MenuAnchor::Point(event.position()),
-                                tokens::CONTEXT_MENU_PREFERRED_WIDTH,
-                                window,
-                                cx,
-                            );
-                        });
-                    },
-                );
-                row.child(div().debug_selector(|| "note-more".into()).child(menu))
+                row.child(div().debug_selector(|| "note-delete".into()).child(
+                    button("note-delete", "ph:trash", delete_label).on_click(
+                        move |_, window, cx| {
+                            delete_view.update(cx, |viewer, cx| {
+                                if viewer.editor.raise_card(&delete_id) {
+                                    viewer.delete_open_note(window, cx);
+                                }
+                            });
+                        },
+                    ),
+                ))
             })
             .child(div().debug_selector(|| "note-minimize".into()).child(
                 button("note-minimize", "ph:minus", minimize_label).on_click(
@@ -972,12 +955,6 @@ impl Viewer {
             } else {
                 note_theme.border
             })
-            .on_hover(cx.listener(move |viewer, entered: &bool, _, cx| {
-                if let Some(d) = viewer.editor.cards.iter_mut().find(|d| d.id() == field_id) {
-                    d.window.hovered = *entered;
-                    cx.notify();
-                }
-            }))
             .when(!moving && !resizing, |s| s.occlude())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .child(header)
@@ -1003,7 +980,7 @@ impl Viewer {
         let pin_radius = pin_size * 0.5;
         let (connector, new_pin) = {
             let in_pane = pane.contains(&marker_center);
-            let connector = (linked && in_pane).then(|| {
+            let connector = in_pane.then(|| {
                 let edge = connector_edge(card_bounds, marker_center);
                 let delta = edge - marker_center;
                 let distance = f32::from(delta.x).hypot(f32::from(delta.y));
@@ -1265,7 +1242,7 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
             let card = cx.debug_bounds("note-window").expect("note-window bounds");
-            for name in ["note-more", "note-minimize"] {
+            for name in ["note-delete", "note-minimize"] {
                 let bounds = cx.debug_bounds(name).expect("header button bounds");
                 assert!(
                     bounds.bottom() <= card.bottom() + px(1.),
@@ -1309,12 +1286,12 @@ mod tests {
                     .document
                     .as_ref()
                     .unwrap()
-                    .note_marker_corners(&draft.note)
+                    .note_marker_corners(&draft.note, None)
                     .is_some(),
                 "new sticky note must expose page marker corners while writing"
             );
             let tree = window.debug_a11y_tree_json().unwrap();
-            assert!(!tree.contains("note-more"));
+            assert!(!tree.contains("note-delete"));
             assert!(tree.contains("note-minimize"));
         });
         // Type text and click Minimize: Escape rule commits changed text.
@@ -1331,7 +1308,7 @@ mod tests {
             assert_eq!(note.fields["contents"], "Keep on minimize");
             note.identity.id.clone()
         });
-        // 2. Reopen existing note: choose Delete in the header menu.
+        // 2. Reopen existing note: click Delete in the header.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let saved = viewer
@@ -1351,12 +1328,10 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let del_btn = cx
-            .debug_bounds("note-more")
-            .expect("existing note must have a menu")
+            .debug_bounds("note-delete")
+            .expect("existing note must have a delete button")
             .center();
         cx.simulate_click(del_btn, Modifiers::none());
-        cx.run_until_parked();
-        cx.simulate_keystrokes("down enter");
         cx.run_until_parked();
         cx.read(|cx| {
             let viewer = view.read(cx);
@@ -1857,6 +1832,63 @@ mod tests {
             });
             cx.update(|window, cx| view.update(cx, |v, cx| v.cancel_note(window, cx)));
             cx.run_until_parked();
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn dragging_new_and_reopened_pins_keeps_the_card_and_text_through_undo(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("open-pin", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |v, cx| {
+                let page = v.pages()[0];
+                v.open_draft(
+                    NoteDraft::sticky(0, page, [120., 680.], "#f59e0b"),
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let pin = cx.debug_bounds("note-draft-pin").unwrap().center();
+        let target = pin + point(px(28.), px(38.));
+        for (hand, text) in [(true, "First"), (false, "First again")] {
+            view.update(cx, |v, _| v.hand = hand);
+            if !hand {
+                let minimize = cx.debug_bounds("note-minimize").unwrap().center();
+                cx.simulate_click(minimize, Modifiers::none());
+                cx.run_until_parked();
+                cx.simulate_click(pin, Modifiers::none());
+                cx.run_until_parked();
+            }
+            cx.simulate_input(if hand { "First" } else { " again" });
+            cx.run_until_parked();
+            let card = cx.debug_bounds("note-window").unwrap();
+            cx.simulate_mouse_down(pin, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(target, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("note-window").unwrap(), card);
+            cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            for expected in [target, pin] {
+                if expected == pin {
+                    view.update(cx, |v, cx| v.history(false, cx));
+                    cx.run_until_parked();
+                }
+                assert_eq!(cx.debug_bounds("note-window").unwrap(), card);
+                cx.read(|cx| {
+                    let v = view.read(cx);
+                    let note = v.editor.note_draft(cx).unwrap();
+                    assert_eq!(note.text, text);
+                    let doc = v.document.as_ref().unwrap();
+                    let entity = doc.edits.as_ref().unwrap().get(note.id()).unwrap();
+                    assert!(doc.hits_pin(entity, expected));
+                    assert!(doc.hits_pin(note.annotation(), expected));
+                });
+            }
         }
         let _ = fs::remove_dir_all(dir);
     }
@@ -3073,7 +3105,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn refused_menu_delete_on_incomplete_inventory_keeps_open_note_text_and_selection(
+    fn refused_header_delete_on_incomplete_inventory_keeps_open_note_text_and_selection(
         cx: &mut gpui::TestAppContext,
     ) {
         let stream = concat!(
@@ -3120,13 +3152,11 @@ mod tests {
             window.draw(cx).clear(cx);
         });
 
-        let menu = cx
-            .debug_bounds("note-more")
-            .expect("existing note must have a menu")
+        let delete = cx
+            .debug_bounds("note-delete")
+            .expect("existing note must have a delete button")
             .center();
-        cx.simulate_click(menu, Modifiers::none());
-        cx.run_until_parked();
-        cx.simulate_keystrokes("down enter");
+        cx.simulate_click(delete, Modifiers::none());
         cx.run_until_parked();
 
         cx.update(|_, cx| {
@@ -3134,16 +3164,16 @@ mod tests {
             let draft = viewer
                 .editor
                 .active()
-                .expect("refused menu delete must keep the note open");
+                .expect("refused header delete must keep the note open");
             assert_eq!(
                 draft.field.read(cx).text(),
                 expected_text,
-                "refused menu delete must keep typed text"
+                "refused header delete must keep typed text"
             );
             assert_eq!(
                 draft.field.read(cx).caret(),
                 expected_caret,
-                "refused menu delete must keep selection and caret"
+                "refused header delete must keep selection and caret"
             );
             assert_eq!(
                 viewer
@@ -3157,7 +3187,7 @@ mod tests {
             assert_eq!(
                 entity.fields.get("contents").and_then(|v| v.as_str()),
                 Some("Readable note on page one"),
-                "refused menu delete must not commit the half-typed draft"
+                "refused header delete must not commit the half-typed draft"
             );
         });
 
@@ -3202,7 +3232,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn allowed_menu_delete_of_open_note_deletes_and_single_undo_restores(
+    fn allowed_header_delete_of_open_note_deletes_and_single_undo_restores(
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::application::update::{StateSummary, test_support};
@@ -3228,9 +3258,9 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let menu = cx
-            .debug_bounds("note-more")
-            .expect("existing note must have a menu")
+        let delete = cx
+            .debug_bounds("note-delete")
+            .expect("existing note must have a delete button")
             .center();
 
         // During an update restart handover seal, choosing Delete refuses commit and keeps the note open.
@@ -3242,9 +3272,7 @@ mod tests {
                 cx,
             );
         });
-        cx.simulate_click(menu, Modifiers::none());
-        cx.run_until_parked();
-        cx.simulate_keystrokes("down enter");
+        cx.simulate_click(delete, Modifiers::none());
         cx.run_until_parked();
         cx.read(|cx| {
             let viewer = view.read(cx);
@@ -3269,21 +3297,19 @@ mod tests {
                 cx,
             );
         });
-        cx.simulate_click(menu, Modifiers::none());
-        cx.run_until_parked();
-        cx.simulate_keystrokes("down enter");
+        cx.simulate_click(delete, Modifiers::none());
         cx.run_until_parked();
 
         cx.read(|cx| {
             let viewer = view.read(cx);
             assert!(
                 !viewer.editor.composing(),
-                "allowed menu delete must close the note"
+                "allowed header delete must close the note"
             );
             let edits = viewer.edit_snapshot().unwrap().1;
             assert!(
                 edits.get(&note_id).is_none(),
-                "allowed menu delete must remove the note"
+                "allowed header delete must remove the note"
             );
             assert!(edits.can_undo(), "deletion must be undoable");
         });

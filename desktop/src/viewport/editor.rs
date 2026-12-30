@@ -1406,16 +1406,30 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Some((draft_id, sticky, focus)) = self.editor.active().map(|draft| {
-            (
-                draft.note.id().to_owned(),
-                draft.note.sticky_note(),
-                draft.field.focus_handle(cx),
-            )
-        }) {
-            if self.editor.busy() {
-                return true;
+        if self.editor.busy() {
+            return true;
+        }
+        if let Some(doc) = &self.document
+            && let Some(at) = doc.marker_at(position)
+            && let Some(card) = self.editor.cards.iter().rev().find(|card| {
+                card.note.annotation().page_index == at.0
+                    && doc.hits_pin(card.note.annotation(), position)
+            })
+        {
+            let id = card.note.id().to_owned();
+            let focus = card.field.focus_handle(cx);
+            let movable = crate::pilot_edit::kinds::movable(card.note.annotation());
+            self.suppress_note_tooltip(&id, cx);
+            self.editor.raise_card(&id);
+            self.editor.select(Some(id.clone()));
+            window.focus(&focus, cx);
+            if movable && self.can_annotate() {
+                self.start_move(id, at, position, false, true);
             }
+            cx.notify();
+            return true;
+        }
+        if let Some(sticky) = self.editor.active().map(|draft| draft.note.sticky_note()) {
             let hit_note = self
                 .document
                 .as_ref()
@@ -1423,10 +1437,6 @@ impl Viewer {
                 .map(|entity| entity.identity.id.clone());
             if let Some(hit_id) = hit_note {
                 self.suppress_note_tooltip(&hit_id, cx);
-                if hit_id == draft_id {
-                    window.focus(&focus, cx);
-                    return true;
-                }
                 self.after_note(window, cx, move |viewer, window, cx| {
                     viewer.editor.select(Some(hit_id));
                     if !shift {
@@ -1836,6 +1846,7 @@ impl Viewer {
     pub(super) fn flush_cards(
         &mut self,
         sharing: bool,
+        moving: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1843,6 +1854,9 @@ impl Viewer {
         let mut ids = Vec::new();
         let mut keys = Vec::new();
         for draft in &self.editor.cards {
+            if moving.is_some_and(|id| id != draft.note.id()) {
+                continue;
+            }
             draft.field.update(cx, |f, _| f.end_undo_step());
             let page = draft.note.page();
             let composing = draft.field.read(cx).is_composing();
@@ -1865,7 +1879,7 @@ impl Viewer {
                 continue;
             }
             let mut note = draft.snapshot(cx);
-            if !note.has_local_changes()
+            if (!note.has_local_changes() && (moving.is_none() || draft.in_history))
                 || (sharing && crate::workspace::session::discards_note(&self.tab.id, &note, cx))
             {
                 continue;
@@ -1923,7 +1937,7 @@ impl Viewer {
             intent,
             FinishNote::Then(_) | FinishNote::KeepOpenThen(_) | FinishNote::Share
         ) {
-            if !self.flush_cards(sharing, window, cx) {
+            if !self.flush_cards(sharing, None, window, cx) {
                 self.settle_close(false, cx);
                 cx.notify();
                 return;
