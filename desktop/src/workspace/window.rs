@@ -5713,9 +5713,8 @@ impl WorkspaceWindow {
         let reserve_end = reserve_end - given;
         let new_tab_width = new_tab_width.min((free + given).max(px(tokens::TAB_CLOSE_SIZE)));
         let row = (chrome::ROW * scale).max(if title_row { chrome::ROW } else { 0. });
-        // Only the front pane's shown tab joins the toolbar at full contrast (`split-inactive`).
-        let split = self.model.panes.len() > 1;
-        let quiet = split && !active_pane;
+        // Every pane's shown tab looks shown. Only the front pane's joins the toolbar.
+        let quiet = self.model.panes.len() > 1 && !active_pane;
         let only = pane.tabs.len() == 1;
         let pane_scroll = self.tab_scrolls.get(&pane.id).cloned();
         let mut list = div()
@@ -5845,7 +5844,6 @@ impl WorkspaceWindow {
                     .flex_shrink(1.)
                     .items_center()
                     .gap(px(tokens::SPACE_SM * scale))
-                    .h_full()
                     .min_w(px((tokens::TAB_CLOSE_SIZE
                         + tokens::SPACE_3XL
                         + tokens::SPACE_SM)
@@ -5861,17 +5859,15 @@ impl WorkspaceWindow {
                         * scale))
                     .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                     .text_color(theme.dimmed)
-                    .when(shown && !quiet, |tab| {
-                        tab.bg(theme.chrome)
+                    .when(shown, |tab| {
+                        tab.bg(theme.tab_shown)
                             .text_color(theme.text)
-                            .when(split, |tab| tab.font_weight(gpui::FontWeight::MEDIUM))
                             .rounded_t(px(tokens::CONTROL_RADIUS))
                     })
                     .when(shown && quiet, |tab| {
-                        tab.bg(theme.tab_quiet)
-                            .text_color(theme.dimmed)
-                            .rounded_t(px(tokens::CONTROL_RADIUS))
-                            .control_states(theme.strip.lifting(theme.text), false)
+                        // The padding keeps the title on its line.
+                        let gap = px(tokens::SPACE_SM * scale);
+                        tab.rounded_b(px(tokens::CONTROL_RADIUS)).mb(gap).pt(gap)
                     })
                     .when(!shown, |tab| {
                         tab.control_states(theme.strip.lifting(theme.text), false)

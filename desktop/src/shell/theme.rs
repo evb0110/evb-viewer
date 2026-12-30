@@ -76,8 +76,8 @@ pub struct Theme {
     pub raised: StateColors,
     /// The same for a control inside a row that has states itself.
     pub row: StateColors,
-    /// The shown tab of a pane that is not in front (`split-inactive`).
-    pub tab_quiet: Hsla,
+    /// The shown tab of every pane. In a contrast theme strip and toolbar are one colour.
+    pub tab_shown: Hsla,
     /// `--app-tab-divider`: the rule between two tabs that are not shown.
     pub tab_divider: Hsla,
     /// `--app-tabbar-bg`.
@@ -122,18 +122,6 @@ pub struct NoteTheme {
     pub pin_border: Hsla,
     pub pin_selected_bg: Hsla,
     pub pin_selected_border: Hsla,
-}
-
-/// `color-mix(in srgb, a, b t)`: Stable mixes these tab colours in OKLab; at
-/// these near-neutral tokens the two agree within a unit per channel.
-fn mix(a: u32, b: u32, t: f32) -> Hsla {
-    let channel = |value: u32, shift: u32| ((value >> shift) & 0xff) as f32;
-    let blend = |shift| channel(a, shift) * (1. - t) + channel(b, shift) * t;
-    let value = ((blend(24).round() as u32) << 24)
-        | ((blend(16).round() as u32) << 16)
-        | ((blend(8).round() as u32) << 8)
-        | 0xff;
-    rgba(value).into()
 }
 
 /// Converts an opaque `0xRRGGBBAA` colour into `(hue, saturation, lightness)` in `0.0..=1.0`.
@@ -189,7 +177,11 @@ impl Theme {
             strip: StateColors::strip(&tokens),
             raised: StateColors::raised(&tokens),
             row: StateColors::row(&tokens),
-            tab_quiet: mix(tokens.tabbar_bg, tokens.toolbar_bg, 0.20),
+            tab_shown: color(if crate::ui::contrast::active() {
+                tokens.state_strip_on
+            } else {
+                tokens.toolbar_bg
+            }),
             tab_divider: color(tokens.border).opacity(0.55),
             tab_bar: color(tokens.tabbar_bg),
             scrim: color(tokens.modal_scrim),
