@@ -97,7 +97,7 @@ fn is_document(name: &str) -> bool {
 fn check(host: &impl Host, name: &str) -> Result<usize> {
     let len = host.input_len(0)?;
     let pages = if is_djvu(name) {
-        djvu_pages(host, len)
+        djvu_pages(host)
     } else if is_document(name) {
         evb_pdf_page_ops::merged_pages(evb_pdf_page_ops::job_source(host, 0), len)
     } else {
@@ -110,13 +110,13 @@ fn check(host: &impl Host, name: &str) -> Result<usize> {
     pages
 }
 
-fn djvu_pages(host: &impl Host, len: u64) -> Result<usize> {
+fn djvu_pages(host: &impl Host) -> Result<usize> {
     // The directory of a book that is all there is enough.
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     if let Ok(source) = crate::djvu_read::DjvuSource::open(host) {
         let mut form = [0; 4];
         host.read_at(0, 8, &mut form)?;
-        if 12 + u64::from(u32::from_be_bytes(form)) <= len {
+        if 12 + u64::from(u32::from_be_bytes(form)) <= host.input_len(0)? {
             return Ok(source.page_count());
         }
     }
