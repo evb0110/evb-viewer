@@ -14,6 +14,8 @@ use evb_pdf_page_ops::{
     FileRequestRunner,
 };
 use evb_pdf_reader::pdf_source::{viewer::ViewerSourceSession, ByteSource};
+use evb_scan_cleanup::content;
+use scan_primitives::{BinaryImage, ComponentMap, GrayImage};
 use serde::{Deserialize, Serialize};
 use serde_json::{value::RawValue, Value};
 use sha2::{Digest, Sha256};
@@ -97,6 +99,11 @@ enum Request {
     DjvuRead {
         generation: u64,
         task: DjvuReadTask,
+    },
+    /// Draws the page of a `Render` or `DjvuRender`, and answers where its print lies.
+    Measure {
+        generation: u64,
+        picture: Box<Request>,
     },
     /// Cancels queued requests and in-flight image bands at or below `generation`.
     Cancel {
@@ -384,6 +391,22 @@ impl View {
                 })?;
                 Ok((Reply::DjvuTile { generation, tile }, pixels))
             }
+            Request::Measure {
+                generation,
+                picture,
+            } => {
+                let (width, height) = match &*picture {
+                    Request::Render { width, height, .. } => (*width, *height),
+                    Request::DjvuRender(tile) => (tile.rect[2], tile.rect[3]),
+                    _ => return Err("Only a page picture can be measured".into()),
+                };
+                let print = match self.respond(*picture)? {
+                    (Reply::Tile { partial: true, .. }, _) => None,
+                    (_, pixels) => print_margins(&pixels, width as usize, height as usize),
+                };
+                let data = Some(RawValue::from_string(serde_json::to_string(&print)?)?);
+                Ok((Reply::Data { generation, data }, Vec::new()))
+            }
             Request::DjvuRead { generation, task } => {
                 let (document, session) = self.djvu()?;
                 let data = RawValue::from_string(session.read(document, &task)?)?;
@@ -541,6 +564,43 @@ impl View {
             Request::Close => Ok((Reply::Closed, Vec::new())),
         }
     }
+}
+
+/// The paper beside the print of a page (left, top, right and bottom, as shares of the page), and
+/// beside all its marks: the detector of Scan Cleanup takes a lone thin page number for a speck. An
+/// empty page has its print at a point in the middle. None where it is not sure, as on a dark page.
+fn print_margins(rgba: &[u8], width: usize, height: usize) -> Option<[[f64; 4]; 2]> {
+    let gray: Vec<u8> = rgba
+        .chunks_exact(4)
+        .map(|p| ((5 * u32::from(p[0]) + 9 * u32::from(p[1]) + 2 * u32::from(p[2])) >> 4) as u8)
+        .collect();
+    let paper = *gray.clone().select_nth_unstable(gray.len() / 2).1;
+    if paper < 128 {
+        return None;
+    }
+    let image = GrayImage::from_vec(width, height, width, gray)?;
+    let ink = BinaryImage::from_fn_parallel(width, height, |x, y| {
+        u32::from(image.get(x, y)) * 5 < u32::from(paper) * 4
+    });
+    let (w, h) = (width as f64, height as f64);
+    let mut print = [w / 2., h / 2., w / 2., h / 2.];
+    if ink.count_black() > 0 {
+        // The detector was tried with pages 512 pixels wide as sheets of six inches.
+        let found = content::detect_content_and_margins(&image, w / 6., None, None).content?;
+        let (right, bottom) = (w - found.x - found.width, h - found.y - found.height);
+        print = [found.x, found.y, right, bottom];
+    }
+    let mut marks = print;
+    for mark in ComponentMap::from_binary(&ink).components() {
+        let (right, bottom) = (width - 1 - mark.right, height - 1 - mark.bottom);
+        let beside = [mark.left, mark.top, right, bottom];
+        // What reaches the edge is the border of a scan.
+        if mark.area >= 4 && beside.iter().all(|paper| *paper >= 8) {
+            marks = std::array::from_fn(|i| marks[i].min(beside[i] as f64));
+        }
+    }
+    let shares = |[l, t, r, b]: [f64; 4]| [l / w, t / h, r / w, b / h].map(|v| v.clamp(0., 1.));
+    Some([shares(print), shares(marks)])
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -807,7 +867,8 @@ pub fn serve_with_idle_hook(
                     Request::Render { generation, .. }
                     | Request::Prepare { generation, .. }
                     | Request::Read { generation, .. }
-                    | Request::DjvuRead { generation, .. },
+                    | Request::DjvuRead { generation, .. }
+                    | Request::Measure { generation, .. },
                 ) => Some(*generation),
                 Ok(Request::DjvuRender(request)) => Some(request.generation),
                 _ => None,

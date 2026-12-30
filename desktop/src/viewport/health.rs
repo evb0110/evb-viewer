@@ -847,6 +847,7 @@ mod tests {
                 keys: Vec::new(),
                 places: Vec::new(),
                 pages: Vec::new(),
+                clips: Vec::new(),
                 images: Vec::new(),
             };
             viewer.last_complete_frame = Some(frame.clone());

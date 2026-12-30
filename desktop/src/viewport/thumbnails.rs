@@ -842,6 +842,7 @@ impl Viewer {
             raster: (pixel_w, pixel_h),
             scale,
             rotation: (page_box.rotation + self.rotation) % 360,
+            part: None,
         };
         let full = [0, 0, i64::from(pixel_w), i64::from(pixel_h)];
         let single_tile = pixel_w.max(pixel_h).max(self.options.tile);

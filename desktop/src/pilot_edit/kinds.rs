@@ -18,6 +18,7 @@ use crate::{
     },
     jobs::{self, Spec, Stop},
 };
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
@@ -1230,7 +1231,7 @@ pub(crate) fn bounds(entity: &Entity) -> Option<Rect> {
         Kind::TextBox | Kind::PlacedImage | Kind::Shape => rect_of(entity.fields.get("rect")),
         Kind::Note => rect_of(entity.fields.get("position")),
         Kind::TextMarkup => {
-            let lines: Vec<Rect> = serde_json::from_value(field(entity, "quadPoints")).ok()?;
+            let lines = Vec::<Rect>::deserialize(entity.fields.get("quadPoints")?).ok()?;
             lines.into_iter().reduce(Rect::union)
         }
     }

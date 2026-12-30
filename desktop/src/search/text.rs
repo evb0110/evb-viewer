@@ -34,7 +34,7 @@ pub struct Content {
     #[serde(default)]
     pub styles: HashMap<String, Style>,
     #[serde(flatten)]
-    flags: crate::selection::TextFlags,
+    pub(crate) flags: crate::selection::TextFlags,
 }
 
 #[derive(Deserialize, Debug)]
@@ -96,7 +96,7 @@ impl ViewBox {
 /// Where one UTF-16 unit of page text came from: an item (its index among
 /// the reply's entries, markers included) and a UTF-16 range of its string.
 /// A generated separator has an empty range where it was inserted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Source {
     pub entry: u32,
     pub start: u32,
@@ -555,6 +555,7 @@ fn intersects(item: &Item, view: &ViewBox, style: Option<&Style>) -> bool {
 
 // ---- Serialization (`createSearchablePageTextSerializer`) with a source map.
 
+#[derive(Default)]
 struct Serializer {
     raw: String,
     /// One entry per UTF-16 unit of `raw`.
@@ -564,28 +565,16 @@ struct Serializer {
 }
 
 impl Serializer {
-    fn new() -> Self {
-        Self {
-            raw: String::new(),
-            sources: Vec::new(),
-            last: None,
-            cursor: Source {
-                entry: 0,
-                start: 0,
-                end: 0,
-            },
-        }
-    }
-
     fn generated(&mut self, c: char) {
         self.raw.push(c);
         self.sources.push(self.cursor);
         self.last = Some(c);
     }
 
-    fn append(&mut self, item: &Positioned) {
+    fn append(&mut self, item: &Positioned, printed: bool) {
         let first = item.text.chars().next();
-        if let (Some(last), Some(first)) = (self.last, first)
+        if !printed
+            && let (Some(last), Some(first)) = (self.last, first)
             && !space(last)
             && !space(first)
             && !mark(first)
@@ -628,7 +617,7 @@ impl Serializer {
                 end: part.original,
             };
         }
-        if item.line_after && (self.last != Some('\n') || item.text.is_empty()) {
+        if item.line_after && (printed || self.last != Some('\n') || item.text.is_empty()) {
             self.generated('\n');
         }
     }
@@ -712,16 +701,23 @@ fn repeated_length(units: &[u16], in_place: impl Fn(usize) -> bool) -> usize {
 }
 
 /// Joins items into page text: separators, hyphenation and repeated layers.
-fn assemble(items: &[Positioned], entries: &[Entry]) -> Mapped {
-    let mut serializer = Serializer::new();
+fn assemble(items: &[Positioned], entries: &[Entry], printed: bool) -> Mapped {
+    let mut serializer = Serializer::default();
     for item in items {
-        serializer.append(item);
+        serializer.append(item, printed);
     }
-    let (mut units, origins) = join_lines(&serializer.raw);
-    let mut sources: Vec<Source> = origins
-        .into_iter()
-        .map(|offset| serializer.sources[offset])
-        .collect();
+    let (mut units, mut sources) = if printed {
+        (serializer.raw.encode_utf16().collect(), serializer.sources)
+    } else {
+        let (units, origins) = join_lines(&serializer.raw);
+        (
+            units,
+            origins
+                .into_iter()
+                .map(|offset| serializer.sources[offset])
+                .collect(),
+        )
+    };
     // Equal words are not evidence of a second layer. Match the source
     // ranges and placements of all the items, not just the first line.
     let kept = repeated_length(&units, |segment| {
@@ -759,10 +755,45 @@ fn assemble(items: &[Positioned], entries: &[Entry]) -> Mapped {
     }
 }
 
-/// The text Electron's `visible-search` projection gives this page, with
-/// the source map. `None` when the page is over budget.
-pub fn project(content: &Content, view: ViewBox) -> Result<Mapped, PageText> {
-    let view = view.usable().then_some(view);
+impl Content {
+    /// A repeated layer must return to the first glyph's position. Ordinary
+    /// pages and pages beyond the mapping budget need no UTF-16 map for Copy.
+    pub fn corrected(&self) -> Option<String> {
+        let mut first = None;
+        for entry in &self.items {
+            let Entry::Item(item) = entry else { continue };
+            if item.dir == Direction::Rtl || first.is_some() && first == item.transform.as_ref() {
+                return project(self, None).ok().map(|mapped| mapped.text);
+            }
+            if !item.str.is_empty() {
+                first = first.or(item.transform.as_ref());
+            }
+        }
+        None
+    }
+
+    pub fn printed(&self) -> String {
+        self.corrected().unwrap_or_else(|| {
+            let mut text = String::new();
+            for entry in &self.items {
+                if let Entry::Item(item) = entry {
+                    text.push_str(&item.str);
+                    if item.has_eol {
+                        text.push('\n');
+                    }
+                }
+            }
+            text
+        })
+    }
+}
+
+/// With a view, index visible text. Without one, keep the reader's printed
+/// separators and line endings, including hyphens, for whole-page reading.
+pub fn project(content: &Content, view: impl Into<Option<ViewBox>>) -> Result<Mapped, PageText> {
+    let view = view.into();
+    let printed = view.is_none();
+    let view = view.filter(ViewBox::usable);
     let mut accepted: Vec<Positioned> = Vec::new();
     let mut bytes = 0usize;
     for (entry, item) in content.items.iter().enumerate() {
@@ -788,7 +819,15 @@ pub fn project(content: &Content, view: ViewBox) -> Result<Mapped, PageText> {
         accepted.push(Positioned::new(entry, item));
     }
     let restored = restore_rtl(&accepted);
-    Ok(assemble(&merge(accepted, restored), &content.items))
+    if printed {
+        for (item, text) in accepted.iter_mut().zip(restored) {
+            let part = &mut item.parts[0];
+            part.unchanged = part.text == text;
+            part.text = text;
+        }
+        return Ok(assemble(&accepted, &content.items, true));
+    }
+    Ok(assemble(&merge(accepted, restored), &content.items, false))
 }
 
 /// The page's index entry.

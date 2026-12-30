@@ -719,6 +719,11 @@ impl Viewer {
             && !self.is_tool_page()
     }
 
+    /// Whether another page may take the place of the one shown: no document, and no job that would end with it.
+    pub(super) fn takes_page(&self) -> bool {
+        self.document.is_none() && matches!(self.status, Status::Empty) && !self.combine_busy()
+    }
+
     /// Whether the tab shows Settings, Combine or the Task Manager.
     pub(crate) fn is_tool_page(&self) -> bool {
         self.is_settings_page() || self.is_combine_page() || self.is_task_manager_page()
@@ -947,6 +952,7 @@ impl Viewer {
             }
         };
         self.right_to_left = None;
+        self.margins.on = false;
         self.equalize_widths = active.equalize_page_widths;
         self.zoom = match ZOOMS[active.zoom] {
             "fit-height" => Zoom::FitHeight,
@@ -1080,6 +1086,7 @@ impl Viewer {
             fit_width: self.zoom == Zoom::FitWidth,
             fit_height: self.zoom == Zoom::FitHeight,
             equalize_widths: self.equalize_widths,
+            hide_margins: self.margins.on,
             view_mode: self.view_mode,
             right_to_left: self.view_mode != crate::layout::ViewMode::Single
                 && self.right_to_left(),
@@ -2859,7 +2866,7 @@ impl Viewer {
                 | Quit
                 | Close
         ) || (matches!(action, Reader(Settings) | CombineFiles | TaskManager)
-            && !(self.document.is_none() && matches!(self.status, Status::Empty)));
+            && !self.takes_page());
         if workspace_only {
             self.record(json!({"event": "input", "kind": "command", "detail": detail}));
         } else {
@@ -2873,7 +2880,7 @@ impl Viewer {
             Reader(OpenFile) => self.choose(window, cx),
             ClearRecent => self.show_panel(Panel::ClearRecent, window, cx),
             Reader(Settings) => {
-                if self.document.is_none() && matches!(self.status, Status::Empty) {
+                if self.takes_page() {
                     self.open_settings_page(window, cx);
                 } else {
                     cx.emit(super::TabEvent::Workspace(Action::Reader(Settings)));
@@ -2909,6 +2916,7 @@ impl Viewer {
                 self.set_view_mode(crate::layout::ViewMode::FacingFirstSingle)
             }
             RightToLeftPages => self.set_right_to_left(!self.right_to_left()),
+            HideMargins => self.set_hide_margins(!self.margins.on, cx),
             EqualizePageWidths => {
                 let next = !self.equalize_widths;
                 self.set_equalize_widths(next);
@@ -3081,14 +3089,14 @@ impl Viewer {
                 self.start_print(Default::default(), pages, targets.generation, window, cx);
             }
             CombineFiles => {
-                if self.document.is_none() && matches!(self.status, Status::Empty) {
+                if self.takes_page() {
                     self.open_combine_page(window, cx);
                 } else {
                     cx.emit(super::TabEvent::Workspace(Action::CombineFiles));
                 }
             }
             TaskManager => {
-                if self.document.is_none() && matches!(self.status, Status::Empty) {
+                if self.takes_page() {
                     self.open_task_manager_page(window, cx);
                 } else {
                     cx.emit(super::TabEvent::Workspace(Action::TaskManager));

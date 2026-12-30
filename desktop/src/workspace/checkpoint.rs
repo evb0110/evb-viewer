@@ -80,6 +80,8 @@ pub struct TabState {
     pub view_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub right_to_left: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_margins: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_rotation: Option<u16>,
     /// Native: the semantic place inside the page, finer than `currentPage`.
