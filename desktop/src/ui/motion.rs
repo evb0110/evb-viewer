@@ -137,52 +137,45 @@ pub(crate) struct DelayedLoading {
 }
 
 impl DelayedLoading {
-    /// Updates whether an entity's surface is loading and returns `true` once
-    /// it has been loading continuously for at least `LOADING_REVEAL_DELAY`.
-    pub(crate) fn active<T: 'static>(&mut self, loading: bool, cx: &mut Context<T>) -> bool {
+    /// Moves on, and says how long the timer waits that has to start now, if one has to.
+    fn wait(&mut self, loading: bool, cx: &App) -> Option<Duration> {
         if !loading {
             self.clear();
-            return false;
+            return None;
         }
         let now = cx.background_executor().now();
         let since = *self.since.get_or_insert(now);
         self.over = now.saturating_duration_since(since) >= LOADING_REVEAL_DELAY;
         if self.is_shown() {
             self._timer = None;
-            return true;
+            return None;
         }
-        if self._timer.is_none() {
-            let remaining = LOADING_REVEAL_DELAY.saturating_sub(since.elapsed());
+        let remaining = LOADING_REVEAL_DELAY.saturating_sub(since.elapsed());
+        self._timer.is_none().then_some(remaining)
+    }
+
+    /// Updates whether an entity's surface is loading and returns `true` once
+    /// it has been loading continuously for at least `LOADING_REVEAL_DELAY`.
+    pub(crate) fn active<T: 'static>(&mut self, loading: bool, cx: &mut Context<T>) -> bool {
+        if let Some(remaining) = self.wait(loading, cx) {
             self._timer = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(remaining).await;
                 let _ = this.update(cx, |_, cx| cx.notify());
             }));
         }
-        false
+        self.is_shown()
     }
 
     /// Global-owner counterpart of [`Self::active`] that refreshes windows once
     /// `LOADING_REVEAL_DELAY` elapses.
     pub(crate) fn active_windows(&mut self, loading: bool, cx: &mut App) -> bool {
-        if !loading {
-            self.clear();
-            return false;
-        }
-        let now = cx.background_executor().now();
-        let since = *self.since.get_or_insert(now);
-        self.over = now.saturating_duration_since(since) >= LOADING_REVEAL_DELAY;
-        if self.is_shown() {
-            self._timer = None;
-            return true;
-        }
-        if self._timer.is_none() {
-            let remaining = LOADING_REVEAL_DELAY.saturating_sub(since.elapsed());
+        if let Some(remaining) = self.wait(loading, cx) {
             self._timer = Some(cx.spawn(async move |cx| {
                 cx.background_executor().timer(remaining).await;
                 cx.update(|cx| cx.refresh_windows());
             }));
         }
-        false
+        self.is_shown()
     }
 
     /// Whether calling [`Self::active`] or [`Self::active_windows`] would mutate state,

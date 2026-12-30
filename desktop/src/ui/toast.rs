@@ -266,11 +266,6 @@ impl ToastItem {
         self
     }
 
-    pub fn phase(mut self, key: &'static str, says: impl Into<SharedString>) -> Self {
-        self.phase = Some((key, says.into()));
-        self
-    }
-
     pub fn details(mut self, details: impl Into<SharedString>) -> Self {
         let details = details.into();
         if !details.is_empty() {

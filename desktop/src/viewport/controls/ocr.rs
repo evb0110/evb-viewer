@@ -1399,7 +1399,8 @@ impl Viewer {
                     || (t("ocr.recognizing"), None),
                     |status| session::progress(status, &strings),
                 );
-                let left = match phase {
+                let lasts = phase.as_ref().map(Status::phase) == Some(session.status.phase());
+                let left = match &phase {
                     Some(Status::Running(Phase::Processing { .. })) => session.estimate.left(),
                     _ => None,
                 };
@@ -1460,7 +1461,9 @@ impl Viewer {
                 );
                 footer_buttons.push(
                     FooterAction::new(Act::Stop, ButtonKind::Ghost, t("scanCleanup.stop"))
-                        .icon("ph:x"),
+                        .icon("ph:x")
+                        // The last short phases do not fade it out before the end.
+                        .enabled(session.stoppable() || !lasts),
                 );
             }
             (
@@ -2358,7 +2361,6 @@ impl Viewer {
                 };
                 let title = text(cx, "ocr.recognizing");
                 let mut toast = ToastItem::new(id, ToastTone::Info, title)
-                    .phase(session.status.phase(), line)
                     .lifetime(ToastLifetime::Persistent)
                     .dismissible(false)
                     .action(details);
@@ -2376,6 +2378,7 @@ impl Viewer {
                     matches!(session.status, Status::Running(Phase::Processing { .. }))
                         && session.estimate.left().is_some();
                 toast.spinning = true;
+                toast.phase = Some((session.status.phase(), line.into()));
                 if session.stoppable() {
                     let document = document.downgrade();
                     toast = toast.action(ToastAction::new(

@@ -2073,9 +2073,9 @@ impl Viewer {
                         }
                     };
                     let label = ui::motion::phase("optimize-phase", phase, phase, window, cx)
-                        .map(|phase| strings.text(phase).to_owned());
+                        .unwrap_or("optimizePdf.title");
                     body = body.child(render_progress_section(
-                        div().children(label),
+                        strings.text(label).to_owned(),
                         strings.format_percent(pct),
                         (run.total > 0).then_some(pct as f32 / 100.0),
                         strings.text("optimizePdf.title").to_owned(),
