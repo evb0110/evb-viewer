@@ -809,6 +809,8 @@ fn interaction_cancel_only_stops_the_run_that_painted_the_button(cx: &mut TestAp
     scan(&view, cx, |review, _| {
         review.begin_run(vec![1], review.options.clone());
     });
+    cx.executor()
+        .advance_clock(crate::ui::stop_place::START_SETTLES);
     let button = cx.debug_bounds("scan-stoprun").unwrap();
     cx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::none());
     // Replace the run in the shared document before the other pane has painted it.

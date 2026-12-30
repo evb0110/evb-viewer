@@ -1607,6 +1607,10 @@ pub(super) mod tests {
             cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.run_search("Row", cx)));
             let stop = requests().expect("running search");
             three_matches(&view, cx, true);
+            // Cancel comes once the search has lasted, and answers a press soon after.
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.executor()
+                .advance_clock(crate::ui::stop_place::START_SETTLES);
             let button = cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
                     let document = viewer.found().unwrap().document;
@@ -1629,6 +1633,8 @@ pub(super) mod tests {
                 assert!(bounds.left() > viewer.sidebar_bounds["search-regex"].right());
                 bounds.center()
             });
+            cx.executor()
+                .advance_clock(crate::ui::stop_place::START_SETTLES);
             if click {
                 cx.simulate_click(button, gpui::Modifiers::none());
             } else {
