@@ -43,14 +43,8 @@
 
 <script setup lang="ts">
 import { whenever } from '@vueuse/core';
-import type { TDirtyCloseDialogMode } from '@app/modules/workspace-shell/composables/useDirtyTabCloseDialog';
 
-const {
-    mode = 'tab',
-    open,
-    targetName,
-} = defineProps<{
-    mode?: TDirtyCloseDialogMode;
+const { open, targetName } = defineProps<{
     open: boolean;
     targetName: string;
 }>();
@@ -63,10 +57,8 @@ const emit = defineEmits<{
 
 const { t } = useTypedI18n();
 const isResolving = ref(false);
-const dialogTitle = computed(() => (mode === 'window' ? t('tabs.confirmCloseWindowDirtyTitle') : t('tabs.confirmCloseDirtyTitle')));
-const dialogDescription = computed(() =>
-    mode === 'window' ? t('tabs.confirmCloseWindowDirtyDescription') : t('tabs.confirmCloseDirtyDescription', { name: targetName }),
-);
+const dialogTitle = computed(() => t('tabs.confirmCloseDirtyTitle'));
+const dialogDescription = computed(() => t('tabs.confirmCloseDirtyDescription', { name: targetName }));
 
 whenever(
     () => open,

@@ -73,12 +73,6 @@ vi.mock('@app/modules/workspace-shell/components/layout/TabBar.vue', () => ({
     }),
 }));
 
-const targets = vi.hoisted(() => ({ desktop: true, listTargetWindows: vi.fn() }));
-vi.mock('@app/utils/platformWindowTabs', () => ({
-    canUseNativeWindowTabTransfers: () => targets.desktop,
-    getWindowTabsCapability: () => targets,
-}));
-
 let mountedApp: App | null = null;
 let mountedHost: HTMLElement | null = null;
 
@@ -296,50 +290,5 @@ describe('the tab busy mark', () => {
 
         expect(readHost(host, 'tab-cleanup').dataset.renderActive).toBe('false');
         release();
-    });
-});
-
-describe('#1608 desktop window transfer target feedback', () => {
-    it('explains a failed desktop destination query when the tab menu opens', async () => {
-        const { default: TabBar } = await vi.importActual<typeof import('@app/modules/workspace-shell/components/layout/TabBar.vue')>(
-            '@app/modules/workspace-shell/components/layout/TabBar.vue',
-        );
-        const messages: string[] = [];
-        vi.stubGlobal('useToast', () => ({
-            add: (notice: { title: string; description?: string }) => {
-                messages.push([notice.title, notice.description].filter(Boolean).join(' '));
-            },
-        }));
-        targets.listTargetWindows.mockRejectedValue(new Error('Window registry unavailable'));
-        const app = createApp({
-            render: () =>
-                h(TabBar, {
-                    tabs: [{ id: 'tab-1', fileName: 'a.pdf', originalPath: null, isDirty: false, isDjvu: false, isBusy: false }],
-                    activeTabId: 'tab-1',
-                }),
-        });
-        const slot = defineComponent({
-            inheritAttrs: false,
-            setup:
-                (_props, { slots }) =>
-                () =>
-                    slots.default?.(),
-        });
-        app.component('AppTooltip', slot);
-        app.component('AppDropdownMenu', slot);
-        app.component('AppIcon', slot);
-        const host = document.createElement('div');
-        document.body.append(host);
-        app.mount(host);
-        try {
-            host.querySelector('[role="tab"]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
-            await nextTick();
-            await Promise.resolve();
-            expect(messages.join(' ')).toMatch(/window|destination|transfer/i);
-        } finally {
-            app.unmount();
-            host.remove();
-            vi.unstubAllGlobals();
-        }
     });
 });

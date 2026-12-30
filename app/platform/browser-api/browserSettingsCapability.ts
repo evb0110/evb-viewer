@@ -1,6 +1,5 @@
 import type { IDebugLogEntry, IRendererLogEntry, TDebugLogLevel, TRendererLogLevel } from '@contracts/electronApiCommon';
-import type { ISettingsCapability, SETTINGS_PLATFORM_FEATURE } from '@contracts/settingsPlatformFeature';
-import type { TFeatureBrowserBindings } from '@contracts/platformFeature';
+import type { ISettingsCapability } from '@contracts/settingsPlatformFeature';
 import {
     DEFAULT_SETTINGS,
     migrateSettings,
@@ -394,7 +393,5 @@ export const browserSettingsCapability: ISettingsCapability = {
         }
     },
 };
-
-browserSettingsCapability satisfies TFeatureBrowserBindings<typeof SETTINGS_PLATFORM_FEATURE>;
 
 setBrowserLogSink((entry) => browserSettingsCapability.rendererLog(entry));

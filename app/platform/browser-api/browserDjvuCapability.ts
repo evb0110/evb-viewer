@@ -1,11 +1,10 @@
 import { getErrorMessage } from '@app/utils/error';
-import type { DJVU_PLATFORM_FEATURE } from '@contracts/djvuPlatformFeature';
+import type { IDjvuCapability } from '@contracts/djvuPlatformFeature';
 import type { IDjvuConvertResult, IDjvuOpenResult } from '@contracts/electronApiDjvu';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA } from '@contracts/documentOpenErrors';
 import { findSerializableErrorEnvelope, SerializableError } from '@contracts/serializableError';
 import { createJobId, createRequestId, requireJobId, type TJobId } from '@contracts/shared';
-import type { TFeatureBrowserBindings } from '@contracts/platformFeature';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { createEpochMs } from '@contracts/timestamps';
 import { browserDocumentStore, isBrowserDocumentRef } from '@app/platform/browserDocumentStore';
@@ -218,4 +217,4 @@ export const browserDjvuCapability = {
         };
     },
     onMenuConvertToPdf: noopUnsubscribe,
-} satisfies TFeatureBrowserBindings<typeof DJVU_PLATFORM_FEATURE>;
+} satisfies IDjvuCapability;

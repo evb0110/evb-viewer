@@ -3,15 +3,11 @@ import { uniq } from 'es-toolkit/array';
 import { isSameBrowserDocument } from '@app/platform/browserDocumentIdentity';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { BrowserLogger } from '@app/utils/browserLogger';
-import { markStartupMetricOnce } from '@app/utils/startupMetrics';
 import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 import { readPdfPageShape } from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
-import { reportStartupFirstView } from '@app/modules/workspace-shell/composables/useWorkspaceStartupReadiness';
-import type { IEditorPaneState } from '@contracts/editorPanes';
 import type { ICreateTabOptions, ITab, ITabPlacement } from '@app/types/tabs';
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
-import type { TWindowTabsAction } from '@contracts/windowTabs';
 import type { ITabLifecycleState } from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
 import type { TWorkspaceDocumentSessions } from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
 import {
@@ -31,14 +27,6 @@ interface IUseAppShellWorkspaceRoutingOptions {
     getTabById: (tabId: string | null | undefined) => ITab | null;
     isTabStartBusy?: (tabId: string) => boolean;
     removeTabFromState: (tabId: string) => void;
-    resolveTabForAction: (tabId: string | undefined) => {
-        tab: ITab;
-        pane: IEditorPaneState;
-    } | null;
-    handleCloseTab: (paneId: string, tabId: string) => Promise<void>;
-    moveTabToNewWindow: (tabId: string) => Promise<void>;
-    moveTabToWindow: (windowId: number, tabId: string) => Promise<void>;
-    mergeWindowInto: (windowId: number) => Promise<void>;
 }
 
 /** Decides which tab a document opens in and asks that tab's controller to open it. */
@@ -58,10 +46,6 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
         }
         const session = documentSessions.getSession(tabId);
         return session !== null && !snapshotOccupiesTab(session.snapshot.value);
-    }
-
-    function readFailure(tabId: string) {
-        return documentSessions.getSession(tabId)?.snapshot.value.failure ?? null;
     }
 
     function isTargetMatchingSession(target: TWorkspaceOpenDocumentTarget, snapshot: IWorkspaceDocumentSnapshot) {
@@ -373,83 +357,11 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
         }
     }
 
-    /**
-     * Opens the files the app was launched with. The first reuses the empty
-     * startup tab; each other file gets its own tab, and the last one is
-     * shown: the startup overlay ends when its open presents its first view.
-     * Returns the paths no tab could take, for the main process to retry.
-     */
-    async function beginOpenPathsInAppropriateTab(paths: TDocumentRef[]) {
-        const normalizedPaths = normalizeOpenPaths(paths);
-        if (normalizedPaths.length === 0) {
-            return [];
-        }
-        markStartupMetricOnce('evb:document-open-started');
-
-        const reusableTabId = activeTabId.value && canReuseTab(activeTabId.value) ? activeTabId.value : null;
-        const tabIds = normalizedPaths.map((_path, index) =>
-            index === 0 && reusableTabId
-                ? reusableTabId
-                : createTab({
-                      paneId: activePaneId.value,
-                      activate: index === normalizedPaths.length - 1,
-                  }).id,
-        );
-        const opens = normalizedPaths.map((path, index) => openInTab(tabIds[index]!, path));
-        void reportStartupFirstView(opens.at(-1)!);
-        const results = await Promise.allSettled(
-            opens.map(async (opening, index) => {
-                const tabId = tabIds[index]!;
-                if (await opening) {
-                    return;
-                }
-                const failure = readFailure(tabId);
-                if (tabId !== reusableTabId && canReuseTab(tabId)) {
-                    options.removeTabFromState(tabId);
-                }
-                if (!failure) {
-                    throw new Error('Startup tab was not available for external open');
-                }
-            }),
-        );
-        return results.flatMap((result, index) => {
-            if (result.status === 'fulfilled') {
-                return [];
-            }
-            BrowserLogger.warn('workspace-routing', 'Failed to begin startup external path open', {
-                path: normalizedPaths[index],
-                pathIndex: index,
-                error: result.reason as unknown,
-            });
-            return [normalizedPaths[index]!];
-        });
-    }
-
-    async function handleWindowTabsAction(action: TWindowTabsAction) {
-        if (action.kind === 'merge-window-into') {
-            await options.mergeWindowInto(action.targetWindowId);
-            return;
-        }
-        const resolved = options.resolveTabForAction(action.tabId);
-        if (!resolved) {
-            return;
-        }
-        if (action.kind === 'close-tab') {
-            await options.handleCloseTab(resolved.pane.paneId, resolved.tab.id);
-        } else if (action.kind === 'move-tab-to-new-window') {
-            await options.moveTabToNewWindow(resolved.tab.id);
-        } else {
-            await options.moveTabToWindow(action.targetWindowId, resolved.tab.id);
-        }
-    }
-
     return {
         createTabInPane,
         handleFallbackToolbarOpenFile,
         handleOpenInNewTab,
         openPathInAppropriateTab,
         openPathsInAppropriateTab,
-        beginOpenPathsInAppropriateTab,
-        handleWindowTabsAction,
     };
 };

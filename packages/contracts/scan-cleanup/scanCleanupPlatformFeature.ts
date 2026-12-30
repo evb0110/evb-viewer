@@ -1,256 +1,67 @@
-import * as v from 'valibot';
-import type { TRequestId } from '@contracts/shared';
-import { parseDocumentRef } from '@contracts/documentRef';
-import {
-    SCAN_CLEANUP_DETECTION_ARGS_SCHEMA,
-    SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA,
-    SCAN_CLEANUP_PREVIEW_CANCEL_REQUEST_SCHEMA,
-    SCAN_CLEANUP_OWNED_JOB_ARGS_SCHEMA,
-    SCAN_CLEANUP_PLACEMENT_ANCHOR_CALIBRATION_ARGS_SCHEMA,
-    SCAN_CLEANUP_START_ARGS_SCHEMA,
-} from '@contracts/scan-cleanup/ipcRequestCodecs';
+import type { TDocumentRef } from '@contracts/documentRef';
 import type {
+    IScanCleanupDetectionRequest,
+    IScanCleanupJobClosure,
+    IScanCleanupOwnerContext,
     IScanCleanupPlacementAnchorCalibration,
+    IScanCleanupPlacementAnchorCalibrationRequest,
     IScanCleanupPreviewCancelRequest,
     IScanCleanupPreviewRequest,
     IScanCleanupRawPreviewEvent,
+    IScanCleanupStartRequest,
     TScanCleanupDetectionJobState,
     TScanCleanupDetectionStartResult,
-    IScanCleanupJobClosure,
     TScanCleanupJobState,
     TScanCleanupPreviewWireResult,
     TScanCleanupStartResult,
 } from '@contracts/scan-cleanup/ipc';
-import {
-    defineForwardedPlatformMethod,
-    definePlatformFeature,
-    type TFeatureCapability,
-    type TFeatureEventMap,
-    type TFeatureInvokeMap,
-} from '@contracts/platformFeature';
-import {
-    decodeScanCleanupSettingsReadRequest,
-    decodeScanCleanupSettingsUpdateRequest,
-    type IScanCleanupGlobalPreferences,
-    type IScanCleanupSettingsResult,
+import type {
+    IScanCleanupGlobalPreferences,
+    IScanCleanupSettingsReadRequest,
+    IScanCleanupSettingsResult,
+    IScanCleanupSettingsUpdateRequest,
 } from '@contracts/scan-cleanup/scanCleanupSettings';
+import type { TJobId, TRequestId } from '@contracts/shared';
 
-const booleanResult = v.boolean();
-const documentRef = v.pipe(
-    v.string(),
-    v.check((value) => parseDocumentRef(value) !== null, 'invalid scan-cleanup document reference'),
-    v.transform((value) => parseDocumentRef(value)!),
-);
-const voidResult = v.pipe(
-    v.undefined(),
-    v.transform(() => {}),
-);
-const nonNegativeInteger = v.message(
-    v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-    'invalid scan-cleanup non-negative integer result',
-);
-// Settings request decoders retain legacy key normalization and file repair semantics.
-const settingsReadArgs = v.strictTuple([v.pipe(v.unknown(), v.transform(decodeScanCleanupSettingsReadRequest))]);
-const settingsUpdateArgs = v.strictTuple([v.pipe(v.unknown(), v.transform(decodeScanCleanupSettingsUpdateRequest))]);
-const detectionArgs = SCAN_CLEANUP_DETECTION_ARGS_SCHEMA;
-const startArgs = SCAN_CLEANUP_START_ARGS_SCHEMA;
-const placementAnchorCalibrationArgs = SCAN_CLEANUP_PLACEMENT_ANCHOR_CALIBRATION_ARGS_SCHEMA;
-const ownedJobArgs = SCAN_CLEANUP_OWNED_JOB_ARGS_SCHEMA;
-// Main is the trusted side of the bridge: what it returns or emits is typed, not decoded again.
-const trusted = <T>() => v.custom<T>(() => true);
-const detectionStartResult = trusted<TScanCleanupDetectionStartResult>();
-const startResult = trusted<TScanCleanupStartResult>();
-const placementAnchorCalibrationResult = trusted<IScanCleanupPlacementAnchorCalibration>();
-const jobState = trusted<TScanCleanupJobState | null>();
-const detectionJobState = trusted<TScanCleanupDetectionJobState | null>();
-const jobEvent = trusted<TScanCleanupJobState | IScanCleanupJobClosure>();
-const detectionEvent = trusted<TScanCleanupDetectionJobState | IScanCleanupJobClosure>();
-const settingsFile = trusted<IScanCleanupSettingsResult>();
-const settingsChange = trusted<{
-    settings: IScanCleanupGlobalPreferences;
-    requestId?: TRequestId;
-}>();
-const method = defineForwardedPlatformMethod;
-const supportResult = v.strictObject({
-    preview: v.boolean(),
-    detection: v.boolean(),
-    calibration: v.boolean(),
-    conversion: v.boolean(),
-});
+/**
+ * Which Scan Cleanup operations a platform can run. Controls for an
+ * unsupported operation, and the automatic callers behind them, stay off
+ * rather than failing.
+ */
+export interface IScanCleanupSupport {
+    preview: boolean;
+    detection: boolean;
+    calibration: boolean;
+    conversion: boolean;
+}
 
-export const SCAN_CLEANUP_PLATFORM_FEATURE = definePlatformFeature({
-    key: 'scanCleanup',
-    required: {
-        browser: true,
-        electron: true,
-    },
-    methods: {
-        // Which operations the platform runs, answered without a round trip.
-        getSupport: {
-            kind: 'sync',
-            args: v.strictTuple([]),
-            result: supportResult,
-            browser: { method: 'getSupport' },
-            lazy: 'direct',
-        },
-        preview: method({
-            name: 'preview',
-            args: v.strictTuple([SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA]),
-            result: trusted<TScanCleanupPreviewWireResult>(),
-            main: 'preview',
-        }),
-        cancelPreview: method({
-            name: 'cancelPreview',
-            args: v.strictTuple([SCAN_CLEANUP_PREVIEW_CANCEL_REQUEST_SCHEMA]),
-            result: booleanResult,
-            main: 'cancelPreview',
-        }),
-        resolvePlacementAnchorCalibration: method({
-            name: 'resolvePlacementAnchorCalibration',
-            args: placementAnchorCalibrationArgs,
-            result: placementAnchorCalibrationResult,
-            main: 'resolvePlacementAnchorCalibration',
-            optionalWhenImplemented: true,
-        }),
-        detectAll: method({
-            name: 'detectAll',
-            args: detectionArgs,
-            result: detectionStartResult,
-            main: 'detectAll',
-        }),
-        cancelDetection: method({
-            name: 'cancelDetection',
-            args: ownedJobArgs,
-            result: booleanResult,
-            main: 'cancelDetection',
-        }),
-        getDetectionJobState: method({
-            name: 'getDetectionJobState',
-            args: ownedJobArgs,
-            result: detectionJobState,
-            main: 'getDetectionJobState',
-        }),
-        subscribeDetectionJob: method({
-            name: 'subscribeDetectionJob',
-            args: ownedJobArgs,
-            result: detectionJobState,
-            main: 'subscribeDetectionJob',
-        }),
-        start: method({
-            name: 'start',
-            args: startArgs,
-            result: startResult,
-            main: 'start',
-        }),
-        cancel: method({
-            name: 'cancel',
-            args: ownedJobArgs,
-            result: booleanResult,
-            main: 'cancel',
-        }),
-        getJobState: method({
-            name: 'getJobState',
-            args: ownedJobArgs,
-            result: jobState,
-            main: 'getJobState',
-        }),
-        subscribeJob: method({
-            name: 'subscribeJob',
-            args: ownedJobArgs,
-            result: jobState,
-            main: 'subscribeJob',
-        }),
-        reconnectJob: method({
-            name: 'reconnectJob',
-            args: ownedJobArgs,
-            result: jobState,
-            main: 'reconnectJob',
-        }),
-        pruneGeneratedOutputs: {
-            kind: 'async',
-            ipc: {
-                args: v.strictTuple([]),
-                result: nonNegativeInteger,
-            },
-            main: {
-                method: 'pruneGeneratedOutputs',
-                context: 'none',
-            },
-            browser: { method: 'pruneGeneratedOutputs' },
-            lazy: 'forwarded',
-        },
-        getPendingCompletedOutputs: {
-            kind: 'async',
-            ipc: {
-                args: v.strictTuple([]),
-                result: v.array(documentRef),
-            },
-            main: {
-                method: 'getPendingCompletedOutputs',
-                context: 'sender',
-            },
-            browser: { method: 'getPendingCompletedOutputs' },
-            optionalWhenImplemented: true,
-            lazy: 'forwarded',
-        },
-        acknowledgeCompletedOutputs: {
-            kind: 'async',
-            ipc: {
-                args: v.strictTuple([v.array(documentRef)]),
-                result: voidResult,
-            },
-            main: {
-                method: 'acknowledgeCompletedOutputs',
-                context: 'none',
-            },
-            browser: { method: 'acknowledgeCompletedOutputs' },
-            optionalWhenImplemented: true,
-            lazy: 'forwarded',
-        },
-        getSettings: method({
-            name: 'getSettings',
-            args: settingsReadArgs,
-            result: settingsFile,
-            main: 'getSettings',
-            optionalWhenImplemented: true,
-        }),
-        updateSettings: method({
-            name: 'updateSettings',
-            args: settingsUpdateArgs,
-            result: settingsFile,
-            main: 'updateSettings',
-            optionalWhenImplemented: true,
-        }),
-    },
-    events: {
-        onPreviewRaw: {
-            kind: 'event',
-            payload: trusted<IScanCleanupRawPreviewEvent>(),
-            browser: { method: 'onPreviewRaw' },
-            lazy: 'forwarded',
-        },
-        onJobState: {
-            kind: 'event',
-            payload: jobEvent,
-            browser: { method: 'onJobState' },
-            lazy: 'forwarded',
-        },
-        onDetectionJobState: {
-            kind: 'event',
-            payload: detectionEvent,
-            browser: { method: 'onDetectionJobState' },
-            lazy: 'forwarded',
-        },
-        onSettingsChanged: {
-            kind: 'event',
-            payload: settingsChange,
-            browser: { method: 'onSettingsChanged' },
-            lazy: 'forwarded',
-        },
-    },
-});
-
-export type IScanCleanupPlatformCapability = TFeatureCapability<typeof SCAN_CLEANUP_PLATFORM_FEATURE>;
+export interface IScanCleanupPlatformCapability {
+    // Which operations the platform runs, answered without a round trip.
+    getSupport: () => IScanCleanupSupport;
+    preview: (request: IScanCleanupPreviewRequest) => Promise<TScanCleanupPreviewWireResult>;
+    cancelPreview: (request: IScanCleanupPreviewCancelRequest) => Promise<boolean>;
+    resolvePlacementAnchorCalibration?: (
+        request: IScanCleanupPlacementAnchorCalibrationRequest,
+    ) => Promise<IScanCleanupPlacementAnchorCalibration>;
+    detectAll: (request: IScanCleanupDetectionRequest) => Promise<TScanCleanupDetectionStartResult>;
+    cancelDetection: (jobId: TJobId, owner: IScanCleanupOwnerContext) => Promise<boolean>;
+    getDetectionJobState: (jobId: TJobId, owner: IScanCleanupOwnerContext) => Promise<TScanCleanupDetectionJobState | null>;
+    subscribeDetectionJob: (jobId: TJobId, owner: IScanCleanupOwnerContext) => Promise<TScanCleanupDetectionJobState | null>;
+    start: (request: IScanCleanupStartRequest) => Promise<TScanCleanupStartResult>;
+    cancel: (jobId: TJobId, owner: IScanCleanupOwnerContext) => Promise<boolean>;
+    getJobState: (jobId: TJobId, owner: IScanCleanupOwnerContext) => Promise<TScanCleanupJobState | null>;
+    subscribeJob: (jobId: TJobId, owner: IScanCleanupOwnerContext) => Promise<TScanCleanupJobState | null>;
+    reconnectJob: (jobId: TJobId, owner: IScanCleanupOwnerContext) => Promise<TScanCleanupJobState | null>;
+    pruneGeneratedOutputs: () => Promise<number>;
+    getPendingCompletedOutputs?: () => Promise<TDocumentRef[]>;
+    acknowledgeCompletedOutputs?: (paths: TDocumentRef[]) => Promise<void>;
+    getSettings?: (request: IScanCleanupSettingsReadRequest) => Promise<IScanCleanupSettingsResult>;
+    updateSettings?: (request: IScanCleanupSettingsUpdateRequest) => Promise<IScanCleanupSettingsResult>;
+    onPreviewRaw: (callback: (payload: IScanCleanupRawPreviewEvent) => void) => () => void;
+    onJobState: (callback: (payload: TScanCleanupJobState | IScanCleanupJobClosure) => void) => () => void;
+    onDetectionJobState: (callback: (payload: TScanCleanupDetectionJobState | IScanCleanupJobClosure) => void) => () => void;
+    onSettingsChanged: (callback: (payload: { settings: IScanCleanupGlobalPreferences; requestId?: TRequestId }) => void) => () => void;
+}
 
 export interface IScanCleanupPreviewCapability {
     preview: (request: IScanCleanupPreviewRequest) => Promise<TScanCleanupPreviewWireResult>;
@@ -260,14 +71,13 @@ export interface IScanCleanupPreviewCapability {
 
 export type IScanCleanupCapability = IScanCleanupPlatformCapability & IScanCleanupPreviewCapability;
 
-/**
- * Which Scan Cleanup operations a platform can run. Controls for an
- * unsupported operation, and the automatic callers behind them, stay off
- * rather than failing.
- */
-export type IScanCleanupSupport = v.InferOutput<typeof supportResult>;
+export const FULL_SCAN_CLEANUP_SUPPORT: IScanCleanupSupport = Object.freeze({
+    preview: true,
+    detection: true,
+    calibration: true,
+    conversion: true,
+});
 
-export { FULL_SCAN_CLEANUP_SUPPORT } from '@contracts/platformFeatureTransport';
 const NO_SCAN_CLEANUP_SUPPORT: IScanCleanupSupport = Object.freeze({
     preview: false,
     detection: false,
@@ -279,5 +89,3 @@ const NO_SCAN_CLEANUP_SUPPORT: IScanCleanupSupport = Object.freeze({
 export function resolveScanCleanupSupport(capability: Pick<IScanCleanupPlatformCapability, 'getSupport'> | null): IScanCleanupSupport {
     return capability?.getSupport() ?? NO_SCAN_CLEANUP_SUPPORT;
 }
-export type IScanCleanupInvokeMap = TFeatureInvokeMap<typeof SCAN_CLEANUP_PLATFORM_FEATURE>;
-export type IScanCleanupEventMap = TFeatureEventMap<typeof SCAN_CLEANUP_PLATFORM_FEATURE>;

@@ -84,7 +84,7 @@ export const useMenuSync = (deps: IUseMenuSyncDeps) => {
             isPaneMaximized: deps.isPaneMaximized?.value === true,
             penTabletMode: deps.penTabletMode?.value === true,
             canCloseTab: availability?.canClose === true,
-            canTransferActiveTab: availability?.canMoveToWindow === true,
+            canTransferActiveTab: false,
         };
         // Keeping the previous value stops the update here: the watcher below
         // runs only when a field the menu shows has changed.

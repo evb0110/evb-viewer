@@ -17,8 +17,7 @@ import { isRecord } from '@contracts/runtimeGuards';
 import { buildPdfSearchExcerpt, normalizeSearchText, validateSearchQuery } from '@pdf-core/pdfSearchCore';
 import { collectSearchMatchWordsFromIndex, createSearchPageWordIndex, type ISearchPageWordIndex } from '@pdf-core/collectSearchMatchWords';
 import { requirePageNumber } from '@contracts/pageNumbers';
-import type { SEARCH_PLATFORM_FEATURE, ISearchCapability } from '@contracts/searchPlatformFeature';
-import type { TFeatureBrowserBindings } from '@contracts/platformFeature';
+import type { ISearchCapability } from '@contracts/searchPlatformFeature';
 import {
     BROWSER_SEARCH_REGEX_WORKER_TIMEOUT_MS,
     BrowserSearchWorkerTimeoutError,
@@ -1614,7 +1613,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
             await clearSearchCaches();
             return true;
         },
-    } satisfies TFeatureBrowserBindings<typeof SEARCH_PLATFORM_FEATURE>;
+    } satisfies ISearchCapability;
 
     return {
         capability,

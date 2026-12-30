@@ -1,342 +1,60 @@
-import type { IOcrProgress, IOcrSearchablePdfOptions, TOcrSearchablePdfPages } from '@contracts/electronApiOcr';
-import {
-    OCR_CANCEL_RESULT_SCHEMA,
-    OCR_COMPLETE_RESULT_SCHEMA,
-    OCR_JOB_START_RESULT_SCHEMA,
-    OCR_PROGRESS_SCHEMA,
-    OCR_RESULT_FILE_ACK_RESULT_SCHEMA,
-} from '@contracts/electronApiOcr';
-import { normalizeOcrPageSelection, normalizeOcrSearchablePdfOptions } from '@contracts/ocrRequestValidation';
-import {
-    MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES,
-    type IDocumentOcrAvailability,
-    type IDocumentOcrPageSnapshot,
-    type IDocumentTextCatalogWindow,
-    type IDocumentTextSnapshot,
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type {
+    IDocumentOcrAvailability,
+    IDocumentOcrPageSnapshot,
+    IDocumentTextCatalogWindow,
+    IDocumentTextSnapshot,
 } from '@contracts/documentTextCatalog';
-import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
-import { parseDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
-import { isLikelyAbsolutePath } from '@contracts/ipcAssertions';
-import {
-    definePlatformFeature,
-    platformResultType,
-    type TFeatureCapability,
-    type TFeatureEventMap,
-    type TFeatureInvokeMap,
-    type TPlatformFeatureSchema,
-    type TPlatformResultSpec,
-} from '@contracts/platformFeature';
-import { parseRequestId, type IOcrLanguage, type TRequestId } from '@contracts/shared';
-import * as v from 'valibot';
+import type {
+    IOcrCancelResult,
+    IOcrCompleteResult,
+    IOcrJobStartResult,
+    IOcrProgress,
+    IOcrResultFileAckResult,
+    IOcrSearchablePdfOptions,
+    TOcrSearchablePdfPages,
+} from '@contracts/electronApiOcr';
+import type { IOcrLanguage, TRequestId } from '@contracts/shared';
 
-const OCR_REQUEST_ID_MAX_LENGTH = 128;
-const OMITTED_BROWSER_METHOD = {
-    unsupported: 'omitted',
-    reason: 'not-implemented',
-} as const;
-
-// The registered IPC decoder runs the same normalizers as desktop admission
-// and the browser engine, so every entry point accepts and refuses alike.
-const searchablePdfPagesSchema = v.pipe(
-    v.custom<TOcrSearchablePdfPages>(() => true),
-    v.transform((value) => normalizeOcrPageSelection(value)),
-);
-const searchablePdfOptionsSchema = v.pipe(
-    v.custom<number | IOcrSearchablePdfOptions | null>(() => true),
-    v.transform((value) => normalizeOcrSearchablePdfOptions(value)),
-);
-const safeIntegerSchema = (fieldName: string, min = 0) =>
-    v.message(v.pipe(v.number(), v.finite(), v.safeInteger(), v.minValue(min)), fieldName + ' must be a safe integer >= ' + min);
-const absolutePathSchema = (fieldName: string) =>
-    v.pipe(
-        v.string(),
-        v.check((value) => value.trim().length > 0, fieldName + ' must not be empty'),
-        v.maxLength(4_096, fieldName + ' exceeds maximum length (4096)'),
-        v.check((value) => !value.includes('\0'), fieldName + ' must not contain NUL bytes'),
-        v.check(isLikelyAbsolutePath, fieldName + ' must be an absolute path'),
-        v.custom<TDocumentRef>((value) => parseDocumentRef(value) !== null, fieldName + ' must be a supported document reference'),
-    );
-const optionalAbsolutePathSchema = (fieldName: string) =>
-    v.pipe(
-        v.nullish(v.union([v.literal(''), absolutePathSchema(fieldName)])),
-        v.transform((value) => (value === '' || value === null || value === undefined ? undefined : value)),
-    );
-const requestIdSchema = (fieldName: string) =>
-    v.pipe(
-        v.string(),
-        v.transform((value) => value.trim()),
-        v.minLength(1, fieldName + ' must not be empty'),
-        v.maxLength(OCR_REQUEST_ID_MAX_LENGTH, fieldName + ' exceeds maximum length (' + OCR_REQUEST_ID_MAX_LENGTH + ')'),
-        v.check((value) => !value.includes('\0'), fieldName + ' must not contain NUL bytes'),
-        v.custom<TRequestId>((value) => parseRequestId(value) !== null, fieldName + ' must be a valid request ID'),
-    );
-const documentRevisionSchema = v.pipe(
-    v.string(),
-    v.transform((value) => value.trim()),
-    v.custom<TDocumentRevisionToken>(
-        (value) => parseDocumentRevisionToken(value) !== null,
-        'documentRevision must be a valid revision token',
-    ),
-);
-const pageCountSchema = safeIntegerSchema('pageCount', 0);
-const requestIdArgs = v.strictTuple([requestIdSchema('requestId')]);
-const noArgs = v.strictTuple([]);
-const acknowledgeResultFileArgs = v.pipe(
-    v.strictTuple([
-        requestIdSchema('ocrAcknowledgeResultFile.requestId'),
-        v.optional(optionalAbsolutePathSchema('ocrAcknowledgeResultFile.pdfPath')),
-        v.optional(optionalAbsolutePathSchema('ocrAcknowledgeResultFile.documentRef')),
-        v.optional(documentRevisionSchema),
-    ]),
-    v.check(
-        ([, , documentRef, sourceDocumentRevisionToken]) => documentRef === undefined || sourceDocumentRevisionToken !== undefined,
-        'ocrAcknowledgeResultFile.sourceDocumentRevisionToken is required with documentRef',
-    ),
-    v.check(
-        ([, pdfPath, documentRef]) => documentRef === undefined || pdfPath !== undefined,
-        'ocrAcknowledgeResultFile.pdfPath is required with documentRef',
-    ),
-    v.check(
-        ([, , documentRef, sourceDocumentRevisionToken]) => documentRef !== undefined || sourceDocumentRevisionToken === undefined,
-        'ocrAcknowledgeResultFile.documentRef is required with sourceDocumentRevisionToken',
-    ),
-    v.transform(([requestId, pdfPath, documentRef, sourceDocumentRevisionToken]) => {
-        if (documentRef !== undefined && sourceDocumentRevisionToken !== undefined && pdfPath !== undefined) {
-            return [requestId, pdfPath, documentRef, sourceDocumentRevisionToken] as [
-                TRequestId,
-                TDocumentRef,
-                TDocumentRef,
-                TDocumentRevisionToken,
-            ];
-        }
-        return pdfPath === undefined ? ([requestId] as [TRequestId]) : ([requestId, pdfPath] as [TRequestId, TDocumentRef]);
-    }),
-);
-const createSearchablePdfArgs = v.pipe(
-    v.strictTuple([
-        absolutePathSchema('ocrCreateSearchablePdf.sourcePdfPath'),
-        searchablePdfPagesSchema,
-        requestIdSchema('ocrCreateSearchablePdf.requestId'),
-        v.optional(searchablePdfOptionsSchema),
-    ]),
-    v.transform(([sourcePdfPath, pages, requestId, renderDpiOrOptions]) =>
-        renderDpiOrOptions === undefined
-            ? ([sourcePdfPath, pages, requestId] as [TDocumentRef, TOcrSearchablePdfPages, TRequestId])
-            : ([sourcePdfPath, pages, requestId, renderDpiOrOptions] as [
-                  TDocumentRef,
-                  TOcrSearchablePdfPages,
-                  TRequestId,
-                  IOcrSearchablePdfOptions,
-              ]),
-    ),
-);
-const resolveDocumentTextCatalogArgs = v.union([
-    v.strictTuple([absolutePathSchema('resolveDocumentTextCatalog.workingCopyPath'), documentRevisionSchema]),
-    v.strictTuple([absolutePathSchema('resolveDocumentTextCatalog.workingCopyPath'), documentRevisionSchema, pageCountSchema]),
-    v.strictTuple([
-        absolutePathSchema('resolveDocumentTextCatalog.workingCopyPath'),
-        documentRevisionSchema,
-        v.undefined(),
-        requestIdSchema('resolveDocumentTextCatalog.requestId'),
-    ]),
-    v.strictTuple([
-        absolutePathSchema('resolveDocumentTextCatalog.workingCopyPath'),
-        documentRevisionSchema,
-        pageCountSchema,
-        requestIdSchema('resolveDocumentTextCatalog.requestId'),
-    ]),
-]);
-const resolveDocumentTextCatalogWindowArgs = v.union([
-    v.pipe(
-        v.strictTuple([
-            absolutePathSchema('resolveDocumentTextCatalogWindow.workingCopyPath'),
-            documentRevisionSchema,
-            safeIntegerSchema('firstPage', 1),
-            safeIntegerSchema('lastPage', 1),
-        ]),
-        v.check(([, , firstPage, lastPage]) => lastPage >= firstPage, 'lastPage must be greater than or equal to firstPage'),
-        v.check(
-            ([, , firstPage, lastPage]) => lastPage - firstPage + 1 <= MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES,
-            'document text catalog windows may contain at most ' + MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES + ' pages',
-        ),
-    ),
-    v.pipe(
-        v.strictTuple([
-            absolutePathSchema('resolveDocumentTextCatalogWindow.workingCopyPath'),
-            documentRevisionSchema,
-            safeIntegerSchema('firstPage', 1),
-            safeIntegerSchema('lastPage', 1),
-            pageCountSchema,
-        ]),
-        v.check(([, , firstPage, lastPage]) => lastPage >= firstPage, 'lastPage must be greater than or equal to firstPage'),
-        v.check(
-            ([, , firstPage, lastPage]) => lastPage - firstPage + 1 <= MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES,
-            'document text catalog windows may contain at most ' + MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES + ' pages',
-        ),
-        v.check(([, , , lastPage, pageCount]) => pageCount >= lastPage, 'pageCount must be greater than or equal to lastPage'),
-    ),
-    v.pipe(
-        v.strictTuple([
-            absolutePathSchema('resolveDocumentTextCatalogWindow.workingCopyPath'),
-            documentRevisionSchema,
-            safeIntegerSchema('firstPage', 1),
-            safeIntegerSchema('lastPage', 1),
-            v.undefined(),
-            requestIdSchema('resolveDocumentTextCatalogWindow.requestId'),
-        ]),
-        v.check(([, , firstPage, lastPage]) => lastPage >= firstPage, 'lastPage must be greater than or equal to firstPage'),
-        v.check(
-            ([, , firstPage, lastPage]) => lastPage - firstPage + 1 <= MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES,
-            'document text catalog windows may contain at most ' + MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES + ' pages',
-        ),
-    ),
-    v.pipe(
-        v.strictTuple([
-            absolutePathSchema('resolveDocumentTextCatalogWindow.workingCopyPath'),
-            documentRevisionSchema,
-            safeIntegerSchema('firstPage', 1),
-            safeIntegerSchema('lastPage', 1),
-            pageCountSchema,
-            requestIdSchema('resolveDocumentTextCatalogWindow.requestId'),
-        ]),
-        v.check(([, , firstPage, lastPage]) => lastPage >= firstPage, 'lastPage must be greater than or equal to firstPage'),
-        v.check(
-            ([, , firstPage, lastPage]) => lastPage - firstPage + 1 <= MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES,
-            'document text catalog windows may contain at most ' + MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES + ' pages',
-        ),
-        v.check(([, , , lastPage, pageCount]) => pageCount >= lastPage, 'pageCount must be greater than or equal to lastPage'),
-    ),
-]);
-const resolveDocumentOcrAvailabilityArgs = v.strictTuple([
-    absolutePathSchema('resolveDocumentOcrAvailability.workingCopyPath'),
-    documentRevisionSchema,
-]);
-const resolveDocumentOcrPageArgs = v.strictTuple([
-    absolutePathSchema('resolveDocumentOcrPage.workingCopyPath'),
-    documentRevisionSchema,
-    safeIntegerSchema('pageNumber', 1),
-]);
-
-function defineOcrMethod<
-    const TName extends string,
-    const TArgs extends TPlatformFeatureSchema<unknown[]>,
-    const TResult extends TPlatformResultSpec,
->(definition: { name: TName; args: TArgs; result: TResult; optionalWhenImplemented?: boolean }) {
-    return {
-        kind: 'async',
-        ipc: {
-            args: definition.args,
-            result: definition.result,
-        },
-        main: {
-            method: definition.name,
-            context: 'sender',
-        },
-        browser: definition.optionalWhenImplemented ? OMITTED_BROWSER_METHOD : { method: definition.name },
-        ...(definition.optionalWhenImplemented
-            ? {
-                  optionalWhenImplemented: true,
-                  required: {
-                      browser: false,
-                      electron: false,
-                  },
-              }
-            : {}),
-        lazy: 'forwarded',
-    } as const;
+export interface IOcrCapability {
+    cancel: (requestId: TRequestId) => Promise<IOcrCancelResult>;
+    getLanguages: () => Promise<IOcrLanguage[]>;
+    resolveDocumentTextCatalog: (
+        workingCopyPath: TDocumentRef,
+        documentRevision: TDocumentRevisionToken,
+        pageCount?: number,
+        requestId?: TRequestId,
+    ) => Promise<IDocumentTextSnapshot>;
+    resolveDocumentTextCatalogWindow: (
+        workingCopyPath: TDocumentRef,
+        documentRevision: TDocumentRevisionToken,
+        firstPage: number,
+        lastPage: number,
+        pageCount?: number,
+        requestId?: TRequestId,
+    ) => Promise<IDocumentTextCatalogWindow>;
+    resolveDocumentOcrAvailability?: (
+        workingCopyPath: TDocumentRef,
+        documentRevision: TDocumentRevisionToken,
+    ) => Promise<IDocumentOcrAvailability>;
+    resolveDocumentOcrPage?: (
+        workingCopyPath: TDocumentRef,
+        documentRevision: TDocumentRevisionToken,
+        pageNumber: number,
+    ) => Promise<IDocumentOcrPageSnapshot>;
+    acknowledgeResultFile: (
+        requestId: TRequestId,
+        pdfPath?: TDocumentRef,
+        documentRef?: TDocumentRef,
+        sourceDocumentRevisionToken?: TDocumentRevisionToken,
+    ) => Promise<IOcrResultFileAckResult>;
+    createSearchablePdf: (
+        sourcePdfPath: TDocumentRef,
+        pages: TOcrSearchablePdfPages,
+        requestId: TRequestId,
+        renderDpiOrOptions?: number | IOcrSearchablePdfOptions,
+    ) => Promise<IOcrJobStartResult>;
+    onProgress: (callback: (payload: IOcrProgress) => void) => () => void;
+    onComplete: (callback: (payload: IOcrCompleteResult) => void) => () => void;
 }
-
-const languageResult = platformResultType<IOcrLanguage[]>();
-const documentTextCatalogResult = platformResultType<IDocumentTextSnapshot>();
-const documentTextCatalogWindowResult = platformResultType<IDocumentTextCatalogWindow>();
-const documentOcrAvailabilityResult = platformResultType<IDocumentOcrAvailability>();
-const documentOcrPageResult = platformResultType<IDocumentOcrPageSnapshot>();
-const progressReplay = {
-    owner: 'ipc-progress-pump',
-    mode: 'latest-per-key',
-    key: (payload: IOcrProgress) => payload.requestId,
-    terminal: (payload: IOcrProgress) => payload.status === 'success' || payload.status === 'canceled' || payload.status === 'failed',
-    intervalMs: 50,
-    terminalRetentionMs: 30_000,
-} as const;
-
-export const OCR_PLATFORM_FEATURE = definePlatformFeature({
-    key: 'ocr',
-    required: {
-        browser: true,
-        electron: true,
-    },
-    methods: {
-        cancel: defineOcrMethod({
-            name: 'cancel',
-            args: requestIdArgs,
-            result: OCR_CANCEL_RESULT_SCHEMA,
-        }),
-        getLanguages: defineOcrMethod({
-            name: 'getLanguages',
-            args: noArgs,
-            result: languageResult,
-        }),
-        resolveDocumentTextCatalog: defineOcrMethod({
-            name: 'resolveDocumentTextCatalog',
-            args: resolveDocumentTextCatalogArgs,
-            result: documentTextCatalogResult,
-        }),
-        resolveDocumentTextCatalogWindow: defineOcrMethod({
-            name: 'resolveDocumentTextCatalogWindow',
-            args: resolveDocumentTextCatalogWindowArgs,
-            result: documentTextCatalogWindowResult,
-        }),
-        resolveDocumentOcrAvailability: defineOcrMethod({
-            name: 'resolveDocumentOcrAvailability',
-            args: resolveDocumentOcrAvailabilityArgs,
-            result: documentOcrAvailabilityResult,
-            optionalWhenImplemented: true,
-        }),
-        resolveDocumentOcrPage: defineOcrMethod({
-            name: 'resolveDocumentOcrPage',
-            args: resolveDocumentOcrPageArgs,
-            result: documentOcrPageResult,
-            optionalWhenImplemented: true,
-        }),
-        acknowledgeResultFile: defineOcrMethod({
-            name: 'acknowledgeResultFile',
-            args: acknowledgeResultFileArgs,
-            result: OCR_RESULT_FILE_ACK_RESULT_SCHEMA,
-        }),
-        createSearchablePdf: defineOcrMethod({
-            name: 'createSearchablePdf',
-            args: createSearchablePdfArgs,
-            result: OCR_JOB_START_RESULT_SCHEMA,
-        }),
-    },
-    events: {
-        onProgress: {
-            kind: 'event',
-            payload: OCR_PROGRESS_SCHEMA,
-            subscription: {
-                request: 'once-per-preload-event-channel',
-                main: {
-                    method: 'subscribeProgress',
-                    context: 'sender',
-                },
-                replay: progressReplay,
-            },
-            browser: { method: 'onProgress' },
-            lazy: 'forwarded',
-        },
-        onComplete: {
-            kind: 'event',
-            payload: OCR_COMPLETE_RESULT_SCHEMA,
-            browser: { method: 'onComplete' },
-            lazy: 'forwarded',
-        },
-    },
-});
-
-type TOcrFeatureCapability = TFeatureCapability<typeof OCR_PLATFORM_FEATURE>;
-type TOcrHotReloadMethod = 'resolveDocumentOcrAvailability' | 'resolveDocumentOcrPage';
-
-export type IOcrCapability = Omit<TOcrFeatureCapability, TOcrHotReloadMethod> & Partial<Pick<TOcrFeatureCapability, TOcrHotReloadMethod>>;
-export type IOcrInvokeMap = TFeatureInvokeMap<typeof OCR_PLATFORM_FEATURE>;
-export type IOcrEventMap = TFeatureEventMap<typeof OCR_PLATFORM_FEATURE>;

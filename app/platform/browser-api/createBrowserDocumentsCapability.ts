@@ -12,15 +12,7 @@ import type {
     IDocumentsWindowCapability,
     IDocumentsWorkingCopyCapability,
 } from '@contracts/electronApiDocuments';
-import type {
-    DOCUMENT_MENU_PLATFORM_FEATURE,
-    DOCUMENT_OPEN_PLATFORM_FEATURE,
-    DOCUMENT_PICKER_PLATFORM_FEATURE,
-    DOCUMENT_RECENT_FILES_PLATFORM_FEATURE,
-    DOCUMENT_WINDOW_PLATFORM_FEATURE,
-} from '@contracts/documentsPlatformFeature';
 import type { TPageOpsPageSelection } from '@contracts/electronApiPageOps';
-import type { TFeatureBrowserBindings } from '@contracts/platformFeature';
 import type { IImageExportCapability } from '@contracts/imageExportPlatformFeature';
 import type { IPageOpsCapability } from '@contracts/pageOpsPlatformFeature';
 import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
@@ -395,14 +387,14 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
         registerFilesForOpen: (files) => withFileCapability((capability) => capability.registerFilesForOpen(files)),
         createCombinedPdfWorkingCopyFromFiles: (files, fileName, combineOptions) =>
             withFileCapability((capability) => capability.createCombinedPdfWorkingCopyFromFiles!(files, fileName, combineOptions)),
-    } satisfies IDocumentsPickerCapability & TFeatureBrowserBindings<typeof DOCUMENT_PICKER_PLATFORM_FEATURE>;
+    } satisfies IDocumentsPickerCapability;
 
     const documentOpen = {
         openDocumentDirect: (path, request?) => withFileCapability((capability) => capability.openDocumentDirect(path, request)),
         openDocumentDirectBatch: (paths, requestId) =>
             withFileCapability((capability) => capability.openDocumentDirectBatch(paths, requestId)),
         onOpenDocumentDirectBatchProgress: onBrowserOpenDocumentDirectBatchProgress,
-    } satisfies IDocumentsOpenCapability & TFeatureBrowserBindings<typeof DOCUMENT_OPEN_PLATFORM_FEATURE>;
+    } satisfies IDocumentsOpenCapability;
 
     const documentWorkingCopy = {
         createWorkingCopyFromData: (fileName, data, originalPath, password) =>
@@ -524,7 +516,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             await options.clearSearchCaches();
             return undefined;
         },
-    } satisfies TFeatureBrowserBindings<typeof DOCUMENT_RECENT_FILES_PLATFORM_FEATURE>;
+    } satisfies IDocumentsRecentFilesCapability['recentFiles'];
 
     const documentRecentFiles = { recentFiles } satisfies IDocumentsRecentFilesCapability;
 
@@ -541,7 +533,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             options.externalDocuments?.()?.share(path) ?? withFileCapability((capability) => capability.showItemInFolder(path)),
         createWhiteboard: () => withFileCapability((capability) => capability.createWhiteboard()),
         createWhiteboardPage: () => withFileCapability((capability) => capability.createWhiteboardPage()),
-    } satisfies IDocumentsWindowCapability & TFeatureBrowserBindings<typeof DOCUMENT_WINDOW_PLATFORM_FEATURE>;
+    } satisfies IDocumentsWindowCapability;
 
     const documentMenu = {
         ...browserDocumentsMenuCapability,
@@ -553,7 +545,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
                 unsubscribe?.();
             };
         },
-    } satisfies IDocumentsMenuCapability & TFeatureBrowserBindings<typeof DOCUMENT_MENU_PLATFORM_FEATURE>;
+    } satisfies IDocumentsMenuCapability;
 
     const pageOps: IPageOpsCapability = {
         renderTextBoxAppearance: (workingCopyPath, request, renderOptions) =>

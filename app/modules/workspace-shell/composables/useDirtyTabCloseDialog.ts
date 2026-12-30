@@ -11,7 +11,6 @@ interface IUseDirtyTabCloseDialogDeps {
 }
 
 export type TDirtyCloseDecision = 'save' | 'discard' | 'cancel';
-export type TDirtyCloseDialogMode = 'tab' | 'window';
 export type TDirtyTabCloseConfirmation = (tabId: string) => Promise<TDirtyCloseDecision>;
 
 export const dirtyTabCloseConfirmationKey: InjectionKey<TDirtyTabCloseConfirmation> = Symbol('dirty-tab-close-confirmation');
@@ -26,7 +25,6 @@ export const useDirtyTabCloseDialog = (deps: IUseDirtyTabCloseDialogDeps) => {
     const { t } = useTypedI18n();
     const dirtyTabCloseDialogOpen = ref(false);
     const dirtyTabCloseTarget = shallowRef<IDirtyTabCloseTarget | null>(null);
-    const dirtyTabCloseDialogMode = ref<TDirtyCloseDialogMode>('tab');
     let dirtyTabCloseDialogResolver: ((decision: TDirtyCloseDecision) => void) | null = null;
 
     const dirtyTabCloseTargetName = computed(() => dirtyTabCloseTarget.value?.name ?? t('tabs.newTab'));
@@ -61,20 +59,6 @@ export const useDirtyTabCloseDialog = (deps: IUseDirtyTabCloseDialogDeps) => {
             documentInstanceId: session.snapshot.value.identity.documentInstanceId,
             name: describeTabDocument(session.snapshot.value).fileName,
         };
-        dirtyTabCloseDialogMode.value = 'tab';
-        const confirmation = new Promise<TDirtyCloseDecision>((resolve) => {
-            dirtyTabCloseDialogResolver = resolve;
-        });
-        dirtyTabCloseDialogOpen.value = true;
-        return confirmation;
-    }
-
-    function requestDirtyWindowCloseConfirmation() {
-        if (dirtyTabCloseDialogResolver) {
-            resolveDirtyTabCloseDialog('cancel');
-        }
-        dirtyTabCloseDialogMode.value = 'window';
-        dirtyTabCloseTarget.value = null;
         const confirmation = new Promise<TDirtyCloseDecision>((resolve) => {
             dirtyTabCloseDialogResolver = resolve;
         });
@@ -91,9 +75,7 @@ export const useDirtyTabCloseDialog = (deps: IUseDirtyTabCloseDialogDeps) => {
     watch(
         () => {
             const target = dirtyTabCloseTarget.value;
-            return dirtyTabCloseDialogMode.value === 'tab' && target
-                ? deps.getSession(target.id) !== null && readTargetInstanceId(target.id) === target.documentInstanceId
-                : true;
+            return target ? deps.getSession(target.id) !== null && readTargetInstanceId(target.id) === target.documentInstanceId : true;
         },
         (current) => {
             if (!current && dirtyTabCloseDialogResolver) {
@@ -110,10 +92,8 @@ export const useDirtyTabCloseDialog = (deps: IUseDirtyTabCloseDialogDeps) => {
 
     return {
         dirtyTabCloseDialogOpen,
-        dirtyTabCloseDialogMode,
         dirtyTabCloseTargetName,
         requestDirtyTabCloseConfirmation,
-        requestDirtyWindowCloseConfirmation,
         resolveDirtyTabCloseDialog,
     };
 };

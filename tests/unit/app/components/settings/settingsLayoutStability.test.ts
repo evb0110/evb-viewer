@@ -220,20 +220,19 @@ describe('UI-69 Viewer Defaults selects share one trigger width', () => {
 });
 
 describe('Refined flat Settings layout invariants', () => {
-    it.each([false, true])('unifies Theme and UI scale with Windows help %s', (showWindowsScaleHelp) => {
+    it('unifies Theme and UI scale', () => {
         const themes: string[] = [];
         const scales: string[] = [];
         const host = mount(SettingsGeneralPanel, {
             settings: DEFAULT_SETTINGS,
             localeItems: [{ value: 'en', label: 'English', icon: 'i-circle-flags-gb' }],
             selectedFlagIcon: 'i-circle-flags-gb',
-            showWindowsScaleHelp,
             'onUpdate:theme': (value: string) => themes.push(value),
             'onUpdate:uiScale': (value: string) => scales.push(value),
         });
 
         expect([...host.querySelectorAll('[data-slot="help"]')].some((node) => node.textContent === 'settings.uiScaleDescription')).toBe(
-            showWindowsScaleHelp,
+            false,
         );
         const groups = [...host.querySelectorAll<HTMLElement>('[role="radiogroup"]')];
         expect(groups).toHaveLength(2);

@@ -7,8 +7,6 @@ import type {
     TOpenBatchProgressOperation,
 } from '@contracts/electronApiDocuments';
 import { parseRequestId } from '@contracts/shared';
-import type { DOCUMENT_MENU_PLATFORM_FEATURE } from '@contracts/documentsPlatformFeature';
-import type { TFeatureBrowserBindings } from '@contracts/platformFeature';
 import { setBrowserMenuDocumentState, subscribeBrowserMenuEvent } from '@app/platform/browserMenuBar';
 
 const openDocumentDirectBatchProgressListeners = new Set<(progress: IOpenPdfDirectBatchProgress) => void>();
@@ -131,4 +129,4 @@ export const browserDocumentsMenuCapability = {
     onMenuOpenRecentFile: subscribeBrowserMenuEvent('onMenuOpenRecentFile'),
     onMenuOpenExternalPaths: subscribeBrowserMenuEvent('onMenuOpenExternalPaths'),
     onMenuClearRecentFiles: subscribeBrowserMenuEvent('onMenuClearRecentFiles'),
-} satisfies IDocumentsMenuCapability & TFeatureBrowserBindings<typeof DOCUMENT_MENU_PLATFORM_FEATURE>;
+} satisfies IDocumentsMenuCapability;
