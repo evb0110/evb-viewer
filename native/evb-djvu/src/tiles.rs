@@ -7,6 +7,7 @@ use crate::{
     dimensions, render::has_windows, render_cancellable, DjVuPage, Error, Mode, PixelFormat,
     Raster, Rectangle, RenderOptions, Result,
 };
+use scan_primitives::parallel::current_num_threads;
 use std::sync::Arc;
 
 /// One converted page: the page number, mode and upright target size.
@@ -237,10 +238,14 @@ impl TileCache {
         if cancelled() {
             return Err(Error::Cancelled);
         }
-        // The page's own layers answer an enlarged rectangle faster than the
-        // whole enlarged page is made, and take less memory.
+        // The page's own layers answer an enlarged rectangle at once and take
+        // far less memory than the whole enlarged page. With fewer threads,
+        // scrolling through a page made before is faster.
         let (w, h, _) = dimensions(page);
-        let enlarged = key.width >= w && key.height >= h && has_windows(page, key.mode);
+        let enlarged = key.width >= w
+            && key.height >= h
+            && current_num_threads() >= 4
+            && has_windows(page, key.mode);
         let retain = bytes <= self.budget && !enlarged;
         let options = RenderOptions {
             mode: key.mode,
