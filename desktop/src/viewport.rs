@@ -4451,6 +4451,22 @@ impl Viewer {
         frame
     }
 
+    /// Plan the incoming tab with its own zoom and panels while the old tab is still usable.
+    pub(crate) fn prepare_opening_tab(
+        &mut self,
+        pane: gpui::Size<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.presenting_first_picture() {
+            self.set_pane(pane);
+            let (w, h) = self.shown_area(window, cx);
+            let bounds = Bounds::new(Default::default(), gpui::size(px(w as f32), px(h as f32)));
+            self.prepare(bounds, window.scale_factor(), false, cx);
+        }
+        self.waiting_for_password() || !matches!(self.status, Status::Opening | Status::Presenting)
+    }
+
     /// The page area as last drawn, and its scale factor, once the first page is in it.
     pub(crate) fn drawn_area(&self) -> Option<(Bounds<Pixels>, f32)> {
         let area = (self.page_hitbox.as_ref()).filter(|_| matches!(self.status, Status::Open))?;
@@ -6252,7 +6268,8 @@ impl Viewer {
     }
 
     pub(in crate::viewport) fn opening_active(&self, cx: &gpui::App) -> bool {
-        application::pending(cx) > 0
+        self.tab.context.opening
+            || application::pending(cx) > 0
             || matches!(self.status, Status::Opening)
             || self.presenting_first_picture()
     }
@@ -6262,10 +6279,7 @@ impl Viewer {
     }
 
     pub(in crate::viewport) fn opening_in_progress(&self, cx: &gpui::App) -> bool {
-        matches!(self.status, Status::Opening)
-            || application::pending(cx) > 0
-            || self.presenting_first_picture()
-            || self.controls.picking()
+        self.opening_active(cx) || self.controls.picking()
     }
 
     pub(in crate::viewport) fn keeping_start_while_opening(&self, cx: &gpui::App) -> bool {
@@ -7390,8 +7404,7 @@ impl Viewer {
             .map_or(0, |doc| doc.reader.release_count())
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_last_complete_frame_for_test(&self) -> bool {
+    pub(crate) fn has_last_complete_frame(&self) -> bool {
         self.last_complete_frame.is_some()
     }
 

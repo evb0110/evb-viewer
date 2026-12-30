@@ -2375,6 +2375,8 @@ impl Viewer {
                 .map(|name| name.to_string_lossy())
         } else if self.presenting_first_picture() {
             Some(self.title(cx).into())
+        } else if self.tab.context.opening {
+            None
         } else {
             return None;
         };

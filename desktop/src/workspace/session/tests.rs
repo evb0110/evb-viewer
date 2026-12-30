@@ -15748,6 +15748,33 @@ fn an_open_from_start_changes_the_window_only_when_its_first_page_is_ready(
     assert!(title.contains("next.pdf"), "{title}");
     assert!(menus.iter().any(|name| name == "Pages"), "{menus:?}");
     assert_eq!(recent, ["next.pdf", "newer.pdf", "older.pdf"]);
+
+    // The reader keeps the previous page and its name until the new tab can paint.
+    let _another = cx.update(|cx| {
+        cx.global::<Session>()
+            .readers
+            .inert_pdf_pages(newer.clone(), vec![PAGE])
+    });
+    let before = shown(cx);
+    open(cx, &newer);
+    assert_eq!(shown(cx), before);
+    cx.update(|cx| {
+        window
+            .update(cx, |workspace, _, cx| {
+                let tabs = workspace.agent_tabs().1;
+                assert_eq!(tabs.len(), 2);
+                assert!(tabs[0].2 && tabs[0].3.read(cx).has_last_complete_frame());
+                tabs[1]
+                    .3
+                    .update(cx, |v, cx| v.upload_planned_tiles_for_test(cx));
+            })
+            .unwrap();
+    });
+    draw(cx);
+    let (tab, title, _, recent) = shown(cx);
+    assert_eq!(tab, "newer.pdf");
+    assert!(title.contains("newer.pdf"), "{title}");
+    assert_eq!(recent[0], "newer.pdf");
 }
 
 #[test]
