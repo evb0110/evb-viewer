@@ -4266,9 +4266,9 @@ mod tests {
             }
         }
         let (s2, r1, c1) = table_model.forward(&t_inp);
-        assert!(s2.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
-        assert!(r1.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
-        assert!(c1.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+        assert!(s2.iter().all(|v| (0.0..=1.0).contains(v)));
+        assert!(r1.iter().all(|v| (0.0..=1.0).contains(v)));
+        assert!(c1.iter().all(|v| (0.0..=1.0).contains(v)));
         let (s2_st, r1_st, c1_st) = single_pool.install(|| table_model.forward(&t_inp));
         assert_f32_bits_eq(&s2_st, &s2, "TableGridNet s2 single vs multi");
         assert_f32_bits_eq(&r1_st, &r1, "TableGridNet r1 single vs multi");

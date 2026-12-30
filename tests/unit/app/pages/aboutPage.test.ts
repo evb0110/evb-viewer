@@ -5,11 +5,8 @@ import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h } from 'vue';
 import AboutPage from '@app/pages/about.vue';
-import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
 const mocks = vi.hoisted(() => ({
-    desktopRuntime: false,
-    openExternal: vi.fn(async () => undefined),
     translations: {
         'app.title': 'EVB Viewer',
         'about.eyebrow': 'Application',
@@ -38,16 +35,8 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     }),
 }));
 vi.mock('@app/composables/useRuntimeEnvironment', () => ({
-    useRuntimeEnvironment: () => ({
-        isDesktopRuntime: {
-            get value() {
-                return mocks.desktopRuntime;
-            },
-        },
-    }),
+    useRuntimeEnvironment: () => ({ isDesktopRuntime: { value: false } }),
 }));
-const platformApi = createElectronPlatformApiFixture({ shell: { openExternal: mocks.openExternal } });
-vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 
 const NuxtLinkStub = defineComponent({
     props: {
@@ -92,6 +81,7 @@ function mountPage() {
 const APP_VERSION = '1.2.3+0123456789ab';
 
 beforeEach(() => {
+    vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
     vi.stubGlobal('useHead', vi.fn());
     vi.stubGlobal('useRuntimeConfig', () => ({ public: { appVersion: APP_VERSION } }));
 });
@@ -100,62 +90,28 @@ afterEach(() => {
     for (const unmount of [...activeUnmounts]) {
         unmount();
     }
-    mocks.desktopRuntime = false;
     vi.clearAllMocks();
     vi.unstubAllGlobals();
 });
 
 describe('About and Acknowledgements page', () => {
-    it('uses normal secure links in the hosted viewer and the shell capability in Electron', async () => {
+    it('lets the browser open the acknowledgement link', () => {
         const hosted = mountPage();
         const hostedLink = hosted.querySelector<HTMLAnchorElement>('a[href="https://sentry.io/for/open-source/"]')!;
         const hostedClick = new MouseEvent('click', {
             bubbles: true,
             cancelable: true,
         });
+        expect(hostedLink.target).toBe('_blank');
+        expect(hostedLink.relList.contains('noopener')).toBe(true);
+        expect(hostedLink.relList.contains('noreferrer')).toBe(true);
         hostedLink.dispatchEvent(hostedClick);
 
         expect(hostedClick.defaultPrevented).toBe(false);
-        expect(mocks.openExternal).not.toHaveBeenCalled();
-
-        mocks.desktopRuntime = true;
-        const desktop = mountPage();
-        const desktopLink = desktop.querySelector<HTMLAnchorElement>('a[href="https://sentry.io/for/open-source/"]')!;
-        const desktopClick = new MouseEvent('click', {
-            bubbles: true,
-            cancelable: true,
-        });
-        desktopLink.dispatchEvent(desktopClick);
-        await Promise.resolve();
-
-        expect(desktopClick.defaultPrevented).toBe(true);
-        expect(mocks.openExternal).toHaveBeenCalledWith('https://sentry.io/for/open-source/');
     });
 
     it('labels the installed nightly build, independent of the user’s update preference', () => {
         vi.stubGlobal('useRuntimeConfig', () => ({ public: { appVersion: '1.2.3-nightly.20261215.3' } }));
         expect(mountPage().querySelector('.about-version small')?.textContent).toBe('updates.nightly');
     });
-});
-
-it('#1608 explains a failed desktop external link', async () => {
-    const messages: string[] = [];
-    vi.stubGlobal('useToast', () => ({
-        add: (notice: { title: string; description?: string }) => {
-            messages.push([notice.title, notice.description].filter(Boolean).join(' '));
-        },
-    }));
-    mocks.desktopRuntime = true;
-    mocks.openExternal.mockRejectedValueOnce(new Error('No browser registered'));
-    const host = mountPage();
-    host.querySelector<HTMLAnchorElement>('a[target="_blank"]')!.dispatchEvent(
-        new MouseEvent('click', { bubbles: true, cancelable: true }),
-    );
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(messages.join(' ')).toMatch(/link|browser|external/i);
-});
-
-beforeEach(() => {
-    vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
 });

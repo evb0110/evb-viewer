@@ -148,13 +148,6 @@ export const OCR_STRUCTURED_PAGE_LAYER_SCHEMA = v.pipe(
 export type IOcrStructuredPageLayer = v.InferOutput<typeof OCR_STRUCTURED_PAGE_LAYER_SCHEMA>;
 export type IOcrStructuredLine = IOcrStructuredPageLayer['blocks'][number]['lines'][number];
 export type IOcrStructuredWord = IOcrStructuredLine['words'][number];
-export type TOcrAffine = NonNullable<IOcrStructuredPageLayer['preprocessInverse']>;
-
-/** An affine 3 x 3 matrix of raster pixels (last row `[0, 0, 1]`) as the layer's `[a, b, c, d, e, f]`. */
-export function ocrAffineFromMatrix(matrix: readonly (readonly number[])[]): TOcrAffine {
-    const [first, second] = matrix;
-    return [first![0]!, second![0]!, first![1]!, second![1]!, first![2]!, second![2]!];
-}
 
 /**
  * The layer's bytes as the writer reads them, and as checkpoints store and hash them.

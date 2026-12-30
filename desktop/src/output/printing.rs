@@ -633,8 +633,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let path = root.join("book.pdf");
-        // Filespec points to a missing attachment stream. Page content is intact.
-        let bytes = super::super::tests::two_page_pdf(99, "/MediaBox [0 0 100 300]");
+        // The page sizes are readable, but the second page cannot be extracted
+        // because its annotations are not an array.
+        let bytes = super::super::tests::two_page_pdf("/MediaBox [0 0 100 300] /Annots 42");
         fs::write(&path, &bytes).unwrap();
         let source = super::super::tests::local_source(&root, path.clone());
         let strings = crate::shell::catalog::Strings::default();
@@ -674,17 +675,17 @@ mod tests {
             super::super::Outcome::Saved { .. }
         ));
         assert_eq!(fs::read(dest).unwrap(), bytes);
-        assert!(
-            request(vec![1])
-                .preview_pdf(
-                    &source,
-                    source.snapshot(&Stop::default()).unwrap().into(),
-                    layout,
-                    1,
-                    &stop
-                )
-                .is_err()
-        );
+        let error = request(vec![2])
+            .preview_pdf(
+                &source,
+                source.snapshot(&Stop::default()).unwrap().into(),
+                layout,
+                1,
+                &stop,
+            )
+            .err()
+            .expect("a strict subset rewrite must reject malformed annotations");
+        assert!(error.message.contains("Annots"), "{}", error.message);
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
 

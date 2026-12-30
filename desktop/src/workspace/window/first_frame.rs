@@ -447,16 +447,23 @@ impl Rig {
         self.view.simulate_resize(size(px(self.width), px(800.)));
     }
 
+    /// Each resize starts in the settled frame of the preceding one.
+    fn resize_each(&mut self, name: &str, widths: impl IntoIterator<Item = f32>) {
+        let mut shown = self.settle();
+        for width in widths {
+            shown = self.check_from(&shown, name, |rig| rig.resize(width));
+        }
+    }
+
     /// The window's widths up and down again.
     fn sweep(&mut self, state: &str) {
         let widths = [
             480., 540., 560., 640., 700., 760., 900., 1000., 1100., 1282., 1400., 1920.,
         ];
-        let name = format!("resize with {state}");
-        let mut shown = self.settle();
-        for width in widths.into_iter().chain(widths.into_iter().rev()) {
-            shown = self.check_from(&shown, &name, |rig| rig.resize(width));
-        }
+        self.resize_each(
+            &format!("resize with {state}"),
+            widths.into_iter().chain(widths.into_iter().rev()),
+        );
     }
 
     fn divider(&mut self) -> Point<Pixels> {
@@ -701,11 +708,11 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_first_frame_after_representative_changes_is_the_settled_one(cx: &mut TestAppContext) {
+fn a_split_drag_and_fractional_scale_preferences_settle_on_the_first_frame(
+    cx: &mut TestAppContext,
+) {
     cx.executor().allow_parking();
-    let mut rig = Rig::new(crate::store::testing::scratch("first-frame-smoke"), cx);
-    let (pdf, djvu, scan) = (rig.pdf.clone(), rig.djvu.clone(), rig.scan.clone());
-    rig.check("resize", |r| r.resize(1100.));
+    let mut rig = Rig::new(crate::store::testing::scratch("fractional-preferences"), cx);
     for (n, a) in [
         ("split", Action::SplitRight),
         ("max", Action::MaximizePane),
@@ -715,41 +722,7 @@ fn the_first_frame_after_representative_changes_is_the_settled_one(cx: &mut Test
     }
     rig.drag_divider([600., 900.]);
     rig.check("close split", Rig::close_front);
-    for c in [
-        Command::ToggleSidebar,
-        Command::ToggleSidebar,
-        Command::ToggleTextReview,
-        Command::ToggleTextReview,
-    ] {
-        rig.check("panel", |r| r.viewer_action(Action::Reader(c)));
-    }
-    for _ in 0..2 {
-        rig.check("assistant", |r| r.run(Action::ToggleAssistant));
-    }
-    rig.check("DjVu", |r| r.show(&djvu));
-    rig.check("Start", |r| r.run(Action::NewTab));
-    rig.check("Settings", |r| {
-        r.viewer_action(Action::Reader(Command::Settings))
-    });
-    rig.check("Combine", |r| r.run(Action::CombineFiles));
-    rig.check("close Combine", Rig::close_front);
-    rig.with(|w, win, cx| {
-        let f = w.model.active_tab().unwrap().clone();
-        if w.tabs[&f].read(cx).is_settings_page() {
-            w.close_tab(&f, win, cx);
-        }
-    });
-    rig.check("scan", |r| r.show(&scan));
-    for _ in 0..2 {
-        rig.check("cleanup", |r| {
-            r.viewer_action(Action::Reader(Command::ScanCleanup))
-        });
-    }
-    rig.show(&pdf);
-    let mut shown = rig.settle();
-    for w in [480., 700., 1100., 1400., 480.] {
-        shown = rig.check_from(&shown, "breakpoint", |r| r.resize(w));
-    }
+    rig.resize_each("breakpoint", [480., 700., 1100., 1400., 480.]);
     rig.view.simulate_scale_factor_change(1.25);
     rig.check("scale", |r| r.resize(1100.));
     for p in [
@@ -873,18 +846,18 @@ fn the_toolbar_knows_the_exact_page_area(cx: &mut TestAppContext) {
     let mut rig = Rig::new(crate::store::testing::scratch("page-area"), cx);
     for scale in [1., 1.25, 1.5, 2.] {
         rig.view.simulate_scale_factor_change(scale);
-        for start in [480., 1100.] {
-            for step in 0..12 {
-                rig.check("one pixel wider", |rig| rig.resize(start + step as f32));
-            }
-        }
+        rig.resize_each(
+            "one pixel wider",
+            (480..492).chain([481]).chain(1100..1112).map(|w| w as f32),
+        );
         for panel in [Command::ToggleSidebar, Command::ToggleTextReview] {
             rig.viewer_action(Action::Reader(panel));
-            for step in 0..6 {
-                let panel = format!("one pixel wider with {panel:?}");
-                rig.check(&panel, |rig| rig.resize(1101. + step as f32));
-                rig.check(&panel, |rig| rig.resize(701. + step as f32));
-            }
+            rig.resize_each(
+                &format!("one pixel wider with {panel:?}"),
+                [1101., 1102.]
+                    .into_iter()
+                    .chain((0..6).flat_map(|step| [1101. + step as f32, 701. + step as f32])),
+            );
             rig.viewer_action(Action::Reader(panel));
         }
         for split in [Action::SplitRight, Action::SplitDown] {
@@ -892,40 +865,16 @@ fn the_toolbar_knows_the_exact_page_area(cx: &mut TestAppContext) {
             rig.run(split);
             if split == Action::SplitRight {
                 rig.drag_divider([
-                    346.5, 347., 347.5, 348., 348.5, 349., 349.5, 350.5, 351., 477., 611., 733.,
+                    348.5, 611., 346.5, 347., 347.5, 348., 348.5, 349., 349.5, 350.5, 351., 477.,
+                    611., 733.,
                 ]);
             }
-            for step in 0..6 {
-                rig.check("one pixel wider with a split", |rig| {
-                    rig.resize(1200. + step as f32)
-                });
-            }
+            rig.resize_each(
+                "one pixel wider with a split",
+                (1200..1206).map(|w| w as f32),
+            );
             rig.close_front();
         }
-    }
-    rig.finish();
-}
-
-#[gpui::test]
-fn the_toolbar_knows_the_exact_page_area_at_a_breakpoint(cx: &mut TestAppContext) {
-    let mut rig = Rig::new(crate::store::testing::scratch("page-area-smoke"), cx);
-    for scale in [1., 1.25] {
-        rig.view.simulate_scale_factor_change(scale);
-        for w in [480., 481., 1100., 1101.] {
-            rig.check("1px", |r| r.resize(w));
-        }
-        rig.viewer_action(Action::Reader(Command::ToggleSidebar));
-        for w in [1101., 1102.] {
-            rig.check("sidebar", |r| r.resize(w));
-        }
-        rig.viewer_action(Action::Reader(Command::ToggleSidebar));
-        rig.resize(1200.);
-        rig.run(Action::SplitRight);
-        rig.drag_divider([348.5, 611.]);
-        for w in [1200., 1201.] {
-            rig.check("split", |r| r.resize(w));
-        }
-        rig.close_front();
     }
     rig.finish();
 }

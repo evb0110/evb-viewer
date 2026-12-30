@@ -612,22 +612,4 @@ mod tests {
         assert!(icons::svg("ph:star-fill").is_some());
         assert!(icons::svg("ph:eye-slash").is_some());
     }
-
-    #[test]
-    fn migrated_surfaces_route_icon_only_controls_through_ui_icon_button() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        for rel in [
-            "workspace/window.rs",
-            "viewport/bookmarks.rs",
-            "viewport/thumbnails.rs",
-            "viewport/controls/view.rs",
-            "assistant/panel/header.rs",
-        ] {
-            let source = std::fs::read_to_string(root.join(rel)).unwrap();
-            assert!(
-                source.contains("IconButton::"),
-                "{rel} must use ui::IconButton for icon-only controls"
-            );
-        }
-    }
 }

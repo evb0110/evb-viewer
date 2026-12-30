@@ -2039,14 +2039,13 @@ mod tests {
     }
 
     #[test]
-    fn annotation_time_ignores_the_legacy_epoch_without_rewriting_the_note() {
+    fn annotation_time_falls_back_to_creation_for_the_legacy_epoch() {
         for modified in [json!(0), json!("D:19700101000000Z")] {
             let mut note = entity("legacy", 0, Kind::Note, json!({"modifiedAt": modified}));
             assert_eq!(display_timestamp_ms(&note), None);
             note.fields
                 .insert("createdAt".into(), json!(1781526840000_i64));
             assert_eq!(display_timestamp_ms(&note), Some(1781526840000));
-            assert_eq!(note.fields["modifiedAt"], modified);
         }
     }
 

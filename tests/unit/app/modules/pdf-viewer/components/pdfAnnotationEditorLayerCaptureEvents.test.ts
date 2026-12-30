@@ -10,14 +10,10 @@ import {
     usePdfAnnotationEditorSurface,
 } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
 import { useAnnotationStoreSnapshot } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import type { AnnotationEntity, INoteEntity, ITextBoxEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { AnnotationEntity, ITextBoxEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import { requirePageIndex } from '@contracts/pageNumbers';
-import {
-    annotationId,
-    createApp,
-    createdTextBox,
-} from '@tests/unit/app/modules/pdf-viewer/components/pdfAnnotationEditorLayerEventFixtures';
+import { createApp, createdTextBox } from '@tests/unit/app/modules/pdf-viewer/components/pdfAnnotationEditorLayerEventFixtures';
 
 vi.mock('@app/composables/useFailureToast', () => ({ useFailureToast: () => ({ presentNoticeToast: vi.fn() }) }));
 
@@ -27,53 +23,17 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
     });
 
     function entityRect(annotation: AnnotationEntity | undefined) {
-        if (!annotation) {
-            return undefined;
-        }
-        if (annotation.kind === 'note') {
-            return annotation.position;
-        }
-        if (annotation.kind === 'text-markup') {
-            return annotation.quadPoints[0];
-        }
-        return annotation.rect;
+        return annotation?.kind === 'text-box' ? annotation.rect : undefined;
     }
 
-    async function startCapturedGesture(
-        kind:
-            | 'grip'
-            | 'body'
-            | 'resize'
-            | 'create'
-            | 'note'
-            | 'shape-move'
-            | 'shape-resize'
-            | 'image-move'
-            | 'image-resize'
-            | 'markup'
-            | 'draw',
-        editing = false,
-        publication?: Promise<void>,
-    ) {
-        const creating = kind === 'create' || kind === 'draw';
-        const resizing = kind === 'resize' || kind.endsWith('-resize');
-        const entityKind =
-            kind.startsWith('shape') || kind === 'draw'
-                ? 'shape'
-                : kind.startsWith('image')
-                  ? 'placed-image'
-                  : kind === 'markup'
-                    ? 'text-markup'
-                    : kind === 'note'
-                      ? 'note'
-                      : 'text-box';
+    async function startCapturedGesture(kind: 'grip' | 'draw', editing = false, publication?: Promise<void>) {
         const application = shallowRef(new AnnotationApplication('capture-release'));
         const scope = effectScope();
         const surface = scope.run(() =>
             usePdfAnnotationEditorSurface({
                 annotationApplication: application,
                 entitiesByPage: useAnnotationStoreSnapshot(application).entitiesByPage,
-                activeTool: computed(() => (kind === 'create' ? 'text' : kind === 'draw' ? 'draw' : 'select')),
+                activeTool: computed(() => (kind === 'draw' ? 'draw' : 'select')),
                 settings: computed(() => DEFAULT_ANNOTATION_SETTINGS),
                 ...(publication
                     ? {
@@ -89,47 +49,15 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
                 }),
             }),
         )!;
-        if (!creating) {
+        if (kind === 'grip') {
             const initialRect = {
                 left: 0.4,
                 top: 0.3,
                 width: 0.2,
                 height: 0.1,
             };
-            const entity =
-                entityKind === 'note'
-                    ? surface.createNoteAt(0, initialRect)
-                    : entityKind === 'placed-image'
-                      ? surface.createStampAt(0, initialRect, {
-                            objectNumber: 10,
-                            generationNumber: 0,
-                            byteLength: 4,
-                            sha256: 'a'.repeat(64),
-                        })
-                      : entityKind === 'text-markup'
-                        ? surface.createHighlightFromSelection(0, [initialRect])
-                        : entityKind === 'shape'
-                          ? surface.createShape({
-                                kind: 'shape',
-                                identity: { id: annotationId },
-                                pageIndex: requirePageIndex(0),
-                                revision: 0,
-                                persistedRevision: -1,
-                                deleted: false,
-                                createdAt: null,
-                                modifiedAt: null,
-                                author: null,
-                                tool: 'rectangle',
-                                rect: initialRect,
-                                strokeColor: '#111827',
-                                strokeWidth: 2,
-                                fill: null,
-                                opacity: 1,
-                            })
-                          : surface.createTextBoxAt(0, initialRect);
-            if (entity.kind === 'text-box') {
-                surface.commitGesture(entity.identity.id, { text: 'Кириллический текст' });
-            }
+            const entity = surface.createTextBoxAt(0, initialRect);
+            surface.commitGesture(entity.identity.id, { text: 'Кириллический текст' });
             surface.select([entity.identity.id]);
             if (editing) {
                 surface.beginTextEditing(entity.identity.id);
@@ -180,22 +108,9 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
             editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
             await nextTick();
         }
-        const target =
-            kind === 'grip'
-                ? host.querySelector<HTMLElement>('[data-pdf-annotation-move-handle]')!
-                : resizing
-                  ? host.querySelector<HTMLElement>('[data-pdf-annotation-resize-handle="se"]')!
-                  : creating
-                    ? layer
-                    : host.querySelector(`[data-annotation-kind="${entityKind}"]`)!;
-        const start = {
-            x: resizing ? 600 : 500,
-            y: resizing ? 400 : 300,
-        };
-        const end = {
-            x: start.x + (creating || resizing ? 100 : -100),
-            y: start.y + 50,
-        };
+        const target = kind === 'grip' ? host.querySelector<HTMLElement>('[data-pdf-annotation-move-handle]')! : layer;
+        const start = { x: 500, y: 300 };
+        const end = { x: kind === 'draw' ? 600 : 400, y: 350 };
         function pointer(type: string, point = end, overrides: PointerEventInit = {}) {
             return new PointerEvent(type, {
                 bubbles: true,
@@ -209,41 +124,32 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
                 ...overrides,
             });
         }
-        function rect(selector = `[data-annotation-kind="${entityKind}"]`) {
+        function rect() {
+            const selector = kind === 'draw' ? '[data-annotation-kind="shape"]' : '[data-annotation-kind="text-box"]';
             const box = host.querySelector<HTMLElement>(selector);
             if (!box) {
                 return null;
             }
-            if (entityKind === 'shape' || entityKind === 'text-markup') {
-                if (kind === 'draw') {
-                    const points = box
-                        .querySelector('polyline')!
-                        .getAttribute('points')!
-                        .split(' ')
-                        .map((point) => point.split(',').map(Number));
-                    const xs = points.map((point) => point[0]!);
-                    const ys = points.map((point) => point[1]!);
-                    return {
-                        left: Math.min(...xs),
-                        top: Math.min(...ys),
-                        width: Math.max(...xs) - Math.min(...xs),
-                        height: Math.max(...ys) - Math.min(...ys),
-                    };
-                }
-                const svgRect = box.querySelector('rect')!;
+            if (kind === 'draw') {
+                const points = box
+                    .querySelector('polyline')!
+                    .getAttribute('points')!
+                    .split(' ')
+                    .map((point) => point.split(',').map(Number));
+                const xs = points.map((point) => point[0]!);
+                const ys = points.map((point) => point[1]!);
                 return {
-                    left: Number(svgRect.getAttribute('x')),
-                    top: Number(svgRect.getAttribute('y')),
-                    width: Number(svgRect.getAttribute('width')),
-                    height: Number(svgRect.getAttribute('height')),
+                    left: Math.min(...xs),
+                    top: Math.min(...ys),
+                    width: Math.max(...xs) - Math.min(...xs),
+                    height: Math.max(...ys) - Math.min(...ys),
                 };
             }
-            const note = kind === 'note' ? (surface.getEntitiesForPage(0)[0] as INoteEntity) : null;
             return {
-                left: parseFloat(box.style.left) / 100 - (note ? note.position.width / 2 : 0),
-                top: parseFloat(box.style.top) / 100 - (note ? note.position.height / 2 : 0),
-                width: note?.position.width ?? parseFloat(box.style.width) / 100,
-                height: note?.position.height ?? parseFloat(box.style.height) / 100,
+                left: parseFloat(box.style.left) / 100,
+                top: parseFloat(box.style.top) / 100,
+                width: parseFloat(box.style.width) / 100,
+                height: parseFloat(box.style.height) / 100,
             };
         }
         target.dispatchEvent(pointer('pointerdown', start));
@@ -253,7 +159,7 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
         const commitGesture = vi.spyOn(surface, 'commitGesture');
         layer.dispatchEvent(pointer('pointermove'));
         await runFrame();
-        const preview = rect(kind === 'create' ? '.pdf-annotation-editor-text-box-preview' : undefined)!;
+        const preview = rect()!;
         expect(preview).not.toBeNull();
         if (original) {
             expect(preview).not.toEqual(originalRect);
@@ -287,19 +193,11 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
         };
     }
 
-    it.each(['grip'] as const)('commits %s preview when released mouse loses capture before pointerup exactly once', async (kind) => {
-        const gesture = await startCapturedGesture(kind, kind === 'grip');
+    it('commits grip preview when released mouse loses capture before pointerup exactly once', async () => {
+        const gesture = await startCapturedGesture('grip', true);
         gesture.layer.dispatchEvent(gesture.pointer('lostpointercapture'));
-        if (kind === 'grip') {
-            expect(document.activeElement).toBe(gesture.layer);
-        }
-        if (kind === 'grip') {
-            await vi.waitFor(() =>
-                expect(entityRect(gesture.surface.getEntitiesForPage(0)[0])?.left).toBeCloseTo(gesture.preview.left, 12),
-            );
-        } else {
-            await nextTick();
-        }
+        expect(document.activeElement).toBe(gesture.layer);
+        await vi.waitFor(() => expect(entityRect(gesture.surface.getEntitiesForPage(0)[0])?.left).toBeCloseTo(gesture.preview.left, 12));
         const completed = gesture.surface.getEntitiesForPage(0)[0]!;
         const completedRect = entityRect(completed);
         for (const key of ['left', 'top', 'width', 'height'] as const) {
@@ -310,62 +208,55 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
         expect(gesture.surface.getEntitiesForPage(0)).toHaveLength(1);
         expect(gesture.surface.getEntitiesForPage(0)[0]?.revision).toBe(revision);
         expect(gesture.rect()).toEqual(gesture.preview);
-        if (kind === 'grip' && completed.kind === 'text-box') {
-            expect(completed.text).toBe('Текст после правки');
-            await gesture.surface.undo();
-            const undone = gesture.surface.getEntitiesForPage(0)[0]!;
-            expect(entityRect(undone)).toEqual(gesture.originalRect);
-            expect(undone.kind === 'text-box' ? undone.text : null).toBe('Текст после правки');
-            await gesture.surface.redo();
-            expect(entityRect(gesture.surface.getEntitiesForPage(0)[0])).toEqual(gesture.preview);
-        }
+        expect(completed).toMatchObject({ kind: 'text-box', text: 'Текст после правки' });
+        await gesture.surface.undo();
+        const undone = gesture.surface.getEntitiesForPage(0)[0]!;
+        expect(entityRect(undone)).toEqual(gesture.originalRect);
+        expect(undone.kind === 'text-box' ? undone.text : null).toBe('Текст после правки');
+        await gesture.surface.redo();
+        expect(entityRect(gesture.surface.getEntitiesForPage(0)[0])).toEqual(gesture.preview);
     });
 
-    it.each(['pointerup'] as const)(
-        'retains the draft and clears a refused released gesture without an app error after %s',
-        async (event) => {
-            const publication = Promise.withResolvers<undefined>();
-            const gesture = await startCapturedGesture('grip', true, publication.promise);
-            const errors: unknown[] = [];
-            gesture.app.config.errorHandler = (error) => {
-                errors.push(error);
-            };
-            const id = gesture.original!.identity.id;
-            const editor = gesture.layer.querySelector<HTMLElement>('[contenteditable="true"]')!;
-            const draftRect = gesture.surface.getTextBoxDraftRect(id);
-            gesture.layer.dispatchEvent(gesture.pointer(event));
-            const refusedSave = expect(gesture.surface.commitPendingTextBoxDraftsForSave()).rejects.toThrow(
-                'Native appearance unavailable',
-            );
-            publication.reject(new Error('Native appearance unavailable'));
-            await refusedSave;
-            await vi.waitFor(() => expect(document.activeElement).toBe(editor));
-            expect(gesture.surface.getEntitiesForPage(0)[0]).toEqual(gesture.original);
-            expect(editor.textContent).toBe('Текст после правки');
-            expect(gesture.surface.hasTextBoxDraftPending(id)).toBe(true);
-            expect(gesture.surface.getTextBoxDraftRect(id)).toEqual(draftRect);
-            expect(gesture.rect()).toEqual(draftRect);
-            await gesture.finishAfterCaptureLoss();
-            expect(gesture.surface.getEntitiesForPage(0)[0]).toEqual(gesture.original);
-            gesture.layer.querySelector('[data-pdf-annotation-move-handle]')!.dispatchEvent(
-                gesture.pointer('pointerdown', {
-                    x: 500,
-                    y: 300,
-                }),
-            );
-            gesture.layer.dispatchEvent(gesture.pointer('pointermove'));
-            await nextTick();
-            expect(gesture.rect()).not.toEqual(draftRect);
-            gesture.layer.dispatchEvent(gesture.pointer('pointercancel'));
-            await nextTick();
-            expect(gesture.rect()).toEqual(draftRect);
-            expect(errors).toEqual([]);
-        },
-    );
+    it('retains the draft and clears a refused released gesture without an app error after pointerup', async () => {
+        const publication = Promise.withResolvers<undefined>();
+        const gesture = await startCapturedGesture('grip', true, publication.promise);
+        const errors: unknown[] = [];
+        gesture.app.config.errorHandler = (error) => {
+            errors.push(error);
+        };
+        const id = gesture.original!.identity.id;
+        const editor = gesture.layer.querySelector<HTMLElement>('[contenteditable="true"]')!;
+        const draftRect = gesture.surface.getTextBoxDraftRect(id);
+        gesture.layer.dispatchEvent(gesture.pointer('pointerup'));
+        const refusedSave = expect(gesture.surface.commitPendingTextBoxDraftsForSave()).rejects.toThrow('Native appearance unavailable');
+        publication.reject(new Error('Native appearance unavailable'));
+        await refusedSave;
+        await vi.waitFor(() => expect(document.activeElement).toBe(editor));
+        expect(gesture.surface.getEntitiesForPage(0)[0]).toEqual(gesture.original);
+        expect(editor.textContent).toBe('Текст после правки');
+        expect(gesture.surface.hasTextBoxDraftPending(id)).toBe(true);
+        expect(gesture.surface.getTextBoxDraftRect(id)).toEqual(draftRect);
+        expect(gesture.rect()).toEqual(draftRect);
+        await gesture.finishAfterCaptureLoss();
+        expect(gesture.surface.getEntitiesForPage(0)[0]).toEqual(gesture.original);
+        gesture.layer.querySelector('[data-pdf-annotation-move-handle]')!.dispatchEvent(
+            gesture.pointer('pointerdown', {
+                x: 500,
+                y: 300,
+            }),
+        );
+        gesture.layer.dispatchEvent(gesture.pointer('pointermove'));
+        await nextTick();
+        expect(gesture.rect()).not.toEqual(draftRect);
+        gesture.layer.dispatchEvent(gesture.pointer('pointercancel'));
+        await nextTick();
+        expect(gesture.rect()).toEqual(draftRect);
+        expect(errors).toEqual([]);
+    });
 
-    it.each(['pointercancel'] as const)('rolls back the preview on %s instead of treating it as a released mouse', async (reason) => {
+    it('rolls back the preview on pointercancel instead of treating it as a released mouse', async () => {
         const gesture = await startCapturedGesture('grip');
-        gesture.layer.dispatchEvent(gesture.pointer(reason));
+        gesture.layer.dispatchEvent(gesture.pointer('pointercancel'));
         await gesture.finishAfterCaptureLoss();
         expect(gesture.surface.getEntitiesForPage(0)[0]).toEqual(gesture.original);
         expect(gesture.rect()).toEqual(gesture.originalRect);

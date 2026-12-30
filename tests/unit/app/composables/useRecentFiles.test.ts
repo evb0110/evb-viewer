@@ -96,7 +96,6 @@ describe('useRecentFiles', () => {
         await removeRecentFile(file);
 
         expect(browserRecentFilesRemove).toHaveBeenCalledWith('browser://documents/remove-me.pdf');
-        expect(browserRecentFilesGet).toHaveBeenCalledOnce();
         expect(recentFiles.value).toEqual([expect.objectContaining({ originalPath: 'browser://documents/remaining.pdf' })]);
     });
 

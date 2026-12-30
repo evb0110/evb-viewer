@@ -134,24 +134,31 @@ async function assertFileAsset(rootPath, rootLabel, asset) {
     };
 }
 
-export async function assertWasmAsset(rootPath, rootLabel, asset) {
-    const fileResult = await assertFileAsset(rootPath, rootLabel, asset);
-    const wasmBytes = await readFile(fileResult.path);
-    assertBrowserWasmImportContract(asset.relativePath, wasmBytes);
-    if (LOWERED_WASM_RELATIVE_PATHS.has(`wasm/${path.basename(asset.relativePath)}`)) {
-        const bulk = countWasmBulkMemory(wasmBytes);
-        if (bulk.copy + bulk.fill > 0) {
-            throw new Error(
-                `${rootLabel} asset ${asset.relativePath} has ${bulk.copy} memory.copy and ${bulk.fill} memory.fill; ` +
-                    'rebuild it with node scripts/build-wasm-tool.mjs evb-engine',
-            );
-        }
-    }
+export function assertWasmAsset(rootPath, rootLabel, asset) {
+    return checkWasmAsset(rootPath, rootLabel, asset, new Set());
+}
 
-    return {
-        byteLength: wasmBytes.byteLength,
-        path: fileResult.path,
-    };
+async function checkWasmAsset(rootPath, rootLabel, asset, checked) {
+    const { path: filePath } = await assertFileAsset(rootPath, rootLabel, asset);
+    const wasmBytes = await readFile(filePath);
+    const sha256 = createHash('sha256').update(wasmBytes).digest('hex');
+    // Source, flat output and versioned output often contain identical bytes.
+    // Import, release pin and bulk memory rules all depend on the file name.
+    const identity = `${path.basename(asset.relativePath)}:${sha256}`;
+    if (!checked.has(identity)) {
+        assertBrowserWasmImportContract(asset.relativePath, wasmBytes);
+        if (LOWERED_WASM_RELATIVE_PATHS.has(`wasm/${path.basename(asset.relativePath)}`)) {
+            const bulk = countWasmBulkMemory(wasmBytes);
+            if (bulk.copy + bulk.fill > 0) {
+                throw new Error(
+                    `${rootLabel} asset ${asset.relativePath} has ${bulk.copy} memory.copy and ${bulk.fill} memory.fill; ` +
+                        'rebuild it with node scripts/build-wasm-tool.mjs evb-engine',
+                );
+            }
+        }
+        checked.add(identity);
+    }
+    return { byteLength: wasmBytes.byteLength, path: filePath, sha256 };
 }
 
 function collectStaticImportSpecifiers(source) {
@@ -201,7 +208,7 @@ export async function assertInitialRendererDependencyGraph(rootPath) {
     };
 }
 
-async function validateAssetRoot(rootPath, rootLabel, { requireOutputContracts = false, hosted = false } = {}) {
+async function validateAssetRoot(rootPath, rootLabel, checked, { requireOutputContracts = false, hosted = false } = {}) {
     await assertDirectory(rootPath, rootLabel);
 
     const forbiddenOutput = requireOutputContracts ? await collectWebDeployOutputViolations(rootPath) : [];
@@ -213,7 +220,7 @@ async function validateAssetRoot(rootPath, rootLabel, { requireOutputContracts =
     for (const asset of hosted ? [] : REQUIRED_WEB_DEPLOY_ASSETS) {
         assets.push(
             'requiredExports' in asset
-                ? await assertWasmAsset(rootPath, rootLabel, asset)
+                ? await checkWasmAsset(rootPath, rootLabel, asset, checked)
                 : await assertFileAsset(rootPath, rootLabel, asset),
         );
     }
@@ -234,7 +241,8 @@ export async function validateWebDeployAssets({
     sourceRoot = 'public',
 } = {}) {
     const sourceRootPath = path.join(projectRoot, sourceRoot);
-    const sourceAssets = await validateAssetRoot(sourceRootPath, 'source public');
+    const checked = new Set();
+    const sourceAssets = await validateAssetRoot(sourceRootPath, 'source public', checked);
     const cohorts = assertBrowserWasmMap(projectRoot);
     const wasmAssetsByPath = new Map(REQUIRED_WEB_WASM_ASSETS.map((asset) => [`public/${asset.relativePath}`, asset]));
 
@@ -243,18 +251,20 @@ export async function validateWebDeployAssets({
         const outputRootPath = path.join(projectRoot, outputRoot);
         const hosted = outputRoot === '.vercel/output/static';
         const label = `web build output ${outputRoot}`;
-        const assets = await validateAssetRoot(outputRootPath, label, { requireOutputContracts: true, hosted });
+        const assets = await validateAssetRoot(outputRootPath, label, checked, { requireOutputContracts: true, hosted });
         for (const { members } of cohorts.filter((cohort) => cohort.hosted)) {
             for (const { key, sha256, sourcePath } of members) {
                 const wasmAsset = wasmAssetsByPath.get(sourcePath);
                 const asset = wasmAsset
-                    ? await assertWasmAsset(outputRootPath, label, { ...wasmAsset, relativePath: key })
+                    ? await checkWasmAsset(outputRootPath, label, { ...wasmAsset, relativePath: key }, checked)
                     : await assertFileAsset(outputRootPath, label, { relativePath: key });
-                if (
-                    createHash('sha256')
-                        .update(await readFile(asset.path))
-                        .digest('hex') !== sha256
-                ) {
+                const digest =
+                    'sha256' in asset
+                        ? asset.sha256
+                        : createHash('sha256')
+                              .update(await readFile(asset.path))
+                              .digest('hex');
+                if (digest !== sha256) {
                     throw new Error(`${label} asset ${key} differs from the browser WASM map`);
                 }
                 assets.push(asset);

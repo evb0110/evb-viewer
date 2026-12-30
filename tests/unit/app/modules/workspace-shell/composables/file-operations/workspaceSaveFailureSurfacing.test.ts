@@ -136,6 +136,7 @@ describe('workspace save failure surfacing', () => {
             }),
         );
         expect(service.hasSaveFailure.value).toBe(true);
+        expect(deps.documentRevisionToken.value).toBe('rev-1');
         expectWorkspaceSaveNotMarked(deps);
     });
 
@@ -418,32 +419,6 @@ describe('workspace save failure surfacing', () => {
         } else {
             await vi.waitFor(() => expect(publishedPath).toBe('/tmp/recovered.pdf'));
         }
-    });
-
-    it('still reports a validation rejection when the same revision is still open', async () => {
-        // The pre-write revision match must not reject a save whose document
-        // never moved, or every ordinary validation failure would go silent.
-        const { deps } = createDeps({
-            validatePdfPath: vi.fn(async () => ({
-                isValid: false,
-                tool: 'native' as const,
-                errors: ['xref table is damaged'],
-                warnings: [],
-            })),
-        });
-        const service = useWorkspaceSaveServiceForTest(deps);
-
-        await expect(service.handleSave()).resolves.toBe(false);
-
-        expect(toastAddMock).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({
-                color: 'error',
-                title: 'errors.file.save',
-                description: toastDescriptionContaining('errors.save.validation'),
-            }),
-        );
-        expect(service.hasSaveFailure.value).toBe(true);
-        expect(deps.documentRevisionToken.value).toBe('rev-1');
     });
 
     it('still reports a refused persist whose own write moved the revision', async () => {

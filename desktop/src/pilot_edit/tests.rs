@@ -2972,13 +2972,18 @@ fn opening_scan_hash_and_content_check_share_one_large_read() {
     use store::drill::testing;
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("large.pdf");
-    let length = 300 << 20;
-    File::create_new(&source).unwrap().set_len(length).unwrap();
+    // Cross two full 4 MiB reads and a partial final block. The opening has no size cap.
+    let mut bytes = vec![0; 8 << 20];
+    bytes.push(1);
+    let length = bytes.len() as u64;
+    std::fs::write(&source, &bytes).unwrap();
+    let expected = store::witness::hex(&Sha256::digest(&bytes));
     let edits = PilotEdit::new(source.clone(), None);
     let revision = engine::file_revision(&source).unwrap();
     edits.remember_content(u64::MAX);
     testing::take_read();
     let hash = edits.sha256_beside_save(false)(&revision).unwrap();
+    assert_eq!(hash, expected);
     assert_eq!(testing::take_read(), length);
     assert_eq!(edits.opened_sha256(false)(&revision), Some(hash));
     assert_eq!(testing::take_read(), length);

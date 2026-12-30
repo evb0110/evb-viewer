@@ -7,14 +7,12 @@ import {
     loadWasmWithDeadline,
     postPrecompiledWasmModules,
     PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
-    readLoadedWasmDigest,
     readWasmModuleDigest,
     wasmMemoryHighWaterBytes,
     WASM_MEMORY_HIGH_WATER_HIGH_BYTES,
     WASM_MEMORY_HIGH_WATER_LOW_BYTES,
     WASM_MEMORY_HIGH_WATER_WEBKIT_BYTES,
 } from '@app/platform/browser/loadWasmWithDeadline';
-import { createWasmIdentityObserver } from '@app/platform/browser/wasmEngineIdentity';
 import { WASM_REQUEST_ALLOCATION_ABI_VERSION } from '@contracts/getCheckedWasmMemoryView';
 
 const WASM_HEADER = Uint8Array.of(0, 97, 115, 109);
@@ -54,13 +52,11 @@ describe('loadWasmWithDeadline', () => {
         stubWebAssembly();
         const expected = createHash('sha256').update(WASM_HEADER).digest('hex');
         stubFetch(new Response(WASM_HEADER, { headers: { 'content-type': 'application/wasm' } }));
-        await loadWasmWithDeadline('/digest-streamed.wasm');
+        const streamed = await loadWasmWithDeadline('/digest-streamed.wasm');
+        await expect(readWasmModuleDigest(streamed.module)).resolves.toBe(expected);
         stubFetch(new Response(WASM_HEADER, { headers: { 'content-type': 'application/octet-stream' } }));
-        await loadWasmWithDeadline('/digest-buffered.wasm');
-
-        await expect(readLoadedWasmDigest('/digest-streamed.wasm')).resolves.toBe(expected);
-        await expect(readLoadedWasmDigest('/digest-buffered.wasm')).resolves.toBe(expected);
-        expect(readLoadedWasmDigest('/never-loaded.wasm')).toBeNull();
+        const buffered = await loadWasmWithDeadline('/digest-buffered.wasm');
+        await expect(readWasmModuleDigest(buffered.module)).resolves.toBe(expected);
     });
 
     it('does not re-read a consumed body when a labelled WASM stream fails to compile', async () => {
@@ -105,7 +101,7 @@ describe('loadWasmWithDeadline', () => {
         expect(instantiated.module).toBe(cloned);
         expect(instantiated.instance).toBeInstanceOf(WebAssembly.Instance);
         expect(fetchMock).toHaveBeenCalledOnce();
-        await expect(readLoadedWasmDigest('/worker-received-precompiled.wasm')).resolves.toBe(expectedDigest);
+        await expect(readWasmModuleDigest(instantiated.module)).resolves.toBe(expectedDigest);
 
         // Distinct query strings must not share the same cache entry.
         const rev1 = await compileWasmModuleOnce('/versioned-tool.wasm?rev=1');
@@ -178,7 +174,7 @@ describe('loadWasmWithDeadline', () => {
         }
     });
 
-    it('keeps a failed hash out of the ready cache and rejects a stamped request', async () => {
+    it('keeps a failed hash out of the ready cache and refetches the module', async () => {
         const failure = new Error('SHA-256 is unavailable');
         vi.spyOn(crypto.subtle, 'digest').mockRejectedValueOnce(failure);
         try {
@@ -186,23 +182,13 @@ describe('loadWasmWithDeadline', () => {
             vi.stubGlobal('fetch', fetchMock);
             const path = '/failed-hash.wasm';
             const { module } = await loadWasmWithDeadline(path);
-            const observer = createWasmIdentityObserver(true);
-            await expect(observer.observe!(readWasmModuleDigest(module))).rejects.toMatchObject({ code: 'native-failure' });
-            expect(() => observer.finish({ status: 'written' })).toThrow('did not identify its WebAssembly module');
+            await expect(readWasmModuleDigest(module)).rejects.toBe(failure);
             const next = await loadWasmWithDeadline(path);
             await expect(readWasmModuleDigest(next.module)).resolves.toBe(sha256(EMPTY_WASM));
             expect(fetchMock).toHaveBeenCalledTimes(2);
         } finally {
             vi.restoreAllMocks();
         }
-    });
-
-    it('rejects conflicting digests for one stamped request', async () => {
-        const observer = createWasmIdentityObserver(true);
-        await observer.observe!(Promise.resolve(sha256(EMPTY_WASM)));
-        await expect(observer.observe!(Promise.resolve(sha256(WASM_WITH_CUSTOM_SECTION)))).rejects.toMatchObject({
-            code: 'native-failure',
-        });
     });
 });
 

@@ -881,7 +881,9 @@ pub(crate) fn finish_page(
     debug_assert_eq!(outputs.len(), planes.len());
     // Measure ownership once, before any plane has moved to the canvas.
     // Preview uses this same placement but keeps its intrinsic raster.
-    let matched_placements = if options.match_page_size && !options.ocr_mode {
+    // Skipping every blank leaf leaves no canvas to plan and nothing to place.
+    let matched_placements = if !outputs.is_empty() && options.match_page_size && !options.ocr_mode
+    {
         let canvas = document_canvas
             .ok_or_else(|| invalid("Matched page size requires a documentCanvas plan"))?;
         let canvas = matched_canvas_for_options(canvas, &options)?;

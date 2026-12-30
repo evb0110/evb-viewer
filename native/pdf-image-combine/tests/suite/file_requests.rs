@@ -539,12 +539,6 @@ fn decode_hex(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-#[test]
-#[should_panic(expected = "hex fixture must contain complete byte pairs")]
-fn hex_fixture_decoder_rejects_an_odd_length() {
-    decode_hex("000");
-}
-
 fn image_bytes<'a>(file_name: &'a str, data: &'a [u8]) -> PageSpec<InputSource<'a>> {
     PageSpec::Image {
         page_size: None,

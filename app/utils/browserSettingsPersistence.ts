@@ -92,11 +92,6 @@ export function isValidLegacyBrowserSettingsPayload(raw: unknown) {
     return payload !== null && v.safeParse(legacyBrowserSettingsSchema, payload, { abortEarly: true }).success;
 }
 
-export function isValidBrowserSettingsStoragePayload(raw: unknown) {
-    const payload = parseRawBrowserSettingsPayload(raw);
-    return payload !== null && v.safeParse(browserSettingsStorageSchema, payload, { abortEarly: true }).success;
-}
-
 export function parseBrowserSettingsStoragePayload(raw: unknown): ISettingsData | null {
     const payload = parseRawBrowserSettingsPayload(raw);
     if (!payload || !v.safeParse(browserSettingsStorageSchema, payload, { abortEarly: true }).success) {

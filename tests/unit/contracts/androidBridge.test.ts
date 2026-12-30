@@ -53,8 +53,7 @@ describe('Android release codes', () => {
     it('reserves exactly nine tag-derived codes between two unchanged Stable codes across dates', () => {
         const earlier = androidVersionCode('v0.1.611');
         const later = androidVersionCode('v0.1.612');
-        expect(ANDROID_NIGHTLY_SLOT_COUNT).toBe(9);
-        expect(release.ANDROID_NIGHTLY_SLOT_COUNT).toBe(9);
+        expect(release.ANDROID_NIGHTLY_SLOT_COUNT).toBe(ANDROID_NIGHTLY_SLOT_COUNT);
         const codes = Array.from({ length: ANDROID_NIGHTLY_SLOT_COUNT }, (_, index) =>
             androidNightlyVersionCode(`v0.1.612-nightly.${index % 2 ? '20290101' : '20281231'}.${index + 1}`),
         );

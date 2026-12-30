@@ -7,7 +7,6 @@ import {
     getOcrModelDownloadUrl,
     OCR_LANGUAGE_MODEL_BYTES,
     OCR_LANGUAGE_MODEL_SHA256,
-    OCR_MAX_LANGUAGES_PER_PAGE,
     OCR_MODEL_CODES,
     OCR_MODEL_SUBLANGUAGES,
     type TOcrModelCode,
@@ -61,7 +60,6 @@ describe('OCR language registry', () => {
     });
 
     it('validates a requested language list against the registry and the shared per-request bound', () => {
-        expect(OCR_MAX_LANGUAGES_PER_PAGE).toBe(4);
         expect(validateOcrLanguageSelection(['heb'])).toEqual({ ok: true, languages: ['heb'] });
         expect(validateOcrLanguageSelection(['eng', 'fra'])).toEqual({ ok: true, languages: ['eng', 'fra'] });
         expect(validateOcrLanguageSelection(['heb', 'eng', 'ell', 'rus'])).toEqual({

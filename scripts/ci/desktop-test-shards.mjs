@@ -13,13 +13,12 @@ export const LAYOUT_LANE = 'layout';
 export const TEST_LANES = Object.freeze([...NORMAL_SHARDS, LAYOUT_LANE]);
 export const ROUNDTRIP_LANE = 'roundtrip';
 export const MAIN_BIN_ID = 'evb-desktop:bin:evb-viewer-next';
-/** @type {readonly [string, string]} */
+// Linux can start all four window tests on the layout runner. On the other
+// platforms they share runners with ordinary tests, so keep their weights.
+/** @type {readonly [string, string, string, string]} */
 export const LAYOUT_TESTS = Object.freeze([
     'workspace::window::first_frame::the_first_frame_after_a_change_is_the_settled_one',
     'workspace::window::first_frame::the_toolbar_knows_the_exact_page_area',
-]);
-/** @type {readonly [string, string]} */
-export const EARLY_START_TESTS = Object.freeze([
     'workspace::window::same_place::a_split_shows_the_same_place_twice_and_joining_brings_it_back',
     'workspace::window::same_place::closing_a_pane_and_moving_a_divider_keep_the_place',
 ]);
@@ -29,15 +28,13 @@ const DEFAULT_TEST_MS = 150;
 const WEIGHTS_MS = Object.freeze({
     [LAYOUT_TESTS[0]]: 126_000,
     [LAYOUT_TESTS[1]]: 79_000,
-    [EARLY_START_TESTS[0]]: 60_800,
-    [EARLY_START_TESTS[1]]: 55_100,
+    [LAYOUT_TESTS[2]]: 60_800,
+    [LAYOUT_TESTS[3]]: 55_100,
     'viewport::controls::view::chrome_layout_tests::settled_chrome_controls_fit': 44_800,
     'print::raster::tests::only_a_page_that_would_fill_the_queue_loses_resolution': 27_600,
-    'pilot_edit::tests::opening_scan_hash_and_content_check_share_one_large_read': 26_900,
     'viewport::scan::tests::scan_progress_throttles_repaints_skips_shared_reprojection_and_cancels_immediately': 20_100,
     'workspace::session::tests::recovery::a_killed_move_opens_the_tab_once_in_the_window_that_holds_it': 19_900,
     'workspace::session::tests::recovery::quit_ends_the_app_beside_a_save_that_never_ends': 19_800,
-    'workspace::window::first_frame::the_toolbar_knows_the_exact_page_area_at_a_breakpoint': 16_800,
     'store::installed::tests::a_store_whose_folder_or_owner_record_is_refused_does_not_stop_the_start': 16_300,
     'workspace::session::tests::recovery::a_quit_beside_a_hanging_save_takes_the_last_words_along': 15_700,
     'viewport::controls::more_tools::tests::facing_page_jumps_use_physical_edges_in_toolbar_and_search': 15_000,
@@ -48,7 +45,6 @@ const WEIGHTS_MS = Object.freeze({
     'viewport::controls::view::tests::continuous_scroll_toolbar_button_toggles_preserves_place_and_never_overlaps': 13_100,
     'viewport::editor::label::tests::inline_label_keeps_the_first_line_visible_at_the_painted_size': 12_800,
     'store::tests::a_step_still_under_way_after_the_release_keeps_its_record_and_its_file': 12_800,
-    'workspace::window::first_frame::the_first_frame_after_representative_changes_is_the_settled_one': 12_700,
     'viewport::tests::a_press_on_the_picture_a_zoom_keeps_works_there_and_does_not_jump': 12_300,
     'viewport::input::gesture_tests::the_pointer_shows_the_grip_and_keeps_it_for_the_whole_drag': 12_300,
     'pilot_edit::tests::work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent': 12_100,
@@ -358,18 +354,17 @@ async function cmdRun(args) {
         const exe = path.join(desktopDir, String(bin?.relPath));
         fs.chmodSync(exe, 0o755);
         ok((await hashCargoArtifact(exe)).sha256 === bin?.sha256, `SHA mismatch for ${binId}`);
-        const earlySet = lane.startsWith('part-') ? [...LAYOUT_TESTS, ...EARLY_START_TESTS] : EARLY_START_TESTS;
-        const early = binId === MAIN_BIN_ID ? names.filter((n) => earlySet.includes(n)) : [];
-        // Only start extra processes if there is room for the rest of the shard.
-        // Otherwise libtest can run the full list with the inherited thread limit.
-        const groups = lane.startsWith('part-') && early.length ? [early] : early.map((name) => [name]);
-        const starters = groups.length < cpus ? groups : [];
-        const rest = starters.length ? names.filter((n) => !early.includes(n)) : names;
-        const runs = starters.map((group) => runLibtest(exe, group, desktopDir, 1));
-        if (rest.length > 0) {
-            runs.push(runLibtest(exe, rest, desktopDir, starters.length ? cpus - starters.length : undefined));
+        // A combined part gives the long cases a head start on one core. For
+        // Linux, let libtest use the whole reservation for the entire lane.
+        const early = lane.startsWith('part-') && cpus > 1 && binId === MAIN_BIN_ID ? names.filter((n) => LAYOUT_TESTS.includes(n)) : [];
+        if (early.length > 0 && early.length < names.length) {
+            const rest = names.filter((n) => !early.includes(n));
+            const runs = [runLibtest(exe, early, desktopDir, 1), runLibtest(exe, rest, desktopDir, cpus - 1)];
+            (await Promise.all(runs)).flat().forEach((n) => passed.push(`${binId}::${n}`));
+        } else {
+            const completed = await runLibtest(exe, names, desktopDir, undefined);
+            completed.forEach((n) => passed.push(`${binId}::${n}`));
         }
-        (await Promise.all(runs)).flat().forEach((n) => passed.push(`${binId}::${n}`));
     }
     const timing = {
         setupSeconds: Number(process.env.SETUP_S || 0),

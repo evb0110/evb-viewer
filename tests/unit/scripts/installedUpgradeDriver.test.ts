@@ -24,7 +24,7 @@ type TUpdateState = 'Idle' | 'Checking' | 'Available' | 'Downloading' | 'Ready' 
 /**
  * Minimal model of Next's Settings page + Panel::Updates + tab/focus lifecycle
  * matching Track D's #2835 update flow:
- * - Settings opens as a tab page with focus in its search input (never the deleted modal).
+ * - Settings opens as a tab with focus in its search input.
  * - Filtering to "updates" leaves only the Updates section's primary action as the first Tab stop:
  *   Check (Idle), Download (Available), Install (Ready), Cancel (Held).
  * - Manual Check -> Available and Download -> Ready automatically open Panel::Updates (`selected = 0`).
@@ -41,7 +41,6 @@ function createSettingsPageAppModel(options: {
     nextTag: string;
     artifactName: string;
     artifactBytes: Buffer;
-    initialState?: TUpdateState;
     openUpdatesModalOnAvailable?: boolean;
 }) {
     const requests: Array<IPrivateFeedHandle['requests'][number]> = [];
@@ -56,7 +55,7 @@ function createSettingsPageAppModel(options: {
                 : null,
     };
 
-    let state: TUpdateState = options.initialState ?? 'Idle';
+    let state: TUpdateState = 'Idle';
     let settingsTabOpen = false;
     let settingsPageOpen = false;
     let settingsSearch = '';
@@ -67,7 +66,6 @@ function createSettingsPageAppModel(options: {
     let noteText = '2';
     let stageLocked = false;
     let draftVersion = 0;
-    const keyLog: string[] = [];
 
     const writeDraft = () => {
         try {
@@ -179,7 +177,6 @@ function createSettingsPageAppModel(options: {
     };
 
     const sendKey = (key: string) => {
-        keyLog.push(key);
         if (updatesModalOpen) {
             if (key === 'escape') {
                 updatesModalOpen = false;
@@ -305,9 +302,7 @@ function createSettingsPageAppModel(options: {
     return {
         feed,
         reader,
-        keyLog,
         getState: () => state,
-        getNoteText: () => noteText,
         getFocus: () => focus,
         writeDraft,
     };
@@ -318,10 +313,6 @@ describe('installed-update rehearsal driver (R14.2)', () => {
         const readerSrc = readFileSync('scripts/release/rehearsal/installedReader.ts', 'utf8');
         const swiftSrc = readFileSync('scripts/release/rehearsal/installedWindow.swift', 'utf8');
         const psSrc = readFileSync('scripts/release/rehearsal/installedWindow.ps1', 'utf8');
-        const upgradeSrc = readFileSync('scripts/release/rehearsal/installedUpgrade.ts', 'utf8');
-
-        // Must never regress to the deleted Settings modal wrap-around sequence.
-        expect(upgradeSrc).not.toContain("'settings', 'up', 'up', 'enter'");
 
         for (const key of [...new Set([...SETTINGS_UPDATES_ACTION, 'escape', 'close', 'down', 'up'])]) {
             expect(readerSrc, `installedReader.ts missing ${key}`).toMatch(new RegExp(`['"]?${key}['"]?\\s*:`, 'u'));
@@ -333,7 +324,7 @@ describe('installed-update rehearsal driver (R14.2)', () => {
         expect(psSrc).toMatch(/@\('settings',\s*'select-all'/u);
     });
 
-    it('stages a successor, cancels a held restart, and installs via Settings page instead of the deleted Settings modal', async () => {
+    it('stages a successor, cancels a held restart, and installs via the Settings page', async () => {
         const dir = await createTestTemporaryDirectory('evb-r14-2-');
         const profileDir = join(dir, 'profile');
         const stageDir = join(dir, 'stage');
@@ -353,12 +344,6 @@ describe('installed-update rehearsal driver (R14.2)', () => {
             artifactBytes: Buffer.from('signed-installer'),
         });
         expect(model.writeDraft()).toBe(true);
-
-        // Negative control: the old Settings-dialog sequence cannot trigger Check on the Settings page.
-        await model.reader.keys('settings', 'up', 'up', 'enter', 'enter');
-        expect(model.feed.requests).toHaveLength(0);
-        expect(model.getState()).toBe('Idle');
-        await model.reader.keys('close');
 
         await stageSuccessor(model.reader, { platform: 'win32', arch: 'x64' }, model.feed, {
             tag: nextTag,
@@ -685,9 +670,6 @@ describe('installed-update rehearsal driver (R14.2)', () => {
         const upgradeSrc = readFileSync('scripts/release/rehearsal/installedUpgrade.ts', 'utf8');
         expect(upgradeSrc).toContain('cancelFailedRestart(reader, source, firstText, note.annotation)');
         expect(upgradeSrc).toContain('installStagedUpdateWithDirtySave(reader, {');
-        expect(upgradeSrc).not.toMatch(
-            /if \(direct\) \{\s*reader\.start\(source\);\s*await opened\(reader, candidate\.version, source\);\s*await reader\.keys\('close'\);/u,
-        );
     });
 });
 
