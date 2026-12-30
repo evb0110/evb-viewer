@@ -575,7 +575,7 @@ fn raw_rect(rect: Rectangle, (tw, th): (usize, usize), rotation: Rotation) -> Re
 }
 
 /// Rows are composed in this many bands side by side. More brought nothing in
-/// measurements, and the window and other pages need cores too.
+/// measurements.
 const BANDS: usize = 4;
 
 /// Fills the rows of `rect`, band by band on the free cores. `row` writes RGB.
