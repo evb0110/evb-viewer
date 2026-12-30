@@ -34,6 +34,7 @@ fn execute(json: &[u8]) -> io::Result<ExitCode> {
 
 fn main() -> io::Result<ExitCode> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    evb_engine::system_fonts::install(!args.iter().any(|command| command == "view"));
     match args.as_slice() {
         [command] if command == "--version" => {
             println!("evb-engine {}", env!("CARGO_PKG_VERSION"));

@@ -84,27 +84,34 @@ impl Plan {
                 let mut matrix = piece.matrix;
                 matrix[4] -= f64::from(tx);
                 matrix[5] -= f64::from(ty);
-                generation += 1;
-                session.render(TileRequest {
-                    generation,
-                    page: piece.number,
-                    matrix,
-                    width,
-                    height,
-                    preview: false,
-                    view: None,
-                    opaque: true,
-                    slice: serde_json::json!({"intent":"display"}),
-                })?;
-                let tile = match receive(&mut session, stop, deadline)? {
-                    Reply::Tile(tile) => tile,
-                    Reply::PartialTile(_) => {
-                        return Err(Error::new(
-                            "damaged-image",
-                            "A picture on the page misses rows",
-                        ));
+                let patience = Instant::now() + Duration::from_secs(10);
+                let tile = loop {
+                    generation += 1;
+                    session.render(TileRequest {
+                        generation,
+                        page: piece.number,
+                        matrix,
+                        width,
+                        height,
+                        preview: false,
+                        view: None,
+                        opaque: true,
+                        slice: serde_json::json!({"intent":"display"}),
+                    })?;
+                    match receive(&mut session, stop, deadline)? {
+                        // The installed fonts are not listed yet.
+                        Reply::Tile(tile) if tile.fonts.is_some() && Instant::now() < patience => {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        Reply::Tile(tile) => break tile,
+                        Reply::PartialTile(_) => {
+                            return Err(Error::new(
+                                "damaged-image",
+                                "A picture on the page misses rows",
+                            ));
+                        }
+                        _ => return Err(Error::new("protocol", "Expected a page region")),
                     }
-                    _ => return Err(Error::new("protocol", "Expected a page region")),
                 };
                 if (tile.generation, tile.width, tile.height) != (generation, width, height) {
                     return Err(Error::new("protocol", "Unexpected page region"));
