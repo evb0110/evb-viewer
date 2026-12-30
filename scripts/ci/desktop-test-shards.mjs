@@ -13,28 +13,28 @@ export const ROUNDTRIP_LANE = 'roundtrip';
 export const MAIN_BIN_ID = 'evb-desktop:bin:evb-viewer-next';
 /** Linux times (ms) of the slowest tests, as the runs print them; a test program can name one for all its tests.
  * The others take DEFAULT_TEST_MS on average. */
-const DEFAULT_TEST_MS = 240;
+const DEFAULT_TEST_MS = 180;
 /** @type {Readonly<Record<string, number>>} */
 const WEIGHTS_MS = Object.freeze({
     'evb-updater:test:macos_handoff': 3_800,
-    'workspace::window::first_frame::the_first_frame_after_a_change_is_the_settled_one': 75_300,
-    'workspace::window::first_frame::the_toolbar_knows_the_exact_page_area': 38_300,
-    'workspace::window::same_place::a_split_shows_the_same_place_twice_and_joining_brings_it_back': 26_800,
-    'workspace::window::same_place::closing_a_pane_and_moving_a_divider_keep_the_place': 18_000,
-    'workspace::session::tests::recovery::quit_ends_the_app_beside_a_save_that_never_ends': 17_400,
-    'store::installed::tests::a_store_whose_folder_or_owner_record_is_refused_does_not_stop_the_start': 16_200,
-    'pilot_edit::tests::work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent': 12_100,
-    'workspace::session::tests::recovery::a_quit_beside_a_hanging_save_takes_the_last_words_along': 12_000,
-    'store::installed::tests::of_two_stores_the_one_that_cannot_be_read_does_not_stop_the_start': 10_500,
-    'assistant::chat::tests::a_codex_error_without_a_completion_ends_its_turn_and_no_later_one': 10_100,
-    'viewport::controls::view::chrome_layout_tests::settled_chrome_controls_fit': 9_400,
-    'viewport::changed::tests::undo_of_a_page_change_goes_to_the_pages_it_changed': 7_500,
-    'jobs::tests::stalled_job_times_out_and_reaps_child_while_active_progress_resets_timer': 7_000,
+    'viewport::controls::view::chrome_layout_tests::settled_chrome_controls_fit': 34_700,
+    'workspace::window::first_frame::the_first_frame_after_a_change_is_the_settled_one': 27_200,
+    'store::installed::tests::a_store_whose_folder_or_owner_record_is_refused_does_not_stop_the_start': 16_000,
+    'workspace::window::same_place::closing_a_pane_and_moving_a_divider_keep_the_place': 15_900,
+    'workspace::window::first_frame::the_toolbar_knows_the_exact_page_area': 15_500,
+    'svg::tests::a_picture_inside_is_drawn_and_a_file_it_names_is_not_opened': 11_300,
+    'viewport::scan::tests::scan_progress_throttles_repaints_skips_shared_reprojection_and_cancels_immediately': 10_300,
+    'assistant::chat::tests::a_codex_error_without_a_completion_ends_its_turn_and_no_later_one': 10_200,
+    'store::installed::tests::of_two_stores_the_one_that_cannot_be_read_does_not_stop_the_start': 10_000,
+    'workspace::session::tests::recovery::quit_ends_the_app_beside_a_save_that_never_ends': 6_900,
+    'selection::tests::untagged_and_very_long_tagged_pages_stay_fast_and_bounded': 6_500,
+    'ui::sash::tests::all_real_edges_share_one_look_and_behaviour': 6_100,
+    'print::raster::tests::a_marked_line_makes_only_its_own_strips_coloured': 6_100,
     'store::reach::tests::slow_work_on_a_drive_that_delivers_has_as_long_as_it_needs': 6_000,
-    'store::installed::next_tests::a_store_that_cannot_open_takes_nothing_in': 5_800,
-    'ui::sash::tests::all_real_edges_share_one_look_and_behaviour': 5_700,
-    'selection::tests::untagged_and_very_long_tagged_pages_stay_fast_and_bounded': 5_300,
-    'task_manager::tests::a_stuck_engine_leaves_the_version_unknown_and_the_numbers_alone': 5_000,
+    'pilot_edit::tests::a_recovery_that_goes_on_late_leaves_the_work_the_app_uses_now': 5_300,
+    'viewport::scan::foot_tests::the_foot_keeps_its_place_in_every_state_language_and_size': 5_200,
+    'svg::tests::a_small_picture_is_drawn_sharp_and_a_huge_one_within_the_limit': 5_100,
+    'task_manager::tests::a_stuck_engine_leaves_the_version_unknown_and_the_numbers_alone': 5_100,
 });
 
 const ok = (/** @type {unknown} */ v, /** @type {string} */ m) => {
