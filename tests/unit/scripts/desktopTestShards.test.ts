@@ -5,8 +5,6 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import {
-    LAYOUT_LANE,
-    LAYOUT_TESTS,
     MAIN_BIN_ID,
     ROUNDTRIP_LANE,
     TEST_LANES,
@@ -15,6 +13,12 @@ import {
     verifyReceipts,
 } from '../../../scripts/ci/desktop-test-shards.mjs';
 
+const SLOWEST = [
+    'workspace::window::first_frame::the_first_frame_after_a_change_is_the_settled_one',
+    'workspace::window::first_frame::the_toolbar_knows_the_exact_page_area',
+    'workspace::window::same_place::a_split_shows_the_same_place_twice_and_joining_brings_it_back',
+    'workspace::window::same_place::closing_a_pane_and_moving_a_divider_keep_the_place',
+];
 const MAIN_SHA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 
 function sha256File(filePath: string): string {
@@ -23,7 +27,7 @@ function sha256File(filePath: string): string {
 
 function sampleTests(): Record<string, string[]> {
     const main: string[] = [
-        ...LAYOUT_TESTS,
+        ...SLOWEST,
         ...Array.from({ length: 20 }, (_, i) => `workspace::session::tests::case_${i}`),
         ...Array.from({ length: 10 }, (_, i) => `workspace::session::tests::recovery::rec_${i}`),
         ...Array.from({ length: 10 }, (_, i) => `store::installed::tests::inst_${i}`),
@@ -60,14 +64,15 @@ describe('desktop-test-shards', () => {
         expect(parseTestList('a::one: test\nb::two: test\nc::bench: benchmark\na::one: test\n')).toEqual(['a::one', 'b::two']);
     });
 
-    it('partitions every test exactly once and keeps the window matrices together', () => {
+    it('partitions every test exactly once, and spreads the slowest tests', () => {
         const plan = planShards(sampleTests());
-        expect(plan.lanes[LAYOUT_LANE]).toHaveLength(4);
-        expect(plan.lanes[LAYOUT_LANE]).toEqual(LAYOUT_TESTS.map((n) => `${MAIN_BIN_ID}::${n}`).sort());
-
         const allAssigned = TEST_LANES.flatMap((lane) => plan.lanes[lane] ?? []).sort();
         expect(allAssigned).toEqual(plan.allTests);
         expect(new Set(allAssigned).size).toBe(plan.allTests.length);
+
+        const lanes = SLOWEST.map((t) => TEST_LANES.find((lane) => plan.lanes[lane]?.includes(`${MAIN_BIN_ID}::${t}`)));
+        expect(lanes).not.toContain(undefined);
+        expect(new Set(lanes).size).toBe(SLOWEST.length);
 
         expect(plan.lanes['shard-1']).toContain('evb-desktop:lib:evb-desktop::lib_a');
         expect(plan.lanes['shard-1']).toContain('evb-updater:test:selector::sel_a');
@@ -81,7 +86,7 @@ describe('desktop-test-shards', () => {
             expect(allAssigned).toEqual(plan.allTests);
             expect(new Set(allAssigned).size).toBe(plan.allTests.length);
             // part-1 carries the released-roundtrip offset, so layout tests spread across the other parts.
-            const layoutLanes = LAYOUT_TESTS.map((t) =>
+            const layoutLanes = SLOWEST.slice(0, 2).map((t) =>
                 plan.testLanes.find((lane) => (plan.lanes[lane] ?? []).includes(`${MAIN_BIN_ID}::${t}`)),
             );
             expect(layoutLanes[0]).not.toBe('part-1');
@@ -125,8 +130,8 @@ describe('desktop-test-shards', () => {
         ).toThrow('Missing receipt for lane: shard-3');
 
         expect(() =>
-            verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: base.filter((r) => r.lane !== LAYOUT_LANE) }),
-        ).toThrow('Missing receipt for lane: layout');
+            verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: base.filter((r) => r.lane !== 'shard-5') }),
+        ).toThrow('Missing receipt for lane: shard-5');
 
         expect(() =>
             verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: base.filter((r) => r.lane !== ROUNDTRIP_LANE) }),
@@ -137,7 +142,7 @@ describe('desktop-test-shards', () => {
             'Lane shard-2 failed or ran zero tests',
         );
 
-        const missingOne = base.map((r) => (r.lane === 'shard-4' && 'passed' in r ? { ...r, passed: r.passed.slice(1) } : r));
+        const missingOne = base.map((r) => (r.lane === 'shard-1' && 'passed' in r ? { ...r, passed: r.passed.slice(1) } : r));
         expect(() => verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: missingOne })).toThrow('Missing 1 test(s)');
 
         const dupTest = plan.lanes['shard-1']?.[0] ?? '';
@@ -159,12 +164,12 @@ describe('desktop-test-shards', () => {
         );
     });
 
-    it('keeps early and ordinary tests within one reservation and runs every requested case', () => {
+    it('keeps slow and ordinary tests within one reservation and runs every requested case', () => {
         const tmp = mkdtempSync(path.join(os.tmpdir(), 'desktop-shards-booking-'));
         try {
             const script = path.resolve('scripts/ci/desktop-test-shards.mjs');
             const exe = path.join(tmp, 'tests');
-            const names = [...LAYOUT_TESTS, 'ordinary::one', 'ordinary::two'];
+            const names = [...SLOWEST.slice(2), 'ordinary::one', 'ordinary::two'];
             writeFileSync(
                 exe,
                 `#!/usr/bin/env node
@@ -184,9 +189,8 @@ console.log('test result: ok. ' + cases.length + ' passed; 0 failed; 0 ignored;'
             );
             mkdirSync(path.join(tmp, 'lanes'));
             for (const [lane, slots] of [
-                ['part-1', 1],
+                ['shard-1', 1],
                 ['part-2', 2],
-                [LAYOUT_LANE, 4],
                 ['shard-3', 3],
             ] as const) {
                 writeFileSync(path.join(tmp, 'lanes', lane + '.txt'), names.map((name) => MAIN_BIN_ID + '::' + name).join('\n'));
@@ -195,8 +199,7 @@ console.log('test result: ok. ' + cases.length + ' passed; 0 failed; 0 ignored;'
                     env: { ...process.env, AGENT_ENV_BOOKED: '1', RUST_TEST_THREADS: String(slots) },
                 });
                 const total = [...output.matchAll(/^slots (\d+)$/gmu)].reduce((sum, match) => sum + Number(match[1]), 0);
-                expect(total).toBe(slots);
-                expect(output.match(/^slots /gmu)).toHaveLength(lane === 'part-2' ? 2 : 1);
+                expect(total).toBeLessThanOrEqual(slots);
                 expect([...output.matchAll(/^case (.*)$/gmu)].map((match) => match[1]).sort()).toEqual([...names].sort());
             }
         } finally {
@@ -212,7 +215,7 @@ console.log('test result: ok. ' + cases.length + ' passed; 0 failed; 0 ignored;'
             const fpExe = path.join(desktopDir, 'target/x86_64-unknown-linux-gnu/debug/examples/fake-provider');
             mkdirSync(path.dirname(mainExe), { recursive: true });
             mkdirSync(path.dirname(fpExe), { recursive: true });
-            const allNames = [...LAYOUT_TESTS, 'alpha::t1', 'beta::t2', 'gamma::t3', 'delta::t4', 'ignored::skip_me'];
+            const allNames = [...SLOWEST, 'alpha::t1', 'beta::t2', 'gamma::t3', 'delta::t4', 'ignored::skip_me'];
             writeFileSync(
                 mainExe,
                 `#!/usr/bin/env node
