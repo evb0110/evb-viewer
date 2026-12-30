@@ -3687,6 +3687,7 @@ pub(super) mod tests {
         fs::write(&source, b"%PDF-1.4\n").unwrap();
         fs::write(&working, b"%PDF-1.4\n").unwrap();
         install(cx, Some(dir.path().to_owned()), None);
+        cx.update(|cx| cx.global_mut::<Settings>().active.remember_view = true);
         let (view, cx) = cx.add_window_view(|window, cx| {
             Viewer::new(test_options(), "prepared".into(), window, cx)
         });
@@ -3735,6 +3736,109 @@ pub(super) mod tests {
         view.update_in(cx, |viewer, _, cx| {
             open(viewer, cx);
             assert_eq!(viewer.page, 3);
+        });
+    }
+
+    #[gpui::test]
+    fn normal_open_starts_at_page_one_by_default_and_reopens_where_left_when_enabled(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.pdf");
+        fs::write(&path, b"%PDF-1.4\n%%EOF\n").unwrap();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            let store = crate::store::Store::open(&dir.path().join("store")).unwrap();
+            let recent = Recent::load(Some(dir.path()), false).unwrap();
+            session::install(
+                Some(dir.path().to_owned()),
+                Some(store),
+                recent,
+                test_options(),
+                (1000.0, 760.0),
+                cx,
+            );
+            assert!(session::persists(cx));
+            assert!(!cx.global::<Settings>().active.remember_view);
+            assert!(session::reading_views(cx).is_none());
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(test_options(), "default-open".into(), window, cx)
+        });
+        let readers = cx.update(|_, cx| cx.global::<session::Session>().readers.clone());
+        let _keep = readers.inert_pdf_pages(path.clone(), vec![PAGE; 6]);
+        let open_plain = |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
+            let opened = Opened::open(path.clone(), None, readers.clone(), None).unwrap();
+            viewer.accept(opened, cx);
+        };
+
+        // Leave the book on page 4 at a custom zoom while the setting is still missing (OFF).
+        view.update_in(cx, |viewer, _, cx| {
+            open_plain(viewer, cx);
+            viewer.commit_open_for_test(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |viewer, _, cx| {
+            viewer.viewport = (1000.0, 760.0);
+            viewer.jump(4);
+            viewer.zoom = Zoom::Manual(1.5);
+            viewer.release(cx);
+        });
+        cx.run_until_parked();
+
+        // Normal open with no stored setting starts at page 1 with the default zoom despite the stored place.
+        view.update_in(cx, |viewer, _, cx| {
+            viewer.page = 1;
+            viewer.zoom = Zoom::FitWidth;
+            open_plain(viewer, cx);
+            assert_eq!(viewer.page, 1);
+            assert_eq!(viewer.zoom, Zoom::FitWidth);
+            assert!(session::reading_views(cx).is_none());
+            viewer.close(cx);
+        });
+        cx.run_until_parked();
+
+        // Switching the setting on brings back the place stored while it was off.
+        cx.update(|_, cx| {
+            Settings::set_preference(
+                crate::shell::settings::PreferenceEdit::RememberDocumentView(true),
+                cx,
+            );
+            assert!(session::reading_views(cx).is_some());
+        });
+        cx.run_until_parked();
+        assert!(Settings::load(Some(dir.path())).active.remember_view);
+
+        view.update_in(cx, |viewer, _, cx| {
+            viewer.page = 1;
+            viewer.zoom = Zoom::FitWidth;
+            open_plain(viewer, cx);
+            assert_eq!(viewer.page, 4);
+            assert_eq!(viewer.zoom, Zoom::Manual(1.5));
+            viewer.close(cx);
+        });
+        cx.run_until_parked();
+
+        // Switching it back off persists false and returns normal opens to page 1.
+        cx.update(|_, cx| {
+            Settings::set_preference(
+                crate::shell::settings::PreferenceEdit::RememberDocumentView(false),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(!Settings::load(Some(dir.path())).active.remember_view);
+
+        view.update_in(cx, |viewer, _, cx| {
+            viewer.page = 1;
+            viewer.zoom = Zoom::FitWidth;
+            open_plain(viewer, cx);
+            assert_eq!(viewer.page, 1);
+            assert_eq!(viewer.zoom, Zoom::FitWidth);
+            viewer.close(cx);
         });
     }
 
@@ -6459,7 +6563,9 @@ pub(super) mod tests {
         fs::write(&path, b"%PDF-1.4\n%%EOF\n").unwrap();
         let options = test_options();
         cx.update(|cx| {
-            cx.set_global(Settings::load(None));
+            let mut settings = Settings::load(None);
+            settings.active.remember_view = true;
+            cx.set_global(settings);
             crate::application::install_test_workspace(cx);
             let store = crate::store::Store::open(&dir.join("store")).unwrap();
             let recent = Recent::load(Some(&dir), false).unwrap();

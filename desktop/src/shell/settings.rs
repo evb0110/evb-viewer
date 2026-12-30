@@ -615,8 +615,7 @@ pub struct Preferences {
     pub recent_annotation_colors: Vec<String>,
     /// `authorName`: default author stamped on new annotations, falling back to the OS user (W25).
     pub author_name: String,
-    /// `reopenWhereLeft`: a normal open starts where the reader left the same bytes, unless switched off.
-    /// Electron wrote its `rememberDocumentView: false` for everyone, so that is no choice.
+    /// `reopenWhereLeft`: when on, a normal open starts where the reader left the same bytes (off by default).
     pub remember_view: bool,
     /// `systemTitleBar`: use OS window decorations instead of the drawn title bar (C2).
     pub system_title_bar: bool,
@@ -739,7 +738,7 @@ impl Preferences {
                     .map(str::to_owned),
             ),
             author_name,
-            remember_view: data["reopenWhereLeft"].as_bool().unwrap_or(true),
+            remember_view: data["reopenWhereLeft"] == true,
             system_title_bar: data["systemTitleBar"] == true,
             tab_memory_policy: data["tabMemoryPolicy"]
                 .as_str()
@@ -2308,10 +2307,7 @@ mod tests {
         assert_eq!(settings.active.error_reports, Consent::Denied);
         assert!(!settings.active.usage_count);
         assert!(written.contains(r#""rememberDocumentView": false"#));
-        assert!(
-            settings.active.remember_view,
-            "Electron's false is no choice"
-        );
+        assert!(!settings.active.remember_view);
         assert_eq!(
             settings.active.author_name,
             format!("{}\u{fffd}", "R".repeat(255))
@@ -2695,6 +2691,7 @@ mod tests {
                 PenPressure::Normal
             );
             assert!(!defaults.unprotected_silenced.original);
+            assert!(!defaults.remember_view);
             assert!(!defaults.usage_count, "a choice made in Electron stays");
             assert!(Preferences::from_json(&json!({})).usage_count);
 
@@ -2753,6 +2750,7 @@ mod tests {
         assert_eq!(reloaded.data["usageCountEnabled"], false);
         assert_eq!(reloaded.data["suppressDefaultViewerPrompt"], true);
         assert_eq!(reloaded.data["customFuture"]["k"], 1);
+        assert!(reloaded.data.get("reopenWhereLeft").is_none());
 
         for enabled in [true, false] {
             cx.update(|cx| {

@@ -476,7 +476,7 @@ export default {
             li2: 'Puedes seleccionar varios PDF, archivos DjVu o imágenes a la vez. La combinación en navegador está limitada por memoria; usa escritorio para lotes mayores.',
             li3: 'En escritorio, un solo archivo conserva su nombre con .pdf y un PDF combinado se abre sin guardar; Guardar como propone un nombre como {example} junto al primer archivo seleccionado.',
             li4: 'En escritorio, la lista de Combinar muestra cuántas páginas tiene cada archivo, conserva tu lista cuando miras otra página y sigue ejecutándose mientras lees. El resultado combinado se abre en una pestaña nueva para mantener intacto el trabajo actual.',
-            li5: '{openRecent} mantiene el historial e incluye un comando para borrar archivos recientes. En escritorio, los libros se vuelven a abrir donde los dejaste; desactiva «Reabrir los documentos donde los dejé» en Ajustes si prefieres empezar por la primera página.',
+            li5: '{openRecent} mantiene el historial e incluye un comando para borrar archivos recientes. Activa «Reabrir los documentos donde los dejé» en Ajustes para volver a abrir los libros donde los dejaste.',
             convertIntro: 'Abre un archivo DjVu. Haz clic en {menuPath} encima de la primera página y elige las opciones de conversión.',
         },
         tabsSplits: {

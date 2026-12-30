@@ -470,7 +470,7 @@ export default {
             li2: 'Je kunt meerdere PDF’s, DjVu-bestanden of afbeeldingen tegelijk selecteren. Browser-samenvoegen is geheugenbeperkt; gebruik desktop voor grotere batches.',
             li3: 'Op de desktop behoudt één bestand zijn naam met .pdf en opent een gecombineerd PDF-bestand niet-opgeslagen; Opslaan als stelt een naam zoals {example} voor naast het eerst gekozen bestand.',
             li4: 'Op de desktop toont de lijst Combineren hoeveel pagina’s elk bestand heeft, bewaart je lijst wanneer je een andere pagina bekijkt en blijft doorlopen terwijl je leest. Gecombineerde uitvoer opent in een nieuw tabblad zodat huidig werk intact blijft.',
-            li5: '{openRecent} bewaart geschiedenis en bevat een opdracht om recente bestanden te wissen. Op de desktop openen boeken weer waar je was gebleven; schakel ‘Documenten opnieuw openen waar ik was gebleven’ uit in Instellingen als je liever op de eerste pagina begint.',
+            li5: '{openRecent} bewaart geschiedenis en bevat een opdracht om recente bestanden te wissen. Schakel ‘Documenten opnieuw openen waar ik was gebleven’ in bij Instellingen om boeken weer te openen waar je was gebleven.',
             convertIntro: 'Open een DjVu-bestand. Klik boven de eerste pagina op {menuPath} en kies de conversieopties.',
         },
         tabsSplits: {

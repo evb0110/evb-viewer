@@ -463,7 +463,7 @@ export default {
             li2: 'You can select multiple PDFs, DjVu files, or images at once. Browser merge is memory-capped; use desktop for larger batches.',
             li3: 'On desktop, a single file keeps its name with .pdf, and a combined PDF opens unsaved; Save As proposes a name such as {example} beside the first selected file.',
             li4: 'On desktop, the Combine list shows how many pages each file has, keeps your list when you look at another page, and keeps running while you read. Combined output opens in a new tab so current work stays intact.',
-            li5: '{openRecent} keeps history and includes a command to clear recent files. On desktop, books reopen where you left them; switch off “Reopen documents where I left off” in Settings if you prefer the first page.',
+            li5: '{openRecent} keeps history and includes a command to clear recent files. Switch on “Reopen documents where I left off” in Settings to reopen books where you left them.',
             convertIntro: 'Open a DjVu file. Click {menuPath} above the first page and choose your conversion settings.',
         },
         tabsSplits: {

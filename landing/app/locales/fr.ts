@@ -479,7 +479,7 @@ export default {
             li2: 'Vous pouvez sélectionner plusieurs PDF, fichiers DjVu ou images à la fois. La fusion navigateur est limitée par la mémoire ; utilisez le bureau pour les lots plus importants.',
             li3: 'Sur ordinateur, un fichier unique conserve son nom avec .pdf et un PDF combiné s’ouvre sans être enregistré ; Enregistrer sous propose un nom tel que {example} à côté du premier fichier sélectionné.',
             li4: 'Sur ordinateur, la liste de combinaison indique le nombre de pages de chaque fichier, conserve votre liste lorsque vous consultez une autre page et continue en arrière-plan pendant que vous lisez. Le PDF combiné s’ouvre dans un nouvel onglet afin que le travail en cours reste intact.',
-            li5: '{openRecent} conserve l’historique et inclut une commande pour effacer les fichiers récents. Sur ordinateur, les livres se rouvrent là où vous les avez laissés ; désactivez « Rouvrir les documents là où je me suis arrêté » dans Paramètres si vous préférez ouvrir la première page.',
+            li5: '{openRecent} conserve l’historique et inclut une commande pour effacer les fichiers récents. Activez « Rouvrir les documents là où je me suis arrêté » dans Paramètres pour rouvrir les livres là où vous les avez laissés.',
             convertIntro:
                 'Ouvrez un fichier DjVu. Cliquez sur {menuPath} au-dessus de la première page et choisissez les options de conversion.',
         },
