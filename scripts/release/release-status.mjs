@@ -5,7 +5,7 @@ import { getCliErrorMessage } from '../lib/cli-error.mjs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { listWorkflowRuns } from './github-workflow-run.mjs';
-import { run } from './shared.mjs';
+import { run } from './command-runner.mjs';
 import { androidAssetNames } from './androidReleaseArtifacts.mjs';
 import { builtDesktopApp, macOnlyFiles, macOnlyMarker, requiredDesktopFiles } from './desktopReleaseFiles.mjs';
 import { parseChecksumManifest } from './release-checksums.mjs';

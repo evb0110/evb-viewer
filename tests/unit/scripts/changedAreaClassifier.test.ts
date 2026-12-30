@@ -2565,7 +2565,6 @@ describe('changed-area classifier', () => {
             // Release/cache workflows and release actions stay on unit/lint baseline without triggering Android.
             for (const scopedWorkflow of [
                 '.github/workflows/release.yml',
-                '.github/workflows/cut-release.yml',
                 '.github/workflows/store-appx.yml',
                 '.github/workflows/warm-ci-caches.yml',
                 '.github/actions/setup-release-env/action.yml',

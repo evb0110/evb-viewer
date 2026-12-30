@@ -206,7 +206,6 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     '.coderabbit.yaml',
     '.fallowrc.json',
     '.github/workflows/ci-nightly.yml',
-    '.github/workflows/cut-release.yml',
     '.github/workflows/dependency-audit.yml',
     '.github/workflows/cache-cleanup.yml',
     '.github/workflows/offload.yml',
