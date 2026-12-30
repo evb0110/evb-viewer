@@ -1840,11 +1840,9 @@ fn untagged_and_very_long_tagged_pages_stay_fast_and_bounded(cx: &mut gpui::Test
     let untagged_elapsed = untagged_start.elapsed();
     assert!(untagged_json.contains("Line 0"));
 
-    cx.update(|_, cx| {
-        view.update(cx, |probe, cx| {
-            probe.layer = tagged.clone();
-            cx.notify();
-        });
+    view.update(cx, |probe, cx| {
+        probe.layer = tagged.clone();
+        cx.notify();
     });
     let tagged_start = Instant::now();
     let tagged_json = cx.update(|window, cx| {
@@ -3253,11 +3251,9 @@ fn screen_reader_set_text_selection_selects_passage_on_untagged_and_multi_page_p
     assert_eq!(layer.copy_text(), "sentence");
 
     // Re-render and verify the published AccessKit Document node echoes the selection back.
-    cx.update(|_, cx| {
-        view.update(cx, |probe, cx| {
-            probe.layer = layer.clone();
-            cx.notify();
-        });
+    view.update(cx, |probe, cx| {
+        probe.layer = layer.clone();
+        cx.notify();
     });
     cx.update(|window, cx| {
         window.refresh();
@@ -3367,11 +3363,9 @@ fn screen_reader_set_text_selection_selects_passage_on_tagged_pdf_and_djvu(
             ("word", 0, "again", [210., 700., 270., 720.]),
         ],
     ));
-    cx.update(|_, cx| {
-        view.update(cx, |probe, cx| {
-            probe.layer = djvu.clone();
-            cx.notify();
-        });
+    view.update(cx, |probe, cx| {
+        probe.layer = djvu.clone();
+        cx.notify();
     });
     cx.update(|window, cx| {
         window.refresh();

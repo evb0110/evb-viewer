@@ -600,11 +600,9 @@ mod tests {
             "hovered row should show its tooltip"
         );
 
-        cx.update(|_, cx| {
-            probe.update(cx, |this, cx| {
-                this.rows.remove(0);
-                cx.notify();
-            });
+        probe.update(&mut cx, |this, cx| {
+            this.rows.remove(0);
+            cx.notify();
         });
         assert_eq!(
             tooltip_quads_painted(&mut cx),
@@ -626,11 +624,9 @@ mod tests {
             "hovered tab should show its tooltip"
         );
 
-        cx.update(|_, cx| {
-            probe.update(cx, |this, cx| {
-                this.rows.remove(0);
-                cx.notify();
-            });
+        probe.update(&mut cx, |this, cx| {
+            this.rows.remove(0);
+            cx.notify();
         });
         assert_eq!(
             tooltip_quads_painted(&mut cx),
@@ -652,11 +648,9 @@ mod tests {
             "hovered element should show its tooltip"
         );
 
-        cx.update(|_, cx| {
-            probe.update(cx, |this, cx| {
-                this.rows[0] = "NewName.pdf";
-                cx.notify();
-            });
+        probe.update(&mut cx, |this, cx| {
+            this.rows[0] = "NewName.pdf";
+            cx.notify();
         });
         assert_eq!(
             tooltip_quads_painted(&mut cx),

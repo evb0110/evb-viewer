@@ -681,16 +681,14 @@ mod tests {
         use gpui::{Modifiers, MouseButton::Left, ScrollDelta, ScrollEvent};
         let (dir, view, cx) = super::super::tab::tests::editable_tab("thumb-slack", cx);
         let zoom_at_the_foot = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.zoom = super::super::Zoom::Manual(0.5);
-                    viewer.jump(3);
-                    let geometry = viewer.layout(viewer.viewport, viewer.scale_factor);
-                    let page = geometry.rows[0].rect;
-                    let at = (viewer.viewport.0 / 2., page.bottom() - 5.);
-                    viewer.zoom_to(super::super::Zoom::Manual(0.8), at);
-                    cx.notify();
-                })
+            view.update(cx, |viewer, cx| {
+                viewer.zoom = super::super::Zoom::Manual(0.5);
+                viewer.jump(3);
+                let geometry = viewer.layout(viewer.viewport, viewer.scale_factor);
+                let page = geometry.rows[0].rect;
+                let at = (viewer.viewport.0 / 2., page.bottom() - 5.);
+                viewer.zoom_to(super::super::Zoom::Manual(0.8), at);
+                cx.notify();
             });
             cx.run_until_parked();
             cx.read(|cx| {
@@ -714,21 +712,19 @@ mod tests {
         let at = |cx: &mut gpui::VisualTestContext| {
             cx.read(|cx| (view.read(cx).page, view.read(cx).scroll))
         };
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.pages = vec![
-                    PageBox {
-                        view_box: [0., 0., 800., 300.],
-                        rotation: 0,
-                        user_unit: 1.,
-                    };
-                    6
-                ];
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
-                viewer.continuous = false;
-                cx.notify();
-            })
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![
+                PageBox {
+                    view_box: [0., 0., 800., 300.],
+                    rotation: 0,
+                    user_unit: 1.,
+                };
+                6
+            ];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            viewer.continuous = false;
+            cx.notify();
         });
         cx.run_until_parked();
 

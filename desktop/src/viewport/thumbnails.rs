@@ -2729,18 +2729,16 @@ mod tests {
                 cx.run_until_parked();
             }
         };
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let doc = viewer.document.as_mut().unwrap();
-                let page = crate::layout::PageBox {
-                    view_box: [0.0, 0.0, 595.0, 842.0],
-                    rotation: 0,
-                    user_unit: 1.0,
-                };
-                doc.pages = vec![page; 6];
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            let page = crate::layout::PageBox {
+                view_box: [0.0, 0.0, 595.0, 842.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            doc.pages = vec![page; 6];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            cx.notify();
         });
         settle(cx);
         cx.update(|window, cx| {
@@ -3697,25 +3695,23 @@ mod tests {
                 .cache,
         );
         let bgra = vec![235; 128 * 166 * 4];
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let doc = viewer.document.as_mut().unwrap();
-                doc.preview_cache = Some(cache.clone());
-                for page in 1..=4 {
-                    let jpeg = cache.write_page_bgra(page, 128, 166, &bgra).unwrap();
-                    doc.preview_cached_pages.insert(page);
-                    if page <= 2 {
-                        doc.preview_cached_jpeg_bytes += jpeg.len();
-                        doc.preview_cached_jpegs.insert(page, jpeg);
-                    }
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.preview_cache = Some(cache.clone());
+            for page in 1..=4 {
+                let jpeg = cache.write_page_bgra(page, 128, 166, &bgra).unwrap();
+                doc.preview_cached_pages.insert(page);
+                if page <= 2 {
+                    doc.preview_cached_jpeg_bytes += jpeg.len();
+                    doc.preview_cached_jpegs.insert(page, jpeg);
                 }
-                for page in [2, 3] {
-                    doc.changed_pages
-                        .insert(page, (serde_json::Value::Null, u64::from(page)));
-                }
-                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(272.), px(1400.)));
-                viewer.prepare_rail(bounds, 1.0, cx);
-            });
+            }
+            for page in [2, 3] {
+                doc.changed_pages
+                    .insert(page, (serde_json::Value::Null, u64::from(page)));
+            }
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(272.), px(1400.)));
+            viewer.prepare_rail(bounds, 1.0, cx);
         });
         cx.run_until_parked();
         cx.update(|_, cx| {
@@ -3823,10 +3819,8 @@ mod tests {
             );
 
             // Select All and Escape from the keyboard, with the last page current.
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.sidebar_jump(10, cx);
-                });
+            view.update(cx, |viewer, cx| {
+                viewer.sidebar_jump(10, cx);
             });
             settle(cx);
             cx.update(|window, cx| {
@@ -4270,31 +4264,27 @@ mod tests {
         );
         let bgra = vec![220u8; 128 * 166 * 4];
         let mut held_lease = None;
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                let page = PageBox {
-                    view_box: [0.0, 0.0, 612.0, 792.0],
-                    rotation: 0,
-                    user_unit: 1.0,
-                };
-                let doc = viewer.document.as_mut().unwrap();
-                doc.pages = vec![page; 8];
-                doc.pages_generation = doc.pages_generation.wrapping_add(1);
-                doc.preview_cache = Some(cache.clone());
-                for p in 1..=6u32 {
-                    let _ = cache.write_page_bgra(p, 128, 166, &bgra).unwrap();
-                    doc.preview_cached_pages.insert(p);
-                }
-                let share = viewer.ledger.share();
-                held_lease = Some(viewer.ledger.reserve_required(share));
-            });
+        view.update(cx, |viewer, _| {
+            let page = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page; 8];
+            doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            doc.preview_cache = Some(cache.clone());
+            for p in 1..=6u32 {
+                let _ = cache.write_page_bgra(p, 128, 166, &bgra).unwrap();
+                doc.preview_cached_pages.insert(p);
+            }
+            let share = viewer.ledger.share();
+            held_lease = Some(viewer.ledger.reserve_required(share));
         });
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(272.), px(900.)));
         for _ in 0..20 {
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.prepare_rail(bounds, 1.0, cx);
-                });
+            view.update(cx, |viewer, cx| {
+                viewer.prepare_rail(bounds, 1.0, cx);
             });
             cx.run_until_parked();
         }
@@ -4303,13 +4293,11 @@ mod tests {
             0,
             "full ledger must not spawn disk preview decodes every frame"
         );
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                if let Some(lease) = held_lease.take() {
-                    viewer.ledger.release(lease);
-                }
-                viewer.prepare_rail(bounds, 1.0, cx);
-            });
+        view.update(cx, |viewer, cx| {
+            if let Some(lease) = held_lease.take() {
+                viewer.ledger.release(lease);
+            }
+            viewer.prepare_rail(bounds, 1.0, cx);
         });
         cx.run_until_parked();
         assert!(cache.disk_decode_count() > 0);

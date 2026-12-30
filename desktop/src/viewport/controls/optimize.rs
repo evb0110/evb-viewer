@@ -4276,10 +4276,8 @@ mod tests {
         assert!(!target.exists());
 
         // Chooser returns `target` while it is absent.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
         });
         // Controlled pause after choice: another writer creates `target` before promotion.
         // chance-ok: the clock of the file system goes in steps, and the file must be newer than the choice
@@ -4297,10 +4295,8 @@ mod tests {
 
         // Candidate stays available and retry to a free path succeeds.
         let retry = dir.join("retry.pdf");
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.optimize_write(retry.clone(), SystemTime::now(), source.clone(), cx);
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.optimize_write(retry.clone(), SystemTime::now(), source.clone(), cx);
         });
         cx.run_until_parked();
         assert_eq!(std::fs::read(&retry).unwrap(), candidate_bytes);
@@ -4320,10 +4316,8 @@ mod tests {
         std::fs::write(&target, approved_bytes).unwrap();
 
         // Chooser returns `target` while it holds `approved_bytes`.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
         });
         // Controlled pause after choice: another writer replaces `target`.
         // chance-ok: the clock of the file system goes in steps, and the file must be newer than the choice
@@ -4343,10 +4337,8 @@ mod tests {
 
         // Candidate stays available and retry to a free path succeeds.
         let retry = dir.join("retry.pdf");
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.optimize_write(retry.clone(), SystemTime::now(), source.clone(), cx);
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.optimize_write(retry.clone(), SystemTime::now(), source.clone(), cx);
         });
         cx.run_until_parked();
         assert_eq!(std::fs::read(&retry).unwrap(), candidate_bytes);
@@ -4362,10 +4354,8 @@ mod tests {
             ready_save_copy_tab("optimize-save-source-target", candidate_bytes, cx);
         let original = std::fs::read(&source).unwrap();
 
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.optimize_write(source.clone(), SystemTime::now(), source.clone(), cx);
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.optimize_write(source.clone(), SystemTime::now(), source.clone(), cx);
         });
         cx.run_until_parked();
 
@@ -4374,10 +4364,8 @@ mod tests {
         assert_ready_with_error(&view, cx);
 
         let retry = dir.join("retry.pdf");
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.optimize_write(retry.clone(), SystemTime::now(), source.clone(), cx);
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.optimize_write(retry.clone(), SystemTime::now(), source.clone(), cx);
         });
         cx.run_until_parked();
         assert_eq!(std::fs::read(&retry).unwrap(), candidate_bytes);
@@ -4400,10 +4388,8 @@ mod tests {
         let expected_mode = if default_mode == 0o600 { 0o640 } else { 0o600 };
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(expected_mode)).unwrap();
 
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
         });
         cx.run_until_parked();
 
@@ -4429,10 +4415,8 @@ mod tests {
         let target = ro_dir.join("copy.pdf");
         std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
 
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
         });
         cx.run_until_parked();
 
@@ -4442,10 +4426,8 @@ mod tests {
 
         std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         let retry = dir.join("retry.pdf");
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.optimize_write(retry.clone(), SystemTime::now(), source.clone(), cx);
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.optimize_write(retry.clone(), SystemTime::now(), source.clone(), cx);
         });
         cx.run_until_parked();
         assert_eq!(std::fs::read(&retry).unwrap(), candidate_bytes);
@@ -4475,11 +4457,9 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                let (_, dialog) = viewer.optimize_dialog().unwrap();
-                assert!(dialog.preview.as_ref().unwrap().content.shown().is_none());
-            });
+        view.update(cx, |viewer, _| {
+            let (_, dialog) = viewer.optimize_dialog().unwrap();
+            assert!(dialog.preview.as_ref().unwrap().content.shown().is_none());
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -4594,11 +4574,9 @@ mod tests {
                 "{width}x{height}: {dpi:?} lies outside {body:?}"
             );
             if height == 1080. {
-                cx.update(|_, cx| {
-                    view.update(cx, |viewer, _| {
-                        let (_, dialog) = viewer.optimize_dialog().unwrap();
-                        assert_eq!(dialog.body_scroll.offset().y, px(0.));
-                    });
+                view.update(cx, |viewer, _| {
+                    let (_, dialog) = viewer.optimize_dialog().unwrap();
+                    assert_eq!(dialog.body_scroll.offset().y, px(0.));
                 });
             }
             let _ = std::fs::remove_dir_all(dir);
@@ -4627,25 +4605,23 @@ mod tests {
         );
         assert_eq!(second.top(), first.bottom() - px(1.));
 
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let generation = viewer.shared().unwrap().read(cx).generation;
-                let source = viewer.shared().unwrap().read(cx).view_path();
-                let (_, dialog) = viewer.optimize_dialog().unwrap();
-                dialog.inspection.set_ready(
-                    source,
-                    Some(Inspection {
-                        file_bytes: 2_000_000,
-                        page_count: 4,
-                        ..Inspection::default()
-                    }),
-                );
-                dialog.state = State::Ready(
-                    test_candidate(copy.clone(), Choice::Preset(2), 4),
-                    generation,
-                );
-                dialog.preview = None;
-            });
+        view.update(cx, |viewer, cx| {
+            let generation = viewer.shared().unwrap().read(cx).generation;
+            let source = viewer.shared().unwrap().read(cx).view_path();
+            let (_, dialog) = viewer.optimize_dialog().unwrap();
+            dialog.inspection.set_ready(
+                source,
+                Some(Inspection {
+                    file_bytes: 2_000_000,
+                    page_count: 4,
+                    ..Inspection::default()
+                }),
+            );
+            dialog.state = State::Ready(
+                test_candidate(copy.clone(), Choice::Preset(2), 4),
+                generation,
+            );
+            dialog.preview = None;
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let header_closed = cx.debug_bounds("dialog-header").unwrap();
@@ -4654,10 +4630,8 @@ mod tests {
             px(tokens::OPTIMIZE_DIALOG_MAX_WIDTH - 2.0)
         );
 
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.optimize_toggle_preview(true, cx);
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.optimize_toggle_preview(true, cx);
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let header_open = cx.debug_bounds("dialog-header").unwrap();
@@ -4672,18 +4646,16 @@ mod tests {
         );
 
         // Switching preview status to Unavailable keeps the exact same stage height and dialog width.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                if let Some((_, dialog)) = viewer.optimize_dialog()
-                    && let Some(preview) = &mut dialog.preview
-                {
-                    preview.content.set_ready(
-                        (PathBuf::new(), PathBuf::new(), 1),
-                        PreviewContent::Unavailable,
-                    );
-                    cx.notify();
-                }
-            });
+        view.update(cx, |viewer, cx| {
+            if let Some((_, dialog)) = viewer.optimize_dialog()
+                && let Some(preview) = &mut dialog.preview
+            {
+                preview.content.set_ready(
+                    (PathBuf::new(), PathBuf::new(), 1),
+                    PreviewContent::Unavailable,
+                );
+                cx.notify();
+            }
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let stage_unavailable = cx.debug_bounds("optimize-preview-stage").unwrap();
@@ -4791,93 +4763,90 @@ mod tests {
         let dest = dir.join("optimized-copy.pdf");
         let stale_dest = dir.join("stale-copy.pdf");
 
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let expected_err = text(cx, "errors.export.writeFailed");
+        view.update(cx, |viewer, cx| {
+            let expected_err = text(cx, "errors.export.writeFailed");
 
-                // Explicit cancel stays silent and writes nothing.
-                viewer.optimize_dialog().unwrap().1.is_saving = true;
-                viewer.controls.set_picker(true);
-                viewer.finish_optimize_save_pick::<&str>(
-                    Ok(Ok(None)),
-                    SystemTime::now(),
-                    source.clone(),
-                    cx,
-                );
+            // Explicit cancel stays silent and writes nothing.
+            viewer.optimize_dialog().unwrap().1.is_saving = true;
+            viewer.controls.set_picker(true);
+            viewer.finish_optimize_save_pick::<&str>(
+                Ok(Ok(None)),
+                SystemTime::now(),
+                source.clone(),
+                cx,
+            );
+            let (_, dialog) = viewer.optimize_dialog().unwrap();
+            assert!(!dialog.is_saving);
+            assert_eq!(dialog.save_error, None);
+            assert!(matches!(dialog.state, State::Ready(_, _)));
+            assert!(!dest.exists());
+
+            // Portal error surfaces save_error and writes nothing.
+            viewer.optimize_dialog().unwrap().1.is_saving = true;
+            viewer.controls.set_picker(true);
+            viewer.finish_optimize_save_pick(
+                Ok(Err("portal error")),
+                SystemTime::now(),
+                source.clone(),
+                cx,
+            );
+            let (_, dialog) = viewer.optimize_dialog().unwrap();
+            assert!(!dialog.is_saving);
+            assert_eq!(dialog.save_error.as_deref(), Some(expected_err.as_str()));
+            assert!(matches!(dialog.state, State::Ready(_, _)));
+            assert!(!dest.exists());
+
+            // Dropped sender surfaces the same error and writes nothing.
+            {
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
-                assert!(!dialog.is_saving);
-                assert_eq!(dialog.save_error, None);
-                assert!(matches!(dialog.state, State::Ready(_, _)));
-                assert!(!dest.exists());
+                dialog.save_error = None;
+                dialog.is_saving = true;
+            }
+            viewer.controls.set_picker(true);
+            viewer.finish_optimize_save_pick::<&str>(
+                Err(futures::channel::oneshot::Canceled),
+                SystemTime::now(),
+                source.clone(),
+                cx,
+            );
+            let (_, dialog) = viewer.optimize_dialog().unwrap();
+            assert!(!dialog.is_saving);
+            assert_eq!(dialog.save_error.as_deref(), Some(expected_err.as_str()));
+            assert!(matches!(dialog.state, State::Ready(_, _)));
+            assert!(!dest.exists());
 
-                // Portal error surfaces save_error and writes nothing.
-                viewer.optimize_dialog().unwrap().1.is_saving = true;
-                viewer.controls.set_picker(true);
-                viewer.finish_optimize_save_pick(
-                    Ok(Err("portal error")),
-                    SystemTime::now(),
-                    source.clone(),
-                    cx,
-                );
-                let (_, dialog) = viewer.optimize_dialog().unwrap();
-                assert!(!dialog.is_saving);
-                assert_eq!(dialog.save_error.as_deref(), Some(expected_err.as_str()));
-                assert!(matches!(dialog.state, State::Ready(_, _)));
-                assert!(!dest.exists());
-
-                // Dropped sender surfaces the same error and writes nothing.
-                {
-                    let (_, dialog) = viewer.optimize_dialog().unwrap();
-                    dialog.save_error = None;
-                    dialog.is_saving = true;
-                }
-                viewer.controls.set_picker(true);
-                viewer.finish_optimize_save_pick::<&str>(
-                    Err(futures::channel::oneshot::Canceled),
-                    SystemTime::now(),
-                    source.clone(),
-                    cx,
-                );
-                let (_, dialog) = viewer.optimize_dialog().unwrap();
-                assert!(!dialog.is_saving);
-                assert_eq!(dialog.save_error.as_deref(), Some(expected_err.as_str()));
-                assert!(matches!(dialog.state, State::Ready(_, _)));
-                assert!(!dest.exists());
-
-                // Stale target control: a generation change refuses writing.
-                viewer.shared().unwrap().update(cx, |shared, _| {
-                    shared.generation += 1;
-                });
-                let next_generation = viewer.shared().unwrap().read(cx).generation;
-                viewer.optimize_dialog().unwrap().1.save_error = None;
-                viewer.optimize_dialog().unwrap().1.is_saving = true;
-                viewer.finish_optimize_save_pick::<&str>(
-                    Ok(Ok(Some(stale_dest.clone()))),
-                    SystemTime::now(),
-                    source.clone(),
-                    cx,
-                );
-                let (_, dialog) = viewer.optimize_dialog().unwrap();
-                assert!(!dialog.is_saving);
-                assert!(matches!(
-                    dialog.state,
-                    State::Notice("optimizePdf.notice.documentChangedTitle", _, _)
-                ));
-                assert!(!stale_dest.exists());
-
-                // Valid chosen path at the current generation writes the optimized copy.
-                let candidate = test_candidate(candidate_path.clone(), Choice::Preset(2), 3);
-                viewer.optimize_dialog().unwrap().1.state =
-                    State::Ready(candidate, next_generation);
-                viewer.optimize_dialog().unwrap().1.is_saving = true;
-                viewer.controls.set_picker(true);
-                viewer.finish_optimize_save_pick::<&str>(
-                    Ok(Ok(Some(dest.clone()))),
-                    SystemTime::now(),
-                    source.clone(),
-                    cx,
-                );
+            // Stale target control: a generation change refuses writing.
+            viewer.shared().unwrap().update(cx, |shared, _| {
+                shared.generation += 1;
             });
+            let next_generation = viewer.shared().unwrap().read(cx).generation;
+            viewer.optimize_dialog().unwrap().1.save_error = None;
+            viewer.optimize_dialog().unwrap().1.is_saving = true;
+            viewer.finish_optimize_save_pick::<&str>(
+                Ok(Ok(Some(stale_dest.clone()))),
+                SystemTime::now(),
+                source.clone(),
+                cx,
+            );
+            let (_, dialog) = viewer.optimize_dialog().unwrap();
+            assert!(!dialog.is_saving);
+            assert!(matches!(
+                dialog.state,
+                State::Notice("optimizePdf.notice.documentChangedTitle", _, _)
+            ));
+            assert!(!stale_dest.exists());
+
+            // Valid chosen path at the current generation writes the optimized copy.
+            let candidate = test_candidate(candidate_path.clone(), Choice::Preset(2), 3);
+            viewer.optimize_dialog().unwrap().1.state = State::Ready(candidate, next_generation);
+            viewer.optimize_dialog().unwrap().1.is_saving = true;
+            viewer.controls.set_picker(true);
+            viewer.finish_optimize_save_pick::<&str>(
+                Ok(Ok(Some(dest.clone()))),
+                SystemTime::now(),
+                source.clone(),
+                cx,
+            );
         });
         cx.run_until_parked();
         assert_eq!(
@@ -5071,10 +5040,8 @@ mod tests {
             "optimize-preview-image-after",
         ];
         let frames = crate::ui::kept::assert_stable_across_frames(cx, &selectors, |cx| {
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.optimize_step_preview_page(-1, cx);
-                });
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_step_preview_page(-1, cx);
             });
         });
         assert!(
@@ -5085,10 +5052,8 @@ mod tests {
             cx,
             &["optimize-preview-toolbar", "optimize-preview-stage"],
             |cx| {
-                cx.update(|_, cx| {
-                    view.update(cx, |viewer, cx| {
-                        viewer.optimize_step_preview_page(1, cx);
-                    });
+                view.update(cx, |viewer, cx| {
+                    viewer.optimize_step_preview_page(1, cx);
                 });
             },
         );

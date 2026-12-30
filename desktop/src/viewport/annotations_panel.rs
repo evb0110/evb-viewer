@@ -1579,17 +1579,15 @@ mod tests {
         assert!(footer.bottom() <= area.bottom() + px(1.0), "{footer:?}");
 
         // The open Number Pages form is whole, and scrolls with the panel.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let labels = crate::history::metadata::normalize(&[], viewer.pages().len() as u32);
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                edits.import_metadata(crate::history::metadata::Metadata {
-                    labels: Some(labels),
-                    ..Default::default()
-                });
-                viewer.commit_edits(edits, cx);
-                viewer.toggle_sidebar_numbering(cx);
-            })
+        view.update(cx, |viewer, cx| {
+            let labels = crate::history::metadata::normalize(&[], viewer.pages().len() as u32);
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.import_metadata(crate::history::metadata::Metadata {
+                labels: Some(labels),
+                ..Default::default()
+            });
+            viewer.commit_edits(edits, cx);
+            viewer.toggle_sidebar_numbering(cx);
         });
         cx.run_until_parked();
         let fields = cx.debug_bounds("sidebar-number-pages-body").unwrap();
@@ -1715,16 +1713,14 @@ mod tests {
             view.update(cx, |viewer, cx| viewer.place_image(png, cx));
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                for id in ["image-apply", "image-cancel", "image-rotate"] {
-                    assert!(
-                        viewer.edit_buttons.iter().any(|(key, _)| *key == id),
-                        "{id}"
-                    );
-                }
-                viewer.finish_image(false, cx);
-            });
+        view.update(cx, |viewer, cx| {
+            for id in ["image-apply", "image-cancel", "image-rotate"] {
+                assert!(
+                    viewer.edit_buttons.iter().any(|(key, _)| *key == id),
+                    "{id}"
+                );
+            }
+            viewer.finish_image(false, cx);
         });
 
         cx.update(|window, cx| {
@@ -1905,77 +1901,71 @@ mod tests {
         cx.run_until_parked();
 
         // Tool::Note has color controls in the inspector.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.arm(Tool::Note, cx);
-                let controls = viewer.style_controls(cx).expect("Note has tool defaults");
-                assert_eq!(controls.target, Target::Tool);
-                assert!(controls.has_color);
-                assert!(controls.steppers.is_empty());
-                viewer.editor.disarm();
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.arm(Tool::Note, cx);
+            let controls = viewer.style_controls(cx).expect("Note has tool defaults");
+            assert_eq!(controls.target, Target::Tool);
+            assert!(controls.has_color);
+            assert!(controls.steppers.is_empty());
+            viewer.editor.disarm();
         });
 
         // Create a rectangle, a text box, and a read-only annotation to test per-kind inspector controls.
-        let (rect_id, text_id, ro_id) = cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let mut edits = viewer.edit_snapshot().unwrap().1;
-                let rect_id = edits
-                    .create(
-                        Kind::Shape,
-                        0,
-                        json!({
-                            "tool": "rectangle",
-                            "rect": { "left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2 },
-                            "strokeColor": "#ef4444",
-                            "strokeWidth": 2.0,
-                            "opacity": 1.0,
-                            "fill": null,
-                        }),
-                    )
-                    .unwrap();
-                let text_id = edits
-                    .create(
-                        Kind::TextBox,
-                        0,
-                        json!({
-                            "rect": { "left": 0.4, "top": 0.1, "width": 0.25, "height": 0.1 },
-                            "text": "hello",
-                            "color": "#111827",
-                            "fontSize": 14.0,
-                            "rotation": 0.0,
-                        }),
-                    )
-                    .unwrap();
-                let ro_id = edits
-                    .create(
-                        Kind::TextBox,
-                        0,
-                        json!({
-                            "rect": { "left": 0.4, "top": 0.3, "width": 0.25, "height": 0.1 },
-                            "text": "locked",
-                            "color": "#111827",
-                            "fontSize": 14.0,
-                            "readOnly": true,
-                        }),
-                    )
-                    .unwrap();
-                viewer.commit_edits(edits, cx);
-                (rect_id, text_id, ro_id)
-            })
+        let (rect_id, text_id, ro_id) = view.update(cx, |viewer, cx| {
+            let mut edits = viewer.edit_snapshot().unwrap().1;
+            let rect_id = edits
+                .create(
+                    Kind::Shape,
+                    0,
+                    json!({
+                        "tool": "rectangle",
+                        "rect": { "left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2 },
+                        "strokeColor": "#ef4444",
+                        "strokeWidth": 2.0,
+                        "opacity": 1.0,
+                        "fill": null,
+                    }),
+                )
+                .unwrap();
+            let text_id = edits
+                .create(
+                    Kind::TextBox,
+                    0,
+                    json!({
+                        "rect": { "left": 0.4, "top": 0.1, "width": 0.25, "height": 0.1 },
+                        "text": "hello",
+                        "color": "#111827",
+                        "fontSize": 14.0,
+                        "rotation": 0.0,
+                    }),
+                )
+                .unwrap();
+            let ro_id = edits
+                .create(
+                    Kind::TextBox,
+                    0,
+                    json!({
+                        "rect": { "left": 0.4, "top": 0.3, "width": 0.25, "height": 0.1 },
+                        "text": "locked",
+                        "color": "#111827",
+                        "fontSize": 14.0,
+                        "readOnly": true,
+                    }),
+                )
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+            (rect_id, text_id, ro_id)
         });
 
         // Selected rectangle: color, stroke, opacity, fill.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.editor.select(Some(rect_id.clone()));
-                let controls = viewer.style_controls(cx).expect("rectangle controls");
-                assert_eq!(controls.target, Target::Selected);
-                assert!(!controls.read_only);
-                assert!(controls.has_color);
-                assert_eq!(controls.steppers.len(), 2);
-                assert!(controls.fill.is_some());
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.editor.select(Some(rect_id.clone()));
+            let controls = viewer.style_controls(cx).expect("rectangle controls");
+            assert_eq!(controls.target, Target::Selected);
+            assert!(!controls.read_only);
+            assert!(controls.has_color);
+            assert_eq!(controls.steppers.len(), 2);
+            assert!(controls.fill.is_some());
         });
 
         // Custom color picker Escape restores old color; committing creates one undo step.
@@ -2006,30 +1996,26 @@ mod tests {
         cx.simulate_input("#123456");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let edits = viewer.edit_snapshot().unwrap().1;
-                assert_eq!(
-                    edits.get(&rect_id).unwrap().fields["strokeColor"],
-                    "#123456"
-                );
-                // One undo step restores #ef4444 immediately.
-                viewer.history(false, cx);
-                let after_undo = viewer.edit_snapshot().unwrap().1;
-                assert_eq!(
-                    after_undo.get(&rect_id).unwrap().fields["strokeColor"],
-                    "#ef4444",
-                    "committed colour edit must be exactly one undo step"
-                );
-            });
+        view.update(cx, |viewer, cx| {
+            let edits = viewer.edit_snapshot().unwrap().1;
+            assert_eq!(
+                edits.get(&rect_id).unwrap().fields["strokeColor"],
+                "#123456"
+            );
+            // One undo step restores #ef4444 immediately.
+            viewer.history(false, cx);
+            let after_undo = viewer.edit_snapshot().unwrap().1;
+            assert_eq!(
+                after_undo.get(&rect_id).unwrap().fields["strokeColor"],
+                "#ef4444",
+                "committed colour edit must be exactly one undo step"
+            );
         });
 
         // Selected TextBox shows text size + resize hint + rotation.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.editor.select(Some(text_id.clone()));
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.editor.select(Some(text_id.clone()));
+            cx.notify();
         });
         cx.run_until_parked();
         assert!(
@@ -2038,11 +2024,9 @@ mod tests {
         );
 
         // Selected readOnly entity shows readOnlyBorderStyle notice and no edit controls.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.editor.select(Some(ro_id.clone()));
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.editor.select(Some(ro_id.clone()));
+            cx.notify();
         });
         cx.run_until_parked();
         assert!(
@@ -2051,11 +2035,9 @@ mod tests {
         );
 
         // Numeric StyleEntry Escape restores original width; Enter commits as one undo step.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.editor.select(Some(rect_id.clone()));
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.editor.select(Some(rect_id.clone()));
+            cx.notify();
         });
         focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("9");
@@ -2073,18 +2055,16 @@ mod tests {
         cx.simulate_input("7.5");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let edits = viewer.edit_snapshot().unwrap().1;
-                assert_eq!(edits.get(&rect_id).unwrap().fields["strokeWidth"], 7.5);
-                viewer.history(false, cx);
-                let after_undo = viewer.edit_snapshot().unwrap().1;
-                assert_eq!(
-                    after_undo.get(&rect_id).unwrap().fields["strokeWidth"],
-                    2.0,
-                    "committed numeric style edit must be one undo step"
-                );
-            });
+        view.update(cx, |viewer, cx| {
+            let edits = viewer.edit_snapshot().unwrap().1;
+            assert_eq!(edits.get(&rect_id).unwrap().fields["strokeWidth"], 7.5);
+            viewer.history(false, cx);
+            let after_undo = viewer.edit_snapshot().unwrap().1;
+            assert_eq!(
+                after_undo.get(&rect_id).unwrap().fields["strokeWidth"],
+                2.0,
+                "committed numeric style edit must be one undo step"
+            );
         });
 
         // Tool slider Escape during live preview restores persisted Settings value.
@@ -2235,15 +2215,13 @@ mod tests {
             )
         });
         let board = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
-        cx.update(|_, cx| {
-            a.update(cx, |viewer, cx| {
-                let mut edits = PilotEdit::new(board.clone(), None);
-                edits.import(Vec::new(), "rev-1").unwrap();
-                let shared = crate::workspace::document::prepared(board.clone(), None, edits, cx);
-                viewer.set_owner(shared);
-                viewer.add_whiteboard_page(cx);
-                viewer.add_whiteboard_page(cx); // immediate second press is a no-op
-            });
+        a.update(cx, |viewer, cx| {
+            let mut edits = PilotEdit::new(board.clone(), None);
+            edits.import(Vec::new(), "rev-1").unwrap();
+            let shared = crate::workspace::document::prepared(board.clone(), None, edits, cx);
+            viewer.set_owner(shared);
+            viewer.add_whiteboard_page(cx);
+            viewer.add_whiteboard_page(cx); // immediate second press is a no-op
         });
         cx.run_until_parked();
         let ops = logged(&log, "tab-a", "page-operation");
@@ -2251,13 +2229,11 @@ mod tests {
         assert_eq!(ops[0]["operation"], "insert");
         assert_eq!(ops[0]["after"], 4);
         assert_eq!(ops[0]["whiteboard"], true);
-        cx.update(|_, cx| {
-            a.update(cx, |viewer, cx| {
-                viewer.document.as_mut().unwrap().grant =
-                    crate::application::grant::Grant::acquire(board).unwrap();
-                viewer.set_owner(ordinary);
-                assert!(!viewer.is_whiteboard(cx));
-            });
+        a.update(cx, |viewer, cx| {
+            viewer.document.as_mut().unwrap().grant =
+                crate::application::grant::Grant::acquire(board).unwrap();
+            viewer.set_owner(ordinary);
+            assert!(!viewer.is_whiteboard(cx));
         });
         let _ = fs::remove_dir_all(dir);
     }
@@ -2557,11 +2533,9 @@ mod tests {
         });
 
         // 2. Type strokeWidth 6.5 on rect_a, then click directly on rect_b -> commits ONLY to rect_a!
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.editor.select(Some(rect_a.clone()));
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.editor.select(Some(rect_a.clone()));
+            cx.notify();
         });
         focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("6.5");
@@ -2583,11 +2557,9 @@ mod tests {
 
         // 3. Type fontSize 22 on selected label, then switch directly to another entry or blur -> commits 22.
         //    Escape still cancels, and invalid text on blur closes without changing the value.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.editor.select(Some(label_id.clone()));
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.editor.select(Some(label_id.clone()));
+            cx.notify();
         });
         focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("22");
@@ -2600,11 +2572,9 @@ mod tests {
         });
 
         // Escape still cancels.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.editor.select(Some(label_id.clone()));
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.editor.select(Some(label_id.clone()));
+            cx.notify();
         });
         focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("40");
@@ -2616,11 +2586,9 @@ mod tests {
         });
 
         // Invalid text on blur closes cleanly without corrupting the value.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.editor.select(Some(label_id.clone()));
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.editor.select(Some(label_id.clone()));
+            cx.notify();
         });
         focus_style_number_input("panel-selected-width-input", cx);
         cx.simulate_input("not-a-number");
@@ -2672,11 +2640,9 @@ mod tests {
         });
         cx.run_until_parked();
         let type_width = |text: &str, cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.editor.select(Some(rect.clone()));
-                    cx.notify();
-                });
+            view.update(cx, |viewer, cx| {
+                viewer.editor.select(Some(rect.clone()));
+                cx.notify();
             });
             focus_style_number_input("panel-selected-width-input", cx);
             cx.simulate_input(text);
@@ -2838,28 +2804,26 @@ mod tests {
 
         // The single "…" menu validates cleanly, lists modes + copy/save annotations,
         // omits Add page on a regular PDF, holds open state, and toggles closed on second click.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let entries = viewer.annotations_more_entries(cx);
-                assert_eq!(crate::ui::menu::validate_section_icons(&entries), Ok(()));
-                let labels: Vec<String> = entries
-                    .iter()
-                    .filter_map(|e| match e {
-                        crate::ui::MenuEntry::Item(item) => Some(item.label.to_string()),
-                        _ => None,
-                    })
-                    .collect();
-                assert_eq!(
-                    labels,
-                    vec![
-                        "Keep tool on",
-                        "Pen tablet mode",
-                        "Copy all annotations",
-                        "Save annotations as Text…",
-                        "Save annotations as Word…",
-                    ]
-                );
-            });
+        view.update(cx, |viewer, cx| {
+            let entries = viewer.annotations_more_entries(cx);
+            assert_eq!(crate::ui::menu::validate_section_icons(&entries), Ok(()));
+            let labels: Vec<String> = entries
+                .iter()
+                .filter_map(|e| match e {
+                    crate::ui::MenuEntry::Item(item) => Some(item.label.to_string()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                labels,
+                vec![
+                    "Keep tool on",
+                    "Pen tablet mode",
+                    "Copy all annotations",
+                    "Save annotations as Text…",
+                    "Save annotations as Word…",
+                ]
+            );
         });
 
         let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {

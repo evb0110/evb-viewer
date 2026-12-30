@@ -1867,26 +1867,24 @@ mod tests {
     ) {
         use gpui::MouseButton;
         let (dir, view, cx) = editable_tab("note-switch-save", cx);
-        let (id_a, id_b) = cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let page = viewer.document.as_ref().unwrap().pages[0];
-                let mut a = NoteDraft::sticky(0, page, [100., 680.], "#f59e0b").unwrap();
-                a.text = "Alpha".into();
-                let mut b = NoteDraft::sticky(0, page, [480., 680.], "#3b82f6").unwrap();
-                b.text = "Beta".into();
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                edits.accept_sticky(a).unwrap();
-                edits.accept_sticky(b).unwrap();
-                let notes: Vec<String> = edits
-                    .live()
-                    .filter(|e| e.kind == Kind::Note)
-                    .map(|e| e.identity.id.clone())
-                    .collect();
-                viewer.commit_edits(edits, cx);
-                viewer.hand = true;
-                viewer.editor.tool = None;
-                (notes[0].clone(), notes[1].clone())
-            })
+        let (id_a, id_b) = view.update(cx, |viewer, cx| {
+            let page = viewer.document.as_ref().unwrap().pages[0];
+            let mut a = NoteDraft::sticky(0, page, [100., 680.], "#f59e0b").unwrap();
+            a.text = "Alpha".into();
+            let mut b = NoteDraft::sticky(0, page, [480., 680.], "#3b82f6").unwrap();
+            b.text = "Beta".into();
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.accept_sticky(a).unwrap();
+            edits.accept_sticky(b).unwrap();
+            let notes: Vec<String> = edits
+                .live()
+                .filter(|e| e.kind == Kind::Note)
+                .map(|e| e.identity.id.clone())
+                .collect();
+            viewer.commit_edits(edits, cx);
+            viewer.hand = true;
+            viewer.editor.tool = None;
+            (notes[0].clone(), notes[1].clone())
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -2787,11 +2785,9 @@ mod tests {
         };
 
         // 1. Two consecutive colour changes on an open note produce two separate Undo steps.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                assert!(viewer.pick_color("#22c55e", cx));
-                assert!(viewer.pick_color("#3b82f6", cx));
-            });
+        view.update(cx, |viewer, cx| {
+            assert!(viewer.pick_color("#22c55e", cx));
+            assert!(viewer.pick_color("#3b82f6", cx));
         });
         cx.run_until_parked();
         assert_eq!(
@@ -2860,19 +2856,17 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                assert!(
-                    viewer.editor.active().unwrap().session_undo_key.is_some(),
-                    "Save on open note should establish a text session_undo_key"
-                );
-                assert!(viewer.pick_color("#3b82f6", cx));
-                assert_eq!(
-                    viewer.editor.active().unwrap().session_undo_key,
-                    None,
-                    "recolouring must break the text session_undo_key"
-                );
-            });
+        view.update(cx, |viewer, cx| {
+            assert!(
+                viewer.editor.active().unwrap().session_undo_key.is_some(),
+                "Save on open note should establish a text session_undo_key"
+            );
+            assert!(viewer.pick_color("#3b82f6", cx));
+            assert_eq!(
+                viewer.editor.active().unwrap().session_undo_key,
+                None,
+                "recolouring must break the text session_undo_key"
+            );
         });
         cx.run_until_parked();
         assert_eq!(

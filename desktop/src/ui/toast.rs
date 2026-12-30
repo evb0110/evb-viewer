@@ -1759,16 +1759,14 @@ mod tests {
     fn a_toast_speaks_its_text_without_its_buttons(cx: &mut TestAppContext) {
         let (toasts, cx) = setup(cx);
         cx.simulate_accessibility_activation();
-        cx.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                host.push(
-                    ToastItem::new("fail", ToastTone::Error, "Open failed")
-                        .description("The file is damaged")
-                        .details("detail line")
-                        .action(ToastAction::new("retry", "Try again", |_, _| {})),
-                    cx,
-                );
-            });
+        toasts.update(cx, |host, cx| {
+            host.push(
+                ToastItem::new("fail", ToastTone::Error, "Open failed")
+                    .description("The file is damaged")
+                    .details("detail line")
+                    .action(ToastAction::new("retry", "Try again", |_, _| {})),
+                cx,
+            );
         });
         draw(cx);
         let nodes = cx.update(|window, _| crate::ui::a11y_nodes(window));
@@ -1817,11 +1815,9 @@ mod tests {
             cx.update(|window, cx| toasts.update(cx, |host, cx| host.focus(window, cx)))
         };
         assert!(!focus(cx), "nothing to go to");
-        cx.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                host.push(ToastItem::new("one", ToastTone::Info, "One"), cx);
-                host.push(ToastItem::new("two", ToastTone::Info, "Two"), cx);
-            });
+        toasts.update(cx, |host, cx| {
+            host.push(ToastItem::new("one", ToastTone::Info, "One"), cx);
+            host.push(ToastItem::new("two", ToastTone::Info, "Two"), cx);
         });
         draw(cx);
         assert!(focus(cx));
@@ -1843,27 +1839,25 @@ mod tests {
         let expired = Rc::new(Cell::new(0usize));
         let expired_clone = expired.clone();
 
-        visual.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                host.push(
-                    ToastItem::new("info", ToastTone::Info, "Saved")
-                        .lifetime(ToastLifetime::Default)
-                        .on_expire(move |_| expired_clone.set(expired_clone.get() + 1)),
-                    cx,
-                );
-                host.push(
-                    ToastItem::new("fail", ToastTone::Error, "Open failed")
-                        .details("detail line")
-                        .copy_text("Open failed\ndetail line")
-                        .lifetime(ToastLifetime::Failure),
-                    cx,
-                );
-                host.push(
-                    ToastItem::new("recovery", ToastTone::Error, "Recovery failed")
-                        .lifetime(ToastLifetime::Persistent),
-                    cx,
-                );
-            });
+        toasts.update(visual, |host, cx| {
+            host.push(
+                ToastItem::new("info", ToastTone::Info, "Saved")
+                    .lifetime(ToastLifetime::Default)
+                    .on_expire(move |_| expired_clone.set(expired_clone.get() + 1)),
+                cx,
+            );
+            host.push(
+                ToastItem::new("fail", ToastTone::Error, "Open failed")
+                    .details("detail line")
+                    .copy_text("Open failed\ndetail line")
+                    .lifetime(ToastLifetime::Failure),
+                cx,
+            );
+            host.push(
+                ToastItem::new("recovery", ToastTone::Error, "Recovery failed")
+                    .lifetime(ToastLifetime::Persistent),
+                cx,
+            );
         });
 
         // Hovering pauses all countdowns.
@@ -1932,10 +1926,8 @@ mod tests {
     fn a_countdown_bar_shrinks_with_every_frame_and_rests_while_paused(cx: &mut TestAppContext) {
         const FRAME: Duration = Duration::from_millis(16);
         let (toasts, visual) = setup(cx);
-        visual.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                host.push(ToastItem::new("info", ToastTone::Info, "Saved"), cx);
-            });
+        toasts.update(visual, |host, cx| {
+            host.push(ToastItem::new("info", ToastTone::Info, "Saved"), cx);
         });
         visual.run_until_parked();
         // Frames asked for, and the width of the bar once they are drawn.
@@ -1979,22 +1971,20 @@ mod tests {
     fn queued_failures_fit_the_window_and_fill_a_dismissed_slot(cx: &mut TestAppContext) {
         let (toasts, visual) = setup(cx);
         visual.simulate_resize(gpui::size(px(1280.), px(800.)));
-        visual.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                for index in 0..5 {
-                    host.push(
-                        ToastItem::new(index.to_string(), ToastTone::Error, "Failed to open file")
-                            .description(
-                                "Damaged.pdf: The file is damaged or is not a supported document.",
-                            )
-                            .details("Invalid PDF")
-                            .copy_text("Invalid PDF")
-                            .action(ToastAction::new("retry", "Retry", |_, _| {}).primary())
-                            .lifetime(ToastLifetime::QueuedFailure),
-                        cx,
-                    );
-                }
-            });
+        toasts.update(visual, |host, cx| {
+            for index in 0..5 {
+                host.push(
+                    ToastItem::new(index.to_string(), ToastTone::Error, "Failed to open file")
+                        .description(
+                            "Damaged.pdf: The file is damaged or is not a supported document.",
+                        )
+                        .details("Invalid PDF")
+                        .copy_text("Invalid PDF")
+                        .action(ToastAction::new("retry", "Retry", |_, _| {}).primary())
+                        .lifetime(ToastLifetime::QueuedFailure),
+                    cx,
+                );
+            }
         });
         visual.run_until_parked();
         for id in ["toast-0", "toast-1", "toast-2", "toast-3"] {
@@ -2014,14 +2004,12 @@ mod tests {
         assert!(next.origin.y >= px(0.) && next.bottom() <= px(800.));
 
         visual.simulate_resize(gpui::size(px(1280.), px(1100.)));
-        visual.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                host.push(
-                    ToastItem::new("5", ToastTone::Error, "Failed to open file")
-                        .lifetime(ToastLifetime::QueuedFailure),
-                    cx,
-                );
-            });
+        toasts.update(visual, |host, cx| {
+            host.push(
+                ToastItem::new("5", ToastTone::Error, "Failed to open file")
+                    .lifetime(ToastLifetime::QueuedFailure),
+                cx,
+            );
         });
         visual.run_until_parked();
         for id in ["toast-1", "toast-2", "toast-3", "toast-4", "toast-5"] {
@@ -2034,17 +2022,15 @@ mod tests {
     fn queued_failures_keep_their_full_lifetime_until_shown(cx: &mut TestAppContext) {
         let (toasts, visual) = setup(cx);
         visual.simulate_resize(gpui::size(px(1280.), px(1100.)));
-        visual.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                for index in 0..20 {
-                    host.push(
-                        ToastItem::new(index.to_string(), ToastTone::Error, "Open failed")
-                            .lifetime(ToastLifetime::QueuedFailure),
-                        cx,
-                    );
-                }
-                assert_eq!(host.dismissible_count(), 20);
-            });
+        toasts.update(visual, |host, cx| {
+            for index in 0..20 {
+                host.push(
+                    ToastItem::new(index.to_string(), ToastTone::Error, "Open failed")
+                        .lifetime(ToastLifetime::QueuedFailure),
+                    cx,
+                );
+            }
+            assert_eq!(host.dismissible_count(), 20);
         });
         visual.run_until_parked();
         visual.background_executor.advance_clock(FAILURE_LIFETIME);
@@ -2067,29 +2053,27 @@ mod tests {
         let d1 = dismissed.clone();
         let d2 = dismissed.clone();
 
-        visual.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                host.push(
-                    ToastItem::new("fail", ToastTone::Error, "Render failed")
-                        .details("corrupt stream")
-                        .copy_text("Render failed\ncorrupt stream")
-                        .lifetime(ToastLifetime::Failure)
-                        .on_dismiss(move |_, _| d1.set(d1.get() + 1)),
-                    cx,
-                );
-                host.push(
-                    ToastItem::new("kept", ToastTone::Warning, "Original kept")
-                        .lifetime(ToastLifetime::Persistent)
-                        .on_dismiss(move |_, _| d2.set(d2.get() + 1)),
-                    cx,
-                );
-                host.push(
-                    ToastItem::new("progress", ToastTone::Info, "Running OCR")
-                        .lifetime(ToastLifetime::Persistent)
-                        .dismissible(false),
-                    cx,
-                );
-            });
+        toasts.update(visual, |host, cx| {
+            host.push(
+                ToastItem::new("fail", ToastTone::Error, "Render failed")
+                    .details("corrupt stream")
+                    .copy_text("Render failed\ncorrupt stream")
+                    .lifetime(ToastLifetime::Failure)
+                    .on_dismiss(move |_, _| d1.set(d1.get() + 1)),
+                cx,
+            );
+            host.push(
+                ToastItem::new("kept", ToastTone::Warning, "Original kept")
+                    .lifetime(ToastLifetime::Persistent)
+                    .on_dismiss(move |_, _| d2.set(d2.get() + 1)),
+                cx,
+            );
+            host.push(
+                ToastItem::new("progress", ToastTone::Info, "Running OCR")
+                    .lifetime(ToastLifetime::Persistent)
+                    .dismissible(false),
+                cx,
+            );
         });
 
         // Copy details writes clipboard and keeps remaining duration.
@@ -2123,17 +2107,14 @@ mod tests {
     ) {
         let (toasts, visual) = setup(cx);
         let show = |revision, visual: &mut VisualTestContext| {
-            visual.update(|_, cx| {
-                toasts.update(cx, |host, cx| {
-                    host.sync_group(
-                        "viewer",
-                        vec![
-                            ToastItem::new("success", ToastTone::Success, "Copied")
-                                .revision(revision),
-                        ],
-                        cx,
-                    );
-                })
+            toasts.update(visual, |host, cx| {
+                host.sync_group(
+                    "viewer",
+                    vec![
+                        ToastItem::new("success", ToastTone::Success, "Copied").revision(revision),
+                    ],
+                    cx,
+                );
             });
             visual.run_until_parked();
         };
@@ -2172,14 +2153,12 @@ mod tests {
     fn sync_group_deduplicates_retires_dismissed_and_reopens_on_change(cx: &mut TestAppContext) {
         let (toasts, visual) = setup(cx);
 
-        visual.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                host.sync_group(
-                    "viewer",
-                    vec![ToastItem::new("g08", ToastTone::Error, "Page 1 failed")],
-                    cx,
-                );
-            });
+        toasts.update(visual, |host, cx| {
+            host.sync_group(
+                "viewer",
+                vec![ToastItem::new("g08", ToastTone::Error, "Page 1 failed")],
+                cx,
+            );
         });
         visual.read(|cx| assert_eq!(toasts.read(cx).ids(), vec![SharedString::from("g08")]));
 
@@ -2187,26 +2166,22 @@ mod tests {
         visual.update(|window, cx| {
             toasts.update(cx, |host, cx| host.dismiss("g08", window, cx));
         });
-        visual.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                host.sync_group(
-                    "viewer",
-                    vec![ToastItem::new("g08", ToastTone::Error, "Page 1 failed")],
-                    cx,
-                );
-            });
+        toasts.update(visual, |host, cx| {
+            host.sync_group(
+                "viewer",
+                vec![ToastItem::new("g08", ToastTone::Error, "Page 1 failed")],
+                cx,
+            );
         });
         visual.read(|cx| assert!(!toasts.read(cx).contains("g08")));
 
         // A changed message reopens the toast.
-        visual.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                host.sync_group(
-                    "viewer",
-                    vec![ToastItem::new("g08", ToastTone::Error, "Page 2 failed")],
-                    cx,
-                );
-            });
+        toasts.update(visual, |host, cx| {
+            host.sync_group(
+                "viewer",
+                vec![ToastItem::new("g08", ToastTone::Error, "Page 2 failed")],
+                cx,
+            );
         });
         visual.read(|cx| assert!(toasts.read(cx).contains("g08")));
     }
@@ -2216,24 +2191,20 @@ mod tests {
         let (toasts, visual) = setup(cx);
         let retried = Rc::new(Cell::new(false));
         let r = retried.clone();
-        visual.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                host.push(
-                    ToastItem::new("open", ToastTone::Error, "Could not open file")
-                        .description("Permission denied")
-                        .details("/synthetic/test.pdf\nPermission denied")
-                        .copy_text("Could not open file\n/synthetic/test.pdf\nPermission denied")
-                        .action(
-                            ToastAction::new("retry", "Retry", move |_, _| r.set(true)).primary(),
-                        ),
-                    cx,
-                );
-                host.push(
-                    ToastItem::new("kept", ToastTone::Warning, "Original file kept")
-                        .lifetime(ToastLifetime::Persistent),
-                    cx,
-                );
-            });
+        toasts.update(visual, |host, cx| {
+            host.push(
+                ToastItem::new("open", ToastTone::Error, "Could not open file")
+                    .description("Permission denied")
+                    .details("/synthetic/test.pdf\nPermission denied")
+                    .copy_text("Could not open file\n/synthetic/test.pdf\nPermission denied")
+                    .action(ToastAction::new("retry", "Retry", move |_, _| r.set(true)).primary()),
+                cx,
+            );
+            host.push(
+                ToastItem::new("kept", ToastTone::Warning, "Original file kept")
+                    .lifetime(ToastLifetime::Persistent),
+                cx,
+            );
         });
         visual.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -2295,13 +2266,11 @@ mod tests {
     fn a_failure_in_a_background_tab_waits_until_it_is_seen(cx: &mut TestAppContext) {
         let (toasts, visual) = setup(cx);
         let sync = |visible: bool, visual: &mut gpui::VisualTestContext| {
-            visual.update(|_, cx| {
-                toasts.update(cx, |host, cx| {
-                    let item = ToastItem::new("export-tabA", ToastTone::Error, "Export failed")
-                        .lifetime(ToastLifetime::Failure)
-                        .visible(visible);
-                    host.sync_group("viewer", vec![item], cx);
-                });
+            toasts.update(visual, |host, cx| {
+                let item = ToastItem::new("export-tabA", ToastTone::Error, "Export failed")
+                    .lifetime(ToastLifetime::Failure)
+                    .visible(visible);
+                host.sync_group("viewer", vec![item], cx);
             });
         };
         sync(false, visual);
@@ -2343,10 +2312,8 @@ mod tests {
         };
 
         // Tab A is active with an 8 s saved-file toast.
-        visual.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                host.sync_group("viewer", vec![make(true, 1)], cx);
-            });
+        toasts.update(visual, |host, cx| {
+            host.sync_group("viewer", vec![make(true, 1)], cx);
         });
         visual
             .background_executor
@@ -2359,10 +2326,8 @@ mod tests {
         );
 
         // Switch to Tab B: Tab A's toast becomes hidden while staying in the group.
-        visual.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                host.sync_group("viewer", vec![make(false, 1)], cx);
-            });
+        toasts.update(visual, |host, cx| {
+            host.sync_group("viewer", vec![make(false, 1)], cx);
         });
         visual.read(|cx| {
             assert!(toasts.read(cx).visible_ids().is_empty());
@@ -2374,10 +2339,8 @@ mod tests {
             .background_executor
             .advance_clock(Duration::from_secs(2));
         visual.run_until_parked();
-        visual.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                host.sync_group("viewer", vec![make(true, 1)], cx);
-            });
+        toasts.update(visual, |host, cx| {
+            host.sync_group("viewer", vec![make(true, 1)], cx);
         });
         let after_return = visual.read(|cx| toasts.read(cx).remaining("export-tabA").unwrap());
         assert!(
@@ -2392,19 +2355,15 @@ mod tests {
         visual.run_until_parked();
         assert_eq!(expired.get(), 1);
         for visible in [false, true] {
-            visual.update(|_, cx| {
-                toasts.update(cx, |host, cx| {
-                    host.sync_group("viewer", vec![make(visible, 1)], cx);
-                });
+            toasts.update(visual, |host, cx| {
+                host.sync_group("viewer", vec![make(visible, 1)], cx);
             });
         }
         visual.read(|cx| assert!(!toasts.read(cx).contains("export-tabA")));
 
         // A NEW outcome (revision 2) with the exact same wording DOES show.
-        visual.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                host.sync_group("viewer", vec![make(true, 2)], cx);
-            });
+        toasts.update(visual, |host, cx| {
+            host.sync_group("viewer", vec![make(true, 2)], cx);
         });
         visual.read(|cx| assert!(toasts.read(cx).contains("export-tabA")));
     }
@@ -2414,19 +2373,17 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (toasts, visual) = setup(cx);
-        visual.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                host.sync_group(
-                    "viewer",
-                    vec![
-                        ToastItem::new("active", ToastTone::Success, "DOCX saved")
-                            .lifetime(ToastLifetime::SavedFile),
-                        ToastItem::new("dismissed", ToastTone::Warning, "Notice")
-                            .lifetime(ToastLifetime::Persistent),
-                    ],
-                    cx,
-                );
-            });
+        toasts.update(visual, |host, cx| {
+            host.sync_group(
+                "viewer",
+                vec![
+                    ToastItem::new("active", ToastTone::Success, "DOCX saved")
+                        .lifetime(ToastLifetime::SavedFile),
+                    ToastItem::new("dismissed", ToastTone::Warning, "Notice")
+                        .lifetime(ToastLifetime::Persistent),
+                ],
+                cx,
+            );
         });
         visual
             .background_executor
@@ -2488,10 +2445,8 @@ mod tests {
                     .revision(revision),
             ]
         };
-        visual.update(|_, cx| {
-            toasts.update(cx, |host, cx| {
-                host.sync_group("viewer", items("Copied", 1), cx)
-            })
+        toasts.update(visual, |host, cx| {
+            host.sync_group("viewer", items("Copied", 1), cx)
         });
         visual
             .background_executor
@@ -2528,20 +2483,18 @@ mod tests {
         let (source, visual) = setup(cx);
         let dest = visual.update(|_, cx| ToastHost::new(test_labels(), cx));
 
-        visual.update(|_, cx| {
-            source.update(cx, |host, cx| {
-                host.sync_group(
-                    "viewer",
-                    vec![
-                        ToastItem::new("ocr-1", ToastTone::Success, "OCR complete")
-                            .lifetime(ToastLifetime::Default)
-                            .revision(1),
-                        ToastItem::new("viewer-recovery-1", ToastTone::Error, "Recovery failed")
-                            .lifetime(ToastLifetime::Persistent),
-                    ],
-                    cx,
-                );
-            });
+        source.update(visual, |host, cx| {
+            host.sync_group(
+                "viewer",
+                vec![
+                    ToastItem::new("ocr-1", ToastTone::Success, "OCR complete")
+                        .lifetime(ToastLifetime::Default)
+                        .revision(1),
+                    ToastItem::new("viewer-recovery-1", ToastTone::Error, "Recovery failed")
+                        .lifetime(ToastLifetime::Persistent),
+                ],
+                cx,
+            );
         });
         visual
             .background_executor
@@ -2559,21 +2512,19 @@ mod tests {
         let remaining_before = visual.read(|cx| source.read(cx).remaining("ocr-1").unwrap());
         let carryover = visual.read(|cx| source.read(cx).snapshot_group_state("viewer", &ids));
 
-        visual.update(|_, cx| {
-            dest.update(cx, |host, cx| {
-                host.import_group_state("viewer", carryover);
-                host.sync_group(
-                    "viewer",
-                    vec![
-                        ToastItem::new("ocr-1", ToastTone::Success, "OCR complete")
-                            .lifetime(ToastLifetime::Default)
-                            .revision(1),
-                        ToastItem::new("viewer-recovery-1", ToastTone::Error, "Recovery failed")
-                            .lifetime(ToastLifetime::Persistent),
-                    ],
-                    cx,
-                );
-            });
+        dest.update(visual, |host, cx| {
+            host.import_group_state("viewer", carryover);
+            host.sync_group(
+                "viewer",
+                vec![
+                    ToastItem::new("ocr-1", ToastTone::Success, "OCR complete")
+                        .lifetime(ToastLifetime::Default)
+                        .revision(1),
+                    ToastItem::new("viewer-recovery-1", ToastTone::Error, "Recovery failed")
+                        .lifetime(ToastLifetime::Persistent),
+                ],
+                cx,
+            );
         });
 
         visual.read(|cx| {

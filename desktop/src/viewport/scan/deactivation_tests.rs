@@ -102,27 +102,25 @@ fn a_drag_left_by_the_window_keeps_the_committed_choice(cx: &mut gpui::TestAppCo
     assert_ne!(choice(cx), Some(COMMITTED));
 
     // The other things held on the previews end with it.
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, _| {
-            viewer.scan.cutter_drag = Some(CutterDrag {
-                source: None,
-                split: None,
-                span: f32::from(page.size.width),
-                start_x: 0.5,
-                now_x: 0.6,
-                start_px: 0.0,
-                moved: true,
-                rotation: 0,
-            });
-            viewer.scan.zone_drag = Some(ZoneDrag {
-                kind: ZoneKind::Fill,
-                mode: ZoneDragMode::Draw,
-                start: (0.1, 0.1),
-                now: (0.4, 0.4),
-                rotation: 0,
-            });
-            viewer.scan.rail.thumb_drag = Some(1.0);
-        })
+    view.update(cx, |viewer, _| {
+        viewer.scan.cutter_drag = Some(CutterDrag {
+            source: None,
+            split: None,
+            span: f32::from(page.size.width),
+            start_x: 0.5,
+            now_x: 0.6,
+            start_px: 0.0,
+            moved: true,
+            rotation: 0,
+        });
+        viewer.scan.zone_drag = Some(ZoneDrag {
+            kind: ZoneKind::Fill,
+            mode: ZoneDragMode::Draw,
+            start: (0.1, 0.1),
+            now: (0.4, 0.4),
+            rotation: 0,
+        });
+        viewer.scan.rail.thumb_drag = Some(1.0);
     });
     leave_and_return(cx);
     cx.simulate_click(blank, Modifiers::none());

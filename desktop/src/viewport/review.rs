@@ -2975,11 +2975,9 @@ pub(super) mod tests {
             "col_span=2 cell ({initial_span_w}) should be wider than col_span=1 cell ({initial_single_w})"
         );
 
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.set_pane(gpui::size(px(900.0), px(800.)));
-                assert_eq!(viewer.review_effective_width(cx), 450.0);
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.set_pane(gpui::size(px(900.0), px(800.)));
+            assert_eq!(viewer.review_effective_width(cx), 450.0);
         });
 
         // Dragging the left sash leftward widens the right-docked review panel and reflows Fields.
@@ -3017,31 +3015,27 @@ pub(super) mod tests {
         assert!(wider_span_w > initial_span_w + 30.0);
 
         // Narrowing above the vertical-stack breakpoint clamps side-by-side width and reflows fields.
-        let (clamped_w, clamped_prose_w, stacked_at_700) = cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.set_pane(gpui::size(px(700.0), px(800.)));
-                viewer.sync_review_field_widths(cx);
-                let Some(Content::Ready { fields, .. }) = viewer.review.content.shown() else {
-                    panic!("expected ready review state");
-                };
-                (
-                    viewer.review_effective_width(cx),
-                    fields[0].read(cx).layout_width(),
-                    viewer.review_stacked(cx),
-                )
-            })
+        let (clamped_w, clamped_prose_w, stacked_at_700) = view.update(cx, |viewer, cx| {
+            viewer.set_pane(gpui::size(px(700.0), px(800.)));
+            viewer.sync_review_field_widths(cx);
+            let Some(Content::Ready { fields, .. }) = viewer.review.content.shown() else {
+                panic!("expected ready review state");
+            };
+            (
+                viewer.review_effective_width(cx),
+                fields[0].read(cx).layout_width(),
+                viewer.review_stacked(cx),
+            )
         });
         assert!(!stacked_at_700);
         assert_eq!(clamped_w, 700.0 - REVIEW_MIN_VIEWER_WIDTH - ui::Sash::GAP);
         assert!(clamped_prose_w < wider_prose_w);
 
         // Narrowing below Stable's vertical-stack breakpoint stacks below the page at full width.
-        let (stacked_w, stacked_at_500) = cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.set_pane(gpui::size(px(500.0), px(800.)));
-                viewer.sync_review_field_widths(cx);
-                (viewer.review_effective_width(cx), viewer.review_stacked(cx))
-            })
+        let (stacked_w, stacked_at_500) = view.update(cx, |viewer, cx| {
+            viewer.set_pane(gpui::size(px(500.0), px(800.)));
+            viewer.sync_review_field_widths(cx);
+            (viewer.review_effective_width(cx), viewer.review_stacked(cx))
         });
         assert!(stacked_at_500);
         assert_eq!(stacked_w, 500.0);
@@ -3097,11 +3091,9 @@ pub(super) mod tests {
             metrics.3
         );
         // At narrow 680x760 125% (544 logical px < 648), Text Review stacks vertically.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.set_pane(gpui::size(px(544.0), px(800.)));
-                assert!(viewer.review_stacked(cx));
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.set_pane(gpui::size(px(544.0), px(800.)));
+            assert!(viewer.review_stacked(cx));
         });
         let _ = fs::remove_dir_all(dir);
     }
@@ -4899,26 +4891,22 @@ pub(super) mod tests {
         let locked = |cx: &App| fields.iter().all(|field| field.read(cx).is_read_only());
 
         // Turning away and back before the other page is read keeps the same paragraphs.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.jump(2);
-                viewer.refresh_review(cx);
-                assert!(viewer.review.content.is_waiting() && locked(cx));
-                viewer.jump(1);
-                viewer.refresh_review(cx);
-                assert!(!viewer.review.content.is_waiting() && !locked(cx));
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.jump(2);
+            viewer.refresh_review(cx);
+            assert!(viewer.review.content.is_waiting() && locked(cx));
+            viewer.jump(1);
+            viewer.refresh_review(cx);
+            assert!(!viewer.review.content.is_waiting() && !locked(cx));
         });
         // The same after the view was behind the document for a moment.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.begin_reopen_for_test();
-                viewer.refresh_review(cx);
-                assert!(locked(cx));
-                viewer.finish_reopen_for_test(viewer.shown_generation());
-                viewer.refresh_review(cx);
-                assert!(!locked(cx));
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.begin_reopen_for_test();
+            viewer.refresh_review(cx);
+            assert!(locked(cx));
+            viewer.finish_reopen_for_test(viewer.shown_generation());
+            viewer.refresh_review(cx);
+            assert!(!locked(cx));
         });
         cx.read(|cx| assert_eq!(view.read(cx).review.active, None));
 
@@ -4965,22 +4953,20 @@ pub(super) mod tests {
         // present on EVERY single frame from the immediate post-action frame through
         // every executor step until settled (catching the 1-frame flash from .5).
         let frames = crate::ui::kept::assert_stable_across_frames(cx, &tool_selectors, |cx| {
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.jump(2);
-                    viewer.refresh_review(cx);
-                    assert_eq!(viewer.page, 2);
-                    // While page 2 is still loading, shown() keeps page 1's text painted
-                    // and current() is None so commands cannot act on page 1.
-                    assert!(viewer.review.content.is_waiting());
-                    assert!(viewer.review.content.current().is_none());
-                    assert!(matches!(
-                        viewer.review.content.shown(),
-                        Some(Content::Ready { page, .. }) if page.number == 1
-                    ));
-                    // Controls stay undimmed during the first 300ms.
-                    assert!(!viewer.review.content.controls_dimmed());
-                });
+            view.update(cx, |viewer, cx| {
+                viewer.jump(2);
+                viewer.refresh_review(cx);
+                assert_eq!(viewer.page, 2);
+                // While page 2 is still loading, shown() keeps page 1's text painted
+                // and current() is None so commands cannot act on page 1.
+                assert!(viewer.review.content.is_waiting());
+                assert!(viewer.review.content.current().is_none());
+                assert!(matches!(
+                    viewer.review.content.shown(),
+                    Some(Content::Ready { page, .. }) if page.number == 1
+                ));
+                // Controls stay undimmed during the first 300ms.
+                assert!(!viewer.review.content.controls_dimmed());
             });
         });
         assert!(frames.len() >= 3);

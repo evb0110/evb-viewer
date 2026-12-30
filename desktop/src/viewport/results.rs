@@ -1507,13 +1507,11 @@ mod tests {
         let show =
             |cx: &mut VisualTestContext, coverage: &crate::search::Coverage, searching: bool| {
                 let coverage = coverage.clone();
-                cx.update(|_, cx| {
-                    view.update(cx, |viewer, cx| {
-                        let found = viewer.found_mut().unwrap();
-                        found.coverage = Some(coverage);
-                        found.searching = searching;
-                        cx.notify();
-                    })
+                view.update(cx, |viewer, cx| {
+                    let found = viewer.found_mut().unwrap();
+                    found.coverage = Some(coverage);
+                    found.searching = searching;
+                    cx.notify();
                 });
                 cx.run_until_parked();
             };
@@ -1614,12 +1612,10 @@ mod tests {
         cx.executor().allow_parking();
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-cut", cx);
         panel(&view, cx);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let found = viewer.found_mut().unwrap();
-                found.results[1].excerpt.after = " and much more".repeat(60);
-                cx.notify();
-            })
+        view.update(cx, |viewer, cx| {
+            let found = viewer.found_mut().unwrap();
+            found.results[1].excerpt.after = " and much more".repeat(60);
+            cx.notify();
         });
         cx.run_until_parked();
         cx.refresh().unwrap();

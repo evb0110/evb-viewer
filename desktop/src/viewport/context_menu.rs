@@ -1284,27 +1284,25 @@ mod tests {
         let (dir, view, cx) = editable_tab("c3-bookmark-menu", cx);
         let shared = cx.update(|_, cx| view.read(cx).shared().expect("shared").clone());
         let entry = |title: &str, page: u64| serde_json::json!({"title": title, "pageIndex": page, "items": []});
-        cx.update(|_, cx| {
-            shared.update(cx, |shared, cx| {
-                if let Some(edits) = shared.edits.as_mut() {
-                    edits.import_metadata(crate::history::metadata::Metadata {
-                        bookmarks: Some(vec![
-                            serde_json::json!({
-                                "title": "First",
-                                "pageIndex": 0,
-                                "items": [
-                                    entry("Child A", 0),
-                                    entry("Child B", 1),
-                                    entry("Child C", 2),
-                                ],
-                            }),
-                            entry("Second", 1),
-                        ]),
-                        ..Default::default()
-                    });
-                    cx.notify();
-                }
-            });
+        shared.update(cx, |shared, cx| {
+            if let Some(edits) = shared.edits.as_mut() {
+                edits.import_metadata(crate::history::metadata::Metadata {
+                    bookmarks: Some(vec![
+                        serde_json::json!({
+                            "title": "First",
+                            "pageIndex": 0,
+                            "items": [
+                                entry("Child A", 0),
+                                entry("Child B", 1),
+                                entry("Child C", 2),
+                            ],
+                        }),
+                        entry("Second", 1),
+                    ]),
+                    ..Default::default()
+                });
+                cx.notify();
+            }
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -1415,13 +1413,11 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                assert!(
-                    viewer.bookmark_menu_state(&[2]).is_none(),
-                    "removing [0] leaves two root bookmarks"
-                );
-            });
+        view.update(cx, |viewer, _| {
+            assert!(
+                viewer.bookmark_menu_state(&[2]).is_none(),
+                "removing [0] leaves two root bookmarks"
+            );
         });
         let _ = fs::remove_dir_all(dir);
     }
@@ -1432,16 +1428,14 @@ mod tests {
         let shared = cx.update(|_, cx| view.read(cx).shared().expect("shared").clone());
         let entry = |title: &str| serde_json::json!({"title": title, "pageIndex": 0, "items": []});
         let (a, b) = (entry("A"), entry("B"));
-        cx.update(|_, cx| {
-            shared.update(cx, |shared, cx| {
-                shared.edits.as_mut().expect("edits").import_metadata(
-                    crate::history::metadata::Metadata {
-                        bookmarks: Some(vec![a.clone(), b.clone()]),
-                        ..Default::default()
-                    },
-                );
-                cx.notify();
-            });
+        shared.update(cx, |shared, cx| {
+            shared.edits.as_mut().expect("edits").import_metadata(
+                crate::history::metadata::Metadata {
+                    bookmarks: Some(vec![a.clone(), b.clone()]),
+                    ..Default::default()
+                },
+            );
+            cx.notify();
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -1459,14 +1453,12 @@ mod tests {
                     viewer.controls.choice("bookmark-remove", cx)
                 })
             });
-            cx.update(|_, cx| {
-                shared.update(cx, |shared, cx| {
-                    let edits = shared.edits.as_mut().expect("edits");
-                    let mut next = edits.metadata().clone();
-                    next.bookmarks = Some(later);
-                    edits.set_metadata(next).expect("metadata");
-                    cx.notify();
-                });
+            shared.update(cx, |shared, cx| {
+                let edits = shared.edits.as_mut().expect("edits");
+                let mut next = edits.metadata().clone();
+                next.bookmarks = Some(later);
+                edits.set_metadata(next).expect("metadata");
+                cx.notify();
             });
             cx.run_until_parked();
             cx.update(|window, cx| {
@@ -1482,14 +1474,12 @@ mod tests {
                 assert_eq!(titles, [left]);
             });
             // Restore the starting list for the next round.
-            cx.update(|_, cx| {
-                shared.update(cx, |shared, cx| {
-                    let edits = shared.edits.as_mut().expect("edits");
-                    let mut next = edits.metadata().clone();
-                    next.bookmarks = Some(vec![a.clone(), b.clone()]);
-                    edits.set_metadata(next).expect("metadata");
-                    cx.notify();
-                });
+            shared.update(cx, |shared, cx| {
+                let edits = shared.edits.as_mut().expect("edits");
+                let mut next = edits.metadata().clone();
+                next.bookmarks = Some(vec![a.clone(), b.clone()]);
+                edits.set_metadata(next).expect("metadata");
+                cx.notify();
             });
             cx.run_until_parked();
         }
@@ -1642,11 +1632,9 @@ mod tests {
         cx.run_until_parked();
 
         // Arm the pen and give it a distinct blue colour before right-clicking the existing note.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.arm(crate::viewport::editor::Tool::Draw, cx);
-                assert!(viewer.pick_color("#3b82f6", cx));
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.arm(crate::viewport::editor::Tool::Draw, cx);
+            assert!(viewer.pick_color("#3b82f6", cx));
         });
         cx.run_until_parked();
 

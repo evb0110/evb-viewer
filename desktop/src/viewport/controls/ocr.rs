@@ -3113,10 +3113,8 @@ mod tests {
         let doc = cx.read(|cx| view.read(cx).ocr_document().unwrap());
         let mut seeded = HashMap::new();
         seeded.insert("eng", State::Installed);
-        cx.update(|_, cx| {
-            doc.update(cx, |doc, _| {
-                doc.ocr.cached_states = Some(seeded);
-            });
+        doc.update(cx, |doc, _| {
+            doc.ocr.cached_states = Some(seeded);
         });
         // Open without pumping background tasks yet: states must already be populated.
         cx.update(|window, cx| {
@@ -3146,17 +3144,13 @@ mod tests {
                 pair.dir.clone(),
             )
         });
-        cx.update(|_, cx| {
-            shared.update(cx, |doc, _| {
-                doc.ocr.settings.page_range = PageRange::Custom;
-                doc.ocr.settings.custom = "99".into();
-            })
+        shared.update(cx, |doc, _| {
+            doc.ocr.settings.page_range = PageRange::Custom;
+            doc.ocr.settings.custom = "99".into();
         });
         open(&a, cx);
-        cx.update(|_, cx| {
-            shared.update(cx, |doc, _| {
-                doc.ocr.settings.custom = "1".into();
-            })
+        shared.update(cx, |doc, _| {
+            doc.ocr.settings.custom = "1".into();
         });
         open(&b, cx);
         cx.read(|cx| assert!(!a.read(cx).ocr_targets(cx).contains(&Act::Start)));
@@ -3240,13 +3234,11 @@ mod tests {
         assert_eq!(left, px(tokens::SPACE_3XL));
         assert_eq!(left, right);
         activate(Act::Languages, cx);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let states = &mut viewer.ocr_dialog_mut().unwrap().states;
-                let key = *states.shown_key().unwrap();
-                states.set_ready(key, HashMap::from([("deu", State::Installed)]));
-                cx.notify();
-            })
+        view.update(cx, |viewer, cx| {
+            let states = &mut viewer.ocr_dialog_mut().unwrap().states;
+            let key = *states.shown_key().unwrap();
+            states.set_ready(key, HashMap::from([("deu", State::Installed)]));
+            cx.notify();
         });
         let bounds = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -3332,16 +3324,14 @@ mod tests {
 
         // Simulate a partial-warning result and verify warning box + copy logs button render.
         let doc = cx.read(|cx| view.read(cx).ocr_document().unwrap());
-        cx.update(|_, cx| {
-            doc.update(cx, |doc, cx| {
-                doc.ocr.status = Status::Finished(Outcome::Applied {
-                    outline: Outline {
-                        errors: vec!["Page 1 warning".to_owned()],
-                        ..Outline::default()
-                    },
-                });
-                cx.notify();
+        doc.update(cx, |doc, cx| {
+            doc.ocr.status = Status::Finished(Outcome::Applied {
+                outline: Outline {
+                    errors: vec!["Page 1 warning".to_owned()],
+                    ..Outline::default()
+                },
             });
+            cx.notify();
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -3391,10 +3381,8 @@ mod tests {
         let doc = cx.read(|cx| view.read(cx).ocr_document().unwrap());
         let mut seeded = HashMap::new();
         seeded.insert("eng", State::Installed);
-        cx.update(|_, cx| {
-            doc.update(cx, |doc, _| {
-                doc.ocr.cached_states = Some(seeded);
-            });
+        doc.update(cx, |doc, _| {
+            doc.ocr.cached_states = Some(seeded);
         });
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
@@ -3408,11 +3396,9 @@ mod tests {
         let selectors = ["ocr-selected-row-eng", "ocr-language-available"];
         let before = selectors.map(|id| cx.debug_bounds(id).unwrap());
         let frames = crate::ui::kept::assert_stable_across_frames(cx, &selectors, |cx| {
-            cx.update(|_, cx| {
-                doc.update(cx, |doc, cx| {
-                    doc.ocr.generation += 1;
-                    cx.notify();
-                });
+            doc.update(cx, |doc, cx| {
+                doc.ocr.generation += 1;
+                cx.notify();
             });
         });
         assert!(
@@ -3702,36 +3688,34 @@ mod tests {
         let (dir, view, cx) = editable_tab("ocr-review-start-unavailable", cx);
         open(&view, cx);
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let required = viewer
-                    .ocr_document()
-                    .unwrap()
-                    .read(cx)
-                    .ocr
-                    .settings
-                    .languages[0];
-                assert_ne!(required, "syr");
-                let key = *viewer.ocr_dialog().unwrap().states.shown_key().unwrap();
-                let mut rows = viewer.ocr_dialog().unwrap().states.shown().unwrap().clone();
-                rows.insert("syr", State::Unreadable);
-                rows.insert("ita_old", State::Unreadable);
-                viewer
-                    .ocr_dialog_mut()
-                    .unwrap()
-                    .states
-                    .set_ready(key, rows.clone());
-                assert!(
-                    viewer.ocr_targets(cx).contains(&Act::Start),
-                    "unselected unreadable pack affected this job"
-                );
-                rows.insert(required, State::Unreadable);
-                viewer.ocr_dialog_mut().unwrap().states.set_ready(key, rows);
-                assert!(
-                    viewer.ocr_targets(cx).contains(&Act::Start),
-                    "Start must offer the existing repair path for the required model"
-                );
-            });
+        view.update(cx, |viewer, cx| {
+            let required = viewer
+                .ocr_document()
+                .unwrap()
+                .read(cx)
+                .ocr
+                .settings
+                .languages[0];
+            assert_ne!(required, "syr");
+            let key = *viewer.ocr_dialog().unwrap().states.shown_key().unwrap();
+            let mut rows = viewer.ocr_dialog().unwrap().states.shown().unwrap().clone();
+            rows.insert("syr", State::Unreadable);
+            rows.insert("ita_old", State::Unreadable);
+            viewer
+                .ocr_dialog_mut()
+                .unwrap()
+                .states
+                .set_ready(key, rows.clone());
+            assert!(
+                viewer.ocr_targets(cx).contains(&Act::Start),
+                "unselected unreadable pack affected this job"
+            );
+            rows.insert(required, State::Unreadable);
+            viewer.ocr_dialog_mut().unwrap().states.set_ready(key, rows);
+            assert!(
+                viewer.ocr_targets(cx).contains(&Act::Start),
+                "Start must offer the existing repair path for the required model"
+            );
         });
         let _ = std::fs::remove_dir_all(dir);
     }

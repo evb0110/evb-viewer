@@ -2352,35 +2352,33 @@ mod tests {
         let box_height = 340.0 / 2048.0;
         let box_left = 0.2_f64;
         let box_width = 0.4_f64;
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let entity = serde_json::from_value(serde_json::json!({
-                    "kind": "shape",
-                    "identity": {"id": box_id, "pdfRef": "21 0 R"},
-                    "pageIndex": 0,
-                    "revision": 1,
-                    "persistedRevision": 1,
-                    "deleted": false,
-                    "tool": "rectangle",
-                    "rect": {
-                        "left": box_left,
-                        "top": box_top,
-                        "width": box_width,
-                        "height": box_height
-                    },
-                    "strokeColor": "#ff0000",
-                    "strokeWidth": 2,
-                    "fill": null,
-                    "opacity": 1
-                }))
-                .unwrap();
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                edits.import(vec![entity], "rev-1").unwrap();
-                viewer.commit_edits(edits, cx);
-                viewer.editor.select(Some(box_id.to_owned()));
-                viewer.scroll_by(0.0, 240.0);
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            let entity = serde_json::from_value(serde_json::json!({
+                "kind": "shape",
+                "identity": {"id": box_id, "pdfRef": "21 0 R"},
+                "pageIndex": 0,
+                "revision": 1,
+                "persistedRevision": 1,
+                "deleted": false,
+                "tool": "rectangle",
+                "rect": {
+                    "left": box_left,
+                    "top": box_top,
+                    "width": box_width,
+                    "height": box_height
+                },
+                "strokeColor": "#ff0000",
+                "strokeWidth": 2,
+                "fill": null,
+                "opacity": 1
+            }))
+            .unwrap();
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.import(vec![entity], "rev-1").unwrap();
+            viewer.commit_edits(edits, cx);
+            viewer.editor.select(Some(box_id.to_owned()));
+            viewer.scroll_by(0.0, 240.0);
+            cx.notify();
         });
         cx.update(|window, cx| {
             window.refresh();
@@ -2621,36 +2619,34 @@ mod tests {
         let missing_top = (painted_bottom + 80.0) / 2048.0;
         let note_h = 24.0 / 2048.0;
         let note_w = 24.0 / 600.0;
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let mk = |id: &str, top: f64, text: &str| {
-                    serde_json::from_value(serde_json::json!({
-                        "kind": "note",
-                        "identity": {"id": id, "pdfRef": "31 0 R"},
-                        "pageIndex": 0,
-                        "revision": 1,
-                        "persistedRevision": 1,
-                        "deleted": false,
-                        "position": {"left": 0.3, "top": top, "width": note_w, "height": note_h},
-                        "color": "#ffd400",
-                        "text": text
-                    }))
-                    .unwrap()
-                };
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                edits
-                    .import(
-                        vec![
-                            mk(sharp_note, seam_top, "Sharp seam note"),
-                            mk(missing_note, missing_top, "Missing row note"),
-                        ],
-                        "rev-1",
-                    )
-                    .unwrap();
-                viewer.commit_edits(edits, cx);
-                viewer.scroll_by(0.0, 240.0);
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            let mk = |id: &str, top: f64, text: &str| {
+                serde_json::from_value(serde_json::json!({
+                    "kind": "note",
+                    "identity": {"id": id, "pdfRef": "31 0 R"},
+                    "pageIndex": 0,
+                    "revision": 1,
+                    "persistedRevision": 1,
+                    "deleted": false,
+                    "position": {"left": 0.3, "top": top, "width": note_w, "height": note_h},
+                    "color": "#ffd400",
+                    "text": text
+                }))
+                .unwrap()
+            };
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits
+                .import(
+                    vec![
+                        mk(sharp_note, seam_top, "Sharp seam note"),
+                        mk(missing_note, missing_top, "Missing row note"),
+                    ],
+                    "rev-1",
+                )
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+            viewer.scroll_by(0.0, 240.0);
+            cx.notify();
         });
         // Draw once with sharp_note selected and keyboard-focused (clipped ring),
         // then with missing_note selected (suppressed).
@@ -2761,11 +2757,9 @@ mod tests {
         });
 
         // Pen-down on the unpainted strip stays rejected.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                assert!(viewer.stroke_from(blank_pt));
-                assert!(viewer.editor.stroke.is_none());
-            });
+        view.update(cx, |viewer, _| {
+            assert!(viewer.stroke_from(blank_pt));
+            assert!(viewer.editor.stroke.is_none());
         });
 
         // Starting on the painted strip and dragging into the blank strip renders the live

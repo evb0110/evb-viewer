@@ -295,20 +295,18 @@ fn a_file_step_runs_off_the_ui_thread_and_every_view_follows(cx: &mut gpui::Test
 #[gpui::test]
 fn a_save_conflict_offers_save_as_and_cancel_keeps_the_edit(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("save-refusal", cx);
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            let (doc, mut edits) = viewer.edit_snapshot().unwrap();
-            edits
-                .highlight(
-                    0,
-                    doc.pages[0],
-                    &[[20., 180., 100., 180., 20., 166., 100., 166.]],
-                )
-                .unwrap();
-            viewer.commit_edits(edits, cx);
-            viewer.save_refused(crate::engine::Error::new("conflict", "conflict"), cx);
-            cx.notify();
-        })
+    view.update(cx, |viewer, cx| {
+        let (doc, mut edits) = viewer.edit_snapshot().unwrap();
+        edits
+            .highlight(
+                0,
+                doc.pages[0],
+                &[[20., 180., 100., 180., 20., 166., 100., 166.]],
+            )
+            .unwrap();
+        viewer.commit_edits(edits, cx);
+        viewer.save_refused(crate::engine::Error::new("conflict", "conflict"), cx);
+        cx.notify();
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -370,11 +368,9 @@ fn save_causes_have_messages_in_every_language(cx: &mut gpui::TestAppContext) {
         ("working-copy-missing", "workingCopyMissing"),
         ("too-large", "tooLargeForEdit"),
     ] {
-        let key = cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.save_refused(crate::engine::Error::new(code, "untranslated"), cx);
-                viewer.editor.notice.as_ref().unwrap().key()
-            })
+        let key = view.update(cx, |viewer, cx| {
+            viewer.save_refused(crate::engine::Error::new(code, "untranslated"), cx);
+            viewer.editor.notice.as_ref().unwrap().key()
         });
         assert_eq!(key, format!("errors.save.{suffix}"));
         for (index, (locale, _)) in LANGUAGES.iter().enumerate() {
@@ -393,40 +389,38 @@ fn save_and_non_annotation_feedback_do_not_open_edit_strip_or_stick_saved_notice
     cx: &mut gpui::TestAppContext,
 ) {
     let (dir, view, cx) = editable_tab("feedback-no-strip", cx);
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            // 1. Clean save (no-op) must not leave a stuck notice.
-            viewer.publish_with_receipt(SaveIntent::Save, None, cx);
-            assert_eq!(
-                viewer.editor.notice, None,
-                "clean save must not leave status.allSaved stuck in editor.notice"
-            );
+    view.update(cx, |viewer, cx| {
+        // 1. Clean save (no-op) must not leave a stuck notice.
+        viewer.publish_with_receipt(SaveIntent::Save, None, cx);
+        assert_eq!(
+            viewer.editor.notice, None,
+            "clean save must not leave status.allSaved stuck in editor.notice"
+        );
 
-            // 2. Save refusal routes to a toast with Save As action.
-            viewer.save_refused(crate::engine::Error::new("conflict", "conflict"), cx);
-            let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
-            let toast = toasts
+        // 2. Save refusal routes to a toast with Save As action.
+        viewer.save_refused(crate::engine::Error::new("conflict", "conflict"), cx);
+        let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
+        let toast = toasts
+            .iter()
+            .find(|t| t.id.as_ref() == "viewer-editor-tab-1")
+            .expect("save refusal must produce a toast");
+        assert!(
+            toast
+                .actions
                 .iter()
-                .find(|t| t.id.as_ref() == "viewer-editor-tab-1")
-                .expect("save refusal must produce a toast");
-            assert!(
-                toast
-                    .actions
-                    .iter()
-                    .any(|a| a.id.as_ref() == "save-refusal-as"),
-                "save conflict toast must offer Save As action"
-            );
+                .any(|a| a.id.as_ref() == "save-refusal-as"),
+            "save conflict toast must offer Save As action"
+        );
 
-            // 3. Page-op progress and error feedback route to toast.
-            viewer.editor.feedback_key("errors.pageOps.rotate");
-            let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
-            assert!(
-                toasts
-                    .iter()
-                    .any(|t| t.id.as_ref() == "viewer-editor-tab-1"),
-                "page-op error must surface via ToastHost"
-            );
-        });
+        // 3. Page-op progress and error feedback route to toast.
+        viewer.editor.feedback_key("errors.pageOps.rotate");
+        let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
+        assert!(
+            toasts
+                .iter()
+                .any(|t| t.id.as_ref() == "viewer-editor-tab-1"),
+            "page-op error must surface via ToastHost"
+        );
     });
     let _ = fs::remove_dir_all(dir);
 }
@@ -445,43 +439,42 @@ fn leave_open_edit(viewer: &mut Viewer, cx: &mut gpui::Context<Viewer>) {
 fn a_failed_save_speaks_of_open_edits_only_where_there_are_some(cx: &mut gpui::TestAppContext) {
     use crate::engine::{Error, UserReason};
     let (dir, view, cx) = editable_tab("save-failure-open-edits", cx);
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            for open in [false, true] {
-                if open {
-                    leave_open_edit(viewer, cx);
-                }
-                for code in [
-                    "publication",
-                    "uncertain",
-                    "signed-original",
-                    "incomplete-original",
-                    "name-taken",
-                    "reserved-target",
-                    "native-failure",
-                    "too-large",
-                    "conflict",
-                    "working-copy-missing",
-                    "unheard-of",
-                ] {
-                    let error = match code {
-                        "uncertain" => Error::new("publication", "")
-                            .with_reason(UserReason::PublicationUncertain),
-                        code => Error::new(code, ""),
-                    };
-                    viewer.save_refused_intent(error, SaveKind::Repair, cx);
-                    let toast = viewer
-                        .collect_toasts("t", &cx.entity(), cx)
-                        .into_iter()
-                        .find(|t| t.id.as_ref() == "viewer-editor-t")
-                        .unwrap();
-                    let told = ["Your edits", "Your changes", "these changes"]
-                        .iter()
-                        .any(|words| toast.title.contains(words));
-                    assert_eq!(told, open, "{code}: {}", toast.title);
-                }
+    view.update(cx, |viewer, cx| {
+        for open in [false, true] {
+            if open {
+                leave_open_edit(viewer, cx);
             }
-        });
+            for code in [
+                "publication",
+                "uncertain",
+                "signed-original",
+                "incomplete-original",
+                "name-taken",
+                "reserved-target",
+                "native-failure",
+                "too-large",
+                "conflict",
+                "working-copy-missing",
+                "unheard-of",
+            ] {
+                let error = match code {
+                    "uncertain" => {
+                        Error::new("publication", "").with_reason(UserReason::PublicationUncertain)
+                    }
+                    code => Error::new(code, ""),
+                };
+                viewer.save_refused_intent(error, SaveKind::Repair, cx);
+                let toast = viewer
+                    .collect_toasts("t", &cx.entity(), cx)
+                    .into_iter()
+                    .find(|t| t.id.as_ref() == "viewer-editor-t")
+                    .unwrap();
+                let told = ["Your edits", "Your changes", "these changes"]
+                    .iter()
+                    .any(|words| toast.title.contains(words));
+                assert_eq!(told, open, "{code}: {}", toast.title);
+            }
+        }
     });
     let _ = fs::remove_dir_all(dir);
 }
@@ -520,26 +513,24 @@ fn an_unexplained_save_failure_says_the_changes_are_safe_and_offers_save_as(
     cx: &mut gpui::TestAppContext,
 ) {
     let (dir, view, cx) = editable_tab("save-other-failure", cx);
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            leave_open_edit(viewer, cx);
-            viewer.save_refused(crate::engine::Error::new("unheard-of", "SENTINEL"), cx);
-            let toast = viewer
-                .collect_toasts("t", &cx.entity(), cx)
-                .into_iter()
-                .find(|t| t.id.as_ref() == "viewer-editor-t")
-                .unwrap();
-            assert_eq!(
-                toast.title.as_ref(),
-                "Could not save. Try Save As in another folder. Your edits are still open."
-            );
-            assert!(
-                toast
-                    .actions
-                    .iter()
-                    .any(|a| a.id.as_ref() == "save-refusal-as")
-            );
-        });
+    view.update(cx, |viewer, cx| {
+        leave_open_edit(viewer, cx);
+        viewer.save_refused(crate::engine::Error::new("unheard-of", "SENTINEL"), cx);
+        let toast = viewer
+            .collect_toasts("t", &cx.entity(), cx)
+            .into_iter()
+            .find(|t| t.id.as_ref() == "viewer-editor-t")
+            .unwrap();
+        assert_eq!(
+            toast.title.as_ref(),
+            "Could not save. Try Save As in another folder. Your edits are still open."
+        );
+        assert!(
+            toast
+                .actions
+                .iter()
+                .any(|a| a.id.as_ref() == "save-refusal-as")
+        );
     });
     let _ = fs::remove_dir_all(dir);
 }
@@ -565,16 +556,14 @@ fn status_click_cannot_switch_to_another_panes_save(cx: &mut gpui::TestAppContex
     });
     cx.update(|_, cx| view.update(cx, leave_open_edit));
     for next in [SaveKind::Save, SaveKind::SaveAs] {
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let chooser = open_chooser(viewer, cx);
-                viewer.save_as_choice_failed(
-                    chooser,
-                    crate::engine::Error::new("dialog", "failed"),
-                    None,
-                    cx,
-                );
-            });
+        view.update(cx, |viewer, cx| {
+            let chooser = open_chooser(viewer, cx);
+            viewer.save_as_choice_failed(
+                chooser,
+                crate::engine::Error::new("dialog", "failed"),
+                None,
+                cx,
+            );
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -616,16 +605,14 @@ fn failed_save_as_dialog_or_probe_asks_again_without_writing(cx: &mut gpui::Test
     for dialog in [true, false] {
         if dialog {
             // The test platform's picker only returns Ok. Supply the other outcome here.
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    let chooser = open_chooser(viewer, cx);
-                    viewer.save_as_choice_failed(
-                        chooser,
-                        crate::engine::Error::new("dialog", "picker unavailable"),
-                        None,
-                        cx,
-                    );
-                })
+            view.update(cx, |viewer, cx| {
+                let chooser = open_chooser(viewer, cx);
+                viewer.save_as_choice_failed(
+                    chooser,
+                    crate::engine::Error::new("dialog", "picker unavailable"),
+                    None,
+                    cx,
+                );
             });
         } else {
             cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
@@ -839,11 +826,9 @@ fn a_save_after_a_failed_save_as_of_an_unchanged_document_writes_nothing(
         if another_program {
             fs::write(&path, b"new file").unwrap();
         }
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.editor.last_publish_target = None;
-                viewer.save(cx);
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.editor.last_publish_target = None;
+            viewer.save(cx);
         });
         cx.run_until_parked();
         assert!(!cx.did_prompt_for_new_path());
@@ -965,23 +950,19 @@ fn a_save_that_lost_the_files_own_rights_says_so(cx: &mut gpui::TestAppContext) 
         let views = views.read(cx);
         (views.a.clone(), views.shared.clone(), views.dir.clone())
     });
-    cx.update(|_, cx| {
-        shared.update(cx, |doc, cx| {
-            let edits = doc.edits.as_mut().unwrap();
-            edits.fake_publish_as_for_test(|| crate::pilot_edit::Saved::LostRights);
-            cx.notify();
-        });
+    shared.update(cx, |doc, cx| {
+        let edits = doc.edits.as_mut().unwrap();
+        edits.fake_publish_as_for_test(|| crate::pilot_edit::Saved::LostRights);
+        cx.notify();
     });
     cx.run_until_parked();
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            let mut edits = viewer.edit_snapshot().unwrap().1;
-            edits
-                .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
-                .unwrap();
-            viewer.commit_edits(edits, cx);
-            viewer.save(cx);
-        });
+    view.update(cx, |viewer, cx| {
+        let mut edits = viewer.edit_snapshot().unwrap().1;
+        edits
+            .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+            .unwrap();
+        viewer.commit_edits(edits, cx);
+        viewer.save(cx);
     });
     cx.run_until_parked();
     let key = "errors.save.savedLostRights";
@@ -1108,11 +1089,9 @@ fn close_after_a_save_that_left_bookmarks(
     });
     assert_eq!(ask(cx), Decision::Ready);
     if newer {
-        cx.update(|_, cx| {
-            shared.update(cx, |doc, _| {
-                let edits = doc.edits.as_mut().unwrap();
-                edits.accept_sticky(sticky("Newer")).unwrap();
-            });
+        shared.update(cx, |doc, _| {
+            let edits = doc.edits.as_mut().unwrap();
+            edits.accept_sticky(sticky("Newer")).unwrap();
         });
         assert_eq!(ask(cx), Decision::Prompted);
     }
@@ -2090,29 +2069,27 @@ fn save_keeps_open_note_open_preserves_caret_marks_later_typing_unsaved_and_uses
         });
     });
     cx.run_until_parked();
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            assert!(!viewer.editor.composing());
-            assert_eq!(
-                viewer
-                    .edit_snapshot()
-                    .unwrap()
-                    .1
-                    .live()
-                    .next()
-                    .unwrap()
-                    .fields["contents"],
-                "Hello world!"
-            );
-            viewer.history(false, cx);
-            let edits = viewer.edit_snapshot().unwrap().1;
-            assert_eq!(
-                edits.live().count(),
-                0,
-                "one Undo must undo the whole writing session across repeated Saves"
-            );
-            assert!(!edits.can_undo());
-        });
+    view.update(cx, |viewer, cx| {
+        assert!(!viewer.editor.composing());
+        assert_eq!(
+            viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .live()
+                .next()
+                .unwrap()
+                .fields["contents"],
+            "Hello world!"
+        );
+        viewer.history(false, cx);
+        let edits = viewer.edit_snapshot().unwrap().1;
+        assert_eq!(
+            edits.live().count(),
+            0,
+            "one Undo must undo the whole writing session across repeated Saves"
+        );
+        assert!(!edits.can_undo());
     });
 
     let _ = fs::remove_dir_all(dir);
@@ -2476,10 +2453,8 @@ fn note_follow_page_moved_updates_page_and_keeps_cursor_and_card_size(
     // Linked pane B moves page 4 (index 3) to page 1 (index 0).
     let moved_entity = saved_sticky_entity(note_id, 0, "Pinned note");
     let map = crate::history::pages::PageMap::move_pages(4, &[3], 0).unwrap();
-    cx.update(|_, cx| {
-        shared.update(cx, |doc, cx| {
-            doc.commit_pages_for_test(map, vec![moved_entity], cx);
-        });
+    shared.update(cx, |doc, cx| {
+        doc.commit_pages_for_test(map, vec![moved_entity], cx);
     });
     cx.run_until_parked();
 
@@ -2587,10 +2562,8 @@ fn note_follow_page_deleted_closes_clean_card_and_blocks_when_unsaved(
             .inert_pdf_pages(path.clone(), vec![PAGE; 3]);
     });
     let map = crate::history::pages::PageMap::delete(4, &[3]).unwrap();
-    cx.update(|_, cx| {
-        shared.update(cx, |doc, cx| {
-            doc.commit_pages_for_test(map, vec![saved_sticky_entity(note_id, 0, "Other page")], cx);
-        });
+    shared.update(cx, |doc, cx| {
+        doc.commit_pages_for_test(map, vec![saved_sticky_entity(note_id, 0, "Other page")], cx);
     });
     cx.run_until_parked();
 
@@ -2701,32 +2674,30 @@ fn note_follow_typed_text_survives_linked_undo_and_does_not_coalesce_undone_step
         });
     });
     cx.run_until_parked();
-    cx.update(|_, cx| {
-        b.update(cx, |viewer, cx| {
-            assert_eq!(
-                viewer
-                    .edit_snapshot()
-                    .unwrap()
-                    .1
-                    .get(note_id)
-                    .unwrap()
-                    .fields["contents"],
-                "New plus"
-            );
-            // One Undo reverts to "New" (proving it was a distinct step, not coalesced into Old->New).
-            viewer.history(false, cx);
-            assert_eq!(
-                viewer
-                    .edit_snapshot()
-                    .unwrap()
-                    .1
-                    .get(note_id)
-                    .unwrap()
-                    .fields["contents"],
-                "New",
-                "new edit after undo must not coalesce into the previously undone step"
-            );
-        });
+    b.update(cx, |viewer, cx| {
+        assert_eq!(
+            viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get(note_id)
+                .unwrap()
+                .fields["contents"],
+            "New plus"
+        );
+        // One Undo reverts to "New" (proving it was a distinct step, not coalesced into Old->New).
+        viewer.history(false, cx);
+        assert_eq!(
+            viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get(note_id)
+                .unwrap()
+                .fields["contents"],
+            "New",
+            "new edit after undo must not coalesce into the previously undone step"
+        );
     });
 
     let _ = fs::remove_dir_all(dir);
@@ -2817,17 +2788,15 @@ fn note_follow_open_freetext_label_follows_undo_page_move_and_delete(
     cx.run_until_parked();
 
     // Update label in B from "Old label" to "New label", then open it clean in A.
-    cx.update(|_, cx| {
-        b.update(cx, |viewer, cx| {
-            let (_, mut edits) = viewer.edit_snapshot().unwrap();
-            edits
-                .update(
-                    label_id,
-                    serde_json::Map::from_iter([("text".into(), serde_json::json!("New label"))]),
-                )
-                .unwrap();
-            viewer.commit_edits(edits, cx);
-        });
+    b.update(cx, |viewer, cx| {
+        let (_, mut edits) = viewer.edit_snapshot().unwrap();
+        edits
+            .update(
+                label_id,
+                serde_json::Map::from_iter([("text".into(), serde_json::json!("New label"))]),
+            )
+            .unwrap();
+        viewer.commit_edits(edits, cx);
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -2862,10 +2831,8 @@ fn note_follow_open_freetext_label_follows_undo_page_move_and_delete(
     });
     let moved_label = saved_label_entity(label_id, 0, "Old label");
     let move_map = crate::history::pages::PageMap::move_pages(4, &[3], 0).unwrap();
-    cx.update(|_, cx| {
-        shared.update(cx, |doc, cx| {
-            doc.commit_pages_for_test(move_map, vec![moved_label], cx);
-        });
+    shared.update(cx, |doc, cx| {
+        doc.commit_pages_for_test(move_map, vec![moved_label], cx);
     });
     cx.run_until_parked();
     cx.read(|cx| {
@@ -2884,14 +2851,12 @@ fn note_follow_open_freetext_label_follows_undo_page_move_and_delete(
             .inert_pdf_pages(path.clone(), vec![PAGE; 3]);
     });
     let delete_map = crate::history::pages::PageMap::delete(4, &[0]).unwrap();
-    cx.update(|_, cx| {
-        shared.update(cx, |doc, cx| {
-            doc.commit_pages_for_test(
-                delete_map,
-                vec![saved_label_entity(label_id, 0, "Other page")],
-                cx,
-            );
-        });
+    shared.update(cx, |doc, cx| {
+        doc.commit_pages_for_test(
+            delete_map,
+            vec![saved_label_entity(label_id, 0, "Other page")],
+            cx,
+        );
     });
     cx.run_until_parked();
     cx.read(|cx| {
@@ -2936,11 +2901,9 @@ fn an_open_note_takes_no_text_while_its_pages_are_moving(cx: &mut gpui::TestAppC
 
     // An operation that changed nothing gives the card back.
     for paging in [true, false] {
-        cx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                doc.edits.as_mut().unwrap().set_paging(paging);
-                cx.notify();
-            });
+        shared.update(cx, |doc, cx| {
+            doc.edits.as_mut().unwrap().set_paging(paging);
+            cx.notify();
         });
         cx.run_until_parked();
         assert_eq!(locked(cx), paging);
@@ -2953,11 +2916,9 @@ fn an_open_note_takes_no_text_while_its_pages_are_moving(cx: &mut gpui::TestAppC
         readers.inert_pdf_pages(path, vec![PAGE; 3]);
         readers.push_open_gate()
     });
-    cx.update(|_, cx| {
-        shared.update(cx, |doc, cx| {
-            let map = crate::history::pages::PageMap::delete(4, &[1]).unwrap();
-            doc.commit_pages_for_test(map, vec![], cx);
-        });
+    shared.update(cx, |doc, cx| {
+        let map = crate::history::pages::PageMap::delete(4, &[1]).unwrap();
+        doc.commit_pages_for_test(map, vec![], cx);
     });
     cx.run_until_parked();
     assert!(locked(cx), "the view does not know yet where the page went");
@@ -3085,10 +3046,8 @@ fn export_failure_toast_with_retry_survives_tab_snapshot_transfer(cx: &mut gpui:
     // The transferred view opens the file with a real reader, which answers from its own thread.
     cx.executor().allow_parking();
     let (dir, view, cx) = editable_tab("export-toast-transfer", cx);
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.set_export_failure_for_test("Export failed", Action::ExportImages, cx);
-        });
+    view.update(cx, |viewer, cx| {
+        viewer.set_export_failure_for_test("Export failed", Action::ExportImages, cx);
     });
     cx.run_until_parked();
 
@@ -3264,12 +3223,10 @@ fn text_typed_into_an_annotation_deleted_in_the_other_pane_is_never_lost(
                 field.update(cx, |f, cx| f.set_text("Typed in pane A", window, cx));
             })
         });
-        cx.update(|_, cx| {
-            b.update(cx, |viewer, cx| {
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                edits.remove(id).unwrap();
-                viewer.commit_edits(edits, cx);
-            })
+        b.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.remove(id).unwrap();
+            viewer.commit_edits(edits, cx);
         });
         cx.run_until_parked();
         cx.read(|cx| {
@@ -3335,25 +3292,23 @@ fn raw_engine_save_failure_uses_localized_title_and_retains_details(cx: &mut gpu
         settings::Settings,
     };
     let (dir, view, cx) = editable_tab("localized-save-failure", cx);
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
-            let detail = "ENGINE_SENTINEL_UNTRANSLATED";
-            let key = "errors.save.nativeFailure";
-            leave_open_edit(viewer, cx);
-            viewer.save_refused(crate::engine::Error::new("native-failure", detail), cx);
-            let toast = viewer
-                .collect_toasts("t", &cx.entity(), cx)
-                .into_iter()
-                .find(|t| t.id.as_ref() == "viewer-editor-t")
-                .unwrap();
-            let s = &cx.global::<Settings>().active.strings;
-            assert_eq!(toast.title.as_ref(), s.text(key));
-            assert_ne!(toast.title.as_ref(), key);
-            assert_ne!(toast.title.as_ref(), Strings::new(language("en")).text(key));
-            assert!(toast.details.as_ref().is_some_and(|d| d.contains(detail)));
-            assert!(!toast.title.contains(detail));
-        })
+    view.update(cx, |viewer, cx| {
+        cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
+        let detail = "ENGINE_SENTINEL_UNTRANSLATED";
+        let key = "errors.save.nativeFailure";
+        leave_open_edit(viewer, cx);
+        viewer.save_refused(crate::engine::Error::new("native-failure", detail), cx);
+        let toast = viewer
+            .collect_toasts("t", &cx.entity(), cx)
+            .into_iter()
+            .find(|t| t.id.as_ref() == "viewer-editor-t")
+            .unwrap();
+        let s = &cx.global::<Settings>().active.strings;
+        assert_eq!(toast.title.as_ref(), s.text(key));
+        assert_ne!(toast.title.as_ref(), key);
+        assert_ne!(toast.title.as_ref(), Strings::new(language("en")).text(key));
+        assert!(toast.details.as_ref().is_some_and(|d| d.contains(detail)));
+        assert!(!toast.title.contains(detail));
     });
     fs::remove_dir_all(dir).unwrap();
 }
@@ -3364,28 +3319,26 @@ fn an_unrecognized_picture_uses_localized_format_help(cx: &mut gpui::TestAppCont
         settings::Settings,
     };
     let (dir, view, cx) = editable_tab("localized-image-format", cx);
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
-            let key = "errors.annotation.imageFormat";
-            viewer.place_image(vec![0, 1, 2], cx);
-            let toast = viewer
-                .collect_toasts("t", &cx.entity(), cx)
-                .into_iter()
-                .find(|t| t.id.as_ref() == "viewer-editor-t")
-                .unwrap();
-            let s = &cx.global::<Settings>().active.strings;
-            assert_eq!(toast.title.as_ref(), s.text(key));
-            assert_ne!(toast.title.as_ref(), key);
-            assert_ne!(toast.title.as_ref(), Strings::new(language("en")).text(key));
-            assert!(
-                toast
-                    .details
-                    .as_ref()
-                    .is_some_and(|d| d.contains("PNG, JPEG"))
-            );
-            assert!(!viewer.editor.picture_pending());
-        })
+    view.update(cx, |viewer, cx| {
+        cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
+        let key = "errors.annotation.imageFormat";
+        viewer.place_image(vec![0, 1, 2], cx);
+        let toast = viewer
+            .collect_toasts("t", &cx.entity(), cx)
+            .into_iter()
+            .find(|t| t.id.as_ref() == "viewer-editor-t")
+            .unwrap();
+        let s = &cx.global::<Settings>().active.strings;
+        assert_eq!(toast.title.as_ref(), s.text(key));
+        assert_ne!(toast.title.as_ref(), key);
+        assert_ne!(toast.title.as_ref(), Strings::new(language("en")).text(key));
+        assert!(
+            toast
+                .details
+                .as_ref()
+                .is_some_and(|d| d.contains("PNG, JPEG"))
+        );
+        assert!(!viewer.editor.picture_pending());
     });
     fs::remove_dir_all(dir).unwrap();
 }
@@ -3486,25 +3439,23 @@ fn save_as_witness_error_classifies_online_only_and_offers_save_as_without_retry
             "permission-denied"
         );
     }
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            viewer.save_refused_intent(
-                crate::engine::Error::new("online-only", "remote-copy offline"),
-                SaveKind::SaveAs,
-                cx,
-            );
-            let toast = viewer
-                .collect_toasts("t", &cx.entity(), cx)
-                .into_iter()
-                .find(|t| t.id.as_ref() == "viewer-editor-t")
-                .unwrap();
-            let action_ids: Vec<&str> = toast.actions.iter().map(|a| a.id.as_ref()).collect();
-            assert_eq!(
-                action_ids,
-                vec!["save-refusal-as"],
-                "witness failure without an approved destination fact must offer Save As only, not Retry"
-            );
-        });
+    view.update(cx, |viewer, cx| {
+        viewer.save_refused_intent(
+            crate::engine::Error::new("online-only", "remote-copy offline"),
+            SaveKind::SaveAs,
+            cx,
+        );
+        let toast = viewer
+            .collect_toasts("t", &cx.entity(), cx)
+            .into_iter()
+            .find(|t| t.id.as_ref() == "viewer-editor-t")
+            .unwrap();
+        let action_ids: Vec<&str> = toast.actions.iter().map(|a| a.id.as_ref()).collect();
+        assert_eq!(
+            action_ids,
+            vec!["save-refusal-as"],
+            "witness failure without an approved destination fact must offer Save As only, not Retry"
+        );
     });
     fs::remove_dir_all(dir).unwrap();
 }
@@ -3607,18 +3558,16 @@ fn a_save_without_a_lock_offers_a_copy_and_retry_repeats_what_failed(
                 cx.run_until_parked();
                 if action == 0 {
                     // Now the folder dialog itself fails. Retry still asks for a folder.
-                    cx.update(|_, cx| {
-                        view.update(cx, |viewer, cx| {
-                            let chooser = open_chooser(viewer, cx);
-                            let error = crate::engine::Error::new("dialog", "no dialog");
-                            viewer.new_copy_folder_chosen(
-                                chooser,
-                                Err(error),
-                                "Copy.pdf".into(),
-                                None,
-                                cx,
-                            );
-                        })
+                    view.update(cx, |viewer, cx| {
+                        let chooser = open_chooser(viewer, cx);
+                        let error = crate::engine::Error::new("dialog", "no dialog");
+                        viewer.new_copy_folder_chosen(
+                            chooser,
+                            Err(error),
+                            "Copy.pdf".into(),
+                            None,
+                            cx,
+                        );
                     });
                     cx.run_until_parked();
                 }
@@ -3678,14 +3627,12 @@ fn retry_belongs_to_the_save_its_notice_tells_of(cx: &mut gpui::TestAppContext) 
         let (a, b) = (views.a.clone(), views.b.clone());
         (a, b, views.shared.clone(), views.dir.clone())
     });
-    cx.update(|_, cx| {
-        a.update(cx, |viewer, cx| {
-            let (_, mut edits) = viewer.edit_snapshot().unwrap();
-            edits
-                .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
-                .unwrap();
-            viewer.commit_edits(edits, cx);
-        });
+    a.update(cx, |viewer, cx| {
+        let (_, mut edits) = viewer.edit_snapshot().unwrap();
+        edits
+            .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+            .unwrap();
+        viewer.commit_edits(edits, cx);
     });
     cx.run_until_parked();
     enum Since {
@@ -3944,19 +3891,17 @@ fn a_drive_that_dies_after_a_save_as_holds_nothing_back(cx: &mut gpui::TestAppCo
         if is_conflict {
             // Another program replaces the file after the reader agreed to it.
             let target = copy.clone();
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    let fact = crate::store::witness::choice(&target).unwrap();
-                    fs::write(&target, b"of another program").unwrap();
-                    let intent = SaveIntent::SaveAs { path: target, fact };
-                    viewer.publish_with_receipt(intent, None, cx);
-                    if is_overtaken {
-                        let shared = viewer.shared().unwrap().clone();
-                        shared.update(cx, |shared, cx| {
-                            shared.refuse_save(SaveKind::NewCopy, None, cx);
-                        });
-                    }
-                });
+            view.update(cx, |viewer, cx| {
+                let fact = crate::store::witness::choice(&target).unwrap();
+                fs::write(&target, b"of another program").unwrap();
+                let intent = SaveIntent::SaveAs { path: target, fact };
+                viewer.publish_with_receipt(intent, None, cx);
+                if is_overtaken {
+                    let shared = viewer.shared().unwrap().clone();
+                    shared.update(cx, |shared, cx| {
+                        shared.refuse_save(SaveKind::NewCopy, None, cx);
+                    });
+                }
             });
         } else {
             cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
@@ -4205,10 +4150,8 @@ fn an_older_save_that_succeeds_keeps_a_newer_save_as_failure_and_retry(
     let (tx_b, rx_b) = futures::channel::oneshot::channel();
     let (release_b_check, wait_b_check) = futures::channel::oneshot::channel();
     super::CHOICE_GATE.with(|cell| *cell.borrow_mut() = Some(wait_b_check));
-    cx.update(|_, cx| {
-        b.update(cx, |viewer, cx| {
-            viewer.pick_save_as_from(rx_b, None, Some(receipt_b), cx);
-        });
+    b.update(cx, |viewer, cx| {
+        viewer.pick_save_as_from(rx_b, None, Some(receipt_b), cx);
     });
     cx.run_until_parked();
 
@@ -4460,11 +4403,9 @@ fn a_chosen_name_whose_drive_stops_is_given_up(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("save-as-silent-choice", cx);
     let picked = dir.join("picked.pdf");
     fs::write(&picked, b"of the reader").unwrap();
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            leave_open_edit(viewer, cx);
-            viewer.save_as_with_receipt(None, cx);
-        })
+    view.update(cx, |viewer, cx| {
+        leave_open_edit(viewer, cx);
+        viewer.save_as_with_receipt(None, cx);
     });
     cx.run_until_parked();
     let drive = drills::Dead::in_reads(&picked);
@@ -4802,19 +4743,15 @@ fn an_older_chooser_that_fails_leaves_the_newer_attempt_alone(cx: &mut gpui::Tes
                 let (tx_a_path, tx_a_folder) = match a_kind {
                     SaveKind::SaveAs => {
                         let (tx, rx) = futures::channel::oneshot::channel();
-                        cx.update(|_, cx| {
-                            a.update(cx, |viewer, cx| {
-                                viewer.pick_save_as_from(rx, None, Some(receipt_a), cx);
-                            });
+                        a.update(cx, |viewer, cx| {
+                            viewer.pick_save_as_from(rx, None, Some(receipt_a), cx);
                         });
                         (Some(tx), None)
                     }
                     _ => {
                         let (tx, rx) = futures::channel::oneshot::channel();
-                        cx.update(|_, cx| {
-                            a.update(cx, |viewer, cx| {
-                                viewer.save_new_copy_from(rx, Some(receipt_a), cx);
-                            });
+                        a.update(cx, |viewer, cx| {
+                            viewer.save_new_copy_from(rx, Some(receipt_a), cx);
                         });
                         (None, Some(tx))
                     }
@@ -4833,19 +4770,15 @@ fn an_older_chooser_that_fails_leaves_the_newer_attempt_alone(cx: &mut gpui::Tes
                 match b_kind {
                     SaveKind::SaveAs => {
                         let (tx, rx) = futures::channel::oneshot::channel();
-                        cx.update(|_, cx| {
-                            b.update(cx, |viewer, cx| {
-                                viewer.pick_save_as_from(rx, None, None, cx);
-                            });
+                        b.update(cx, |viewer, cx| {
+                            viewer.pick_save_as_from(rx, None, None, cx);
                         });
                         tx.send(Ok(Some(b_copy.clone()))).unwrap();
                     }
                     _ => {
                         let (tx, rx) = futures::channel::oneshot::channel();
-                        cx.update(|_, cx| {
-                            b.update(cx, |viewer, cx| {
-                                viewer.save_new_copy_from(rx, None, cx);
-                            });
+                        b.update(cx, |viewer, cx| {
+                            viewer.save_new_copy_from(rx, None, cx);
                         });
                         tx.send(Ok(Some(vec![b_folder.clone()]))).unwrap();
                     }
@@ -4946,11 +4879,9 @@ fn a_file_that_takes_the_chosen_name_before_the_app_looks_is_not_replaced(
     use crate::store::drill::testing as hooks;
     let (dir, view, cx) = editable_tab("save-as-late-file", cx);
     let picked = dir.join("free.pdf");
-    cx.update(|_, cx| {
-        view.update(cx, |viewer, cx| {
-            leave_open_edit(viewer, cx);
-            viewer.save_as_with_receipt(None, cx);
-        })
+    view.update(cx, |viewer, cx| {
+        leave_open_edit(viewer, cx);
+        viewer.save_as_with_receipt(None, cx);
     });
     cx.run_until_parked();
     let late = picked.clone();

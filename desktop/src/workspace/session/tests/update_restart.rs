@@ -175,12 +175,10 @@ fn seed(shared: &Entity<SharedDocument>, cx: &App) -> Seed {
 
 /// One more unsaved edit, written to the store as any edit is.
 fn edit(shared: &Entity<SharedDocument>, page: u32, cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        shared.update(cx, |document, cx| {
-            let mut edits = document.edits.clone().unwrap();
-            open_at(&mut edits, page);
-            document.set_edits("", edits, cx);
-        });
+    shared.update(cx, |document, cx| {
+        let mut edits = document.edits.clone().unwrap();
+        open_at(&mut edits, page);
+        document.set_edits("", edits, cx);
     });
 }
 
@@ -250,10 +248,8 @@ fn postponed_restart_remembers_the_attempt_across_windows(cx: &mut gpui::TestApp
     view.dispatch_action(crate::shell::commands::CombineFiles);
     view.run_until_parked();
     let combine = cx.read(|cx| first.read(cx).unwrap().active_viewer().unwrap().clone());
-    cx.update(|cx| {
-        combine.update(cx, |v, cx| {
-            v.queue_combine_for_test(vec![root.path().join("document.pdf")], cx)
-        });
+    combine.update(cx, |v, cx| {
+        v.queue_combine_for_test(vec![root.path().join("document.pdf")], cx)
     });
     move_shown_tab(first, cx);
     cx.update(|cx| {
@@ -1019,32 +1015,30 @@ fn seal_covers_all_edit_owners_reopens_on_every_exit_and_keeps_held_unsealed(
         cx.update(|cx| test_support::set_state(sealed_state.clone(), cx));
         assert!(cx.read(sealed), "{sealed_state:?} must be sealed");
 
-        let (set_ok, pages_err, scan_ok, scan_step_ok, review_ok) = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                let mut next = doc.edits.clone().unwrap();
-                open_at(&mut next, 2);
-                let set_ok = doc.set_edits("", next, cx);
-                let generation = doc.generation;
-                let pages_err = doc
-                    .run_pages(
-                        crate::pilot_edit::PageOp::Rotate {
-                            pages: vec![0],
-                            angle: 90,
-                        },
-                        std::sync::Arc::from([PAGE]),
-                        generation,
-                        false,
-                        cx,
-                    )
-                    .err()
-                    .map(|e| e.message);
-                let scan_ok = doc.edit_scan(1, |opts| opts.crop = !opts.crop, cx);
-                let scan_step_ok = doc.step_scan(1, false, cx);
-                let page_arc = std::sync::Arc::new(review_page.clone());
-                let base = std::sync::Arc::new(crate::ocr::review::Draft::new(&page_arc));
-                let review_ok = doc.edit_review_shared(&page_arc, &base, |_| {}, cx);
-                (set_ok, pages_err, scan_ok, scan_step_ok, review_ok)
-            })
+        let (set_ok, pages_err, scan_ok, scan_step_ok, review_ok) = shared.update(cx, |doc, cx| {
+            let mut next = doc.edits.clone().unwrap();
+            open_at(&mut next, 2);
+            let set_ok = doc.set_edits("", next, cx);
+            let generation = doc.generation;
+            let pages_err = doc
+                .run_pages(
+                    crate::pilot_edit::PageOp::Rotate {
+                        pages: vec![0],
+                        angle: 90,
+                    },
+                    std::sync::Arc::from([PAGE]),
+                    generation,
+                    false,
+                    cx,
+                )
+                .err()
+                .map(|e| e.message);
+            let scan_ok = doc.edit_scan(1, |opts| opts.crop = !opts.crop, cx);
+            let scan_step_ok = doc.step_scan(1, false, cx);
+            let page_arc = std::sync::Arc::new(review_page.clone());
+            let base = std::sync::Arc::new(crate::ocr::review::Draft::new(&page_arc));
+            let review_ok = doc.edit_review_shared(&page_arc, &base, |_| {}, cx);
+            (set_ok, pages_err, scan_ok, scan_step_ok, review_ok)
         });
         assert!(!set_ok, "{sealed_state:?}: set_edits must be refused");
         assert_eq!(
@@ -1099,10 +1093,8 @@ fn seal_covers_all_edit_owners_reopens_on_every_exit_and_keeps_held_unsealed(
             Some(Opening(Some(next_page))),
             "{label}: editing must work again"
         );
-        let scan_edited = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                doc.edit_scan(1, |opts| opts.crop = !opts.crop, cx)
-            })
+        let scan_edited = shared.update(cx, |doc, cx| {
+            doc.edit_scan(1, |opts| opts.crop = !opts.crop, cx)
         });
         assert!(scan_edited, "{label}: scan editing must work again");
     }

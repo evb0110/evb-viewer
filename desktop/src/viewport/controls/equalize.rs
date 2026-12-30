@@ -1831,11 +1831,9 @@ mod tests {
                         dialog.set_unit(unit, window, cx);
                     });
                 });
-                cx.update(|_, cx| {
-                    view.update(cx, |viewer, _| {
-                        let target = viewer.equalize_dialog().unwrap().target_size();
-                        assert_eq!(target, Some((typed.parse().unwrap(), height)), "{unit:?}");
-                    });
+                view.update(cx, |viewer, _| {
+                    let target = viewer.equalize_dialog().unwrap().target_size();
+                    assert_eq!(target, Some((typed.parse().unwrap(), height)), "{unit:?}");
                 });
             }
         }

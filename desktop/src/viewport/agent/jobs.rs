@@ -1624,22 +1624,20 @@ mod tests {
         let (lost_receipt, mut lost_wait, _) = PageReceipt::new(selected.clone(), PAGE_OP_TIMEOUT);
         let ended = |result| gpui::Task::ready(result);
         let saved = dir.join("extracted.pdf");
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                assert!((ok_wait.poll)(cx).is_none());
-                let written = crate::output::pdf_copy::Written {
-                    losses: Vec::new(),
-                    signature_warning: false,
-                    path: saved,
-                    content: String::new(),
-                };
-                viewer.follow_extraction(ended(Ok(written)), Some(ok_receipt), cx);
-                let full = crate::engine::Error::new("io", "disk full");
-                viewer.follow_extraction(ended(Err(full)), Some(err_receipt), cx);
-                let lost = crate::engine::Error::new("extract", "no answer")
-                    .with_reason(crate::engine::UserReason::PublicationUncertain);
-                viewer.follow_extraction(ended(Err(lost)), Some(lost_receipt), cx);
-            });
+        view.update(cx, |viewer, cx| {
+            assert!((ok_wait.poll)(cx).is_none());
+            let written = crate::output::pdf_copy::Written {
+                losses: Vec::new(),
+                signature_warning: false,
+                path: saved,
+                content: String::new(),
+            };
+            viewer.follow_extraction(ended(Ok(written)), Some(ok_receipt), cx);
+            let full = crate::engine::Error::new("io", "disk full");
+            viewer.follow_extraction(ended(Err(full)), Some(err_receipt), cx);
+            let lost = crate::engine::Error::new("extract", "no answer")
+                .with_reason(crate::engine::UserReason::PublicationUncertain);
+            viewer.follow_extraction(ended(Err(lost)), Some(lost_receipt), cx);
         });
         cx.run_until_parked();
         cx.update(|_, cx| {

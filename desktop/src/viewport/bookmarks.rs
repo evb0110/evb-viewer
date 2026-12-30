@@ -4904,26 +4904,24 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let titles = |viewer: &mut Viewer| {
-                    let (rows, _, _) = viewer.sync_outline().expect("outline");
-                    rows.iter().map(|r| r.title.clone()).collect::<Vec<_>>()
-                };
-                assert_eq!(titles(viewer), ["A", "A.1", "B"]);
+        view.update(cx, |viewer, cx| {
+            let titles = |viewer: &mut Viewer| {
                 let (rows, _, _) = viewer.sync_outline().expect("outline");
-                assert!(rows[0].bold && rows[0].italic && rows[0].color.is_some());
-                viewer.page = 2;
-                assert_eq!(titles(viewer), ["A", "B", "B.1"]);
-                // Opening a branch by hand keeps it, and what was open, on any page.
-                viewer.toggle_collapsed(&vec![0], cx);
-                viewer.page = 1;
-                assert_eq!(titles(viewer), ["A", "A.1", "B", "B.1"]);
-                viewer.set_display_mode(DisplayMode::TopLevelOnly, cx);
-                assert_eq!(titles(viewer), ["A", "B"]);
-                viewer.set_display_mode(DisplayMode::ExpandAll, cx);
-                assert_eq!(titles(viewer), ["A", "A.1", "B", "B.1"]);
-            });
+                rows.iter().map(|r| r.title.clone()).collect::<Vec<_>>()
+            };
+            assert_eq!(titles(viewer), ["A", "A.1", "B"]);
+            let (rows, _, _) = viewer.sync_outline().expect("outline");
+            assert!(rows[0].bold && rows[0].italic && rows[0].color.is_some());
+            viewer.page = 2;
+            assert_eq!(titles(viewer), ["A", "B", "B.1"]);
+            // Opening a branch by hand keeps it, and what was open, on any page.
+            viewer.toggle_collapsed(&vec![0], cx);
+            viewer.page = 1;
+            assert_eq!(titles(viewer), ["A", "A.1", "B", "B.1"]);
+            viewer.set_display_mode(DisplayMode::TopLevelOnly, cx);
+            assert_eq!(titles(viewer), ["A", "B"]);
+            viewer.set_display_mode(DisplayMode::ExpandAll, cx);
+            assert_eq!(titles(viewer), ["A", "A.1", "B", "B.1"]);
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -5374,10 +5372,8 @@ mod tests {
             });
         });
         cx.deactivate_window();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                assert!(viewer.outline().unwrap().drag.is_none())
-            });
+        view.update(cx, |viewer, _| {
+            assert!(viewer.outline().unwrap().drag.is_none())
         });
 
         // 3. Inline rename uses the full-width bare inline Field instead of fixed 172 px.
@@ -5677,31 +5673,29 @@ mod tests {
     fn page_jumps_reuse_the_rows_when_only_the_highlight_changes(cx: &mut gpui::TestAppContext) {
         let items: Vec<_> = (0..4).map(|i| new_entry(&format!("Page {i}"), i)).collect();
         let (dir, view, cx) = outline_tab("bookmarks-row-reuse", items.clone(), cx);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let expected = rows(&items, &BTreeSet::new());
-                let mut previous = viewer.sync_outline().unwrap().0;
-                let mut built = 0;
-                for mode in [
-                    DisplayMode::ExpandCurrentPath,
-                    DisplayMode::TopLevelOnly,
-                    DisplayMode::ExpandAll,
-                ] {
-                    viewer.set_display_mode(mode, cx);
-                    for page in [4, 2, 3, 1] {
-                        viewer.page = page;
-                        let (shown, active, _) = viewer.sync_outline().unwrap();
-                        if !Arc::ptr_eq(&previous, &shown) {
-                            built += shown.len();
-                        }
-                        assert_eq!(*shown, expected);
-                        assert_eq!(active, BTreeSet::from([vec![page - 1]]));
-                        assert!(viewer.outline().unwrap().collapsed.is_empty());
-                        previous = shown;
+        view.update(cx, |viewer, cx| {
+            let expected = rows(&items, &BTreeSet::new());
+            let mut previous = viewer.sync_outline().unwrap().0;
+            let mut built = 0;
+            for mode in [
+                DisplayMode::ExpandCurrentPath,
+                DisplayMode::TopLevelOnly,
+                DisplayMode::ExpandAll,
+            ] {
+                viewer.set_display_mode(mode, cx);
+                for page in [4, 2, 3, 1] {
+                    viewer.page = page;
+                    let (shown, active, _) = viewer.sync_outline().unwrap();
+                    if !Arc::ptr_eq(&previous, &shown) {
+                        built += shown.len();
                     }
+                    assert_eq!(*shown, expected);
+                    assert_eq!(active, BTreeSet::from([vec![page - 1]]));
+                    assert!(viewer.outline().unwrap().collapsed.is_empty());
+                    previous = shown;
                 }
-                assert_eq!(built, 0, "highlight changes must not rebuild bookmark rows");
-            });
+            }
+            assert_eq!(built, 0, "highlight changes must not rebuild bookmark rows");
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -5759,12 +5753,9 @@ mod tests {
     }
 
     fn select_path(view: &gpui::Entity<Viewer>, path: &[usize], cx: &mut gpui::VisualTestContext) {
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.outline().expect("outline").selection =
-                    Selection::single(Some(path.to_vec()));
-                cx.notify();
-            })
+        view.update(cx, |viewer, cx| {
+            viewer.outline().expect("outline").selection = Selection::single(Some(path.to_vec()));
+            cx.notify();
         });
         cx.run_until_parked();
     }
@@ -5803,11 +5794,9 @@ mod tests {
         // Alt+Up moves immediately without toggling any mode.
         cx.simulate_keystrokes("alt-up");
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                assert!(viewer.edit_snapshot().expect("edits").1.can_undo());
-                assert_eq!(viewer.selected_bookmark(), Some(vec![0]));
-            })
+        view.update(cx, |viewer, _| {
+            assert!(viewer.edit_snapshot().expect("edits").1.can_undo());
+            assert_eq!(viewer.selected_bookmark(), Some(vec![0]));
         });
 
         // F2 opens inline rename immediately; Escape cancels.
@@ -5841,11 +5830,9 @@ mod tests {
         // Delete removes immediately.
         cx.simulate_keystrokes("delete");
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                let (shown, _, _) = viewer.sync_outline().expect("outline");
-                assert!(shown.iter().all(|row| row.title != "Second"));
-            })
+        view.update(cx, |viewer, _| {
+            let (shown, _, _) = viewer.sync_outline().expect("outline");
+            assert!(shown.iter().all(|row| row.title != "Second"));
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -6040,10 +6027,8 @@ mod tests {
         assert_eq!(chosen(&view, cx), ["B"]);
         title_click(at, 2, cx); // C now occupies the same spot.
         assert_eq!(chosen(&view, cx), ["B"]);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                assert!(viewer.outline().unwrap().rename.is_none());
-            })
+        view.update(cx, |viewer, _| {
+            assert!(viewer.outline().unwrap().rename.is_none());
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -6157,11 +6142,9 @@ mod tests {
             });
             press_title(last, 2, cx);
             cx.run_until_parked();
-            let (page, renaming) = cx.update(|_, cx| {
-                view.update(cx, |viewer, _| {
-                    let renaming = viewer.outline().expect("outline").rename.is_some();
-                    (viewer.page, renaming)
-                })
+            let (page, renaming) = view.update(cx, |viewer, _| {
+                let renaming = viewer.outline().expect("outline").rename.is_some();
+                (viewer.page, renaming)
             });
             assert_eq!((page, renaming), (4, opens), "{case}");
         };
@@ -6202,12 +6185,10 @@ mod tests {
         modifiers: gpui::Modifiers,
         cx: &mut gpui::VisualTestContext,
     ) {
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let shown = viewer.sync_outline().expect("outline").0;
-                let row = shown.iter().find(|row| row.title == title).expect("row");
-                viewer.bookmark_row_click(row, modifiers, cx);
-            })
+        view.update(cx, |viewer, cx| {
+            let shown = viewer.sync_outline().expect("outline").0;
+            let row = shown.iter().find(|row| row.title == title).expect("row");
+            viewer.bookmark_row_click(row, modifiers, cx);
         });
         cx.run_until_parked();
     }
@@ -6267,10 +6248,8 @@ mod tests {
             before,
             "adding and naming must be one Undo step"
         );
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                assert!(!viewer.edit_snapshot().expect("edits").1.can_undo());
-            })
+        view.update(cx, |viewer, _| {
+            assert!(!viewer.edit_snapshot().expect("edits").1.can_undo());
         });
 
         // Inside a closed branch: AddChild opens the branch, and Escape cancels without adding.
@@ -6291,10 +6270,8 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert_eq!(titles(cx), before, "Escape must cancel a new bookmark");
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                assert!(!viewer.edit_snapshot().expect("edits").1.can_undo());
-            })
+        view.update(cx, |viewer, _| {
+            assert!(!viewer.edit_snapshot().expect("edits").1.can_undo());
         });
 
         click(&view, "D", Default::default(), cx);
@@ -6403,10 +6380,8 @@ mod tests {
         assert_eq!(titles(cx), ["B", "D"]);
         undo_redo(&view, false, cx);
         assert_eq!(titles(cx).len(), 5);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                assert!(!viewer.edit_snapshot().expect("edits").1.can_undo());
-            })
+        view.update(cx, |viewer, _| {
+            assert!(!viewer.edit_snapshot().expect("edits").1.can_undo());
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -6418,18 +6393,14 @@ mod tests {
         click(&view, "C", gpui::Modifiers::shift(), cx);
 
         // Dragging a chosen row moves every chosen one, together.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.drop_bookmarks(&[vec![1], vec![2]], DropDestination::RootEnd, cx);
-            })
+        view.update(cx, |viewer, cx| {
+            viewer.drop_bookmarks(&[vec![1], vec![2]], DropDestination::RootEnd, cx);
         });
         cx.run_until_parked();
         assert_eq!(chosen(&view, cx), ["B", "C"]);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                let paths: Vec<_> = viewer.chosen_bookmarks().into_iter().collect();
-                assert_eq!(paths, [vec![2], vec![3]]);
-            })
+        view.update(cx, |viewer, _| {
+            let paths: Vec<_> = viewer.chosen_bookmarks().into_iter().collect();
+            assert_eq!(paths, [vec![2], vec![3]]);
         });
         for redo in [false, true] {
             undo_redo(&view, redo, cx);
@@ -6773,16 +6744,14 @@ mod tests {
             .iter()
             .map(|title| json!({"title": title, "pageIndex": 0, "items": []}))
             .collect();
-        cx.update(|_, cx| {
-            shared.update(cx, |shared, cx| {
-                shared.edits.as_mut().expect("edits").import_metadata(
-                    crate::history::metadata::Metadata {
-                        bookmarks: Some(items),
-                        ..Default::default()
-                    },
-                );
-                cx.notify();
-            });
+        shared.update(cx, |shared, cx| {
+            shared.edits.as_mut().expect("edits").import_metadata(
+                crate::history::metadata::Metadata {
+                    bookmarks: Some(items),
+                    ..Default::default()
+                },
+            );
+            cx.notify();
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -6916,13 +6885,11 @@ mod tests {
     #[gpui::test]
     fn several_chosen_bookmarks_take_each_style_from_one_menu(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = styled_tab("style-menu-several", &["A", "B", "A"], cx);
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let sidebar = viewer.tab.sidebar.as_mut().expect("sidebar");
-                sidebar.outline.selection = Selection::single(Some(vec![0]));
-                sidebar.outline.selection.toggle(vec![2]);
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            let sidebar = viewer.tab.sidebar.as_mut().expect("sidebar");
+            sidebar.outline.selection = Selection::single(Some(vec![0]));
+            sidebar.outline.selection.toggle(vec![2]);
+            cx.notify();
         });
         cx.run_until_parked();
         // One of the two is coloured: mixed colours check nothing.
@@ -7076,11 +7043,9 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         // Parent [55] starts collapsed in TopLevelOnly, and list sits at the top.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                let _ = viewer.sync_outline();
-                assert!(viewer.outline().unwrap().collapsed.contains(&vec![55]));
-            });
+        view.update(cx, |viewer, _| {
+            let _ = viewer.sync_outline();
+            assert!(viewer.outline().unwrap().collapsed.contains(&vec![55]));
         });
 
         // Clicking + on page 3 inserts [55, 1] inside the closed parent, opens it, and scrolls.
@@ -7094,31 +7059,29 @@ mod tests {
 
         let expected_default =
             cx.read(|cx| text(cx, "bookmarks.defaultPageTitle").replace("{page}", "3"));
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let (shown, _, _) = viewer.sync_outline().expect("outline");
-                let outline = viewer.outline().unwrap();
-                assert!(
-                    !outline.collapsed.contains(&vec![55]),
-                    "+ must open a closed parent"
-                );
-                let rename = outline.rename.as_ref().expect("pending rename open");
-                assert_eq!(rename.path, vec![55, 1]);
-                assert_eq!(rename.field.read(cx).text(), expected_default);
-                assert!(
-                    shown.iter().any(|row| row.path == vec![55, 1]),
-                    "pending new bookmark must be shown in the list"
-                );
-                let offset_y = f32::from(outline.scroll.0.borrow().base_handle.offset().y);
-                assert!(
-                    offset_y < 0.0,
-                    "new bookmark near the end must scroll the list into view, got offset_y={offset_y}"
-                );
-                assert!(
-                    !viewer.edit_snapshot().expect("edits").1.can_undo(),
-                    "pending new bookmark must not commit before confirmation"
-                );
-            });
+        view.update(cx, |viewer, cx| {
+            let (shown, _, _) = viewer.sync_outline().expect("outline");
+            let outline = viewer.outline().unwrap();
+            assert!(
+                !outline.collapsed.contains(&vec![55]),
+                "+ must open a closed parent"
+            );
+            let rename = outline.rename.as_ref().expect("pending rename open");
+            assert_eq!(rename.path, vec![55, 1]);
+            assert_eq!(rename.field.read(cx).text(), expected_default);
+            assert!(
+                shown.iter().any(|row| row.path == vec![55, 1]),
+                "pending new bookmark must be shown in the list"
+            );
+            let offset_y = f32::from(outline.scroll.0.borrow().base_handle.offset().y);
+            assert!(
+                offset_y < 0.0,
+                "new bookmark near the end must scroll the list into view, got offset_y={offset_y}"
+            );
+            assert!(
+                !viewer.edit_snapshot().expect("edits").1.can_undo(),
+                "pending new bookmark must not commit before confirmation"
+            );
         });
 
         // Escape cancels the pending new bookmark without creating an edit.
@@ -7126,12 +7089,10 @@ mod tests {
             window.dispatch_action(Box::new(field::CancelSearch), cx);
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                let (shown, _, _) = viewer.sync_outline().expect("outline");
-                assert!(!shown.iter().any(|row| row.path == vec![55, 1]));
-                assert!(!viewer.edit_snapshot().expect("edits").1.can_undo());
-            });
+        view.update(cx, |viewer, _| {
+            let (shown, _, _) = viewer.sync_outline().expect("outline");
+            assert!(!shown.iter().any(|row| row.path == vec![55, 1]));
+            assert!(!viewer.edit_snapshot().expect("edits").1.can_undo());
         });
 
         // Clicking +, clearing the name, and blurring keeps the bookmark as "Page 3" in 1 Undo step.
@@ -7778,14 +7739,12 @@ mod tests {
     fn selecting_a_page_only_bookmark_keeps_the_current_place_once(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = outline_tab("bookmark-keep-place", five(), cx);
         cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(500.)));
-        let before = cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                viewer.zoom = crate::viewport::Zoom::Manual(1.5);
-                viewer.jump(2);
-                let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
-                viewer.scroll.top = rect.top + rect.height * 0.45;
-                viewer.scroll
-            })
+        let before = view.update(cx, |viewer, _| {
+            viewer.zoom = crate::viewport::Zoom::Manual(1.5);
+            viewer.jump(2);
+            let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+            viewer.scroll.top = rect.top + rect.height * 0.45;
+            viewer.scroll
         });
         click(&view, "B", gpui::Modifiers::none(), cx);
         assert_eq!(cx.read(|cx| view.read(cx).scroll), before);
@@ -7845,11 +7804,9 @@ mod tests {
         });
 
         // Move away to page 4 and change zoom to a different manual zoom.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                viewer.zoom = crate::viewport::Zoom::Manual(2.0);
-                viewer.jump(4);
-            });
+        view.update(cx, |viewer, _| {
+            viewer.zoom = crate::viewport::Zoom::Manual(2.0);
+            viewer.jump(4);
         });
         assert_eq!(cx.read(|cx| view.read(cx).page), 4);
 
@@ -7954,10 +7911,8 @@ mod tests {
                 .iter()
                 .any(|t| t.title.as_ref() == removed_title)
         }));
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.edit_outline("rename", cx, |items| edit::rename(items, &[0], "Renamed"));
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.edit_outline("rename", cx, |items| edit::rename(items, &[0], "Renamed"));
         });
         cx.run_until_parked();
         assert!(cx.read(|cx| {
@@ -8536,16 +8491,14 @@ mod tests {
         let button = cx.debug_bounds("bookmark-actions-1").unwrap().center();
         cx.simulate_mouse_down(button, MouseButton::Left, gpui::Modifiers::none());
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            shared.update(cx, |shared, cx| {
-                let edits = shared.edits.as_mut().unwrap();
-                let mut next = edits.metadata().clone();
-                let items = next.bookmarks.as_mut().unwrap();
-                assert_eq!(items.len(), 2, "press commits the preview");
-                items.insert(1, alpha);
-                edits.set_metadata(next).unwrap();
-                cx.notify();
-            });
+        shared.update(cx, |shared, cx| {
+            let edits = shared.edits.as_mut().unwrap();
+            let mut next = edits.metadata().clone();
+            let items = next.bookmarks.as_mut().unwrap();
+            assert_eq!(items.len(), 2, "press commits the preview");
+            items.insert(1, alpha);
+            edits.set_metadata(next).unwrap();
+            cx.notify();
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -8576,17 +8529,15 @@ mod tests {
 
         // Simulate an external edit (linked view / agent) inserting "Preface" before "Chapter 1",
         // which remains a leaf in committed metadata.
-        cx.update(|_, cx| {
-            shared.update(cx, |shared, cx| {
-                let edits = shared.edits.as_mut().expect("edits");
-                let mut next = edits.metadata().clone();
-                next.bookmarks = Some(vec![
-                    json!({"title": "Preface", "pageIndex": 0, "items": []}),
-                    json!({"title": "Chapter 1", "pageIndex": 0, "items": []}),
-                ]);
-                edits.set_metadata(next).expect("set metadata");
-                cx.notify();
-            });
+        shared.update(cx, |shared, cx| {
+            let edits = shared.edits.as_mut().expect("edits");
+            let mut next = edits.metadata().clone();
+            next.bookmarks = Some(vec![
+                json!({"title": "Preface", "pageIndex": 0, "items": []}),
+                json!({"title": "Chapter 1", "pageIndex": 0, "items": []}),
+            ]);
+            edits.set_metadata(next).expect("set metadata");
+            cx.notify();
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -8743,12 +8694,10 @@ mod tests {
             cx.update(|_, cx| view.update(cx, |v, _| v.editor.set_busy_for_test(true)));
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
-            cx.update(|_, cx| {
-                view.update(cx, |v, cx| {
-                    let draft = v.outline().unwrap().rename.as_ref().expect("draft lost");
-                    assert_eq!(draft.field.read(cx).text(), "Keep this");
-                    v.editor.set_busy_for_test(false);
-                })
+            view.update(cx, |v, cx| {
+                let draft = v.outline().unwrap().rename.as_ref().expect("draft lost");
+                assert_eq!(draft.field.read(cx).text(), "Keep this");
+                v.editor.set_busy_for_test(false);
             });
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
@@ -8775,14 +8724,12 @@ mod tests {
         });
         cx.run_until_parked();
         cx.simulate_input("Retained");
-        cx.update(|_, cx| {
-            shared.update(cx, |s, cx| {
-                let edits = s.edits.as_mut().unwrap();
-                let mut next = edits.metadata().clone();
-                next.bookmarks.as_mut().unwrap().remove(0);
-                edits.set_metadata(next).unwrap();
-                cx.notify();
-            })
+        shared.update(cx, |s, cx| {
+            let edits = s.edits.as_mut().unwrap();
+            let mut next = edits.metadata().clone();
+            next.bookmarks.as_mut().unwrap().remove(0);
+            edits.set_metadata(next).unwrap();
+            cx.notify();
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -8827,11 +8774,9 @@ mod tests {
     #[gpui::test]
     fn removal_undo_checks_shared_history_before_projection_refresh(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = outline_tab("outline-live-undo", five(), cx);
-        let shared = cx.update(|_, cx| {
-            view.update(cx, |v, cx| {
-                v.remove_bookmarks(&[vec![1]], cx);
-                v.shared().unwrap().clone()
-            })
+        let shared = view.update(cx, |v, cx| {
+            v.remove_bookmarks(&[vec![1]], cx);
+            v.shared().unwrap().clone()
         });
         cx.run_until_parked();
         let undo = cx.read(|cx| {
@@ -8918,16 +8863,14 @@ mod tests {
                 )
             })
         });
-        cx.update(|_, cx| {
-            shared.update(cx, |s, cx| {
-                let edits = s.edits.as_mut().unwrap();
-                let mut next = edits.metadata().clone();
-                let items = next.bookmarks.as_mut().unwrap();
-                items[0]["items"] = json!([]);
-                items[1]["items"] = json!([twin, twin]);
-                edits.set_metadata(next).unwrap();
-                cx.notify();
-            })
+        shared.update(cx, |s, cx| {
+            let edits = s.edits.as_mut().unwrap();
+            let mut next = edits.metadata().clone();
+            let items = next.bookmarks.as_mut().unwrap();
+            items[0]["items"] = json!([]);
+            items[1]["items"] = json!([twin, twin]);
+            edits.set_metadata(next).unwrap();
+            cx.notify();
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));

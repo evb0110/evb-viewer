@@ -97,14 +97,12 @@ fn open<'a>(name: &str, cx: &'a mut TestAppContext) -> Case<'a> {
 
 impl Case<'_> {
     fn delete_pages(&mut self, by_agent: bool) {
-        self.cx.update(|_, cx| {
-            self.shared.update(cx, |document, cx| {
-                let read = document.generation;
-                document.commit_pages_for_test(PageMap::delete(3, &[1]).unwrap(), vec![], cx);
-                if by_agent {
-                    document.changed_by_agent(read, cx);
-                }
-            });
+        self.shared.update(self.cx, |document, cx| {
+            let read = document.generation;
+            document.commit_pages_for_test(PageMap::delete(3, &[1]).unwrap(), vec![], cx);
+            if by_agent {
+                document.changed_by_agent(read, cx);
+            }
         });
         self.cx.run_until_parked();
     }
@@ -136,14 +134,12 @@ impl Case<'_> {
     }
 
     fn annotate(&mut self, text: &str) {
-        self.cx.update(|_, cx| {
-            self.shared.update(cx, |document, cx| {
-                let mut edits = document.edits.clone().unwrap();
-                let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
-                note.text = text.into();
-                edits.accept_sticky(note).unwrap();
-                document.set_edits("assistant", edits, cx);
-            });
+        self.shared.update(self.cx, |document, cx| {
+            let mut edits = document.edits.clone().unwrap();
+            let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+            note.text = text.into();
+            edits.accept_sticky(note).unwrap();
+            document.set_edits("assistant", edits, cx);
         });
     }
 
@@ -270,15 +266,13 @@ fn an_ordinary_edit_or_the_users_own_deletion_saves_without_a_question(cx: &mut 
 fn assistant_stopped_during_save_cannot_add_a_deferred_bookmark(cx: &mut TestAppContext) {
     let mut case = open("assistant-stop-deferred", cx);
     case.annotate("Unpublished");
-    case.cx.update(|_, cx| {
-        case.shared.update(cx, |doc, cx| {
-            let mut edits = doc.edits.clone().unwrap();
-            edits.import_metadata(crate::history::metadata::Metadata {
-                bookmarks: Some(vec![]),
-                ..Default::default()
-            });
-            doc.set_edits("reader", edits, cx);
-        })
+    case.shared.update(case.cx, |doc, cx| {
+        let mut edits = doc.edits.clone().unwrap();
+        edits.import_metadata(crate::history::metadata::Metadata {
+            bookmarks: Some(vec![]),
+            ..Default::default()
+        });
+        doc.set_edits("reader", edits, cx);
     });
     case.cx.run_until_parked();
     let scopes = Scopes::default();
@@ -295,11 +289,9 @@ fn assistant_stopped_during_save_cannot_add_a_deferred_bookmark(cx: &mut TestApp
             },
         };
         scopes.bind(binding.clone());
-        let before = case.cx.update(|_, cx| {
-            case.shared.update(cx, |doc, _| {
-                doc.saving = true;
-                doc.edits.as_ref().unwrap().content()
-            })
+        let before = case.shared.update(case.cx, |doc, _| {
+            doc.saving = true;
+            doc.edits.as_ref().unwrap().content()
         });
         let mut call = case.call(
             Command::Action {
@@ -419,10 +411,8 @@ fn a_save_that_needs_a_file_name_answers_after_the_choice(cx: &mut TestAppContex
     let mut case = open("assistant-save-unplaced", cx);
     for chosen in [None, Some(case.root.join("copy.pdf"))] {
         case.annotate("Remark");
-        case.cx.update(|_, cx| {
-            case.shared.update(cx, |document, _| {
-                document.edits.as_ref().unwrap().set_unplaced()
-            });
+        case.shared.update(case.cx, |document, _| {
+            document.edits.as_ref().unwrap().set_unplaced()
         });
         case.cx.run_until_parked();
         let mut save = case.save();
@@ -578,15 +568,13 @@ fn mcp_refuses_mutations_and_save_while_sealed_allows_reads_and_never_reports_up
 
     let mut case = open("seal-mcp-bridge", cx);
     case.annotate("Before seal");
-    case.cx.update(|_, cx| {
-        case.shared.update(cx, |document, cx| {
-            let mut edits = document.edits.clone().unwrap();
-            edits.import_metadata(crate::history::metadata::Metadata {
-                opening: Some(crate::history::metadata::Opening(None)),
-                ..crate::history::metadata::Metadata::default()
-            });
-            document.set_edits("assistant", edits, cx);
+    case.shared.update(case.cx, |document, cx| {
+        let mut edits = document.edits.clone().unwrap();
+        edits.import_metadata(crate::history::metadata::Metadata {
+            opening: Some(crate::history::metadata::Opening(None)),
+            ..crate::history::metadata::Metadata::default()
         });
+        document.set_edits("assistant", edits, cx);
     });
     case.cx.run_until_parked();
 

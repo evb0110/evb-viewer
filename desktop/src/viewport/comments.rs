@@ -2181,13 +2181,11 @@ mod tests {
         // Tab goes from the note to the link.
         focus_note(cx);
         cx.simulate_keystrokes("tab");
-        let link = cx.update(|_, cx| {
-            view.update(cx, |viewer, _| {
-                let text = &mut viewer.document.as_mut().unwrap().text;
-                let link = text.leave_link().expect("Tab reaches the link");
-                text.focus_link(link);
-                link
-            })
+        let link = view.update(cx, |viewer, _| {
+            let text = &mut viewer.document.as_mut().unwrap().text;
+            let link = text.leave_link().expect("Tab reaches the link");
+            text.focus_link(link);
+            link
         });
         cx.simulate_keystrokes("delete");
         assert_kept(cx);
@@ -2211,26 +2209,22 @@ mod tests {
         let (views, cx) = linked(cx, "stale-note-press");
         let (view, other) = cx.read(|cx| (views.read(cx).a.clone(), views.read(cx).b.clone()));
         let add = |x, text: &str, cx: &mut gpui::VisualTestContext| {
-            let id = cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    let mut edits = viewer.document.as_ref().unwrap().edits.clone().unwrap();
-                    let mut note = NoteDraft::sticky(0, PAGE, [x, 700.], "#00ffff").unwrap();
-                    note.text = text.into();
-                    let id = note.id().to_owned();
-                    edits.accept_sticky(note).unwrap();
-                    viewer.commit_edits(edits, cx);
-                    id
-                })
+            let id = view.update(cx, |viewer, cx| {
+                let mut edits = viewer.document.as_ref().unwrap().edits.clone().unwrap();
+                let mut note = NoteDraft::sticky(0, PAGE, [x, 700.], "#00ffff").unwrap();
+                note.text = text.into();
+                let id = note.id().to_owned();
+                edits.accept_sticky(note).unwrap();
+                viewer.commit_edits(edits, cx);
+                id
             });
             cx.run_until_parked();
             id
         };
         let delete_in_other_view = |id: &str, cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| {
-                other.update(cx, |viewer, cx| {
-                    viewer.editor.select(Some(id.to_owned()));
-                    viewer.delete_annotation(cx);
-                });
+            other.update(cx, |viewer, cx| {
+                viewer.editor.select(Some(id.to_owned()));
+                viewer.delete_annotation(cx);
             });
             cx.run_until_parked();
             cx.read(|cx| {
@@ -2418,20 +2412,18 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let words = |viewer: &mut Viewer, query: &str, cx: &gpui::App| {
-                    let (rows, _, _) = viewer.note_rows(query, cx).unwrap();
-                    let words = |row: &Row| (row.id.clone(), row.text.clone(), row.words.clone());
-                    let mut words: Vec<_> = rows.iter().map(words).collect();
-                    words.sort();
-                    words
-                };
-                let bare = ("bare".to_owned(), String::new(), "😀".to_owned());
-                let noted = ("noted".to_owned(), "Check".to_owned(), "A😀".to_owned());
-                assert_eq!(words(viewer, "", cx), [bare, noted.clone()]);
-                assert_eq!(words(viewer, "a😀", cx), [noted]);
-            })
+        view.update(cx, |viewer, cx| {
+            let words = |viewer: &mut Viewer, query: &str, cx: &gpui::App| {
+                let (rows, _, _) = viewer.note_rows(query, cx).unwrap();
+                let words = |row: &Row| (row.id.clone(), row.text.clone(), row.words.clone());
+                let mut words: Vec<_> = rows.iter().map(words).collect();
+                words.sort();
+                words
+            };
+            let bare = ("bare".to_owned(), String::new(), "😀".to_owned());
+            let noted = ("noted".to_owned(), "Check".to_owned(), "A😀".to_owned());
+            assert_eq!(words(viewer, "", cx), [bare, noted.clone()]);
+            assert_eq!(words(viewer, "a😀", cx), [noted]);
         });
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -2477,26 +2469,24 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_input(" unrelated");
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let rows = |viewer: &mut Viewer, query: &str, cx: &gpui::App| {
-                    viewer
-                        .note_rows(query, cx)
-                        .unwrap()
-                        .0
-                        .iter()
-                        .map(|r| (r.id.clone(), r.text.clone(), r.words.clone()))
-                        .collect::<Vec<_>>()
-                };
-                let expected = vec![(
-                    "noted".to_owned(),
-                    "Check unrelated".to_owned(),
-                    "A😀".to_owned(),
-                )];
-                assert_eq!(rows(viewer, "", cx), expected);
-                assert_eq!(rows(viewer, "a😀", cx), expected);
-                assert_eq!(rows(viewer, "unrelated", cx), expected);
-            });
+        view.update(cx, |viewer, cx| {
+            let rows = |viewer: &mut Viewer, query: &str, cx: &gpui::App| {
+                viewer
+                    .note_rows(query, cx)
+                    .unwrap()
+                    .0
+                    .iter()
+                    .map(|r| (r.id.clone(), r.text.clone(), r.words.clone()))
+                    .collect::<Vec<_>>()
+            };
+            let expected = vec![(
+                "noted".to_owned(),
+                "Check unrelated".to_owned(),
+                "A😀".to_owned(),
+            )];
+            assert_eq!(rows(viewer, "", cx), expected);
+            assert_eq!(rows(viewer, "a😀", cx), expected);
+            assert_eq!(rows(viewer, "unrelated", cx), expected);
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2753,11 +2743,9 @@ mod tests {
             !note_row.contains(&mark.center()),
             "unselected card must not carry the selection mark"
         );
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.editor.select(Some("note".into()));
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.editor.select(Some("note".into()));
+            cx.notify();
         });
         cx.run_until_parked();
         let (box_row, note_row) = cx.update(|window, cx| {
@@ -2772,11 +2760,9 @@ mod tests {
             note_row.contains(&moved_mark.center()) && !box_row.contains(&moved_mark.center()),
             "selection mark must move with selection"
         );
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.editor.select(None);
-                cx.notify();
-            });
+        view.update(cx, |viewer, cx| {
+            viewer.editor.select(None);
+            cx.notify();
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -3215,20 +3201,18 @@ mod tests {
         });
 
         // Edit r2 (triggers a new edit generation and list rebuild); r1 must keep focus.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                edits
-                    .update(
-                        "r2",
-                        json!({"contents": "Updated second note"})
-                            .as_object()
-                            .unwrap()
-                            .clone(),
-                    )
-                    .unwrap();
-                viewer.commit_edits(edits, cx);
-            });
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits
+                .update(
+                    "r2",
+                    json!({"contents": "Updated second note"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                )
+                .unwrap();
+            viewer.commit_edits(edits, cx);
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -3521,14 +3505,12 @@ mod tests {
         let third_rev = removed_toast(cx).expect("third toast").revision;
         assert!(third_rev > second_rev);
 
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let (_, mut edits) = viewer.edit_snapshot().unwrap();
-                edits
-                    .create(Kind::Note, 0, json!({"contents": "Fresh"}))
-                    .unwrap();
-                viewer.commit_edits(edits, cx);
-            });
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits
+                .create(Kind::Note, 0, json!({"contents": "Fresh"}))
+                .unwrap();
+            viewer.commit_edits(edits, cx);
         });
         assert!(
             removed_toast(cx).is_none(),
@@ -3702,19 +3684,16 @@ mod tests {
             let v = views.read(cx);
             (v.a.clone(), v.b.clone(), v.shared.clone(), v.dir.clone())
         });
-        let ids = cx.update(|_, cx| {
-            a.update(cx, |viewer, cx| {
-                let (doc, mut edits) = viewer.edit_snapshot().unwrap();
-                for (x, text) in [(100., "Alpha"), (320., "Beta")] {
-                    let mut note =
-                        NoteDraft::sticky(0, doc.pages[0], [x, 680.], "#f59e0b").unwrap();
-                    note.text = text.into();
-                    edits.accept_sticky(note).unwrap();
-                }
-                let ids: Vec<_> = edits.live().map(|e| e.identity.id.clone()).collect();
-                viewer.commit_edits(edits, cx);
-                ids
-            })
+        let ids = a.update(cx, |viewer, cx| {
+            let (doc, mut edits) = viewer.edit_snapshot().unwrap();
+            for (x, text) in [(100., "Alpha"), (320., "Beta")] {
+                let mut note = NoteDraft::sticky(0, doc.pages[0], [x, 680.], "#f59e0b").unwrap();
+                note.text = text.into();
+                edits.accept_sticky(note).unwrap();
+            }
+            let ids: Vec<_> = edits.live().map(|e| e.identity.id.clone()).collect();
+            viewer.commit_edits(edits, cx);
+            ids
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -3937,17 +3916,15 @@ mod tests {
         assert!(cx.debug_bounds("note-window").is_some());
         cx.simulate_input(" corrected");
         cx.run_until_parked();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                assert_eq!(
-                    viewer.editor.note_draft(cx).unwrap().text,
-                    "Version corrected"
-                );
-                viewer.take_out_annotations(TakeOut::Copy, cx);
-                let copied = cx.read_from_clipboard().unwrap().text().unwrap();
-                assert_eq!(copied, "Version corrected\np. 1");
-                assert_eq!(viewer.note_rows("corrected", cx).unwrap().0.len(), 1);
-            });
+        view.update(cx, |viewer, cx| {
+            assert_eq!(
+                viewer.editor.note_draft(cx).unwrap().text,
+                "Version corrected"
+            );
+            viewer.take_out_annotations(TakeOut::Copy, cx);
+            let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+            assert_eq!(copied, "Version corrected\np. 1");
+            assert_eq!(viewer.note_rows("corrected", cx).unwrap().0.len(), 1);
         });
         let _ = std::fs::remove_dir_all(dir);
     }

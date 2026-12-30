@@ -1743,11 +1743,9 @@ mod tests {
         assert!(ordinary_labels.contains(&insert_blank));
         assert!(!ordinary_labels.contains(&add_board));
         let board = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                let shared = viewer.shared().unwrap().clone();
-                shared.update(cx, |shared, _| shared.set_test_destination(board));
-            })
+        view.update(cx, |viewer, cx| {
+            let shared = viewer.shared().unwrap().clone();
+            shared.update(cx, |shared, _| shared.set_test_destination(board));
         });
         let board_labels = page_tool_labels(cx);
         assert_eq!(board_labels[0], add_board);

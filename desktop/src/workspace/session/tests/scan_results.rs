@@ -801,16 +801,14 @@ fn closing_a_taken_over_scan_cleanup_result_asks_and_save_as_writes_it(
         cx.simulate_new_path_selection(|_| None);
         cx.run_until_parked();
         let target = old.profile.join("Saved.pdf");
-        let ticket = cx.update(|cx| {
-            shared.update(cx, |doc, cx| {
-                let choice = document::SaveIntent::SaveAs {
-                    path: target.clone(),
-                    fact: None,
-                };
-                doc.begin_save(choice, "", std::sync::Arc::from([]), cx)
-                    .unwrap()
-                    .unwrap()
-            })
+        let ticket = shared.update(cx, |doc, cx| {
+            let choice = document::SaveIntent::SaveAs {
+                path: target.clone(),
+                fact: None,
+            };
+            doc.begin_save(choice, "", std::sync::Arc::from([]), cx)
+                .unwrap()
+                .unwrap()
         });
         let done = ticket.run();
         cx.update(|cx| {

@@ -1709,11 +1709,9 @@ mod tests {
         cx.executor().advance_clock(SAMPLE_INTERVAL * 5);
         assert_eq!(state(&mut cx), (2, false), "a hidden tab samples nothing");
 
-        cx.update(|_, cx| {
-            viewer.update(cx, |v, cx| {
-                v.set_pane_visible(true);
-                cx.notify();
-            });
+        viewer.update(&mut cx, |v, cx| {
+            v.set_pane_visible(true);
+            cx.notify();
         });
         cx.run_until_parked();
         cx.executor().advance_clock(SAMPLE_INTERVAL);

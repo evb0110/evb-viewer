@@ -140,10 +140,8 @@ impl Shown {
                 .unwrap();
             let engine = &mut self.engine;
             let view = &self.view;
-            self.cx.update(|cx| {
-                view.update(cx, |viewer, _| {
-                    deliver_drawn(viewer, |doc, key| tile(engine, doc, key));
-                })
+            view.update(&mut self.cx, |viewer, _| {
+                deliver_drawn(viewer, |doc, key| tile(engine, doc, key));
             });
         }
     }
