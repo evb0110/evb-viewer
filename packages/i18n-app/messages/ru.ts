@@ -2255,6 +2255,9 @@ export default {
         writeNote: 'Введите текст заметки',
         saving: 'Сохранение…',
         deleteNote: 'Удалить заметку',
+        placeholder: 'Напишите заметку…',
+        emptyHint: 'Пустая заметка не сохранится при закрытии.',
+        deleted: 'Заметка удалена',
         minimizeNote: 'Свернуть заметку',
     },
     mobile: {

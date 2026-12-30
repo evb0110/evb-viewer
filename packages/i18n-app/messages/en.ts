@@ -2172,6 +2172,9 @@ export default {
         writeNote: 'Write annotation note',
         saving: 'Saving…',
         deleteNote: 'Delete note',
+        placeholder: 'Write a note…',
+        emptyHint: 'An empty note is not kept when you close it.',
+        deleted: 'Note deleted',
         minimizeNote: 'Minimize note',
     },
     mobile: {

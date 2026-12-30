@@ -2194,6 +2194,9 @@ export default {
         writeNote: 'Escribir una nota',
         saving: 'Guardando…',
         deleteNote: 'Eliminar nota',
+        placeholder: 'Escribe una nota…',
+        emptyHint: 'Al cerrar una nota vacía, se descarta.',
+        deleted: 'Nota eliminada',
         minimizeNote: 'Minimizar nota',
     },
     mobile: {

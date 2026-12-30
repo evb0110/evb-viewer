@@ -39,7 +39,8 @@ static UNDO_NOTICE_SEQ: AtomicU64 = AtomicU64::new(1);
 pub(super) struct UndoNotice {
     pub(super) seq: u64,
     pub(super) content: u64,
-    pub(super) pages: Option<(&'static str, usize)>,
+    pub(super) key: &'static str,
+    pub(super) pages: Option<usize>,
 }
 
 #[cfg(test)]
@@ -117,6 +118,7 @@ pub(super) enum Choice {
     InvertPageSelection,
     /// Toggle "Keep tool on" from the Annotations panel's `"…"` menu.
     ToggleKeepToolActive,
+    DeleteNote(String),
     /// Copy or save the annotations the list shows.
     TakeOut(TakeOut),
     /// Open the workspace Split view menu (used when Split view folds into `More tools`).
@@ -576,6 +578,7 @@ impl Choice {
             Self::InvertPageSelection => "invert-page-selection",
             Self::ToggleKeepToolActive => "annotation-keep-active",
             Self::TakeOut(form) => form.name(),
+            Self::DeleteNote(_) => "delete-note",
             Self::SplitView => "split-view",
         }
     }
@@ -764,11 +767,13 @@ impl Viewer {
     pub(super) fn record_undo_notice(
         &mut self,
         content: u64,
-        pages: Option<(&'static str, usize)>,
+        key: &'static str,
+        pages: Option<usize>,
     ) {
         self.controls.undo_notice = Some(UndoNotice {
             seq: UNDO_NOTICE_SEQ.fetch_add(1, Ordering::Relaxed),
             content,
+            key,
             pages,
         });
     }
@@ -1824,6 +1829,11 @@ impl Viewer {
                 }
                 self.rested = false;
                 cx.notify();
+            }
+            Choice::DeleteNote(id) => {
+                if self.editor.raise_card(&id) {
+                    self.delete_open_note(window, cx);
+                }
             }
             Choice::ToggleKeepToolActive => {
                 if let Some(previous) = previous {

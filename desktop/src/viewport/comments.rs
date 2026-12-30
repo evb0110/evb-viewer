@@ -3466,7 +3466,7 @@ mod tests {
 
         assert!(removed_toast(cx).is_none());
 
-        // Deleting an annotation from the list emits "Annotation removed" with an Undo action.
+        // Deleting a note from the list emits "Note deleted" with an Undo action.
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| viewer.delete_note("alpha", window, cx));
         });
@@ -3483,7 +3483,7 @@ mod tests {
             assert!(edits.get("alpha").is_none(), "alpha should be deleted");
         });
         let toast = removed_toast(cx).expect("Undo toast emitted after list deletion");
-        assert_eq!(toast.title.as_ref(), "Annotation removed");
+        assert_eq!(toast.title.as_ref(), "Note deleted");
         assert_eq!(toast.tone, crate::ui::ToastTone::Info);
         assert_eq!(toast.actions.len(), 1);
         assert_eq!(toast.actions[0].label.as_ref(), "Undo");
@@ -3642,7 +3642,7 @@ mod tests {
         };
 
         // Clicking a list row selects it and focuses the document; pressing Delete or Backspace
-        // must still emit "Annotation removed · Undo" and restore the annotation when Undo runs.
+        // must still emit "Note deleted · Undo" and restore the annotation when Undo runs.
         for (id, key) in [("alpha", "delete"), ("beta", "backspace")] {
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
@@ -3667,7 +3667,7 @@ mod tests {
             let toast = removed_toast(cx).unwrap_or_else(|| {
                 panic!("{key} after clicking list row {id} must emit Undo toast")
             });
-            assert_eq!(toast.title.as_ref(), "Annotation removed");
+            assert_eq!(toast.title.as_ref(), "Note deleted");
             assert_eq!(toast.actions.len(), 1);
             assert_eq!(toast.actions[0].label.as_ref(), "Undo");
 

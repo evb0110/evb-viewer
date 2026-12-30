@@ -115,9 +115,6 @@ pub struct NoteTheme {
     pub button_border: Hsla,
     pub button_bg: Hsla,
     pub button_fg: Hsla,
-    pub delete_border: Hsla,
-    pub delete_bg: Hsla,
-    pub delete_fg: Hsla,
     pub button_states: StateColors,
     pub pin_bg: Hsla,
     pub pin_fg: Hsla,
@@ -230,9 +227,6 @@ impl Theme {
                 button_border: text,
                 button_bg: window,
                 button_fg: text,
-                delete_border: text,
-                delete_bg: window,
-                delete_fg: text,
                 button_states,
                 pin_bg: window,
                 pin_fg: text,
@@ -275,9 +269,6 @@ impl Theme {
                 button_border: border.opacity(0.55),
                 button_bg: color(0x00000040),
                 button_fg: color(0xf7f6f2ff),
-                delete_border: color(0xff646770),
-                delete_bg: color(0x00000048),
-                delete_fg: color(0xffadb0ff),
                 button_states,
                 pin_bg,
                 pin_fg,
@@ -303,9 +294,6 @@ impl Theme {
                 button_border: border.opacity(0.45),
                 button_bg: color(0xffffffa6),
                 button_fg: color(0x1c1b19ff),
-                delete_border: color(0xa6141455),
-                delete_bg: color(0xffffffb8),
-                delete_fg: color(0x8f1010ff),
                 button_states,
                 pin_bg,
                 pin_fg,
@@ -492,7 +480,6 @@ mod tests {
                 let bg = opaque(note.bg);
                 let title_bg = opaque(note.title_bg);
                 let button_bg = composite(note.button_bg, title_bg);
-                let delete_bg = composite(note.delete_bg, title_bg);
                 let hover_bg = composite(note.button_states.hover, title_bg);
                 let pressed_bg = composite(note.button_states.pressed, title_bg);
                 assert_ne!(
@@ -512,9 +499,6 @@ mod tests {
                     ("button_fg", note.button_fg, button_bg),
                     ("button_fg_hover", note.button_fg, hover_bg),
                     ("button_fg_pressed", note.button_fg, pressed_bg),
-                    ("delete_fg", note.delete_fg, delete_bg),
-                    ("delete_fg_hover", note.delete_fg, hover_bg),
-                    ("delete_fg_pressed", note.delete_fg, pressed_bg),
                     ("pin_fg", note.pin_fg, opaque(note.pin_bg)),
                     ("pin_fg_selected", note.pin_fg, opaque(note.pin_selected_bg)),
                 ] {

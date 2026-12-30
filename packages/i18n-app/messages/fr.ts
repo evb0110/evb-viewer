@@ -2210,6 +2210,9 @@ export default {
         writeNote: 'Rédiger une note',
         saving: 'Enregistrement…',
         deleteNote: 'Supprimer la note',
+        placeholder: 'Écrire une note…',
+        emptyHint: 'Une note vide est supprimée à la fermeture.',
+        deleted: 'Note supprimée',
         minimizeNote: 'Réduire la note',
     },
     mobile: {
