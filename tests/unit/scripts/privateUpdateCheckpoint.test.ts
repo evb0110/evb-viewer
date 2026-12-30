@@ -1,112 +1,13 @@
-import { copyFile, mkdir, mkdtemp, readdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { PDFDocument, PDFHexString } from 'pdf-lib';
 import { describe, expect, it, vi } from 'vitest';
 import { DOCUMENTS_DIR, MANIFEST_NAME } from '@document-store/manifest';
 import { savedNotes } from '@scripts/release/rehearsal/installedProof';
-import { checkLegacyProxy } from '@scripts/release/rehearsal/installedMcp';
-import { displaceExecutable } from '@scripts/release/rehearsal/installedReader';
-import {
-    readCheckpoint,
-    rendererFiles,
-    seedElectronProfile,
-    waitForCheckpoint,
-    withBlockedDraftWrites,
-} from '@scripts/release/rehearsal/installedProfile';
+import { readCheckpoint, waitForCheckpoint } from '@scripts/release/rehearsal/installedProfile';
 
 describe('installed update proof', () => {
-    it('keeps the disabled executable on the installation drive and outside the repair destination', async ({ onTestFinished }) => {
-        const root = await mkdtemp(join(tmpdir(), 'Custom Location '));
-        onTestFinished(() => rm(root, { recursive: true, force: true }));
-        const install = join(root, 'EVB Viewer');
-        await mkdir(install);
-        const executable = join(install, 'EVB Viewer.exe');
-        await writeFile(executable, 'withdrawn');
-        const displaced = await displaceExecutable(executable);
-        expect(dirname(dirname(displaced))).toBe(root);
-        expect(await readdir(install)).toEqual([]);
-        await writeFile(executable, 'repair', { flag: 'wx' });
-        expect(await readFile(displaced, 'utf8')).toBe('withdrawn');
-        expect(await readFile(executable, 'utf8')).toBe('repair');
-    });
-
-    it('requires a live legacy proxy before and after the installer attempt', async ({ onTestFinished }) => {
-        const root = await mkdtemp(join(tmpdir(), 'EVB Viewer '));
-        onTestFinished(() => rm(root, { recursive: true, force: true }));
-        const executable = join(root, process.platform === 'win32' ? 'EVB Viewer.exe' : 'EVB Viewer');
-        if (process.platform === 'win32') {
-            await copyFile(process.execPath, executable);
-        } else {
-            await symlink(process.execPath, executable);
-        }
-        const asar = join(root, 'resources', 'app.asar');
-        const script = join(asar, 'scripts', 'evb-mcp-proxy.mjs');
-        await mkdir(join(asar, 'scripts'), { recursive: true });
-        await copyFile(join(process.cwd(), 'scripts', 'evb-mcp-proxy.mjs'), script);
-        let attempted = false;
-        await checkLegacyProxy(executable, asar, async () => {
-            attempted = true;
-            await rm(script);
-        });
-        expect(attempted).toBe(true);
-
-        // A client returning the expected JSON itself never reached the authenticated listener.
-        await writeFile(script, `process.stdin.once('data', () => console.log('{"jsonrpc":"2.0","id":1,"result":{}}'));`);
-        await expect(checkLegacyProxy(executable, asar)).rejects.toThrow('Proxy did not reach the authenticated listener');
-    });
-
-    it('blocks a new snapshot and restores every file even when the input driver fails', async ({ onTestFinished }) => {
-        const root = await mkdtemp(join(tmpdir(), 'installed-checkpoint-'));
-        onTestFinished(() => rm(root, { recursive: true, force: true }));
-        const directory = join(root, 'document');
-        await mkdir(directory);
-        const path = join(directory, MANIFEST_NAME);
-        await writeFile(path, 'original checkpoint');
-        await expect(
-            withBlockedDraftWrites(directory, async () => {
-                await expect(writeFile(join(directory, 'new-draft.json'), 'new text')).rejects.toThrow();
-                throw new Error('input refused');
-            }),
-        ).rejects.toThrow('input refused');
-        expect(await readdir(root)).toEqual(['document']);
-        expect(await readdir(directory)).toEqual([MANIFEST_NAME]);
-        expect(await readFile(path, 'utf8')).toBe('original checkpoint');
-        await writeFile(join(directory, 'new-draft.json'), 'continued editing');
-    });
-
-    it('reserves a separate Electron profile and detects installation damage or new files', async ({ onTestFinished }) => {
-        const root = await mkdtemp(join(tmpdir(), 'installed-next-'));
-        onTestFinished(() => rm(root, { recursive: true, force: true }));
-        const profile = join(root, 'EVB Viewer Next');
-        const electron = join(root, 'EVB Viewer');
-        const verify = await seedElectronProfile(profile);
-        await expect(seedElectronProfile(profile)).rejects.toMatchObject({ code: 'EEXIST' });
-        await mkdir(profile);
-        await writeFile(join(profile, 'settings.json'), '{"version":2}');
-        await verify();
-        const unexpected = join(electron, 'native-migration');
-        await mkdir(unexpected);
-        await expect(verify()).rejects.toThrow();
-        await rm(unexpected, { recursive: true });
-        await writeFile(join(electron, 'settings.json'), '{"version":2}');
-        await expect(verify()).rejects.toThrow();
-    });
-
-    it('detects changed or missing renderer data without decoding Chromium files', async ({ onTestFinished }) => {
-        const root = await mkdtemp(join(tmpdir(), 'installed-renderer-'));
-        onTestFinished(() => rm(root, { recursive: true, force: true }));
-        const directory = join(root, 'Local Storage', 'leveldb');
-        await mkdir(directory, { recursive: true });
-        const path = join(directory, '000001.log');
-        await writeFile(path, Buffer.from([0, 255, 123]));
-        const before = await rendererFiles(root);
-        await writeFile(path, Buffer.from([0, 255, 124]));
-        expect(await rendererFiles(root)).not.toEqual(before);
-        await rm(path);
-        await expect(rendererFiles(root)).rejects.toThrow('Missing renderer storage');
-    });
-
     it('reads the original FreeText and the repaired sticky note independently from the PDF', async ({ onTestFinished }) => {
         const directory = await mkdtemp(join(tmpdir(), 'installed-pdf-'));
         onTestFinished(() => rm(directory, { recursive: true, force: true }));

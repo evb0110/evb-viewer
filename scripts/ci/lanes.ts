@@ -5,7 +5,7 @@
  * Every job in `ci.yml`, `platform-breakpoint.yml`, and `ci-nightly.yml` is
  * declared here with its tier, triggering inputs, platform, and reason.
  * `classify-changed-areas.mjs`, `platform-breakpoint.yml`, `cut-next.mjs`,
- * and `release.yml` / `cut-release.yml` all read from this table.
+ * and `release.yml` all read from this table.
  *
  * Pure erasable TypeScript with zero `node_modules` imports so sparse-checkout
  * CI jobs (`changed_areas`, `gates_ok`, `platform-breakpoint`, `release` gate)

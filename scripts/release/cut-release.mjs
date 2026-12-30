@@ -660,8 +660,7 @@ export async function main(
     if (!repo) {
         throw new Error('Could not determine GitHub repository nameWithOwner via `gh repo view`.');
     }
-    // Dispatch from protected main with candidate_sha + version (matching
-    // .github/workflows/cut-release.yml) so Android release signing stays
+    // Dispatch from protected main with candidate_sha + version so Android release signing stays
     // eligible and finalize creates the tag only after all packages succeed.
     runCommand('gh', [
         'workflow',

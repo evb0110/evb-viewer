@@ -215,41 +215,7 @@ website does not answer, or offers no release at all, which is why `v0.1.637`
 must stay eligible. An installed 0.2.0 is not called back and never goes down.
 Only the higher version reaches those users.
 
-Rehearse this with the real updater of 0.1.637 on a private feed (needs
-`node_modules` and the tag; it touches no release and closes its feed):
-`node --import tsx scripts/release/rehearsal/stableSwitchRehearsal.ts <new-dir>`.
-
-### Update drills on a private feed
-
-A drill uses packages that trust only a feed on the same computer. They carry
-versions `999.0.1` to `999.0.65535`, higher than any release, which every release
-path refuses, and released apps contain neither the address nor the certificate.
-Run these from a checkout with `node_modules` and `openssl`:
-
-1. Create the certificate once. It lasts 14 days and prints its public half:
-   `CA=$(node --import tsx scripts/release/rehearsal/privateFeed.ts --tls <tls-dir>)`.
-   Keep `<tls-dir>` private and outside the checkout.
-2. Build each version against it:
-   `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f target=<win-x64|win-arm64|linux-x64|linux-arm64> -f filter=999.0.1 -f drill_ca="$CA"`.
-   Runs for the same target cancel each other, so wait for one before the next.
-   Download the artifact into a directory of its own.
-3. Write `catalog.json`, with directories relative to it:
-   `{"releases":[{"tag":"v999.0.1","dir":"1","publishedAt":"2026-12-25T10:00:00Z"}],"policy":{"stableTags":["v999.0.1"]}}`.
-4. Start the feed:
-   `node --import tsx scripts/release/rehearsal/privateFeed.ts --work <new-dir> --tls <tls-dir> --catalog catalog.json --http-port 47311 --https-port 47312 --seconds 14400`.
-   It listens on `127.0.0.1` only. For a test computer without a checkout, run
-   it elsewhere and forward both ports under the same numbers:
-   `ssh -N -R 47311:127.0.0.1:47311 -R 47312:127.0.0.1:47312 <test-host>`.
-5. Change the percentage, withdraw a release or break a source while it runs:
-   `curl -H "Authorization: Bearer $(cat <new-dir>/control.token)" -H 'Content-Type: application/json' -d '{"policy":{"canaryTag":"v999.0.2","canaryPercent":100}}' http://127.0.0.1:47311/control/state`.
-   `{"policy":{"withdrawnTags":["v999.0.2"]}}` withdraws one. `requests.json`
-   in `<new-dir>` lists every request after the feed stops.
-
-An Electron version takes part over port 47311. Build one with
-`scripts/release/rehearsal/predecessorFeedConfig.mjs build --sha v0.1.637 --version <x.y.z> --origin http://127.0.0.1:47311 --target win-x64 --work-dir <new-dir>`
-on a computer of that platform: `0.1.637` as the installed version.
-
-#### Windows rehearsal with a different administrator at the UAC prompt
+### Windows rehearsal with a different administrator at the UAC prompt
 
 Run this case on a disposable Windows machine with UAC enabled. The hosted
 `second-administrator` test covers a scheduled task in session zero. This case
@@ -349,12 +315,9 @@ publication runs.
 
 Next installs alongside the Electron app. It has its own profile and accepts
 only Next updates. Keep Stable, Electron Nightly, Android, mirrors and Store
-separate. The shared release workflow permits one run at a time.
-
-For the private installation and recovery rehearsal, dispatch `release.yml`
-on protected `main` with `channel=nightly`, the exact green `candidate_sha`,
-`dry_run=true` and `native_drill=true`. Leave the version and tag blank and
-both `android` and `publish_next` off.
+separate. Stable and Nightly use separate concurrency groups in `release.yml`,
+so they can run in parallel while two runs of the same kind still exclude each
+other.
 
 For a live Next release, use `next-v<next-patch>-nightly.YYYYMMDD.N` (sequence
 starts at 1 each UTC day; failed attempts, abandoned drafts, withdrawn releases

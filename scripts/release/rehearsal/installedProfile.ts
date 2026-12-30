@@ -1,15 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as v from 'valibot';
 import { isErrnoException } from '@contracts/runtimeGuards';
 import { decodeManifest, DOCUMENTS_DIR, MANIFEST_NAME } from '@document-store/manifest';
-
-// Only the disposable predecessor reads or writes these localStorage keys.
-export const excludedRendererPreferences = ['assistant.selection.v2', 'assistant.selection', 'assistant.modelFavorites'] as const;
 
 // Only inspect the durable records. Reading the editor DOM or finding a
 // superseded drafts file cannot prove the next process will recover the note.
@@ -43,64 +40,6 @@ export async function fingerprint(path: string) {
         hash.update(chunk);
     }
     return hash.digest('hex');
-}
-
-// A deliberately incompatible Electron profile on the disposable runner.
-// The reader, updater, higher repair and uninstall must all leave it intact.
-export async function seedElectronProfile(profile: string) {
-    const parent = dirname(profile);
-    assert.equal(profile, join(parent, 'EVB Viewer Next'));
-    const electron = join(parent, 'EVB Viewer');
-    const settings = join(electron, 'settings.json');
-    const original = JSON.stringify({ version: 99, updateChannel: 'stable' });
-    await mkdir(parent, { recursive: true });
-    await mkdir(electron);
-    await writeFile(settings, original, { flag: 'wx' });
-    const level = join(electron, 'Local Storage', 'leveldb');
-    await mkdir(level, { recursive: true });
-    await writeFile(join(level, '000001.log'), Buffer.from([0, 255, 123]), { flag: 'wx' });
-    const hashes = await rendererFiles(electron);
-    return async () => {
-        assert.deepEqual((await readdir(electron)).sort(), ['Local Storage', 'settings.json']);
-        assert.deepEqual(await readdir(join(electron, 'Local Storage')), ['leveldb']);
-        assert.equal(await readFile(settings, 'utf8'), original);
-        assert.deepEqual(await rendererFiles(electron), hashes);
-        assert.ok(!(await readdir(profile)).includes('native-migration'), 'Unexpected Electron migration in Next');
-    };
-}
-
-/** Compare a stopped Chromium store byte for byte, without decoding LevelDB. */
-export async function rendererFiles(profile: string) {
-    const root = join(profile, 'Local Storage', 'leveldb');
-    const hashes = new Map<string, string>();
-    for (const file of await readdir(root, { withFileTypes: true })) {
-        assert.ok(file.isFile(), 'Unexpected entry in the private renderer store');
-        hashes.set(file.name, await fingerprint(join(root, file.name)));
-    }
-    assert.ok(
-        [...hashes.keys()].some((file) => /[.](?:log|ldb)$/u.test(file)),
-        'Missing renderer storage',
-    );
-    return hashes;
-}
-
-/** Rehearsal only. Retain the whole checkpoint and refuse new files at its
- * original path, even on Windows or under an administrator account. */
-export async function withBlockedDraftWrites(directory: string, exercise: () => Promise<void>) {
-    const holding = await mkdtemp(join(dirname(directory), '.preserved-'));
-    const saved = join(holding, 'document');
-    await rename(directory, saved);
-    try {
-        await writeFile(directory, 'Blocked for the private upgrade rehearsal', { flag: 'wx' });
-        try {
-            await exercise();
-        } finally {
-            await unlink(directory);
-        }
-    } finally {
-        await rename(saved, directory);
-        await rmdir(holding);
-    }
 }
 
 type TCheckpoint = { readonly draft: string } | IInstalledNote;

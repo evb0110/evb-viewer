@@ -64,15 +64,9 @@ describe.skipIf(process.platform === 'win32')('release continuation', () => {
                     },
                 );
             expect(checked().status).toBe(0);
-            expect(
-                checked({ DRY_RUN: 'true', NATIVE_DRILL: 'true', NATIVE_NIGHTLY: 'false', INPUT_VERSION: '', NIGHTLY_READY: '' }).status,
-            ).toBe(0);
             expect(checked({ NIGHTLY_READY: '' }).status).toBe(1);
             expect(checked({ INPUT_CANDIDATE_SHA: other }).stdout).toContain('exact current protected-main workflow commit');
             expect(checked({ MAIN_SHA: other }).stdout).toContain('exact current protected-main workflow commit');
-            expect(
-                checked({ DRY_RUN: 'true', NATIVE_DRILL: 'true', NATIVE_NIGHTLY: 'false', INPUT_VERSION: '', GITHUB_SHA: other }).stdout,
-            ).toContain('exact current protected-main workflow commit');
             expect(
                 checked({
                     EVB_RELEASE_CHANNEL: 'stable',
