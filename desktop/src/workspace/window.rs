@@ -3373,6 +3373,15 @@ impl WorkspaceWindow {
                 // Once the tab in front shows its page, those kept warm behind it draw theirs.
                 self.reconcile_tab_lifecycle(cx);
             }
+            TabEvent::ZoomedAtPointer => {
+                if let Some(pane) = self.model.pane_of(tab)
+                    && pane.id != self.model.active_pane
+                {
+                    let pane = pane.id.clone();
+                    self.select_pane(&pane, window, cx);
+                    self.focus_active(window, cx);
+                }
+            }
             TabEvent::Workspace(action) => self.run(*action, window, cx),
             TabEvent::ToggleSplitMenu => {
                 if self.split_menu.read(cx).is_open() {

@@ -123,7 +123,7 @@ impl Viewer {
             self.resize_anchor = None;
             self.rested = false;
             // Within one row the reader moved on; a new row keeps its hold.
-            if !changed {
+            if !changed && self.gesture.is_none() {
                 self.clear_page_turn_hold();
             }
         }

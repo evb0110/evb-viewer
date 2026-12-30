@@ -3609,8 +3609,9 @@ impl Viewer {
 
     fn cancel_pending_zoom_for_scroll(&mut self) {
         if self.gesture.is_some() {
-            // A pan starts at the scale already under the fingers.
-            self.clear_page_turn_hold();
+            // Request the new position immediately, retaining the pinch
+            // picture until this scale has its first sharp view.
+            self.zoom_settles = None;
         } else if self.zoom_hold_before().is_some()
             && !self
                 .geometry
@@ -3686,7 +3687,7 @@ impl Viewer {
             self.set_current_page(page);
         }
         self.rested = false;
-        if self.scroll != before {
+        if self.scroll != before && self.gesture.is_none() {
             // The reader moved on: a held picture would look frozen.
             self.clear_page_turn_hold();
         }
@@ -3695,7 +3696,7 @@ impl Viewer {
         }
     }
 
-    fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
+    fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = wheel::pixel_delta(event.delta);
         let (dx, dy) = (f64::from(f32::from(delta.x)), f64::from(f32::from(delta.y)));
         let intent = wheel::intent(event.modifiers, cfg!(target_os = "macos"));
@@ -3704,7 +3705,7 @@ impl Viewer {
         }
         let now = cx.background_executor().now();
         if self.geometry.is_none() || !self.wheel.accept(event, (dx, dy), intent.zooms(), now) {
-            return false;
+            return;
         }
         self.dismiss_note_tooltip(cx);
         self.cancel_reveal();
@@ -3736,11 +3737,10 @@ impl Viewer {
             }
         }
         cx.notify();
-        intent.zooms()
     }
 
     /// A trackpad pinch zooms at the fingers like a zoom wheel at the pointer.
-    fn on_pinch(&mut self, event: &PinchEvent, cx: &mut Context<Self>) -> bool {
+    fn on_pinch(&mut self, event: &PinchEvent, cx: &mut Context<Self>) {
         let factor = wheel::pinch_factor(event.delta);
         self.input(
             "pinch",
@@ -3754,9 +3754,7 @@ impl Viewer {
             self.cancel_reveal();
             self.zoom_by(factor, event.position, ZOOM_GRACE, cx);
             cx.notify();
-            return true;
         }
-        false
     }
 
     /// Keep the point under `position` in place as the zoom changes.
@@ -3767,6 +3765,7 @@ impl Viewer {
         grace: Duration,
         cx: &mut Context<Self>,
     ) {
+        cx.emit(TabEvent::ZoomedAtPointer);
         let pointer = (
             f64::from(f32::from(position.x) - self.origin.0),
             f64::from(f32::from(position.y) - self.origin.1),
@@ -6621,7 +6620,7 @@ impl Render for Viewer {
                 |area| area.cursor(gpui::CursorStyle::Crosshair),
             )
             .bg(theme.canvas)
-            .on_scroll(cx.listener(|viewer, event: &ScrollEvent, window, cx| {
+            .on_scroll(cx.listener(|viewer, event: &ScrollEvent, _, cx| {
                 // AppKit uses Touch for trackpad momentum.
                 let palm = !cfg!(target_os = "macos")
                     && event.source == gpui::ScrollSource::Touch
@@ -6630,9 +6629,8 @@ impl Render for Viewer {
                     && !viewer.editor.inking()
                     && viewer.editor.eraser.is_none()
                     && !palm
-                    && viewer.on_wheel(event, cx)
                 {
-                    window.focus(&viewer.focus, cx);
+                    viewer.on_wheel(event, cx);
                 }
             }))
             // GPUI's `on_pinch` drops a pinch after a key press until the
@@ -6646,9 +6644,8 @@ impl Render for Viewer {
                         .page_hitbox
                         .as_ref()
                         .is_some_and(|page| page.is_hovered_at(event.position, window))
-                    && viewer.on_pinch(event, cx)
                 {
-                    window.focus(&viewer.focus, cx);
+                    viewer.on_pinch(event, cx);
                 }
             }))
             .child(
