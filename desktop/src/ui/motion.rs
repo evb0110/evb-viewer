@@ -16,7 +16,7 @@ use std::{
     cell::Cell,
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// Whether any window in this process renders through a software rasterizer (Windows WARP /
@@ -127,68 +127,51 @@ impl gpui::RenderOnce for Countdown {
 /// One shared 300 ms reveal gate for any loading surface (entity or global).
 #[derive(Default)]
 pub(crate) struct DelayedLoading {
-    since: Option<Instant>,
-    _timer: Option<Task<()>>,
-    /// The elapsed time a test set. It stands still, so a slow machine cannot run past it.
-    #[cfg(test)]
-    elapsed: Option<Duration>,
+    /// Set by the timer, the only clock here.
+    over: Rc<Cell<bool>>,
+    /// Kept for as long as the surface is loading.
+    timer: Option<Task<()>>,
 }
 
 impl DelayedLoading {
     /// Updates whether an entity's surface is loading and returns `true` once
     /// it has been loading continuously for at least `LOADING_REVEAL_DELAY`.
     pub(crate) fn active<T: 'static>(&mut self, loading: bool, cx: &mut Context<T>) -> bool {
-        if !loading {
-            self.clear();
-            return false;
-        }
-        let since = *self.since.get_or_insert_with(Instant::now);
-        if self.is_shown() {
-            self._timer = None;
-            return true;
-        }
-        if self._timer.is_none() {
-            let remaining = LOADING_REVEAL_DELAY.saturating_sub(since.elapsed());
-            self._timer = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(remaining).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            }));
-        }
-        false
+        let this = cx.weak_entity();
+        self.active_then(loading, cx, move |cx| {
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
     }
 
     /// Global-owner counterpart of [`Self::active`] that refreshes windows once
     /// `LOADING_REVEAL_DELAY` elapses.
     pub(crate) fn active_windows(&mut self, loading: bool, cx: &mut App) -> bool {
+        self.active_then(loading, cx, App::refresh_windows)
+    }
+
+    fn active_then(
+        &mut self,
+        loading: bool,
+        cx: &mut App,
+        reveal: impl FnOnce(&mut App) + 'static,
+    ) -> bool {
         if !loading {
             self.clear();
-            return false;
-        }
-        let since = *self.since.get_or_insert_with(Instant::now);
-        if self.is_shown() {
-            self._timer = None;
-            return true;
-        }
-        if self._timer.is_none() {
-            let remaining = LOADING_REVEAL_DELAY.saturating_sub(since.elapsed());
-            self._timer = Some(cx.spawn(async move |cx| {
-                cx.background_executor().timer(remaining).await;
-                cx.update(|cx| cx.refresh_windows());
+        } else if self.needs_sync(true) {
+            let over = self.over.clone();
+            self.timer = Some(cx.spawn(async move |cx| {
+                cx.background_executor().timer(LOADING_REVEAL_DELAY).await;
+                over.set(true);
+                cx.update(reveal);
             }));
         }
-        false
+        self.is_shown()
     }
 
     /// Whether calling [`Self::active`] or [`Self::active_windows`] would mutate state,
     /// allowing global owners to avoid spurious `global_mut` observer notifications during render.
     pub(crate) fn needs_sync(&self, loading: bool) -> bool {
-        if !loading {
-            self.since.is_some() || self._timer.is_some()
-        } else if self.is_shown() {
-            self._timer.is_some()
-        } else {
-            self.since.is_none() || self._timer.is_none()
-        }
+        loading != (self.over.get() || self.timer.is_some())
     }
 
     pub(crate) fn is_shown(&self) -> bool {
@@ -196,29 +179,53 @@ impl DelayedLoading {
         if NO_LOADING_INDICATORS.get() {
             return false;
         }
-        #[cfg(test)]
-        if let Some(elapsed) = self.elapsed {
-            return elapsed >= LOADING_REVEAL_DELAY;
-        }
-        self.since
-            .is_some_and(|since| since.elapsed() >= LOADING_REVEAL_DELAY)
+        self.over.get()
     }
 
     pub(crate) fn clear(&mut self) {
-        self.since = None;
-        self._timer = None;
-        #[cfg(test)]
-        {
-            self.elapsed = None;
-        }
+        self.timer = None;
+        self.over.set(false);
     }
 
+    /// Stands where a load of that age does, without its timer.
     #[cfg(test)]
     pub(crate) fn force_elapsed_for_test(&mut self, elapsed: Duration) {
-        self.since = Instant::now().checked_sub(elapsed).or(Some(Instant::now()));
-        self.elapsed = Some(elapsed);
-        self._timer = None;
+        self.timer = None;
+        self.over.set(elapsed >= LOADING_REVEAL_DELAY);
     }
+}
+
+struct Phase<T> {
+    key: &'static str,
+    lasts: DelayedLoading,
+    named: Option<T>,
+}
+
+/// What a running task may say about its phase `key`: it names one only once it has lasted
+/// [`LOADING_REVEAL_DELAY`]. Until then the last one named stays, or none does, and the caller
+/// shows the steady name of the task.
+pub(crate) fn phase<T: Clone + 'static>(
+    id: impl Into<ElementId>,
+    key: &'static str,
+    says: T,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<T> {
+    let state = window.use_keyed_state(id, cx, |_, _| Phase {
+        key,
+        lasts: DelayedLoading::default(),
+        named: None,
+    });
+    state.update(cx, |phase, cx| {
+        if phase.key != key {
+            phase.key = key;
+            phase.lasts.clear();
+        }
+        if phase.lasts.active(true, cx) {
+            phase.named = Some(says);
+        }
+        phase.named.clone()
+    })
 }
 
 /// An icon of the set. The loading circle turns, as Stable's `app-spin`: GPUI moves it in the

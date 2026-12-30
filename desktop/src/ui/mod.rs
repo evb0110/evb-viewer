@@ -27,6 +27,7 @@ pub mod segmented;
 pub mod select;
 pub mod slider;
 pub mod state;
+pub(crate) mod stop_place;
 pub(crate) mod swatch;
 pub mod switch;
 pub mod toast;
