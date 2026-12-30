@@ -702,7 +702,7 @@ impl Viewer {
         if let Some(document) = self.document.as_mut() {
             document.tiles.discard_settled(&mut self.ledger);
             if self.last_complete_frame.as_ref().is_some_and(|f| {
-                f.document_id != document.id || !document.tiles.has_live_leases(&f.keys)
+                f.document_id != Some(document.id) || !document.tiles.has_live_leases(&f.keys)
             }) {
                 self.last_complete_frame = None;
             }
@@ -840,7 +840,7 @@ mod tests {
 
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let frame = HeldFrame {
-                document_id: viewer.document.as_ref().unwrap().id,
+                document_id: Some(viewer.document.as_ref().unwrap().id),
                 zoom: 1.0,
                 scale_factor: 1.0,
                 origin: (0.0, 0.0),

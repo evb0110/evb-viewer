@@ -1160,6 +1160,23 @@ impl PageTurnHold {
         !matches!(self.kind, HoldKind::Turn(false))
     }
 
+    fn show(&self, frame: &mut Frame) {
+        frame.held = !self.interactive();
+        let hold = &self.frame;
+        frame.zoom = hold.zoom;
+        frame.pages = hold.pages.clone();
+        frame.clips = hold.clips.clone();
+        frame.images = hold
+            .images
+            .iter()
+            .map(|(b, img)| (*b, Arc::clone(img), None))
+            .collect();
+        frame.shell_labels.clear();
+        frame.suppressed_pages.clear();
+        frame.painted_clips.clear();
+        frame.counts.painted_rows = 0;
+    }
+
     fn zoom_before(&self) -> Option<&HeldBefore> {
         if let HoldKind::Zoom(b) = &self.kind {
             Some(b)
@@ -1168,38 +1185,33 @@ impl PageTurnHold {
         }
     }
 
-    /// Re-anchors logical bounds and placements on canvas origin or scale_factor change.
-    fn retarget(&mut self, origin: (f32, f32), sf: f32) {
-        let (old, old_sf) = (self.frame.origin, self.frame.scale_factor);
-        if old == origin && old_sf == sf {
+    /// Keep the picture at its painted position until the new fit and origin are ready together.
+    /// A display change still preserves its physical size.
+    fn rescale(&mut self, sf: f32) {
+        let (origin, old_sf) = (self.frame.origin, self.frame.scale_factor);
+        if old_sf == sf {
             return;
         }
-        let k = if sf > 0.0 && old_sf > 0.0 {
-            old_sf / sf
-        } else {
-            1.0
-        };
+        let k = old_sf / sf;
         let rect = |b: &mut Bounds<Pixels>| {
-            b.origin = point(
-                px(origin.0 + (f32::from(b.origin.x) - old.0) * k),
-                px(origin.1 + (f32::from(b.origin.y) - old.1) * k),
-            );
+            let anchor = point(px(origin.0), px(origin.1));
+            b.origin = anchor + (b.origin - anchor) * k;
             b.size = size(b.size.width * k, b.size.height * k);
         };
         let place = |p: &mut Placement| {
             rect(&mut p.bounds);
             let r = f64::from(k);
             p.matrix[..4].iter_mut().for_each(|e| *e *= r);
-            p.matrix[4] = f64::from(origin.0) + (p.matrix[4] - f64::from(old.0)) * r;
-            p.matrix[5] = f64::from(origin.1) + (p.matrix[5] - f64::from(old.1)) * r;
+            p.matrix[4] = f64::from(origin.0) + (p.matrix[4] - f64::from(origin.0)) * r;
+            p.matrix[5] = f64::from(origin.1) + (p.matrix[5] - f64::from(origin.1)) * r;
         };
         self.frame.pages.iter_mut().for_each(rect);
         self.frame.clips.iter_mut().for_each(rect);
         self.frame.images.iter_mut().for_each(|(b, _)| rect(b));
         self.frame.places.iter_mut().for_each(place);
         self.marks.iter_mut().for_each(|(p, _, _)| place(p));
-        (self.frame.zoom, self.frame.origin, self.frame.scale_factor) =
-            (self.frame.zoom * k, origin, sf);
+        self.frame.zoom *= k;
+        self.frame.scale_factor = sf;
     }
 }
 
@@ -1210,7 +1222,8 @@ type StretchedImages = Vec<(Bounds<Pixels>, Arc<RenderImage>)>;
 
 #[derive(Clone)]
 struct HeldFrame {
-    document_id: u64,
+    /// Document numbers are local to a viewer. A picture from another tab has none.
+    document_id: Option<u64>,
     zoom: f32,
     scale_factor: f32,
     origin: (f32, f32),
@@ -1454,6 +1467,9 @@ impl Viewer {
         }
         self.pane_visible = visible;
         if !visible {
+            if self.borrowing_picture() {
+                self.clear_page_turn_hold();
+            }
             self.pause_pdf();
             self.drop_ocr_probe();
             self.health.clear_rest_watch();
@@ -2053,7 +2069,9 @@ impl Viewer {
         self.layout_cache.borrow_mut().clear();
         self.geometry = None;
         self.resize_anchor = None;
-        self.clear_page_turn_hold();
+        if !self.borrowing_picture() {
+            self.clear_page_turn_hold();
+        }
         self.rested = false;
         self.last_input = Instant::now();
         self.attach(digests, cx);
@@ -2875,6 +2893,41 @@ impl Viewer {
         self.hold_picture(HoldKind::Turn(page == self.page));
     }
 
+    fn borrowing_picture(&self) -> bool {
+        self.page_turn_hold
+            .as_ref()
+            .is_some_and(|h| h.frame.document_id.is_none())
+    }
+
+    /// A tab replacing another in the same pane borrows only its pixels, never its
+    /// tile leases, hits or annotations. The ordinary turn deadline bounds the loan.
+    pub(crate) fn hold_tab_picture(&mut self, from: &gpui::Entity<Self>, cx: &mut Context<Self>) {
+        if self.document.is_none() && !self.is_cold() && !matches!(self.status, Status::Opening) {
+            return;
+        }
+        let previous = from.read(cx);
+        let Some(mut frame) = previous.last_complete_frame.clone() else {
+            return;
+        };
+        if self.pane != Default::default() && self.pane != previous.pane {
+            return;
+        }
+        self.pane = previous.pane;
+        self.clear_page_turn_hold();
+        frame.document_id = None;
+        frame.keys.clear();
+        frame.places.clear();
+        self.page_turn_hold = Some(PageTurnHold {
+            kind: HoldKind::Turn(false),
+            marks: Vec::new(),
+            frame,
+            pressed: false,
+            deadline: None,
+        });
+        self.start_page_turn_deadline(cx);
+        cx.notify();
+    }
+
     /// Keeps the complete picture on screen until the new view is complete.
     /// A turn never promotes to zoom; a page/row turn during a zoom demotes it to a bounded turn hold.
     fn hold_picture(&mut self, kind: HoldKind) {
@@ -2914,7 +2967,7 @@ impl Viewer {
         let Some(frame) = self
             .last_complete_frame
             .clone()
-            .filter(|f| f.document_id == doc.id && doc.tiles.has_live_leases(&f.keys))
+            .filter(|f| f.document_id == Some(doc.id) && doc.tiles.has_live_leases(&f.keys))
         else {
             self.last_complete_frame = None;
             self.zoom_waiting_sharp = is_zoom;
@@ -2999,7 +3052,7 @@ impl Viewer {
         if let Some(doc) = self
             .document
             .as_mut()
-            .filter(|d| d.id == hold.frame.document_id)
+            .filter(|d| Some(d.id) == hold.frame.document_id)
         {
             doc.tiles.clear_held(retire_unwanted, &mut self.ledger);
         }
@@ -3151,7 +3204,7 @@ impl Viewer {
         if let Some(doc) = self
             .document
             .as_mut()
-            .filter(|d| d.id == hold.frame.document_id)
+            .filter(|d| Some(d.id) == hold.frame.document_id)
         {
             let rail = self.rail.wanted().to_vec();
             doc.session.plan(&keep, None);
@@ -4168,7 +4221,13 @@ impl Viewer {
         );
         self.origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
         if self.document.is_none() || viewport.0 <= 0.0 || viewport.1 <= 0.0 {
-            return Frame::default();
+            let mut frame = Frame::default();
+            if matches!(self.status, Status::Opening)
+                && let Some(hold) = &self.page_turn_hold
+            {
+                hold.show(&mut frame);
+            }
+            return frame;
         }
         self.sync_whiteboard_flow(cx);
         let page_before = self.page;
@@ -4176,7 +4235,7 @@ impl Viewer {
         let geometry = self.fit(viewport, scale_factor, cx);
         let mut layout_plan_secs = layout_started.elapsed().as_secs_f64();
         if let Some(hold) = &mut self.page_turn_hold {
-            hold.retarget(self.origin, scale_factor);
+            hold.rescale(scale_factor);
         }
         if let Some(doc) = &self.document
             && let Some(h) = &self.page_turn_hold
@@ -5625,7 +5684,7 @@ impl Viewer {
         if all_complete && !pressed {
             self.zoom_waiting_sharp = false;
             self.last_complete_frame = (!frame.images.is_empty()).then(|| HeldFrame {
-                document_id: doc_id,
+                document_id: Some(doc_id),
                 zoom: frame.zoom,
                 scale_factor,
                 origin: self.origin,
@@ -5648,25 +5707,8 @@ impl Viewer {
         } else if cannot_draw {
             // The page shows its error and Retry at once.
             self.clear_page_turn_hold();
-        } else if let Some(hold) = self
-            .page_turn_hold
-            .as_ref()
-            .filter(|hold| hold.frame.document_id == doc_id)
-        {
-            frame.held = !hold.interactive();
-            let hold = &hold.frame;
-            frame.zoom = hold.zoom;
-            frame.pages = hold.pages.clone();
-            frame.clips = hold.clips.clone();
-            frame.images = hold
-                .images
-                .iter()
-                .map(|(b, img)| (*b, Arc::clone(img), None))
-                .collect();
-            frame.shell_labels.clear();
-            frame.suppressed_pages.clear();
-            frame.painted_clips.clear();
-            frame.counts.painted_rows = 0;
+        } else if let Some(hold) = &self.page_turn_hold {
+            hold.show(&mut frame);
         } else {
             // What is on screen is not whole: nothing to come back to.
             self.last_complete_frame = None;
@@ -6696,7 +6738,7 @@ impl Render for Viewer {
                                     if let Some(hold) = viewer
                                         .page_turn_hold
                                         .as_ref()
-                                        .filter(|hold| hold.frame.document_id == document.id)
+                                        .filter(|hold| hold.frame.document_id == Some(document.id))
                                     {
                                         let painted = viewer.paint_held_annotations(
                                             window,
@@ -11316,32 +11358,29 @@ mod tests {
     ) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let mut generation = 1;
-            let wide = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
-            viewer.zoom = Zoom::FitWidth;
-            viewer.prepare(wide, 2.0, false, cx);
-            deliver_tiles(viewer, &mut generation);
-            let at_wide = viewer.prepare(wide, 2.0, false, cx);
-            let old_w = f32::from(at_wide.pages[0].size.width);
-            let old_x = f32::from(at_wide.pages[0].origin.x);
-            let old_img = Arc::as_ptr(&at_wide.images[0].1) as usize;
-
-            // Sidebar opens (+200 x shift, width shrinks to 900): FitWidth holds exact sharp
-            // picture at its own physical width shifted by +200 until new width completes.
             let narrow = Bounds::new(point(px(200.), px(0.)), size(px(900.), px(800.)));
-            let during = viewer.prepare(narrow, 2.0, false, cx);
+            viewer.zoom = Zoom::FitWidth;
+            viewer.prepare(narrow, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let at_narrow = viewer.prepare(narrow, 2.0, false, cx);
+            let old_img = Arc::as_ptr(&at_narrow.images[0].1) as usize;
+
+            // Closing Search changes both the origin and fit. Neither moves ahead of the other.
+            let wide = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+            let during = viewer.prepare(wide, 2.0, false, cx);
             assert!(viewer.page_turn_hold.is_some());
             assert!(during.shell_labels.is_empty());
             assert_eq!(Arc::as_ptr(&during.images[0].1) as usize, old_img);
-            assert!((f32::from(during.pages[0].size.width) - old_w).abs() < 0.5);
-            assert!((f32::from(during.pages[0].origin.x) - (old_x + 200.0)).abs() < 0.5);
+            assert_eq!(during.pages, at_narrow.pages);
+            assert_eq!(during.images[0].0, at_narrow.images[0].0);
 
             deliver_tiles(viewer, &mut generation);
-            let at_narrow = viewer.prepare(narrow, 2.0, false, cx);
+            let at_wide = viewer.prepare(wide, 2.0, false, cx);
             assert!(viewer.page_turn_hold.is_none());
-            assert_ne!(Arc::as_ptr(&at_narrow.images[0].1) as usize, old_img);
+            assert_ne!(Arc::as_ptr(&at_wide.images[0].1) as usize, old_img);
 
             // Height-only resize in FitWidth keeps zoom unchanged -> zero tile re-requests.
-            let shorter = Bounds::new(point(px(200.), px(0.)), size(px(900.), px(600.)));
+            let shorter = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(600.)));
             viewer.prepare(shorter, 2.0, false, cx);
             assert!(
                 viewer
@@ -13496,7 +13535,7 @@ mod tests {
             // Seed a complete frame on page 1 so hold_picture has content to keep.
             let doc_id = viewer.document.as_ref().unwrap().id;
             viewer.last_complete_frame = Some(HeldFrame {
-                document_id: doc_id,
+                document_id: Some(doc_id),
                 zoom: 1.0,
                 scale_factor: 1.0,
                 origin: (0.0, 0.0),
@@ -13515,7 +13554,7 @@ mod tests {
             // Settle page 3 and navigate Back to page 1.
             viewer.clear_page_turn_hold();
             viewer.last_complete_frame = Some(HeldFrame {
-                document_id: doc_id,
+                document_id: Some(doc_id),
                 zoom: 1.0,
                 scale_factor: 1.0,
                 origin: (0.0, 0.0),
