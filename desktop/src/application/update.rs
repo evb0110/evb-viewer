@@ -997,7 +997,10 @@ pub(crate) fn progress(cx: &App) -> Option<u8> {
 }
 
 pub(crate) fn background_download(cx: &App) -> bool {
-    progress(cx).is_some() && cx.global::<Owner>().check_origin == Origin::Auto
+    cx.try_global::<Owner>().is_some_and(|owner| {
+        owner.check_origin != Origin::Continue
+            && matches!(owner.summary(), StateSummary::Downloading { version, .. } if owner.automatic(&version))
+    })
 }
 
 pub(crate) fn status_presentation(cx: &App) -> Option<StatusPresentation> {
@@ -1013,12 +1016,13 @@ pub(crate) fn status_presentation(cx: &App) -> Option<StatusPresentation> {
         tone: StatusTone::Muted,
         action: Some(StatusAction::Settings),
     };
-    let install_failed = owner
-        .last_error
-        .as_ref()
-        .is_some_and(|error| error.step == UpdateStep::Install);
+    let failed_step = owner.last_error.as_ref().map(|error| error.step);
+    let install_failed = failed_step == Some(UpdateStep::Install);
     let key = match &state {
-        _ if owner.unread_failure && install_failed => {
+        _ if owner.unread_failure && install_failed
+            || owner.check_result.is_some()
+                && matches!(failed_step, Some(UpdateStep::Download | UpdateStep::Verify)) =>
+        {
             item.icon = "ph:warning";
             item.tone = StatusTone::Warning;
             "updates.errorTitle"
@@ -1410,13 +1414,10 @@ fn handle_event(
     version: Option<String>,
     cx: &mut App,
 ) {
-    let result = (origin == Origin::Manual
-        && !download
+    let result = (origin != Origin::Auto
         && !installing
-        && matches!(
-            event,
-            Event::UpToDate(_) | Event::NoFeed(_) | Event::Refused(_)
-        ))
+        && (matches!(event, Event::Refused(_))
+            || !download && matches!(event, Event::UpToDate(_) | Event::NoFeed(_))))
     .then(|| {
         cx.spawn(async move |cx| {
             cx.background_executor().timer(Duration::from_secs(4)).await;
@@ -1464,11 +1465,8 @@ fn handle_event(
                     owner.dismiss_offer();
                 } else {
                     perform(Command::Download, cx);
-                    cx.global_mut::<Owner>().check_origin = if follow {
-                        Origin::Continue
-                    } else {
-                        Origin::Auto
-                    };
+                    cx.global_mut::<Owner>().check_origin =
+                        if follow { Origin::Continue } else { origin };
                 }
             }
         }
@@ -1481,7 +1479,7 @@ fn handle_event(
                 cx.global_mut::<Owner>().check_origin = Origin::Continue;
             }
         }
-        Event::Refused(_) if download && origin != Origin::Manual => {
+        Event::Refused(_) if download && origin == Origin::Auto => {
             owner.dismiss_offer();
         }
         Event::UpToDate(_) | Event::Suppressed | Event::Refused(_) | Event::NoFeed(_)
@@ -2909,20 +2907,119 @@ mod tests {
             assert!(can_choose(cx));
             assert_eq!(progress(cx), Some(46));
             assert!(status_presentation(cx).unwrap().idle);
+        });
+    }
+
+    #[gpui::test]
+    fn manual_check_can_restart_a_skipped_version(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            use test_support::*;
+            cx.set_global(Settings::load(None));
+            let version = "0.2.5".to_owned();
+            let ready = StateSummary::Ready {
+                version: version.clone(),
+            };
+            install_mock(ready.clone(), cx);
+            perform(Command::Skip, cx);
+            let available = StateSummary::Available { version };
+            for origin in [Origin::Auto, Origin::Manual] {
+                if origin == Origin::Auto {
+                    check(origin, cx);
+                } else {
+                    perform(Command::Check, cx);
+                }
+                simulate_event(
+                    Event::Available,
+                    available.clone(),
+                    cx.global::<Owner>().check_origin,
+                    false,
+                    false,
+                    true,
+                    cx,
+                );
+                assert!(status_presentation(cx).unwrap().idle);
+                assert_eq!(progress(cx).is_some(), origin == Origin::Manual);
+            }
+            assert!(background_download(cx));
+            assert!(can_choose(cx));
             simulate_event(
-                Event::Refused(Refusal::Unavailable("offline".into())),
-                StateSummary::Available {
-                    version: "0.2.5".into(),
-                },
-                Origin::Auto,
+                Event::Ready,
+                ready,
+                cx.global::<Owner>().check_origin,
                 true,
                 false,
-                false,
+                true,
                 cx,
             );
-            assert!(Command::Check.enabled(cx));
-            assert!(panel_status(cx).is_none());
-            assert!(performed(cx).is_empty());
+            assert_eq!(
+                status_presentation(cx).unwrap().action,
+                Some(StatusAction::Run(Command::Install))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn requested_download_failures_answer_in_the_status_bar(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            use test_support::*;
+            cx.set_global(Settings::load(None));
+            for origin in [Origin::Auto, Origin::Manual, Origin::Continue] {
+                let restart = origin == Origin::Continue;
+                install_mock(StateSummary::Idle, cx);
+                if restart {
+                    set_state(
+                        StateSummary::Ready {
+                            version: "0.2.5".into(),
+                        },
+                        cx,
+                    );
+                    perform(Command::Install, cx);
+                } else {
+                    check(origin, cx);
+                }
+                let available = StateSummary::Available {
+                    version: "0.2.6".into(),
+                };
+                simulate_event(
+                    Event::Available,
+                    available.clone(),
+                    if restart { Origin::Manual } else { origin },
+                    false,
+                    restart,
+                    false,
+                    cx,
+                );
+                assert!(progress(cx).is_some());
+                simulate_event(
+                    Event::Refused(if restart {
+                        Refusal::Integrity("bad bytes".into())
+                    } else {
+                        Refusal::Unavailable("offline".into())
+                    }),
+                    if restart {
+                        StateSummary::Idle
+                    } else {
+                        available
+                    },
+                    cx.global::<Owner>().check_origin,
+                    true,
+                    false,
+                    false,
+                    cx,
+                );
+                let status = status_presentation(cx).unwrap();
+                if origin == Origin::Auto {
+                    assert!(status.idle);
+                    assert!(Command::Check.enabled(cx));
+                    assert!(panel_status(cx).is_none());
+                    continue;
+                }
+                assert_eq!(status.tone, StatusTone::Warning);
+                assert_eq!(status.action, Some(StatusAction::Settings));
+                viewed(cx);
+                let detail = panel_status(cx).unwrap().detail.unwrap();
+                assert!(detail.contains(if restart { "bad bytes" } else { "offline" }));
+            }
         });
     }
 
