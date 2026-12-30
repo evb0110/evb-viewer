@@ -27,7 +27,6 @@ const execFileAsync = promisify(execFile);
 
 const classifierPath = resolve(process.cwd(), 'scripts/ci/classify-changed-areas.mjs');
 const lanesTablePath = resolve(process.cwd(), 'scripts/ci/lanes.ts');
-const desktopIntegrationTestsPath = resolve(process.cwd(), 'desktop/scripts/needs-integration-tests.mjs');
 const pushDiffBasePath = resolve(process.cwd(), 'scripts/ci/push-diff-base.sh');
 
 interface IChangedAreaSelection {
@@ -315,9 +314,6 @@ const classifyChangedFiles: typeof classifyWithWorkspace = (files, options) =>
     classifyWithWorkspace(files, { readCargoWorkspace, ...options });
 const selectLocalPrelandChecks: typeof selectChecksWithWorkspace = (files, options) =>
     selectChecksWithWorkspace(files, { readCargoWorkspace, ...options });
-const { needsDesktopIntegrationTestsForOs } = (await import(pathToFileURL(desktopIntegrationTestsPath).href)) as {
-    needsDesktopIntegrationTestsForOs: (desktopDir: string, runnerOs: string) => boolean;
-};
 const lanesTable = (await import(pathToFileURL(lanesTablePath).href)) as {
     CI_LANES: readonly {
         id: string;
@@ -2687,53 +2683,6 @@ describe('changed-area classifier', () => {
             );
             expect(syncStep?.run).toContain('gh issue close');
             expect(syncStep?.run).toContain('gh issue create');
-        });
-
-        it('detects whether evb-desktop has non-Linux integration tests and switches back automatically', () => {
-            // Current repository: desktop/tests/draw_svg.rs starts the app's drawing process on every system.
-            const realDesktopDir = resolve(process.cwd(), 'desktop');
-            expect(needsDesktopIntegrationTestsForOs(realDesktopDir, 'Linux')).toBe(true);
-            expect(needsDesktopIntegrationTestsForOs(realDesktopDir, 'macOS')).toBe(true);
-            expect(needsDesktopIntegrationTestsForOs(realDesktopDir, 'Windows')).toBe(true);
-
-            const tmpDesktop = mkdtempSync(join(tmpdir(), 'evb-desktop-tests-'));
-            try {
-                mkdirSync(join(tmpDesktop, 'tests'), { recursive: true });
-                writeFileSync(join(tmpDesktop, 'Cargo.toml'), '[package]\nname = "evb-desktop"\n');
-                writeFileSync(
-                    join(tmpDesktop, 'tests', 'startup.rs'),
-                    '//! Doc comment\n/* nested /* block */ comment */\n#![allow(dead_code)]\n#![cfg(target_os = "linux")]\n#[test]\nfn ok() {}\n',
-                );
-                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'Linux')).toBe(true);
-                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'macOS')).toBe(false);
-                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'Windows')).toBe(false);
-
-                // Adding any non-Linux top-level integration test automatically re-enables full tests.
-                const crossPlatformTest = join(tmpDesktop, 'tests', 'pilot_edit.rs');
-                writeFileSync(crossPlatformTest, '#[test]\nfn runs_everywhere() {}\n');
-                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'macOS')).toBe(true);
-                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'Windows')).toBe(true);
-                rmSync(crossPlatformTest);
-                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'Windows')).toBe(false);
-
-                // Adding a subdirectory integration test (`tests/<name>/main.rs`) also re-enables full tests.
-                mkdirSync(join(tmpDesktop, 'tests', 'roundtrip_suite'), { recursive: true });
-                writeFileSync(join(tmpDesktop, 'tests', 'roundtrip_suite', 'main.rs'), '#[test]\nfn works() {}\n');
-                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'macOS')).toBe(true);
-                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'Windows')).toBe(true);
-                rmSync(join(tmpDesktop, 'tests', 'roundtrip_suite'), { recursive: true, force: true });
-                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'macOS')).toBe(false);
-
-                // Explicit [[test]] targets in Cargo.toml fail open.
-                writeFileSync(
-                    join(tmpDesktop, 'Cargo.toml'),
-                    '[package]\nname = "evb-desktop"\n[[test]]\nname = "custom"\npath = "custom.rs"\n',
-                );
-                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'macOS')).toBe(true);
-                expect(needsDesktopIntegrationTestsForOs(tmpDesktop, 'Windows')).toBe(true);
-            } finally {
-                rmSync(tmpDesktop, { recursive: true, force: true });
-            }
         });
 
         it('declares every job in ci.yml, platform-breakpoint.yml, and ci-nightly.yml in scripts/ci/lanes.ts without drift', () => {
