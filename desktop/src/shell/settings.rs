@@ -615,7 +615,8 @@ pub struct Preferences {
     pub recent_annotation_colors: Vec<String>,
     /// `authorName`: default author stamped on new annotations, falling back to the OS user (W25).
     pub author_name: String,
-    /// `rememberDocumentView`: a normal open starts where the reader left the same bytes (M14).
+    /// `reopenWhereLeft`: a normal open starts where the reader left the same bytes, unless switched off.
+    /// Electron wrote its `rememberDocumentView: false` for everyone, so that is no choice.
     pub remember_view: bool,
     /// `systemTitleBar`: use OS window decorations instead of the drawn title bar (C2).
     pub system_title_bar: bool,
@@ -738,7 +739,7 @@ impl Preferences {
                     .map(str::to_owned),
             ),
             author_name,
-            remember_view: data["rememberDocumentView"] == true,
+            remember_view: data["reopenWhereLeft"].as_bool().unwrap_or(true),
             system_title_bar: data["systemTitleBar"] == true,
             tab_memory_policy: data["tabMemoryPolicy"]
                 .as_str()
@@ -883,7 +884,7 @@ impl Preferences {
             2 => data["uiScale"] = SCALES[self.scale].0.into(),
             3 => data["defaultZoomPreset"] = ZOOMS[self.zoom].into(),
             4 => data["defaultContinuousScroll"] = self.continuous.into(),
-            5 => data["rememberDocumentView"] = self.remember_view.into(),
+            5 => data["reopenWhereLeft"] = self.remember_view.into(),
             6 => data["assistantPanelEnabled"] = self.assistant.into(),
             7 => consent::record(data, self.agent_mcp),
             _ => {}
@@ -1544,7 +1545,7 @@ impl Settings {
             }
             PreferenceEdit::RememberDocumentView(remember) => {
                 store.active.remember_view = remember;
-                store.data["rememberDocumentView"] = remember.into();
+                store.data["reopenWhereLeft"] = remember.into();
             }
             PreferenceEdit::EqualizePageWidths(equalize) => {
                 store.active.equalize_page_widths = equalize;
@@ -2318,6 +2319,11 @@ mod tests {
         assert_eq!(settings.active.value(0), "Deutsch");
         assert_eq!(settings.active.error_reports, Consent::Denied);
         assert!(!settings.active.usage_count);
+        assert!(written.contains(r#""rememberDocumentView": false"#));
+        assert!(
+            settings.active.remember_view,
+            "Electron's false is no choice"
+        );
         assert_eq!(
             settings.active.author_name,
             format!("{}\u{fffd}", "R".repeat(255))
@@ -2761,11 +2767,15 @@ mod tests {
         assert_eq!(reloaded.data["customFuture"]["k"], 1);
 
         for enabled in [true, false] {
-            cx.update(|cx| Settings::set_preference(PreferenceEdit::UsageCount(enabled), cx));
+            cx.update(|cx| {
+                Settings::set_preference(PreferenceEdit::UsageCount(enabled), cx);
+                Settings::set_preference(PreferenceEdit::RememberDocumentView(enabled), cx);
+            });
             cx.run_until_parked();
             let reloaded = Settings::load(Some(dir.path()));
             assert_eq!(reloaded.active.usage_count, enabled);
             assert_eq!(reloaded.data["usageCountEnabled"], enabled);
+            assert_eq!(reloaded.active.remember_view, enabled);
         }
 
         assert_eq!(reloaded.active.error_reports, Consent::Denied);
