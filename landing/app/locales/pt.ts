@@ -425,8 +425,8 @@ export default {
             intro: 'Tanto no navegador como na aplicação para computador pode abrir ficheiros PDF e DjVu e imagens, limpar as páginas digitalizadas e reconhecer o texto.',
             li1: 'Topo: barra de separadores para abrir, reordenar, dividir e mover separadores.',
             li2: 'Abaixo dos separadores: barra de ferramentas para guardar, imprimir, anular/refazer, zoom, modo seleção/mão, anotações, Digitalização e OCR, Procurar, Mais ferramentas e Definições.',
-            li3: 'Centro: visualizador de documentos com layouts de página única ou páginas lado a lado.',
-            li4: 'Barra lateral esquerda: painéis de anotações, páginas, marcadores e pesquisa.',
+            li3: 'Centro: visualizador de documentos com layouts de página única ou páginas lado a lado. No computador, Vista → Ocultar as margens oculta margens brancas largas durante a leitura sem alterar o ficheiro.',
+            li4: 'Barra lateral esquerda: painéis de anotações, páginas, marcadores e pesquisa. No computador, os PDF com ficheiros anexados mostram também Anexos, onde pode guardar um ficheiro ou usar Guardar tudo… numa pasta.',
             bookmarksDrag:
                 'Arraste a pega pontilhada para alterar a ordem ou o nível dos marcadores. No navegador, escolha primeiro Editar marcadores.',
             li5: 'Barra de estado inferior: caminho do ficheiro, tamanho do ficheiro, zoom, estado de gravação e «Mostrar na pasta».',
@@ -476,8 +476,8 @@ export default {
             li1: 'Tipos de ficheiro suportados incluem PDF, DjVu, PNG, JPG/JPEG, TIFF, BMP, WEBP e GIF.',
             li2: 'Pode selecionar vários PDFs, ficheiros DjVu ou imagens de uma só vez. A junção no navegador tem limite de memória; use desktop para lotes maiores.',
             li3: 'No computador, um único ficheiro mantém o nome com .pdf e um PDF combinado abre sem ser guardado; Guardar como propõe um nome como {example} junto do primeiro ficheiro selecionado.',
-            li4: 'Se um documento já estiver aberto, a saída combinada abre num novo separador para que o trabalho atual permaneça intacto.',
-            li5: '{openRecent} mantém histórico e inclui um comando para limpar ficheiros recentes.',
+            li4: 'No computador, a lista de combinação mostra quantas páginas tem cada ficheiro, mantém a lista quando vê outra página e continua em curso enquanto lê. O resultado combinado abre num novo separador para que o trabalho atual permaneça intacto.',
+            li5: '{openRecent} mantém histórico e inclui um comando para limpar ficheiros recentes. No computador, os livros reabrem onde ficou; desative «Reabrir os documentos onde fiquei» nas Definições se preferir a primeira página.',
             convertIntro: 'Abra um ficheiro DjVu. Clique em {menuPath} acima da primeira página e escolha as opções de conversão.',
         },
         tabsSplits: {
@@ -496,6 +496,7 @@ export default {
             li4: 'Clique com o botão direito nas miniaturas selecionadas para ações de contexto de página: inserir antes/depois, selecionar tudo, inverter seleção.',
             li5: 'Arraste miniaturas para reordenar páginas.',
             li6: 'Largue ficheiros externos entre miniaturas para inserir páginas diretamente no documento.',
+            li7: 'No computador, Páginas → Dividir páginas em duas divide páginas duplas digitalizadas em duas páginas no PDF aberto, e Páginas → Juntar duas páginas numa só coloca pares de páginas lado a lado num novo PDF.',
         },
         annotations: {
             heading: 'Anotações e notas',
@@ -504,14 +505,14 @@ export default {
             li2: 'O editor de estilo controla cor da ferramenta, traço/preenchimento, espessura e tamanho do texto quando relevante.',
             li3: 'Notas adesivas podem ser criadas a partir de texto selecionado ou colocadas em qualquer posição numa página.',
             li4: 'A lista de notas suporta filtragem, foco rápido, cópia de texto e ações de eliminação.',
-            li5: 'Um duplo clique numa nota abre a sua janela pop-up de nota para edição focada.',
+            li5: 'No computador, uma nota aberta fica ao lado da página, cresce enquanto escreve e acompanha a deslocação da página; Eliminar nota está no menu da nota e pode ser anulado. No navegador, um duplo clique abre uma janela pop-up.',
         },
         ocrExport: {
             heading: 'OCR e exportações',
             intro: 'Limpe as páginas digitalizadas antes de iniciar o reconhecimento de texto. Ambas as funções estão disponíveis no navegador, na extensão para o Chrome e na aplicação para computador.',
             li1: 'O pop-up de OCR suporta modos de todas as páginas, página atual ou intervalo personalizado.',
             li2: 'Pesquise idiomas por nome ou código; o seletor agrupa-os em Selecionados, Instalados e Disponíveis para transferir.',
-            li3: 'Pode cancelar OCR em execução e monitorizar o progresso página a página.',
+            li3: 'Pode parar o OCR em curso e acompanhar o progresso página a página. No computador, parar o reconhecimento de texto mantém as páginas já concluídas.',
             li4: 'Depois de o OCR terminar, o documento fica pesquisável e pronto para exportação de texto.',
             li5: '{command} está disponível no menu Ficheiro, em Mais ferramentas, em Rever texto e na janela de OCR após o reconhecimento.',
             li6: '{exportImages} e {exportTiff} fornecem seleção de âmbito de página (todas/atual/intervalo/selecionadas).',
@@ -531,10 +532,10 @@ export default {
                 'Anular, Refazer, Cortar, Copiar, Copiar como parágrafos, Colar, Selecionar tudo, Procurar / Procurar seguinte / Procurar anterior',
             menuPages: 'Páginas',
             menuPagesActions:
-                'Eliminar, extrair, rodar, inserir, Inserir página em branco (computador), recortar, igualar tamanhos de página e numerar páginas',
+                'Eliminar, extrair, rodar, inserir, Inserir página em branco, Dividir páginas em duas e Juntar duas páginas numa só (computador), recortar, igualar tamanhos de página e numerar páginas',
             menuView: 'Vista',
             menuViewActions:
-                'Zoom, disposição de páginas, Páginas da direita para a esquerda (computador), rodar vista, navegação de páginas, Mão/Seleção de texto, Capturar região, Barra lateral, Ecrã inteiro, dividir e maximizar painéis, Modo de mesa digitalizadora, Novo quadro branco',
+                'Zoom, disposição de páginas, Ocultar as margens (computador), Páginas da direita para a esquerda (computador), rodar vista, navegação de páginas, Mão/Seleção de texto, Capturar região, Barra lateral, Ecrã inteiro, dividir e maximizar painéis, Modo de mesa digitalizadora, Novo quadro branco',
             menuAnnotate: 'Anotar',
             menuAnnotateActions:
                 'Painel Anotações (realçar, sublinhar, riscar, linha ondulada, texto, desenhar, formas), Adicionar nota, Inserir imagem do ficheiro, Colar imagem da área de transferência',
@@ -562,7 +563,7 @@ export default {
             shortcutFind: 'Encontrar no documento',
             shortcutCycleTabs: 'Alternar separadores',
             contextMenuNote:
-                'A maioria dos controlos de edição e layout está disponível tanto nos menus como nos menus de contexto de separador/página.',
+                'A maioria dos controlos de edição e layout está disponível tanto nos menus como nos menus de contexto de separador/página. No computador, Esc faz uma ação de cada vez: fecha um menu, uma caixa de diálogo ou uma nota aberta, cancela uma ferramenta ou seleção, ou sai do ecrã inteiro.',
             repoNote: 'Para bugs e pedidos de funcionalidades, veja o repositório do projeto.',
         },
         accessibility: {

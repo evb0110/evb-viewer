@@ -415,8 +415,8 @@ export default {
             intro: 'Clean up scans, recognize text and annotate PDFs in the browser or the desktop app. Here’s where to find the tools on a computer.',
             li1: 'Top: tab bar for opening, reordering, splitting, and moving tabs.',
             li2: 'Under tabs: toolbar for save, print, undo/redo, zoom, selection/hand mode, annotations, Scan & OCR, Find, More tools, and Settings.',
-            li3: 'Center: document viewer with single page or facing layouts.',
-            li4: 'Left sidebar: annotations, pages, bookmarks, and search panels.',
+            li3: 'Center: document viewer with single page or facing layouts. On desktop, View → Hide margins hides wide white margins while you read without changing the file.',
+            li4: 'Left sidebar: annotations, pages, bookmarks, and search panels. On desktop, PDFs with attached files also show Attachments, where you can save one file or Save All… into a folder.',
             bookmarksDrag: 'Drag a bookmark’s grip to reorder or nest it. In the browser, choose Edit bookmarks first.',
             li5: 'Bottom status bar: file path, file size, zoom, save state, and "Reveal in Folder".',
         },
@@ -462,8 +462,8 @@ export default {
             li1: 'Supported file types include PDF, DjVu, PNG, JPG/JPEG, TIFF, BMP, WEBP, and GIF.',
             li2: 'You can select multiple PDFs, DjVu files, or images at once. Browser merge is memory-capped; use desktop for larger batches.',
             li3: 'On desktop, a single file keeps its name with .pdf, and a combined PDF opens unsaved; Save As proposes a name such as {example} beside the first selected file.',
-            li4: 'If a document is already open, combined output opens in a new tab so current work stays intact.',
-            li5: '{openRecent} keeps history and includes a command to clear recent files.',
+            li4: 'On desktop, the Combine list shows how many pages each file has, keeps your list when you look at another page, and keeps running while you read. Combined output opens in a new tab so current work stays intact.',
+            li5: '{openRecent} keeps history and includes a command to clear recent files. On desktop, books reopen where you left them; switch off “Reopen documents where I left off” in Settings if you prefer the first page.',
             convertIntro: 'Open a DjVu file. Click {menuPath} above the first page and choose your conversion settings.',
         },
         tabsSplits: {
@@ -482,6 +482,7 @@ export default {
             li4: 'Right-click selected thumbnails for page context actions: insert before/after, select all, invert selection.',
             li5: 'Drag thumbnails to reorder pages.',
             li6: 'Drop external files between thumbnails to insert pages directly into the document.',
+            li7: 'On desktop, Pages → Split Pages in Two splits scanned spreads into two pages in the open PDF, and Pages → Combine Two Pages into One places pairs of pages side by side in a new PDF.',
         },
         annotations: {
             heading: 'Annotations and notes',
@@ -490,14 +491,14 @@ export default {
             li2: 'Style editor controls tool color, stroke/fill, thickness, and text sizing where relevant.',
             li3: 'Sticky notes can be created from selected text or placed at any position on a page.',
             li4: 'Notes list supports filtering, quick focus, copy text, and delete actions.',
-            li5: 'Double-clicking a note opens its pop-up note window for focused editing.',
+            li5: 'On desktop, an open note stands beside the page, grows as you type, and scrolls with its page; Delete note is in the note’s menu and can be undone. In the browser, double-clicking opens a pop-up note window.',
         },
         ocrExport: {
             heading: 'OCR and exports',
             intro: 'Clean up scans, recognize text and save searchable PDFs in the web app, Chrome extension or desktop app.',
             li1: 'OCR pop-up supports all pages, current page, or custom range modes.',
             li2: 'Search for languages by name or code; the picker groups them under Selected, Installed, and Available to download.',
-            li3: 'You can cancel running OCR and monitor progress page-by-page.',
+            li3: 'You can stop running OCR and monitor progress page by page. On desktop, stopping text recognition keeps the pages it has finished.',
             li4: 'After OCR completes, the document is searchable and ready for text export.',
             li5: '{command} is available from the File menu, More tools, Review text, and the OCR dialog after recognition finishes.',
             li6: '{exportImages} and {exportTiff} provide page scope selection (all/current/range/selected).',
@@ -515,10 +516,11 @@ export default {
             menuActions: 'Edit',
             menuActionsActions: 'Undo, Redo, Cut, Copy, Copy as Paragraphs, Paste, Select All, Find / Find Next / Find Previous',
             menuPages: 'Pages',
-            menuPagesActions: 'Delete, extract, rotate, insert, crop, equalize page sizes, number pages, and Insert Blank Page (desktop)',
+            menuPagesActions:
+                'Delete, extract, rotate, insert, crop, equalize page sizes, number pages, and Insert Blank Page, Split Pages in Two, and Combine Two Pages into One (desktop)',
             menuView: 'View',
             menuViewActions:
-                'Zoom, page layout, Right-to-Left Pages (desktop), rotate view, page navigation, Hand/Text Select, Screenshot, Sidebar, Fullscreen, split and maximize panes, Pen Tablet Mode, New Whiteboard',
+                'Zoom, page layout, Hide margins (desktop), Right-to-Left Pages (desktop), rotate view, page navigation, Hand/Text Select, Screenshot, Sidebar, Fullscreen, split and maximize panes, Pen Tablet Mode, New Whiteboard',
             menuAnnotate: 'Annotate',
             menuAnnotateActions:
                 'Annotations panel (highlight, underline, strikethrough, squiggly, text, draw, shapes), Add Note, Insert Image from File, Paste Image from Clipboard',
@@ -545,7 +547,8 @@ export default {
             shortcutSplitEditor: 'New Pane Right',
             shortcutFind: 'Find in document',
             shortcutCycleTabs: 'Cycle tabs',
-            contextMenuNote: 'Most editing and layout controls are available both from menus and from tab/page context menus.',
+            contextMenuNote:
+                'Most editing and layout controls are available both from menus and from tab/page context menus. On desktop, Esc does one thing per press: it closes an open menu, dialog, or note, cancels a tool or selection, or leaves fullscreen.',
             repoNote: 'For bugs and feature requests, see the project repository.',
         },
         accessibility: {

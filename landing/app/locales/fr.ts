@@ -427,8 +427,8 @@ export default {
             intro: 'Dans le navigateur comme dans l’application de bureau, vous pouvez ouvrir des fichiers PDF et DjVu ou des images, nettoyer les pages numérisées et reconnaître le texte.',
             li1: 'En haut : barre d’onglets pour ouvrir, réordonner, fractionner et déplacer les onglets.',
             li2: 'Sous les onglets : barre d’outils pour enregistrer, imprimer, annuler/rétablir, zoomer, mode sélection/main, annotations, Scan et OCR, Rechercher, Plus d’outils et Réglages.',
-            li3: 'Au centre : visionneuse de documents avec mise en page page unique ou pages en vis-à-vis.',
-            li4: 'Barre latérale gauche : panneaux annotations, pages, signets et recherche.',
+            li3: 'Au centre : visionneuse de documents avec mise en page page unique ou pages en vis-à-vis. Sur ordinateur, Affichage → Masquer les marges masque les grandes marges blanches pendant la lecture sans modifier le fichier.',
+            li4: 'Barre latérale gauche : panneaux annotations, pages, signets et recherche. Sur ordinateur, les PDF contenant des fichiers joints affichent aussi Pièces jointes, où vous pouvez enregistrer un fichier ou Tout enregistrer… dans un dossier.',
             bookmarksDrag:
                 'Faites glisser la poignée à six points pour réordonner ou imbriquer les signets. Dans le navigateur, activez d’abord Modifier les signets.',
             li5: 'Barre d’état inférieure : chemin du fichier, taille du fichier, zoom, état d’enregistrement et « Afficher dans le dossier ».',
@@ -478,8 +478,8 @@ export default {
             li1: 'Les types de fichiers pris en charge incluent PDF, DjVu, PNG, JPG/JPEG, TIFF, BMP, WEBP et GIF.',
             li2: 'Vous pouvez sélectionner plusieurs PDF, fichiers DjVu ou images à la fois. La fusion navigateur est limitée par la mémoire ; utilisez le bureau pour les lots plus importants.',
             li3: 'Sur ordinateur, un fichier unique conserve son nom avec .pdf et un PDF combiné s’ouvre sans être enregistré ; Enregistrer sous propose un nom tel que {example} à côté du premier fichier sélectionné.',
-            li4: 'Si un document est déjà ouvert, la sortie combinée s’ouvre dans un nouvel onglet afin que le travail en cours reste intact.',
-            li5: '{openRecent} conserve l’historique et inclut une commande pour effacer les fichiers récents.',
+            li4: 'Sur ordinateur, la liste de combinaison indique le nombre de pages de chaque fichier, conserve votre liste lorsque vous consultez une autre page et continue en arrière-plan pendant que vous lisez. Le PDF combiné s’ouvre dans un nouvel onglet afin que le travail en cours reste intact.',
+            li5: '{openRecent} conserve l’historique et inclut une commande pour effacer les fichiers récents. Sur ordinateur, les livres se rouvrent là où vous les avez laissés ; désactivez « Rouvrir les documents là où je me suis arrêté » dans Paramètres si vous préférez ouvrir la première page.',
             convertIntro:
                 'Ouvrez un fichier DjVu. Cliquez sur {menuPath} au-dessus de la première page et choisissez les options de conversion.',
         },
@@ -499,6 +499,7 @@ export default {
             li4: 'Faites un clic droit sur les vignettes sélectionnées pour les actions contextuelles de page : insérer avant/après, tout sélectionner, inverser la sélection.',
             li5: 'Faites glisser les vignettes pour réordonner les pages.',
             li6: 'Déposez des fichiers externes entre les vignettes pour insérer des pages directement dans le document.',
+            li7: 'Sur ordinateur, Pages → Diviser les pages en deux sépare les doubles pages numérisées en deux pages dans le PDF ouvert, et Pages → Réunir deux pages en une place les pages deux par deux côte à côte dans un nouveau PDF.',
         },
         annotations: {
             heading: 'Annotations et notes',
@@ -507,14 +508,14 @@ export default {
             li2: 'L’éditeur de style contrôle la couleur de l’outil, le contour/remplissage, l’épaisseur et la taille du texte lorsque pertinent.',
             li3: 'Les notes adhésives peuvent être créées depuis le texte sélectionné ou placées à n’importe quelle position sur une page.',
             li4: 'La liste des notes prend en charge le filtrage, le focus rapide, la copie du texte et les actions de suppression.',
-            li5: 'Un double-clic sur une note ouvre sa fenêtre de note contextuelle pour une édition ciblée.',
+            li5: 'Sur ordinateur, une note ouverte se place à côté de la page, s’agrandit pendant la saisie et défile avec sa page ; Supprimer la note se trouve dans le menu de la note et peut être annulé. Dans le navigateur, un double-clic ouvre une fenêtre contextuelle.',
         },
         ocrExport: {
             heading: 'OCR et exports',
             intro: 'Nettoyez d’abord les pages numérisées, puis lancez la reconnaissance de texte. Les deux fonctions sont disponibles dans le navigateur, l’extension Chrome et l’application de bureau.',
             li1: 'La fenêtre OCR prend en charge les modes toutes les pages, page courante ou plage personnalisée.',
             li2: 'Recherchez une langue par nom ou code ; le sélecteur les regroupe sous Sélectionnées, Installées et Disponibles au téléchargement.',
-            li3: 'Vous pouvez annuler un OCR en cours et suivre la progression page par page.',
+            li3: 'Vous pouvez arrêter un OCR en cours et suivre la progression page par page. Sur ordinateur, arrêter la reconnaissance de texte conserve les pages déjà terminées.',
             li4: 'Une fois l’OCR terminé, le document est recherchable et prêt pour l’export texte.',
             li5: '{command} est disponible depuis le menu Fichier, Plus d’outils, Réviser le texte et la boîte de dialogue OCR après la reconnaissance.',
             li6: '{exportImages} et {exportTiff} proposent la sélection de portée des pages (toutes/courante/plage/sélectionnées).',
@@ -534,10 +535,10 @@ export default {
                 'Annuler, Rétablir, Couper, Copier, Copier en paragraphes, Coller, Tout sélectionner, Rechercher / Occurrence suivante / Occurrence précédente',
             menuPages: 'Pages',
             menuPagesActions:
-                'Supprimer, extraire, pivoter, insérer, Insérer une page vierge (bureau), recadrer, uniformiser la taille des pages et numéroter les pages',
+                'Supprimer, extraire, pivoter, insérer, Insérer une page vierge, Diviser les pages en deux et Réunir deux pages en une (bureau), recadrer, uniformiser la taille des pages et numéroter les pages',
             menuView: 'Affichage',
             menuViewActions:
-                'Zoom, mise en page, Pages de droite à gauche (bureau), faire pivoter la vue, navigation de pages, Main/Sélection de texte, Capturer une zone, Barre latérale, Plein écran, fractionner et agrandir les volets, Mode tablette graphique, Nouveau tableau blanc',
+                'Zoom, mise en page, Masquer les marges (bureau), Pages de droite à gauche (bureau), faire pivoter la vue, navigation de pages, Main/Sélection de texte, Capturer une zone, Barre latérale, Plein écran, fractionner et agrandir les volets, Mode tablette graphique, Nouveau tableau blanc',
             menuAnnotate: 'Annoter',
             menuAnnotateActions:
                 'Panneau Annotations (surligner, souligner, barrer, ligne ondulée, texte, dessiner, formes), Ajouter une note, Insérer une image depuis un fichier, Coller une image depuis le presse-papiers',
@@ -565,7 +566,7 @@ export default {
             shortcutFind: 'Rechercher dans le document',
             shortcutCycleTabs: 'Parcourir les onglets',
             contextMenuNote:
-                'La plupart des contrôles d’édition et de mise en page sont disponibles depuis les menus et les menus contextuels d’onglet/page.',
+                'La plupart des contrôles d’édition et de mise en page sont disponibles depuis les menus et les menus contextuels d’onglet/page. Sur ordinateur, Échap effectue une seule action par pression : fermer un menu, une boîte de dialogue ou une note ouverte, annuler un outil ou une sélection, ou quitter le plein écran.',
             repoNote: 'Pour les bugs et demandes de fonctionnalités, consultez le dépôt du projet.',
         },
         accessibility: {

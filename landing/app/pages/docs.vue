@@ -187,6 +187,7 @@
             <li>{{ t('docs.pagesPanel.li4') }}</li>
             <li>{{ t('docs.pagesPanel.li5') }}</li>
             <li>{{ t('docs.pagesPanel.li6') }}</li>
+            <li>{{ t('docs.pagesPanel.li7') }}</li>
           </ul>
         </section>
 
