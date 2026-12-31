@@ -337,7 +337,7 @@ pub(super) struct Workspace {
     pub(in crate::viewport) demand: Vec<crate::tiles::TileKey>,
     pub(in crate::viewport) media: Option<(u32, [f64; 4])>,
     /// Preview zoom factor (`1.0` = Fit, up to `4.0`) and normalized pan offset (PR-S12).
-    pub(in crate::viewport) zoom: f32,
+    zoom: f32,
     pan: (f32, f32),
     pan_slack: crate::layout::Slack,
     drag: Option<Drag>,

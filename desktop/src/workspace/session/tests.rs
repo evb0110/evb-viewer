@@ -12954,10 +12954,25 @@ fn the_zoom_keys_zoom_the_scan_preview_and_leave_the_pages_behind_it_alone(
     assert_eq!(press("secondary--"), fit);
     let actual = press("secondary-0");
     assert_ne!(actual, fit);
-    assert_eq!(press("secondary-0"), fit, "as the percentage button does");
-    let percentage = view.debug_bounds("scan-zoomreset").unwrap();
-    view.simulate_click(percentage.center(), gpui::Modifiers::none());
-    assert_eq!(zooms(&view), (actual, pages));
+    assert_eq!(press("secondary-0"), actual, "actual size is no switch");
+    press("secondary-=");
+    assert_eq!(press("secondary-0"), actual);
+    // Its own button is one, and reaches the same size.
+    for expected in [fit, actual] {
+        let percentage = view.debug_bounds("scan-zoomreset").unwrap();
+        view.simulate_click(percentage.center(), gpui::Modifiers::none());
+        settle_and_draw(&mut view);
+        assert_eq!(zooms(&view), (expected, pages));
+    }
+    // At the preview's own limits the step past them is off, and the way back is not.
+    let blocked = |view: &mut gpui::VisualTestContext, steps: &str| {
+        view.simulate_keystrokes(&[steps; 80].join(" "));
+        settle_and_draw(view);
+        view.update(|window, cx| viewer.read(cx).menu_focus(window, cx).0.blocked_zoom_step)
+    };
+    assert_eq!(blocked(&mut view, "secondary--"), Some(Action::ZoomOut));
+    let zoom_in = Action::Reader(Command::Zoom);
+    assert_eq!(blocked(&mut view, "secondary-="), Some(zoom_in));
     let _ = std::fs::remove_dir_all(root);
 }
 

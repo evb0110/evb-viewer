@@ -912,24 +912,35 @@ impl Viewer {
         f64::from(self.scan.zoom * self.scan.preview_ui.fit_scale)
     }
 
+    pub(in crate::viewport) fn scan_zoom_blocked(&self, direction: i8) -> bool {
+        step_preview_zoom(self.scan.zoom, direction) == self.scan.zoom
+    }
+
     pub(in crate::viewport) fn scan_zoom_command(
         &mut self,
         action: Action,
         cx: &mut Context<Self>,
     ) {
-        let direction = match action {
-            Action::Reader(Command::ActualSize) => return self.scan_toggle_zoom(None, cx),
-            Action::ZoomOut => -1,
-            _ => 1,
+        let zoom = match action {
+            Action::Reader(Command::ActualSize) => self.scan_actual_zoom(),
+            Action::ZoomOut => Some(step_preview_zoom(self.scan.zoom, -1)),
+            _ => Some(step_preview_zoom(self.scan.zoom, 1)),
         };
-        self.scan_set_zoom(step_preview_zoom(self.scan.zoom, direction), cx);
+        if let Some(zoom) = zoom {
+            self.scan_set_zoom(zoom, cx);
+        }
+    }
+
+    /// The zoom that shows the paper at 100%, once the preview has been laid out.
+    fn scan_actual_zoom(&self) -> Option<f32> {
+        let fit = self.scan.preview_ui.fit_scale;
+        (fit > 0.0).then(|| fit.recip())
     }
 
     fn scan_toggle_zoom(&mut self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         if !is_fit_zoom(self.scan.zoom) {
             self.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
-        } else if self.scan.preview_ui.fit_scale > 0.0 {
-            let actual = self.scan.preview_ui.fit_scale.recip();
+        } else if let Some(actual) = self.scan_actual_zoom() {
             if let Some(pointer) = pointer {
                 self.scan_zoom_around(actual, ZoomFocus::DoubleClick(pointer), cx);
             } else {

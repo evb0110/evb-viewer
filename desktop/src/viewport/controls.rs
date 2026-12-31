@@ -1049,14 +1049,16 @@ impl Viewer {
     }
 
     pub(super) fn blocked_zoom_step(&self, page: usize) -> Option<Action> {
-        let scale = if self.scan_open() {
-            f64::from(self.scan.zoom)
-        } else {
-            self.scale_for_target(page, self.viewport)
+        let blocked = |direction| {
+            if self.scan_open() {
+                return self.scan_zoom_blocked(direction);
+            }
+            let scale = self.scale_for_target(page, self.viewport);
+            step_zoom(scale, direction) == scale
         };
-        if step_zoom(scale, -1) == scale {
+        if blocked(-1) {
             Some(Action::ZoomOut)
-        } else if step_zoom(scale, 1) == scale {
+        } else if blocked(1) {
             Some(Action::Reader(Command::Zoom))
         } else {
             None
