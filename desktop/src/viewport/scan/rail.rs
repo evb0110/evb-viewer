@@ -95,7 +95,6 @@ impl Viewer {
     pub(in crate::viewport) fn scroll_scan_rail_wheel(&mut self, delta: gpui::ScrollDelta) -> f32 {
         let delta = super::super::wheel::pixel_delta(delta);
         self.scan.rail.scroll -= f32::from(delta.y);
-        self.scan.rail.resize_anchor = None;
         self.scan.rail.scroll
     }
 
@@ -144,42 +143,43 @@ impl Viewer {
             && !self.scan.rail.tops.is_empty()
             && self.scan.rail.followed_page == self.scan.page)
             .then(|| {
+                let scroll = f64::from(self.scan.rail.scroll);
+                if let Some(&(page, top, thumb_h)) = self
+                    .scan
+                    .rail
+                    .tops
+                    .iter()
+                    .find(|&&(p, _, _)| p == self.scan.page)
+                {
+                    let row_h = self.scan.rail.row_total_height(thumb_h);
+                    let rel_top = top - scroll;
+                    if rel_top < visible && rel_top + row_h > 0.0 {
+                        return Some((page, rel_top, row_h));
+                    }
+                }
+                self.scan
+                    .rail
+                    .tops
+                    .iter()
+                    .find(|&&(_, top, thumb_h)| {
+                        top + self.scan.rail.row_total_height(thumb_h) > scroll
+                    })
+                    .or_else(|| self.scan.rail.tops.last())
+                    .map(|&(page, top, thumb_h)| {
+                        (page, top - scroll, self.scan.rail.row_total_height(thumb_h))
+                    })
+            })
+            .flatten()
+            .map(|(p, top, h)| {
+                let page = self.scan.page as usize;
                 self.scan
                     .rail
                     .resize_anchor
-                    .filter(|a| a.same_scroll(self.scan.rail.scroll))
-                    .or_else(|| {
-                        let scroll = f64::from(self.scan.rail.scroll);
-                        let row = self
-                            .scan
-                            .rail
-                            .tops
-                            .iter()
-                            .find(|&&(p, top, h)| {
-                                p == self.scan.page && {
-                                    let rel = top - scroll;
-                                    rel < visible && rel + self.scan.rail.row_total_height(h) > 0.0
-                                }
-                            })
-                            .or_else(|| {
-                                self.scan
-                                    .rail
-                                    .tops
-                                    .iter()
-                                    .find(|&&(_, top, h)| {
-                                        top + self.scan.rail.row_total_height(h) > scroll
-                                    })
-                                    .or_else(|| self.scan.rail.tops.last())
-                            })?;
-                        Some(thumbnails::ResizeAnchor::capture(
-                            row.0 as usize,
-                            row.1 - scroll,
-                            self.scan.rail.row_total_height(row.2),
-                            visible,
-                        ))
+                    .filter(|a| a.at == (self.scan.rail.scroll, page))
+                    .unwrap_or_else(|| {
+                        thumbnails::ResizeAnchor::capture(p as usize, top, h, visible, page)
                     })
-            })
-            .flatten();
+            });
 
         let mut y = f64::from(SCAN_RAIL_TOP);
         let mut tops = Vec::with_capacity(total as usize);
@@ -241,7 +241,6 @@ impl Viewer {
         }
 
         if self.scan.rail.followed_page != self.scan.page {
-            self.scan.rail.resize_anchor = None;
             if let Some(&(_, top, height)) = self
                 .scan
                 .rail

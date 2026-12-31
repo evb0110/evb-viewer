@@ -230,13 +230,13 @@ pub(super) fn comfort_padding(viewport_height: f64) -> f64 {
         .clamp(COMFORT_PADDING_MIN_PX, COMFORT_PADDING_MAX_PX)
 }
 
-/// Where an anchored row sat in the rail viewport before a resize: its row index,
-/// its share of the spare height above it (or clipped edge fraction), and the scroll it produced.
+/// Row anchor kept across a rail resize: its index, spare-height share (or edge fraction),
+/// and the `(scroll, page)` it was last applied for.
 #[derive(Clone, Copy)]
 pub(super) struct ResizeAnchor {
     pub(super) row: usize,
     offset: ResizeOffset,
-    scroll: f32,
+    pub(super) at: (f32, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -247,42 +247,31 @@ enum ResizeOffset {
 }
 
 impl ResizeAnchor {
-    pub(super) fn capture(row: usize, top: f64, row_height: f64, viewport_height: f64) -> Self {
-        let row_h = row_height.max(1.0);
-        let spare = viewport_height - row_h;
+    pub(super) fn capture(row: usize, top: f64, row_h: f64, view_h: f64, page: usize) -> Self {
+        let row_h = row_h.max(1.0);
+        let spare = view_h - row_h;
         let offset = if top <= 0.0 {
             ResizeOffset::Above(top / row_h)
         } else if spare > 0.0 && top <= spare {
             ResizeOffset::Spare(top / spare)
         } else {
-            ResizeOffset::Below((viewport_height - top) / row_h)
+            ResizeOffset::Below((view_h - top) / row_h)
         };
         Self {
             row,
             offset,
-            scroll: f32::NAN,
+            at: (f32::NAN, page),
         }
     }
 
-    pub(super) fn same_scroll(self, scroll: f32) -> bool {
-        self.scroll == scroll
-    }
-
-    pub(super) fn scroll_for(
-        &mut self,
-        row_top: f64,
-        row_height: f64,
-        viewport_height: f64,
-        content_height: f64,
-    ) -> f32 {
-        let top = match self.offset {
-            ResizeOffset::Above(fraction) => fraction * row_height,
-            ResizeOffset::Spare(share) => share * (viewport_height - row_height).max(0.0),
-            ResizeOffset::Below(visible) => (viewport_height - visible * row_height).max(0.0),
+    pub(super) fn scroll_for(&mut self, top: f64, row_h: f64, view_h: f64, content_h: f64) -> f32 {
+        let rel = match self.offset {
+            ResizeOffset::Above(f) => f * row_h,
+            ResizeOffset::Spare(share) => share * (view_h - row_h).max(0.0),
+            ResizeOffset::Below(vis) => (view_h - vis * row_h).max(0.0),
         };
-        let max_scroll = (content_height - viewport_height).max(0.0);
-        self.scroll = (row_top - top).clamp(0.0, max_scroll) as f32;
-        self.scroll
+        self.at.0 = (top - rel).clamp(0.0, (content_h - view_h).max(0.0)) as f32;
+        self.at.0
     }
 }
 
@@ -546,7 +535,6 @@ pub(super) struct Rail {
     page_count: usize,
     layout: RowLayout,
     content_height: f64,
-    /// Anchor kept across one divider drag so widening and narrowing returns to the start.
     resize_anchor: Option<ResizeAnchor>,
     /// A press on a thumbnail: its page and where it started, window logical.
     press: Option<(usize, Point<Pixels>)>,
@@ -642,7 +630,6 @@ impl Rail {
         self.had_selection = false;
         self.ticked = None;
         self.held = 0.0;
-        self.resize_anchor = None;
         self.wanted_visible.clear();
         self.wanted_overscan.clear();
         self.finish_reorder();
@@ -679,7 +666,6 @@ impl Rail {
     }
 
     fn note_manual_interaction(&mut self, now: Instant) {
-        self.resize_anchor = None;
         self.programmatic_guard_until = None;
         self.manual_cooldown_until = Some(now + AUTO_FOLLOW_COOLDOWN);
     }
@@ -847,7 +833,7 @@ impl Viewer {
             .shown
             .map_or(0.0, |shown| f64::from(f32::from(shown.size.height)));
         let old_height = self.rail.layout.row_h;
-        let anchor = self
+        let scroll_anchor = self
             .rail
             .layout_key
             .filter(|prev| {
@@ -859,23 +845,24 @@ impl Viewer {
                     && old_height > 0.0
             })
             .map(|_| {
+                let scroll = f64::from(self.rail.scroll);
+                let current = self.page.saturating_sub(1).min(count - 1);
+                let top = self.rail.row_top(current) - scroll;
+                if top < height && top + old_height > 0.0 {
+                    return (current, top);
+                }
+                let first = (((scroll - f64::from(RAIL_PADDING) + old_height * 0.5)
+                    / self.rail.stride())
+                .max(0.0) as usize)
+                    .min(count - 1);
+                (first, self.rail.row_top(first) - scroll)
+            })
+            .map(|(row, top)| {
                 self.rail
                     .resize_anchor
-                    .filter(|a| a.row < count && a.same_scroll(self.rail.scroll))
+                    .filter(|a| a.at == (self.rail.scroll, self.page))
                     .unwrap_or_else(|| {
-                        let scroll = f64::from(self.rail.scroll);
-                        let current = self.page.saturating_sub(1).min(count - 1);
-                        let top = self.rail.row_top(current) - scroll;
-                        let (row, top) = if top < height && top + old_height > 0.0 {
-                            (current, top)
-                        } else {
-                            let first = (((scroll - f64::from(RAIL_PADDING) + old_height * 0.5)
-                                / self.rail.stride())
-                            .max(0.0) as usize)
-                                .min(count - 1);
-                            (first, self.rail.row_top(first) - scroll)
-                        };
-                        ResizeAnchor::capture(row, top, old_height, height)
+                        ResizeAnchor::capture(row, top, old_height, height, self.page)
                     })
             });
         self.rail.page_count = count;
@@ -885,17 +872,11 @@ impl Viewer {
         } else {
             self.rail.row_top(count - 1) + layout.row_h + f64::from(RAIL_PADDING)
         };
-        if let Some(mut anchor) = anchor {
-            self.rail.scroll = anchor.scroll_for(
-                self.rail.row_top(anchor.row),
-                layout.row_h,
-                height,
-                self.rail.content_height,
-            );
-            self.rail.resize_anchor = Some(anchor);
-        } else {
-            self.rail.resize_anchor = None;
-        }
+        self.rail.resize_anchor = scroll_anchor.map(|mut a| {
+            let top = self.rail.row_top(a.row);
+            self.rail.scroll = a.scroll_for(top, layout.row_h, height, self.rail.content_height);
+            a
+        });
         self.rail.layout_key = Some(key);
     }
 
@@ -1034,7 +1015,6 @@ impl Viewer {
         // SB-T6: follow the current page with 700 ms manual cooldown, 160 ms
         // programmatic guard, comfort inset, centring for distant pages, and A1 Motion.
         if self.rail.followed != self.page {
-            self.rail.resize_anchor = None;
             let cooldown_active = self
                 .rail
                 .manual_cooldown_until
