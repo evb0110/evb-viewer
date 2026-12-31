@@ -124,7 +124,7 @@ mod tests {
             let digits = data.split_once(name).unwrap().1;
             digits[..10].parse().unwrap()
         };
-        let part = |from, to| std::str::from_utf8(&data.as_bytes()[from..to]).unwrap();
+        let part = |from: usize, to: usize| &data[from..to];
         assert_eq!(part(at("StartFragment:"), at("EndFragment:")), fragment);
         let html = part(at("StartHTML:"), at("EndHTML:"));
         assert!(html.starts_with("<html>") && html.ends_with("</html>"));
