@@ -111,16 +111,26 @@ thread_local! {
     static WINDOW_ATTENTION: RefCell<WindowAttentionTracker> = RefCell::default();
 }
 
-fn stop_flash(hwnd: HWND) {
+fn flash(hwnd: HWND, flags: FLASHWINFO_FLAGS, count: u32) {
     if unsafe { IsWindow(Some(hwnd)).as_bool() } {
         let info = FLASHWINFO {
             cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
             hwnd,
-            dwFlags: FLASHW_STOP,
-            uCount: 0,
+            dwFlags: flags,
+            uCount: count,
             dwTimeout: 0,
         };
         let _ = unsafe { FlashWindowEx(&info) };
+    }
+}
+
+/// EVB Viewer patch: flashes the taskbar button of a background window three times. A question's
+/// flash goes on instead. Call it outside an app update, as Windows may send messages meanwhile.
+pub fn flash_briefly(target: AttentionTarget) {
+    let hwnd = HWND(target.0 as *mut std::ffi::c_void);
+    let asks = WINDOW_ATTENTION.with_borrow(|tracker| tracker.flashing.contains(&target.0));
+    if !asks && unsafe { GetForegroundWindow() } != hwnd {
+        flash(hwnd, FLASHW_TRAY, 3);
     }
 }
 
@@ -154,7 +164,7 @@ pub fn is_window_in_front(window: &gpui::Window) -> bool {
 pub fn cancel_attention_for(target: AttentionTarget) {
     let was_flashing = WINDOW_ATTENTION.with_borrow_mut(|tracker| tracker.cancel_window(target.0));
     if was_flashing {
-        stop_flash(HWND(target.0 as *mut std::ffi::c_void));
+        flash(HWND(target.0 as *mut std::ffi::c_void), FLASHW_STOP, 0);
     }
 }
 
@@ -163,7 +173,7 @@ pub fn cancel_attention_for(target: AttentionTarget) {
 pub fn cancel_attention() {
     let windows = WINDOW_ATTENTION.with_borrow_mut(WindowAttentionTracker::cancel_all);
     for key in windows {
-        stop_flash(HWND(key as *mut std::ffi::c_void));
+        flash(HWND(key as *mut std::ffi::c_void), FLASHW_STOP, 0);
     }
 }
 

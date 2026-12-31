@@ -40,7 +40,8 @@ pub(crate) use wrapper::*;
 
 pub use platform::{WindowsPlatform, defer_end_session};
 pub use window::{
-    AttentionTarget, attention_target, cancel_attention, cancel_attention_for, is_window_in_front,
+    AttentionTarget, attention_target, cancel_attention, cancel_attention_for, flash_briefly,
+    is_window_in_front,
 };
 
 /// Drawing without the graphics driver, after it failed.

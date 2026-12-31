@@ -705,7 +705,17 @@ impl SharedDocument {
             });
             self.scan.output = Some(PendingOutput { source, document });
         }
+        self.scan_ended(cx);
         cx.notify();
+    }
+
+    /// Tells a reader who is in another program that the cleanup is over.
+    fn scan_ended(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.scan.ran, Some(RunEnd::Opened(_) | RunEnd::Failed(..)))
+            && let Some(asked) = self.scan.asked.take()
+        {
+            crate::workspace::attention::job_ended(asked, cx);
+        }
     }
 
     // A recovery receipt knows about omitted text and split pages even
@@ -987,6 +997,7 @@ impl SharedDocument {
                 }
             }
         }
+        self.scan_ended(cx);
         // It may have measured the settings of a queued run; the review's own may differ by now.
         if settled && measured > 0 {
             self.ensure_scan_detection(measured as u32, cx);

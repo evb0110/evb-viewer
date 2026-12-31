@@ -31,6 +31,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::Instant,
 };
 
 /// Review edits kept for undo, as the text review keeps 100.
@@ -805,6 +806,8 @@ pub struct Review {
     /// A cleanup run waiting for detection to finish before starting (PR-S04).
     pub queued_run: Option<QueuedRun>,
     pub ran: Option<RunEnd>,
+    /// When the reader asked for the current cleanup. None once it ended or the reader stopped it.
+    pub(crate) asked: Option<Instant>,
     /// Monotonic counter identifying each recorded `ran` outcome so a stale Dismiss cannot
     /// clear a newer failure.
     ran_serial: u64,
@@ -1578,6 +1581,7 @@ impl Review {
     pub fn admit_run(&mut self) -> u64 {
         self.serial += 1;
         self.filled = Filled::default();
+        self.asked = Some(Instant::now());
         self.serial
     }
 
@@ -1668,6 +1672,7 @@ impl Review {
     }
 
     pub fn stop_run(&mut self) {
+        self.asked = None;
         self.queued_run = None;
         if let Some(run) = &self.run {
             run.stop.stop();
