@@ -15,7 +15,7 @@ pub(crate) mod vertical_tracks;
 
 /// Rasterizing a page whose size is not a whole number of pixels leaves a
 /// pixel of paper along its edges, so an object that close still touches one.
-const RASTER_EDGE_SLIVER_PX: usize = 2;
+pub(crate) const RASTER_EDGE_SLIVER_PX: usize = 2;
 
 pub(crate) fn touches_raster_edge(component: &Component, width: usize, height: usize) -> bool {
     component.left <= RASTER_EDGE_SLIVER_PX

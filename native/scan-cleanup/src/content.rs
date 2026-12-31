@@ -3,7 +3,7 @@ use crate::{
     calibration::{CalibrationConfig, PageCalibration},
     edge_artifacts::{
         border_artifact_mask_from_binary, is_scanner_border_shadow, scanner_bed_labels,
-        touches_raster_edge,
+        touches_raster_edge, RASTER_EDGE_SLIVER_PX,
     },
     engine::prepare::build_analysis_level,
     protocol::manifest_v3::{
@@ -547,10 +547,7 @@ fn detect_content_at_analysis_scale(
                 right: component.right + before,
                 ..component.clone()
             };
-            // One pixel beside the cut is the rim of what lies across it.
-            let beside_cut = touches_raster_edge(component, w, h);
-            let rim = rect.width() == 1 && beside_cut;
-            if long < minimum || rim || touches_raster_edge(&on_sheet, before + w + after, h) {
+            if long < minimum || touches_raster_edge(&on_sheet, before + w + after, h) {
                 return false;
             }
             // The scanner bed may sit inside an outer paper margin.
@@ -560,7 +557,7 @@ fn detect_content_at_analysis_scale(
                     && (if cut[0] { rect.right } else { rect.left } < w.div_ceil(40)
                         || if cut[1] { rect.left } else { rect.right } + w.div_ceil(40) >= w));
             // A slice of a letter can be as square as a speck.
-            (beside_cut || !filled_spot(component)) && !frame
+            (touches_raster_edge(component, w, h) || !filled_spot(component)) && !frame
         };
         let mut original = Vec::new();
         let mut cut = reader_cut;
@@ -1036,11 +1033,23 @@ fn detect_content_at_analysis_scale(
             (working.width(), working.height()),
             calibration,
         );
-        let conserved = detached
+        let (slices, marks): (Vec<_>, Vec<_>) = detached
             .into_iter()
             .map(|(mark, _, _)| mark)
             .filter(|&mark| clamp_bounds_inside(mark, shipped) != Some(mark))
-            .fold(shipped, PixelBounds::union);
+            .partition(|mark| {
+                (reader_cut[0] && mark.left <= RASTER_EDGE_SLIVER_PX
+                    || reader_cut[1] && mark.right + 1 + RASTER_EDGE_SLIVER_PX >= working.width())
+                    && mark.top > RASTER_EDGE_SLIVER_PX
+                    && mark.bottom + 1 + RASTER_EDGE_SLIVER_PX < working.height()
+            });
+        let held = marks.into_iter().fold(shipped, PixelBounds::union);
+        // Beyond the gaps of a line, a slice is a crumb of the other page.
+        let (joint, _) = calibration.content_dilation();
+        let conserved = slices
+            .into_iter()
+            .filter(|mark| axis_gap(mark.left, mark.right, held.left, held.right) <= joint)
+            .fold(held, PixelBounds::union);
         bounds = Some(conserved);
         (voting != conserved).then_some(voting)
     });
@@ -6741,6 +6750,45 @@ mod tests {
             crop_of(&two_column_page(&[])),
             "{name}"
         );
+    }
+
+    #[test]
+    fn a_slice_at_the_readers_cut_widens_only_the_crop_of_its_own_lines() {
+        let crop_right = |line_end: usize, reader_cut: [bool; 2]| {
+            let mut page = GrayImage::new(800, 1_000, 250);
+            let mut letter = |left: usize, right: usize, top: usize| {
+                for y in top..top + 14 {
+                    for x in (left..right).filter(|x| (x - left) % 6 < 3 || y == top) {
+                        page.set(x, y, 20);
+                    }
+                }
+            };
+            for top in (120..880).step_by(40) {
+                for left in (80..line_end).step_by(14) {
+                    letter(left, left + 9, top);
+                }
+            }
+            // A slice on a row of its own, below the lines.
+            letter(791, 800, 920);
+            let calibration = PageCalibration::estimate(&page, 150.0, CalibrationConfig::default());
+            let result = detect_content_and_margins_calibrated_with_crop_authority(
+                &page,
+                None,
+                None,
+                [None, None],
+                None,
+                reader_cut,
+                150.0,
+                None,
+                Some([0.0; 4]),
+                calibration,
+            );
+            result.content.unwrap().right()
+        };
+        assert_eq!(crop_right(770, [false, true]), 800.0);
+        assert!(crop_right(770, [false; 2]) < 785.0);
+        // A crumb of the other page far from the lines changes nothing.
+        assert_eq!(crop_right(560, [false, true]), crop_right(560, [false; 2]));
     }
 
     fn crop_of_with_acquisition(page: &GrayImage, acquisition: &BinaryImage) -> Rect {
