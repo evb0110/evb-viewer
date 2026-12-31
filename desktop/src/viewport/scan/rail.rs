@@ -59,6 +59,7 @@ pub(in crate::viewport) struct ScanRail {
     pub(super) thumb_drag: Option<f64>,
     /// Last laid-out inner width in quarter-pixels, for width-only scroll anchoring (A4/Q97).
     pub(super) inner_quarter_px: u32,
+    pub(super) resize_anchor: Option<thumbnails::ResizeAnchor>,
     /// Stepped raster width bucket held across sash drags so widening never thrashes.
     pub(super) raster_w: Option<u32>,
     /// Stretched stand-in thumbnails kept across width increases until sharp ones cross-fade in.
@@ -168,7 +169,17 @@ impl Viewer {
                         (page, top - scroll, self.scan.rail.row_total_height(thumb_h))
                     })
             })
-            .flatten();
+            .flatten()
+            .map(|(p, top, h)| {
+                let page = self.scan.page as usize;
+                self.scan
+                    .rail
+                    .resize_anchor
+                    .filter(|a| a.at == (self.scan.rail.scroll, page))
+                    .unwrap_or_else(|| {
+                        thumbnails::ResizeAnchor::capture(p as usize, top, h, visible, page)
+                    })
+            });
 
         let mut y = f64::from(SCAN_RAIL_TOP);
         let mut tops = Vec::with_capacity(total as usize);
@@ -215,21 +226,20 @@ impl Viewer {
         self.scan.rail.tops = tops;
         self.scan.rail.inner_quarter_px = inner_quarter_px;
 
-        if let Some((anchor_page, rel_top, old_row_h)) = scroll_anchor
+        let content = self.scan.rail.content_height;
+        if let Some(mut anchor) = scroll_anchor
             && let Some(&(_, new_top, new_thumb_h)) = self
                 .scan
                 .rail
                 .tops
                 .iter()
-                .find(|&&(p, _, _)| p == anchor_page)
+                .find(|&&(p, _, _)| p as usize == anchor.row)
         {
             let new_row_h = self.scan.rail.row_total_height(new_thumb_h);
-            let adjusted_top =
-                thumbnails::adjust_resize_anchor_top(rel_top, old_row_h, new_row_h, visible);
-            self.scan.rail.scroll = (new_top - adjusted_top) as f32;
+            self.scan.rail.scroll = anchor.scroll_for(new_top, new_row_h, visible, content);
+            self.scan.rail.resize_anchor = Some(anchor);
         }
 
-        let content = self.scan.rail.content_height;
         if self.scan.rail.followed_page != self.scan.page {
             if let Some(&(_, top, height)) = self
                 .scan

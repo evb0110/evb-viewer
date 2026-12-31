@@ -230,20 +230,48 @@ pub(super) fn comfort_padding(viewport_height: f64) -> f64 {
         .clamp(COMFORT_PADDING_MIN_PX, COMFORT_PADDING_MAX_PX)
 }
 
-/// Adjusts an anchored row's viewport-relative top offset when a thumbnail rail resizes,
-/// scaling a partially clipped top row and clamping a previously fully visible row.
-pub(super) fn adjust_resize_anchor_top(
-    top: f64,
-    old_row_height: f64,
-    new_row_height: f64,
-    viewport_height: f64,
-) -> f64 {
-    if top < 0.0 {
-        top * new_row_height / old_row_height.max(1.0)
-    } else if top + old_row_height <= viewport_height {
-        top.min((viewport_height - new_row_height).max(0.0))
-    } else {
-        top
+/// Row anchor kept across a rail resize: its index, spare-height share (or edge fraction),
+/// and the `(scroll, page)` it was last applied for.
+#[derive(Clone, Copy)]
+pub(super) struct ResizeAnchor {
+    pub(super) row: usize,
+    offset: ResizeOffset,
+    pub(super) at: (f32, usize),
+}
+
+#[derive(Clone, Copy)]
+enum ResizeOffset {
+    Above(f64),
+    Spare(f64),
+    Below(f64),
+}
+
+impl ResizeAnchor {
+    pub(super) fn capture(row: usize, top: f64, row_h: f64, view_h: f64, page: usize) -> Self {
+        let row_h = row_h.max(1.0);
+        let spare = view_h - row_h;
+        let offset = if top <= 0.0 {
+            ResizeOffset::Above(top / row_h)
+        } else if spare > 0.0 && top <= spare {
+            ResizeOffset::Spare(top / spare)
+        } else {
+            ResizeOffset::Below((view_h - top) / row_h)
+        };
+        Self {
+            row,
+            offset,
+            at: (f32::NAN, page),
+        }
+    }
+
+    pub(super) fn scroll_for(&mut self, top: f64, row_h: f64, view_h: f64, content_h: f64) -> f32 {
+        let rel = match self.offset {
+            ResizeOffset::Above(f) => f * row_h,
+            ResizeOffset::Spare(share) => share * (view_h - row_h).max(0.0),
+            ResizeOffset::Below(vis) => (view_h - vis * row_h).max(0.0),
+        };
+        self.at.0 = (top - rel).clamp(0.0, (content_h - view_h).max(0.0)) as f32;
+        self.at.0
     }
 }
 
@@ -507,6 +535,7 @@ pub(super) struct Rail {
     page_count: usize,
     layout: RowLayout,
     content_height: f64,
+    resize_anchor: Option<ResizeAnchor>,
     /// A press on a thumbnail: its page and where it started, window logical.
     press: Option<(usize, Point<Pixels>)>,
     /// The card under the pointer.
@@ -827,6 +856,14 @@ impl Viewer {
                 .max(0.0) as usize)
                     .min(count - 1);
                 (first, self.rail.row_top(first) - scroll)
+            })
+            .map(|(row, top)| {
+                self.rail
+                    .resize_anchor
+                    .filter(|a| a.at == (self.rail.scroll, self.page))
+                    .unwrap_or_else(|| {
+                        ResizeAnchor::capture(row, top, old_height, height, self.page)
+                    })
             });
         self.rail.page_count = count;
         self.rail.layout = layout;
@@ -835,10 +872,11 @@ impl Viewer {
         } else {
             self.rail.row_top(count - 1) + layout.row_h + f64::from(RAIL_PADDING)
         };
-        if let Some((index, top)) = scroll_anchor {
-            let top = adjust_resize_anchor_top(top, old_height, layout.row_h, height);
-            self.rail.scroll = (self.rail.row_top(index) - top) as f32;
-        }
+        self.rail.resize_anchor = scroll_anchor.map(|mut a| {
+            let top = self.rail.row_top(a.row);
+            self.rail.scroll = a.scroll_for(top, layout.row_h, height, self.rail.content_height);
+            a
+        });
         self.rail.layout_key = Some(key);
     }
 
@@ -2900,8 +2938,11 @@ mod tests {
             );
 
             let mut steps = Vec::new();
-            let mut top = current(viewer).row_bounds.top();
-            let mut prev_pic_w = f32::from(current(viewer).bounds.size.width);
+            let start_card = current(viewer);
+            let start_top = start_card.row_bounds.top();
+            let start_share = f32::from(start_top - px(100.0))
+                / f32::from(px(600.0) - start_card.row_bounds.size.height).max(1.0);
+            let mut prev_pic_w = f32::from(start_card.bounds.size.width);
             for width in (150..=800).step_by(4) {
                 crate::ui::Sash::set_dragging_for_test(
                     sash_id.clone(),
@@ -2942,9 +2983,10 @@ mod tests {
                     (card.bounds.center().x - card.row_bounds.center().x).abs() < px(1.0),
                     "picture stays centred at {width}"
                 );
-                let lowest = px(700.0) - card.row_bounds.size.height;
-                assert!((card.row_bounds.top() - top.min(lowest)).abs() < px(0.5));
-                top = card.row_bounds.top();
+                let spare = (px(600.0) - card.row_bounds.size.height).max(px(0.0));
+                assert!(
+                    (card.row_bounds.top() - (px(100.0) + spare * start_share)).abs() < px(0.5)
+                );
             }
             assert!(
                 steps.len() <= 5 && steps.windows(2).all(|w| w[0] < w[1]),
@@ -2963,10 +3005,14 @@ mod tests {
                 viewer.prepare_rail(bounds_for(width as f32), 2.0, cx);
                 assert_eq!(viewer.rail.wanted_visible[0].raster.0, peak_raster);
                 let card = current(viewer);
-                let lowest = px(700.0) - card.row_bounds.size.height;
-                assert!((card.row_bounds.top() - top.min(lowest)).abs() < px(0.5));
-                top = card.row_bounds.top();
+                let spare = (px(600.0) - card.row_bounds.size.height).max(px(0.0));
+                assert!(
+                    (card.row_bounds.top() - (px(100.0) + spare * start_share)).abs() < px(0.5)
+                );
             }
+            crate::ui::Sash::set_dragging_for_test(sash_id.clone(), Some(146.0), win_id, cx);
+            viewer.prepare_rail(bounds_for(146.0), 2.0, cx);
+            assert!((current(viewer).row_bounds.top() - start_top).abs() < px(0.5));
             // At rest a picture far too large gives way to one that fits.
             crate::ui::Sash::set_dragging_for_test(sash_id.clone(), None, win_id, cx);
             viewer.prepare_rail(bounds_for(146.0), 2.0, cx);
@@ -4342,6 +4388,7 @@ mod tests {
             let bounds = |width| Bounds::new(point(px(10.), px(20.)), size(px(width), px(600.)));
             viewer.prepare_rail(bounds(146.), 1., cx);
             viewer.rail.scroll = (viewer.rail.row_top(599) - 12.) as f32;
+            let start_share = 12.0 / (600.0 - viewer.rail.layout.row_h as f32).max(1.0);
             let mut prev_pic_w = 0.0f32;
             for width in (146..=800).step_by(4) {
                 viewer.prepare_rail(bounds(width as f32), 1., cx);
@@ -4357,9 +4404,11 @@ mod tests {
                     assert!(pair[1].row_bounds.top() > pair[0].row_bounds.bottom());
                 }
                 let browsed = items.iter().find(|i| i.page == 600).unwrap();
+                let spare = (px(600.) - browsed.row_bounds.size.height).max(px(0.));
+                let expected = px(20.) + spare * start_share;
                 assert!(
-                    (browsed.row_bounds.top() - px(32.)).abs() < px(1.),
-                    "width {width}: top drifted to {:?}",
+                    (browsed.row_bounds.top() - expected).abs() < px(1.),
+                    "width {width}: top drifted to {:?} (expected {expected:?})",
                     browsed.row_bounds.top()
                 );
                 let pic_w = f32::from(browsed.bounds.size.width);
@@ -4376,9 +4425,11 @@ mod tests {
             for width in (146..=796).rev().step_by(4) {
                 viewer.prepare_rail(bounds(width as f32), 1., cx);
                 let browsed = viewer.rail.items.iter().find(|i| i.page == 600).unwrap();
+                let spare = (px(600.) - browsed.row_bounds.size.height).max(px(0.));
+                let expected = px(20.) + spare * start_share;
                 assert!(
-                    (browsed.row_bounds.top() - px(32.)).abs() < px(1.),
-                    "narrowing width {width}: top drifted to {:?}",
+                    (browsed.row_bounds.top() - expected).abs() < px(1.),
+                    "narrowing width {width}: top drifted to {:?} (expected {expected:?})",
                     browsed.row_bounds.top()
                 );
             }
@@ -4609,15 +4660,39 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let (sash_id, line_center) = cx.read(|cx| {
-            let id = view.read(cx).sidebar_sash_id();
-            let line = crate::ui::sash::painted_sash(id.clone(), cx).unwrap().line;
-            (id, line.center())
+        // Position the current page low in the panel before dragging the divider.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let shown_h = f64::from(f32::from(viewer.rail.shown.unwrap().size.height));
+                let target_top = (shown_h - viewer.rail.layout.row_h - 18.0).max(0.0);
+                viewer.rail.scroll = (viewer.rail.row_top(19) - target_top).max(0.0) as f32;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
         });
+
+        let (sash_id, line_center, start_top, start_share) = cx.read(|cx| {
+            let viewer = view.read(cx);
+            let id = viewer.sidebar_sash_id();
+            let line = crate::ui::sash::painted_sash(id.clone(), cx).unwrap().line;
+            let shown = viewer.rail.shown.unwrap();
+            let card = viewer.rail.items.iter().find(|i| i.page == 20).unwrap();
+            let spare = f32::from(shown.size.height - card.row_bounds.size.height).max(1.0);
+            let share = f32::from(card.row_bounds.top() - shown.top()) / spare;
+            assert!(
+                share > 0.8 && card.row_bounds.center().y > shown.center().y,
+                "current page should start low in the panel: top={:?}, center={:?}, shown={:?}, share={share}",
+                card.row_bounds.top(),
+                card.row_bounds.center().y,
+                shown
+            );
+            (id, line.center(), card.row_bounds.top(), share)
+        });
+        let start_x = f32::from(line_center.x);
         cx.simulate_mouse_down(line_center, MouseButton::Left, gpui::Modifiers::none());
         assert!(cx.read(|cx| crate::ui::Sash::is_dragging(sash_id.clone(), cx)));
 
-        // Pull narrow first (past minimum to 146), then drag smoothly up to 800, then back.
+        // Pull narrow first (past minimum to 146), then drag smoothly up to 800, then back to start.
         let mut prev_pic_w = 0.0f32;
         cx.simulate_mouse_move(
             point(px(146.), line_center.y),
@@ -4625,16 +4700,21 @@ mod tests {
             gpui::Modifiers::none(),
         );
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let mut top = cx.read(|cx| {
-            let item = view
-                .read(cx)
-                .rail
-                .items
-                .iter()
-                .find(|i| i.page == 20)
-                .unwrap();
-            item.row_bounds.top()
-        });
+        let assert_anchored = |cx: &mut gpui::TestAppContext, x: f32| {
+            cx.read(|cx| {
+                let rail = &view.read(cx).rail;
+                let card = rail.items.iter().find(|i| i.page == 20).unwrap();
+                let shown = rail.shown.unwrap();
+                let spare = f32::from(shown.size.height - card.row_bounds.size.height).max(0.0);
+                let expected = shown.top() + px(start_share * spare);
+                assert!(
+                    (card.row_bounds.top() - expected).abs() < px(1.5),
+                    "sash x={x}: current page at {:?}, expected {expected:?} (start {start_top:?})",
+                    card.row_bounds.top()
+                );
+            });
+        };
+        assert_anchored(cx, 146.);
         for x in (154..=800).step_by(12) {
             cx.simulate_mouse_move(
                 point(px(x as f32), line_center.y),
@@ -4658,34 +4738,93 @@ mod tests {
                 );
                 prev_pic_w = pic_w;
                 assert!((card.bounds.center().x - card.row_bounds.center().x).abs() < px(1.0));
-                let shown = rail.shown.unwrap();
-                let lowest = shown.bottom() - card.row_bounds.size.height;
-                assert!(
-                    (card.row_bounds.top() - top.min(lowest)).abs() < px(1.5),
-                    "sash x={x}: current page jumped from {top:?} to {:?}",
-                    card.row_bounds.top()
-                );
-                top = card.row_bounds.top();
             });
+            assert_anchored(cx, x as f32);
         }
-        for x in (220..=788).rev().step_by(12) {
+        for x in (start_x.ceil() as i32..=788).rev().step_by(12) {
             cx.simulate_mouse_move(
                 point(px(x as f32), line_center.y),
                 Some(MouseButton::Left),
                 gpui::Modifiers::none(),
             );
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            cx.read(|cx| {
-                let rail = &view.read(cx).rail;
-                let card = rail.items.iter().find(|i| i.page == 20).unwrap();
-                let shown = rail.shown.unwrap();
-                let lowest = shown.bottom() - card.row_bounds.size.height;
-                assert!((card.row_bounds.top() - top.min(lowest)).abs() < px(1.5));
-                top = card.row_bounds.top();
-            });
+            assert_anchored(cx, x as f32);
         }
+        cx.simulate_mouse_move(
+            point(px(start_x), line_center.y),
+            Some(MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let card = view
+                .read(cx)
+                .rail
+                .items
+                .iter()
+                .find(|i| i.page == 20)
+                .unwrap();
+            assert!(
+                (card.row_bounds.top() - start_top).abs() < px(1.5),
+                "current page did not return to start: {:?} vs {start_top:?}",
+                card.row_bounds.top()
+            );
+        });
         cx.simulate_mouse_up(
-            point(px(220.), line_center.y),
+            point(px(start_x), line_center.y),
+            MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+
+        // Scroll the list away by hand so the current page is off-screen, then drag wide and back.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let shown_h = f64::from(f32::from(viewer.rail.shown.unwrap().size.height));
+                viewer.rail.scroll = (viewer.rail.row_top(49) - (shown_h * 0.55)).max(0.0) as f32;
+                viewer
+                    .rail
+                    .note_manual_interaction(cx.background_executor().now());
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        let (manual_scroll, manual_top, manual_line_center) = cx.read(|cx| {
+            let viewer = view.read(cx);
+            let line = crate::ui::sash::painted_sash(sash_id.clone(), cx)
+                .unwrap()
+                .line;
+            let card = viewer.rail.items.iter().find(|i| i.page == 50).unwrap();
+            (viewer.rail.scroll, card.row_bounds.top(), line.center())
+        });
+        cx.simulate_mouse_down(
+            manual_line_center,
+            MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        for x in [600.0f32, 800.0, 500.0, f32::from(manual_line_center.x)] {
+            cx.simulate_mouse_move(
+                point(px(x), manual_line_center.y),
+                Some(MouseButton::Left),
+                gpui::Modifiers::none(),
+            );
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        cx.read(|cx| {
+            let rail = &view.read(cx).rail;
+            assert!(
+                (rail.scroll - manual_scroll).abs() < 1.5,
+                "manual scroll drifted from {manual_scroll} to {}",
+                rail.scroll
+            );
+            let card = rail.items.iter().find(|i| i.page == 50).unwrap();
+            assert!(
+                (card.row_bounds.top() - manual_top).abs() < px(1.5),
+                "manually scrolled page 50 drifted from {manual_top:?} to {:?}",
+                card.row_bounds.top()
+            );
+        });
+        cx.simulate_mouse_up(
+            manual_line_center,
             MouseButton::Left,
             gpui::Modifiers::none(),
         );
