@@ -77,7 +77,14 @@ pub fn evb_read_viewer_slice_with_prefix<S: ByteSource>(
     tail: &[u8],
     prefix_len: usize,
 ) -> Result<Vec<u8>> {
-    read_selected_slice(session, page_number, tail, prefix_len, None)
+    read_selected_slice(
+        session,
+        page_number,
+        tail,
+        prefix_len,
+        None,
+        MAX_SLICE_BYTES,
+    )
 }
 
 /// Flatten visible appearances for document jobs under the requested rendering intent.
@@ -114,6 +121,7 @@ pub(crate) fn read_selected_slice<S: ByteSource>(
     tail: &[u8],
     prefix_len: usize,
     file_scan: Option<&Cell<Option<slice::FileScan>>>,
+    max_bytes: usize,
 ) -> Result<Vec<u8>> {
     let (source, len, indexes) = (&session.source, session.len, &mut session.indexes);
     if tail.len() > edits::MAX_EDITS_TAIL_BYTES {
@@ -178,7 +186,7 @@ pub(crate) fn read_selected_slice<S: ByteSource>(
         len,
         indexes,
         page_number,
-        MAX_SLICE_BYTES,
+        max_bytes,
         prefix_len,
         &hooks,
     )

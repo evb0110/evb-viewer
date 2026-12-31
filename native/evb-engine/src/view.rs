@@ -30,7 +30,7 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicU64, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, OnceLock,
     },
     thread,
     time::{Duration, SystemTime},
@@ -58,6 +58,8 @@ enum Request {
         revision: String,
         /// Available memory at open. Older clients use the job protocol's default.
         memory_mb: Option<usize>,
+        /// Fixed for this host, so the same scan keeps its detail after reopening.
+        total_mb: Option<usize>,
         /// Sibling files an indirect DjVu document may read.
         #[serde(default)]
         components: Vec<djvu::ComponentGrant>,
@@ -178,8 +180,12 @@ struct Header {
 ///
 /// The renderer still draws a dense PDF drawing in up to four strips at once.
 /// On four cores, half of them made such a page a fifth slower.
+///
+/// Asked once: Linux reads several files for the answer, and each tile needs it.
 pub fn cores() -> usize {
-    thread::available_parallelism().map_or(1, |cores| cores.get().div_ceil(2))
+    static CORES: OnceLock<usize> = OnceLock::new();
+    *CORES
+        .get_or_init(|| thread::available_parallelism().map_or(1, |cores| cores.get().div_ceil(2)))
 }
 
 /// The executor's `renderPageTile` payload, with the session's revision.
@@ -268,6 +274,7 @@ struct View {
     djvu: Option<djvu::Session>,
     djvu_opens: u64,
     memory_mb: Option<usize>,
+    total_mb: Option<usize>,
     cancelled_before: Arc<AtomicU64>,
     /// The prepared pages that asked for an installed font before the list was there.
     awaiting_fonts: RefCell<HashSet<u32>>,
@@ -297,7 +304,7 @@ impl View {
     /// The executor's host for one tile request of up to `limit` bytes.
     fn tile_host(&self, generation: u64, limit: usize) -> Result<Host<'_>> {
         let cancelled = self.cancelled_before.clone();
-        let images = crate::page::image_budget(self.memory_mb, move || {
+        let images = crate::page::image_budget(self.memory_mb, self.total_mb, move || {
             generation < cancelled.load(Ordering::Acquire)
         })
         .with_cores(cores());
@@ -345,6 +352,7 @@ impl View {
                 path,
                 revision,
                 memory_mb,
+                total_mb,
                 components,
             } => {
                 let file = File::open(&path)?;
@@ -389,6 +397,7 @@ impl View {
                 self.pdf_reader = None;
                 self.djvu = session;
                 self.memory_mb = memory_mb;
+                self.total_mb = total_mb;
                 self.document = Some(document);
                 self.awaiting_fonts.borrow_mut().clear();
                 Ok((Reply::Opened { djvu: opened }, Vec::new()))
@@ -740,6 +749,9 @@ impl FileRequestIo for &Host<'_> {
     }
 
     fn source_read(&self, source: u32, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        if let Some(images) = &self.images {
+            images.check().map_err(|_| io::ErrorKind::Interrupted)?;
+        }
         let len = self.source_len(source)?;
         if offset
             .checked_add(buffer.len() as u64)
@@ -786,17 +798,27 @@ enum Incoming {
 }
 
 /// Serves requests from `input` until `close` or end of input.
-pub fn serve(input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
+pub fn serve(input: impl BufRead + Send, output: impl Write + Send) -> io::Result<()> {
     serve_with_idle_hook(input, output, || {})
+}
+
+fn cancelled_reply(generation: Option<u64>) -> (Reply, Vec<u8>) {
+    (
+        Reply::Error {
+            generation,
+            code: "cancelled".into(),
+            message: "The request was cancelled".into(),
+        },
+        Vec::new(),
+    )
 }
 
 #[doc(hidden)]
 pub fn serve_with_idle_hook(
     input: impl BufRead + Send,
-    output: impl Write,
+    output: impl Write + Send,
     mut on_idle_release: impl FnMut(),
 ) -> io::Result<()> {
-    let mut output = io::BufWriter::with_capacity(1 << 16, output);
     let mut view = View::default();
     let cancelled_before = view.cancelled_before.clone();
     let (tx, rx) = mpsc::channel::<Incoming>();
@@ -853,6 +875,38 @@ pub fn serve_with_idle_hook(
                 }
             }
         });
+        // Only the large tier fills four slots. With just two, writing
+        // directly is faster on the wheel. Open supplies the host total.
+        let (tx, replies) = mpsc::sync_channel::<(Reply, Vec<u8>, Option<mpsc::SyncSender<()>>)>(0);
+        let mut direct = Some((io::BufWriter::with_capacity(1 << 16, output), replies));
+        let mut writer = None;
+        let mut send = |total_mb: Option<usize>, reply, payload: Vec<u8>, ack| {
+            if let Some((mut output, replies)) = direct.take_if(|_| total_mb.unwrap_or(0) > 8192) {
+                // No queued payloads. Open waits for its flush in either mode.
+                writer = Some(scope.spawn(move || -> io::Result<()> {
+                    for (reply, payload, ack) in replies {
+                        // Interest can change while the preceding reply blocks.
+                        let (reply, payload) = match reply {
+                            Reply::Tile { generation, .. } | Reply::DjvuTile { generation, .. }
+                                if generation < cancelled.load(Ordering::Acquire) =>
+                            {
+                                cancelled_reply(Some(generation))
+                            }
+                            _ => (reply, payload),
+                        };
+                        write_reply(&mut output, reply, &payload)?;
+                        drop(ack);
+                    }
+                    Ok(())
+                }));
+            }
+            if let Some((output, _)) = &mut direct {
+                write_reply(output, reply, &payload)
+            } else {
+                tx.send((reply, payload, ack))
+                    .map_err(|_| io::ErrorKind::BrokenPipe.into())
+            }
+        };
         loop {
             let incoming = match rx.recv_timeout(PICTURE_HOLD) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -868,7 +922,7 @@ pub fn serve_with_idle_hook(
                 Incoming::FontsListed => {
                     release_prepared_tile_pages();
                     view.awaiting_fonts.borrow_mut().clear();
-                    write_reply(&mut output, Reply::FontsReady, &[])?;
+                    send(view.total_mb, Reply::FontsReady, Vec::new(), None)?;
                     continue;
                 }
                 Incoming::Request(request, ack) => (request, ack),
@@ -911,17 +965,9 @@ pub fn serve_with_idle_hook(
                     };
                     (reply, Vec::new())
                 }
-                _ => (
-                    Reply::Error {
-                        generation,
-                        code: "cancelled".into(),
-                        message: "The request was cancelled".into(),
-                    },
-                    Vec::new(),
-                ),
+                _ => cancelled_reply(generation),
             };
-            write_reply(&mut output, reply, &payload)?;
-            drop(open_ack);
+            send(view.total_mb, reply, payload, open_ack)?;
             if !view.awaiting_fonts.borrow().is_empty() {
                 fonts_listed.take().into_iter().for_each(system_fonts::list);
             }
@@ -929,7 +975,8 @@ pub fn serve_with_idle_hook(
                 break;
             }
         }
-        Ok(())
+        drop(tx);
+        writer.map_or(Ok(()), |writer| writer.join().unwrap())
     })
 }
 
@@ -955,6 +1002,7 @@ fn view_read_reuses_persistent_pdf_reader_session() {
             path: pdf.to_string_lossy().into_owned(),
             revision: "rev-1".into(),
             memory_mb: Some(1024),
+            total_mb: None,
             components: Vec::new(),
         })
         .unwrap();
@@ -1005,6 +1053,7 @@ fn djvu_render_cancels_cooperatively_on_live_view_session() {
             path: djvu_path.to_string_lossy().into_owned(),
             revision: "rev-1".into(),
             memory_mb: Some(1024),
+            total_mb: None,
             components: Vec::new(),
         })
         .unwrap();
