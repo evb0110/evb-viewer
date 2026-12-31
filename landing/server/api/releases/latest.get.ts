@@ -1,11 +1,5 @@
 import * as v from 'valibot';
-import {
-    MAC_ONLY_MARKER,
-    NATIVE_MARKER,
-    RELEASE_CHANNELS,
-    compareSemverTags,
-    isReleaseTagForChannel,
-} from '@contracts/releaseChannels.mjs';
+import { MAC_ONLY_MARKER, RELEASE_CHANNELS, compareSemverTags, isReleaseTagForChannel } from '@contracts/releaseChannels.mjs';
 import { createApkChecksumLoader } from '../../utils/apkChecksums';
 import { githubAssetsMatchNightlyWitness, readActiveNightlyWitness, type INightlyReleaseWitness } from '@evb/releaseSelection/server';
 import { isIsoTimestamp, type TIsoTimestamp } from '@contracts/timestamps';
@@ -232,14 +226,14 @@ async function toInstallers(release: IGithubRelease, mirrorBaseUrl: string, witn
 }
 
 const GITHUB_SHA256 = /^sha256:([a-f0-9]{64})$/u;
-const UPDATE_FEED = /^latest-(?:mac|win-(?:x64|arm64))\.yml$/u;
+const UPDATE_FEED = /^latest-(?:mac|(?:win|linux)-(?:x64|arm64))\.yml$/u;
 const UPDATE_PACKAGE = /-(?:arm64\.zip|(?:x64|arm64)-setup\.exe|(?:amd64|arm64)\.deb)$/u;
 
 /** Only digests that GitHub computed itself. A file without one is left out. */
 function toUpdateFiles(release: IGithubRelease): IUpdateFileDigest[] {
     return (release.assets ?? []).flatMap(({ name, size, digest }) => {
         const sha256 = GITHUB_SHA256.exec(digest ?? '')?.[1];
-        return sha256 && (name === NATIVE_MARKER || UPDATE_FEED.test(name) || UPDATE_PACKAGE.test(name)) ? [{ name, size, sha256 }] : [];
+        return sha256 && (UPDATE_FEED.test(name) || UPDATE_PACKAGE.test(name)) ? [{ name, size, sha256 }] : [];
     });
 }
 

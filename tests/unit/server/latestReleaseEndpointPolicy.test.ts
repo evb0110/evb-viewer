@@ -690,9 +690,6 @@ describe('latest release endpoint policy', () => {
                         asset('EVB-Viewer-2.0.0-x64-setup.exe'),
                         asset('EVB-Viewer-2.0.0-arm64.zip'),
                         asset('EVB-Viewer-2.0.0-amd64.deb'),
-                        asset('evb-viewer-native.json'),
-                        asset('latest-linux-arm64.yml'),
-                        asset('latest-linux-x64.yml'),
                         asset('latest-mac.yml', null),
                         asset('EVB-Viewer-2.0.0-x64-setup.exe.blockmap'),
                         asset('EVB-Viewer-2.0.0-arm64.dmg'),
@@ -705,17 +702,13 @@ describe('latest release endpoint policy', () => {
         vi.stubGlobal('getQuery', () => ({ os: 'windows', arch: 'x64' }));
         expect((await handler(eventStub)).updateFiles).toEqual(response.updateFiles);
         expect(response.updateFiles).toEqual(
-            [
-                'latest-win-x64.yml',
-                'EVB-Viewer-2.0.0-x64-setup.exe',
-                'EVB-Viewer-2.0.0-arm64.zip',
-                'EVB-Viewer-2.0.0-amd64.deb',
-                'evb-viewer-native.json',
-            ].map((name) => ({
-                name,
-                size: 1_024,
-                sha256,
-            })),
+            ['latest-win-x64.yml', 'EVB-Viewer-2.0.0-x64-setup.exe', 'EVB-Viewer-2.0.0-arm64.zip', 'EVB-Viewer-2.0.0-amd64.deb'].map(
+                (name) => ({
+                    name,
+                    size: 1_024,
+                    sha256,
+                }),
+            ),
         );
     });
 
