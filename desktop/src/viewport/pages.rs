@@ -2034,6 +2034,84 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_page_undo_says_so_itself_and_ignores_a_second_click(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("undo-runs", cx);
+        cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(900.)));
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.record_rotation_for_test(viewer.pages(), Default::default());
+            let content = edits.content();
+            assert!(viewer.commit_edits(edits, cx));
+            viewer.record_undo_notice(content, "pageOps.rotatedDone", Some(1));
+        });
+        cx.run_until_parked();
+        let refused = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = refused.clone();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            cx.subscribe(&view, move |_, event: &crate::viewport::TabEvent, _| {
+                if let crate::viewport::TabEvent::CommandRefused(_) = event {
+                    seen.set(true);
+                }
+            })
+            .detach();
+        });
+        let undo = cx.read(|cx| {
+            view.read(cx)
+                .buttons
+                .iter()
+                .find(|b| b.0 == "undo")
+                .unwrap()
+                .1
+        });
+        // Unlike `simulate_click`, this does not let the work end.
+        let click = |cx: &mut gpui::VisualTestContext| {
+            let (position, button) = (undo.center(), gpui::MouseButton::Left);
+            let events = [
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    position,
+                    button,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    position,
+                    button,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+            ];
+            for event in events {
+                cx.update(|window, cx| {
+                    window.dispatch_event(event, cx);
+                    window.draw(cx).clear(cx);
+                });
+            }
+        };
+        let titles = |cx: &gpui::App| -> Vec<String> {
+            let toasts = view.read(cx).collect_toasts("undo", &view, cx);
+            toasts.iter().map(|toast| toast.title.to_string()).collect()
+        };
+        assert_eq!(cx.read(titles), ["Rotated 1 page"]);
+        click(cx);
+        assert!(cx.read(titles).is_empty());
+        view.update(cx, |viewer, cx| {
+            viewer
+                .working_loading
+                .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
+            cx.notify();
+        });
+        click(cx);
+        assert_eq!(cx.read(titles), ["Undoing…"]);
+        assert!(!refused.get());
+        // The inert reader has no stored revision, so this one fails and is offered again.
+        cx.run_until_parked();
+        assert!(cx.read(titles).contains(&"Rotated 1 page".to_owned()));
+        assert!(!cx.read(titles).contains(&"Undoing…".to_owned()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn failed_page_undo_keeps_the_action(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("retry-undo", cx);
         view.update(cx, |viewer, cx| {

@@ -322,6 +322,8 @@ pub struct Focus {
     /// Plain Save opens Save As even when clean (unplaced document or opened picture).
     pub save_needs_name: bool,
     pub recognizing: bool,
+    /// What runs here now, for the control that starts it (`Viewer::working`).
+    pub working: Option<Action>,
     /// The text review is open (A25).
     pub review: bool,
     /// The scan cleanup workspace stands in for the pages (A22): reader commands wait.
@@ -345,6 +347,8 @@ pub struct Focus {
 pub struct State {
     pub target: Option<u64>,
     pub enabled: bool,
+    /// It runs: its control stays pressed, and another press does nothing, or turns a switch off.
+    pub working: bool,
     pub visible: bool,
     pub selected: bool,
     /// The command has an on and an off state; the others only run.
@@ -972,13 +976,20 @@ impl Action {
             MoveTabToNewWindow => (true, focus.tabs > 1 && !focus.moving),
             MergeWindows => (true, focus.other_windows > 0 && !focus.moving),
         };
+        // Every way to save is a Save to the Save button.
+        let working = focus.working.is_some_and(|runs| {
+            runs == self || self == Reader(Save) && matches!(runs, Reader(SaveAs) | RepairAndSave)
+        });
         State {
             target: focus.document,
             visible,
+            working,
             selected: pressed == Some(true),
             toggles: pressed.is_some(),
             enabled: visible
                 && available
+                // A switch can be turned off while it still works.
+                && (!working || self == HideMargins)
                 && !focus.modal
                 && !focus.busy
                 && (!focus.loading || self.beside_open())

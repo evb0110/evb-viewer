@@ -4,7 +4,7 @@
 //! app version / update pill on the right (C5, W44).
 use super::{Action, Command, Origin, Settings, Status, Viewer};
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::ControlStates as _;
+use crate::ui::{ControlStates as _, Held};
 use crate::workspace::document::{SaveFailure, SaveKind};
 use crate::{
     application::update,
@@ -312,7 +312,7 @@ impl Viewer {
         if has_metric && !self.scan_open() {
             let zoom_text = strings
                 .text("status.zoomValue")
-                .replace("{zoom}", &self.zoom_percent().to_string());
+                .replace("{zoom}", &self.shown_zoom_percent().to_string());
             metrics = metrics.child(divider(theme, scale)).child(
                 div()
                     .id("status-zoom")
@@ -343,7 +343,7 @@ impl Viewer {
                 })
                 .map(|failed| failed.kind);
             let action = status_save_action(failure);
-            let actionable = action.state(focus).enabled;
+            let state = action.state(focus);
             let tint = save_dot_tint(save_state, theme);
             let (icon_name, label, aria_label, tooltip) =
                 status_save_copy(save_state, failure, &strings);
@@ -376,7 +376,7 @@ impl Viewer {
                             ),
                     )
                 });
-            if actionable {
+            if state.enabled || state.working {
                 // GPUI can redraw the bar between mouse down and mouse up. Keep the
                 // pressed target across that redraw, including a switch of active pane.
                 let press = window
@@ -384,7 +384,10 @@ impl Viewer {
                 let down = press.clone();
                 save_btn = save_btn
                     .keyboard_control(theme)
-                    .control_states(theme.bar, false)
+                    .control_states(
+                        theme.bar,
+                        if state.working { Held::Open } else { Held::Off },
+                    )
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         down.read(cx).set(Some(target));
                         window.prevent_default();

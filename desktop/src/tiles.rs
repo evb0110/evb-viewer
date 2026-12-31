@@ -1743,7 +1743,7 @@ impl<I> Tiles<I> {
 
     /// The next offscreen read-ahead viewport tile request to send, if the policy allows one more in flight.
     pub fn next_ahead_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
-        if self.base_pending() || self.in_flight.len() >= ledger.policy().in_flight {
+        if self.base_in_flight() || self.in_flight.len() >= ledger.policy().in_flight {
             return None;
         }
         let key = self
@@ -1946,10 +1946,8 @@ impl<I> Tiles<I> {
         self.replan = true;
         let mut retire_reserved = Vec::new();
         let mut abandon_decoding = Vec::new();
-        let mut keep = Vec::new();
         for (key, entry) in &mut self.entries {
             if entry.thumbnail || keep_pages.contains(&key.page) {
-                keep.push(key.clone());
                 continue;
             }
             entry.wanted = false;
@@ -1969,8 +1967,20 @@ impl<I> Tiles<I> {
         for key in abandon_decoding {
             self.abandon_decoding(&key);
         }
-        keep.retain(|key| !self.refused(key));
-        keep
+        self.reader_plan()
+    }
+
+    /// Only requests already sent need interest renewed. The same admission
+    /// decision keeps their leases and accepts their replies.
+    pub fn reader_plan(&self) -> Vec<TileKey> {
+        self.in_flight
+            .iter()
+            .filter(|slot| slot.abandoned_lease.is_none())
+            .map(|slot| &slot.key)
+            .chain(self.rail_in_flight.iter().map(|(key, ..)| key))
+            .filter(|key| self.still_wanted(key) && !self.refused(key))
+            .cloned()
+            .collect()
     }
 
     /// Explicit Retry affects only this page, including its rail preview.
