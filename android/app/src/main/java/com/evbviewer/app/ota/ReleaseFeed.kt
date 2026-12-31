@@ -24,7 +24,23 @@ import org.json.JSONObject
 private const val GITHUB = "https://github.com/evb0110/evb-viewer/releases/download"
 private const val COHORT = "evb_release_cohort"
 
-private class RolloutPaused : Exception()
+internal class RolloutPaused : Exception()
+
+internal fun latestStatusFailure(status: Int, catalogHeader: String?): Exception = when {
+    status == 503 && catalogHeader?.trim() == "none-eligible" -> RolloutPaused()
+    status in 500..599 -> IOException("Rollout unavailable: HTTP $status")
+    else -> IllegalStateException("Rollout unavailable: HTTP $status")
+}
+
+internal fun resolveLatestMetadata(
+    track: UpdateTrack, allowMirror: Boolean, primary: () -> ByteArray, mirror: () -> ByteArray,
+): String? {
+    val metadata = try { primary() } catch (_: RolloutPaused) { return null } catch (failure: IOException) {
+        if (!allowMirror) throw failure
+        mirror()
+    }
+    return parseReleaseVersion(metadata, track)
+}
 
 // Not an IOException: a mirror bound to the same lost network cannot help.
 internal class JobNetworkLost(cause: IOException) : Exception(cause)
@@ -150,10 +166,7 @@ internal class ReleaseFeed(
             val resumed = when (status) {
                 200, 206 -> resumesPackage(status, offset, limit, connection.getHeaderField("Content-Range"))
                 else -> {
-                    // The rollout endpoint uses 503 when every release is withdrawn.
-                    // A reachable policy decision must never fall through to a stale tag.
-                    if (url == latestUrl && status == 503) throw RolloutPaused()
-                    if (url == latestUrl) error("Rollout unavailable: HTTP $status")
+                    if (url == latestUrl) throw latestStatusFailure(status, connection.getHeaderField("x-evb-release-catalog"))
                     throw IOException("HTTP $status")
                 }
             }
@@ -187,17 +200,10 @@ internal class ReleaseFeed(
         ByteArrayOutputStream().use { input.copyTo(it); it.toByteArray() }
     }
 
-    override fun latest(allowMirror: Boolean): String? {
-        val deadline = MetadataDeadline()
-        val metadata = try {
-            deadline.bytes(latestUrl, MAX_MANIFEST)
-        } catch (_: RolloutPaused) {
-            return null
-        } catch (failure: IOException) {
-            if (!allowMirror) throw failure
-            deadline.bytes("$mirror/${track.mirrorChannelPath}", MAX_MANIFEST)
+    override fun latest(allowMirror: Boolean): String? = MetadataDeadline().run {
+        resolveLatestMetadata(track, allowMirror, { bytes(latestUrl, MAX_MANIFEST) }) {
+            bytes("$mirror/${track.mirrorChannelPath}", MAX_MANIFEST)
         }
-        return parseReleaseVersion(metadata, track)
     }
 
     override fun manifest(version: String): Bundle {
