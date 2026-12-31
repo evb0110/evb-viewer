@@ -3256,7 +3256,6 @@ impl Viewer {
         self.wheel.fence();
         self.scroll_dir.1 = 0;
         self.position_page(page);
-        self.read_forward();
     }
 
     /// Shared placement for commands, layout and paged wheel turns. Only
