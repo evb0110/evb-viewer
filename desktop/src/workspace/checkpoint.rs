@@ -97,6 +97,13 @@ pub struct TabState {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) panels: Option<crate::viewport::Panels>,
+    /// Native: Back and Forward, with the pages they belong to.
+    #[serde(
+        default,
+        deserialize_with = "bounded_json::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub navigation: Option<super::navigation::History>,
     /// Native: the window this tab is moving from, until the move commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer_from: Option<String>,
