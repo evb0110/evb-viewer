@@ -499,7 +499,7 @@ describe('release policy', () => {
         expect(runStep(signing, mirrorOnly)).toBe(1);
     });
 
-    it.skipIf(process.platform === 'win32')('isolates Next rehearsals, public Next, and native Stable releases', ({ onTestFinished }) => {
+    it.skipIf(process.platform === 'win32')('isolates Native Nightly drafts from Stable rehearsals and releases', ({ onTestFinished }) => {
         interface IJob {
             readonly steps: Array<IWorkflowStep & { id?: string; uses?: string; with?: Record<string, unknown> }>;
             readonly needs?: string[];
@@ -514,7 +514,7 @@ describe('release policy', () => {
         const workflow = cast<{
             on: {
                 workflow_dispatch: {
-                    inputs: { native_nightly: unknown; platforms: unknown; publish_next: unknown; desktop: unknown };
+                    inputs: { native_nightly: unknown; platforms: unknown; desktop: unknown };
                 };
             };
             jobs: {
@@ -523,8 +523,8 @@ describe('release policy', () => {
                 build_mac_parts: IJob;
                 package_mac: IJob;
                 check_mac: IJob & { name: string };
-                reserve_next_tag: IJob;
-                draft_next: IJob;
+                reserve_nightly_tag: IJob;
+                draft_nightly: IJob;
                 native_release: IJob;
                 package_android: IJob;
                 prepare_shared: IJob;
@@ -534,65 +534,62 @@ describe('release policy', () => {
         }>(parseYaml(source));
         expect(workflow.on.workflow_dispatch.inputs.native_nightly).toMatchObject({ type: 'boolean', default: false });
         expect(workflow.on.workflow_dispatch.inputs.platforms).toMatchObject({ options: ['mac', 'all'], default: 'mac' });
-        expect(workflow.on.workflow_dispatch.inputs.publish_next).toMatchObject({ type: 'boolean', default: false });
         const {
             gate,
             package_native: native,
             finalize,
-            reserve_next_tag: reserveNextTag,
-            draft_next: next,
+            reserve_nightly_tag: reserveTag,
+            draft_nightly: draft,
             native_release: nativeRelease,
         } = workflow.jobs;
         expect(native.permissions).toEqual({ contents: 'read' });
         expect(native.environment).toEqual("${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}");
         expect(native.needs).toEqual(['gate']);
         expect(native.if).toContain("!cancelled() && needs.gate.result == 'success'");
-        expect(native.if).toContain(
-            "needs.gate.outputs.desktop == 'native' && (inputs.publish_next || inputs.native_nightly && inputs.platforms == 'all')",
-        );
+        expect(native.if).toContain("needs.gate.outputs.desktop == 'native' && inputs.native_nightly && inputs.platforms == 'all'");
         expect(native.if).toContain("!inputs.dry_run && needs.gate.outputs.drill == 'false'");
         expect(JSON.stringify(native)).not.toMatch(/predecessor|release-shared-build|download-artifact|stable-return/u);
         const uploads = native.steps.filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
         const packages = uploads.find((step) => step.id === 'upload_native');
         expect(packages?.if).toBe("${{ needs.gate.outputs.desktop == 'native' }}");
         expect(packages?.with?.path).toBe('native-nightly-assets/');
-        expect(reserveNextTag.needs).toEqual(['gate']);
-        expect(reserveNextTag.permissions).toEqual({ actions: 'read', contents: 'write' });
-        expect(reserveNextTag.environment).toBe('nightly');
-        expect(reserveNextTag.if).toContain('(inputs.publish_next || inputs.native_nightly) && !inputs.dry_run');
-        expect(reserveNextTag.if).toContain("needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly'");
-        expect(reserveNextTag.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
-        expect(reserveNextTag.if).toContain("needs.gate.outputs.drill == 'false'");
-        expect(reserveNextTag.steps[0]?.run).toContain('git/ref/heads/main');
-        expect(reserveNextTag.steps[0]?.run).toContain('git/refs');
-        expect(JSON.stringify(reserveNextTag)).not.toMatch(/MIRROR_|secrets\.|package_android|shared-build|npm install/u);
-        expect(next.needs).toEqual(['gate', 'reserve_next_tag', 'package_native', 'package_mac']);
-        expect(next.permissions).toEqual({ actions: 'read', contents: 'write' });
-        expect(next.environment).toBe('nightly');
-        expect(next.if).toContain('(inputs.publish_next || inputs.native_nightly) && !inputs.dry_run');
-        expect(next.if).toContain("needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly'");
-        expect(next.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
-        expect(next.if).toContain("needs.reserve_next_tag.result == 'success'");
-        expect(next.if).toContain('!cancelled()');
-        expect(next.if).toContain("needs.package_mac.result == 'success'");
-        expect(next.if).toContain(
+        expect(reserveTag.needs).toEqual(['gate']);
+        expect(reserveTag.permissions).toEqual({ actions: 'read', contents: 'write' });
+        expect(reserveTag.environment).toBe('nightly');
+        expect(reserveTag.if).toContain('inputs.native_nightly && !inputs.dry_run');
+        expect(reserveTag.if).toContain("needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly'");
+        expect(reserveTag.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
+        expect(reserveTag.if).toContain("needs.gate.outputs.drill == 'false'");
+        expect(reserveTag.steps[0]?.run).toContain('git/ref/heads/main');
+        expect(reserveTag.steps[0]?.run).toContain('git/refs');
+        expect(JSON.stringify(reserveTag)).not.toMatch(/MIRROR_|secrets\.|package_android|shared-build|npm install/u);
+        expect(draft.needs).toEqual(['gate', 'reserve_nightly_tag', 'package_native', 'package_mac']);
+        expect(draft.permissions).toEqual({ actions: 'read', contents: 'write' });
+        expect(draft.environment).toBe('nightly');
+        expect(draft.if).toContain('inputs.native_nightly && !inputs.dry_run');
+        expect(draft.if).toContain("needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly'");
+        expect(draft.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
+        expect(draft.if).toContain("needs.reserve_nightly_tag.result == 'success'");
+        expect(draft.if).toContain('!cancelled()');
+        expect(draft.if).toContain("needs.package_mac.result == 'success'");
+        expect(draft.if).toContain(
             "needs.package_native.result == (inputs.native_nightly && inputs.platforms == 'mac' && 'skipped' || 'success')",
         );
-        expect(next.steps.find((step) => step.uses?.startsWith('actions/download-artifact@'))?.with).toMatchObject({
-            path: "${{ runner.temp }}/next-release/legs${{ inputs.native_nightly && inputs.platforms == 'mac' && '/native-mac-arm64-single' || '' }}",
+        expect(draft.steps.find((step) => step.uses?.startsWith('actions/download-artifact@'))?.with).toMatchObject({
+            path: "${{ runner.temp }}/native-release/legs${{ inputs.native_nightly && inputs.platforms == 'mac' && '/native-mac-arm64-single' || '' }}",
             'artifact-ids': '${{ steps.select.outputs.ids }}',
             'merge-multiple': false,
             'digest-mismatch': 'error',
         });
-        expect(next.steps.at(-2)?.run).toBe('node scripts/release/publish-next.mjs');
-        expect(next.steps.at(-1)?.uses).toMatch(/^actions\/upload-artifact@/u);
-        expect(next.steps.at(-1)?.with).toMatchObject({
-            name: "${{ inputs.native_nightly && 'native' || 'next' }}-release-${{ needs.gate.outputs.version }}",
-            path: "${{ runner.temp }}/next-release/${{ inputs.native_nightly && 'native' || 'next' }}-release-${{ needs.gate.outputs.version }}.json",
+        expect(draft.steps.at(-2)?.run).toBe('node scripts/release/publish-next.mjs');
+        expect(draft.steps.at(-1)?.uses).toMatch(/^actions\/upload-artifact@/u);
+        expect(draft.steps.at(-1)?.with).toMatchObject({
+            name: 'native-release-${{ needs.gate.outputs.version }}',
+            path: '${{ runner.temp }}/native-release/native-release-${{ needs.gate.outputs.version }}.json',
             'retention-days': 30,
             'if-no-files-found': 'error',
         });
-        expect(JSON.stringify(next)).not.toMatch(/MIRROR_|secrets\.|package_android|shared-build|npm install/u);
+        expect(JSON.stringify(draft)).not.toMatch(/MIRROR_|secrets\.|package_android|shared-build|npm install/u);
         // The check runs beside the draft; its failure still fails the run that publishing needs.
         const { check_mac: check } = workflow.jobs;
         const nightlyCheckName = /'(Start, [^']+)'/u.exec(check.name)?.[1];
@@ -703,8 +700,9 @@ describe('release policy', () => {
         );
         expect(JSON.stringify(finalize)).not.toMatch(/verifyNativeMatrix|native-build-binding|native-nightly-assets/u);
         const resolve = gate.steps.find((step) => step.name === 'Resolve and validate tag');
-        expect(resolve?.env?.PUBLISH_NEXT).toBe('${{ inputs.publish_next }}');
-        expect(resolve?.run).toContain('node scripts/release/cut-next.mjs --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"');
+        expect(resolve?.run).toContain(
+            'node scripts/release/cut-next.mjs --native-nightly --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"',
+        );
         const root = mkdtempSync(join(tmpdir(), 'native-gate-'));
         onTestFinished(() => rmSync(root, { recursive: true, force: true }));
         const output = join(root, 'output');
@@ -755,14 +753,7 @@ describe('release policy', () => {
             expect(draft.stdout).toContain('tag=native-v' + live.INPUT_VERSION);
             expect(draft.stdout).toContain('version=' + live.INPUT_VERSION);
         }
-        expect(run({ ...nightly, PUBLISH_NEXT: 'true' }).status).toBe(1);
         expect(run({ ...nightly, PLATFORMS: 'unknown' }).status).toBe(1);
-        const publish = { ...live, PUBLISH_NEXT: 'true' };
-        const published = run(publish);
-        expect(published.status).toBe(0);
-        expect(published.stdout).toContain('desktop=native');
-        expect(published.stdout).toContain('tag=next-v' + live.INPUT_VERSION);
-        expect(published.stdout).toContain('version=' + live.INPUT_VERSION);
         for (const patch of [
             { DRY_RUN: 'true' },
             { INPUT_VERSION: '' },
@@ -775,7 +766,6 @@ describe('release policy', () => {
             { GITHUB_EVENT_NAME: 'push' },
             { NIGHTLY_READY: 'false' },
         ]) {
-            expect(run({ ...publish, ...patch }).status, JSON.stringify(patch)).toBe(1);
             expect(run({ ...nightly, ...patch }).status, JSON.stringify(patch)).toBe(1);
         }
         // A stable release packages the native desktop app. A native dry run packages the
@@ -886,7 +876,6 @@ ${publicationCheck?.run}`,
             { INPUT_VERSION: '1.2.4-nightly.20261225.1' },
             { STABLE_DESKTOP: 'other' },
             { EVB_RELEASE_CHANNEL: 'nightly' },
-            { PUBLISH_NEXT: 'true' },
             { REF: 'refs/heads/other' },
             { GITHUB_REF_PROTECTED: 'false' },
         ]) {
@@ -1054,7 +1043,7 @@ ${publicationCheck?.run}`,
         }>(parseYaml(releaseSource));
 
         expect(releaseWorkflow['run-name']).toBe(
-            "${{ inputs.native_nightly && 'Native Nightly' || inputs.publish_next && 'Next' || inputs.channel == 'nightly' && 'Nightly' || 'Release' }}${{ inputs.dry_run && ' drill' || '' }} ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}",
+            "${{ inputs.native_nightly && 'Native Nightly' || inputs.channel == 'nightly' && 'Nightly' || 'Release' }}${{ inputs.dry_run && ' drill' || '' }} ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}",
         );
 
         const gateCheckout = releaseWorkflow.jobs.gate.steps[0];

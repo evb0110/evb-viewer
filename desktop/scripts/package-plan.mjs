@@ -82,7 +82,7 @@ export function packagePlan({ identity = 'next', version, unsigned = false, plat
         }
     } else {
         const nightly = parseNightlyTag(`v${version}`);
-        if (!nightly || (!viewer && identity !== 'nightly')) {
+        if (!nightly || !viewer) {
             throw new Error('Direct native packages require a dated Nightly version');
         }
         if (nightly.baseVersion === '0.0.1') {
@@ -119,7 +119,7 @@ export function packagePlan({ identity = 'next', version, unsigned = false, plat
         throw new Error('A pinned Developer ID team is required');
     }
     const windowsPublisher = signed && windows ? env.EVB_WINDOWS_UPDATER_PUBLISHER || null : null;
-    const distribution = preview ? 'next' : viewer ? 'stable' : store ? 'store' : 'direct';
+    const distribution = preview ? 'next' : store ? 'store' : 'stable';
     return {
         identity,
         version,
@@ -203,7 +203,7 @@ export function updateMetadata(plan, installers) {
                 files: [{ url, sha512, size: data.length }],
                 path: url,
                 sha512,
-                ...(plan.expected.distribution === 'stable' && !mac && { minimumSystemVersion: windowsFloor }),
+                ...(!mac && { minimumSystemVersion: windowsFloor }),
                 releaseDate: new Date().toISOString(),
             },
             { lineWidth: 0 },

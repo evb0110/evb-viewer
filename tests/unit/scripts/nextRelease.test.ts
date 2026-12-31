@@ -7,33 +7,33 @@ import * as v from 'valibot';
 import { stringify } from 'yaml';
 import {
     assertNoLiveReleaseInFlight,
-    buildNext,
-    expectedNextAssetNames,
+    buildNightly,
+    expectedNightlyAssetNames,
     findOpenGithubAutoMergePrs,
     nextVersion,
-    planNext,
-    publishNextRelease,
+    planNightly,
+    publishNightlyRelease,
     startPlatformBreakpointIfNeeded,
 } from '@scripts/release/cut-next.mjs';
 import { compareSemverTags, parseNightlyTag } from '@scripts/release/releaseTag.mjs';
 import { nativeInstallerNames, nativeMatrix, nativeTargets, stageNativeLeg, type TNativePlatforms } from '@scripts/release/nativeArtifacts';
 import { shippedUpdaterLimits } from '@scripts/release/desktopReleaseFiles.mjs';
 import { verifyNativeFeed } from '@scripts/release/nativeFeed';
-import { draftNext } from '@scripts/release/publish-next.mjs';
+import { draftNightly } from '@scripts/release/publish-next.mjs';
 
 const sha = 'a'.repeat(40);
 const date = new Date('2026-12-21T00:01:00Z');
 const version = '0.1.636-nightly.20261220.2';
-const tag = 'next-v' + version;
+const tag = 'native-v' + version;
 
-function repository(gates = 'success', options: { nextTags?: string[]; tagShas?: Record<string, string>; releases?: string[] } = {}) {
-    const nextTags = options.nextTags ?? [];
+function repository(options: { nightlyTags?: string[]; tagShas?: Record<string, string>; releases?: string[] } = {}) {
+    const nightlyTags = options.nightlyTags ?? [];
     const tagShas = options.tagShas ?? {};
-    const releases = options.releases ?? ['next-v0.1.636-nightly.20261220.1'];
+    const releases = options.releases ?? ['native-v0.1.636-nightly.20261220.1'];
     return (command: string, args: string[]) => {
         const line = [command, ...args].join(' ');
-        if (line.startsWith('git tag --list next-') || line.startsWith('git tag --list native-')) {
-            return nextTags.join('\n');
+        if (line.startsWith('git tag --list native-')) {
+            return nightlyTags.join('\n');
         }
         if (line.startsWith('git tag --list v')) {
             return 'v0.1.635\nv' + version;
@@ -58,24 +58,16 @@ function repository(gates = 'success', options: { nextTags?: string[]; tagShas?:
         if (line.includes('workflows/release.yml/runs')) {
             return '90\tv' + version + '\n91\tv' + version;
         }
-        if (line.includes('workflows/ci.yml/runs?head_sha=' + sha)) {
-            return JSON.stringify({
-                workflow_runs: [{ id: 85, head_branch: 'main', head_sha: sha, event: 'push', conclusion: 'success' }],
-            });
-        }
-        if (line.includes('/85/jobs?')) {
-            return JSON.stringify({ name: 'gates_ok', status: 'completed', conclusion: gates });
-        }
         throw new Error(line);
     };
 }
 
-async function stage(root: string, platforms?: TNativePlatforms) {
-    const identity = platforms ? 'native-nightly' : 'nightly';
+async function stage(root: string, platforms: TNativePlatforms = 'all') {
+    const identity = 'native-nightly';
     const source = join(root, 'input');
     mkdirSync(source);
     mkdirSync(join(root, 'legs'));
-    for (const [name, target] of Object.entries(nativeTargets(platforms ?? 'all'))) {
+    for (const [name, target] of Object.entries(nativeTargets(platforms))) {
         const { primary, other } = nativeInstallerNames(target, version, identity);
         const url = target.platform === 'darwin' ? other[0] : primary;
         if (!url) {
@@ -85,7 +77,7 @@ async function stage(root: string, platforms?: TNativePlatforms) {
         const sha512 = createHash('sha512').update(data).digest('base64');
         const feed = stringify({
             version,
-            ...(platforms && target.platform === 'win32' && { minimumSystemVersion: '10.0.17134' }),
+            ...(target.platform === 'win32' && { minimumSystemVersion: '10.0.17134' }),
             path: url,
             sha512,
             files: [{ url, sha512, size: data.length }],
@@ -94,30 +86,21 @@ async function stage(root: string, platforms?: TNativePlatforms) {
         for (const file of [primary, ...other]) {
             writeFileSync(join(source, file), file.endsWith('.yml') ? feed : file);
         }
-        const leg = join(root, 'legs', (platforms ? 'native-' : 'next-') + name + (name === 'win-x64' ? '-2' : '-1'));
+        const leg = join(root, 'legs', 'native-' + name + (name === 'win-x64' ? '-2' : '-1'));
         await stageNativeLeg(target, { version, identity, commit: sha }, source, leg);
         await verifyNativeFeed(target, version, leg, identity);
     }
 }
 
 function github(fault = '', options: { initialTagSha?: string | null; platforms?: TNativePlatforms } = {}) {
-    const tag = (options.platforms ? 'native-v' : 'next-v') + version;
     const files: Array<{ name: string; size: number; digest: string; state: string }> = [];
-    let tagSha: string | null = options.initialTagSha ?? null;
-    let tagCreates = 0;
+    const tagSha = options.initialTagSha === undefined ? sha : options.initialTagSha;
     let created = false;
     const draft = true;
     let patched = false;
     let reads = 0;
     const execute = (command: string, args: string[]) => {
         expect(command).toBe('gh');
-        if (args.includes('repos/{owner}/{repo}/git/refs')) {
-            expect(args).toContain('ref=refs/tags/' + tag);
-            expect(args).toContain('sha=' + sha);
-            tagCreates++;
-            tagSha = sha;
-            return '';
-        }
         if (args.includes('repos/{owner}/{repo}/releases')) {
             expect(args).toEqual(
                 expect.arrayContaining([
@@ -139,7 +122,7 @@ function github(fault = '', options: { initialTagSha?: string | null; platforms?
             expect(paths).toHaveLength(options.platforms === 'mac' ? 3 : 9);
             for (const file of paths) {
                 const name = basename(file);
-                expect(name).toMatch(options.platforms ? /^(?:EVB-Viewer-\d|native-nightly-)/u : /^(?:EVB-Viewer-Next-|next-)/u);
+                expect(name).toMatch(/^(?:EVB-Viewer-\d|native-nightly-)/u);
                 const bytes = readFileSync(file);
                 const digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex');
                 files.push({ name, size: bytes.length, digest, state: 'uploaded' });
@@ -148,7 +131,7 @@ function github(fault = '', options: { initialTagSha?: string | null; platforms?
         }
         if (args.includes('PATCH')) {
             patched = true;
-            throw new Error('draftNext must not PATCH the draft release to public');
+            throw new Error('draftNightly must not PATCH the draft release to public');
         }
         if (args.includes('repos/{owner}/{repo}/git/ref/tags/' + tag)) {
             if (created && fault === 'ref') {
@@ -167,11 +150,11 @@ function github(fault = '', options: { initialTagSha?: string | null; platforms?
         }
         return JSON.stringify({ id: 101, target_commitish: sha, draft, prerelease: fault !== 'visibility', tag_name: tag, assets });
     };
-    return { execute, state: () => ({ created, draft, patched, reads, tagCreates }) };
+    return { execute, state: () => ({ created, draft, patched, reads }) };
 }
 
 function makeManifestFiles(targetVersion: string, platforms?: TNativePlatforms) {
-    return expectedNextAssetNames(targetVersion, platforms ? 'native' : 'next', platforms).map((name, index) => ({
+    return expectedNightlyAssetNames(targetVersion, platforms).map((name, index) => ({
         name,
         size: 1_000 + index,
         digest: 'sha256:' + createHash('sha256').update(name).digest('hex'),
@@ -244,8 +227,7 @@ interface IPublishFixtureOptions {
 
 function createPublishFixture(options: IPublishFixtureOptions = {}) {
     const targetVersion = options.targetVersion ?? '0.1.638-nightly.20261223.2';
-    const product = options.platforms ? 'native' : 'next';
-    const targetTag = product + '-v' + targetVersion;
+    const targetTag = 'native-v' + targetVersion;
     const targetSha = options.targetSha ?? sha;
     const releaseId = options.releaseId ?? 494000001;
     const files = makeManifestFiles(targetVersion, options.platforms);
@@ -255,11 +237,11 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
         version: targetVersion,
         releaseId,
         files,
-        ...(options.platforms && { platforms: options.platforms }),
+        platforms: options.platforms ?? 'all',
     };
 
     const releases = options.releases ?? [
-        { id: 493966976, tag_name: 'next-v0.1.638-nightly.20261223.1', draft: false, prerelease: true },
+        { id: 493966976, tag_name: 'native-v0.1.638-nightly.20261223.1', draft: false, prerelease: true },
         { id: releaseId, tag_name: targetTag, draft: true, prerelease: true },
     ];
     const currentRelease = releases.find((item) => item.id === releaseId) ?? releases.find((item) => item.tag_name === targetTag);
@@ -302,7 +284,7 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
                         event: 'workflow_dispatch',
                         head_branch: 'main',
                         head_sha: targetSha,
-                        display_title: (options.platforms ? 'Native Nightly v' : 'Next v') + targetVersion,
+                        display_title: 'Native Nightly v' + targetVersion,
                         status: 'completed',
                         conclusion: 'success',
                     },
@@ -311,7 +293,7 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
         }
         if (line.includes('/artifacts?per_page=100')) {
             return JSON.stringify({
-                artifacts: options.artifacts ?? [{ id: 9001, name: product + '-release-' + targetVersion, expired: false }],
+                artifacts: options.artifacts ?? [{ id: 9001, name: 'native-release-' + targetVersion, expired: false }],
             });
         }
         if (args[0] === 'run' && args[1] === 'download') {
@@ -321,7 +303,7 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
                 throw new Error('Missing --dir in gh run download');
             }
             const manifestText = options.manifestRawOverride ?? JSON.stringify(options.manifestOverride ?? defaultManifest, null, 2) + '\n';
-            writeFileSync(join(dir, product + '-release-' + targetVersion + '.json'), manifestText);
+            writeFileSync(join(dir, 'native-release-' + targetVersion + '.json'), manifestText);
             if (options.extraArtifactFile) {
                 writeFileSync(join(dir, options.extraArtifactFile), 'extra');
             }
@@ -411,16 +393,15 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
 describe('EVB Viewer native Nightly', () => {
     it('reserves its own slots before CI completes and sorts between adjacent stable releases', () => {
         const base = '0.2.1-nightly.20261226.';
-        const slot = nextVersion('0.2.1', '20261226', ['v' + base + '99', 'next-v' + base + '99', 'native-v' + base + '9'], 'native');
+        const slot = nextVersion('0.2.1', '20261226', ['v' + base + '99', 'next-v' + base + '99', 'native-v' + base + '9']);
         expect(slot).toBe(base + '10');
         expect(compareSemverTags('v0.2.0', 'v' + slot)).toBeLessThan(0);
         expect(compareSemverTags('v' + slot, 'v0.2.1')).toBeLessThan(0);
         expect(parseNightlyTag('native-v' + slot)).toBeNull();
-        const plan = planNext({
-            product: 'native',
+        const plan = planNightly({
             date,
             candidate: { sha, version, runId: '90' },
-            execute: repository('in_progress', { releases: ['native-v0.1.636-nightly.20261220.1'] }),
+            execute: repository({ releases: ['native-v0.1.636-nightly.20261220.1'] }),
         });
         expect(plan.tag).toBe('native-v' + version);
     });
@@ -432,12 +413,12 @@ describe('EVB Viewer native Nightly', () => {
             onTestFinished(() => rmSync(root, { force: true, recursive: true }));
             await stage(root, platforms);
             const service = github('', { initialTagSha: sha, platforms });
-            const draft = await draftNext({ product: 'native', platforms, tag: 'native-v' + version, version, sha }, root, service.execute);
+            const draft = await draftNightly({ platforms, tag: 'native-v' + version, version, sha }, root, service.execute);
             expect(draft.files).toHaveLength(platforms === 'mac' ? 3 : 9);
             expect(draft.platforms).toBe(platforms);
             expect(service.state().patched).toBe(false);
             const fixture = createPublishFixture({ platforms });
-            const result = publishNextRelease(fixture.targetVersion, { product: 'native', execute: fixture.execute });
+            const result = publishNightlyRelease(fixture.targetVersion, { execute: fixture.execute });
             expect(result.published).toBe(true);
             expect(fixture.state().patchCalls).toBe(1);
         },
@@ -461,7 +442,7 @@ describe('EVB Viewer native Nightly', () => {
         ];
         for (const fault of faults) {
             const fixture = createPublishFixture({ ...fault, platforms: 'mac' });
-            expect(() => publishNextRelease(fixture.targetVersion, { product: 'native', execute: fixture.execute })).toThrow();
+            expect(() => publishNightlyRelease(fixture.targetVersion, { execute: fixture.execute })).toThrow();
             expect(fixture.state().patchCalls).toBe(0);
         }
     });
@@ -475,8 +456,7 @@ describe('EVB Viewer native Nightly', () => {
     const publishMac = (options: IPublishFixtureOptions) => {
         const fixture = createPublishFixture({ platforms: 'mac', ...options });
         const publish = () =>
-            publishNextRelease(fixture.targetVersion, {
-                product: 'native',
+            publishNightlyRelease(fixture.targetVersion, {
                 execute: fixture.execute,
                 stderr: { write: () => {} },
             });
@@ -603,94 +583,94 @@ describe('EVB Viewer native Nightly', () => {
     });
 });
 
-describe('EVB Viewer Next delivery', () => {
+describe('EVB Viewer Nightly delivery', () => {
     it('reserves attempts and drafts independently of Electron and supports a midnight rollover', () => {
         expect(nextVersion('0.1.636', '20261220', ['v' + version, 'v0.1.636-nightly.20261220.9'])).toBe('0.1.636-nightly.20261220.1');
         expect(nextVersion('0.1.636', '20261221', [tag])).toBe('0.1.636-nightly.20261221.1');
         expect(() => nextVersion('0.1.636', '20261219', [tag])).toThrow(/newer/u);
-        expect(() => nextVersion('0.1.636', '20261220', ['next-v0.1.636-nightly.20261220.99'])).toThrow(/exhausted/u);
+        expect(() => nextVersion('0.1.636', '20261220', ['native-v0.1.636-nightly.20261220.99'])).toThrow(/exhausted/u);
         const candidate = { sha, version, runId: '90' };
-        expect(planNext({ date, candidate, execute: repository() })).toEqual({ tag, version, sha, ci: 85 });
-        expect(() => planNext({ date, candidate: { ...candidate, runId: '91' }, execute: repository() })).toThrow(/reserved/u);
-        expect(() => planNext({ date, candidate, execute: repository('failure') })).toThrow(/gates_ok/u);
-        expect(() => planNext({ date, candidate: { ...candidate, version: '0.1.636-nightly.20261222.1' }, execute: repository() })).toThrow(
-            /date/u,
-        );
-        expect(nextVersion('0.1.636', '20261220', ['next-v0.1.636-nightly.20261220.1', 'next-v0.1.636-nightly.20261220.2'])).toBe(
+        expect(planNightly({ date, candidate, execute: repository() })).toEqual({ tag, version, sha });
+        expect(() => planNightly({ date, candidate: { ...candidate, runId: '91' }, execute: repository() })).toThrow(/reserved/u);
+        expect(() =>
+            planNightly({ date, candidate: { ...candidate, version: '0.1.636-nightly.20261222.1' }, execute: repository() }),
+        ).toThrow(/date/u);
+        expect(nextVersion('0.1.636', '20261220', ['native-v0.1.636-nightly.20261220.1', 'native-v0.1.636-nightly.20261220.2'])).toBe(
             '0.1.636-nightly.20261220.3',
         );
-        expect(() => planNext({ date, candidate, execute: repository('success', { nextTags: [tag], tagShas: { [tag]: sha } }) })).toThrow(
+        expect(() => planNightly({ date, candidate, execute: repository({ nightlyTags: [tag], tagShas: { [tag]: sha } }) })).toThrow(
             /reserved/u,
         );
         expect(
-            planNext({
+            planNightly({
                 date,
                 candidate,
                 allowReservedTag: true,
-                execute: repository('success', { nextTags: [tag], tagShas: { [tag]: sha } }),
+                execute: repository({ nightlyTags: [tag], tagShas: { [tag]: sha } }),
             }),
         ).toEqual({ tag, version, sha });
         expect(() =>
-            planNext({
+            planNightly({
                 date,
                 candidate,
                 allowReservedTag: true,
-                execute: repository('success', { nextTags: [tag], tagShas: { [tag]: 'b'.repeat(40) } }),
+                execute: repository({ nightlyTags: [tag], tagShas: { [tag]: 'b'.repeat(40) } }),
             }),
         ).toThrow(/points to/u);
         expect(() =>
-            planNext({
+            planNightly({
                 date,
                 candidate,
                 allowReservedTag: true,
-                execute: repository('success', {
-                    nextTags: [tag],
+                execute: repository({
+                    nightlyTags: [tag],
                     tagShas: { [tag]: sha },
-                    releases: ['next-v0.1.636-nightly.20261220.1', tag],
+                    releases: ['native-v0.1.636-nightly.20261220.1', tag],
                 }),
             }),
         ).toThrow(/reserved/u);
     });
 
     it('refuses cross-architecture feeds, wrong bytes and unbound inputs before contacting GitHub', async ({ onTestFinished }) => {
-        const root = mkdtempSync(join(tmpdir(), 'next-matrix-'));
+        const root = mkdtempSync(join(tmpdir(), 'nightly-matrix-'));
         onTestFinished(() => rmSync(root, { force: true, recursive: true }));
         await stage(root);
-        const x64 = join(root, 'legs/next-win-x64-2');
-        const other = readFileSync(join(root, 'input/next-win-arm64.yml'));
-        writeFileSync(join(x64, 'next-win-x64.yml'), other);
-        await expect(verifyNativeFeed(nativeMatrix['win-x64'], version, x64)).rejects.toThrow();
-        const mac = join(root, 'legs/next-mac-arm64-1');
-        writeFileSync(join(mac, 'EVB-Viewer-Next-' + version + '-arm64.zip'), 'different');
-        await expect(verifyNativeFeed(nativeMatrix['mac-arm64'], version, mac)).rejects.toThrow();
+        const x64 = join(root, 'legs/native-win-x64-2');
+        const other = readFileSync(join(root, 'input/native-nightly-win-arm64.yml'));
+        writeFileSync(join(x64, 'native-nightly-win-x64.yml'), other);
+        await expect(verifyNativeFeed(nativeMatrix['win-x64'], version, x64, 'native-nightly')).rejects.toThrow();
+        const mac = join(root, 'legs/native-mac-arm64-1');
+        writeFileSync(join(mac, 'EVB-Viewer-' + version + '-arm64.zip'), 'different');
+        await expect(verifyNativeFeed(nativeMatrix['mac-arm64'], version, mac, 'native-nightly')).rejects.toThrow();
         const service = github();
-        await expect(draftNext({ tag, sha, version }, root, service.execute)).rejects.toThrow(/Mismatched/u);
+        await expect(draftNightly({ tag, sha, version }, root, service.execute)).rejects.toThrow(/Mismatched/u);
         expect(service.state().created).toBe(false);
     });
 
     it.for(['digest', 'missing', 'ref', 'visibility', ''])(
         'stops at a verified draft release and writes the manifest artifact without PATCHing, fault "%s"',
         async (fault, { onTestFinished }) => {
-            const root = mkdtempSync(join(tmpdir(), 'next-draft-'));
+            const root = mkdtempSync(join(tmpdir(), 'nightly-draft-'));
             onTestFinished(() => rmSync(root, { force: true, recursive: true }));
             await stage(root);
             const service = github(fault);
-            const staged = draftNext({ tag, sha, version }, root, service.execute);
+            const staged = draftNightly({ tag, sha, version }, root, service.execute);
             if (fault) {
-                await expect(staged).rejects.toThrow(/Next (?:release|tag)/u);
-                expect(service.state()).toEqual({ created: true, draft: true, patched: false, reads: 1, tagCreates: 1 });
+                await expect(staged).rejects.toThrow(/Nightly (?:release|tag)/u);
+                expect(service.state()).toEqual({ created: true, draft: true, patched: false, reads: 1 });
             } else {
                 const result = await staged;
                 expect(result.files).toHaveLength(9);
                 expect(result.releaseId).toBe(101);
                 expect(result.version).toBe(version);
-                expect(service.state()).toEqual({ created: true, draft: true, patched: false, reads: 1, tagCreates: 1 });
-                const written = JSON.parse(readFileSync(join(root, `next-release-${version}.json`), 'utf8'));
+                expect(service.state()).toEqual({ created: true, draft: true, patched: false, reads: 1 });
+                const written = JSON.parse(readFileSync(join(root, `native-release-${version}.json`), 'utf8'));
                 expect(written).toEqual({
                     tag,
                     sha,
                     version,
                     releaseId: 101,
+                    platforms: 'all',
                     files: result.files,
                 });
                 expect(Object.keys(written.files[0]).sort()).toEqual(['digest', 'name', 'size']);
@@ -698,35 +678,17 @@ describe('EVB Viewer Next delivery', () => {
         },
     );
 
-    it('handles absent, same-SHA reserved, and mismatched-SHA existing tags in draftNext', async ({ onTestFinished }) => {
-        const rootAbsent = mkdtempSync(join(tmpdir(), 'next-tag-absent-'));
-        const rootSame = mkdtempSync(join(tmpdir(), 'next-tag-same-'));
-        const rootWrong = mkdtempSync(join(tmpdir(), 'next-tag-wrong-'));
-        onTestFinished(() => {
-            rmSync(rootAbsent, { force: true, recursive: true });
-            rmSync(rootSame, { force: true, recursive: true });
-            rmSync(rootWrong, { force: true, recursive: true });
-        });
-        await Promise.all([stage(rootAbsent), stage(rootSame), stage(rootWrong)]);
-
-        const absentService = github('', { initialTagSha: null });
-        const absentResult = await draftNext({ tag, sha, version }, rootAbsent, absentService.execute);
-        expect(absentResult.files).toHaveLength(9);
-        expect(absentService.state()).toEqual({ created: true, draft: true, patched: false, reads: 1, tagCreates: 1 });
-
-        const sameService = github('', { initialTagSha: sha });
-        const sameResult = await draftNext({ tag, sha, version }, rootSame, sameService.execute);
-        expect(sameResult.files).toHaveLength(9);
-        expect(sameService.state()).toEqual({ created: true, draft: true, patched: false, reads: 1, tagCreates: 0 });
-
-        const wrongService = github('', { initialTagSha: 'f'.repeat(40) });
-        await expect(draftNext({ tag, sha, version }, rootWrong, wrongService.execute)).rejects.toThrow(/different commit/u);
-        expect(wrongService.state()).toEqual({ created: false, draft: true, patched: false, reads: 0, tagCreates: 0 });
+    it.for([null, 'f'.repeat(40)])('refuses an absent or moved reservation (%s)', async (initialTagSha, { onTestFinished }) => {
+        const root = mkdtempSync(join(tmpdir(), 'nightly-tag-'));
+        onTestFinished(() => rmSync(root, { force: true, recursive: true }));
+        await stage(root);
+        const service = github('', { initialTagSha });
+        await expect(draftNightly({ tag, sha, version }, root, service.execute)).rejects.toThrow(/Not Found|different commit/u);
+        expect(service.state().created).toBe(false);
     });
 
     it('starts platform-breakpoint in parallel without waiting, enforces the two-phase freeze, and ends FREEZE OVER when the draft is ready', async () => {
         const expectedVersion = '0.1.636-nightly.20261221.1';
-        let ciPolls = 0;
         let breakpointDispatched = false;
         let breakpointRunPolls = 0;
         let gatePolls = 0;
@@ -736,7 +698,7 @@ describe('EVB Viewer Next delivery', () => {
             if (line.startsWith('git show ' + sha + ':scripts/ci/lanes.ts')) {
                 return "export const CI_POLICY_MODE: TCiPolicyMode = 'desktop-focus';\n";
             }
-            if (line.startsWith('git tag --list next-')) {
+            if (line.startsWith('git tag --list native-')) {
                 return '';
             }
             if (line.startsWith('git tag --list v')) {
@@ -790,7 +752,7 @@ describe('EVB Viewer Next delivery', () => {
             if (line.includes('workflows/release.yml/runs?event=workflow_dispatch')) {
                 return JSON.stringify({
                     workflow_runs: dispatchedArgs
-                        ? [{ id: 777, head_sha: sha, display_title: 'Next v' + expectedVersion, html_url: 'https://example/777' }]
+                        ? [{ id: 777, head_sha: sha, display_title: 'Native Nightly v' + expectedVersion, html_url: 'https://example/777' }]
                         : [],
                 });
             }
@@ -801,26 +763,7 @@ describe('EVB Viewer Next delivery', () => {
                 return JSON.stringify({ workflow_runs: [] });
             }
             if (line.includes('/releases?per_page')) {
-                return 'next-v0.1.636-nightly.20261220.1';
-            }
-            if (line.includes('workflows/ci.yml/runs?head_sha=' + sha)) {
-                ciPolls++;
-                return JSON.stringify({
-                    workflow_runs: [
-                        {
-                            id: 85,
-                            head_branch: 'main',
-                            head_sha: sha,
-                            event: 'push',
-                            status: ciPolls >= 2 ? 'completed' : 'in_progress',
-                            conclusion: ciPolls >= 2 ? 'success' : null,
-                            html_url: 'https://example/85',
-                        },
-                    ],
-                });
-            }
-            if (line.includes('/85/jobs?')) {
-                return JSON.stringify({ name: 'gates_ok', status: 'completed', conclusion: 'success' });
+                return 'native-v0.1.636-nightly.20261220.1';
             }
             if (line.startsWith('gh workflow run release.yml')) {
                 dispatchedArgs = args;
@@ -838,12 +781,12 @@ describe('EVB Viewer Next delivery', () => {
                         ...(gatePolls >= 2
                             ? [
                                   {
-                                      name: 'Reserve EVB Viewer Next tag',
+                                      name: 'Reserve EVB Viewer Nightly tag',
                                       status: gatePolls >= 3 ? 'completed' : 'in_progress',
                                       conclusion: gatePolls >= 3 ? 'success' : null,
                                   },
                                   {
-                                      name: 'EVB Viewer Next package (ubuntu-22.04, x64)',
+                                      name: 'EVB Viewer Nightly package (ubuntu-22.04, x64)',
                                       status: gatePolls >= 4 ? 'completed' : 'in_progress',
                                       conclusion: gatePolls >= 4 ? 'success' : null,
                                   },
@@ -852,7 +795,7 @@ describe('EVB Viewer Next delivery', () => {
                         ...(gatePolls >= 4
                             ? [
                                   {
-                                      name: 'Verify and draft EVB Viewer Next',
+                                      name: 'Verify and draft EVB Viewer Nightly',
                                       status: gatePolls >= 5 ? 'completed' : 'in_progress',
                                       conclusion: gatePolls >= 5 ? 'success' : null,
                                   },
@@ -865,7 +808,7 @@ describe('EVB Viewer Next delivery', () => {
         };
         const stderrLines: string[] = [];
         let now = 0;
-        const result = await buildNext({
+        const result = await buildNightly({
             execute,
             date,
             pollIntervalMs: 5_000,
@@ -887,7 +830,9 @@ describe('EVB Viewer Next delivery', () => {
             '-f',
             'channel=nightly',
             '-f',
-            'publish_next=true',
+            'native_nightly=true',
+            '-f',
+            'platforms=mac',
             '-f',
             'candidate_sha=' + sha,
             '-f',
@@ -897,8 +842,7 @@ describe('EVB Viewer Next delivery', () => {
         expect(result).toEqual({
             sha,
             version: expectedVersion,
-            tag: 'next-v' + expectedVersion,
-            ci: 85,
+            tag: 'native-v' + expectedVersion,
             breakpointStatus: 'dispatched',
             dispatched: true,
             appMergesOk: true,
@@ -912,14 +856,14 @@ describe('EVB Viewer Next delivery', () => {
         });
         const joinedStderr = stderrLines.join('');
         const appMergesIdx = joinedStderr.indexOf(
-            'APP MERGES OK: next-v' +
+            'APP MERGES OK: native-v' +
                 expectedVersion +
                 ' validated and reserved on ' +
                 sha +
                 ' (release run 777); .github/ changes stay frozen until the draft is ready.',
         );
         const freezeOverIdx = joinedStderr.indexOf(
-            'FREEZE OVER: next-v' + expectedVersion + ' draft ready on ' + sha + ' (release run 777).',
+            'FREEZE OVER: native-v' + expectedVersion + ' draft ready on ' + sha + ' (release run 777).',
         );
         expect(appMergesIdx).toBeGreaterThanOrEqual(0);
         expect(freezeOverIdx).toBeGreaterThan(appMergesIdx);
@@ -975,9 +919,8 @@ describe('EVB Viewer Next delivery', () => {
             return execute(command, args);
         };
         dispatchedArgs = null;
-        ciPolls = 0;
         gatePolls = 0;
-        const runningBpResult = await buildNext({
+        const runningBpResult = await buildNightly({
             execute: runningBpExecute,
             date,
             pollIntervalMs: 5_000,
@@ -1010,14 +953,7 @@ describe('EVB Viewer Next delivery', () => {
                 });
             }
             if (line.includes('/510/jobs?')) {
-                return JSON.stringify({
-                    jobs: [{ name: 'breakpoint_ok', status: 'completed', conclusion: 'success' }],
-                });
-            }
-            if (line.includes('/509/jobs?')) {
-                return JSON.stringify({
-                    jobs: [{ name: 'Desktop Native (Windows)', status: 'in_progress', conclusion: null }],
-                });
+                return JSON.stringify({ jobs: greenMac });
             }
             if (line.startsWith('gh workflow run platform-breakpoint.yml')) {
                 greenBpDispatched = true;
@@ -1026,9 +962,8 @@ describe('EVB Viewer Next delivery', () => {
             return execute(command, args);
         };
         dispatchedArgs = null;
-        ciPolls = 0;
         gatePolls = 0;
-        const greenBpResult = await buildNext({
+        const greenBpResult = await buildNightly({
             execute: greenBpExecute,
             date,
             pollIntervalMs: 5_000,
@@ -1042,7 +977,7 @@ describe('EVB Viewer Next delivery', () => {
         expect(greenBpResult.breakpointStatus).toBe('green');
         expect(greenBpResult.breakpointRunId).toBe(510);
 
-        // Throws and never prints APP MERGES OK or FREEZE OVER if Reserve EVB Viewer Next tag fails.
+        // Throws and never prints APP MERGES OK or FREEZE OVER if Reserve EVB Viewer Nightly tag fails.
         const failedReserveStderr: string[] = [];
         let failedReservePolls = 0;
         const failedReserveExecute = (command: string, args: string[]) => {
@@ -1053,7 +988,7 @@ describe('EVB Viewer Next delivery', () => {
                     jobs: [
                         { name: 'Validate release target and credentials', status: 'completed', conclusion: 'success' },
                         {
-                            name: 'Reserve EVB Viewer Next tag',
+                            name: 'Reserve EVB Viewer Nightly tag',
                             status: failedReservePolls >= 2 ? 'completed' : 'in_progress',
                             conclusion: failedReservePolls >= 2 ? 'failure' : null,
                         },
@@ -1063,9 +998,8 @@ describe('EVB Viewer Next delivery', () => {
             return execute(command, args);
         };
         dispatchedArgs = null;
-        ciPolls = 0;
         await expect(
-            buildNext({
+            buildNightly({
                 execute: failedReserveExecute,
                 date,
                 pollIntervalMs: 5_000,
@@ -1079,7 +1013,7 @@ describe('EVB Viewer Next delivery', () => {
         expect(failedReserveStderr.join('')).not.toContain('APP MERGES OK');
         expect(failedReserveStderr.join('')).not.toContain('FREEZE OVER');
 
-        // Phase 2 failure: draft_next fails -> APP MERGES OK printed, throws non-zero, NEVER prints FREEZE OVER.
+        // Phase 2 failure: draft_nightly fails -> APP MERGES OK printed, throws non-zero, NEVER prints FREEZE OVER.
         const failedDraftStderr: string[] = [];
         let failedDraftPolls = 0;
         const failedDraftExecute = (command: string, args: string[]) => {
@@ -1089,19 +1023,18 @@ describe('EVB Viewer Next delivery', () => {
                 return JSON.stringify({
                     jobs: [
                         { name: 'Validate release target and credentials', status: 'completed', conclusion: 'success' },
-                        { name: 'Reserve EVB Viewer Next tag', status: 'completed', conclusion: 'success' },
+                        { name: 'Reserve EVB Viewer Nightly tag', status: 'completed', conclusion: 'success' },
                         ...(failedDraftPolls >= 2
-                            ? [{ name: 'Verify and draft EVB Viewer Next', status: 'completed', conclusion: 'failure' }]
-                            : [{ name: 'Verify and draft EVB Viewer Next', status: 'in_progress', conclusion: null }]),
+                            ? [{ name: 'Verify and draft EVB Viewer Nightly', status: 'completed', conclusion: 'failure' }]
+                            : [{ name: 'Verify and draft EVB Viewer Nightly', status: 'in_progress', conclusion: null }]),
                     ],
                 });
             }
             return execute(command, args);
         };
         dispatchedArgs = null;
-        ciPolls = 0;
         await expect(
-            buildNext({
+            buildNightly({
                 execute: failedDraftExecute,
                 date,
                 pollIntervalMs: 5_000,
@@ -1111,7 +1044,7 @@ describe('EVB Viewer Next delivery', () => {
                 },
                 stderr: { write: (chunk) => failedDraftStderr.push(chunk) },
             }),
-        ).rejects.toThrow(/draft job \(Verify and draft EVB Viewer Next\) concluded 'failure'/u);
+        ).rejects.toThrow(/draft job \(Verify and draft EVB Viewer Nightly\) concluded 'failure'/u);
         expect(failedDraftStderr.join('')).toContain('APP MERGES OK:');
         expect(failedDraftStderr.join('')).not.toContain('FREEZE OVER');
 
@@ -1125,19 +1058,18 @@ describe('EVB Viewer Next delivery', () => {
                 return JSON.stringify({
                     jobs: [
                         { name: 'Validate release target and credentials', status: 'completed', conclusion: 'success' },
-                        { name: 'Reserve EVB Viewer Next tag', status: 'completed', conclusion: 'success' },
+                        { name: 'Reserve EVB Viewer Nightly tag', status: 'completed', conclusion: 'success' },
                         ...(failedPkgPolls >= 2
-                            ? [{ name: 'EVB Viewer Next package (windows-2022, x64)', status: 'completed', conclusion: 'failure' }]
-                            : [{ name: 'EVB Viewer Next package (windows-2022, x64)', status: 'in_progress', conclusion: null }]),
+                            ? [{ name: 'EVB Viewer Nightly package (windows-2022, x64)', status: 'completed', conclusion: 'failure' }]
+                            : [{ name: 'EVB Viewer Nightly package (windows-2022, x64)', status: 'in_progress', conclusion: null }]),
                     ],
                 });
             }
             return execute(command, args);
         };
         dispatchedArgs = null;
-        ciPolls = 0;
         await expect(
-            buildNext({
+            buildNightly({
                 execute: failedPkgExecute,
                 date,
                 pollIntervalMs: 5_000,
@@ -1147,18 +1079,18 @@ describe('EVB Viewer Next delivery', () => {
                 },
                 stderr: { write: (chunk) => failedPkgStderr.push(chunk) },
             }),
-        ).rejects.toThrow(/EVB Viewer Next package \(windows-2022, x64\).*concluded 'failure'/u);
+        ).rejects.toThrow(/EVB Viewer Nightly package \(windows-2022, x64\).*concluded 'failure'/u);
         expect(failedPkgStderr.join('')).toContain('APP MERGES OK:');
         expect(failedPkgStderr.join('')).not.toContain('FREEZE OVER');
     });
 
-    it('blocks .github/ PR merges while any live Stable, Nightly, or Next release.yml run is active and ignores drills', () => {
+    it('blocks .github/ PR merges while any live Stable or Native Nightly release.yml run is active and ignores drills', () => {
         expect(() =>
             assertNoLiveReleaseInFlight({
                 listWorkflowRunsFn: () => [
                     {
                         databaseId: 10,
-                        displayTitle: 'Next v0.1.637-nightly.20261221.5',
+                        displayTitle: 'Native Nightly v0.1.637-nightly.20261221.5',
                         event: 'workflow_dispatch',
                         headBranch: 'main',
                         status: 'completed',
@@ -1167,7 +1099,7 @@ describe('EVB Viewer Next delivery', () => {
                     },
                     {
                         databaseId: 11,
-                        displayTitle: 'Next drill 0.1.637',
+                        displayTitle: 'Native Nightly drill 0.1.637',
                         event: 'workflow_dispatch',
                         headBranch: 'main',
                         status: 'in_progress',
@@ -1192,7 +1124,7 @@ describe('EVB Viewer Next delivery', () => {
                 listWorkflowRunsFn: () => [
                     {
                         databaseId: 13,
-                        displayTitle: 'Next v0.1.637-nightly.20261221.6',
+                        displayTitle: 'Native Nightly v0.1.637-nightly.20261221.6',
                         event: 'workflow_dispatch',
                         headBranch: 'main',
                         status: 'in_progress',
@@ -1201,7 +1133,7 @@ describe('EVB Viewer Next delivery', () => {
                     },
                 ],
             }),
-        ).toThrow(/Active live release in flight.*Next v0\.1\.637-nightly\.20261221\.6.*\.github\/ changes stay frozen/u);
+        ).toThrow(/Active live release in flight.*Native Nightly v0\.1\.637-nightly\.20261221\.6.*\.github\/ changes stay frozen/u);
 
         expect(() =>
             assertNoLiveReleaseInFlight({
@@ -1236,66 +1168,23 @@ describe('EVB Viewer Next delivery', () => {
         ).toThrow(/Active live release in flight.*Nightly v0\.1\.637-nightly\.20261221\.1/u);
     });
 
-    it('refuses to dispatch in buildNext if origin/main moves while waiting for CI', async () => {
-        let revParseCalls = 0;
-        let dispatched = false;
-        const movedSha = 'c'.repeat(40);
-        const execute = (command: string, args: string[]) => {
-            const line = [command, ...args].join(' ');
-            if (line.startsWith('git rev-parse --verify')) {
-                return 'b'.repeat(40);
-            }
-            if (line.startsWith('git rev-parse origin/main')) {
-                revParseCalls++;
-                return revParseCalls === 1 ? sha : movedSha;
-            }
-            if (line.startsWith('git diff --numstat')) {
-                return '1\t0\tdesktop/src/main.rs';
-            }
-            if (line.startsWith('git fetch')) {
-                return '';
-            }
-            if (line.startsWith('gh run list --workflow release.yml')) {
-                return '[]';
-            }
-            if (line.includes('workflows/ci.yml/runs?head_sha=' + sha)) {
-                return JSON.stringify({
-                    workflow_runs: [
-                        { id: 85, head_branch: 'main', head_sha: sha, event: 'push', status: 'completed', conclusion: 'success' },
-                    ],
-                });
-            }
-            if (line.includes('/85/jobs?')) {
-                return JSON.stringify({ name: 'gates_ok', status: 'completed', conclusion: 'success' });
-            }
-            if (line.startsWith('gh workflow run')) {
-                dispatched = true;
-                return '';
-            }
-            throw new Error('Unexpected command: ' + line);
-        };
-        await expect(
-            buildNext({
-                execute,
-                date,
-                sleepFn: async () => {},
-                stderr: { write: () => {} },
-            }),
-        ).rejects.toThrow(/origin\/main moved/u);
-        expect(dispatched).toBe(false);
+    it('refuses to dispatch if origin/main no longer matches the requested commit', async () => {
+        const repo = repository();
+        const execute = (command: string, args: string[]) => (command === 'gh' && args[0] === 'run' ? '[]' : repo(command, args));
+        await expect(buildNightly({ execute, date, targetSha: 'c'.repeat(40) })).rejects.toThrow(/not requested candidate/u);
     });
 
-    it('publishes a verified Next draft locally and treats a second call on an already published version as a no-op', () => {
+    it('publishes a verified Nightly draft locally and treats a second call on an already published version as a no-op', () => {
         const fixture = createPublishFixture({
             // An abandoned higher DRAFT must not block publishing this version.
             releases: [
-                { id: 493966976, tag_name: 'next-v0.1.638-nightly.20261223.1', draft: false, prerelease: true },
-                { id: 494000001, tag_name: 'next-v0.1.638-nightly.20261223.2', draft: true, prerelease: true },
-                { id: 494000002, tag_name: 'next-v0.1.638-nightly.20261223.3', draft: true, prerelease: true },
+                { id: 493966976, tag_name: 'native-v0.1.638-nightly.20261223.1', draft: false, prerelease: true },
+                { id: 494000001, tag_name: 'native-v0.1.638-nightly.20261223.2', draft: true, prerelease: true },
+                { id: 494000002, tag_name: 'native-v0.1.638-nightly.20261223.3', draft: true, prerelease: true },
             ],
         });
         const firstStderr: string[] = [];
-        const first = publishNextRelease(fixture.targetVersion, {
+        const first = publishNightlyRelease(fixture.targetVersion, {
             execute: fixture.execute,
             envText: '',
             stderr: { write: (chunk) => firstStderr.push(chunk) },
@@ -1315,7 +1204,7 @@ describe('EVB Viewer Next delivery', () => {
 
         // Second call on the now-published version changes nothing and says so.
         const secondStderr: string[] = [];
-        const second = publishNextRelease(fixture.targetVersion, {
+        const second = publishNightlyRelease(fixture.targetVersion, {
             execute: fixture.execute,
             envText: '',
             stderr: { write: (chunk) => secondStderr.push(chunk) },
@@ -1336,26 +1225,26 @@ describe('EVB Viewer Next delivery', () => {
 
     it('refuses --publish for every unmet security, CI, breakpoint, inventory, manifest, or digest gate', () => {
         const baseVersion = '0.1.638-nightly.20261223.2';
-        const baseTag = 'next-v' + baseVersion;
+        const baseTag = 'native-v' + baseVersion;
         const baseFiles = makeManifestFiles(baseVersion);
-        const baseManifest = { tag: baseTag, sha, version: baseVersion, releaseId: 494000001, files: baseFiles };
+        const baseManifest = { tag: baseTag, sha, version: baseVersion, releaseId: 494000001, platforms: 'all', files: baseFiles };
 
         // Invalid versions (rehearsal, wrong format, prefixed)
-        for (const badVersion of ['next-v' + baseVersion, '0.1.638', '0.0.1-nightly.20261223.1', '']) {
+        for (const badVersion of ['native-v' + baseVersion, '0.1.638', '0.0.1-nightly.20261223.1', '']) {
             expect(() =>
-                publishNextRelease(badVersion, {
+                publishNightlyRelease(badVersion, {
                     execute: () => {
                         throw new Error('must not call gh');
                     },
                 }),
-            ).toThrow(/Invalid Next release version/u);
+            ).toThrow(/Invalid Nightly release version/u);
         }
 
         const cases: Array<{ name: string; options: IPublishFixtureOptions; envText?: string; error: RegExp }> = [
             {
                 name: 'withdrawn in environment',
                 options: {},
-                envText: `next-v0.1.638-nightly.20261223.1, ${baseTag}`,
+                envText: `native-v0.1.638-nightly.20261223.1, ${baseTag}`,
                 error: /withdrawn/u,
             },
             {
@@ -1375,7 +1264,7 @@ describe('EVB Viewer Next delivery', () => {
             },
             {
                 name: 'no release exists for tag',
-                options: { releases: [{ id: 493966976, tag_name: 'next-v0.1.638-nightly.20261223.1', draft: false, prerelease: true }] },
+                options: { releases: [{ id: 493966976, tag_name: 'native-v0.1.638-nightly.20261223.1', draft: false, prerelease: true }] },
                 error: /Expected exactly one GitHub release.*found 0/u,
             },
             {
@@ -1403,7 +1292,7 @@ describe('EVB Viewer Next delivery', () => {
                             event: 'workflow_dispatch',
                             head_branch: 'main',
                             head_sha: sha,
-                            display_title: 'Next v' + baseVersion,
+                            display_title: 'Native Nightly v' + baseVersion,
                             status: 'completed',
                             conclusion: 'success',
                         },
@@ -1421,7 +1310,7 @@ describe('EVB Viewer Next delivery', () => {
                             event: 'push',
                             head_branch: 'main',
                             head_sha: sha,
-                            display_title: 'Next v' + baseVersion,
+                            display_title: 'Native Nightly v' + baseVersion,
                             status: 'completed',
                             conclusion: 'success',
                         },
@@ -1439,7 +1328,7 @@ describe('EVB Viewer Next delivery', () => {
                             event: 'workflow_dispatch',
                             head_branch: 't3/feature',
                             head_sha: sha,
-                            display_title: 'Next v' + baseVersion,
+                            display_title: 'Native Nightly v' + baseVersion,
                             status: 'completed',
                             conclusion: 'success',
                         },
@@ -1457,7 +1346,7 @@ describe('EVB Viewer Next delivery', () => {
                             event: 'workflow_dispatch',
                             head_branch: 'main',
                             head_sha: 'b'.repeat(40),
-                            display_title: 'Next v' + baseVersion,
+                            display_title: 'Native Nightly v' + baseVersion,
                             status: 'completed',
                             conclusion: 'success',
                         },
@@ -1475,7 +1364,7 @@ describe('EVB Viewer Next delivery', () => {
                             event: 'workflow_dispatch',
                             head_branch: 'main',
                             head_sha: sha,
-                            display_title: 'Next v' + baseVersion,
+                            display_title: 'Native Nightly v' + baseVersion,
                             status: 'completed',
                             conclusion: 'failure',
                         },
@@ -1485,8 +1374,8 @@ describe('EVB Viewer Next delivery', () => {
             },
             {
                 name: 'build artifact missing or expired',
-                options: { artifacts: [{ id: 9001, name: 'next-release-' + baseVersion, expired: true }] },
-                error: /Expected one non-expired next-release-/u,
+                options: { artifacts: [{ id: 9001, name: 'native-release-' + baseVersion, expired: true }] },
+                error: /Expected one non-expired native-release-/u,
             },
             {
                 name: 'build artifact contains unexpected extra file',
@@ -1501,7 +1390,7 @@ describe('EVB Viewer Next delivery', () => {
             {
                 name: 'build artifact manifest has extra keys',
                 options: { manifestOverride: { ...baseManifest, extra: true } },
-                error: /Unexpected keys in Next release manifest/u,
+                error: /Unexpected keys in Nightly release manifest/u,
             },
             {
                 name: 'build artifact manifest sha differs from tag sha',
@@ -1518,7 +1407,7 @@ describe('EVB Viewer Next delivery', () => {
                 options: {
                     manifestOverride: {
                         ...baseManifest,
-                        files: [{ ...baseFiles[0]!, name: 'EVB-Viewer-Next-wrong.dmg' }, ...baseFiles.slice(1)],
+                        files: [{ ...baseFiles[0]!, name: 'EVB-Viewer-wrong.dmg' }, ...baseFiles.slice(1)],
                     },
                 },
                 error: /nativeInstallerNames/u,
@@ -1529,7 +1418,7 @@ describe('EVB Viewer Next delivery', () => {
                     activeLiveRuns: [
                         {
                             databaseId: 888,
-                            displayTitle: 'Next v0.1.638-nightly.20261223.3',
+                            displayTitle: 'Native Nightly v0.1.638-nightly.20261223.3',
                             event: 'workflow_dispatch',
                             headBranch: 'main',
                             status: 'in_progress',
@@ -1541,10 +1430,10 @@ describe('EVB Viewer Next delivery', () => {
                 error: /Active live release in flight/u,
             },
             {
-                name: 'not higher than an already published Next version',
+                name: 'not higher than an already published Native Nightly version',
                 options: {
                     releases: [
-                        { id: 493966976, tag_name: 'next-v0.1.638-nightly.20261223.3', draft: false, prerelease: true },
+                        { id: 493966976, tag_name: 'native-v0.1.638-nightly.20261223.3', draft: false, prerelease: true },
                         { id: 494000001, tag_name: baseTag, draft: true, prerelease: true },
                     ],
                 },
@@ -1584,27 +1473,27 @@ describe('EVB Viewer Next delivery', () => {
             {
                 name: 'remote draft asset size differs from build manifest',
                 options: { remoteReleaseFault: 'size' },
-                error: /Unexpected Next release or asset digest/u,
+                error: /Unexpected Nightly release or asset digest/u,
             },
             {
                 name: 'remote draft asset digest differs from build manifest',
                 options: { remoteReleaseFault: 'digest' },
-                error: /Unexpected Next release or asset digest/u,
+                error: /Unexpected Nightly release or asset digest/u,
             },
             {
                 name: 'remote draft missing an asset',
                 options: { remoteReleaseFault: 'missing' },
-                error: /Unexpected Next release or asset digest/u,
+                error: /Unexpected Nightly release or asset digest/u,
             },
             {
                 name: 'remote draft asset not uploaded',
                 options: { remoteReleaseFault: 'state' },
-                error: /Unexpected Next release or asset digest/u,
+                error: /Unexpected Nightly release or asset digest/u,
             },
             {
                 name: 'tag moved before PATCH',
                 options: { remoteReleaseFault: 'tag-moved' },
-                error: /Next tag moved/u,
+                error: /Nightly tag moved/u,
             },
         ];
 
@@ -1612,7 +1501,7 @@ describe('EVB Viewer Next delivery', () => {
             const fixture = createPublishFixture(testCase.options);
             expect(
                 () =>
-                    publishNextRelease(fixture.targetVersion, {
+                    publishNightlyRelease(fixture.targetVersion, {
                         execute: fixture.execute,
                         envText: testCase.envText ?? '',
                         stderr: { write: () => {} },
@@ -1627,13 +1516,13 @@ describe('EVB Viewer Next delivery', () => {
             const fixture = createPublishFixture({ remoteReleaseFault: postFault });
             expect(
                 () =>
-                    publishNextRelease(fixture.targetVersion, {
+                    publishNightlyRelease(fixture.targetVersion, {
                         execute: fixture.execute,
                         envText: '',
                         stderr: { write: () => {} },
                     }),
                 postFault,
-            ).toThrow(/Unexpected Next release or asset digest/u);
+            ).toThrow(/Unexpected Nightly release or asset digest/u);
             expect(fixture.state().patchCalls).toBe(1);
         }
     });
@@ -1645,12 +1534,13 @@ describe('EVB Viewer Next delivery', () => {
         const input = join(root, 'input');
         mkdirSync(input);
         const target = nativeMatrix['win-x64'];
-        const { primary, other } = nativeInstallerNames(target, version, 'nightly');
+        const { primary, other } = nativeInstallerNames(target, version, 'native-nightly');
         const feedName = other[0]!;
         const installerData = Buffer.from('installer-bytes');
         const sha512 = createHash('sha512').update(installerData).digest('base64');
         const baseFeed = stringify({
             version,
+            minimumSystemVersion: '10.0.17134',
             path: primary,
             sha512,
             files: [{ url: primary, sha512, size: installerData.length }],
@@ -1660,22 +1550,22 @@ describe('EVB Viewer Next delivery', () => {
 
         const padFeed = (targetBytes: number) => baseFeed + '\n'.repeat(targetBytes - Buffer.byteLength(baseFeed, 'utf8'));
         writeFileSync(join(input, feedName), padFeed(feedBytes));
-        await stageNativeLeg(target, { version, identity: 'nightly', commit: sha }, input, join(root, 'ok-feed'));
-        await verifyNativeFeed(target, version, join(root, 'ok-feed'), 'nightly');
+        await stageNativeLeg(target, { version, identity: 'native-nightly', commit: sha }, input, join(root, 'ok-feed'));
+        await verifyNativeFeed(target, version, join(root, 'ok-feed'), 'native-nightly');
 
         writeFileSync(join(input, feedName), padFeed(feedBytes + 1));
-        await expect(stageNativeLeg(target, { version, identity: 'nightly', commit: sha }, input, join(root, 'big-feed'))).rejects.toThrow(
-            String(feedBytes),
-        );
-        await expect(verifyNativeFeed(target, version, input, 'nightly')).rejects.toThrow(String(feedBytes));
+        await expect(
+            stageNativeLeg(target, { version, identity: 'native-nightly', commit: sha }, input, join(root, 'big-feed')),
+        ).rejects.toThrow(String(feedBytes));
+        await expect(verifyNativeFeed(target, version, input, 'native-nightly')).rejects.toThrow(String(feedBytes));
 
         if (process.platform !== 'win32') {
             writeFileSync(join(input, feedName), baseFeed);
             truncateSync(join(input, primary), artifactBytes + 1);
             await expect(
-                stageNativeLeg(target, { version, identity: 'nightly', commit: sha }, input, join(root, 'big-bin')),
+                stageNativeLeg(target, { version, identity: 'native-nightly', commit: sha }, input, join(root, 'big-bin')),
             ).rejects.toThrow(String(artifactBytes));
-            await expect(verifyNativeFeed(target, version, input, 'nightly')).rejects.toThrow(String(artifactBytes));
+            await expect(verifyNativeFeed(target, version, input, 'native-nightly')).rejects.toThrow(String(artifactBytes));
         }
 
         const fixture = createPublishFixture({ platforms: 'mac' });
@@ -1691,16 +1581,14 @@ describe('EVB Viewer Next delivery', () => {
             return raw;
         };
         expect(() =>
-            publishNextRelease(fixture.targetVersion, {
-                product: 'native',
+            publishNightlyRelease(fixture.targetVersion, {
                 execute: withSizedRecord(releaseRecordBytes + 1),
                 stderr: { write: () => {} },
             }),
         ).toThrow(String(releaseRecordBytes));
         expect(fixture.state().patchCalls).toBe(0);
         expect(
-            publishNextRelease(fixture.targetVersion, {
-                product: 'native',
+            publishNightlyRelease(fixture.targetVersion, {
                 execute: withSizedRecord(releaseRecordBytes),
                 stderr: { write: () => {} },
             }).published,

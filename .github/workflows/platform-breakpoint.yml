@@ -4,7 +4,7 @@ name: Platform Breakpoint
 # clippy/tests, Windows x64 exe + DLL policy gate, and unsigned package.mjs
 # dry-runs across Linux, macOS, and Windows) at breakpoints:
 #   1. Daily on main (skipped when main HEAD already passed a full breakpoint).
-#   2. In parallel with Next/Nightly builds via `cut-next.mjs --build` (macOS only
+#   2. In parallel with Nightly via `cut-next.mjs --native-nightly --build` (macOS only
 #      for Mac-only Nightlies via `-f platform=mac`, full for all-platform cuts).
 #   3. On demand via `workflow_dispatch` on main or any pushed topic branch.
 # Lane selection and tier definitions live in scripts/ci/lanes.ts.
