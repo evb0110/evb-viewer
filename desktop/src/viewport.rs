@@ -2847,6 +2847,7 @@ impl Viewer {
                 geometry.scroll_for_anchor(&Anchor::page_start(self.geometry_page(self.page)), None)
             }
         };
+        self.last_scroll = self.scroll;
         let turned = if self.continuous {
             self.indicated_page(&geometry, geometry.settled(self.scroll)) != page_before_val
         } else {
@@ -3100,9 +3101,8 @@ impl Viewer {
     }
 
     fn read_forward(&mut self) {
-        if self.continuous && self.ledger.policy().read_ahead_views() > 1 {
+        if self.ledger.policy().read_ahead_views() > 1 {
             self.scroll_dir.1 = i8::from(self.jump_landing.is_some());
-            self.last_scroll = self.scroll;
         }
     }
 
@@ -3214,7 +3214,7 @@ impl Viewer {
     fn jump(&mut self, page: usize) {
         self.clear_quiet();
         self.wheel.fence();
-        self.scroll_dir.1 = 0;
+        self.scroll_dir.1 = if page == self.pages().len() { -1 } else { 0 };
         self.position_page(page);
     }
 
@@ -3267,6 +3267,7 @@ impl Viewer {
         let previous = self.page;
         self.set_current_page(page);
         place(self);
+        self.last_scroll = self.scroll;
         self.jump_landing = self.continuous.then_some(self.page);
         self.resize_anchor = None;
         self.rested = false;
@@ -3453,6 +3454,7 @@ impl Viewer {
         if !forward {
             let geometry = self.layout(self.viewport, self.scale_factor);
             self.scroll.top = (geometry.content_height - geometry.viewport_height).max(0.0);
+            self.last_scroll = self.scroll;
         }
     }
 
@@ -4773,7 +4775,7 @@ impl Viewer {
                 let whole = !self.continuous || primary_ahead > 0;
                 document
                     .tiles
-                    .set_paged_ahead(whole.then_some(primary_ahead));
+                    .set_paged_ahead(whole.then_some([near.min(primary_ahead), primary_ahead]));
                 document.tiles.plan_with_bases(
                     viewport_wanted,
                     rail_wanted,
@@ -9613,6 +9615,19 @@ mod tests {
                 "after direction change to backward, page 3 must have all 24 tiles ready"
             );
 
+            // Turn from the bottom, wheel back to the bottom, then follow a bookmark.
+            viewer.scroll_by(0., 3000.);
+            settle_view(viewer, bounds_retina, 2., &mut gen_id, cx);
+            viewer.turn(true);
+            settle_view(viewer, bounds_retina, 2., &mut gen_id, cx);
+            assert_eq!(ahead_on(viewer, 6).len(), tiles_per_page);
+            viewer.scroll_by(0., -40.);
+            settle_view(viewer, bounds_retina, 2., &mut gen_id, cx);
+            assert_eq!(ahead_on(viewer, 3).len(), tiles_per_page);
+            viewer.explicit_anchor(Anchor::page_start(9), None, cx);
+            settle_view(viewer, bounds_retina, 2., &mut gen_id, cx);
+            assert_eq!(ahead_on(viewer, 10).len(), tiles_per_page);
+
             // 3. Last page: jump to page 13 (forward direction) and rest; page 12 is ready.
             viewer.turn(true);
             viewer.jump(13);
@@ -9661,6 +9676,25 @@ mod tests {
             );
             assert!(viewer.ledger.used() <= viewer.ledger.share());
 
+            // With only 768 MiB free, the nearest wheel strip still fits.
+            close_tiles(viewer);
+            set_pages(viewer, vec![sheet(595., 845.); 13]);
+            let bounds_4k = Bounds::new(point(px(0.), px(0.)), size(px(1869.), px(912.)));
+            viewer.ledger = Pool::for_mode_with_available(
+                Default::default(),
+                Some(8 << 30),
+                Some(768 << 20),
+                None,
+            )
+            .join();
+            viewer.continuous = true;
+            viewer.geometry = None;
+            viewer.jump(1);
+            settle_view(viewer, bounds_4k, 2., &mut gen_id, cx);
+            viewer.scroll_by(0., 820.);
+            let strip = viewer.prepare(bounds_4k, 2., false, cx);
+            assert!(!strip.waiting && !strip.images.is_empty());
+
             // At 307% the rows below the first screen leave less than one
             // screen in the wheel budget. The first Next must still be sharp.
             close_tiles(viewer);
@@ -9673,6 +9707,11 @@ mod tests {
             let frame = viewer.prepare(bounds_4k, 2.0, false, cx);
             assert_eq!(viewer.page, 2);
             assert!(!frame.waiting && !frame.images.is_empty());
+            viewer.jump(13);
+            settle_view(viewer, bounds_4k, 2., &mut gen_id, cx);
+            viewer.turn(false);
+            let previous = viewer.prepare(bounds_4k, 2., false, cx);
+            assert!(!previous.waiting && !previous.images.is_empty());
         });
     }
 
