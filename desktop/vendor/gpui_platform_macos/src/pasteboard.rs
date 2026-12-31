@@ -302,7 +302,7 @@ impl UTType {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, ImageFormat};
+    use gpui::{ClipboardEntry, ClipboardItem, ImageFormat};
 
     use super::*;
 
