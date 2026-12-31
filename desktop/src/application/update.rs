@@ -1532,7 +1532,7 @@ fn handle_event(
             timer.await;
             cx.update(|cx| {
                 cx.global_mut::<Owner>().check_result = None;
-                check(origin, cx);
+                check(cx.global::<Owner>().check_origin, cx);
             });
         });
         let owner = cx.global_mut::<Owner>();
@@ -2649,6 +2649,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|cx| {
             assert_eq!(performed(cx), [Command::Check]);
+            assert_eq!(cx.global::<Owner>().check_origin, Origin::Manual);
             let Selection::Available(candidate) = ask().unwrap() else {
                 panic!("no offer")
             };
