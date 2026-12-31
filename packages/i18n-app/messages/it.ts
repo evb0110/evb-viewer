@@ -1692,6 +1692,7 @@ export default {
         orientationAuto: 'Auto',
         orientationPortrait: 'Verticale',
         orientationLandscape: 'Orizzontale',
+        scaleLabel: 'Scala',
         summary: plural({
             one: 'Stampa di {count} pagina con layout {layout} e orientamento {orientation}.',
             other: 'Stampa di {count} pagine con layout {layout} e orientamento {orientation}.',

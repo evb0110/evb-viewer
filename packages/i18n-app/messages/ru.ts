@@ -1724,6 +1724,7 @@ export default {
         orientationAuto: 'Авто',
         orientationPortrait: 'Книжная',
         orientationLandscape: 'Альбомная',
+        scaleLabel: 'Масштаб',
         summary: plural({
             one: 'Печать страниц: {count}; макет: {layout}; ориентация: {orientation}.',
             few: 'Печать страниц: {count}; макет: {layout}; ориентация: {orientation}.',

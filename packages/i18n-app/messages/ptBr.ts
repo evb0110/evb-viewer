@@ -1690,6 +1690,7 @@ export default {
         orientationAuto: 'Automático',
         orientationPortrait: 'Retrato',
         orientationLandscape: 'Paisagem',
+        scaleLabel: 'Escala',
         summary: plural({
             one: 'Imprimindo {count} página com layout {layout} e orientação {orientation}.',
             other: 'Imprimindo {count} páginas com layout {layout} e orientação {orientation}.',
