@@ -9,7 +9,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-evb-pdf-wasm-support = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "40aca40320aa75ee389e1e848bf1f1b7b8fe8b55" }
+evb-pdf-wasm-support = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "5e2b9a5df281d9ccdf2abdd1fd7c75ab4d5df003" }
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true

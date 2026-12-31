@@ -5,7 +5,7 @@ pub mod output;
 
 pub use evb_pdf_wasm_support::{
     bounded_io, pdf_catalog, wasm_request_allocation, NativeError, NativeErrorCode,
-    NativeErrorEnvelope,
+    NativeErrorEnvelope, MAX_DIRECT_PIXELS,
 };
 
 /// `error` naming source page `number`, with its code kept. An error that

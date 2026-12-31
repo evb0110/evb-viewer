@@ -1149,18 +1149,18 @@ fn desktop_direct_scan_keeps_its_good_rows_and_matches_both_tile_paths() {
 fn check_combine_limit(
     name: &str,
     width: u16,
-    height: u16,
+    cases: &[(u32, u16, bool)],
     picture: impl Fn(u16) -> Vec<u8>,
     check_page: impl Fn(&Path),
 ) {
     let scratch = Scratch::new(name);
     let input = scratch.0.join(name);
-    let request = json!({
-        "inputs": [input], "scratch": scratch.0, "memoryMb": 1024,
-        "job": {"kind": "images-to-pdf", "options": {"names": [name], "imagePageWidthPoints": 64}}
-    });
-    let request = serde_json::to_vec(&request).unwrap();
-    for (height, accepted) in [(height - 1, true), (height + 1, false)] {
+    for &(memory, height, accepted) in cases {
+        let request = json!({
+            "inputs": [input], "scratch": scratch.0, "memoryMb": memory,
+            "job": {"kind": "images-to-pdf", "options": {"names": [name], "imagePageWidthPoints": 64}}
+        });
+        let request = serde_json::to_vec(&request).unwrap();
         fs::write(&input, picture(height)).unwrap();
         let event = serde_json::to_value(run(&request, &Control::default(), &|_, _| {})).unwrap();
         if accepted {
@@ -1189,7 +1189,12 @@ fn combine_jpeg_at_stable_limit() {
     check_combine_limit(
         "photo.jpg",
         10000,
-        8000,
+        &[
+            (1024, 7999, true),
+            (1024, 8001, false),
+            (4096, 16000, true),
+            (4096, 16900, false),
+        ],
         |height| {
             let mut jpeg = Vec::new();
             jpeg_encoder::Encoder::new(&mut jpeg, 75)
@@ -1203,6 +1208,12 @@ fn combine_jpeg_at_stable_limit() {
             jpeg
         },
         |output| {
+            let replies = view(&[
+                open(output, "jpeg-combine"),
+                render(1, 1, (64, 64), 1.0, r#"{"intent":"display"}"#),
+            ]);
+            assert_eq!(replies[1].header["type"], "tile", "{:?}", replies[1].header);
+            assert!(replies[1].payload[4 * (32 * 64 + 32)] < 64);
             let pdf = fs::read(output).unwrap();
             assert!(pdf
                 .windows(b"/DCTDecode".len())
@@ -1216,7 +1227,7 @@ fn combine_bilevel_tiff_at_desktop_reader_limit() {
     check_combine_limit(
         "scan.tif",
         12800,
-        40000,
+        &[(1024, 39999, true), (1024, 40001, false)],
         |height| {
             // Classic TIFF with one PackBits strip, grouped in runs of 64 bytes.
             // Every fourth column is white, so no part of the page is solid.

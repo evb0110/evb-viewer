@@ -1166,7 +1166,7 @@ pub(crate) fn read_oriented_jpeg_page(
     name: &str,
 ) -> Result<(ImagePage, u16)> {
     let metadata = parse_jpeg_metadata(&bytes)?;
-    let rotation = exif_pdf_rotation(metadata.orientation);
+    let max_pixels = max_pixels.min(evb_native_support::MAX_DIRECT_PIXELS);
     assert_pixel_limit(metadata.width, metadata.height, max_pixels)
         .map_err(|err| too_large_error(format!("{name}: {err}")))?;
     validate_jpeg_decodable(&bytes, metadata.width, metadata.height)?;
@@ -1194,7 +1194,7 @@ pub(crate) fn read_oriented_jpeg_page(
             icc_profile: metadata.icc_profile,
             payload: ImagePayload::Jpeg { data: bytes },
         },
-        rotation,
+        exif_pdf_rotation(metadata.orientation),
     ))
 }
 
