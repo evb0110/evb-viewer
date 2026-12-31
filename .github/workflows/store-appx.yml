@@ -90,7 +90,11 @@ jobs:
         run: |
           $package = Get-Item "release/installers/EVB-Viewer-$env:RELEASE_VERSION-${{ matrix.arch }}-store.appx"
           $extractDir = Join-Path $env:RUNNER_TEMP 'appx'
-          [System.IO.Compression.ZipFile]::ExtractToDirectory($package.FullName, $extractDir)
+          # AppX stores URI-encoded ZIP paths. Unpack the executable under its installed name.
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $makeAppx = Get-ChildItem "$sdk\*\x64\makeappx.exe" -File | Sort-Object FullName -Descending | Select-Object -First 1
+          & $makeAppx.FullName unpack /o /p $package.FullName /d $extractDir
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           [xml]$manifest = Get-Content -Raw (Join-Path $extractDir 'AppxManifest.xml')
           $identity = $manifest.Package.Identity
           Write-Host "$($package.Name) $($identity.OuterXml)"
@@ -104,7 +108,7 @@ jobs:
           if ($app.Id -cne 'EVBViewer' -or $app.Executable -cne 'app\EVB Viewer.exe' -or
               $app.EntryPoint -cne 'Windows.FullTrustApplication' -or
               -not (Test-Path (Join-Path $extractDir $app.Executable) -PathType Leaf)) {
-            throw 'Unexpected Store application'
+            throw "Unexpected Store application $($app.OuterXml) or missing executable"
           }
           $properties = $manifest.Package.Properties
           $languages = $manifest.Package.Resources.Resource.Language
