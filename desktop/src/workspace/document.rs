@@ -978,6 +978,18 @@ impl SharedDocument {
         self.version.as_deref()
     }
 
+    /// What a reading place needs to mean the same after a restart. A document without a file is its directory.
+    pub(crate) fn pages_version(&self) -> Option<super::navigation::Pages> {
+        let edits = self.edits.as_ref();
+        if edits.is_some_and(PilotEdit::changed_since_crash) {
+            return None;
+        }
+        let version = (self.version.clone())
+            .or_else(|| self.grant.as_ref().map(Grant::fact))
+            .or_else(|| self.directory.clone())?;
+        Some((version, edits.map_or(1, PilotEdit::file_revision)))
+    }
+
     /// A newly combined PDF only has a private working copy until its first Save As.
     pub fn saved_path(&self) -> Option<&Path> {
         (!self.requires_save_as).then_some(&self.destination)
