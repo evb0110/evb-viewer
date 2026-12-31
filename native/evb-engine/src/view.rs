@@ -745,6 +745,9 @@ impl FileRequestIo for &Host<'_> {
     }
 
     fn source_read(&self, source: u32, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        if let Some(images) = &self.images {
+            images.check().map_err(|_| io::ErrorKind::Interrupted)?;
+        }
         let len = self.source_len(source)?;
         if offset
             .checked_add(buffer.len() as u64)

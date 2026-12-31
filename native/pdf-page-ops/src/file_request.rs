@@ -514,6 +514,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                         options.as_bytes(),
                         0,
                         range.as_ref(),
+                        images.slice_bytes(),
                     )?;
                     let budget = images.clone();
                     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
