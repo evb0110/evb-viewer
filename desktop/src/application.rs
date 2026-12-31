@@ -590,8 +590,7 @@ pub fn pending(cx: &App) -> usize {
 }
 
 /// Each lookup or incoming view counts until it finishes or Cancel retires the batch.
-pub(crate) fn pending_view(cx: &mut App) -> std::rc::Weak<()> {
-    cx.refresh_windows();
+pub(crate) fn pending_view(cx: &App) -> std::rc::Weak<()> {
     Rc::downgrade(&cx.global::<Workspace>().pending_views)
 }
 

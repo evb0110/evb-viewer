@@ -4444,6 +4444,10 @@ impl WorkspaceWindow {
     /// Looks for the newest closed file away from the UI thread: its drive may not answer.
     pub(super) fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lookup = crate::application::pending_view(cx);
+        // Arm the existing delay without repainting the old page for a fast lookup.
+        if let Some(viewer) = self.active_viewer() {
+            viewer.update(cx, Viewer::sync_loading_delays);
+        }
         cx.spawn_in(window, async move |this, cx| {
             let mut missing = Vec::new();
             let mut found = None;
@@ -4478,7 +4482,9 @@ impl WorkspaceWindow {
             }
             drop(lookup);
             let shown = this.update_in(cx, |workspace, window, cx| {
-                cx.refresh_windows();
+                if !matches!(found, Some((_, true))) {
+                    cx.refresh_windows();
+                }
                 workspace.show_reopened(&missing, found.take(), window, cx);
             });
             // The window closed meanwhile. Another one can still reopen the tab.
