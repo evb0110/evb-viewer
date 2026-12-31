@@ -418,7 +418,7 @@ impl Viewer {
                 unrested_since,
                 last_paint: self.health.last_paint,
                 waiting_in_flight,
-                active_hold: self.zoom_settles.is_some() || self.quiet.on,
+                active_hold: self.zoom_settling() || self.quiet.on,
             },
             now,
         ) else {
@@ -623,7 +623,7 @@ impl Viewer {
         let tiles = &document.tiles;
         let waiting = tiles.wanted_in_flight() > 0;
         let limit = if waiting { ENGINE_AFTER } else { STUCK_AFTER };
-        if since.elapsed() < limit || self.zoom_settles.is_some() || self.quiet.on {
+        if since.elapsed() < limit || self.zoom_settling() || self.quiet.on {
             return false;
         }
         use crate::shell::catalog::NoticeText;

@@ -587,7 +587,7 @@ mod tests {
             };
             viewer.on_pinch(&pinch, cx);
             next(viewer, cx);
-            assert!(viewer.zoom_settles.is_some(), "the fingers may go on");
+            assert!(viewer.zoom_settling(), "the fingers may go on");
         });
         cx.executor().advance_clock(Duration::from_millis(250));
         view.update(cx, |viewer, cx| {
@@ -596,7 +596,7 @@ mod tests {
                 "the gesture has ended"
             );
             next(viewer, cx);
-            assert!(viewer.zoom_settles.is_none(), "the zoom has ended");
+            assert!(!viewer.zoom_settling(), "the zoom has ended");
         });
         let _ = std::fs::remove_dir_all(dir);
     }
