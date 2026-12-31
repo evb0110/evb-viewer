@@ -29,6 +29,7 @@ use crate::{
     ui::{self, Heading as _, SwitchSize, ToastItem, ToastTone, TooltipExt as _, tokens},
     worker,
     workspace::{
+        attention,
         close::{Job, JobKind},
         document, session,
     },
@@ -1023,12 +1024,18 @@ impl Viewer {
     ) {
         cx.spawn(async move |this, cx| {
             use futures::StreamExt;
+            let asked = Instant::now();
             while let Some(event) = events.next().await {
                 let done = matches!(event, Ran::Done(_));
                 let mut event = Some(event);
                 let _ = this.update(cx, |viewer, cx| {
                     if viewer.combining(&run) {
-                        viewer.combine_event(event.take().expect("one event"), cx);
+                        let event = event.take().expect("one event");
+                        let ended = matches!(&event, Ran::Done(end) if !matches!(**end, Err(None)));
+                        viewer.combine_event(event, cx);
+                        if ended {
+                            attention::job_ended(asked, cx);
+                        }
                     }
                 });
                 // A run that was cancelled or whose page is gone opens nothing.
@@ -1046,6 +1053,7 @@ impl Viewer {
                 if viewer.combining(&run) {
                     let error = Error::new("protocol", "The combine ended without a result");
                     viewer.combine_event(Ran::Done(Box::new(Err(Some(error)))), cx);
+                    attention::job_ended(asked, cx);
                 }
             });
         })

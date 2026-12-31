@@ -1365,3 +1365,73 @@ fn locally_active_window_not_in_foreground_keeps_attention(cx: &mut gpui::TestAp
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// A long job that ends behind another program gives one quiet sign and brings no window to the
+/// front. A short one, one the reader stopped, and one that ends in front give none.
+#[gpui::test]
+fn a_long_job_gives_one_sign_only_behind_another_program(cx: &mut gpui::TestAppContext) {
+    use crate::ocr::{
+        chooser::Pages,
+        run::{Outline, Phase},
+        session::{Outcome, Run, Status},
+    };
+    let (root, handle, mut view) = window_of("job-sign", &["book.pdf"], cx);
+    view.update(|window, cx| {
+        attention::testing::record(cx);
+        window.activate_window();
+    });
+    view.run_until_parked();
+    let document = handle
+        .update(&mut view, |workspace, _, cx| {
+            let viewer = workspace.active_viewer().unwrap();
+            viewer.read(cx).shared().cloned().unwrap()
+        })
+        .unwrap();
+    let ago = |seconds| std::time::Instant::now() - std::time::Duration::from_secs(seconds);
+    let read = |view: &mut gpui::VisualTestContext, seconds, stop: bool| {
+        document.update(view, |document, cx| {
+            let pages = Pages::Ranges(vec![(1, 1)]);
+            let mut run = Run::new(document.ocr.settings.clone(), pages, Default::default());
+            Arc::get_mut(&mut run).unwrap().asked = ago(seconds);
+            document.ocr.begin(run.clone());
+            document.ocr.status = Status::Running(Phase::Processing { done: 1, total: 2 });
+            if stop {
+                document.ocr.stop();
+            }
+            let outline = Outline::default();
+            document.finish_ocr(&run, Outcome::Applied { outline }, cx);
+        });
+        view.run_until_parked();
+        view.update(|_, cx| attention::testing::take_events(cx))
+    };
+    let sign = vec![AttentionEvent::RequestAttention(Some(handle.window_id()))];
+
+    assert!(is_active(&mut view));
+    assert!(read(&mut view, 31, false).is_empty(), "in front");
+    view.deactivate_window();
+    view.run_until_parked();
+    assert_eq!(read(&mut view, 31, false), sign);
+    assert!(read(&mut view, 5, false).is_empty(), "short");
+    assert!(read(&mut view, 31, true).is_empty(), "stopped");
+
+    for stop in [false, true] {
+        document.update(&mut view, |document, cx| {
+            let options = document.scan.options.clone();
+            let serial = document.scan.begin_run(vec![1], options).serial;
+            document.scan.asked = Some(ago(31));
+            if stop {
+                document.stop_scan_run(cx);
+            }
+            let end = Err(crate::scan::review::RunEnd::Failed(
+                "scanCleanup.errors.io",
+                None,
+            ));
+            let source = gpui::WeakEntity::new_invalid();
+            document.end_scan_run(serial, document.generation, end, false, source, cx);
+        });
+        let events = view.update(|_, cx| attention::testing::take_events(cx));
+        assert_eq!(events, if stop { vec![] } else { sign.clone() });
+    }
+    assert!(!is_active(&mut view), "no window came to the front");
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -3,23 +3,28 @@
 //! refuses the front, and cancelling attention once answered or focused.
 //!
 //! Call this only in direct answer to a user-initiated quit, taskbar/window
-//! close, update restart, or session end. Unsolicited background events must
-//! never call it.
+//! close, update restart, or session end. The one background event allowed is
+//! the end of a long job (`job_ended`): it gives the system's quiet sign and
+//! never brings a window to the front or takes the keyboard.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
 
 use gpui::{App, Global, Window, WindowId};
 
 #[cfg(not(test))]
 use gpui::{AnyWindowHandle, Task};
-#[cfg(not(test))]
-use std::time::Duration;
 
 /// How long to wait for the OS window server to deliver activation after we
 /// ask for the front before escalating to OS attention (Dock bounce, flashing
 /// taskbar button, or X11/Wayland urgency).
 #[cfg(not(test))]
 const ATTENTION_FALLBACK_DELAY: Duration = Duration::from_millis(250);
+
+/// A job shorter than this ends without a sign.
+const LONG_JOB: Duration = Duration::from_secs(30);
 
 /// Which operation owns an attention entry so each operation cancels only its
 /// own entries without clearing an unrelated window's question.
@@ -204,6 +209,44 @@ pub(crate) fn present(window: &mut Window, reason: Reason, cx: &mut App) {
         {
             pending._fallback = Some(fallback);
         }
+    }
+}
+
+/// Gives one quiet sign that a job the reader asked for at `asked` is over, if it took long and
+/// another program is in front. The system ends the sign when the reader comes back.
+pub(crate) fn job_ended(asked: Instant, cx: &mut App) {
+    if asked.elapsed() < LONG_JOB {
+        return;
+    }
+    let in_front = cx.windows().into_iter().any(|handle| {
+        let front = handle.update(cx, |_, window, cx| is_front_window(window, cx));
+        front.unwrap_or(false)
+    });
+    if !in_front && let Some(front) = super::session::front(cx) {
+        let _ = front.update(cx, |_, window, cx| quiet_sign(window, cx));
+    }
+}
+
+fn quiet_sign(window: &Window, cx: &mut App) {
+    #[cfg(test)]
+    if let Some(recorder) = &mut ensure(cx).recorder {
+        let id = window.window_handle().window_id();
+        recorder.events.push(Event::RequestAttention(Some(id)));
+    }
+    #[cfg(all(not(test), windows))]
+    if let Some(target) = native_target(window) {
+        cx.spawn(async move |_| gpui_platform_windows::flash_briefly(target))
+            .detach();
+    }
+    #[cfg(all(not(test), not(windows)))]
+    {
+        let _ = cx;
+        // Wayland has no such hint. Some compositors answer an activation request by raising the window.
+        #[cfg(target_os = "linux")]
+        if !matches!(native_target(window), Some(NativeTarget::X11(_))) {
+            return;
+        }
+        window.request_attention();
     }
 }
 

@@ -258,6 +258,11 @@ impl Handle {
         self.recognition.stop();
     }
 
+    /// Whether the reader ended it, with or without a result.
+    pub fn stopped(&self) -> bool {
+        self.cancelled() || self.recognition.stopped()
+    }
+
     pub fn cancelled(&self) -> bool {
         self.cancel.is_cancelled() || self.job.stopped()
     }

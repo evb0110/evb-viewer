@@ -14,6 +14,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::{Arc, OnceLock, Weak},
+    time::Instant,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,7 +70,8 @@ pub struct Run {
     pub pages: Pages,
     /// What applying its result changed.
     pub commit: Commit,
-    handle: Handle,
+    pub(crate) asked: Instant,
+    pub(crate) handle: Handle,
     pub(crate) adoption: OnceLock<crate::jobs::files::Cancel>,
     outcome: OnceLock<Outcome>,
 }
@@ -80,6 +82,7 @@ impl Run {
             settings,
             pages,
             commit: Commit::default(),
+            asked: Instant::now(),
             handle,
             adoption: OnceLock::new(),
             outcome: OnceLock::new(),

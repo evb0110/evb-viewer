@@ -684,7 +684,12 @@ impl SharedDocument {
             .is_some_and(|offer| offer.stands(self.total_pages as u32))
     }
 
-    fn finish_ocr(&mut self, run: &Arc<Run>, outcome: Outcome, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn finish_ocr(
+        &mut self,
+        run: &Arc<Run>,
+        outcome: Outcome,
+        cx: &mut Context<Self>,
+    ) {
         let status = match &outcome {
             Outcome::Cancelled => "cancelled",
             Outcome::Applied { .. } => "applied",
@@ -707,6 +712,9 @@ impl SharedDocument {
         };
         session::log(json!({"event": "ocr-finished", "outcome": event}), cx);
         self.ocr.end(run, outcome);
+        if !run.handle.stopped() {
+            crate::workspace::attention::job_ended(run.asked, cx);
+        }
         ocr_session::models_changed(cx);
         cx.notify();
     }
