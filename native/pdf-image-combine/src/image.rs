@@ -615,6 +615,7 @@ pub(crate) fn visit_image_pages_from_file(
     if is_tiff_extension(&extension) {
         return visit_tiff_pdf_pages_from_reader(
             file,
+            None,
             &path.display().to_string(),
             max_pixels,
             default_dpi,
@@ -654,6 +655,7 @@ pub(crate) fn visit_image_pages_from_loaded_file_bytes(
     if is_tiff_extension(&extension) {
         return visit_tiff_pdf_pages_from_reader(
             Cursor::new(bytes),
+            None,
             &path.to_string_lossy(),
             max_pixels,
             default_dpi,
@@ -816,6 +818,7 @@ pub(crate) fn visit_image_pages_from_bytes(
     if is_tiff_extension(&extension) {
         return visit_tiff_pdf_pages_from_reader(
             Cursor::new(bytes),
+            None,
             file_name,
             max_pixels,
             default_dpi,
@@ -1051,6 +1054,7 @@ fn png_flate_page(png: CompressedPng, default_dpi: Option<u32>) -> ImagePage {
         color_space,
         icc_profile: png.icc_profile,
         payload: ImagePayload::RawFlate {
+            bits: 8,
             data: png.idat,
             decode_params,
         },
@@ -1091,6 +1095,7 @@ fn png_composited_flate_page(
         color_space: if gray { "DeviceGray" } else { "DeviceRGB" },
         icc_profile: png.icc_profile,
         payload: ImagePayload::RawFlate {
+            bits: 8,
             data: compressed,
             decode_params: format!(
                 "<< /Predictor 12 /Colors {colors} /BitsPerComponent 8 /Columns {} >>",
@@ -1129,6 +1134,7 @@ fn png_normalized_flate_page(
         color_space,
         icc_profile: png.icc_profile,
         payload: ImagePayload::RawFlate {
+            bits: 8,
             data: compressed,
             decode_params: format!(
                 "<< /Predictor 12 /Colors {colors} /BitsPerComponent 8 /Columns {} >>",
@@ -1314,6 +1320,7 @@ pub(crate) fn read_oriented_decoded_raster_page(
             color_space,
             icc_profile,
             payload: ImagePayload::RawFlate {
+                bits: 8,
                 data: compressed,
                 decode_params: format!(
                     "<< /Predictor 12 /Colors {colors} /BitsPerComponent 8 /Columns {} >>",
@@ -1384,6 +1391,7 @@ fn read_decoded_raster_jpeg_page(
                 color_space: flate.color_space,
                 icc_profile,
                 payload: ImagePayload::RawFlate {
+                    bits: 8,
                     data: flate.data,
                     decode_params: flate.decode_params,
                 },
@@ -1524,6 +1532,7 @@ fn read_png_jpeg_page(
                 color_space: flate.color_space,
                 icc_profile,
                 payload: ImagePayload::RawFlate {
+                    bits: 8,
                     data: flate.data,
                     decode_params: flate.decode_params,
                 },
@@ -1597,6 +1606,7 @@ fn read_netpbm_page_data(netpbm: &NetpbmData<'_>, dpi: u32) -> Result<ImagePage>
         color_space,
         icc_profile: None,
         payload: ImagePayload::RawFlate {
+            bits: 8,
             data: compressed,
             decode_params,
         },
@@ -1725,6 +1735,7 @@ fn read_netpbm_jpeg_page_data(
                 color_space: flate.color_space,
                 icc_profile: None,
                 payload: ImagePayload::RawFlate {
+                    bits: 8,
                     data: flate.data,
                     decode_params: flate.decode_params,
                 },
@@ -2198,6 +2209,7 @@ mod tests {
         assert_eq!(page.color_space, "DeviceGray");
         match page.payload {
             ImagePayload::RawFlate {
+                bits: _,
                 data,
                 decode_params,
             } => {

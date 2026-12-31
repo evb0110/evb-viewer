@@ -554,6 +554,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tiff",
+ "zlib-rs",
  "zune-jpeg 0.5.15+evb",
 ]
 
