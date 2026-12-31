@@ -239,7 +239,7 @@ pub(super) fn color_name(hex: &str) -> Option<&'static str> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BusyKind {
-    /// A Save / Save As publish is running on a worker (`SharedDocument::saving` is true).
+    /// On a worker: a Save / Save As publish (`SharedDocument::saving`), or before it the look at the picked file.
     Saving,
     /// Finishing a text label on a worker.
     Other,
@@ -2576,8 +2576,13 @@ impl Viewer {
                     serial
                 })
             });
+            let own = shared.read_with(cx, |document, _| document.destination());
             let choice = match choice {
                 Ok(Some(path)) => {
+                    let _ = this.update(cx, |viewer, cx| {
+                        viewer.editor.busy = Some(BusyKind::Saving);
+                        viewer.sync_loading_delays(cx);
+                    });
                     #[cfg(test)]
                     if let Some(gate) = take_choice_gate() {
                         let _ = gate.await;
@@ -2585,7 +2590,7 @@ impl Viewer {
                     files::run(path.clone(), cx.background_executor(), move || {
                         #[cfg(test)]
                         crate::store::drill::point("chooser-closed").unwrap();
-                        look_at_choice(path, changed, closed)
+                        look_at_choice(path, changed, own, closed)
                     })
                     .await
                 }
@@ -2611,8 +2616,8 @@ impl Viewer {
             }
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
-                viewer.sync_loading_delays(cx);
                 if receipt.as_ref().is_some_and(|r| r.stale(viewer, cx)) {
+                    viewer.sync_loading_delays(cx);
                     return viewer.settle_close(false, cx);
                 }
                 if serial.is_some() {
@@ -2642,6 +2647,8 @@ impl Viewer {
                     Err(error) => viewer.save_as_choice_failed(chooser, error, receipt.take(), cx),
                 }
                 viewer.resume_ocr_save(cx);
+                // Only now, so that the sign of the Save stays where one began.
+                viewer.sync_loading_delays(cx);
                 cx.notify();
             });
         })
@@ -3147,6 +3154,7 @@ impl Viewer {
 fn look_at_choice(
     path: std::path::PathBuf,
     changed: Option<std::path::PathBuf>,
+    own: std::path::PathBuf,
     closed: std::time::SystemTime,
 ) -> Result<Option<SaveIntent>, Error> {
     use crate::store::reach;
@@ -3155,7 +3163,8 @@ fn look_at_choice(
         let version = if changed.as_ref() == Some(&path) {
             file_witness(&path, true)
         } else {
-            witness::choice(&path)
+            // The document knows the bytes of its own file. Its drive may hang, so nothing asks it here.
+            witness::choice(&path, own != path)
         };
         // Asks the drive once more, so not on the window thread.
         let fact = version.map_err(|error| classify_save_as_choice_error(&path, error))?;
