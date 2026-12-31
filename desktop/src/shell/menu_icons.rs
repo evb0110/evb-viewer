@@ -87,6 +87,7 @@ mod tests {
             Action::PasteImage,
             Action::PenTabletMode,
             Action::DeleteAnnotation,
+            Action::SelectDrawings,
             Action::Reader(Command::ScanCleanup),
             Action::Reader(Command::Ocr),
             Action::Reader(Command::ToggleTextReview),

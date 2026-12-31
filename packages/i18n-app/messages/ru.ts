@@ -604,6 +604,8 @@ export default {
         page: 'Стр.',
         annotations: 'Аннотации',
         select: 'Выбрать аннотации',
+        selectDrawings: 'Выбрать рисунки',
+        selectDrawingsHint: 'Обведите рисунки, чтобы выбрать их. Esc — отмена.',
         searchAnnotations: 'Поиск аннотаций, текста, автора, страницы...',
         copyAll: 'Копировать все аннотации',
         copyShown: plural({

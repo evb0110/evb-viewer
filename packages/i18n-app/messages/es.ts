@@ -1242,6 +1242,8 @@ export default {
         page: 'Pág.',
         annotations: 'Anotaciones',
         select: 'Seleccionar anotaciones',
+        selectDrawings: 'Seleccionar dibujos',
+        selectDrawingsHint: 'Arrastra sobre los dibujos para seleccionarlos. Esc cancela.',
         searchAnnotations: 'Buscar anotaciones, texto, autor, página...',
         copyAll: 'Copiar todas las anotaciones',
         copyShown: plural({

@@ -1109,7 +1109,7 @@ impl Viewer {
             facing: self.view_mode != crate::layout::ViewMode::Single,
             has_previous_page: previous.is_some(),
             has_next_page: next.is_some(),
-            zoom_area: self.area_armed,
+            area: self.area,
             tabs: self.tab.context.tabs,
             can_reopen_closed_tab: crate::workspace::session::has_closed_tabs(cx),
             other_windows: crate::workspace::session::workspaces(cx)
@@ -2901,7 +2901,7 @@ impl Viewer {
             }
             Find if source == Origin::Agent => self.focus_search(window, cx),
             Find => self.find(window, cx),
-            ZoomToArea => self.toggle_area(cx),
+            ZoomToArea | SelectDrawings => self.toggle_area(action, cx),
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
                 self.command_zoom(
@@ -3361,7 +3361,7 @@ impl Viewer {
         {
             cx.notify();
             return true;
-        } else if self.editor.tool.is_some() || self.area_armed || self.drag.is_some() {
+        } else if self.editor.tool.is_some() || self.area.is_some() || self.drag.is_some() {
             self.end_tool();
         } else if let Some(doc) = self
             .document

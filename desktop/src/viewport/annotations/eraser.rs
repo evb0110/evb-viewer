@@ -80,6 +80,23 @@ impl Placed {
             })
     }
 
+    /// Whether the painted line of a shape, not only its frame, reaches into `area`.
+    pub(super) fn line_enters(&self, entity: &Entity, area: Bounds<Pixels>) -> bool {
+        let (a, b, c, d) = (
+            area.origin,
+            area.top_right(),
+            area.bottom_right(),
+            area.bottom_left(),
+        );
+        let reach = self.shape_width(entity) * 0.5;
+        self.touches_shape_stroke(entity, |p, q| {
+            area.contains(&p)
+                || [[a, b], [b, c], [c, d], [d, a]]
+                    .iter()
+                    .any(|side| touches(*side, p, q, reach))
+        })
+    }
+
     /// Click and hover hit-test for shapes, reusing the eraser's stroke-distance check.
     /// Matches Stable (`pdf-viewer.css:405-411`, `--annotation-hit-width: max(14px, strokeWidth + 10px)`):
     /// - Filled rectangles, circles, and polygons match their interior as well as their stroke.

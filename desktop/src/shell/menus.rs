@@ -439,6 +439,8 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
                 .checked(focus.annotations_open)
                 .disabled(!enabled(Action::Edit)),
             MenuItem::separator(),
+            tool(Action::SelectDrawings, Box::new(commands::SelectDrawings)),
+            MenuItem::separator(),
             tool(Action::Draw, Box::new(commands::Draw)),
             tool(Action::TextBox, Box::new(commands::TextBox)),
             tool(
@@ -1238,7 +1240,7 @@ mod tests {
         ));
 
         let zooming = Focus {
-            zoom_area: true,
+            area: Some(Action::ZoomToArea),
             ..base
         };
         assert!(!checked_in_view(

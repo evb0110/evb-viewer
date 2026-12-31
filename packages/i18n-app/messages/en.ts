@@ -589,6 +589,8 @@ export default {
         page: 'Page',
         annotations: 'Annotations',
         select: 'Select Annotations',
+        selectDrawings: 'Select Drawings',
+        selectDrawingsHint: 'Drag across the drawings to select them. Esc cancels.',
         searchAnnotations: 'Search annotations, text, author, page...',
         copyAll: 'Copy all annotations',
         copyShown: plural({

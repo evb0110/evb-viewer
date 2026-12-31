@@ -79,7 +79,7 @@ impl Viewer {
         let doc = self.document.as_ref()?;
         let text = &doc.text;
         if self.capture.active()
-            || self.area_armed
+            || self.area.is_some()
             || self.drag.is_some()
             || self.tool_in_hand(cx).is_some()
             || text.dragging()

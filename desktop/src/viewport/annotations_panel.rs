@@ -266,6 +266,16 @@ impl Viewer {
         let icon_size = px(tokens::SPACE_14XL * scale);
         let button_radius = px(tokens::CONTROL_RADIUS * scale);
 
+        let cell = |id, icon, label: String| {
+            ui::IconButton::new(id, icon, label)
+                .width(px(cell_width))
+                .height(button_height)
+                .icon_size(icon_size)
+                .radius(button_radius)
+        };
+        let stop_tip =
+            |label: &str| format!("{label}\n{}", labels.text("annotations.pressAgainToStop"));
+
         let mut rows = Vec::new();
         for chunk in PANEL_TOOLS.chunks(cols) {
             let mut row = div().flex().items_center().gap(px(grid_gap)).w_full();
@@ -273,17 +283,13 @@ impl Viewer {
                 let is_active = if let Some(tool) = tool {
                     current_tool == Some(tool)
                 } else {
-                    current_tool.is_none() && !self.hand && !self.area_armed
+                    current_tool.is_none() && !self.hand && self.area.is_none()
                 };
                 let disabled = tool.is_some() && !can_annotate;
                 let label = labels.text(label_key).to_owned();
-                let stop_tip = format!("{label}\n{}", labels.text("annotations.pressAgainToStop"));
+                let stop_tip = stop_tip(&label);
                 let entity = cx.entity();
-                let btn = ui::IconButton::new(id, icon, label)
-                    .width(px(cell_width))
-                    .height(button_height)
-                    .icon_size(icon_size)
-                    .radius(button_radius)
+                let btn = cell(id, icon, label)
                     .pressed(is_active)
                     .disabled(disabled)
                     .when(tool.is_some() && is_active, |btn| {
@@ -323,6 +329,34 @@ impl Viewer {
             }
             rows.push(row);
         }
+        // Under the tools, so that none of them moves: select drawings, and delete what is selected.
+        let selecting = self.area == Some(Action::SelectDrawings);
+        let nothing = self.editor.selected.is_empty();
+        let group = [
+            ("annotation-select-drawings", Action::SelectDrawings, false),
+            (
+                "annotation-delete-selected",
+                Action::DeleteAnnotation,
+                nothing,
+            ),
+        ]
+        .map(|(id, action, idle)| {
+            let (_, label_key, icon) = action.descriptor();
+            let label = labels.text(label_key).to_owned();
+            let stop_tip = stop_tip(&label);
+            cell(id, icon, label)
+                .disabled(!can_annotate || idle)
+                .when(action == Action::SelectDrawings, |btn| {
+                    btn.pressed(selecting)
+                        .when(selecting, |btn| btn.tooltip_text(stop_tip))
+                })
+                .on_click(cx.listener(move |viewer, _, window, cx| {
+                    viewer.run_action(action, Origin::Toolbar, window, cx);
+                    let target = viewer.focus_handle(cx);
+                    window.focus(&target, cx);
+                }))
+        });
+        rows.push(div().flex().gap(px(grid_gap)).children(group));
 
         let tool_grid = div()
             .id("annotation-tool-grid")

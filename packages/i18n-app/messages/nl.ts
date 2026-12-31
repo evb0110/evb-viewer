@@ -1245,6 +1245,8 @@ export default {
         page: 'Pagina',
         annotations: 'Annotaties',
         select: 'Annotaties selecteren',
+        selectDrawings: 'Tekeningen selecteren',
+        selectDrawingsHint: 'Sleep over de tekeningen om ze te selecteren. Esc annuleert.',
         searchAnnotations: 'Zoek annotaties, tekst, auteur, pagina...',
         copyAll: 'Alle annotaties kopiëren',
         copyShown: plural({

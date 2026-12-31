@@ -226,7 +226,7 @@ impl Viewer {
             facing: self.view_mode != crate::layout::ViewMode::Single,
             has_previous_page: previous.is_some(),
             has_next_page: next.is_some(),
-            zoom_area: self.area_armed,
+            area: self.area,
             assistant_enabled: crate::assistant::runtime::enabled(cx),
             assistant_open: crate::assistant::panel::is_open(&self.tab.id, self, cx),
             pen_tablet_mode: cx.global::<Settings>().active.pen_tablet_mode,

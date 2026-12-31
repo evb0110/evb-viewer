@@ -631,6 +631,8 @@ fn check_detail_bars(view: &Entity<Viewer>, cx: &mut VisualTestContext, failures
                             "icon-button:annotation-tool-circle",
                             "icon-button:annotation-tool-line",
                             "icon-button:annotation-tool-arrow",
+                            "icon-button:annotation-select-drawings",
+                            "icon-button:annotation-delete-selected",
                         ],
                         &case,
                         failures,
