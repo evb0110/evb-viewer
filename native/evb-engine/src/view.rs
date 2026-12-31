@@ -786,17 +786,49 @@ enum Incoming {
 }
 
 /// Serves requests from `input` until `close` or end of input.
-pub fn serve(input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
-    serve_with_idle_hook(input, output, || {})
+pub fn serve(input: impl BufRead + Send, output: impl Write + Send) -> io::Result<()> {
+    // No queued payloads. The writer has one reply while the renderer
+    // computes the next. Open remains a barrier until its reply is flushed.
+    thread::scope(|scope| {
+        let (send, replies) =
+            mpsc::sync_channel::<(Reply, Vec<u8>, Option<mpsc::SyncSender<()>>)>(0);
+        let writer = scope.spawn(move || -> io::Result<()> {
+            let mut output = io::BufWriter::with_capacity(1 << 16, output);
+            for (reply, payload, ack) in replies {
+                write_reply(&mut output, reply, &payload)?;
+                drop(ack);
+            }
+            Ok(())
+        });
+        let result = serve_replies(
+            input,
+            || {},
+            move |reply, payload, ack| {
+                send.send((reply, payload, ack))
+                    .map_err(|_| io::ErrorKind::BrokenPipe.into())
+            },
+        );
+        writer.join().unwrap().and(result)
+    })
 }
 
 #[doc(hidden)]
 pub fn serve_with_idle_hook(
     input: impl BufRead + Send,
     output: impl Write,
-    mut on_idle_release: impl FnMut(),
+    on_idle_release: impl FnMut(),
 ) -> io::Result<()> {
     let mut output = io::BufWriter::with_capacity(1 << 16, output);
+    serve_replies(input, on_idle_release, |reply, payload, _ack| {
+        write_reply(&mut output, reply, &payload)
+    })
+}
+
+fn serve_replies(
+    input: impl BufRead + Send,
+    mut on_idle_release: impl FnMut(),
+    mut send: impl FnMut(Reply, Vec<u8>, Option<mpsc::SyncSender<()>>) -> io::Result<()>,
+) -> io::Result<()> {
     let mut view = View::default();
     let cancelled_before = view.cancelled_before.clone();
     let (tx, rx) = mpsc::channel::<Incoming>();
@@ -868,7 +900,7 @@ pub fn serve_with_idle_hook(
                 Incoming::FontsListed => {
                     release_prepared_tile_pages();
                     view.awaiting_fonts.borrow_mut().clear();
-                    write_reply(&mut output, Reply::FontsReady, &[])?;
+                    send(Reply::FontsReady, Vec::new(), None)?;
                     continue;
                 }
                 Incoming::Request(request, ack) => (request, ack),
@@ -920,8 +952,7 @@ pub fn serve_with_idle_hook(
                     Vec::new(),
                 ),
             };
-            write_reply(&mut output, reply, &payload)?;
-            drop(open_ack);
+            send(reply, payload, open_ack)?;
             if !view.awaiting_fonts.borrow().is_empty() {
                 fonts_listed.take().into_iter().for_each(system_fonts::list);
             }

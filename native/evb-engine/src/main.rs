@@ -56,7 +56,7 @@ fn main() -> io::Result<ExitCode> {
             let _ = rayon::ThreadPoolBuilder::new()
                 .num_threads(evb_engine::view::cores())
                 .build_global();
-            evb_engine::view::serve(io::BufReader::new(io::stdin()), io::stdout().lock())?;
+            evb_engine::view::serve(io::BufReader::new(io::stdin()), io::stdout())?;
             Ok(ExitCode::SUCCESS)
         }
         _ => {
