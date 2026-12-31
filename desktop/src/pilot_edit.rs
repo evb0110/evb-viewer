@@ -4612,6 +4612,9 @@ fn publish(
         Ok(base) => base,
         Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
     };
+    // The reader named this file, and it is not the document's own.
+    let is_other = !matches!(save_as_expected, Expected::Fresh(_))
+        && save_as.is_some_and(|path| !document.is_destination(path));
     // Before the engine writes, which can take long: what the reader approved is the file as it is now.
     let save_as_expected = match save_as {
         Some(target) => match document.approve(target, save_as_expected) {
@@ -4824,23 +4827,23 @@ fn publish(
                 slot.disproved.store(true, Ordering::Relaxed);
             }
             let kept_path = kept_original.as_ref().map(|kept| kept.kept.clone());
+            let is_name_taken =
+                is_other && kept_path.is_none() && save_as.is_some_and(Path::exists);
             if let Some(kept) = kept_original {
                 kept_originals.push(kept);
             }
-            (
-                unsaved(bindings),
-                Err(Error::new(
-                    "conflict",
-                    match kept_path {
-                        Some(kept) => format!(
-                            "The file changed in another program; its version was kept as {}. Use Save As.",
-                            kept.file_name().unwrap_or_default().to_string_lossy()
-                        ),
-                        None => "The file changed in another program. Use Save As.".to_owned(),
-                    },
-                )),
-                kept_originals,
-            )
+            let mut error = Error::new(
+                "conflict",
+                match kept_path {
+                    Some(kept) => format!(
+                        "The file changed in another program; its version was kept as {}. Use Save As.",
+                        kept.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    None => "The file changed in another program. Use Save As.".to_owned(),
+                },
+            );
+            error.user_reason = is_name_taken.then_some(engine::UserReason::OutputNameTaken);
+            (unsaved(bindings), Err(error), kept_originals)
         }
         Ok(SaveResult::Stale { .. }) => (
             unsaved(bindings),
