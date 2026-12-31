@@ -6,14 +6,15 @@
 //! that lands at least three rows from the previous resting place (any new point after
 //! an explicit jump) pushes that place onto Back and clears Forward: a new
 //! navigation branches. A two-page view counts its spreads.
-use crate::layout::ViewMode;
+use crate::{layout::ViewMode, store::witness};
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 pub const MAX_ENTRIES: usize = 200;
 pub const SETTLE: Duration = Duration::from_millis(1000);
 const FAR_ROWS: usize = 3;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Distance {
     Far,
     Any,
@@ -21,7 +22,7 @@ pub enum Distance {
 
 /// History stores a physical document point, independent of page and view turns.
 /// The selected leaf can differ from the sheet under the reading edge.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Position {
     pub page: usize,
     pub sheet: usize,
@@ -30,10 +31,17 @@ pub struct Position {
     pub inside: [bool; 2],
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// The version of the file and the revision in the store whose pages the places name.
+pub type Pages = (String, u64);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct History {
-    /// The document this history belongs to (`sessionKey`).
+    /// The document this history belongs to (`sessionKey`), for this process only.
+    #[serde(skip)]
     key: Option<u64>,
+    /// Only in a checkpoint, and until the next start has compared it (`adopt`).
+    pages: Option<Pages>,
     back: Vec<(Position, Distance)>,
     forward: Vec<(Position, Distance)>,
     rest: Option<Position>,
@@ -128,10 +136,46 @@ impl History {
     pub fn new(key: Option<u64>) -> Self {
         Self {
             key,
+            pages: None,
             back: Vec::new(),
             forward: Vec::new(),
             rest: None,
             min_distance: Distance::Far,
+        }
+    }
+
+    /// What a checkpoint keeps of it. One that waits for its document since the last start stays as it is.
+    pub fn stored(&self, pages: Option<Pages>) -> Option<Self> {
+        let pages = self.key.map_or_else(|| self.pages.clone(), |_| pages);
+        let nothing = self.back.is_empty() && self.forward.is_empty();
+        (pages.is_some() && !(nothing && self.min_distance == Distance::Far)).then(|| Self {
+            key: None,
+            pages,
+            ..self.clone()
+        })
+    }
+
+    /// As a checkpoint gave it back.
+    pub fn restored(mut self) -> Option<Self> {
+        for stack in [&mut self.back, &mut self.forward] {
+            stack.drain(..stack.len().saturating_sub(MAX_ENTRIES));
+        }
+        let stacks = self.back.iter().chain(&self.forward);
+        let mut places = stacks.map(|(place, _)| place).chain(&self.rest);
+        places
+            .all(|place| place.page > 0 && place.sheet > 0)
+            .then_some(self)
+    }
+
+    /// A restored history joins the document `key`, or goes when that one's pages are not those it names.
+    pub fn adopt(&mut self, key: u64, now: Option<Pages>) {
+        let Some((version, revision)) = self.pages.take() else {
+            return;
+        };
+        if now.is_some_and(|now| now.1 == revision && witness::same(Some(&now.0), Some(&version))) {
+            self.key = Some(key);
+        } else {
+            *self = Self::default();
         }
     }
 

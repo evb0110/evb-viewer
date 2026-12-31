@@ -319,7 +319,9 @@ impl ViewState {
             right_to_left: tab.right_to_left,
             hide_margins: tab.hide_margins,
             anchor: tab.anchor,
-            history: History::default(),
+            history: (tab.navigation.clone())
+                .and_then(History::restored)
+                .unwrap_or_default(),
             panels: tab.panels.unwrap_or_default(),
             query: Default::default(),
             search: None,
@@ -1699,6 +1701,13 @@ impl Viewer {
         {
             state.picture = true;
         }
+        let shared = self.shared().map(|shared| shared.read(cx));
+        let history = (self.tab.cold.as_ref()).map_or(&self.tab.history, |cold| &cold.view.history);
+        state.navigation = history.stored(
+            shared
+                .filter(|shared| !self.shows_older_pages(shared))
+                .and_then(SharedDocument::pages_version),
+        );
         state.holders = self.tab.holders;
         state.lost_directory = self
             .tab
@@ -1944,6 +1953,9 @@ impl Viewer {
                 document.lease = lease;
             }
             document.project(edits);
+        }
+        if let Some(shared) = self.tab.shared.as_ref().map(|shared| shared.read(cx)) {
+            self.tab.history.adopt(shared.key, shared.pages_version());
         }
         self.hide_edited_label();
         // ED-34 (C9): a whiteboard opens with the draw tool armed.
@@ -2474,6 +2486,12 @@ impl Viewer {
         crate::assistant::runtime::schedule_retire_documents(cx);
     }
 
+    /// The version is the document's own, and this view still shows its pages in an older order.
+    fn shows_older_pages(&self, shared: &SharedDocument) -> bool {
+        shared.generation != self.tab.generation
+            && !matches!(shared.moves_since(self.tab.generation), Ok(None))
+    }
+
     pub(super) fn remember(&self, cx: &gpui::App) {
         let Some(document) = &self.document else {
             return;
@@ -2483,11 +2501,7 @@ impl Viewer {
         }
         let opened = || Some(document.grant.fact());
         let shared = self.shared().map(|shared| shared.read(cx));
-        // The version is the document's own, and this view still shows its pages in an older order.
-        if shared.is_some_and(|shared| {
-            shared.generation != self.tab.generation
-                && !matches!(shared.moves_since(self.tab.generation), Ok(None))
-        }) {
+        if shared.is_some_and(|shared| self.shows_older_pages(shared)) {
             return;
         }
         let (path, version) = match shared {
