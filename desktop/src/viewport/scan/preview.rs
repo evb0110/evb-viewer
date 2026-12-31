@@ -644,14 +644,10 @@ impl Viewer {
                 .iter()
                 .find(|p| p.number == self.scan.page as usize)
         {
-            window.with_content_mask(
-                Some(gpui::ContentMask {
-                    bounds: page.bounds,
-                }),
-                |window| {
-                    paint_sheet(&frame.images, window);
-                },
-            );
+            let mask = gpui::ContentMask {
+                bounds: page.bounds,
+            };
+            window.with_content_mask(Some(mask), |window| paint_sheet(&frame.images, window));
         }
     }
 
@@ -1136,7 +1132,7 @@ impl Viewer {
     pub(super) fn scan_preview(
         &self,
         theme: &Theme,
-        window: &gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entity = cx.entity();
@@ -1161,28 +1157,25 @@ impl Viewer {
             && let Some(shared) = self.shared()
         {
             let review = &shared.read(cx).scan;
-            if !self.scan_result_available() {
-                if review.loading() || review.detecting.as_ref().is_some_and(|d| !d.stop.stopped())
-                {
-                    status = Some("scanCleanup.preview.loading");
-                } else if let Some(p) = &review.preparation {
-                    status = Some(if p.stop.stopped() {
-                        "scanCleanup.preview.unavailable"
-                    } else {
-                        "scanCleanup.preview.loading"
-                    });
-                }
-            } else if !showing_original
-                && shown.is_some_and(|s| !s.outputs.is_empty())
+            let pending = if self.scan_result_available()
                 && let (Some(doc), Some(result)) = (&self.document, &self.scan.result)
-                && !doc.tiles.all_ready(
-                    self.scan
-                        .demand
-                        .iter()
-                        .filter(|key| key.document == result.id),
-                )
             {
-                status = Some("scanCleanup.preview.loading");
+                let tiles = self.scan.demand.iter().filter(|k| k.document == result.id);
+                shown.is_some_and(|s| !s.outputs.is_empty()) && !doc.tiles.all_ready(tiles)
+            } else if review.loading()
+                || review.detecting.as_ref().is_some_and(|d| !d.stop.stopped())
+            {
+                true
+            } else if let Some(p) = &review.preparation {
+                let failed = p.stop.stopped();
+                status = failed.then_some("scanCleanup.preview.unavailable");
+                !failed
+            } else {
+                false
+            };
+            if pending {
+                let key = "scanCleanup.preview.loading";
+                status = crate::ui::motion::phase(("scan-preview", page), key, key, window, cx);
             }
         }
         let can_pan = self.scan.zoom > PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON;
