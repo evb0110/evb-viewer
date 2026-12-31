@@ -132,6 +132,26 @@ fn structured_table_keeps_physical_columns_and_cell_directions() {
 }
 
 #[test]
+fn html_keeps_each_cell_in_its_column_and_escapes_the_page() {
+    let html = html(&page(&serde_json::json!({
+        "text":"", "directions":[[0,1,0,true]], "layout":{"regions":[{"direction":"ltr","kind":"table","columns":[],
+        "table":{"rows":2,"cols":3,"cells":[
+            {"row":0,"col":0,"rowSpan":2,"paragraphs":["Bob's <b>"]},
+            {"row":0,"col":2,"paragraphs":["12"]},
+            {"row":1,"col":1,"colSpan":2,"paragraphs":["שמאל"]}]}}]}
+    })));
+    assert!(
+        html.ends_with(concat!(
+            "<table border=\"1\" cellspacing=\"0\" dir=\"ltr\">",
+            "<tr><td colspan=\"1\" rowspan=\"2\"><p dir=\"ltr\">Bob's &lt;b&gt;</p></td><td></td>",
+            "<td colspan=\"1\" rowspan=\"1\"><p dir=\"rtl\">12</p></td></tr>",
+            "<tr><td colspan=\"2\" rowspan=\"1\"><p dir=\"rtl\">שמאל</p></td></tr></table>",
+        )),
+        "{html}"
+    );
+}
+
+#[test]
 fn a_suppressed_divider_breaks_the_paragraph_continuation() {
     let region = |number, text, kind| {
         page(&serde_json::json!({

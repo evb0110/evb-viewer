@@ -77,6 +77,11 @@ the picture when the owner offers both, as spreadsheets do. Run
 `xvfb-run -a cargo test --locked -p gpui_platform_linux -p evb-desktop --lib -- --ignored text_copied`
 from `desktop/` on Linux.
 
+**HTML beside the text (EVB Viewer).** GPUI has no HTML clipboard entry. The Linux, macOS and Windows
+layers therefore give the `metadata` of a `ClipboardString` to every other program as the HTML form
+of its text: `text/html` in `src/linux/x11/clipboard.rs` and `src/linux/wayland/clipboard.rs`.
+Never put private data in it.
+
 **X11 window state and empty preedit (EVB Viewer).** `src/linux/x11/window.rs` keeps a minimized
 window maximized ([GPUI #532](https://github.com/zed-industries/gpui/pull/532)) and ignores an empty
 preedit without a composition ([#944](https://github.com/zed-industries/gpui/pull/944)). Run the

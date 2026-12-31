@@ -78,7 +78,7 @@ x11rb::atom_manager! {
         TEXT,
         TEXT_MIME_UNKNOWN: b"text/plain",
 
-        // HTML: b"text/html",
+        HTML: b"text/html",
         // URI_LIST: b"text/uri-list",
 
         PNG__MIME: ImageFormat::mime_type(ImageFormat::Png ).as_bytes(),
@@ -1085,13 +1085,18 @@ impl Clipboard {
     pub(crate) fn set_text(
         &self,
         message: Cow<'_, str>,
+        html: Option<&String>,
         selection: ClipboardKind,
         wait: WaitConfig,
     ) -> Result<()> {
-        let data = vec![ClipboardData {
+        let mut data = vec![ClipboardData {
             bytes: message.into_owned().into_bytes(),
             format: self.inner.atoms.UTF8_STRING,
         }];
+        data.extend(html.map(|html| ClipboardData {
+            bytes: html.clone().into_bytes(),
+            format: self.inner.atoms.HTML,
+        }));
         self.inner.write(data, selection, wait)
     }
 
@@ -1458,6 +1463,7 @@ mod tests {
             clipboard
                 .set_text(
                     Cow::Borrowed(&text),
+                    None,
                     ClipboardKind::Secondary,
                     WaitConfig::None,
                 )

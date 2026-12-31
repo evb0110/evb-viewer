@@ -32,6 +32,10 @@ text callers still read `item.text()`. Copied files (`NSFilenamesPboardType`) re
 for `Wanted::Picture` and never expose Finder's TIFF file icon as an image.
 `pasteboard::tests` covers all cases.
 
+**HTML beside the text (EVB Viewer).** `Pasteboard::write` offers the `metadata` of a
+`ClipboardString` to every program as HTML, in place of GPUI's two private types, which are no
+longer read back. Never put private data in it.
+
 **Input method text.** `attributedSubstringForProposedRange:` returns an autoreleased string
 ([GPUI #959](https://github.com/zed-industries/gpui/pull/959)). GPUI 0.3.0 leaked each one.
 It also wrote the adjusted range through `actualRange`, which AppKit may pass as NULL.

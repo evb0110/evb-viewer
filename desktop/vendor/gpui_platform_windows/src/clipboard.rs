@@ -18,17 +18,15 @@ use windows::Win32::{
 };
 use windows::core::{Owned, PCWSTR};
 
-use crate::clipboard_data::{convert_dib_to_bmp, paste_formats, retried};
+use crate::clipboard_data::{convert_dib_to_bmp, html_format, paste_formats, retried};
 use gpui::{
     ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat, hash,
 };
 
 const DRAGDROP_GET_FILES_COUNT: u32 = 0xFFFFFFFF;
 
-static CLIPBOARD_HASH_FORMAT: LazyLock<u32> =
-    LazyLock::new(|| register_clipboard_format(windows::core::w!("GPUI internal text hash")));
-static CLIPBOARD_METADATA_FORMAT: LazyLock<u32> =
-    LazyLock::new(|| register_clipboard_format(windows::core::w!("GPUI internal metadata")));
+static CLIPBOARD_HTML_FORMAT: LazyLock<u32> =
+    LazyLock::new(|| register_clipboard_format(windows::core::w!("HTML Format")));
 static CLIPBOARD_SVG_FORMAT: LazyLock<u32> =
     LazyLock::new(|| register_clipboard_format(windows::core::w!("image/svg+xml")));
 static CLIPBOARD_GIF_FORMAT: LazyLock<u32> =
@@ -192,12 +190,9 @@ fn write_string(item: &ClipboardString) -> Result<()> {
         .collect_vec();
     set_clipboard_bytes(&wide, CF_UNICODETEXT.0 as u32)?;
 
-    if let Some(metadata) = item.metadata.as_ref() {
-        let hash_bytes = ClipboardString::text_hash(&text).to_ne_bytes();
-        set_clipboard_bytes(&hash_bytes, *CLIPBOARD_HASH_FORMAT)?;
-
-        let wide: Vec<u16> = metadata.encode_utf16().chain(Some(0)).collect_vec();
-        set_clipboard_bytes(&wide, *CLIPBOARD_METADATA_FORMAT)?;
+    // EVB Viewer: a string's metadata is its HTML form.
+    if let Some(html) = item.metadata.as_ref() {
+        set_clipboard_bytes(html_format(html).as_bytes(), *CLIPBOARD_HTML_FORMAT)?;
     }
     Ok(())
 }
@@ -240,18 +235,7 @@ fn convert_to_png(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
 fn read_string() -> Option<ClipboardEntry> {
     // Normalize to LF so that apps the same line endings on every platform.
     let text = get_clipboard_string(CF_UNICODETEXT.0 as u32)?.replace("\r\n", "\n");
-    let metadata = read_clipboard_metadata(&text);
-    Some(ClipboardEntry::String(ClipboardString { text, metadata }))
-}
-
-fn read_clipboard_metadata(text: &str) -> Option<String> {
-    let locked = get_clipboard_data(*CLIPBOARD_HASH_FORMAT)?;
-    let hash_bytes: [u8; 8] = locked.as_bytes().get(..8)?.try_into().ok()?;
-    let hash = u64::from_ne_bytes(hash_bytes);
-    if hash != ClipboardString::text_hash(text) {
-        return None;
-    }
-    get_clipboard_string(*CLIPBOARD_METADATA_FORMAT)
+    Some(ClipboardEntry::String(ClipboardString::new(text)))
 }
 
 fn read_image(format: u32) -> Option<ClipboardEntry> {

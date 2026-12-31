@@ -32,6 +32,22 @@ pub(crate) fn retried<T, E>(
     }
 }
 
+/// The "HTML Format" of a fragment: a header whose offsets count bytes, then the document.
+pub(crate) fn html_format(fragment: &str) -> String {
+    const START: &str = "<html><body><!--StartFragment-->";
+    const END: &str = "<!--EndFragment--></body></html>";
+    let header = |html: usize, end_html: usize, start: usize, end: usize| {
+        format!(
+            "Version:0.9\r\nStartHTML:{html:010}\r\nEndHTML:{end_html:010}\r\n\
+             StartFragment:{start:010}\r\nEndFragment:{end:010}\r\n"
+        )
+    };
+    let html = header(0, 0, 0, 0).len();
+    let start = html + START.len();
+    let end = start + fragment.len();
+    header(html, end + END.len(), start, end) + START + fragment + END + "\0"
+}
+
 /// DIB is BMP without the 14-byte BITMAPFILEHEADER. Prepend one.
 pub(crate) fn convert_dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
     const INFO_HEADER: u32 = 40;
@@ -98,6 +114,20 @@ mod tests {
             Wanted::Text.read(|| paste_formats(1, |_| DIB, TEXT).next()),
             None
         );
+    }
+
+    #[test]
+    fn html_offsets_count_bytes_in_any_script() {
+        let fragment = "<p>Сад, שלום, 庭 🦀</p>";
+        let data = html_format(fragment);
+        let at = |name: &str| -> usize {
+            let digits = data.split_once(name).unwrap().1;
+            digits[..10].parse().unwrap()
+        };
+        let part = |from, to| std::str::from_utf8(&data.as_bytes()[from..to]).unwrap();
+        assert_eq!(part(at("StartFragment:"), at("EndFragment:")), fragment);
+        let html = part(at("StartHTML:"), at("EndHTML:"));
+        assert!(html.starts_with("<html>") && html.ends_with("</html>"));
     }
 
     /// A 1 x 1 picture with 32 bits and colour masks behind a header of `header_size` bytes.

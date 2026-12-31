@@ -36,7 +36,9 @@ appearance observers. Upstream calls them only when the system goes from light t
 **Clipboard.** `src/clipboard.rs` tries ten times within 50 ms to open a clipboard that another
 program holds. `src/clipboard_data.rs` finds the pixels of a picture whose header holds its own
 colour masks, 12 bytes earlier than before, and refuses a header that points past the data. The
-viewer's own tests include that file.
+viewer's own tests include that file. The `metadata` of a `ClipboardString` is given to every
+program as "HTML Format", in place of GPUI's two private formats, which are no longer read back.
+Never put private data in it.
 
 **Show in Explorer.** `src/platform.rs` opens the folder when Explorer answers "file not found" for
 a file that exists. GPUI compared that answer with the wrong number.

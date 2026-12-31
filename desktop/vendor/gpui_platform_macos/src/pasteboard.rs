@@ -12,8 +12,8 @@ use objc2::{
 )]
 use objc2_app_kit::NSFilenamesPboardType;
 use objc2_app_kit::{
-    NSPasteboard, NSPasteboardNameFind, NSPasteboardTypePNG, NSPasteboardTypeString,
-    NSPasteboardTypeTIFF,
+    NSPasteboard, NSPasteboardNameFind, NSPasteboardTypeHTML, NSPasteboardTypePNG,
+    NSPasteboardTypeString, NSPasteboardTypeTIFF,
 };
 use objc2_foundation::{NSArray, NSData, NSString};
 use smallvec::SmallVec;
@@ -41,8 +41,6 @@ const IMAGE_FORMATS: [ImageFormat; 9] = [
 
 pub struct Pasteboard {
     inner: Retained<NSPasteboard>,
-    text_hash_type: Retained<NSString>,
-    metadata_type: Retained<NSString>,
 }
 
 impl Pasteboard {
@@ -67,11 +65,7 @@ impl Pasteboard {
     fn new(inner: Retained<NSPasteboard>) -> Self {
         // These constructors return autoreleased objects, but a Pasteboard can
         // outlive the autorelease pool in which it was created.
-        Self {
-            inner,
-            text_hash_type: NSString::from_str("zed-text-hash"),
-            metadata_type: NSString::from_str("zed-metadata"),
-        }
+        Self { inner }
     }
 
     pub fn read(&self) -> Option<ClipboardItem> {
@@ -159,21 +153,7 @@ impl Pasteboard {
         let text_bytes = self.data_for_type(&string_type)?;
 
         let text = String::from_utf8_lossy(&text_bytes).to_string();
-        let metadata = self
-            .data_for_type(&self.text_hash_type)
-            .and_then(|hash_bytes| {
-                let hash_bytes = hash_bytes.as_slice().try_into().ok()?;
-                let hash = u64::from_be_bytes(hash_bytes);
-                let metadata = self.data_for_type(&self.metadata_type)?;
-
-                if hash == ClipboardString::text_hash(&text) {
-                    String::from_utf8(metadata).ok()
-                } else {
-                    None
-                }
-            });
-
-        Some(ClipboardEntry::String(ClipboardString { text, metadata }))
+        Some(ClipboardEntry::String(ClipboardString::new(text)))
     }
 
     fn data_for_type(&self, kind: &NSString) -> Option<Vec<u8>> {
@@ -231,15 +211,11 @@ impl Pasteboard {
             self.inner
                 .setData_forType(Some(&text_bytes), NSPasteboardTypeString);
 
-            if let Some(metadata) = string.metadata.as_ref() {
-                let hash_bytes = ClipboardString::text_hash(&string.text).to_be_bytes();
-                let hash_bytes = NSData::with_bytes(&hash_bytes);
+            // EVB Viewer: a string's metadata is its HTML form.
+            if let Some(html) = string.metadata.as_ref() {
+                let html_bytes = NSData::with_bytes(html.as_bytes());
                 self.inner
-                    .setData_forType(Some(&hash_bytes), &self.text_hash_type);
-
-                let metadata_bytes = NSData::with_bytes(metadata.as_bytes());
-                self.inner
-                    .setData_forType(Some(&metadata_bytes), &self.metadata_type);
+                    .setData_forType(Some(&html_bytes), NSPasteboardTypeHTML);
             }
         }
     }
@@ -339,13 +315,19 @@ mod tests {
         pasteboard.write(item.clone());
         assert_eq!(pasteboard.read(), Some(item));
 
-        let item = ClipboardItem {
-            entries: vec![ClipboardEntry::String(
-                ClipboardString::new("2".to_string()).with_json_metadata(vec![3, 4]),
-            )],
-        };
-        pasteboard.write(item.clone());
-        assert_eq!(pasteboard.read(), Some(item));
+        let html = "<p>2 \u{5d0}</p>".to_string();
+        pasteboard.write(ClipboardItem::new_string_with_metadata(
+            "2".into(),
+            html.clone(),
+        ));
+        assert_eq!(
+            unsafe { pasteboard.data_for_type(NSPasteboardTypeHTML) },
+            Some(html.into_bytes())
+        );
+        assert_eq!(
+            pasteboard.read(),
+            Some(ClipboardItem::new_string("2".into()))
+        );
 
         let text_from_other_app = "text from other app";
         unsafe {
@@ -364,23 +346,6 @@ mod tests {
             pasteboard.write(item.clone());
             assert_eq!(pasteboard.read(), Some(item));
         }
-    }
-
-    #[test]
-    fn test_custom_types_survive_creation_autorelease_pool() {
-        let pasteboard = autoreleasepool(|_| Pasteboard::unique());
-
-        assert_eq!(pasteboard.text_hash_type.to_string(), "zed-text-hash");
-        assert_eq!(pasteboard.metadata_type.to_string(), "zed-metadata");
-
-        let item = ClipboardItem {
-            entries: vec![ClipboardEntry::String(
-                ClipboardString::new("retained pasteboard".to_string())
-                    .with_json_metadata(vec![1, 2]),
-            )],
-        };
-        autoreleasepool(|_| pasteboard.write(item.clone()));
-        assert_eq!(autoreleasepool(|_| pasteboard.read()), Some(item));
     }
 
     #[test]
