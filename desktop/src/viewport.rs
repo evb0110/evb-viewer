@@ -1222,7 +1222,6 @@ type StretchedImages = Vec<(Bounds<Pixels>, Arc<RenderImage>)>;
 
 #[derive(Clone)]
 struct HeldFrame {
-    /// Document numbers are local to a viewer. A picture from another tab has none.
     document_id: Option<u64>,
     zoom: f32,
     scale_factor: f32,
@@ -3008,11 +3007,7 @@ impl Viewer {
         let retire_unwanted = hold
             .zoom_before()
             .is_some_and(|before| cancelled || before.scale_factor != self.scale_factor);
-        if let Some(doc) = self
-            .document
-            .as_mut()
-            .filter(|d| Some(d.id) == hold.frame.document_id)
-        {
+        if let Some(doc) = self.document.as_mut() {
             doc.tiles.clear_held(retire_unwanted, &mut self.ledger);
         }
         // An image only the hold still owns was evicted meanwhile and painted
@@ -4231,13 +4226,7 @@ impl Viewer {
         );
         self.origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
         if self.document.is_none() || viewport.0 <= 0.0 || viewport.1 <= 0.0 {
-            let mut frame = Frame::default();
-            if matches!(self.status, Status::Opening)
-                && let Some(hold) = &self.page_turn_hold
-            {
-                hold.show(&mut frame);
-            }
-            return frame;
+            return Frame::default();
         }
         self.sync_whiteboard_flow(cx);
         let page_before = self.page;
