@@ -92,6 +92,7 @@ pub fn page_slice<S: ByteSource>(
     session: &mut ViewerSourceSession<S>,
     page_number: u32,
     intent: Intent,
+    max_bytes: usize,
 ) -> Result<Vec<u8>> {
     let options = EvbSliceOptions {
         intent,
@@ -108,7 +109,7 @@ pub fn page_slice<S: ByteSource>(
         session.len,
         &mut session.indexes,
         page_number,
-        MAX_SLICE_BYTES,
+        max_bytes,
         0,
         &hooks,
     )
@@ -640,7 +641,8 @@ mod page_slice_tests {
         let mut session =
             ViewerSourceSession::persistent(pdf.as_slice(), pdf.len() as u64).unwrap();
 
-        let print_slice = page_slice(&mut session, 1, Intent::Print).unwrap();
+        let print_slice =
+            page_slice(&mut session, 1, Intent::Print, super::MAX_SLICE_BYTES).unwrap();
         let print_colors = slice_flattened_xobject_colors(&print_slice);
         assert_eq!(print_colors.len(), 2);
         assert!(print_colors.iter().any(|s| s.contains("0.88 0.08 0.08 rg")));
@@ -650,7 +652,8 @@ mod page_slice_tests {
             vec!["DefaultOffLayer", "ScreenOnlyLayer"]
         );
 
-        let display_slice = page_slice(&mut session, 1, Intent::Display).unwrap();
+        let display_slice =
+            page_slice(&mut session, 1, Intent::Display, super::MAX_SLICE_BYTES).unwrap();
         let display_colors = slice_flattened_xobject_colors(&display_slice);
         assert_eq!(display_colors.len(), 2);
         assert!(display_colors
@@ -664,7 +667,7 @@ mod page_slice_tests {
             vec!["DefaultOffLayer", "PrintOnlyLayer"]
         );
 
-        let none_slice = page_slice(&mut session, 1, Intent::None).unwrap();
+        let none_slice = page_slice(&mut session, 1, Intent::None, super::MAX_SLICE_BYTES).unwrap();
         assert!(slice_flattened_xobject_colors(&none_slice).is_empty());
     }
 }

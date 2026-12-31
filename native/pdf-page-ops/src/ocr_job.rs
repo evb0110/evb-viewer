@@ -139,6 +139,7 @@ pub enum PreparedOcrPageRaster {
     /// Self-contained single-page display slice ready for `evb-pdf-tile`.
     #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
     TileSlice {
+        picture_bytes: usize,
         slice: Vec<u8>,
         width: usize,
         height: usize,
@@ -165,13 +166,16 @@ impl PreparedOcrPageRaster {
             } => Ok((width, height, data)),
             #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
             Self::TileSlice {
+                picture_bytes,
                 slice,
                 width,
                 height,
                 matrix,
             } => {
-                let mut page =
-                    SinglePageSlice::open_with_image_budget(slice, ImageBudget::for_job())?;
+                let mut page = SinglePageSlice::open_with_image_budget(
+                    slice,
+                    ImageBudget::for_job(picture_bytes),
+                )?;
                 let total_bytes = width
                     .checked_mul(height)
                     .and_then(|px| px.checked_mul(3))
@@ -634,10 +638,12 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
         // General PDF fallback: display-intent single-page slice rendered by `evb-pdf-tile`.
         #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
         {
+            let picture_bytes = self.host.picture_bytes();
             let slice = crate::page_slice(
                 &mut self.viewer,
                 page_number,
                 evb_pdf_reader::pdf_source::viewer::appearances::Intent::Display,
+                ImageBudget::for_job(picture_bytes).slice_bytes(),
             )?;
             self.viewer.finish_request();
             let [x1, y1, x2, y2] = page.view;
@@ -648,6 +654,7 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
                 _ => [scale, 0.0, 0.0, -scale, -x1 * scale, y2 * scale],
             };
             Ok(PreparedOcrPageRaster::TileSlice {
+                picture_bytes,
                 slice,
                 width: w as usize,
                 height: h as usize,

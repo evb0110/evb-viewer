@@ -26,7 +26,7 @@ pub(super) fn image_budget(
     let bytes = memory_mb.clamp(1024, 8192) * ((1 << 20) / 8);
     // One picture may hold a quarter of physical RAM. Streaming 80M
     // four-component samples has always been allowed, even on small hosts.
-    let picture = total_mb.unwrap_or(0).min(12288) * (1 << 18);
+    let picture = evb_native_support::job::picture_bytes(total_mb.or(Some(memory_mb)));
     evb_pdf_tile::ImageBudget::new(bytes, cancelled)
         .with_scan_bytes(picture.max(320 << 20))
         .with_picture_bytes(picture)
@@ -47,8 +47,6 @@ pub(super) fn image_cache_bytes(memory_mb: usize) -> usize {
 
 struct Stage<'a> {
     host: &'a Context<'a>,
-    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-    memory_mb: Option<usize>,
     writer: RefCell<Option<Box<dyn Write + 'a>>>,
     position: Cell<u64>,
     appended: Cell<bool>,
@@ -79,7 +77,7 @@ impl FileRequestIo for &Stage<'_> {
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     fn tile_image_budget(&self) -> evb_pdf_tile::ImageBudget {
         let cancelled = self.host.control.cancelled.clone();
-        image_budget(self.memory_mb, None, move || {
+        image_budget(self.host.memory_mb, self.host.total_mb, move || {
             cancelled.load(std::sync::atomic::Ordering::Relaxed)
         })
     }
@@ -133,8 +131,6 @@ pub(super) fn execute(
 ) -> Result<PdfReport> {
     let stage = Stage {
         host,
-        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-        memory_mb: request.memory_mb,
         writer: RefCell::new(None),
         position: Cell::new(0),
         appended: Cell::new(false),

@@ -163,6 +163,7 @@ fn resolution(detected: Option<u64>, longest: f64) -> u32 {
 }
 
 struct Page {
+    picture_bytes: usize,
     view: PdfRect,
     unit: f64,
     rotation: i64,
@@ -239,7 +240,8 @@ impl Page {
         if cancelled() {
             return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
         }
-        let mut pdf = SinglePageSlice::open_with_image_budget(slice, ImageBudget::for_job())?;
+        let budget = ImageBudget::for_job(self.picture_bytes);
+        let mut pdf = SinglePageSlice::open_with_image_budget(slice, budget)?;
         let s = self.unit * dpi as f64 / 72.;
         let PdfRect { x1, x2, y1, y2 } = self.view;
         let transform = match self.rotation {
@@ -426,6 +428,8 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
     let cancel = host.cancel_flag();
     let cancel_ref = cancel.as_deref();
     let mut page_sizes = print.then(|| Vec::with_capacity(pages.len()));
+    let picture_bytes = host.picture_bytes();
+    let max_slice = ImageBudget::for_job(picture_bytes).slice_bytes();
     for &page in &pages {
         if cancel_ref.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
@@ -435,6 +439,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         let unit = resolve_page_user_unit(&source, id)?;
         let rotation = resolve_page_rotation(&source, id)?;
         let info = Page {
+            picture_bytes,
             view,
             unit,
             rotation,
@@ -563,7 +568,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         &pages,
         host.workers(),
         |page| {
-            let slice = page_slice(&mut session, page, intent)?;
+            let slice = page_slice(&mut session, page, intent, max_slice)?;
             let pictures = page_picture_bytes(&mut session, page).ok().flatten();
             session.finish_request();
             let weight = geometry[&page]
@@ -609,6 +614,7 @@ fn recorded_resolution() {
         );
         assert_eq!(dpi, sample["dpi"].as_u64().unwrap() as u32);
         let size = Page {
+            picture_bytes: 512 << 20,
             view: PdfRect {
                 x1: 0.,
                 y1: 0.,
@@ -819,6 +825,7 @@ mod print_tests {
             ViewerSourceSession::persistent(pdf.as_slice(), pdf.len() as u64).unwrap();
         let options = serde_json::from_value(json!({ "source": "pdf", "format": "png" })).unwrap();
         let paper = Page {
+            picture_bytes: 512 << 20,
             view: PdfRect {
                 x1: 0.,
                 y1: 0.,
@@ -1744,8 +1751,15 @@ mod print_tests {
         );
         let mut session =
             ViewerSourceSession::persistent(pdf.as_slice(), pdf.len() as u64).unwrap();
-        let slice = super::page_slice(&mut session, 1, super::Intent::Print).unwrap();
+        let slice = super::page_slice(
+            &mut session,
+            1,
+            super::Intent::Print,
+            evb_pdf_tile::MAX_PDF_BYTES,
+        )
+        .unwrap();
         let page = Page {
+            picture_bytes: 512 << 20,
             view: PdfRect {
                 x1: 0.0,
                 y1: 0.0,

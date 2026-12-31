@@ -9504,6 +9504,12 @@ impl<'a> ScanSource<'a> {
     pub fn open(data: &'a [u8]) -> Result<Self> {
         Self::new(ScanInput::Bytes(data), data.len() as u64)
     }
+    pub fn picture_bytes(&self) -> usize {
+        match self.data {
+            ScanInput::Snapshot(host, _) => host.picture_bytes(),
+            ScanInput::Bytes(_) => evb_native_support::job::picture_bytes(None),
+        }
+    }
     pub fn snapshot(host: &'a impl evb_native_support::job::Host) -> Result<Self> {
         Self::new(
             ScanInput::Snapshot(host, None),

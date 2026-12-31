@@ -1768,7 +1768,8 @@ impl PageRaster {
     }
 }
 
-fn slice_region_for_full_page(
+fn full_page_region(
+    picture_bytes: usize,
     slice: std::sync::Arc<Vec<u8>>,
     v: &V,
     size: (f64, f64),
@@ -1787,6 +1788,7 @@ fn slice_region_for_full_page(
     }
     let matrix = affine(|x, y| point(v, width as f64, height as f64, x, y));
     Ok(SliceRegion {
+        picture_bytes,
         slice,
         complete: true,
         width: width as u32,
@@ -1837,14 +1839,16 @@ pub fn raster_pair(
     // and for aligned bilevel layers.
     let allows_native = source.allows_native_samples();
     let primary_native = (s.binary || dpi as f64 >= s.dpi) && allows_native;
-    match source.slice_view(number, uncrop, MAX_PDF_BYTES) {
+    let picture_bytes = source.picture_bytes();
+    let limit = ImageBudget::for_job(picture_bytes).slice_bytes();
+    match source.slice_view(number, uncrop, limit) {
         Ok(sliced) => {
             if !sliced.complete {
                 return Err(named(partial_slice_error()));
             }
             let shared = std::sync::Arc::new(sliced.bytes);
             let primary_region =
-                slice_region_for_full_page(shared.clone(), v, size, dpi, max_pixels)
+                full_page_region(picture_bytes, shared.clone(), v, size, dpi, max_pixels)
                     .map_err(named)?;
             let primary = PageRaster::Slice {
                 page_number: number,
@@ -1858,8 +1862,9 @@ pub fn raster_pair(
             let secondary_raster = match secondary {
                 Some((sec_dpi, sec_max)) => {
                     let sec_native = (s.binary || sec_dpi as f64 >= s.dpi) && allows_native;
-                    let sec_region = slice_region_for_full_page(shared, v, size, sec_dpi, sec_max)
-                        .map_err(named)?;
+                    let sec_region =
+                        full_page_region(picture_bytes, shared, v, size, sec_dpi, sec_max)
+                            .map_err(named)?;
                     Some(PageRaster::Slice {
                         page_number: number,
                         region: sec_region,
@@ -1910,6 +1915,7 @@ pub fn raster_pair(
 
 /// One page cut out of the source, and the rectangle of it to draw.
 pub struct SliceRegion {
+    picture_bytes: usize,
     slice: std::sync::Arc<Vec<u8>>,
     complete: bool,
     width: u32,
@@ -1932,11 +1938,14 @@ pub fn region(
     let mut matrix = affine(|x, y| point(v, full_width as f64, full_height as f64, x, y));
     matrix[4] -= left as f64;
     matrix[5] -= top_px as f64;
-    let sliced = source.slice_view(number, media, MAX_PDF_BYTES)?;
+    let picture_bytes = source.picture_bytes();
+    let limit = ImageBudget::for_job(picture_bytes).slice_bytes();
+    let sliced = source.slice_view(number, media, limit)?;
     if !sliced.complete {
         return Err(partial_slice_error());
     }
     Ok(SliceRegion {
+        picture_bytes,
         slice: std::sync::Arc::new(sliced.bytes),
         complete: true,
         width: w as u32,
@@ -1948,6 +1957,7 @@ pub fn region(
 impl SliceRegion {
     pub fn draw(self) -> Result<Vec<u8>> {
         let Self {
+            picture_bytes,
             slice,
             complete: _,
             width,
@@ -1955,7 +1965,8 @@ impl SliceRegion {
             matrix,
         } = self;
         let slice = std::sync::Arc::try_unwrap(slice).unwrap_or_else(|arc| (*arc).clone());
-        let mut slice = SinglePageSlice::open_with_image_budget(slice, ImageBudget::for_job())?;
+        let mut slice =
+            SinglePageSlice::open_with_image_budget(slice, ImageBudget::for_job(picture_bytes))?;
         let mut data = format!("P6\n{width} {height}\n255\n").into_bytes();
         data.try_reserve_exact(width as usize * height as usize * 3)?;
         slice.render_rows(width, height, TileBackground::OpaqueWhite, matrix, |rows| {
@@ -2832,6 +2843,7 @@ mod tests {
         let raster = PageRaster::Slice {
             page_number: 1,
             region: SliceRegion {
+                picture_bytes: src.picture_bytes(),
                 slice: std::sync::Arc::new(sliced.bytes),
                 complete: sliced.complete,
                 width: 64,

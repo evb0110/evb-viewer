@@ -257,8 +257,11 @@ impl RasterSize {
     }
 }
 
-fn sendable(error: Box<dyn std::error::Error>) -> NativeError {
+fn sendable(page: u32, error: Box<dyn std::error::Error>) -> NativeError {
     let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
+    if code == evb_native_support::NativeErrorCode::TooLarge {
+        return NativeError::new(code, format!("Page {page} is too large to process."));
+    }
     NativeError::new(code, message)
 }
 
@@ -305,7 +308,7 @@ pub(super) fn export_encoded_batched<T: Send>(
                 if let Some(bytes) = host.scratch(&name)? {
                     return Ok(BatchStep::Ready((index, name, suffix, bytes)));
                 }
-                let (prepared, weight) = prepare_page(page)?;
+                let (prepared, weight) = prepare_page(page).map_err(|e| sendable(page, e))?;
                 Ok(BatchStep::Work {
                     input: (index, page, name, suffix, prepared),
                     weight,
@@ -314,10 +317,11 @@ pub(super) fn export_encoded_batched<T: Send>(
             |(index, page, name, suffix, prepared), _| {
                 if cancelled() {
                     return Err(sendable(
+                        page,
                         std::io::Error::from(std::io::ErrorKind::Interrupted).into(),
                     ));
                 }
-                let bytes = encode_page(page, prepared).map_err(sendable)?;
+                let bytes = encode_page(page, prepared).map_err(|e| sendable(page, e))?;
                 Ok::<_, NativeError>((index, name, suffix, bytes))
             },
             |out| {
