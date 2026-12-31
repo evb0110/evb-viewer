@@ -439,8 +439,9 @@ pub(crate) fn parallel_rows(pixels: &[u8], stride: usize) -> io::Result<Vec<u8>>
             .par_chunks(block)
             .enumerate()
             .map(|(i, chunk)| {
-                let mut encoder =
-                    flate2::write::DeflateEncoder::new(Vec::new(), Compression::default());
+                let mut encoder = Compress::new(Compression::default(), false);
+                let mut buf = vec![0; COMPRESS_OUT_BUF_BYTES];
+                let mut bytes = Vec::new();
                 let mut filtered = vec![2; stride + 1];
                 let mut sum = 1;
                 for (j, row) in chunk.chunks_exact(stride).enumerate() {
@@ -451,14 +452,20 @@ pub(crate) fn parallel_rows(pixels: &[u8], stride: usize) -> io::Result<Vec<u8>>
                         up_filter_row(&mut filtered[1..], row, &pixels[at - stride..at]);
                     }
                     sum = adler32(sum, &filtered);
-                    encoder.write_all(&filtered)?;
+                    compress_chunk(&mut encoder, &mut buf, &mut bytes, &filtered)?;
                 }
-                encoder.flush()?;
-                Ok((
-                    std::mem::take(encoder.get_mut()),
-                    sum,
-                    chunk.len() + chunk.len() / stride,
-                ))
+                // Keep requesting Sync if pending data filled the output buffer
+                // before the byte-aligned empty block could be emitted.
+                loop {
+                    let before = encoder.total_out();
+                    encoder.compress(&[], &mut buf, FlushCompress::Sync)?;
+                    let len = (encoder.total_out() - before) as usize;
+                    bytes.extend_from_slice(&buf[..len]);
+                    if len < buf.len() {
+                        break;
+                    }
+                }
+                Ok((bytes, sum, chunk.len() + chunk.len() / stride))
             })
             .collect::<io::Result<Vec<_>>>()?;
         for (bytes, sum, len) in blocks {

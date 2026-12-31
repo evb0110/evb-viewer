@@ -1741,8 +1741,15 @@ fn tiff_worker_budget_includes_every_frame_and_retained_stream() {
 #[test]
 fn rgb16_strips_keep_low_bytes_and_predictor_across_deflate_blocks() {
     let path = temp_tiff_path("rgb16");
-    let (w, h) = (1024, 1401);
-    let samples: Vec<_> = (0..w * h * 3).map(|i| (i * 17) as u16).collect();
+    // This noise leaves a full output buffer during sync flush in flate2 1.1.10.
+    let (w, h) = (1077u32, 1331);
+    let samples: Vec<_> = (0..w * h * 3)
+        .map(|i| {
+            let x = i.wrapping_mul(2_654_435_761);
+            let y = (x ^ (x >> 16)).wrapping_mul(2_246_822_519);
+            (y >> 29) as u16 * 257
+        })
+        .collect();
     {
         let mut encoder = TiffEncoder::new(File::create(&path).unwrap()).unwrap();
         let mut image = encoder.new_image::<colortype::RGB16>(w, h).unwrap();
