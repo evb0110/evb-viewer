@@ -4877,9 +4877,7 @@ mod tests {
             paths.push(path);
         }
         let pdf_out = dir.join("single-worker.pdf");
-        let tiff_out = dir.join("exported.tiff");
-        // Fits one tile's raster plus its ~416 KiB live Flate encoder (PDF)
-        // or Deflate strip encoder (TIFF export).
+        // Fits one tile's raster plus its ~416 KiB live Flate encoder.
         let cap = 1024 * 1024u64;
 
         // 1. Single-worker path PDF honors byte and FD admission.
@@ -4956,24 +4954,7 @@ mod tests {
             );
         }
 
-        // 3. TIFF export honors FD and byte admission.
-        let export_metrics = tiff_io::combine_tiff_pages_with_limits(
-            &paths,
-            &tiff_out,
-            DEFAULT_MAX_IMAGE_PIXELS,
-            16,
-            Some(72),
-            2,
-            cap,
-        )
-        .unwrap();
-        assert!(export_metrics.peak_open_fds >= 1 && export_metrics.peak_open_fds <= 2);
-        assert!(
-            export_metrics.peak_in_flight_bytes > 0 && export_metrics.peak_in_flight_bytes <= cap,
-            "export_metrics={export_metrics:?}"
-        );
-
-        // 4. Multi-worker PDF with an oversized single page amidst small pages
+        // 3. Multi-worker PDF with an oversized single page amidst small pages
         // makes exclusive forward progress without deadlocking.
         let big_ppm = dir.join("oversized.ppm");
         let mut big = b"P6\n256 256\n255\n".to_vec();

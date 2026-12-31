@@ -2033,9 +2033,4 @@ fn tiff_resolution_value_to_f64(value: TiffIfdValue) -> Option<f64> {
 }
 
 #[cfg(test)]
-mod export;
-#[cfg(test)]
-pub(crate) use export::{combine_tiff_pages, combine_tiff_pages_with_limits};
-
-#[cfg(test)]
 mod tests;
