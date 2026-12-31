@@ -24,11 +24,12 @@ pub(super) fn image_budget(
     // usable on small hosts and bound replay even on very large hosts.
     let memory_mb = memory_mb.unwrap_or(2048);
     let bytes = memory_mb.clamp(1024, 8192) * ((1 << 20) / 8);
-    // One direct picture can use a quarter of physical RAM. Older callers
-    // and jobs retain the scan allowance for 80M four-component samples.
-    let scan = total_mb.map_or(320 << 20, |mb| mb.min(12288) * (1 << 18));
+    // One picture may hold a quarter of physical RAM. Streaming 80M
+    // four-component samples has always been allowed, even on small hosts.
+    let picture = total_mb.unwrap_or(0).min(12288) * (1 << 18);
     evb_pdf_tile::ImageBudget::new(bytes, cancelled)
-        .with_scan_bytes(scan)
+        .with_scan_bytes(picture.max(320 << 20))
+        .with_picture_bytes(picture)
         .with_cache_bytes(image_cache_bytes(memory_mb))
         // Drawing one very long path takes ten times its instructions.
         .with_content_bytes(bytes / 4)
