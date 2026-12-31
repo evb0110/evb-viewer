@@ -3,13 +3,12 @@ import { compareSemverTags, parseNightlyTag } from '@contracts/releaseChannels.m
 import { isIsoTimestamp } from '@contracts/timestamps';
 import type { IReleaseSummary, TReleaseArch, TReleasePlatform } from '@releaseSelection';
 
-// EVB Viewer Next is a separate product with its own `next-v<V>` prereleases,
-// V = MAJOR.MINOR.PATCH-nightly.YYYYMMDD.N. Its assets never mix with Electron's.
+export const FINAL_NEXT_TAG = 'next-v0.1.638-nightly.20261225.5';
 export const NEXT_RELEASE_TAG_PREFIX = 'next-v';
 export const NEXT_ASSET_NAME_PREFIX = 'EVB-Viewer-Next-';
 
 // Native Nightlies may be Mac-only. Windows and Linux share the full matrix.
-export type TPrereleaseTarget = 'next' | 'mac' | 'all';
+export type TNightlyTarget = 'mac' | 'all';
 
 export type TNextAssetKind = 'installer' | 'updater';
 
@@ -68,8 +67,6 @@ const githubReleaseSchema = v.object({
     assets: v.array(githubAssetSchema),
 });
 
-type TGithubRelease = v.InferOutput<typeof githubReleaseSchema>;
-
 /** Returns V for a `next-v<V>` tag, or null for every other tag (Electron's included). */
 export function parseNextReleaseVersion(tag: string): string | null {
     return parsePrereleaseVersion(tag, 'next-');
@@ -92,16 +89,25 @@ function parseHttpsUrl(value: string): string | null {
     }
 }
 
-function toCompleteRelease(
-    release: TGithubRelease,
+export function toCompleteRelease(
+    entry: unknown,
     withdrawnTags: ReadonlySet<string>,
-    target: TPrereleaseTarget,
+    target: TNightlyTarget | 'next',
 ): INextReleaseResponse | null {
+    const parsed = v.safeParse(githubReleaseSchema, entry);
+    if (!parsed.success) {
+        if (target === 'next') {
+            throw new Error('Unexpected GitHub release');
+        }
+        return null;
+    }
+    const release = parsed.output;
     const next = target === 'next';
     const tag = release.tag_name;
     const version = parsePrereleaseVersion(tag, next ? 'next-' : 'native-');
     const htmlUrl = parseHttpsUrl(release.html_url);
     if (
+        (next && tag !== FINAL_NEXT_TAG) ||
         !version ||
         release.draft ||
         !release.prerelease ||
@@ -147,22 +153,9 @@ function toCompleteRelease(
     };
 }
 
-/** Selects the newest complete, public, non-withdrawn prerelease for the requested product from a GitHub release list. */
-export function selectPrerelease(
-    catalog: readonly unknown[],
-    withdrawnTags: ReadonlySet<string>,
-    target: TPrereleaseTarget,
-): INextReleaseResponse | null {
-    const complete = catalog.flatMap((entry) => {
-        const parsed = v.safeParse(githubReleaseSchema, entry);
-        const release = parsed.success ? toCompleteRelease(parsed.output, withdrawnTags, target) : null;
-        return release ? [release] : [];
-    });
-    const offset = target === 'next' ? 'next-'.length : 'native-'.length;
+export function selectNativeNightly(catalog: readonly unknown[], withdrawnTags: ReadonlySet<string>, target: TNightlyTarget) {
+    const complete = catalog.flatMap((entry) => toCompleteRelease(entry, withdrawnTags, target) ?? []);
+    const offset = 'native-'.length;
     complete.sort((left, right) => compareSemverTags(right.release.tag.slice(offset), left.release.tag.slice(offset)));
     return complete[0] ?? null;
-}
-
-export function selectNextRelease(catalog: readonly unknown[], withdrawnTags: ReadonlySet<string>) {
-    return selectPrerelease(catalog, withdrawnTags, 'next');
 }
