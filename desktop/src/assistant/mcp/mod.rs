@@ -114,7 +114,7 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
     };
 
     fn bookmark_fields(schema: &mut Value) {
-        if let Some(fields) = schema["properties"].as_object_mut() {
+        if let Some(fields) = schema.get_mut("properties").and_then(Value::as_object_mut) {
             if fields.contains_key("pageYRatio") {
                 fields.insert(
                     "printedPage".into(),
@@ -259,8 +259,10 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
         {
             offer_layouts(schema);
         }
-        if let Some(id) = capability["id"].as_str().map(str::to_owned) {
-            extend(&id, &mut capability["inputSchema"]);
+        if let Some(id) = capability["id"].as_str().map(str::to_owned)
+            && let Some(schema) = capability.get_mut("inputSchema")
+        {
+            extend(&id, schema);
         }
     }
 }
