@@ -1612,6 +1612,7 @@ fn render_picker_content(
                                 ),
                         )
                         .when_some(retry_inst, |el, inst| {
+                            let owner = owner.clone();
                             el.child(
                                 div().flex().child(
                                     div()
@@ -1631,7 +1632,8 @@ fn render_picker_content(
                                         .text_size(ui::font_px(cx, tokens::TEXT_SIZE_KICKER))
                                         .text_color(theme.text)
                                         .control_states(theme.raised, false)
-                                        .on_click(move |_: &ClickEvent, _, cx| {
+                                        .on_click(move |_: &ClickEvent, window, cx| {
+                                            focus_search(&owner, window, cx);
                                             let catalogs =
                                                 &mut cx.global_mut::<Assistant>().catalogs;
                                             if catalogs
