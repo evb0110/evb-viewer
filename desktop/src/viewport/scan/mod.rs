@@ -3606,6 +3606,13 @@ mod tests {
         // Nothing clear from the page alone: no sheet that looks done and nothing to edit.
         show(false, cx);
         assert_eq!(stage(cx), (true, false, 0));
+        assert!(cx.debug_bounds("scan-preview-status").is_none());
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(crate::ui::motion::LOADING_REVEAL_DELAY);
+        cx.run_until_parked();
+        show(false, cx);
+        assert!(cx.debug_bounds("scan-preview-status").is_some());
         view.update(cx, |viewer, cx| {
             viewer.scan.preview_view_mode = PreviewViewMode::Original;
             cx.notify();
@@ -3627,6 +3634,8 @@ mod tests {
             });
         });
 
+        assert!(cx.debug_bounds("scan-preview-status").is_none());
+
         // Even a decided page stays on the source until the result PDF is ready.
         show(true, cx);
         let (detecting, cleaned, _) = stage(cx);
@@ -3647,6 +3656,7 @@ mod tests {
         });
         let (detecting, cleaned, _) = stage(cx);
         assert!(detecting && !cleaned);
+        assert!(cx.debug_bounds("scan-preview-status").is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
