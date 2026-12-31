@@ -338,7 +338,7 @@ describe('usePdfScale', () => {
             height: 500,
         };
         pageMetrics[999_999] = {
-            width: 1200,
+            width: 600,
             height: 800,
         };
         const { scale } = createScaleComposable({
@@ -348,7 +348,7 @@ describe('usePdfScale', () => {
             continuousScroll: true,
         });
         scale.computeFitWidthScale(createContainer(1000, 900));
-        expect(scale.effectiveScale.value * 1200).toBeCloseTo(960, 6);
+        expect(scale.effectiveScale.value * 600).toBeCloseTo(960, 6);
     });
 
     it('computes per-row continuous Fit Height scales and track-wide overflow reservation (D1)', () => {
