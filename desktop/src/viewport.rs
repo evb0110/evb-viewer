@@ -4907,7 +4907,7 @@ impl Viewer {
         // A page command lands on the start of the next row, even when
         // most of this page lies between the two views. A wheel clears the
         // landing and goes back to reading the adjoining strips first.
-        if self.jump_landing == Some(self.page) && self.scroll_dir.1 != 0 && !active_motion {
+        if self.jump_landing == Some(self.page) && !active_motion {
             let mut page = self.page;
             for step in 0..self.ledger.policy().read_ahead_views() {
                 let Some(target) = turns(page).0 else {
@@ -5013,6 +5013,10 @@ impl Viewer {
         (ahead, near, 0)
     }
 
+    fn turning(&self) -> bool {
+        self.scroll_dir.1 != 0 && (!self.continuous || self.jump_landing.is_some())
+    }
+
     /// The one answer for every request, while something moves or after it.
     fn engine_asks(&self, cx: &gpui::App) -> EngineAsks {
         // The page asks anew at every width of a moving sidebar edge, so one thumbnail at a
@@ -5022,7 +5026,13 @@ impl Viewer {
         EngineAsks {
             // While passing fast, keep at most one sharp tile in flight for the
             // current target instead of stopping plans and leaving passed pages wanted.
-            pages: if self.quiet.passing { 1 } else { in_flight },
+            pages: if self.quiet.passing {
+                1
+            } else if self.turning() {
+                in_flight
+            } else {
+                in_flight.min(2)
+            },
             speculative: !self.quiet.passing,
             thumbnails: match (self.quiet.passing, resizing) {
                 (true, _) => 0,
@@ -5039,6 +5049,7 @@ impl Viewer {
 
     fn send_requests(&mut self, cx: &mut Context<Self>) {
         let asks = self.engine_asks(cx);
+        let turning = self.turning();
         if self.retry_delayed() || asks.pages == 0 {
             return;
         }
@@ -5189,13 +5200,14 @@ impl Viewer {
         }
         // After a turn, read the coming sharp view before drawing the
         // optional underlay. During scrolling the underlay still comes first.
-        let turning = self.scroll_dir.1 != 0 && (!self.continuous || self.jump_landing.is_some());
         if failed.is_none()
             && asks.speculative
             && !started_text
             && let Some(document) = self.document.as_mut()
-            && document.tiles.wanted_in_flight() == 0
-            && document.tiles.visible_work_done()
+            // The visible loop above has already enqueued every available
+            // tile if there is room. Queue the next landing behind that tail.
+            && ((turning && document.tiles.visible_in_flight_len() != 0)
+                || (document.tiles.wanted_in_flight() == 0 && document.tiles.visible_work_done()))
             && (turning || !document.tiles.base_pending())
         {
             while document.tiles.in_flight_len() < max_in_flight {
@@ -9085,7 +9097,7 @@ mod tests {
     fn one_place_says_what_the_engine_may_be_asked_for(cx: &mut gpui::TestAppContext) {
         tab::tests::with_reader(cx, |viewer, window, cx| {
             viewer.toggle_sidebar(window, cx);
-            let pages_cap = viewer.ledger.policy().in_flight.max(1);
+            let pages_cap = viewer.ledger.policy().in_flight.clamp(1, 2);
             let rows = viewer.ledger.policy().thumbnail_in_flight.max(1);
             viewer.rested = true;
             viewer.backdate_last_input_for_test(Duration::from_secs(3));
@@ -14083,7 +14095,7 @@ mod tests {
                     viewer.continuous = false;
                     viewer.zoom = Zoom::Manual(2.0);
                     viewer.prepare(bounds, 1.0, false, cx);
-                    let policy_in_flight = viewer.ledger.policy().in_flight.max(1);
+                    let policy_in_flight = viewer.ledger.policy().in_flight.clamp(1, 2);
                     let doc = viewer.document.as_ref().unwrap();
                     let initial_entries = doc.tiles.in_flight_entries();
                     assert_eq!(
@@ -14115,6 +14127,10 @@ mod tests {
             let abandoned_b_gens = view.update(cx, |viewer, cx| {
                 viewer.turn(true);
                 assert_eq!(viewer.page, 2);
+                assert_eq!(
+                    viewer.engine_asks(cx).pages,
+                    viewer.ledger.policy().in_flight.max(1)
+                );
                 let mut abandoned_b_gens = Vec::new();
                 if plan_b {
                     viewer.prepare(bounds, 1.0, false, cx);

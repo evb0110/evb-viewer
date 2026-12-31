@@ -324,11 +324,11 @@ impl Policy {
                 Tier::Medium => (2, 700, 420),
                 Tier::Large => (4, 700, 420),
             };
-        // Two pipelined tile requests on non-constrained tiers (B1 BGK sweep).
+        // A large host can fill the shared reader during a page turn.
         Self {
             cpu_bytes: half,
             gpu_bytes: pool - half,
-            in_flight: 2,
+            in_flight: if tier == Tier::Large { 4 } else { 2 },
             read_ahead: read_ahead_pages > 0,
             read_ahead_pages,
             thumbnail_in_flight,
@@ -887,7 +887,7 @@ mod tests {
         assert_eq!(Tier::Constrained.policy().in_flight, 1);
         assert_eq!(Tier::Small.policy().in_flight, 2);
         assert_eq!(Tier::Medium.policy().in_flight, 2);
-        assert_eq!(Tier::Large.policy().in_flight, 2);
+        assert_eq!(Tier::Large.policy().in_flight, 4);
         assert!(!Tier::Constrained.policy().read_ahead);
         assert_eq!(Tier::Constrained.policy().read_ahead_pages, 0);
         assert!(Tier::Small.policy().read_ahead);
