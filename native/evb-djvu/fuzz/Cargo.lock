@@ -360,7 +360,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-wasm-support"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=e69cab3bc3fb31f233e30a693e37d0d107764e45#e69cab3bc3fb31f233e30a693e37d0d107764e45"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=6c79cf3e93d44c5b21b0cdfb7c3a028015cbc609#6c79cf3e93d44c5b21b0cdfb7c3a028015cbc609"
 dependencies = [
  "serde",
  "serde_json",
