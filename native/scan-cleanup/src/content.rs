@@ -58,6 +58,8 @@ enum ContentAnalysisPurpose<'a> {
         manual_picture_authority: Option<&'a BinaryImage>,
         faint_stroke_masks: [Option<&'a BinaryImage>; 2],
         acquisition_artifacts: Option<&'a BinaryImage>,
+        /// Left and right sides that are the reader's own cut, not a scan edge.
+        reader_cut: [bool; 2],
     },
 }
 
@@ -94,6 +96,7 @@ pub fn detect_content_and_margins_with_calibration_config(
             manual_picture_authority: None,
             faint_stroke_masks: [None, None],
             acquisition_artifacts: None,
+            reader_cut: [false; 2],
         },
         calibration,
         None,
@@ -128,6 +131,7 @@ pub(crate) fn detect_content_and_margins_calibrated(
         None,
         [None, None],
         None,
+        [false; 2],
         dpi,
         margins_mm,
         margins_pixels,
@@ -142,6 +146,7 @@ pub(crate) fn detect_content_and_margins_calibrated_with_crop_authority(
     crop_authoritative_picture_mask: Option<&BinaryImage>,
     faint_stroke_masks: [Option<&BinaryImage>; 2],
     acquisition_artifacts: Option<&BinaryImage>,
+    reader_cut: [bool; 2],
     dpi: f64,
     margins_mm: Option<[f64; 4]>,
     margins_pixels: Option<[f64; 4]>,
@@ -154,6 +159,7 @@ pub(crate) fn detect_content_and_margins_calibrated_with_crop_authority(
             manual_picture_authority: crop_authoritative_picture_mask,
             faint_stroke_masks,
             acquisition_artifacts,
+            reader_cut,
         },
         calibration,
         None,
@@ -197,19 +203,25 @@ fn detect_content_at_analysis_scale(
     calibration: PageCalibration,
     precomputed_wolf: Option<&BinaryImage>,
 ) -> ContentScan {
-    let (manual_picture_authority, [preserved_strokes, rejected_strokes], acquisition_artifacts) =
-        match purpose {
-            ContentAnalysisPurpose::Semantic => (None, [None, None], None),
-            ContentAnalysisPurpose::Crop {
-                manual_picture_authority,
-                faint_stroke_masks,
-                acquisition_artifacts,
-            } => (
-                manual_picture_authority,
-                faint_stroke_masks,
-                acquisition_artifacts,
-            ),
-        };
+    let (
+        manual_picture_authority,
+        [preserved_strokes, rejected_strokes],
+        acquisition_artifacts,
+        reader_cut,
+    ) = match purpose {
+        ContentAnalysisPurpose::Semantic => (None, [None, None], None, [false; 2]),
+        ContentAnalysisPurpose::Crop {
+            manual_picture_authority,
+            faint_stroke_masks,
+            acquisition_artifacts,
+            reader_cut,
+        } => (
+            manual_picture_authority,
+            faint_stroke_masks,
+            acquisition_artifacts,
+            reader_cut,
+        ),
+    };
     for mask in [
         picture_mask,
         manual_picture_authority,
@@ -522,23 +534,34 @@ fn detect_content_at_analysis_scale(
     if matches!(purpose, ContentAnalysisPurpose::Crop { .. }) {
         let minimum = (calibration.effective_dpi / 25.4).round() as usize;
         let (w, h) = (working.width(), working.height());
-        let qualifies = |map: &ComponentMap, component: &Component| {
+        // The reader may cut through print, so touching that side proves nothing.
+        let qualifies = |map: &ComponentMap, component: &Component, cut: [bool; 2]| {
             let rect = component_bounds(component);
             let long = rect.width().max(rect.height());
             if long >= minimum && crate::edge_artifacts::corner_connected_rule(map, component, h) {
                 return true;
             }
-            if long < minimum || touches_raster_edge(component, w, h) {
+            let [before, after] = cut.map(|cut| if cut { w } else { 0 });
+            let on_sheet = Component {
+                left: component.left + before,
+                right: component.right + before,
+                ..component.clone()
+            };
+            // One pixel beside the cut is the rim of what lies across it.
+            let rim = rect.width() == 1 && touches_raster_edge(component, w, h);
+            if long < minimum || rim || touches_raster_edge(&on_sheet, before + w + after, h) {
                 return false;
             }
             // The scanner bed may sit inside an outer paper margin.
             let frame = (rect.width() * 2 >= w
                 && (rect.top < h.div_ceil(40) || rect.bottom + h.div_ceil(40) >= h))
                 || (rect.height() * 2 >= h
-                    && (rect.left < w.div_ceil(40) || rect.right + w.div_ceil(40) >= w));
+                    && (if cut[0] { rect.right } else { rect.left } < w.div_ceil(40)
+                        || if cut[1] { rect.left } else { rect.right } + w.div_ceil(40) >= w));
             !filled_spot(component) && !frame
         };
         let mut original = Vec::new();
+        let mut cut = reader_cut;
         let artifacts = crop_artifacts.as_ref().unwrap_or(&borders);
         if artifacts.count_black() > 0 {
             let mut residual = rail_source.subtract(artifacts);
@@ -575,9 +598,11 @@ fn detect_content_at_analysis_scale(
             // Keep the original census outside certified ink. Inferred rim and
             // grain evidence may reject only newly recovered marks.
             let counted = rail_map
-                .retain(|c| covered[c.label as usize] * 2 < c.area && qualifies(&rail_map, c));
+                .retain(|c| covered[c.label as usize] * 2 < c.area && qualifies(&rail_map, c, cut));
             rail_map = ComponentMap::from_binary(&residual);
             original = rail_map.mask_counts_by_component(&counted);
+            // What is left of a removed border is no whole mark of the print.
+            cut = [false; 2];
         }
         for component in rail_map.components() {
             let mark = (component_bounds(component), component.label, component.area);
@@ -586,7 +611,7 @@ fn detect_content_at_analysis_scale(
                 .is_some_and(|&n| n > 0)
             {
                 conserved_marks.push(mark);
-            } else if qualifies(&rail_map, component) {
+            } else if qualifies(&rail_map, component, cut) {
                 detached.push(mark);
             }
         }
@@ -5287,6 +5312,7 @@ mod tests {
                         None,
                         [None, None],
                         None,
+                        [false; 2],
                         dpi,
                         None,
                         Some([0.; 4]),
@@ -5352,6 +5378,7 @@ mod tests {
                         None,
                         [None, None],
                         Some(&rail),
+                        [false; 2],
                         dpi,
                         None,
                         Some([0.; 4]),
@@ -5426,6 +5453,7 @@ mod tests {
                 None,
                 [None, None],
                 Some(&acquisition),
+                [false; 2],
                 150.0,
                 None,
                 Some([0.; 4]),
@@ -5509,6 +5537,7 @@ mod tests {
             None,
             [None, None],
             Some(&acquisition),
+            [false; 2],
             150.0,
             None,
             Some([0.0; 4]),
@@ -5533,6 +5562,7 @@ mod tests {
             None,
             [None, None],
             Some(&acquisition),
+            [false; 2],
             150.0,
             None,
             Some([0.0; 4]),
@@ -5640,6 +5670,7 @@ mod tests {
                     None,
                     [None, None],
                     Some(&cur_acquisition),
+                    [false; 2],
                     150.0,
                     None,
                     Some([0.0; 4]),
@@ -5681,6 +5712,7 @@ mod tests {
                 None,
                 [None, None],
                 Some(&partial_acq),
+                [false; 2],
                 150.0,
                 None,
                 Some([0.0; 4]),
@@ -5741,6 +5773,7 @@ mod tests {
                 None,
                 [None, None],
                 None,
+                [false; 2],
                 150.0,
                 None,
                 Some([0.0; 4]),
@@ -6133,6 +6166,7 @@ mod tests {
             Some(&manual_authority),
             [None, None],
             None,
+            [false; 2],
             150.0,
             None,
             Some([0.0; 4]),
@@ -6182,6 +6216,7 @@ mod tests {
             Some(&manual_authority),
             [None, None],
             None,
+            [false; 2],
             150.0,
             None,
             Some([0.0; 4]),
@@ -6715,6 +6750,7 @@ mod tests {
                 manual_picture_authority: None,
                 faint_stroke_masks: [None, None],
                 acquisition_artifacts: Some(acquisition),
+                reader_cut: [false; 2],
             },
             calibration,
             None,
@@ -6751,6 +6787,7 @@ mod tests {
                 None,
                 [None, None],
                 Some(&acquisition),
+                [false; 2],
                 150.0,
                 None,
                 Some([0.; 4]),

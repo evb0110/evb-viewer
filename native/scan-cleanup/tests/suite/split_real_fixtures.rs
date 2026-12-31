@@ -154,3 +154,29 @@ fn a_moved_divider_does_not_extend_a_short_leaf_to_the_opposite_pages_last_line(
         }
     }
 }
+
+#[test]
+fn a_divider_moved_through_letters_leaves_their_ends_on_the_page() {
+    use evb_scan_cleanup::{engine::render::clean_page, NormalizedSplit, OrthogonalRotation};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/split");
+    for (file, dpi, cut) in [
+        ("spread-bilevel-edge-02.png", 113.6, 636.0),
+        ("spread-soft-gutter-01.png", 109.0, 670.0),
+    ] {
+        let scan = decode_image(&fs::read(root.join(file)).unwrap(), 10_000_000, 3000).unwrap();
+        let options = CleanupOptions {
+            dpi,
+            crop_content: true,
+            match_page_size: false,
+            margins_pixels: Some([0.; 4]),
+            manual_split_x: Some(NormalizedSplit {
+                x: cut / scan.gray.width() as f64,
+                rotation: OrthogonalRotation::None,
+            }),
+            ..Default::default()
+        };
+        let page = clean_page(&scan.gray, &options, 0).unwrap();
+        let crop = page.outputs[0].metadata.crop_rect;
+        assert!(crop.right() >= cut - 1.0, "{file}: {crop:?}");
+    }
+}

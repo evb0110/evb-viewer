@@ -1379,6 +1379,11 @@ impl CleanupOptions {
             })
     }
 
+    /// Left and right sides of a leaf that are the reader's own cut.
+    pub(crate) fn reader_cut(&self, half: PageHalf) -> [bool; 2] {
+        [PageHalf::Right, PageHalf::Left].map(|side| self.manual_split_x.is_some() && half == side)
+    }
+
     /// The automatic `content` box of a leaf, reaching over the annotations
     /// that stand on the leaf. An operator's own box stays as drawn. `region`
     /// is the leaf on the page of `full` pixels; the boxes are leaf-local.

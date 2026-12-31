@@ -207,6 +207,7 @@ pub(crate) fn analyze_page(
                     manual_picture_crop_authority.as_ref(),
                     faint_stroke_masks.each_ref().map(Option::as_ref),
                     acquisition_edge_mask.as_ref(),
+                    options.reader_cut(half),
                     prepared.calibration.effective_dpi,
                     None,
                     Some([0.0; 4]),

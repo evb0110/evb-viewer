@@ -2098,6 +2098,7 @@ fn detect_region_content(
             manual_picture_crop_authority,
             faint_stroke_masks,
             content_acquisition_mask,
+            options.reader_cut(half),
             calibration.effective_dpi,
             None,
             Some([0.0; 4]),
