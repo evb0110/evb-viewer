@@ -245,6 +245,118 @@ fn style_for(region: &Region) -> Option<Style> {
     }
 }
 
+/// What stands at each place of a table's grid.
+#[derive(Clone)]
+enum Slot {
+    Start {
+        cell: usize,
+        col_span: u32,
+        row_span: u32,
+    },
+    Continued {
+        col_span: u32,
+    },
+    Covered,
+}
+
+/// The cells of a table by row and column, a place without a cell left empty.
+fn table_grid(table: &Table) -> Vec<Vec<Option<Slot>>> {
+    let (rows, cols) = (table.rows as usize, table.cols as usize);
+    let mut grid: Vec<Vec<Option<Slot>>> = vec![vec![None; cols]; rows];
+    let mut order: Vec<usize> = (0..table.cells.len()).collect();
+    order.sort_by_key(|&i| (table.cells[i].row, table.cells[i].col));
+    for i in order {
+        let cell = &table.cells[i];
+        let (r, c) = (cell.row as usize, cell.col as usize);
+        if r >= rows || c >= cols || grid[r][c].is_some() {
+            continue;
+        }
+        let max_col = cell.col_span.unwrap_or(1).min((cols - c) as u32);
+        let max_row = cell.row_span.unwrap_or(1).min((rows - r) as u32);
+        let mut col_span = 1;
+        while col_span < max_col && grid[r][c + col_span as usize].is_none() {
+            col_span += 1;
+        }
+        let mut row_span = 1;
+        while row_span < max_row
+            && (0..col_span as usize).all(|dc| grid[r + row_span as usize][c + dc].is_none())
+        {
+            row_span += 1;
+        }
+        grid[r][c] = Some(Slot::Start {
+            cell: i,
+            col_span,
+            row_span,
+        });
+        for dc in 1..col_span as usize {
+            grid[r][c + dc] = Some(Slot::Covered);
+        }
+        for dr in 1..row_span as usize {
+            grid[r + dr][c] = Some(Slot::Continued { col_span });
+            for dc in 1..col_span as usize {
+                grid[r + dr][c + dc] = Some(Slot::Covered);
+            }
+        }
+    }
+    grid
+}
+
+/// A page as HTML for the clipboard: headings with their level, tables with their cells, and each
+/// paragraph's direction. Only the page's text goes in, escaped.
+pub fn html(page: &DocxPage) -> String {
+    let paragraphs = |out: &mut String, tag: &str, texts: &[String], key: (usize, usize)| {
+        for (index, text) in texts.iter().enumerate() {
+            let set = page.directions.get(&key).and_then(|set| set.get(&index));
+            let rtl = set.map_or_else(|| review::paragraph_rtl(text, false), |rtl| *rtl);
+            let dir = if rtl { "rtl" } else { "ltr" };
+            // `&apos;` is XML; not every HTML reader knows it.
+            let text = escape(text).replace("&apos;", "'");
+            out.push_str(&format!("<{tag} dir=\"{dir}\">{text}</{tag}>"));
+        }
+    };
+    let mut out =
+        String::from("<meta http-equiv=\"content-type\" content=\"text/html; charset=utf-8\">");
+    let regions = page.layout.iter().flat_map(|layout| &layout.regions);
+    for (r, region) in regions.enumerate() {
+        let Some(table) = &region.table else {
+            let tag = match style_for(region) {
+                Some(Style::Heading1) => "h1",
+                Some(Style::Heading2) => "h2",
+                Some(Style::Heading3) => "h3",
+                _ => "p",
+            };
+            for (c, column) in region.columns.iter().enumerate() {
+                paragraphs(&mut out, tag, column, (r, c));
+            }
+            continue;
+        };
+        out.push_str("<table border=\"1\" cellspacing=\"0\" dir=\"ltr\">");
+        for row in table_grid(table) {
+            out.push_str("<tr>");
+            for slot in row {
+                match slot {
+                    Some(Slot::Start {
+                        cell,
+                        col_span,
+                        row_span,
+                    }) => {
+                        out.push_str(&format!(
+                            "<td colspan=\"{col_span}\" rowspan=\"{row_span}\">"
+                        ));
+                        paragraphs(&mut out, "p", &table.cells[cell].paragraphs, (r, cell));
+                        out.push_str("</td>");
+                    }
+                    Some(Slot::Continued { .. } | Slot::Covered) => {}
+                    None => out.push_str("<td></td>"),
+                }
+            }
+            out.push_str("</tr>");
+        }
+        out.push_str("</table>");
+    }
+    out
+}
+
 fn plain_prose(region: &Region) -> bool {
     matches!(region.kind, None | Some(Kind::Prose)) && region.columns.len() == 1
 }
@@ -444,55 +556,7 @@ impl Body {
     }
 
     fn table(&mut self, out: &mut Vec<Part>, table: &Table, region: usize) {
-        #[derive(Clone)]
-        enum Slot {
-            Start {
-                cell: usize,
-                col_span: u32,
-                row_span: u32,
-            },
-            Continued {
-                col_span: u32,
-            },
-            Covered,
-        }
-        let (rows, cols) = (table.rows as usize, table.cols as usize);
-        let mut grid: Vec<Vec<Option<Slot>>> = vec![vec![None; cols]; rows];
-        let mut order: Vec<usize> = (0..table.cells.len()).collect();
-        order.sort_by_key(|&i| (table.cells[i].row, table.cells[i].col));
-        for i in order {
-            let cell = &table.cells[i];
-            let (r, c) = (cell.row as usize, cell.col as usize);
-            if r >= rows || c >= cols || grid[r][c].is_some() {
-                continue;
-            }
-            let max_col = cell.col_span.unwrap_or(1).min((cols - c) as u32);
-            let max_row = cell.row_span.unwrap_or(1).min((rows - r) as u32);
-            let mut col_span = 1;
-            while col_span < max_col && grid[r][c + col_span as usize].is_none() {
-                col_span += 1;
-            }
-            let mut row_span = 1;
-            while row_span < max_row
-                && (0..col_span as usize).all(|dc| grid[r + row_span as usize][c + dc].is_none())
-            {
-                row_span += 1;
-            }
-            grid[r][c] = Some(Slot::Start {
-                cell: i,
-                col_span,
-                row_span,
-            });
-            for dc in 1..col_span as usize {
-                grid[r][c + dc] = Some(Slot::Covered);
-            }
-            for dr in 1..row_span as usize {
-                grid[r + dr][c] = Some(Slot::Continued { col_span });
-                for dc in 1..col_span as usize {
-                    grid[r + dr][c + dc] = Some(Slot::Covered);
-                }
-            }
-        }
+        let grid = table_grid(table);
         let unit = FULL_WIDTH / table.cols;
         out.push(Part::Markup(structured_table_start(table.cols)));
         for row in &grid {

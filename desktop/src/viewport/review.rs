@@ -14,6 +14,7 @@ use crate::{
     field::Field,
     ocr::{
         catalog::{self, Read},
+        docx,
         layout::{Direction, Kind},
         review::{self, Choice, Draft, Page, ReviewRegion},
     },
@@ -308,47 +309,6 @@ fn paragraph_field_widths(draft: &Draft, panel_width: f32) -> Vec<f32> {
     widths
 }
 
-fn escape_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-/// Stable's `formattedReviewText`: `<h2 dir="...">` for headings and `<p dir="...">` otherwise.
-fn formatted_review_html(paragraphs: &[review::Paragraph]) -> String {
-    let mut out = String::new();
-    for paragraph in paragraphs {
-        let tag = if paragraph.kind == Some(Kind::Heading) {
-            "h2"
-        } else {
-            "p"
-        };
-        let dir = match review::direction_of(paragraph) {
-            Direction::Rtl => "rtl",
-            Direction::Ltr => "ltr",
-        };
-        let joined = review::join_lines(&paragraph.text);
-        out.push('<');
-        out.push_str(tag);
-        out.push_str(" dir=\"");
-        out.push_str(dir);
-        out.push_str("\">");
-        out.push_str(&escape_html(&joined));
-        out.push_str("</");
-        out.push_str(tag);
-        out.push('>');
-    }
-    out
-}
-
 fn clipboard_item_for_copy(
     page: &Page,
     paragraphs: &[review::Paragraph],
@@ -377,9 +337,9 @@ fn clipboard_item_for_copy(
                 .map(|p| review::join_lines(&p.text))
                 .collect::<Vec<_>>()
                 .join("\n\n");
-            let html = formatted_review_html(paragraphs);
-            // GPUI's ClipboardItem carries plain text plus optional metadata (no text/html MIME
-            // slot); plain text pastes cleanly everywhere and metadata preserves Stable's HTML.
+            let html = docx::html(&review::reviewed_page(page, paragraphs));
+            // GPUI has no HTML entry. Our platform layers give a string's metadata to other
+            // programs as the HTML form of the text, so nothing private may go in it.
             Some(ClipboardItem::new_string_with_metadata(plain, html))
         }
     }
@@ -3297,7 +3257,7 @@ pub(super) mod tests {
             window.draw(cx).clear(cx);
         });
 
-        // Choosing Formatted writes plain text + HTML metadata and emits a workspace toast.
+        // Choosing Formatted writes plain text and its HTML form and emits a workspace toast.
         cx.update(|window, cx| {
             let menu = view.read(cx).review.copy_menu.as_ref().unwrap().0.clone();
             menu.update(cx, |_, cx| {
@@ -3312,7 +3272,10 @@ pub(super) mod tests {
             assert_eq!(clip.text().as_deref(), Some("Heading\n\nHello world"));
             assert_eq!(
                 clip.metadata().map(String::as_str),
-                Some("<h2 dir=\"ltr\">Heading</h2><p dir=\"ltr\">Hello world</p>")
+                Some(concat!(
+                    "<meta http-equiv=\"content-type\" content=\"text/html; charset=utf-8\">",
+                    "<h1 dir=\"ltr\">Heading</h1><p dir=\"ltr\">Hello world</p>"
+                ))
             );
 
             let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
