@@ -6802,7 +6802,7 @@ impl Render for WorkspaceWindow {
         }
         while let Some(opening) = self.opening.front() {
             let target = self.model.pane_of(&opening.source).map(|p| p.id.clone());
-            let Some((_, source)) = self.pane_viewer(target.as_deref()) else {
+            let Some((previous, source)) = self.pane_viewer(target.as_deref()) else {
                 break;
             };
             let pane = source.read(cx).pane();
@@ -6813,6 +6813,9 @@ impl Render for WorkspaceWindow {
             // The queued-open indicator also belongs to other windows.
             cx.refresh_windows();
             self.model.insert(id.clone(), target.as_deref(), true);
+            if target.is_none() {
+                self.close_vacant_tab(&previous, window, cx);
+            }
             self.activate(&id, window, cx);
         }
         self.sync_title(window, cx);
