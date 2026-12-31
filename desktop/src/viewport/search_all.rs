@@ -2168,10 +2168,6 @@ impl Viewer {
         AllSearch::try_entity(cx).is_some_and(|all| all.read(cx).is_searching())
     }
 
-    pub(super) fn all_search_has_matches(&self, cx: &App) -> bool {
-        AllSearch::try_entity(cx).is_some_and(|all| all.read(cx).total_hits() > 0)
-    }
-
     pub(super) fn can_step_all_match(&self, cx: &App) -> bool {
         self.document.is_some()
             && !self.keeping_start_while_opening(cx)

@@ -2268,7 +2268,7 @@ impl Viewer {
                                 focus.tool.is_some_and(|tool| {
                                     tool != Reader(QuickNote) || !layout.interaction
                                 }),
-                                focus.document.is_some(),
+                                focus.document.is_some() && !focus.modal,
                                 window,
                                 cx,
                             ))
@@ -2281,7 +2281,7 @@ impl Viewer {
                                     actions: super::SCAN_OCR_MENU,
                                 },
                                 focus.scan || focus.review,
-                                focus.document.is_some(),
+                                focus.document.is_some() && !focus.modal,
                                 window,
                                 cx,
                             )),
@@ -2359,6 +2359,19 @@ impl Viewer {
                 });
             })
             .child(bar)
+            .when(focus.modal, |bar| {
+                bar.relative().child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .bg(theme.scrim)
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }),
+                )
+            })
             .into_any_element()
     }
 
@@ -7686,18 +7699,17 @@ mod tests {
     }
 
     #[gpui::test]
-    fn opening_modal_dialog_keeps_toolbar_status_bar_and_sidebar_ungreyed_while_refusing_commands(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn opening_modal_dialog_blocks_toolbar_and_keeps_focus(cx: &mut gpui::TestAppContext) {
         use crate::{
             pilot_edit::NoteDraft,
-            shell::commands::{Action, Focus},
+            shell::commands::Action,
             viewport::tab::{Panel as SidebarPanel, tests::editable_tab},
         };
         use std::collections::BTreeMap;
 
-        let (dir, view, cx) = editable_tab("modal-no-chrome-dim", cx);
+        let (dir, view, cx) = editable_tab("modal-toolbar", cx);
         cx.update(|window, cx| {
+            window.activate_window();
             window.resize(gpui::size(px(1440.), px(900.)));
             view.update(cx, |viewer, cx| {
                 // Seed dirty edit (enables Save + status-save-state + Undo), navigation Back,
@@ -7715,7 +7727,6 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         cx.run_until_parked();
-        cx.simulate_accessibility_activation();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let snapshot_bounds = |cx: &mut gpui::VisualTestContext| {
@@ -7727,50 +7738,7 @@ mod tests {
                     .collect::<BTreeMap<&'static str, gpui::Bounds<gpui::Pixels>>>()
             })
         };
-        let snapshot_a11y_disabled = |cx: &mut gpui::VisualTestContext| -> BTreeMap<String, bool> {
-            let raw = cx.update(|window, _| {
-                window
-                    .debug_a11y_tree_json()
-                    .expect("a11y tree available after draw")
-            });
-            let tree: serde_json::Value = serde_json::from_str(&raw).unwrap();
-            let mut out = BTreeMap::new();
-            if let Some(nodes) = tree.get("nodes").and_then(|v| v.as_object()) {
-                for node in nodes.values() {
-                    if let Some(label) = node
-                        .get("aria")
-                        .and_then(|a| a.get("label"))
-                        .and_then(|l| l.as_str())
-                        && !label.is_empty()
-                    {
-                        let disabled = node
-                            .get("disabled")
-                            .and_then(|d| d.as_bool())
-                            .unwrap_or(false);
-                        out.insert(label.to_owned(), disabled);
-                    }
-                }
-            }
-            out
-        };
-        let snapshot_states =
-            |cx: &mut gpui::VisualTestContext| -> (Focus, Focus, (Focus, bool, bool)) {
-                cx.update(|window, cx| {
-                    let viewer = view.read(cx);
-                    (
-                        viewer.focus_state(window, cx),
-                        viewer.visual_focus_state(window, cx),
-                        viewer.menu_focus(window, cx),
-                    )
-                })
-            };
-
         let bounds_before = snapshot_bounds(cx);
-        let a11y_before = snapshot_a11y_disabled(cx);
-        let (exec_before, visual_before, menu_before) = snapshot_states(cx);
-        assert!(!exec_before.modal && !visual_before.modal && !menu_before.0.modal);
-        assert!(visual_before.dirty && visual_before.undo && visual_before.back);
-
         // Open a real modal dialog (Export Images scope dialog).
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
@@ -7788,35 +7756,23 @@ mod tests {
         );
 
         let bounds_modal = snapshot_bounds(cx);
-        let a11y_modal = snapshot_a11y_disabled(cx);
-        let (exec_modal, visual_modal, menu_modal) = snapshot_states(cx);
-
-        // Toolbar bounds must not shift, and no pre-existing toolbar/status-bar/sidebar
-        // control may flip to disabled/greyed behind the modal scrim.
-        assert_eq!(
-            bounds_modal, bounds_before,
-            "opening a modal dialog must not move or drop any toolbar button"
-        );
-        assert!(
-            visual_modal == visual_before,
-            "visual_focus_state must omit modal so toolbar and status bar keep their normal look"
-        );
-        for (label, was_disabled) in &a11y_before {
-            if let Some(now_disabled) = a11y_modal.get(label) {
-                assert_eq!(
-                    now_disabled, was_disabled,
-                    "control {label:?} changed disabled state behind modal overlay ({was_disabled} -> {now_disabled})"
-                );
-            }
-        }
-
-        // Meanwhile, execution truth and native menu bar still know a modal is open
-        // and refuse document commands until the dialog closes.
-        assert!(exec_modal.modal, "focus_state must still report modal");
-        assert!(
-            menu_modal.0.modal,
-            "menu_focus must still report modal so the native menu bar refuses commands"
-        );
+        assert_eq!(bounds_modal, bounds_before);
+        let scan = bounds_modal["toolbar-scan-ocr"].center();
+        cx.simulate_click(scan, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.controls.menu_open(cx));
+            assert!(
+                viewer
+                    .controls
+                    .dialog
+                    .as_ref()
+                    .unwrap()
+                    .focus
+                    .contains_focused(window, cx)
+            );
+        });
         let page_before = cx.read(|cx| view.read(cx).page);
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
@@ -7840,9 +7796,10 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.read(|cx| view.read(cx).controls.dialog_kind().is_none()));
-        let (exec_after, visual_after, menu_after) = snapshot_states(cx);
-        assert!(!exec_after.modal && !visual_after.modal && !menu_after.0.modal);
         assert_eq!(snapshot_bounds(cx), bounds_before);
+        cx.simulate_click(scan, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).controls.menu_open(cx)));
 
         let _ = std::fs::remove_dir_all(dir);
     }
