@@ -1608,9 +1608,10 @@ impl Viewer {
                              label: String,
                              aria_name: String,
                              is_active: bool,
+                             disabled: bool,
                              action: Action,
                              cx: &mut Context<Self>| {
-            let ink = if is_active {
+            let ink = if is_active && !disabled {
                 theme.primary
             } else {
                 theme.muted
@@ -1652,10 +1653,10 @@ impl Viewer {
             });
             div()
                 .id(id)
+                .debug_selector(move || id.to_owned())
                 .role(Role::Button)
                 .aria_label(aria_name)
-                .aria_toggled(gpui::Toggled::from(is_active))
-                .keyboard_control(theme)
+                .aria_toggled(gpui::Toggled::from(is_active && !disabled))
                 .flex_1()
                 .min_w_0()
                 .flex()
@@ -1669,16 +1670,23 @@ impl Viewer {
                 .border_color(gpui::transparent_black())
                 .text_size(px(text_sm))
                 .text_color(theme.muted)
-                .when(is_active, |chip| {
+                .when(is_active && !disabled, |chip| {
                     chip.font_weight(gpui::FontWeight::SEMIBOLD)
                 })
                 .cursor_default()
-                .control_states(theme.raised.lifting(theme.text), is_active)
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    viewer.close_zoom_popover(super::FocusReturn::Page, window, cx);
-                    viewer.run_action(action, Origin::Toolbar, window, cx);
-                }))
+                .when(disabled, |chip| {
+                    chip.opacity(tokens::OPACITY_DISABLED)
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                })
+                .when(!disabled, |chip| {
+                    chip.keyboard_control(theme)
+                        .control_states(theme.raised.lifting(theme.text), is_active)
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                            viewer.close_zoom_popover(super::FocusReturn::Page, window, cx);
+                            viewer.run_action(action, Origin::Toolbar, window, cx);
+                        }))
+                })
                 .children(icon_el)
                 .child(div().whitespace_nowrap().child(label))
         };
@@ -1752,6 +1760,7 @@ impl Viewer {
                         text(cx, "zoom.fitWidth"),
                         text(cx, "zoom.fitWidth"),
                         fit_width,
+                        false,
                         Action::Reader(Command::FitWidth),
                         cx,
                     ))
@@ -1762,6 +1771,7 @@ impl Viewer {
                         text(cx, "zoom.fitHeight"),
                         text(cx, "zoom.fitHeight"),
                         fit_height,
+                        false,
                         Action::Reader(Command::FitHeight),
                         cx,
                     )),
@@ -1778,6 +1788,7 @@ impl Viewer {
                         text(cx, "zoom.zoomToArea"),
                         text(cx, "zoom.zoomToArea"),
                         self.area == Some(Action::ZoomToArea),
+                        false,
                         Action::ZoomToArea,
                         cx,
                     )),
@@ -1794,6 +1805,7 @@ impl Viewer {
                         text(cx, "zoom.equalizePageWidths"),
                         text(cx, "zoom.equalizePageWidths"),
                         self.equalize_widths,
+                        false,
                         Action::EqualizePageWidths,
                         cx,
                     )),
@@ -1812,6 +1824,7 @@ impl Viewer {
                         text(cx, "zoom.singleShort"),
                         text(cx, "zoom.singlePage"),
                         single,
+                        false,
                         Action::ViewModeSingle,
                         cx,
                     ))
@@ -1822,6 +1835,7 @@ impl Viewer {
                         text(cx, "zoom.facingShort"),
                         text(cx, "zoom.facingPages"),
                         facing,
+                        false,
                         Action::ViewModeFacing,
                         cx,
                     ))
@@ -1832,28 +1846,28 @@ impl Viewer {
                         text(cx, "zoom.facingFirstShort"),
                         text(cx, "zoom.facingWithFirstSingle"),
                         facing_first,
+                        false,
                         Action::ViewModeFacingFirstSingle,
                         cx,
                     )),
             )
-            .when(!single, |panel| {
-                panel.child(
-                    div()
-                        .mt(px(4.0 * scale))
-                        .flex_none()
-                        .flex()
-                        .child(toggle_button(
-                            "zoom-right-to-left",
-                            "ph:book-open",
-                            None,
-                            text(cx, "zoom.rightToLeftPages"),
-                            text(cx, "zoom.rightToLeftPages"),
-                            self.right_to_left(),
-                            Action::RightToLeftPages,
-                            cx,
-                        )),
-                )
-            });
+            .child(
+                div()
+                    .mt(px(4.0 * scale))
+                    .flex_none()
+                    .flex()
+                    .child(toggle_button(
+                        "zoom-right-to-left",
+                        "ph:book-open",
+                        None,
+                        text(cx, "zoom.rightToLeftPages"),
+                        text(cx, "zoom.rightToLeftPages"),
+                        self.right_to_left(),
+                        single,
+                        Action::RightToLeftPages,
+                        cx,
+                    )),
+            );
 
         let content = div()
             .id("zoom-popover")
@@ -8191,5 +8205,61 @@ fn design4_page_and_zoom_buttons_stay_fixed_and_separated_across_preface_body_an
         long_width < uncapped,
         "very long printed label must cap width instead of growing to {uncapped}: got {long_width}"
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn zoom_popover_keeps_right_to_left_disabled_in_single_page(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("zoom-rtl-disabled", cx);
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| viewer.open_zoom_popover(window, cx));
+        window.draw(cx).clear(cx);
+    });
+    let rtl_single = cx
+        .debug_bounds("zoom-right-to-left")
+        .expect("Right-to-left pages stays visible in Single Page");
+    let popover_single = cx.debug_bounds("zoom-popover").expect("zoom popover");
+    cx.simulate_click(rtl_single.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(
+            !viewer.right_to_left(),
+            "clicking disabled Right-to-left in Single Page must do nothing"
+        );
+        assert!(
+            viewer.controls.zoom_popover.is_some(),
+            "clicking disabled Right-to-left must leave the zoom popover open"
+        );
+    });
+
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.run_action(Action::ViewModeFacing, Origin::Toolbar, window, cx);
+            viewer.open_zoom_popover(window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    let rtl_facing = cx
+        .debug_bounds("zoom-right-to-left")
+        .expect("Right-to-left pages visible in Facing");
+    let popover_facing = cx.debug_bounds("zoom-popover").expect("zoom popover");
+    assert_eq!(
+        rtl_facing, rtl_single,
+        "Right-to-left button must not move between view modes"
+    );
+    assert_eq!(
+        popover_facing, popover_single,
+        "zoom popover must not resize between view modes"
+    );
+    cx.simulate_click(rtl_facing.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(
+            view.read(cx).right_to_left(),
+            "Right-to-left pages must toggle on click in Facing"
+        );
+    });
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -1290,8 +1290,8 @@ pub(super) fn render_composer(
                 .then(|| text(cx, "assistant.emptyDraft"))
         });
 
-    // Send and Stop keep fixed side-by-side slots during a turn so typing the
-    // first letter never shifts Stop under the pointer.
+    // Send and Stop keep fixed side-by-side slots so starting or ending a turn
+    // never shifts Paste Image, the model picker, or Stop under the pointer.
     let send_disabled = send_disabled_reason.is_some();
     let stop_disabled = !busy || stopping || conversation_key.is_none();
     if (send_disabled && send_focus.is_focused(window))
@@ -1335,26 +1335,24 @@ pub(super) fn render_composer(
         (Some(key), None) => SharedString::from(format!("assistant-stop-{}-start", key.instance)),
         (None, _) => SharedString::from("assistant-stop"),
     };
-    let stop_button = busy.then(|| {
-        composer_round_button(
-            stop_id,
-            "assistant-stop",
-            "ph:stop",
-            stop_label,
-            stop_disabled,
-            stop_focus,
-            theme.elevated,
-            Some(theme.strong_border),
-            theme.text,
-            theme,
-            move |_, cx| {
-                if let Some(bound_key) = stop_key.as_ref() {
-                    stop(&stop_target, bound_key, active_turn, cx);
-                }
-            },
-        )
-        .child(crate::ui::stop_place::StopPlace)
-    });
+    let stop_button = composer_round_button(
+        stop_id,
+        "assistant-stop",
+        "ph:stop",
+        stop_label,
+        stop_disabled,
+        stop_focus,
+        theme.elevated,
+        Some(theme.strong_border),
+        theme.text,
+        theme,
+        move |_, cx| {
+            if let Some(bound_key) = stop_key.as_ref() {
+                stop(&stop_target, bound_key, active_turn, cx);
+            }
+        },
+    )
+    .when(busy, |el| el.child(crate::ui::stop_place::StopPlace));
 
     let placeholder = if has_document {
         text(cx, "assistant.documentPlaceholder")
@@ -1584,7 +1582,7 @@ pub(super) fn render_composer(
                         .items_center()
                         .gap(px(footer_gap))
                         .child(paste_image_button)
-                        .when_some(stop_button, |row, btn| row.child(btn))
+                        .child(stop_button)
                         .child(send_button),
                 ),
         );

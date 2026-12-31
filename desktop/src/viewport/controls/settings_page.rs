@@ -2095,14 +2095,54 @@ impl Viewer {
             )
             .disabled(!editable)
             .into_any_element();
-            let control = ui::select(
-                &page.performance_mode,
-                "settings-performance-mode",
-                perf_label.clone(),
-                cx,
-            )
-            .disabled(!editable)
-            .into_any_element();
+            let needs_restart = cx.global::<Settings>().active.performance_mode
+                != crate::ledger::resources::start_mode();
+            let restart_notice = t("settings.performanceRestartNotice");
+            let notice_h = px(tokens::TEXT_SIZE_KICKER * tokens::LINE_HEIGHT_TEXT * scale);
+            let control = div()
+                .flex()
+                .flex_col()
+                .gap(px(tokens::SPACE_SM * scale))
+                .child(
+                    ui::select(
+                        &page.performance_mode,
+                        "settings-performance-mode",
+                        perf_label.clone(),
+                        cx,
+                    )
+                    .disabled(!editable),
+                )
+                .child(
+                    div()
+                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                        .text_color(theme.muted)
+                        .whitespace_normal()
+                        .child(perf_desc),
+                )
+                .child(
+                    div()
+                        .id("settings-performance-restart-notice")
+                        .debug_selector(|| "settings-performance-restart-notice".to_owned())
+                        .flex()
+                        .items_center()
+                        .gap(px(tokens::SPACE_SM * scale))
+                        .min_h(notice_h)
+                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                        .text_color(theme.warning)
+                        .when(needs_restart, |row| {
+                            row.message(Voice::Status, restart_notice.clone())
+                                .child(
+                                    svg()
+                                        .path("ph:arrows-clockwise")
+                                        .size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                                        .flex_none()
+                                        .text_color(theme.warning),
+                                )
+                                .child(div().whitespace_normal().child(restart_notice))
+                        }),
+                )
+                .into_any_element();
             sections.push(section_band(
                 "settings-section-performance",
                 perf_title,
@@ -2113,7 +2153,7 @@ impl Viewer {
                         .whitespace_normal()
                         .child(perf_intro)
                         .into_any_element(),
-                    form_row(perf_label, control, Some(perf_desc)),
+                    form_row(perf_label, control, None),
                     form_row(mem_label, memory, Some(mem_desc)),
                 ],
             ));
@@ -3967,6 +4007,7 @@ mod tests {
             "settings.performanceModeLow",
             "settings.performanceModeMedium",
             "settings.performanceModeHigh",
+            "settings.performanceRestartNotice",
             "settings.assistantPanel",
             "settings.assistantPanelDescription",
             "settings.assistantPanelToggle",
@@ -4227,6 +4268,101 @@ mod tests {
             "Default must render the already-default status text"
         );
 
+        let _ = view;
+    }
+
+    #[gpui::test]
+    fn performance_restart_notice_reserves_space_and_shows_on_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let options = crate::viewport::tab::tests::test_options();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::workspace::session::install(
+                Some(dir.path().to_path_buf()),
+                None,
+                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1280.0, 900.0),
+                cx,
+            );
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut viewer = Viewer::new(options.clone(), "tab-settings-perf".into(), window, cx);
+            viewer.open_settings_page(window, cx);
+            viewer
+        });
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        let before_notice = cx
+            .debug_bounds("settings-performance-restart-notice")
+            .expect("reserved restart notice slot");
+        let before_perf = cx
+            .debug_bounds("settings-section-performance")
+            .expect("performance section");
+        let before_about = cx
+            .debug_bounds("settings-section-about")
+            .expect("about section below performance");
+        let notice_text = cx.read(|cx| {
+            cx.global::<Settings>()
+                .active
+                .strings
+                .text("settings.performanceRestartNotice")
+                .to_owned()
+        });
+        let shown_before = cx.update(|window, _| {
+            crate::ui::a11y_nodes(window)
+                .values()
+                .any(|node| node["aria"]["label"] == notice_text)
+        });
+        assert!(!shown_before, "restart notice must be empty at start mode");
+
+        cx.update(|_, cx| {
+            let other = if crate::ledger::resources::start_mode() == PerformanceMode::Low {
+                PerformanceMode::High
+            } else {
+                PerformanceMode::Low
+            };
+            Settings::set_preference(PreferenceEdit::PerformanceMode(other), cx);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        let after_notice = cx
+            .debug_bounds("settings-performance-restart-notice")
+            .expect("restart notice slot when changed");
+        let after_perf = cx
+            .debug_bounds("settings-section-performance")
+            .expect("performance section");
+        let after_about = cx
+            .debug_bounds("settings-section-about")
+            .expect("about section still below performance");
+        assert_eq!(after_notice.origin, before_notice.origin);
+        assert_eq!(
+            after_perf, before_perf,
+            "showing restart notice must not resize performance section"
+        );
+        assert_eq!(
+            after_about, before_about,
+            "showing restart notice must not shift later sections"
+        );
+        let shown_after = cx.update(|window, _| {
+            crate::ui::a11y_nodes(window)
+                .values()
+                .any(|node| node["aria"]["label"] == notice_text)
+        });
+        assert!(
+            shown_after,
+            "restart notice must appear when mode differs from start_mode"
+        );
         let _ = view;
     }
 }

@@ -1976,10 +1976,12 @@ impl Viewer {
             }
         }
 
-        let scope_rows: Vec<Row> = rows
-            .iter()
-            .copied()
-            .filter(|row| matches!(row, Row::All | Row::Current | Row::Selected | Row::Range))
+        let scope_rows: Vec<Row> = [Row::All, Row::Current, Row::Selected, Row::Range]
+            .into_iter()
+            .filter(|row| {
+                (*row != Row::Current || !d.layout.combine)
+                    && (*row != Row::Selected || !djvu || !d.selection.is_empty())
+            })
             .collect();
         let cursor = active_row.and_then(|active| scope_rows.iter().position(|row| *row == active));
         let mut scope = ui::RadioGroup::new(
@@ -1994,14 +1996,17 @@ impl Viewer {
         );
         for (index, row) in scope_rows.iter().copied().enumerate() {
             let entity = cx.entity();
-            scope = scope.option(ui::ChoiceRow::new(
-                ("output-row", index),
-                d.caption(row, &s),
-                d.scope == row,
-                move |window, cx| {
-                    entity.update(cx, |viewer, cx| viewer.choose_row(row, 1, window, cx))
-                },
-            ));
+            scope = scope.option(
+                ui::ChoiceRow::new(
+                    ("output-row", index),
+                    d.caption(row, &s),
+                    d.scope == row,
+                    move |window, cx| {
+                        entity.update(cx, |viewer, cx| viewer.choose_row(row, 1, window, cx))
+                    },
+                )
+                .disabled(row == Row::Selected && d.selection.is_empty()),
+            );
         }
 
         // Print and raster export keep the range field in place as scopes change.
@@ -4707,6 +4712,41 @@ mod tests {
                     "More Tools Insert Pages After uses current page"
                 );
             });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn output_dialog_keeps_selected_scope_disabled_without_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("print-selected-grey", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_output(Action::Reader(Command::Print), window, cx)
+            });
+            window.draw(cx).clear(cx);
+        });
+        let selected = cx
+            .debug_bounds("output-row-2")
+            .expect("Selected radio must stay in place when no pages are selected");
+        assert!(
+            cx.debug_bounds("output-row-3").is_some(),
+            "Range radio stays after Selected"
+        );
+        cx.simulate_click(selected.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let Some(crate::viewport::controls::Panel::Output(dialog)) =
+                view.read(cx).controls.dialog.as_ref().map(|d| &d.panel)
+            else {
+                panic!("output dialog open");
+            };
+            assert_eq!(
+                dialog.scope,
+                Row::All,
+                "clicking disabled Selected radio must not select it"
+            );
         });
         let _ = std::fs::remove_dir_all(dir);
     }

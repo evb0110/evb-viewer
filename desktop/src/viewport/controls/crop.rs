@@ -274,6 +274,9 @@ impl CropDialog {
                 .replace("{page}", &strings.format_uint(self.current as u64)),
             Scope::Even => strings.text("crop.scopeEven").to_owned(),
             Scope::Odd => strings.text("crop.scopeOdd").to_owned(),
+            Scope::Selected if !self.has_selected_scope() => strings
+                .text("crop.scopeSelected")
+                .replace("{count}", &strings.format_uint(0)),
             Scope::Selected => match self.targets.pages.as_slice() {
                 [page] => strings
                     .text("crop.scopeSelectedPage")
@@ -1310,7 +1313,14 @@ impl Viewer {
         }
 
         // Page scope section matching `PdfPageScopeRadioGroup.vue`.
-        let scope_choices = crop.scope_choices();
+        let scope_choices = [
+            Scope::All,
+            Scope::Current,
+            Scope::Even,
+            Scope::Odd,
+            Scope::Selected,
+            Scope::Range,
+        ];
         let active_scope_index = active_stop.and_then(|stop| match stop {
             FocusStop::Scope(s) => scope_choices.iter().position(|c| *c == s),
             _ => None,
@@ -1320,18 +1330,21 @@ impl Viewer {
             strings.text("crop.applyTo").to_owned(),
             active_scope_index,
         );
-        for (index, scope_choice) in scope_choices.iter().copied().enumerate() {
+        for (index, scope_choice) in scope_choices.into_iter().enumerate() {
             let entity = view.clone();
-            scope_group = scope_group.option(ui::ChoiceRow::new(
-                ("crop-scope-option", index),
-                crop.scope_option_label(scope_choice, &strings),
-                crop.scope == scope_choice,
-                move |window, cx| {
-                    entity.update(cx, |viewer, cx| {
-                        viewer.select_crop_scope(scope_choice, window, cx);
-                    });
-                },
-            ));
+            scope_group = scope_group.option(
+                ui::ChoiceRow::new(
+                    ("crop-scope-option", index),
+                    crop.scope_option_label(scope_choice, &strings),
+                    crop.scope == scope_choice,
+                    move |window, cx| {
+                        entity.update(cx, |viewer, cx| {
+                            viewer.select_crop_scope(scope_choice, window, cx);
+                        });
+                    },
+                )
+                .disabled(scope_choice == Scope::Selected && !crop.has_selected_scope()),
+            );
         }
 
         let mut scope_section = div()
@@ -2024,9 +2037,12 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        // Scope order without extra selection: All (0), Current (1), Even (2), Odd (3), Range (4).
-        let last_radio = cx
+        // Scope order: All (0), Current (1), Even (2), Odd (3), Selected (4, grey), Range (5).
+        let _selected_radio = cx
             .debug_bounds("crop-scope-option-4")
+            .expect("Selected radio stays in place");
+        let last_radio = cx
+            .debug_bounds("crop-scope-option-5")
             .expect("Range radio last");
         let range_bounds = cx
             .debug_bounds("crop-range-input")

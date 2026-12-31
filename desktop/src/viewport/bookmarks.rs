@@ -3526,7 +3526,7 @@ impl Viewer {
             return;
         };
         let editing = !is_djvu && self.editable();
-        if editing && super::context_menu::is_context_menu_key(event) {
+        if !is_djvu && super::context_menu::is_context_menu_key(event) {
             if let Some(path) = self.selected_bookmark() {
                 let anchor = self.bookmark_keyboard_anchor(window);
                 self.bookmark_context_menu(path, anchor, window, cx);
@@ -4332,7 +4332,7 @@ impl Viewer {
                                         let target = right_target.clone();
                                         let position = event.position;
                                         entity_right.update(cx, |viewer, cx| {
-                                            if !viewer.editable() {
+                                            if is_djvu {
                                                 return;
                                             }
                                             window.prevent_default();
