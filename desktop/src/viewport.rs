@@ -4907,7 +4907,7 @@ impl Viewer {
         // A page command lands on the start of the next row, even when
         // most of this page lies between the two views. A wheel clears the
         // landing and goes back to reading the adjoining strips first.
-        if self.jump_landing == Some(self.page) && !active_motion {
+        if self.jump_landing == Some(self.page) && self.scroll_dir.1 != 0 && !active_motion {
             let mut page = self.page;
             for step in 0..self.ledger.policy().read_ahead_views() {
                 let Some(target) = turns(page).0 else {
