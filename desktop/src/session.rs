@@ -200,7 +200,7 @@ impl Session {
             revision: self.revision.clone(),
             memory_mb: crate::engine::job_budget(1).memory_mb,
             total_mb: crate::ledger::resources::Resources::current()
-                .total
+                .scheduling_memory()
                 .map(|bytes| bytes >> 20),
             components: self.components.clone(),
         };
