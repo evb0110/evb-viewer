@@ -178,57 +178,78 @@ fn filter_2d(
     vstrip_buf: &mut Vec<f32>,
     cancel: Cancel<'_>,
 ) -> Result<IDWTTempOutput> {
-    dispatch!(Level::new(), simd => {
-        filter_2d_inner(simd, input, coefficients, decomposition, transform, storage, low_buf, high_buf, vstrip_buf, cancel)
-    })?;
-
-    Ok(IDWTTempOutput {
-        rect: decomposition.rect,
-    })
-}
-
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn filter_2d_inner<S: Simd>(
-    simd: S,
-    input: IDWTInput<'_>,
-    coefficients: &mut [f32],
-    decomposition: &Decomposition,
-    transform: WaveletTransform,
-    storage: &DecompositionStorage<'_>,
-    low_buf: &mut Vec<f32>,
-    high_buf: &mut Vec<f32>,
-    vstrip_buf: &mut Vec<f32>,
-    cancel: Cancel<'_>,
-) -> Result<()> {
-    let width = decomposition.rect.width() as usize;
-    let height = decomposition.rect.height() as usize;
-
+    let rect = decomposition.rect;
+    let width = rect.width() as usize;
+    let height = rect.height() as usize;
+    let output = IDWTTempOutput { rect };
     if width == 0 || height == 0 {
-        return Ok(());
+        return Ok(output);
+    }
+    let dst = &mut coefficients[..width * height];
+    let filter = |start: usize,
+                  dst: &mut [f32],
+                  low_buf: &mut Vec<f32>,
+                  high_buf: &mut Vec<f32>,
+                  vstrip_buf: &mut Vec<f32>| {
+        let mut band = rect;
+        band.y0 += start as u32;
+        band.y1 = band.y0 + (dst.len() / width) as u32;
+        dispatch!(Level::new(), simd => {
+            interleave_and_filter_horizontal(
+                simd, input.coefficients, start / 2, dst, decomposition, transform,
+                storage, low_buf, high_buf, cancel,
+            )?;
+            filter_vertical(simd, dst, band, transform, vstrip_buf, cancel)
+        })
+    };
+
+    #[cfg(all(feature = "std", not(target_family = "wasm")))]
+    if dst.len() > 1 << 20
+        && width <= 16_384
+        && scan_primitives::parallel::current_num_threads() > 1
+    {
+        use scan_primitives::parallel::prelude::*;
+
+        // Keep about 1 MiB of rows per worker. Even starts preserve the low/high
+        // phase. Each of the four 9/7 lifting steps reads one neighbouring row,
+        // so four extra rows on each side isolate the result from the band edges.
+        let rows = 2 * ((1 << 17) / width);
+        dst.par_chunks_mut(rows * width)
+            .enumerate()
+            .try_for_each_init(
+                || {
+                    (
+                        Vec::with_capacity((rows + 8) * width),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                },
+                |(buf, low, high, strip), (index, out)| -> Result<()> {
+                    cancel.check()?;
+                    let first = index * rows;
+                    let start = first.saturating_sub(4);
+                    let end = (first + out.len() / width + 4).min(height);
+                    buf.resize((end - start) * width, 0.0);
+                    filter(start, buf, low, high, strip)?;
+                    let offset = (first - start) * width;
+                    out.copy_from_slice(&buf[offset..offset + out.len()]);
+                    Ok(())
+                },
+            )?;
+        return Ok(output);
     }
 
-    let dst = &mut coefficients[..width * height];
-
-    interleave_and_filter_horizontal(
-        simd,
-        input,
-        dst,
-        decomposition,
-        transform,
-        storage,
-        low_buf,
-        high_buf,
-        cancel,
-    )?;
-    filter_vertical(simd, dst, decomposition.rect, transform, vstrip_buf, cancel)
+    filter(0, dst, low_buf, high_buf, vstrip_buf)?;
+    Ok(output)
 }
 
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn interleave_and_filter_horizontal<S: Simd>(
     simd: S,
-    input: IDWTInput<'_>,
+    ll: &[f32],
+    first_pair: usize,
     coefficients: &mut [f32],
     decomposition: &Decomposition,
     transform: WaveletTransform,
@@ -245,7 +266,6 @@ fn interleave_and_filter_horizontal<S: Simd>(
     } = decomposition.rect;
     let width = decomposition.rect.width() as usize;
 
-    let ll = input.coefficients;
     let [hl, lh, hh] = decomposition
         .sub_bands
         .map(|idx| &storage.coefficients[storage.sub_bands[idx].coefficients.clone()]);
@@ -266,8 +286,8 @@ fn interleave_and_filter_horizontal<S: Simd>(
     let (first_low_row, first_high_row) = if v0.is_multiple_of(2) { (0, 1) } else { (1, 0) };
     filter.filter_rows(
         simd,
-        ll,
-        hl,
+        &ll[first_pair * num_low..],
+        &hl[first_pair * num_high..],
         coefficients
             .chunks_exact_mut(width)
             .skip(first_low_row)
@@ -276,8 +296,8 @@ fn interleave_and_filter_horizontal<S: Simd>(
     )?;
     filter.filter_rows(
         simd,
-        lh,
-        hh,
+        &lh[first_pair * num_low..],
+        &hh[first_pair * num_high..],
         coefficients
             .chunks_exact_mut(width)
             .skip(first_high_row)

@@ -30,7 +30,7 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicU64, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, OnceLock,
     },
     thread,
     time::{Duration, SystemTime},
@@ -180,8 +180,12 @@ struct Header {
 ///
 /// The renderer still draws a dense PDF drawing in up to four strips at once.
 /// On four cores, half of them made such a page a fifth slower.
+///
+/// Asked once: Linux reads several files for the answer, and each tile needs it.
 pub fn cores() -> usize {
-    thread::available_parallelism().map_or(1, |cores| cores.get().div_ceil(2))
+    static CORES: OnceLock<usize> = OnceLock::new();
+    *CORES
+        .get_or_init(|| thread::available_parallelism().map_or(1, |cores| cores.get().div_ceil(2)))
 }
 
 /// The executor's `renderPageTile` payload, with the session's revision.

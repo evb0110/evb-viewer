@@ -467,6 +467,7 @@ struct Workspace {
     initial_frame: Option<oneshot::Sender<()>>,
     presenting: bool,
     ahead: ahead::Ahead,
+    pending_views: Rc<()>,
     #[cfg(test)]
     probe_tracker: std::sync::Arc<(std::sync::Mutex<ProbeState>, std::sync::Condvar)>,
 }
@@ -577,13 +578,20 @@ pub(crate) fn install_test_workspace(cx: &mut App) {
         initial_frame: None,
         presenting: true,
         ahead: Default::default(),
+        pending_views: Default::default(),
         #[cfg(test)]
         probe_tracker: Default::default(),
     });
 }
 
 pub fn pending(cx: &App) -> usize {
-    cx.global::<Workspace>().queue.items.len()
+    let workspace = cx.global::<Workspace>();
+    workspace.queue.items.len() + Rc::weak_count(&workspace.pending_views)
+}
+
+/// Each lookup or incoming view counts until it finishes or Cancel retires the batch.
+pub(crate) fn pending_view(cx: &App) -> std::rc::Weak<()> {
+    Rc::downgrade(&cx.global::<Workspace>().pending_views)
 }
 
 pub(crate) fn pending_recent(path: &Path, cx: &App) -> Option<u64> {
@@ -618,6 +626,7 @@ pub(crate) fn unpresented(cx: &App) -> Vec<(PathBuf, Option<OpenTarget>, bool)> 
 pub fn cancel(cx: &mut App) {
     let workspace = cx.global_mut::<Workspace>();
     workspace.queue.items.clear();
+    workspace.pending_views = Rc::default();
     workspace.ahead.drop_file();
     cx.refresh_windows();
 }
@@ -1409,6 +1418,7 @@ pub fn run(
             initial_frame: wait.then_some(ready),
             presenting: true,
             ahead: Default::default(),
+            pending_views: Default::default(),
             #[cfg(test)]
             probe_tracker: Default::default(),
         });
