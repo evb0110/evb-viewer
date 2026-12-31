@@ -14,12 +14,6 @@ inputs:
   skip-install-scripts:
     description: Skip pnpm lifecycle scripts (nuxi prepare, husky) when packaging from a restored shared build.
     default: 'true'
-  bundled-tessdata:
-    description: >-
-      Package from a restored shared build: generated resource configuration is
-      staged after install. Current releases stage no OCR models (they download
-      on demand); older tags restore their bundled defaults with the shared build.
-    default: 'false'
   rust-targets:
     description: Space-separated rustup targets to add.
     default: ''
@@ -38,14 +32,11 @@ runs:
   steps:
     - name: Setup shared CI environment
       uses: ./.github/actions/setup-ci-env
-      env:
-        EVB_RELEASE_BUNDLED_TESSDATA: ${{ inputs.bundled-tessdata == 'true' && '1' || '' }}
-        EVB_BUILD_ARTIFACTS_PREPARED: ${{ inputs.bundled-tessdata == 'true' && '1' || '' }}
       with:
         node-version: ${{ inputs.node-version }}
         install-dependencies: ${{ inputs.install-dependencies }}
         skip-install-scripts: ${{ inputs.skip-install-scripts }}
-        runtime-data-cache: ${{ inputs.bundled-tessdata != 'true' }}
+        runtime-data-cache: 'true'
 
     - name: Configure release script environment
       if: inputs.skip-install-scripts == 'true'

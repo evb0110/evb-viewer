@@ -80,8 +80,9 @@ a release that users can already download.
 ## Desktop app of a stable release
 
 `release.yml` publishes the native app: nine desktop files, update files,
-Android files and Store inputs. The Store edition stays on Electron and is built
-from an old tag.
+Android files and the shared web build. Dispatch `store-appx.yml` on main with
+a published Stable tag to package the native Store edition for x64 and arm64.
+A branch dispatch builds and checks both AppX files without uploading or installing them.
 
 - Rehearse without publishing: dispatch `release.yml` on protected `main` with
   `dry_run=true`, the `version` to package and optionally an

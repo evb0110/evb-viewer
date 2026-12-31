@@ -278,7 +278,6 @@ const DESKTOP_WASM_MANIFEST = 'scripts/desktopWasmManifest.mjs';
 const RELEASE_PACKAGING_VALIDATOR_PATTERNS = Object.freeze([
     'scripts/release/generated-release-targets.cjs',
     'scripts/release/assert-linux-glibc-baseline.mjs',
-    'scripts/release/build-provenance.mjs',
     'scripts/release/windows-pe-dependencies.mjs',
 ]);
 
