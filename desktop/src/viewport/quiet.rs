@@ -2244,6 +2244,21 @@ mod tests {
                 "all ready sharp rows of target page must paint"
             );
             assert!(frame.counts.painted_rows > 0);
+            viewer.drag = None;
+        });
+
+        // A wheel fling through cold pages can use one small picture. The
+        // first still frame must withdraw it and ask for sharp pixels without
+        // waiting for its reply.
+        cx.executor().advance_clock(TICK);
+        view.update(cx, |viewer, cx| {
+            wheel(viewer, 2500., cx);
+            next(viewer, cx);
+            let passing = opened.reader.queued_tiles();
+            assert!(matches!(passing.as_slice(), [(_, true)]), "{passing:?}");
+            next(viewer, cx);
+            let queued = opened.reader.queued_tiles();
+            assert!(!queued.is_empty() && queued.iter().all(|(_, preview)| !preview));
         });
         let _ = std::fs::remove_dir_all(dir);
     }

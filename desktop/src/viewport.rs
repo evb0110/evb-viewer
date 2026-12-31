@@ -4738,7 +4738,20 @@ impl Viewer {
                 bases,
             )
         } else {
-            (Vec::new(), Vec::new(), Vec::new(), 0, 0, Vec::new())
+            // Only visible sheets can go blank. An offscreen preview would
+            // occupy the reader when the last visible page needs to sharpen.
+            let mut passing = Vec::new();
+            if self.passing_pages() {
+                for p in placed {
+                    if let Some(key) =
+                        self.thumbnail_key_for(p.page - 1, crate::preview_cache::PREVIEW_WIDTH_PX)
+                        && !viewport_wanted.contains(&key)
+                    {
+                        passing.push(key);
+                    }
+                }
+            }
+            (Vec::new(), passing, Vec::new(), 0, 0, Vec::new())
         };
         self.near_ahead = near;
         let mut wanted = viewport_wanted.clone();
@@ -5017,6 +5030,16 @@ impl Viewer {
         self.scroll_dir.1 != 0 && (!self.continuous || self.jump_landing.is_some())
     }
 
+    fn passing_pages(&self) -> bool {
+        self.quiet.passing
+            && self.continuous
+            && !self.dragging_pages()
+            && !self.turning()
+            && self.page_turn_hold.is_none()
+            && self.gesture.is_none()
+            && matches!(self.status, Status::Open)
+    }
+
     /// The one answer for every request, while something moves or after it.
     fn engine_asks(&self, cx: &gpui::App) -> EngineAsks {
         // The page asks anew at every width of a moving sidebar edge, so one thumbnail at a
@@ -5028,14 +5051,15 @@ impl Viewer {
             // current target instead of stopping plans and leaving passed pages wanted.
             pages: if self.quiet.passing {
                 1
-            } else if self.turning() {
+            } else if self.turning() || (self.continuous && self.quiet.on) {
+                // Give the first sharp view after a fling the same lead as a turn.
                 in_flight
             } else {
                 in_flight.min(2)
             },
             speculative: !self.quiet.passing,
             thumbnails: match (self.quiet.passing, resizing) {
-                (true, _) => 0,
+                (true, _) => usize::from(self.passing_pages()),
                 (false, true) => 1,
                 (false, false) => self.ledger.policy().thumbnail_in_flight.max(1),
             },
@@ -5093,7 +5117,18 @@ impl Viewer {
             .expire_timed_out_thumbnails(Instant::now(), &mut self.ledger);
         let mut failed = None;
         let mut retry_base = false;
-        let max_in_flight = asks.pages;
+        // Spend the single passing slot on a whole picture before a tile
+        // that would be gone before the rest of its row arrived.
+        let max_in_flight = if !asks.speculative
+            && asks.thumbnails != 0
+            && self.rail_overscan.iter().any(|key| {
+                document.tiles.is_thumbnail(key)
+                    && !document.tiles.has_exact_or_larger_thumbnail(key)
+            }) {
+            0
+        } else {
+            asks.pages
+        };
         let result = self.scan.result.as_ref();
         let media = self.scan.media;
         let send_tile =
@@ -5254,7 +5289,13 @@ impl Viewer {
         {
             while document.tiles.rail_in_flight_len() < asks.thumbnails {
                 let next_id = self.tile_request_id.wrapping_add(1);
-                let next = if asks.rows_first || document.tiles.base_pending() {
+                let next = if !asks.speculative {
+                    document.tiles.next_priority_rail_request(
+                        next_id,
+                        &self.rail_overscan,
+                        &self.ledger,
+                    )
+                } else if asks.rows_first || document.tiles.base_pending() {
                     let visible = self.rail.wanted();
                     document
                         .tiles
@@ -5522,8 +5563,9 @@ impl Viewer {
     /// The page list's picture of `page` as it is now: its edits and its turn.
     fn small_picture(&self, page: usize) -> Option<(TileKey, Arc<RenderImage>)> {
         let wanted = self.thumbnail_key_for(page - 1, crate::preview_cache::PREVIEW_WIDTH_PX)?;
-        let (key, image) = self.document.as_ref()?.tiles.thumbnail_image(&wanted)?;
-        key.same_picture(&wanted)
+        let tiles = &self.document.as_ref()?.tiles;
+        let (key, image) = tiles.thumbnail_image(&wanted)?;
+        (key.same_picture(&wanted) && (self.quiet.fast || tiles.painted_last_frame(key, image)))
             .then(|| (key.clone(), Arc::clone(image)))
     }
 
@@ -5634,16 +5676,21 @@ impl Viewer {
             !live && self.page_turn_hold.is_some() && !cannot_draw && !(all_complete && !pressed);
         let suppress_missing =
             self.gesture.is_none() && self.update_quiet(frame.waiting, holding, now);
-        if !holding {
-            let bare = page_plans.iter().zip(&summaries);
-            let bare = bare
-                .filter(|(_, summary)| summary.as_ref().is_some_and(|it| live || !it.all_ready));
+        if suppress_missing && !holding && !self.turning() && matches!(self.status, Status::Open) {
+            let bare = page_plans
+                .iter()
+                .zip(&summaries)
+                .filter(|(_, summary)| summary.as_ref().is_some_and(|it| !it.all_ready));
             let bare: Vec<usize> = bare.map(|((page, ..), _)| page.page).collect();
-            // The small picture of the page list lies under what is still missing.
-            let without = (bare.iter().copied())
-                .filter(|page| self.small_picture(*page).is_none())
-                .collect();
-            self.hydrate_previews(without, cx);
+            // On slowing keep only the picture already shown until sharp.
+            if self.quiet.fast {
+                let without = bare
+                    .iter()
+                    .copied()
+                    .filter(|page| self.small_picture(*page).is_none())
+                    .collect();
+                self.hydrate_previews(without, cx);
+            }
             for (page, ..) in &page_plans {
                 if bare.contains(&page.page)
                     && let Some((key, image)) = self.small_picture(page.page)
@@ -12441,8 +12488,8 @@ mod tests {
                 "main view must not treat the disk JPEG as sharp"
             );
             assert!(
-                matches!(&waiting_frame.images[..], [(_, shown, _)] if Arc::ptr_eq(shown, &disk_img)),
-                "the page list's picture lies on the sheet until the sharp one is there"
+                waiting_frame.images.is_empty(),
+                "outside a fast scroll the page list's picture stays in the list"
             );
             // A real non-preview engine request goes out for sharp pixels, while no duplicate
             // rail request is emitted and the page list keeps showing the disk preview.

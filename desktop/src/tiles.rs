@@ -2329,6 +2329,17 @@ impl<I> Tiles<I> {
             || self.larger_committed_thumbnail_key(demand).is_some()
     }
 
+    /// A late replacement in either cache is not the picture already shown.
+    pub fn painted_last_frame(&self, key: &TileKey, image: &I) -> bool {
+        let last = self.frame - 1;
+        if self.image(key).is_some_and(|it| std::ptr::eq(it, image)) {
+            return last != 0 && self.entries[key].painted == last;
+        }
+        self.disk_thumbnails.get(key).is_some_and(|it| {
+            it.painted == last && it.lease.gpu() != 0 && std::ptr::eq(&it.image, image)
+        })
+    }
+
     /// Best thumbnail image to paint for `demand` without blanking (SB-T7):
     /// exact match first, then a larger committed bucket of the same revision
     /// and appearance, then the newest retained thumbnail stand-in for the same
