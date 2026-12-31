@@ -68,7 +68,7 @@ impl<'a> Files<'a> {
         })
     }
 
-    fn with_source<T>(
+    pub(super) fn with_source<T>(
         &self,
         index: usize,
         read: impl FnOnce(&mut File) -> io::Result<T>,

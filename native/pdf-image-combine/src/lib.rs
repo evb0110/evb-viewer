@@ -896,6 +896,7 @@ fn load_open_file_source(
                 let mut first = None;
                 let page_count = visit_tiff_pdf_pages_from_reader(
                     file,
+                    None,
                     &source_label,
                     options.max_pixels,
                     options.default_dpi,
@@ -3391,12 +3392,14 @@ fn bilevel_image_page(
 fn image_page_to_layered_image(page: ImagePage) -> Result<LayeredPdfImage> {
     let payload = match page.payload {
         ImagePayload::RawFlate {
+            bits: 8,
             data,
             decode_params,
         } => LayeredImagePayload::RawFlate {
             data,
             decode_params,
         },
+        ImagePayload::RawFlate { .. } => return Err("Layered images require 8-bit samples".into()),
         ImagePayload::Jpeg { data } => LayeredImagePayload::Jpeg { data },
         ImagePayload::Jpx { data } => LayeredImagePayload::Jpx { data },
         ImagePayload::Bilevel { .. } => {
@@ -4135,7 +4138,7 @@ mod tests {
         .expect_err("the 16-bit second frame is rejected");
 
         assert!(
-            error.to_string().contains("Only 8-bit TIFF samples"),
+            error.to_string().contains("Unsupported TIFF color type"),
             "{error}"
         );
         assert!(

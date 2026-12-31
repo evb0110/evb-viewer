@@ -72,6 +72,11 @@ impl Context<'_> {
 }
 
 impl Host for Context<'_> {
+    #[cfg(not(target_family = "wasm"))]
+    fn input_file(&self, index: usize) -> Option<std::fs::File> {
+        self.files.with_source(index, |file| file.try_clone()).ok()
+    }
+
     fn cancel_flag(&self) -> Option<std::sync::Arc<AtomicBool>> {
         Some(self.control.cancelled.clone())
     }

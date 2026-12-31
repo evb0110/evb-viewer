@@ -425,6 +425,53 @@ pub(crate) fn deflate_constant_up_filtered_rows(first_row: &[u8], height: u32) -
     Ok(writer)
 }
 
+// Independent raw deflate blocks, byte-aligned with sync flush. The Up predictor
+// crosses block boundaries. One final empty block and checksum close the zlib stream.
+pub(crate) fn parallel_rows(pixels: &[u8], stride: usize) -> io::Result<Vec<u8>> {
+    use scan_primitives::parallel::{current_num_threads, prelude::*};
+    use zlib_rs::adler32::{adler32, adler32_combine};
+    let workers = current_num_threads();
+    let block = ((2 << 20) / stride).max(1) * stride;
+    let mut out = vec![0x78, 0x9c];
+    let mut check = 1;
+    for (n, batch) in pixels.chunks(block * workers).enumerate() {
+        let blocks = batch
+            .par_chunks(block)
+            .enumerate()
+            .map(|(i, chunk)| {
+                let mut encoder =
+                    flate2::write::DeflateEncoder::new(Vec::new(), Compression::default());
+                let mut filtered = vec![2; stride + 1];
+                let mut sum = 1;
+                for (j, row) in chunk.chunks_exact(stride).enumerate() {
+                    let at = (n * workers + i) * block + j * stride;
+                    if at == 0 {
+                        filtered[1..].copy_from_slice(row);
+                    } else {
+                        up_filter_row(&mut filtered[1..], row, &pixels[at - stride..at]);
+                    }
+                    sum = adler32(sum, &filtered);
+                    encoder.write_all(&filtered)?;
+                }
+                encoder.flush()?;
+                Ok((
+                    std::mem::take(encoder.get_mut()),
+                    sum,
+                    chunk.len() + chunk.len() / stride,
+                ))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        for (bytes, sum, len) in blocks {
+            out.extend_from_slice(&bytes);
+            check = adler32_combine(check, sum, len as u64);
+        }
+    }
+    out.extend_from_slice(&[3, 0]);
+    out.extend_from_slice(&check.to_be_bytes());
+    out.shrink_to_fit();
+    Ok(out)
+}
+
 pub(crate) fn deflate_up_filtered_slices(
     pixels: &[u8],
     bytes_per_row: usize,

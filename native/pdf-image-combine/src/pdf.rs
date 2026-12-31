@@ -52,6 +52,7 @@ fn indirect_object_byte_len(object_number: usize, body: &[u8]) -> usize {
 
 pub(crate) enum ImagePayload {
     RawFlate {
+        bits: u8,
         data: Vec<u8>,
         decode_params: String,
     },
@@ -347,7 +348,7 @@ pub(crate) struct PdfWriter<W: IoWrite> {
     image_page_width_points: Option<f64>,
     header_written: bool,
     pdf_15_header: bool,
-    uses_jpx: bool,
+    needs_pdf_15: bool,
 }
 
 impl<W: IoWrite> PdfWriter<W> {
@@ -370,7 +371,7 @@ impl<W: IoWrite> PdfWriter<W> {
             image_page_width_points,
             header_written: false,
             pdf_15_header: false,
-            uses_jpx: false,
+            needs_pdf_15: false,
         })
     }
 
@@ -465,7 +466,11 @@ impl<W: IoWrite> PdfWriter<W> {
         } else {
             None
         };
-        self.ensure_header_written(matches!(page.payload, ImagePayload::Jpx { .. }))?;
+        self.needs_pdf_15 |= matches!(
+            page.payload,
+            ImagePayload::Jpx { .. } | ImagePayload::RawFlate { bits: 16, .. }
+        );
+        self.ensure_header_written(self.needs_pdf_15)?;
         let page_object = self.next_object;
         let image_object = page_object + 1;
         let content_object = page_object + 2;
@@ -765,7 +770,7 @@ impl<W: IoWrite> PdfWriter<W> {
     }
 
     pub(crate) fn finish_with_bytes_written(mut self) -> Result<(W, u64)> {
-        self.ensure_header_written(self.uses_jpx)?;
+        self.ensure_header_written(self.needs_pdf_15)?;
         let mut kids = String::new();
         for page_object in &self.page_objects {
             let _ = write!(kids, "{page_object} 0 R ");
@@ -803,8 +808,8 @@ impl<W: IoWrite> PdfWriter<W> {
             }
             None => (None, after_pages),
         };
-        let classic_catalog_spec =
-            (self.uses_jpx && !self.pdf_15_header).then_some((object_count + 1, CATALOG_15_BODY));
+        let classic_catalog_spec = (self.needs_pdf_15 && !self.pdf_15_header)
+            .then_some((object_count + 1, CATALOG_15_BODY));
         let (classic_catalog_offset, classic_xref_offset) = match classic_catalog_spec {
             Some((object_number, catalog_body)) => {
                 let offset = after_info;
@@ -995,9 +1000,11 @@ impl<W: IoWrite> PdfWriter<W> {
                 );
             }
             ImagePayload::RawFlate {
+                bits,
                 data,
                 decode_params,
             } => ColorImagePayloadRef::RawFlate {
+                bits: *bits,
                 data,
                 decode_params,
             },
@@ -1049,7 +1056,7 @@ impl<W: IoWrite> PdfWriter<W> {
             ),
             LayeredImagePayload::Jpeg { data } => ("/DCTDecode", String::new(), data),
             LayeredImagePayload::Jpx { data } => {
-                self.uses_jpx = true;
+                self.needs_pdf_15 = true;
                 ("/JPXDecode", String::new(), data)
             }
         };
@@ -1080,11 +1087,12 @@ impl<W: IoWrite> PdfWriter<W> {
             .unwrap_or_else(|| format!("/{color_space}"));
         match payload {
             ColorImagePayloadRef::RawFlate {
+                bits,
                 data,
                 decode_params,
             } => {
                 let dict = format!(
-                    "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {} /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms {} /Length {} >>",
+                    "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {} /BitsPerComponent {bits} /Filter /FlateDecode /DecodeParms {} /Length {} >>",
                     width,
                     height,
                     color_space_value,
@@ -1107,7 +1115,7 @@ impl<W: IoWrite> PdfWriter<W> {
                 data,
                 embedded_color,
             } => {
-                self.uses_jpx = true;
+                self.needs_pdf_15 = true;
                 // Without an ICC override, JPXDecode uses the stream's own colour declaration.
                 let color = if embedded_color {
                     String::new()
@@ -1673,6 +1681,7 @@ fn encode_mask_ccitt_g4(mask: &PbmP4Image) -> Result<Option<Vec<u8>>> {
 
 enum ColorImagePayloadRef<'a> {
     RawFlate {
+        bits: u8,
         data: &'a [u8],
         decode_params: &'a str,
     },
@@ -1692,6 +1701,7 @@ impl<'a> From<&'a LayeredImagePayload> for ColorImagePayloadRef<'a> {
                 data,
                 decode_params,
             } => Self::RawFlate {
+                bits: 8,
                 data,
                 decode_params,
             },
@@ -1728,6 +1738,7 @@ mod tests {
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::RawFlate {
+                bits: 8,
                 data: vec![0],
                 decode_params: String::new(),
             },
@@ -1770,6 +1781,7 @@ mod tests {
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::RawFlate {
+                bits: 8,
                 data: vec![0],
                 decode_params: String::new(),
             },
@@ -2117,6 +2129,7 @@ mod tests {
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::RawFlate {
+                bits: 8,
                 data: vec![0],
                 decode_params: "<< /Predictor 12 /Colors 1 /BitsPerComponent 8 /Columns 1 >>"
                     .to_string(),
@@ -3000,6 +3013,7 @@ mod tests {
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::RawFlate {
+                bits: 8,
                 data: deflate_bytes(&[0, 10, 20, 0, 30, 40]).unwrap(),
                 decode_params: "<< /Predictor 12 /Colors 1 /BitsPerComponent 8 /Columns 2 >>"
                     .to_string(),
@@ -3334,6 +3348,7 @@ if (budgetExceededError) {
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::RawFlate {
+                bits: 8,
                 data: vec![0],
                 decode_params: "<< /Predictor 12 /Colors 1 /BitsPerComponent 8 /Columns 1 >>"
                     .to_string(),
@@ -4370,6 +4385,7 @@ if (budgetExceededError) {
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::RawFlate {
+                bits: 8,
                 data: payload_bytes.clone(),
                 decode_params: String::new(),
             },
@@ -4477,6 +4493,7 @@ if (budgetExceededError) {
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::RawFlate {
+                bits: 8,
                 data: payload_bytes.clone(),
                 decode_params: String::new(),
             },
@@ -4528,6 +4545,7 @@ if (budgetExceededError) {
             color_space: "DeviceGray",
             icc_profile: None,
             payload: ImagePayload::RawFlate {
+                bits: 8,
                 data: vec![0],
                 decode_params: String::new(),
             },

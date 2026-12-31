@@ -60,6 +60,7 @@ fn reads_tiff_pages_for_pdf_with_resolution() {
         ImagePayload::RawFlate {
             data,
             decode_params,
+            ..
         } => {
             assert!(!data.is_empty());
             assert!(decode_params.contains("/Colors 3"));
@@ -75,19 +76,13 @@ fn reads_tiff_pages_for_pdf_with_resolution() {
 
 #[test]
 fn applies_tiff_orientation_before_building_pdf_page() {
-    let page = build_tiff_pdf_page(
-        2,
-        1,
-        (300.0, 300.0),
-        TiffColorType::RGB(8),
-        6,
-        false,
-        DecodingResult::U8(vec![255, 0, 0, 0, 255, 0]),
-    )
-    .unwrap();
-
+    let bytes = tiff_with_axes::<colortype::RGB8>(&[255, 0, 0, 0, 255, 0], 2, 1, 6);
+    let page = read_tiff_pdf_pages_from_bytes(&bytes, 100, None, 1)
+        .unwrap()
+        .pop()
+        .unwrap();
     assert_eq!((page.width, page.height), (1, 2));
-    assert_eq!((page.dpi_x, page.dpi_y), (300.0, 300.0));
+    assert_eq!((page.dpi_x, page.dpi_y), (150.0, 300.0));
 }
 
 #[test]
@@ -1108,7 +1103,7 @@ fn unsupported_tiff_sample_types_are_rejected_before_decoding_the_raster() {
     )
     .unwrap_err();
     assert!(
-        error.to_string().contains("Only 8-bit TIFF samples")
+        error.to_string().contains("Unsupported TIFF color type")
             && error.to_string().contains("Gray(64)"),
         "unexpected error: {error}"
     );
@@ -1132,9 +1127,7 @@ fn unsupported_tiff_sample_types_are_rejected_before_decoding_the_raster() {
         })
         .unwrap_err();
     assert!(
-        error
-            .to_string()
-            .contains("Only unsigned 8-bit TIFF samples"),
+        error.to_string().contains("Only unsigned TIFF samples"),
         "unexpected error: {error}"
     );
 }
@@ -1241,6 +1234,7 @@ fn reads_rgba_tiff_pages_composited_over_white_for_associated_and_unassociated_a
     assert_eq!(pages.len(), 1);
     assert_eq!(pages[0].color_space, "DeviceRGB");
     let ImagePayload::RawFlate {
+        bits: 8,
         data,
         decode_params,
     } = &pages[0].payload
@@ -1283,6 +1277,7 @@ fn reads_rgba_tiff_pages_composited_over_white_for_associated_and_unassociated_a
     assert_eq!((pages[0].width, pages[0].height), (1, 2));
     assert_eq!(pages[0].color_space, "DeviceGray");
     let ImagePayload::RawFlate {
+        bits: 8,
         data,
         decode_params,
     } = &pages[0].payload
@@ -1741,4 +1736,46 @@ fn tiff_worker_budget_includes_every_frame_and_retained_stream() {
     assert!(weight >= book.len() as u64 + 6 * 128 * 128);
     assert_eq!(probe_tiff_weight(&book, weight), Some(weight));
     assert_eq!(probe_tiff_weight(&book, weight - 1), None);
+}
+
+#[test]
+fn rgb16_strips_keep_low_bytes_and_predictor_across_deflate_blocks() {
+    let path = temp_tiff_path("rgb16");
+    let (w, h) = (1024, 1401);
+    let samples: Vec<_> = (0..w * h * 3).map(|i| (i * 17) as u16).collect();
+    {
+        let mut encoder = TiffEncoder::new(File::create(&path).unwrap()).unwrap();
+        let mut image = encoder.new_image::<colortype::RGB16>(w, h).unwrap();
+        image.rows_per_strip(32).unwrap();
+        image.write_data(&samples).unwrap();
+    }
+    let pool = scan_primitives::parallel::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    let source = (File::open(&path).unwrap(), pool);
+    visit_tiff_pdf_pages_from_reader(
+        File::open(&path).unwrap(),
+        Some(&source),
+        "rgb16",
+        10_000_000,
+        None,
+        1,
+        None,
+        |page| {
+            let ImagePayload::RawFlate { bits: 16, data, .. } = page.payload else {
+                panic!("expected a 16-bit image")
+            };
+            assert_eq!(
+                inflate_up_filtered(&data, w as usize, h as usize, 6),
+                samples
+                    .iter()
+                    .flat_map(|v| v.to_be_bytes())
+                    .collect::<Vec<_>>()
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    fs::remove_file(path).unwrap();
 }
