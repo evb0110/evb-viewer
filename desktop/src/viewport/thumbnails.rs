@@ -913,7 +913,7 @@ impl Viewer {
             .first()
             .and_then(|rect| self.key(&placed, *rect))
             .map(|key| TileKey {
-                exact_text: false,
+                exact_placement: false,
                 ..key
             })
     }

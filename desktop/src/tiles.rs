@@ -49,8 +49,8 @@ pub struct TileKey {
     pub rotation: u16,
     /// Device pixels per point, as `f64` bits.
     pub scale: u64,
-    /// Display glyphs at their PDF positions without fitting to the pixel grid.
-    pub exact_text: bool,
+    /// Keep PDF glyphs and reduced scans at their exact display positions.
+    pub exact_placement: bool,
     /// Exact post-rotation device grid used to resample a DjVu page.
     pub raster: (u32, u32),
     /// Rectangle in the page raster: x, y, width, height in device pixels.
@@ -82,7 +82,7 @@ impl TileKey {
     /// The same page raster, any rectangle: tiles a paint may stand in for.
     pub fn same_raster(&self, other: &Self) -> bool {
         self.same_picture(other)
-            && self.exact_text == other.exact_text
+            && self.exact_placement == other.exact_placement
             && self.scale == other.scale
             && self.raster == other.raster
     }
@@ -2306,7 +2306,7 @@ impl<I> Tiles<I> {
                     State::UploadPending(_) | State::Visible(_) | State::Retained(_)
                 )
                 && existing.same_picture(demand)
-                && existing.exact_text == demand.exact_text
+                && existing.exact_placement == demand.exact_placement
                 && thumbnail_fits(existing.raster.0, demand.raster.0))
             .then_some(((existing.raster.0, true, entry.painted), existing))
         });
@@ -3640,7 +3640,7 @@ mod tests {
         TileKey {
             document: 1,
             revision: "r1".into(),
-            exact_text: false,
+            exact_placement: false,
             appearance: 0,
             page,
             rotation: 0,
@@ -4323,7 +4323,7 @@ mod tests {
 
         // Moving displays can keep the same pixel size while changing text placement.
         let exact = TileKey {
-            exact_text: true,
+            exact_placement: true,
             ..at_1p5[0].clone()
         };
         assert!(tiles.image(&exact).is_none());
@@ -7548,7 +7548,7 @@ mod tests {
         let row0 = TileKey {
             document: 1,
             revision: Arc::from("r1"),
-            exact_text: false,
+            exact_placement: false,
             appearance: 0,
             page: 5,
             scale: 1.0_f64.to_bits(),

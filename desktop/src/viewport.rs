@@ -349,7 +349,7 @@ impl Document {
         Some(TileKey {
             document: self.id,
             revision: self.revision.clone(),
-            exact_text: false,
+            exact_placement: false,
             appearance: self.appearance,
             page,
             rotation,
@@ -4623,7 +4623,7 @@ impl Viewer {
         Some(TileKey {
             document: document.id,
             revision: document.revision.clone(),
-            exact_text: self.scale_factor >= 1.5 && matches!(document.source, Source::Pdf(_)),
+            exact_placement: self.scale_factor >= 1.5 && matches!(document.source, Source::Pdf(_)),
             appearance: document.appearance_on(page.page as u32),
             page: page.page as u32,
             rotation: page.rotation,
@@ -5136,7 +5136,7 @@ impl Viewer {
                     matrix,
                     width: key.rect[2],
                     height: key.rect[3],
-                    exact_text: key.exact_text,
+                    exact_placement: key.exact_placement,
                     preview: document.tiles.is_thumbnail(&key),
                     view: document.tiles.unfinished_area(&key),
                     opaque: true,
@@ -5455,7 +5455,7 @@ impl Viewer {
             matrix,
             width,
             height,
-            exact_text: false,
+            exact_placement: false,
             preview: true,
             view: None,
             opaque: true,
@@ -7527,7 +7527,7 @@ impl Viewer {
                     TileKey {
                         document: doc.id,
                         revision: doc.revision.clone(),
-                        exact_text: false,
+                        exact_placement: false,
                         appearance: doc.appearance,
                         page,
                         rotation: 0,
@@ -7839,7 +7839,7 @@ mod tests {
             let thumb = TileKey {
                 document: doc_id,
                 revision: doc.revision.clone(),
-                exact_text: false,
+                exact_placement: false,
                 appearance: 0,
                 page: 2,
                 rotation: 0,
@@ -9864,7 +9864,7 @@ mod tests {
             let viewport_key = TileKey {
                 document: doc.id,
                 revision: Arc::clone(&doc.revision),
-                exact_text: false,
+                exact_placement: false,
                 appearance: 0,
                 page: 1,
                 rotation: 0,
@@ -9875,7 +9875,7 @@ mod tests {
             let rail_key = TileKey {
                 document: doc.id,
                 revision: Arc::clone(&doc.revision),
-                exact_text: false,
+                exact_placement: false,
                 appearance: 0,
                 page: 1,
                 rotation: 0,
@@ -10050,7 +10050,7 @@ mod tests {
             let key = TileKey {
                 document: 1,
                 revision: Arc::from("rev-1"),
-                exact_text: false,
+                exact_placement: false,
                 appearance: 0,
                 page: 3,
                 rotation: 0,
@@ -11073,7 +11073,7 @@ mod tests {
             deliver_tiles(viewer, &mut generation);
             let at_2x = viewer.prepare(bounds, 2.0, false, cx);
             let keys_2x = keys_of(&at_2x);
-            assert!(keys_2x.iter().all(|key| key.exact_text));
+            assert!(keys_2x.iter().all(|key| key.exact_placement));
             viewer
                 .document
                 .as_mut()
@@ -11106,7 +11106,7 @@ mod tests {
             let settled_1x = viewer.prepare(bounds, 1.0, false, cx);
             assert!(viewer.page_turn_hold.is_none());
             let keys_1x = keys_of(&settled_1x);
-            assert!(keys_1x.iter().all(|key| !key.exact_text));
+            assert!(keys_1x.iter().all(|key| !key.exact_placement));
             let bytes_1x_gpu: u64 = keys_1x.iter().map(TileKey::bytes).sum();
             for _ in 0..3 {
                 viewer.retire_painted_tiles(&keys_1x, cx);
@@ -12312,7 +12312,7 @@ mod tests {
             let key = TileKey {
                 document: doc.id,
                 revision: Arc::clone(&doc.revision),
-                exact_text: false,
+                exact_placement: false,
                 appearance: 0,
                 page: 1,
                 rotation: 0,
@@ -13751,7 +13751,7 @@ mod tests {
                 document: 1,
                 page: 1,
                 revision: Arc::from(base_rev),
-                exact_text: false,
+                exact_placement: false,
                 appearance: 0,
                 rotation: base_rot,
                 scale: 1000,
@@ -13770,7 +13770,7 @@ mod tests {
                 document: 1,
                 page: 1,
                 revision: Arc::from(partial_rev),
-                exact_text: false,
+                exact_placement: false,
                 appearance: 0,
                 rotation: partial_rot,
                 scale: 4000,
@@ -13789,7 +13789,7 @@ mod tests {
                 document: 1,
                 page: 1,
                 revision: Arc::from(target_rev),
-                exact_text: false,
+                exact_placement: false,
                 appearance: 0,
                 rotation: target_rot,
                 scale: 1200,

@@ -1188,7 +1188,7 @@ pub enum Request {
         height: u32,
         opaque: bool,
         preview: bool,
-        exact_text: bool,
+        exact_placement: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         view: Option<[i32; 4]>,
         slice: Value,
