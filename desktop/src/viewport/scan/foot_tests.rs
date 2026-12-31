@@ -944,7 +944,7 @@ fn cleaned_page_click_and_drag_leave_the_result_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_page_keys_turn_the_scan_after_a_click_on_any_control(cx: &mut TestAppContext) {
+fn the_workspace_keys_work_after_a_click_on_any_control(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("scan-page-keys", PAGES, cx);
     checked(&view, &dir, cx, &[]);
     let press = |cx: &mut VisualTestContext, key: &str| {
@@ -972,6 +972,11 @@ fn the_page_keys_turn_the_scan_after_a_click_on_any_control(cx: &mut TestAppCont
         }
     }
     assert!(dead.is_empty(), "{dead:?}");
+
+    // The button still has the focus.
+    click(cx, "scan-compare");
+    press(cx, "c");
+    assert!(cx.read(|cx| view.read(cx).scan.compare_original_held));
 
     let margins = |cx: &mut VisualTestContext| review(&view, cx, |r| r.options.margins_mm.top_mm);
     let before = margins(cx);

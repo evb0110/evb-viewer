@@ -844,11 +844,11 @@ impl Viewer {
     ) -> bool {
         let keystroke = &event.keystroke;
         let key = keystroke.key.as_str();
-        // A clicked control keeps the focus, but has no use for the page keys. A field has.
-        let page_key = self.scan.open
-            && matches!(key, "pagedown" | "pageup" | "home" | "end")
+        // A clicked control keeps the focus, but has no use for these keys. A field has.
+        let past_control = self.scan.open
+            && matches!(key, "pagedown" | "pageup" | "home" | "end" | "c")
             && crate::field::focused_edit_state(window, cx).is_none();
-        if !page_key && !self.scan_focused(window) {
+        if !past_control && !self.scan_focused(window) {
             return false;
         }
         let m = keystroke.modifiers;
