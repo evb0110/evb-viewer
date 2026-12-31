@@ -271,17 +271,21 @@ impl SharedDocument {
                 if let Ok(opened) =
                     crate::viewport::Opened::open(path, None, Default::default(), None)
                 {
-                    let _ = tx.unbounded_send(review::Proof {
+                    let _ = tx.unbounded_send(Some(review::Proof {
                         opened,
                         pages,
                         corrected,
                         size_review,
-                    });
+                    }));
+                    if page.is_none() {
+                        return;
+                    }
                 }
             }
+            let _ = tx.unbounded_send(None);
         });
         cx.spawn(async move |this, cx| {
-            while let Some(mut proof) = rx.next().await {
+            while let Some(proof) = rx.next().await {
                 let _ = this.update(cx, |document, cx| {
                     if let Some(active) = document
                         .scan
@@ -289,6 +293,11 @@ impl SharedDocument {
                         .as_mut()
                         .filter(|p| p.stop.run() == run)
                     {
+                        let Some(mut proof) = proof else {
+                            active.stop.stop();
+                            cx.notify();
+                            return;
+                        };
                         let size_review = proof.size_review.take();
                         let generation = active.generation;
                         active.shown = Some(proof);

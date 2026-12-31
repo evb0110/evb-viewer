@@ -635,19 +635,42 @@ impl Viewer {
         }
         (ready, original)
     }
-    /// Whether the stage shows the source page: chosen, held for comparison, or all there is.
-    pub(super) fn scan_showing_original(&self, cx: &gpui::App) -> bool {
+    // The reader may have only tiles of a zoomed page, not a whole-page stand-in.
+    fn paint_scan_entry(&self, window: &mut gpui::Window) {
+        if let Some(frame) = &self.last_complete_frame
+            && frame.document_id == self.document.as_ref().map(|doc| doc.id)
+            && let Some(page) = frame
+                .places
+                .iter()
+                .find(|p| p.number == self.scan.page as usize)
+        {
+            window.with_content_mask(
+                Some(gpui::ContentMask {
+                    bounds: page.bounds,
+                }),
+                |window| {
+                    paint_sheet(&frame.images, window);
+                },
+            );
+        }
+    }
+
+    fn scan_wants_original(&self, cx: &gpui::App) -> bool {
         self.scan.drag.is_some()
             || self.scan.zone_drag.is_some()
             || self.scan.fix_tool != FixTool::Off
             || self
                 .shared()
                 .is_some_and(|shared| shared.read(cx).scan.options.preserve_original_quality)
+            || self.scan.compare_original_held
+            || self.scan.preview_view_mode == PreviewViewMode::Original
+    }
+
+    pub(super) fn scan_showing_original(&self, cx: &gpui::App) -> bool {
+        self.scan_wants_original(cx)
             || !self.scan_result_available()
             || self.scan_current_preview(cx).is_none()
             || self.scan_awaits_detection(cx)
-            || self.scan.compare_original_held
-            || self.scan.preview_view_mode == PreviewViewMode::Original
     }
 
     /// Effective output mode of the currently previewed page, mirroring Stable's
@@ -1131,6 +1154,37 @@ impl Viewer {
         // The view stays the reader's while the tools on the picture wait.
         let held = running || wait.is_some();
         let showing_original = self.scan_showing_original(cx);
+        let mut status = None;
+        if !running
+            && !own.excluded
+            && !self.scan_wants_original(cx)
+            && let Some(shared) = self.shared()
+        {
+            let review = &shared.read(cx).scan;
+            if !self.scan_result_available() {
+                if review.loading() || review.detecting.as_ref().is_some_and(|d| !d.stop.stopped())
+                {
+                    status = Some("scanCleanup.preview.loading");
+                } else if let Some(p) = &review.preparation {
+                    status = Some(if p.stop.stopped() {
+                        "scanCleanup.preview.unavailable"
+                    } else {
+                        "scanCleanup.preview.loading"
+                    });
+                }
+            } else if !showing_original
+                && shown.is_some_and(|s| !s.outputs.is_empty())
+                && let (Some(doc), Some(result)) = (&self.document, &self.scan.result)
+                && !doc.tiles.all_ready(
+                    self.scan
+                        .demand
+                        .iter()
+                        .filter(|key| key.document == result.id),
+                )
+            {
+                status = Some("scanCleanup.preview.loading");
+            }
+        }
         let can_pan = self.scan.zoom > PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON;
         let is_panning = self.scan.preview_ui.pan_drag.is_some();
         let overlay_colors = OverlayColors {
@@ -1293,6 +1347,7 @@ impl Viewer {
                 let zoom = self.scan.zoom;
                 let pan = self.scan.pan;
                 let entity_orig = entity.clone();
+                let entry = entity.clone();
 
                 div()
                     .id("scan-original")
@@ -1372,6 +1427,7 @@ impl Viewer {
                                     },
                                     move |_, (fitted, image, over), window, cx| {
                                         if image.is_empty() {
+                                            entry.read(cx).paint_scan_entry(window);
                                             return;
                                         }
                                         paint_paper(window, fitted, zoom);
@@ -1615,7 +1671,12 @@ impl Viewer {
                 .child(main_canvas)
                 .into_any_element()
         } else {
-            div().flex_1().into_any_element()
+            canvas(
+                |_, _, _| (),
+                move |_, _, window, cx| entity.read(cx).paint_scan_entry(window),
+            )
+            .size_full()
+            .into_any_element()
         };
 
         let stage = div()
@@ -1641,22 +1702,32 @@ impl Viewer {
                     .min_h_0()
                     .child(stage_body),
             )
-            .when(shaded_crop, |el| {
-                el.child(
-                    div()
-                        .id("scan-crop-legend")
-                        .debug_selector(|| "scan-crop-legend".into())
-                        .absolute()
-                        .top(px(tokens::SPACE_SM * scale))
-                        .left(px(tokens::SPACE_9XL * scale))
-                        .px(px(tokens::SPACE_SM * scale))
-                        .rounded(px(tokens::RADIUS_XS))
-                        .bg(theme.chrome)
-                        .text_size(px(tokens::TEXT_SIZE_CAPTION * scale))
-                        .text_color(theme.muted)
-                        .child(strings.text("scanCleanup.preview.cropLegend").to_owned()),
-                )
-            })
+            .when_some(
+                status.or(shaded_crop.then_some("scanCleanup.preview.cropLegend")),
+                |el, key| {
+                    let message = strings.text(key).to_owned();
+                    let id = if status.is_some() {
+                        "scan-preview-status"
+                    } else {
+                        "scan-crop-legend"
+                    };
+                    el.child(
+                        div()
+                            .id(id)
+                            .debug_selector(move || id.into())
+                            .message(Voice::Status, message.clone())
+                            .absolute()
+                            .top(px(tokens::SPACE_SM * scale))
+                            .left(px(tokens::SPACE_9XL * scale))
+                            .px(px(tokens::SPACE_SM * scale))
+                            .rounded(px(tokens::RADIUS_XS))
+                            .bg(theme.chrome)
+                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                            .text_color(theme.muted)
+                            .child(message),
+                    )
+                },
+            )
             .child(stage_controls);
 
         div()
