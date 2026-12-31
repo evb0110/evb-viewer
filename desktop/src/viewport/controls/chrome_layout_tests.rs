@@ -322,7 +322,7 @@ fn settled_chrome_controls_fit() {
             };
             let inset = -reader_toolbar_inner_width(0., scale);
             for breakpoint in [
-                13.5, 16., 17.5, 19.5, 22., 23., 24., 25., 27., 28.5, 31., 34., 36., 38.,
+                13.5, 16., 17.5, 19.5, 22., 23., 23.25, 24.25, 26.25, 28.5, 31., 34., 35.25, 38.,
             ]
             .map(|em| em * tokens::TOOLBAR_CONTROL_SIZE * scale)
             .into_iter()

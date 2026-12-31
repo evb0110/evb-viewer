@@ -415,21 +415,21 @@ impl ToolbarLayout {
             page_total,
             // Fold lower-frequency clusters first so Annotate & Scan & OCR stay on the toolbar
             // in a half-screen window (switching from text labels to compact icons below 28.5 em).
-            page_edges: width >= 27.0 * em,
+            page_edges: width >= 26.25 * em,
             edges: width >= 16.0 * em,
             zoom_steps,
             save: width >= 17.5 * em,
             print: width >= 23.0 * em,
             history: width >= 22.0 * em,
-            settings: width >= 24.0 * em,
-            fullscreen: width >= 25.0 * em,
+            settings: width >= 23.25 * em,
+            fullscreen: width >= 24.25 * em,
             tasks: width >= 13.5 * em,
             task_labels: width >= 28.5 * em,
             interaction: width >= 31.0 * em,
             fit: width >= 34.0 * em,
             // Owner request for N7: Continuous Scroll stays inline right after Fit Height and
             // folds away before Fit Width / Fit Height on narrow windows.
-            continuous_scroll: width >= 36.0 * em,
+            continuous_scroll: width >= 35.25 * em,
             nav_history: wide,
         }
     }
@@ -5273,11 +5273,11 @@ mod tests {
         let w1440 = ToolbarLayout::for_width(1440.0, 1.0);
         assert!(w1440.nav_history && w1440.continuous_scroll && w1440.fit);
 
-        // Continuous Scroll (36em = 1296 px) folds away before Fit Width / Fit Height (34em = 1224 px).
-        let w1280 = ToolbarLayout::for_width(1280.0, 1.0);
-        assert!(w1280.edges && w1280.save && w1280.print && w1280.history && w1280.task_labels);
-        assert!(w1280.interaction && w1280.fit && w1280.page_edges && w1280.zoom_steps);
-        assert!(!w1280.continuous_scroll && !w1280.nav_history);
+        // Continuous Scroll (35.25em = 1269 px) folds away before Fit Width / Fit Height (34em = 1224 px).
+        let w1260 = ToolbarLayout::for_width(1260.0, 1.0);
+        assert!(w1260.edges && w1260.save && w1260.print && w1260.history && w1260.task_labels);
+        assert!(w1260.interaction && w1260.fit && w1260.page_edges && w1260.zoom_steps);
+        assert!(!w1260.continuous_scroll && !w1260.nav_history);
 
         // At half-screen widths (900 px inner = 960 px window @ 1x; 740 px inner = 800 px window @ 1x),
         // Annotate & Scan & OCR stay on the toolbar as compact icons while lower-frequency buttons fold first.
@@ -5307,14 +5307,21 @@ mod tests {
                 && !min.nav_history
         );
 
-        // Collapse order: nav_history (38em) -> continuous_scroll (36em) -> fit (34em)
-        // -> interaction (31em) -> task_labels (28.5em) -> page_edges (27em) -> fullscreen (25em)
-        // -> settings (24em) -> print (23em) -> history (22em) -> zoom_steps (19.5em)
-        // -> save (17.5em) -> edges (16em) -> tasks (13.5em) -> page_total (520 px).
+        // Collapse order: nav_history (38em) -> continuous_scroll (35.25em) -> fit (34em)
+        // -> interaction (31em) -> task_labels (28.5em) -> page_edges (26.25em)
+        // -> fullscreen (24.25em) -> settings (23.25em) -> print (23em) -> history (22em)
+        // -> zoom_steps (19.5em) -> save (17.5em) -> edges (16em) -> tasks (13.5em)
+        // -> page_total (520 px).
         let w1180 = ToolbarLayout::for_width(1180.0, 1.0);
         assert!(!w1180.continuous_scroll && !w1180.fit && w1180.interaction && w1180.task_labels);
         let w1060 = ToolbarLayout::for_width(1060.0, 1.0);
         assert!(!w1060.interaction && w1060.task_labels && w1060.page_edges);
+        let w940 = ToolbarLayout::for_width(940.0, 1.0);
+        assert!(!w940.page_edges && w940.fullscreen && w940.settings);
+        let w860 = ToolbarLayout::for_width(860.0, 1.0);
+        assert!(!w860.fullscreen && w860.settings && w860.print);
+        let w832 = ToolbarLayout::for_width(832.0, 1.0);
+        assert!(!w832.settings && w832.print && w832.history);
         let w600 = ToolbarLayout::for_width(600.0, 1.0);
         assert!(!w600.save && w600.edges && w600.tasks && w600.page_total);
         let w530 = ToolbarLayout::for_width(530.0, 1.0);
@@ -6531,7 +6538,7 @@ mod tests {
                                 "page and zoom groups must stay visually separated ({loc}, {scale_factor}, {w})"
                             );
                         }
-                        if eff >= 36.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
+                        if eff >= 35.25 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
                             let fit_h = pos("fit-page").expect("fit-page present");
                             let mode = pos("mode").expect("continuous-scroll present");
                             assert!(
