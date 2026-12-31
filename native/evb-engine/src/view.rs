@@ -58,6 +58,8 @@ enum Request {
         revision: String,
         /// Available memory at open. Older clients use the job protocol's default.
         memory_mb: Option<usize>,
+        /// Fixed for this host, so the same scan keeps its detail after reopening.
+        total_mb: Option<usize>,
         /// Sibling files an indirect DjVu document may read.
         #[serde(default)]
         components: Vec<djvu::ComponentGrant>,
@@ -272,6 +274,7 @@ struct View {
     djvu: Option<djvu::Session>,
     djvu_opens: u64,
     memory_mb: Option<usize>,
+    total_mb: Option<usize>,
     cancelled_before: Arc<AtomicU64>,
     /// The prepared pages that asked for an installed font before the list was there.
     awaiting_fonts: RefCell<HashSet<u32>>,
@@ -301,7 +304,7 @@ impl View {
     /// The executor's host for one tile request of up to `limit` bytes.
     fn tile_host(&self, generation: u64, limit: usize) -> Result<Host<'_>> {
         let cancelled = self.cancelled_before.clone();
-        let images = crate::page::image_budget(self.memory_mb, move || {
+        let images = crate::page::image_budget(self.memory_mb, self.total_mb, move || {
             generation < cancelled.load(Ordering::Acquire)
         })
         .with_cores(cores());
@@ -349,6 +352,7 @@ impl View {
                 path,
                 revision,
                 memory_mb,
+                total_mb,
                 components,
             } => {
                 let file = File::open(&path)?;
@@ -393,6 +397,7 @@ impl View {
                 self.pdf_reader = None;
                 self.djvu = session;
                 self.memory_mb = memory_mb;
+                self.total_mb = total_mb;
                 self.document = Some(document);
                 self.awaiting_fonts.borrow_mut().clear();
                 Ok((Reply::Opened { djvu: opened }, Vec::new()))
@@ -744,6 +749,9 @@ impl FileRequestIo for &Host<'_> {
     }
 
     fn source_read(&self, source: u32, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        if let Some(images) = &self.images {
+            images.check().map_err(|_| io::ErrorKind::Interrupted)?;
+        }
         let len = self.source_len(source)?;
         if offset
             .checked_add(buffer.len() as u64)
@@ -959,6 +967,7 @@ fn view_read_reuses_persistent_pdf_reader_session() {
             path: pdf.to_string_lossy().into_owned(),
             revision: "rev-1".into(),
             memory_mb: Some(1024),
+            total_mb: None,
             components: Vec::new(),
         })
         .unwrap();
@@ -1009,6 +1018,7 @@ fn djvu_render_cancels_cooperatively_on_live_view_session() {
             path: djvu_path.to_string_lossy().into_owned(),
             revision: "rev-1".into(),
             memory_mb: Some(1024),
+            total_mb: None,
             components: Vec::new(),
         })
         .unwrap();

@@ -199,6 +199,9 @@ impl Session {
             path: self.path.clone(),
             revision: self.revision.clone(),
             memory_mb: crate::engine::job_budget(1).memory_mb,
+            total_mb: crate::ledger::resources::Resources::current()
+                .total
+                .map(|bytes| bytes >> 20),
             components: self.components.clone(),
         };
         self.send(self.generation, &request)
