@@ -548,7 +548,8 @@ fn detect_content_at_analysis_scale(
                 ..component.clone()
             };
             // One pixel beside the cut is the rim of what lies across it.
-            let rim = rect.width() == 1 && touches_raster_edge(component, w, h);
+            let beside_cut = touches_raster_edge(component, w, h);
+            let rim = rect.width() == 1 && beside_cut;
             if long < minimum || rim || touches_raster_edge(&on_sheet, before + w + after, h) {
                 return false;
             }
@@ -558,7 +559,8 @@ fn detect_content_at_analysis_scale(
                 || (rect.height() * 2 >= h
                     && (if cut[0] { rect.right } else { rect.left } < w.div_ceil(40)
                         || if cut[1] { rect.left } else { rect.right } + w.div_ceil(40) >= w));
-            !filled_spot(component) && !frame
+            // A slice of a letter can be as square as a speck.
+            (beside_cut || !filled_spot(component)) && !frame
         };
         let mut original = Vec::new();
         let mut cut = reader_cut;

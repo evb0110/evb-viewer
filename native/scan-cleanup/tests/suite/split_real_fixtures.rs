@@ -161,7 +161,7 @@ fn a_divider_moved_through_letters_leaves_their_ends_on_the_page() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/split");
     for (file, dpi, cut) in [
         ("spread-bilevel-edge-02.png", 113.6, 636.0),
-        ("spread-soft-gutter-01.png", 109.0, 670.0),
+        ("spread-bilevel-edge-06.png", 113.6, 617.0),
     ] {
         let scan = decode_image(&fs::read(root.join(file)).unwrap(), 10_000_000, 3000).unwrap();
         let options = CleanupOptions {
