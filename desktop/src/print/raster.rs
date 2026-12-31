@@ -62,15 +62,17 @@ pub(super) struct Place {
 
 /// Shrinks a page that is too large, never enlarges one, and turns it where that prints it larger:
 /// a landscape page on portrait paper. It stands in the middle of the paper, not of the printable
-/// area, whose margins can differ from side to side.
-pub(super) fn place(page: &PageSize, paper: &Paper) -> Place {
+/// area, whose margins can differ from side to side. At its actual size a page is turned alike but
+/// not shrunk, so one that is too large starts before the printable area and is cut on all sides.
+pub(super) fn place(page: &PageSize, paper: &Paper, actual_size: bool) -> Place {
     let fit = |width_pts: f64, height_pts: f64| {
         let natural_w = width_pts / 72.0 * paper.dpi.0;
         let natural_h = height_pts / 72.0 * paper.dpi.1;
         let scale = (paper.printable.0 / natural_w)
             .min(paper.printable.1 / natural_h)
             .min(1.0);
-        (scale, (natural_w * scale, natural_h * scale))
+        let printed = if actual_size { 1.0 } else { scale };
+        (scale, (natural_w * printed, natural_h * printed))
     };
     let (upright, size) = fit(page.width_pts, page.height_pts);
     let (sideways, turned_size) = fit(page.height_pts, page.width_pts);
@@ -78,9 +80,12 @@ pub(super) fn place(page: &PageSize, paper: &Paper) -> Place {
     let turned = sideways > upright * 1.01;
     let size = if turned { turned_size } else { size };
     let middle = |paper: f64, offset: f64, printable: f64, size: f64| {
-        ((paper - size) / 2.0 - offset)
-            .min(printable - size)
-            .max(0.0)
+        let centred = (paper - size) / 2.0 - offset;
+        if actual_size && size > printable {
+            centred
+        } else {
+            centred.min(printable - size).max(0.0)
+        }
     };
     Place {
         turned,
@@ -97,15 +102,19 @@ pub(super) const LEAST_DPI: u32 = 300;
 
 /// The resolution to draw pages at: the printer's own. Above 600 dpi paper shows no more, while the
 /// bitmap sent to the printer grows with the square. Pages larger than the paper are drawn as much
-/// coarser as they are shrunk, the least shrunk one deciding.
-pub(super) fn resolution(paper: &Paper, pages: impl Iterator<Item = PageSize>) -> u32 {
+/// coarser as they are shrunk, the least shrunk one deciding. At their actual size none is shrunk.
+pub(super) fn resolution(
+    paper: &Paper,
+    pages: impl Iterator<Item = PageSize>,
+    actual_size: bool,
+) -> u32 {
     let (across, down) = (paper.size.0 / paper.dpi.0, paper.size.1 / paper.dpi.1);
     let shrink = pages
         .map(|page| {
             let (width, height) = (page.width_pts / 72., page.height_pts / 72.);
             (across.max(down) / width.max(height)).min(across.min(down) / width.min(height))
         })
-        .fold(0., f64::max)
+        .fold(if actual_size { 1. } else { 0. }, f64::max)
         .min(1.);
     let printer = paper.dpi.0.max(paper.dpi.1).clamp(LEAST_DPI.into(), 600.);
     (printer * shrink).round() as u32
@@ -274,6 +283,14 @@ pub(super) enum Ink {
 }
 
 impl Area {
+    /// Whether any of it lies in the printable area. Windows answers a strip that is cut off whole
+    /// as it answers a failure.
+    pub(super) fn prints_on(&self, paper: &Paper) -> bool {
+        let inside =
+            |part: &Range<i32>, length: f64| part.end > 0 && f64::from(part.start) < length;
+        inside(&self.across, paper.printable.0) && inside(&self.down, paper.printable.1)
+    }
+
     /// Windows rounds each row up to a whole number of 32-bit words.
     fn stride(&self) -> usize {
         (self.columns.len() * self.ink as usize).div_ceil(32) * 4
@@ -570,6 +587,14 @@ mod tests {
 
     /// A4 at 600 dpi with the margins of a common laser printer: 100 pixels at the left, the right
     /// and the top, 300 at the bottom.
+    fn place(page: &PageSize, paper: &Paper) -> Place {
+        super::place(page, paper, false)
+    }
+
+    fn resolution(paper: &Paper, pages: impl Iterator<Item = PageSize>) -> u32 {
+        super::resolution(paper, pages, false)
+    }
+
     fn a4() -> Paper {
         Paper {
             dpi: (600., 600.),
@@ -637,6 +662,43 @@ mod tests {
         }
         let small = place(&page(300., 200.), &a4());
         assert_eq!(small.size.0.round(), 2500., "natural size");
+    }
+
+    #[test]
+    fn at_its_actual_size_an_inch_is_an_inch_and_what_is_too_large_is_cut_all_round() {
+        let paper = a4();
+        let actual = |width, height| super::place(&page(width, height), &paper, true);
+        assert_eq!(actual(300., 200.), place(&page(300., 200.), &paper));
+        // Twice A4, upright and turned: the middle of the page on the middle of the paper.
+        for (width, height, turned) in [(1200., 1680., false), (1680., 1200., true)] {
+            let large = actual(width, height);
+            assert_eq!(large.turned, turned);
+            assert_eq!(
+                (large.size.0.round(), large.size.1.round()),
+                (10000., 14000.)
+            );
+            assert_eq!(
+                (large.origin.0.round(), large.origin.1.round()),
+                (-2620., -3592.)
+            );
+            // Black all over. Only what meets the paper goes to the printer.
+            let sheet = Bitmap {
+                width: 1000,
+                height: 1400,
+                grey: true,
+                rows: vec![0; 1000 * 1400],
+            };
+            let mut areas = sheet.areas(&large);
+            let all = areas.len();
+            areas.retain(|area| area.prints_on(&paper));
+            assert!(areas.len() < all * 2 / 3);
+            assert!(areas[0].down.start <= 0 && areas[0].down.end > 0);
+            let last = &areas[areas.len() - 1].down;
+            assert!(last.start < 6616 && last.end >= 6616);
+        }
+        let pages = || [page(1200., 1680.)].into_iter();
+        assert_eq!(super::resolution(&paper, pages(), true), 600);
+        assert!(resolution(&paper, pages()) < 600);
     }
 
     #[test]

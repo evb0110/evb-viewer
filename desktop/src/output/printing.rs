@@ -26,6 +26,8 @@ pub enum Orientation {
 pub struct Print {
     pub layout: ViewMode,
     pub orientation: Orientation,
+    /// Chosen in the Print dialog. It counts only where `offers_actual_size`.
+    pub actual_size: bool,
 }
 
 /// Keep the backing lease until the helper or spooler consumes the file.
@@ -89,6 +91,7 @@ pub(crate) fn remap_warnings(data: &Value, selected_pages: &[u32]) -> Vec<Warnin
 pub struct Prepared {
     pub attempt: Option<u64>,
     layout: bool,
+    actual_size: bool,
     pdf: Pdf,
     title: PathBuf,
     pub sheets: u32,
@@ -102,6 +105,7 @@ impl Prepared {
         Self {
             attempt: None,
             layout: false,
+            actual_size: false,
             pdf: Pdf::Test(PathBuf::from("test.pdf")),
             title: PathBuf::from("test.pdf"),
             sheets: 1,
@@ -132,6 +136,7 @@ impl Prepared {
             printer,
             self.sheets,
             self.layout,
+            self.actual_size,
             #[cfg(any(target_os = "linux", windows))]
             stop,
             #[cfg(any(target_os = "linux", windows))]
@@ -174,6 +179,13 @@ impl Print {
         };
         (layout, orientation)
     }
+    /// Any other choice makes the engine compose sheets, which are already scaled.
+    pub fn offers_actual_size(self) -> bool {
+        self.layout == ViewMode::Single && self.orientation == Orientation::Auto
+    }
+    pub fn at_actual_size(self) -> bool {
+        self.actual_size && self.offers_actual_size()
+    }
     fn payload(self) -> String {
         let (layout, orientation) = self.names();
         format!("{layout} {orientation}")
@@ -205,7 +217,10 @@ impl Print {
             stop,
             progress,
         )
-        .map(|(prepared, _)| prepared)
+        .map(|(prepared, _)| Prepared {
+            actual_size: self.at_actual_size(),
+            ..prepared
+        })
     }
 }
 
@@ -551,6 +566,7 @@ impl Pdf {
             Prepared {
                 attempt: None,
                 layout: !allow_original,
+                actual_size: false,
                 pdf,
                 title: source.destination.clone(),
                 sheets,
@@ -959,6 +975,7 @@ mod tests {
                 Print {
                     layout,
                     orientation,
+                    ..Default::default()
                 }
                 .prepare(source, pages, &Stop::default(), &mut |_, _| {})
                 .unwrap()

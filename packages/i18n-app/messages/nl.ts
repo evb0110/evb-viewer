@@ -1690,6 +1690,7 @@ export default {
         orientationAuto: 'Auto',
         orientationPortrait: 'Staand',
         orientationLandscape: 'Liggend',
+        scaleLabel: 'Schaal',
         summary: plural({
             one: '{count} pagina afdrukken met {layout} en oriëntatie {orientation}.',
             other: '{count} pagina’s afdrukken met {layout} en oriëntatie {orientation}.',

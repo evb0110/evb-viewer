@@ -92,6 +92,7 @@ enum Row {
     Format,
     Layout,
     Orientation,
+    Scale,
     Paper,
     Order,
     FirstSingle,
@@ -117,6 +118,7 @@ impl Row {
                 | Self::Conversion
                 | Self::Layout
                 | Self::Orientation
+                | Self::Scale
                 | Self::Paper
                 | Self::Order
                 | Self::Marks
@@ -153,6 +155,15 @@ const ORIENTATIONS: [Orientation; 3] = [
     Orientation::Auto,
     Orientation::Portrait,
     Orientation::Landscape,
+];
+
+/// Linux prints through the system's own dialog, whose portal takes no such choice.
+const OFFERS_SCALE: bool = cfg!(any(target_os = "macos", windows, test));
+
+/// Whether a page keeps its size on paper, and the choice's name.
+const SCALES: [(bool, &str); 2] = [
+    (false, "optimizePdf.preview.fit"),
+    (true, "zoom.actualSize"),
 ];
 
 struct PdfSelect {
@@ -447,7 +458,12 @@ impl OutputDialog {
             Target::Split => rows.push(Row::Order),
             Target::File(Format::Pdf) => rows.push(Row::Bookmarks),
             Target::Docx | Target::File(Format::MultipageTiff) => {}
-            Target::Print(_) => rows.extend([Row::Layout, Row::Orientation]),
+            Target::Print(print) => {
+                rows.extend([Row::Layout, Row::Orientation]);
+                if OFFERS_SCALE && print.offers_actual_size() {
+                    rows.push(Row::Scale);
+                }
+            }
             Target::File(Format::Png | Format::Jpeg | Format::Tiff) => rows.push(Row::Format),
         }
         rows.extend([Row::Cancel, Row::Apply]);
@@ -511,6 +527,7 @@ impl OutputDialog {
             .to_owned(),
             Row::Layout => s.text("print.layoutLabel").to_owned(),
             Row::Orientation => s.text("print.orientationLabel").to_owned(),
+            Row::Scale => s.text("print.scaleLabel").to_owned(),
             Row::Order => s.text("scanCleanup.layout.readingOrder").to_owned(),
             Row::FirstSingle => s.text("print.firstPageSingle").to_owned(),
             Row::Paper => s.text("print.size").to_owned(),
@@ -612,7 +629,11 @@ impl OutputDialog {
                     ("print-layout-option", index),
                     s.text(layout_key(mode)).to_owned(),
                     selected,
-                    move |_, cx| entity.update(cx, |viewer, cx| viewer.set_print_layout(mode, cx)),
+                    move |_, cx| {
+                        entity.update(cx, |v, cx| {
+                            v.change_print(Row::Layout, |p| p.layout = mode, cx)
+                        })
+                    },
                 )
                 .keyboard_focus(selected && active_row == Some(Row::Layout)),
             );
@@ -627,12 +648,40 @@ impl OutputDialog {
                     s.text(orientation_key(orientation)).to_owned(),
                     selected,
                     move |_, cx| {
-                        entity.update(cx, |viewer, cx| {
-                            viewer.set_print_orientation(orientation, cx)
+                        entity.update(cx, |v, cx| {
+                            v.change_print(Row::Orientation, |p| p.orientation = orientation, cx)
                         })
                     },
                 )
                 .keyboard_focus(selected && active_row == Some(Row::Orientation)),
+            );
+        }
+        // Its two choices stand below the tracks of the groups above.
+        let mut scales = div()
+            .grid()
+            .grid_cols(if wide { 3 } else { 1 })
+            .gap_x(pad(tokens::SPACE_12XL))
+            .gap_y(pad(tokens::SPACE_3XS));
+        for (index, (actual, key)) in SCALES.into_iter().enumerate() {
+            let entity = cx.entity();
+            let selected = options.at_actual_size() == actual;
+            let choice = ui::ChoiceRow::new(
+                ("print-scale-option", index),
+                s.text(key).to_owned(),
+                selected,
+                move |_, cx| {
+                    entity.update(cx, |v, cx| {
+                        v.change_print(Row::Scale, |p| p.actual_size = actual, cx)
+                    })
+                },
+            )
+            .disabled(!options.offers_actual_size())
+            .keyboard_focus(selected && active_row == Some(Row::Scale));
+            scales = scales.child(
+                div()
+                    .min_w_0()
+                    .when(wide && !actual, |el| el.col_span(2))
+                    .child(choice),
             );
         }
         // PdfPrintDialog gives the longer layout names two tracks at 40rem and up.
@@ -654,6 +703,12 @@ impl OutputDialog {
                 "print.orientationLabel",
                 orientations,
             ))
+            .when(OFFERS_SCALE, |el| {
+                el.child(
+                    group("print-scale-group", "print.scaleLabel", scales)
+                        .when(wide, |el| el.col_span(3)),
+                )
+            })
     }
 
     fn djvu_info_ok(&self) -> Option<&DjvuConvertInfo> {
@@ -788,7 +843,7 @@ impl Viewer {
         let target = match action {
             Action::Reader(Command::Print) => Target::Print(Print {
                 layout: self.view_mode,
-                orientation: Orientation::Auto,
+                ..Default::default()
             }),
             Action::Reader(Command::ExportDocx) => Target::Docx,
             Action::ExportTiff => Target::File(Format::MultipageTiff),
@@ -1396,26 +1451,18 @@ impl Viewer {
         }
     }
 
-    fn set_print_layout(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+    fn change_print(&mut self, row: Row, change: impl Fn(&mut Print), cx: &mut Context<Self>) {
         if let Some(Dialog {
             panel: Panel::Output(dialog),
+            selected,
             ..
         }) = &mut self.controls.dialog
             && let Target::Print(options) = &mut dialog.target
         {
-            options.layout = mode;
-            cx.notify();
-        }
-    }
-
-    fn set_print_orientation(&mut self, orientation: Orientation, cx: &mut Context<Self>) {
-        if let Some(Dialog {
-            panel: Panel::Output(dialog),
-            ..
-        }) = &mut self.controls.dialog
-            && let Target::Print(options) = &mut dialog.target
-        {
-            options.orientation = orientation;
+            change(options);
+            if let Some(index) = dialog.rows().iter().position(|r| *r == row) {
+                *selected = index;
+            }
             cx.notify();
         }
     }
@@ -1502,12 +1549,14 @@ impl Viewer {
                         sync_format = Some((select.clone(), *format));
                     }
                 }
-                Row::Layout | Row::Orientation => {
+                Row::Layout | Row::Orientation | Row::Scale => {
                     let Target::Print(options) = &mut d.target else {
                         return;
                     };
                     if row == Row::Layout {
                         options.layout = chooser::step(&LAYOUTS, options.layout, delta);
+                    } else if row == Row::Scale {
+                        options.actual_size ^= true;
                     } else {
                         options.orientation =
                             chooser::step(&ORIENTATIONS, options.orientation, delta);
@@ -2676,7 +2725,7 @@ mod tests {
         let en = Strings::default();
         let single = Print {
             layout: ViewMode::Single,
-            orientation: Orientation::Auto,
+            ..Default::default()
         };
         assert_eq!(
             print_summary(&en, single, 1),
@@ -2685,6 +2734,7 @@ mod tests {
         let facing = Print {
             layout: ViewMode::FacingFirstSingle,
             orientation: Orientation::Landscape,
+            ..Default::default()
         };
         assert_eq!(
             print_summary(&en, facing, 5),
@@ -3369,7 +3419,13 @@ mod tests {
         cx.simulate_input("1");
         cx.run_until_parked();
         assert!(cx.debug_bounds("print-summary").is_some());
-        for id in ["print-layout-option-1", "print-orientation-option-2"] {
+        // A press on the grey choice at the end changes nothing.
+        for id in [
+            "print-scale-option-1",
+            "print-layout-option-1",
+            "print-orientation-option-2",
+            "print-scale-option-0",
+        ] {
             let bounds = cx.debug_bounds(id).unwrap();
             cx.simulate_click(bounds.center(), Modifiers::none());
             cx.run_until_parked();
@@ -3385,8 +3441,11 @@ mod tests {
                 Target::Print(Print {
                     layout: ViewMode::Facing,
                     orientation: Orientation::Landscape,
+                    actual_size: true,
                 })
             ));
+            // Composed sheets have no actual size: the row is grey and out of the Tab order.
+            assert!(!output.rows().contains(&Row::Scale));
             if scope == Row::Range {
                 assert_eq!(output.pages(cx), Some(vec![1]));
             }
@@ -3451,6 +3510,8 @@ mod tests {
         let first_orientation = cx.debug_bounds("print-orientation-option-0").unwrap();
         assert_eq!(first_orientation.left(), last_layout.left());
         assert!(first_orientation.top() > last_layout.bottom());
+        let scale = cx.debug_bounds("print-scale-option-1").unwrap();
+        assert_eq!(scale.left(), last_layout.left());
         let cancel = cx.debug_bounds("dialog-button-0").unwrap();
         cx.simulate_click(cancel.center(), Modifiers::none());
         cx.run_until_parked();
@@ -3477,6 +3538,7 @@ mod tests {
                 Target::Print(Print {
                     layout: ViewMode::FacingFirstSingle,
                     orientation: Orientation::Auto,
+                    actual_size: false,
                 })
             ));
             viewer.dismiss(window, cx);

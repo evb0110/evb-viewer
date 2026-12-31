@@ -1696,6 +1696,7 @@ export default {
         orientationAuto: 'Auto',
         orientationPortrait: 'Portrait',
         orientationLandscape: 'Paysage',
+        scaleLabel: 'Échelle',
         summary: plural({
             one: 'Impression de {count} page avec {layout} et l’orientation {orientation}.',
             other: 'Impression de {count} pages avec {layout} et l’orientation {orientation}.',

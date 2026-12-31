@@ -984,8 +984,15 @@ impl ChoiceRow {
             })
             .flex_none()
             .min_w_0()
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(move |_, window, cx| (self.press)(window, cx))
+            .map(|row| {
+                if self.disabled {
+                    row.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                        .opacity(tokens::OPACITY_DISABLED)
+                } else {
+                    row.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(move |_, window, cx| (self.press)(window, cx))
+                }
+            })
     }
 }
 
@@ -996,7 +1003,7 @@ impl RenderOnce for ChoiceRow {
         let theme = cx.theme();
         let states = Theme::new(theme.is_dark()).raised;
         let label = self.label.clone();
-        let selected = self.selected;
+        let (selected, disabled) = (self.selected, self.disabled);
         let active = self.keyboard_focus;
         let focused = active && window.last_input_was_keyboard();
         self.control(Role::Button)
@@ -1008,7 +1015,7 @@ impl RenderOnce for ChoiceRow {
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.foreground)
             .when(selected, |row| row.font_weight(FontWeight::SEMIBOLD))
-            .control_states(states, selected)
+            .when(!disabled, |row| row.control_states(states, selected))
             .when(active, |row| row.aria_active_descendant())
             .when(focused, |row| {
                 // Reserve the outline inside the padding so focus cannot reflow the label.
@@ -1090,66 +1097,54 @@ impl RenderOnce for RadioGroup {
         let disabled = self.disabled;
         let is_horizontal = self.orientation == RadioOrientation::Horizontal;
         let keyboard_ring = window.last_input_was_keyboard();
-        let items = self.options.into_iter().enumerate().map(|(index, option)| {
-            let row_disabled = disabled || option.disabled;
-            let active = !row_disabled && self.active == Some(index);
-            let label = option.label.clone();
-            let circle = h_flex()
-                .debug_selector(|| format!("{}-indicator", option.id))
-                .flex_none()
-                .justify_center()
-                .rounded_full()
-                .size(pad(tokens::CONTROL_ICON_SM))
-                .when_else(
-                    option.selected,
-                    |circle| {
-                        circle.bg(theme.primary).child(
-                            div()
-                                .size(pad(tokens::SPACE_LG))
-                                .rounded_full()
-                                .bg(rgba(colors.bg)),
-                        )
-                    },
-                    |circle| {
-                        circle
-                            .bg(rgba(colors.surface_overlay))
-                            .border_1()
-                            .border_color(theme.input)
-                    },
-                )
-                .when(active && keyboard_ring, |circle| {
-                    circle.shadow(vec![
-                        BoxShadow::new(px(0.), px(0.), theme.primary.opacity(0.25))
-                            .spread_radius(pad(tokens::FOCUS_RING_WIDTH)),
-                    ])
-                });
-            let row = if row_disabled {
-                h_flex()
-                    .debug_selector(|| option.id.to_string())
-                    .id(option.id)
-                    .role(Role::RadioButton)
-                    .aria_label(option.label)
-                    .aria_toggled(if option.selected {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    })
-                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+        let items = self
+            .options
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut option)| {
+                option.disabled |= disabled;
+                let active = !option.disabled && self.active == Some(index);
+                let label = option.label.clone();
+                let circle = h_flex()
+                    .debug_selector(|| format!("{}-indicator", option.id))
                     .flex_none()
-                    .min_w_0()
-                    .opacity(tokens::OPACITY_DISABLED)
-            } else {
-                option.control(Role::RadioButton)
-            };
-            row.when(active, |row| row.aria_active_descendant())
-                .gap(pad(if is_horizontal {
-                    tokens::SPACE_SM
-                } else {
-                    tokens::SPACE_3XL
-                }))
-                .child(circle)
-                .child(div().min_w_0().whitespace_normal().child(label))
-        });
+                    .justify_center()
+                    .rounded_full()
+                    .size(pad(tokens::CONTROL_ICON_SM))
+                    .when_else(
+                        option.selected,
+                        |circle| {
+                            circle.bg(theme.primary).child(
+                                div()
+                                    .size(pad(tokens::SPACE_LG))
+                                    .rounded_full()
+                                    .bg(rgba(colors.bg)),
+                            )
+                        },
+                        |circle| {
+                            circle
+                                .bg(rgba(colors.surface_overlay))
+                                .border_1()
+                                .border_color(theme.input)
+                        },
+                    )
+                    .when(active && keyboard_ring, |circle| {
+                        circle.shadow(vec![
+                            BoxShadow::new(px(0.), px(0.), theme.primary.opacity(0.25))
+                                .spread_radius(pad(tokens::FOCUS_RING_WIDTH)),
+                        ])
+                    });
+                option
+                    .control(Role::RadioButton)
+                    .when(active, |row| row.aria_active_descendant())
+                    .gap(pad(if is_horizontal {
+                        tokens::SPACE_SM
+                    } else {
+                        tokens::SPACE_3XL
+                    }))
+                    .child(circle)
+                    .child(div().min_w_0().whitespace_normal().child(label))
+            });
 
         let options_container = if is_horizontal {
             h_flex()

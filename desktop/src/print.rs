@@ -23,6 +23,9 @@ const USAGE: &str = "usage: evb-viewer-next --print FILE [--printer NAME] [--sav
 struct Request {
     #[cfg(not(windows))]
     layout: bool,
+    /// One inch of the page is one inch of paper. The portal has no such setting.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    actual_size: bool,
     file: PathBuf,
     printer: Option<String>,
     save_to: Option<PathBuf>,
@@ -86,6 +89,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
     let mut request = Request {
         #[cfg(not(windows))]
         layout: false,
+        actual_size: false,
         file: args.next()?.into(),
         printer: None,
         save_to: None,
@@ -145,12 +149,14 @@ fn handoff(path: &Path, request: &Request) -> Result<serde_json::Value, Error> {
 
 /// A viewer has already applied the selected pages, appearances and imposed layout.
 /// Running the CLI preparation again would lose the distinction between pages and sheets.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn deliver_prepared(
     path: &Path,
     title: PathBuf,
     printer: Option<String>,
     sheets: u32,
     layout: bool,
+    actual_size: bool,
     #[cfg(any(target_os = "linux", windows))] stop: crate::jobs::Stop,
     #[cfg(any(target_os = "linux", windows))] parent: DialogParent,
 ) -> Result<serde_json::Value, Error> {
@@ -163,6 +169,7 @@ pub(crate) fn deliver_prepared(
     let request = Request {
         #[cfg(not(windows))]
         layout,
+        actual_size,
         file: title,
         printer,
         save_to: None,
@@ -231,6 +238,9 @@ mod platform {
         let mut helper = Command::new(env::current_exe()?.with_file_name("pdf-print-dialog"));
         if request.layout {
             helper.arg("--layout");
+        }
+        if request.actual_size {
+            helper.arg("--actual-size");
         }
         if let Some(output) = request.new_output()? {
             helper.arg("--save-to").arg(output);
@@ -913,13 +923,14 @@ mod platform {
                     width_pts: page.width_points * page.user_unit,
                     height_pts: page.height_points * page.user_unit,
                 }),
+                request.actual_size,
             ),
             engine::run_budget(1),
             &request.stop,
             |scratch, job, stopped| {
                 engine::run_cancellable(&[path], scratch, job, stopped, |_, _| {})
             },
-            |png, size, dpi| printer.page(png, size, dpi),
+            |png, size, dpi| printer.page(png, size, dpi, request.actual_size),
         )
         .and_then(|reduction| printer.finish().map(|()| reduction))
         .inspect_err(|_| unsafe {
@@ -988,10 +999,18 @@ mod platform {
         }
 
         /// Prints one page, or answers `false` if it would fill the print queue at this resolution.
-        fn page(&self, png: &[u8], size: &raster::PageSize, dpi: u32) -> Result<bool, Error> {
-            let place = raster::place(size, &self.paper());
+        fn page(
+            &self,
+            png: &[u8],
+            size: &raster::PageSize,
+            dpi: u32,
+            actual_size: bool,
+        ) -> Result<bool, Error> {
+            let paper = self.paper();
+            let place = raster::place(size, &paper, actual_size);
             let page = raster::bitmap(png, place.turned)?;
-            let areas = page.areas(&place);
+            let mut areas = page.areas(&place);
+            areas.retain(|area| area.prints_on(&paper));
             if dpi > raster::LEAST_DPI && raster::Bitmap::queued(&areas) > raster::QUEUE {
                 return Ok(false);
             }

@@ -1686,6 +1686,7 @@ export default {
         orientationAuto: 'Automático',
         orientationPortrait: 'Vertical',
         orientationLandscape: 'Horizontal',
+        scaleLabel: 'Escala',
         summary: plural({
             one: 'Imprimiendo {count} página con diseño {layout} y orientación {orientation}.',
             other: 'Imprimiendo {count} páginas con diseño {layout} y orientación {orientation}.',

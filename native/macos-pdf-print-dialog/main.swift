@@ -2,10 +2,14 @@ import AppKit
 import Darwin
 import PDFKit
 
-let arguments = CommandLine.arguments
+var arguments = CommandLine.arguments
 if arguments.count == 2 && arguments[1] == "--version" {
     print("evb-pdf-print-dialog 1")
     exit(0)
+}
+let actualSize = arguments.count > 2 && arguments[1] == "--actual-size"
+if actualSize {
+    arguments.remove(at: 1)
 }
 // `--save-to <output>` prints to that PDF file without showing any panel.
 let saveURL = arguments.count == 4 && arguments[1] == "--save-to"
@@ -13,7 +17,7 @@ let saveURL = arguments.count == 4 && arguments[1] == "--save-to"
     : nil
 let layout = arguments.count == 3 && arguments[1] == "--layout"
 guard arguments.count == 2 || saveURL != nil || layout else {
-    FileHandle.standardError.write(Data("usage: pdf-print-dialog [--save-to <output>] <path>\n".utf8))
+    FileHandle.standardError.write(Data("usage: pdf-print-dialog [--actual-size] [--save-to <output>] <path>\n".utf8))
     exit(64)
 }
 
@@ -48,7 +52,7 @@ if let saveURL {
 }
 guard let operation = document.printOperation(
     for: printInfo,
-    scalingMode: .pageScaleToFit,
+    scalingMode: actualSize ? .pageScaleNone : .pageScaleToFit,
     autoRotate: true
 ) else {
     FileHandle.standardError.write(Data("unable to create print operation\n".utf8))

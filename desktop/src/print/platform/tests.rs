@@ -211,6 +211,7 @@ impl Waiting {
         let stop = Stop::default();
         let request = Request {
             layout: false,
+            actual_size: false,
             file: "book.pdf".into(),
             printer: None,
             save_to: None,
@@ -331,6 +332,7 @@ fn prepared_layout_keeps_one_up_without_changing_ordinary_print() {
             file: file.clone(),
             printer: named.then(|| "office".into()),
             layout,
+            actual_size: false,
             save_to: None,
             dialog_parent: named.then(String::new),
             stop: Stop::default(),

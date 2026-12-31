@@ -1699,6 +1699,7 @@ export default {
         orientationAuto: 'Auto',
         orientationPortrait: 'Hochformat',
         orientationLandscape: 'Querformat',
+        scaleLabel: 'Skalierung',
         summary: plural({
             one: '{count} Seite wird mit {layout} und {orientation} gedruckt.',
             other: '{count} Seiten werden mit {layout} und {orientation} gedruckt.',
