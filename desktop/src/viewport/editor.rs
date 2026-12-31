@@ -3157,14 +3157,14 @@ fn look_at_choice(
     own: std::path::PathBuf,
     closed: std::time::SystemTime,
 ) -> Result<Option<SaveIntent>, Error> {
-    use crate::store::{lease::lookup_key, reach};
+    use crate::store::reach;
     let asked = path.clone();
     let look = move || {
         let version = if changed.as_ref() == Some(&path) {
             file_witness(&path, true)
         } else {
-            // The document knows the bytes of its own file.
-            witness::choice(&path, lookup_key(&own) != lookup_key(&path))
+            // The document knows the bytes of its own file. Its drive may hang, so nothing asks it here.
+            witness::choice(&path, own != path)
         };
         // Asks the drive once more, so not on the window thread.
         let fact = version.map_err(|error| classify_save_as_choice_error(&path, error))?;
