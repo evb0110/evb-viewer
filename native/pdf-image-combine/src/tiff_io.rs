@@ -1,3 +1,4 @@
+use scan_primitives::parallel::{prelude::*, ThreadPool};
 use std::{
     io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom},
     num::NonZeroUsize,
@@ -224,6 +225,7 @@ pub(crate) fn visit_tiff_pdf_pages_from_bytes_budgeted(
 ) -> Result<usize> {
     visit_tiff_pdf_pages_from_reader(
         Cursor::new(bytes),
+        None,
         "in-memory TIFF",
         max_pixels,
         default_dpi,
@@ -243,6 +245,7 @@ pub(crate) fn visit_tiff_pdf_pages(
 ) -> Result<usize> {
     visit_tiff_pdf_pages_from_reader(
         File::open(path)?,
+        None,
         &path.to_string_lossy(),
         max_pixels,
         default_dpi,
@@ -350,21 +353,9 @@ fn estimate_tiff_frame_decode_bytes(
         };
     }
 
-    let base_bytes = match color_type {
-        TiffColorType::Gray(8) => u64::from(width).saturating_mul(u64::from(height)),
-        TiffColorType::GrayA(8) => u64::from(width)
-            .saturating_mul(u64::from(height))
-            .saturating_mul(2),
-        TiffColorType::RGB(8) => u64::from(width)
-            .saturating_mul(u64::from(height))
-            .saturating_mul(3),
-        TiffColorType::RGBA(8) => u64::from(width)
-            .saturating_mul(u64::from(height))
-            .saturating_mul(4),
-        _ => u64::from(width)
-            .saturating_mul(u64::from(height))
-            .saturating_mul(4),
-    };
+    let base_bytes = u64::from(width)
+        .saturating_mul(u64::from(height))
+        .saturating_mul(raster_bytes_per_pixel(color_type).map_or(4, |(input, _)| input as u64));
     if orientation != 1 {
         base_bytes.saturating_mul(2)
     } else {
@@ -396,22 +387,17 @@ pub(crate) fn estimate_tiff_pdf_encoded_stream_upper_bound(
             // and JBIG2, so the retained stream is bounded by worst-case Flate.
             bitmap_bytes.saturating_add(flate_worst_case_overhead(bitmap_bytes))
         }
-        TiffColorType::Gray(8)
-        | TiffColorType::GrayA(8)
-        | TiffColorType::RGB(8)
-        | TiffColorType::RGBA(8) => {
-            let colors = match color_type {
-                TiffColorType::Gray(8) | TiffColorType::GrayA(8) => 1u64,
-                _ => 3u64,
+        _ => {
+            let Ok((_, output)) = raster_bytes_per_pixel(color_type) else {
+                return estimate_tiff_frame_decode_bytes(width, height, color_type, orientation);
             };
             let raw_bytes = u64::from(oriented_width)
                 .saturating_mul(u64::from(oriented_height))
-                .saturating_mul(colors);
+                .saturating_mul(output as u64);
             // `deflate_up_filtered_slices` prefixes each row with 1 predictor byte.
             let flate_input_bytes = raw_bytes.saturating_add(u64::from(oriented_height));
             flate_input_bytes.saturating_add(flate_worst_case_overhead(flate_input_bytes))
         }
-        _ => estimate_tiff_frame_decode_bytes(width, height, color_type, orientation),
     }
 }
 
@@ -515,26 +501,20 @@ fn estimate_tiff_pdf_frame_peak_bytes_for_layout(
 
             orientation_phase_peak.max(encoding_phase_peak)
         }
-        TiffColorType::Gray(8)
-        | TiffColorType::GrayA(8)
-        | TiffColorType::RGB(8)
-        | TiffColorType::RGBA(8) => {
-            let (source_colors, output_colors) = match color_type {
-                TiffColorType::Gray(8) => (1u64, 1u64),
-                TiffColorType::GrayA(8) => (2u64, 1u64),
-                TiffColorType::RGB(8) => (3u64, 3u64),
-                _ => (4u64, 3u64),
+        _ => {
+            let Ok((source, output)) = raster_bytes_per_pixel(color_type) else {
+                return decode_bytes;
             };
             let oriented_pixels =
                 u64::from(oriented_width).saturating_mul(u64::from(oriented_height));
             // For identity orientation, RGBA/GrayA composite in place and retain
             // their decoded source capacity until the raster drops after Flate.
             let retained_raster_bytes = if orientation == 1 {
-                oriented_pixels.saturating_mul(source_colors)
+                oriented_pixels.saturating_mul(source as u64)
             } else {
-                oriented_pixels.saturating_mul(output_colors)
+                oriented_pixels.saturating_mul(output as u64)
             };
-            let bytes_per_row = u64::from(oriented_width).saturating_mul(output_colors);
+            let bytes_per_row = u64::from(oriented_width).saturating_mul(output as u64);
             let encode_peak =
                 retained_raster_bytes.saturating_add(estimate_up_filtered_flate_working_set_bytes(
                     bytes_per_row,
@@ -542,7 +522,6 @@ fn estimate_tiff_pdf_frame_peak_bytes_for_layout(
                 ));
             decode_bytes.max(encode_peak)
         }
-        _ => decode_bytes,
     }
 }
 
@@ -640,6 +619,7 @@ pub(crate) fn count_tiff_pages<R: Read + Seek>(reader: R) -> Result<usize> {
 
 pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
     mut reader: R,
+    parallel: Option<&(std::fs::File, ThreadPool)>,
     source_label: &str,
     max_pixels: u64,
     default_dpi: Option<u32>,
@@ -733,29 +713,62 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
                     }
                 }
             }
-            let source_channels = tiff_pdf_source_channels(color_type).map_err(failed)?;
+            let (source_channels, _) = raster_bytes_per_pixel(color_type).map_err(failed)?;
             decoder =
                 configure_tiff_frame_limits(decoder, width, height, source_channels, is_planar)
                     .map_err(failed)?;
-            let mut decoded = DecodingResult::U8(Vec::new());
-            // SAFETY(bounds): dimensions, pixel limit, sample type, planar tile edge case,
-            // PipelineBudget reservation, and `configure_tiff_frame_limits` are all enforced above.
-            #[allow(clippy::disallowed_methods)]
             let layout = decoder
-                .read_image_to_buffer(&mut decoded)
+                .image_buffer_layout()
                 .map_err(|err| failed(err.into()))?;
+            if Some(layout.complete_len)
+                != (width as usize)
+                    .checked_mul(height as usize)
+                    .and_then(|len| len.checked_mul(source_channels))
+            {
+                return Err(failed(DECODED_LEN_ERR.into()).into());
+            }
+            let mut pixels = vec![0; layout.complete_len];
+            let (cw, ch) = decoder.chunk_dimensions();
+            if let Some((file, pool)) = parallel.filter(|_| {
+                !is_planar
+                    && frame == 1
+                    && ch < height
+                    && u64::from(cw) * u64::from(ch) <= (2 << 20) / source_channels as u64
+                    && u64::from(width.div_ceil(cw)) * u64::from(height.div_ceil(ch)) <= 65536
+                    && pixels.len() >= 4 << 20
+            }) {
+                pool.install(|| {
+                    decode_chunks(
+                        file,
+                        &mut pixels,
+                        width as usize,
+                        source_channels,
+                        cw as usize,
+                        ch as usize,
+                    )
+                })
+                .map_err(|e| failed(e.into()))?;
+            } else {
+                // SAFETY(bounds): the validated frame and complete layout bound this allocation.
+                #[allow(clippy::disallowed_methods)]
+                decoder
+                    .read_image_bytes(&mut pixels)
+                    .map_err(|e| failed(e.into()))?;
+            }
+            if color_type.bit_depth() == 16 && cfg!(target_endian = "little") {
+                for pair in pixels.chunks_exact_mut(2) {
+                    pair.swap(0, 1);
+                }
+            }
             build_tiff_pdf_page_from_layout(
-                width,
-                height,
+                (width, height),
                 (dpi_x, dpi_y),
                 color_type,
                 orientation,
                 associated_alpha,
-                decoded,
-                layout.planes,
-                layout.plane_stride.map(NonZeroUsize::get),
-                layout.row_stride.map(NonZeroUsize::get),
-                layout.complete_len,
+                pixels,
+                parallel.map(|(_, pool)| pool),
+                layout,
                 profile,
             )
             .map_err(failed)?
@@ -804,16 +817,91 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
     Ok(page_count)
 }
 
+// Duplicated file handles share a cursor. Serialize only buffered refills, never decoding.
+fn decode_chunks(
+    file: &std::fs::File,
+    pixels: &mut [u8],
+    width: usize,
+    bpp: usize,
+    cw: usize,
+    ch: usize,
+) -> tiff::TiffResult<()> {
+    use std::{io, sync::Mutex};
+    struct StripReader<'a>(&'a Mutex<&'a std::fs::File>, u64);
+    impl Read for StripReader<'_> {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            let mut file = self.0.lock().expect("TIFF reader");
+            file.seek(SeekFrom::Start(self.1))?;
+            let n = file.read(out)?;
+            self.1 += n as u64;
+            Ok(n)
+        }
+    }
+    impl Seek for StripReader<'_> {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            if let SeekFrom::Start(offset) = pos {
+                self.1 = offset;
+            } else {
+                let mut file = self.0.lock().expect("TIFF reader");
+                file.seek(SeekFrom::Start(self.1))?;
+                self.1 = file.seek(pos)?;
+            }
+            Ok(self.1)
+        }
+    }
+    let file = Mutex::new(file);
+    let row = width * bpp;
+    let band = ch * row;
+    let across = width.div_ceil(cw);
+    let bands = pixels
+        .len()
+        .div_ceil(band)
+        .div_ceil(scan_primitives::parallel::current_num_threads());
+    pixels
+        .par_chunks_mut(bands * band)
+        .enumerate()
+        .map(|(part, group)| {
+            let mut decoder = Decoder::new(BufReader::new(StripReader(&file, 0)))?;
+            let mut tile = Vec::new();
+            for (y, lines) in group.chunks_mut(band).enumerate() {
+                for x in 0..across {
+                    let index = ((part * bands + y) * across + x) as u32;
+                    if across == 1 {
+                        decoder.read_chunk_bytes(index, lines)?;
+                        continue;
+                    }
+                    let span = cw.min(width - x * cw) * bpp;
+                    tile.resize(span * (lines.len() / row), 0);
+                    decoder.read_chunk_bytes(index, &mut tile)?;
+                    for (src, dst) in tile.chunks_exact(span).zip(lines.chunks_exact_mut(row)) {
+                        dst[x * cw * bpp..][..span].copy_from_slice(src);
+                    }
+                }
+            }
+            Ok(())
+        })
+        .collect::<tiff::TiffResult<Vec<_>>>()?;
+    Ok(())
+}
+
 /// Resolves and validates the frame's TIFF color type before its raster is
-/// decoded: 1-bit bilevel frames and unsigned 8-bit gray, gray-alpha, RGB, or
-/// RGBA samples are supported.
+/// decoded. JPEG strips are upsampled by the TIFF decoder, still in YCbCr.
 fn resolve_tiff_pdf_color_type<R: Read + Seek>(decoder: &mut Decoder<R>) -> Result<TiffColorType> {
     let color_type = decoder.colortype()?;
     match color_type {
         TiffColorType::Gray(1) => Ok(TiffColorType::Gray(1)),
-        TiffColorType::Gray(8)
+        TiffColorType::YCbCr(8)
+            if decoder.find_tag_unsigned::<u16>(Tag::Compression)? != Some(7) =>
+        {
+            Err(unsupported_tiff_sample_type(
+                color_type,
+                "native PDF fast path",
+            ))
+        }
+        TiffColorType::Gray(8 | 16)
         | TiffColorType::GrayA(8)
-        | TiffColorType::RGB(8)
+        | TiffColorType::RGB(8 | 16)
+        | TiffColorType::YCbCr(8)
         | TiffColorType::RGBA(8) => {
             ensure_unsigned_tiff_samples(decoder, "native PDF fast path")?;
             Ok(color_type)
@@ -856,12 +944,15 @@ fn is_tiff_planar<R: Read + Seek>(decoder: &mut Decoder<R>) -> bool {
         == Some(2)
 }
 
-fn tiff_pdf_source_channels(color_type: TiffColorType) -> Result<usize> {
+/// Packed bytes per pixel before and after compositing.
+fn raster_bytes_per_pixel(color_type: TiffColorType) -> Result<(usize, usize)> {
     match color_type {
-        TiffColorType::Gray(8) => Ok(1),
-        TiffColorType::GrayA(8) => Ok(2),
-        TiffColorType::RGB(8) => Ok(3),
-        TiffColorType::RGBA(8) => Ok(4),
+        TiffColorType::Gray(8) => Ok((1, 1)),
+        TiffColorType::Gray(16) => Ok((2, 2)),
+        TiffColorType::GrayA(8) => Ok((2, 1)),
+        TiffColorType::RGB(8) | TiffColorType::YCbCr(8) => Ok((3, 3)),
+        TiffColorType::RGB(16) => Ok((6, 6)),
+        TiffColorType::RGBA(8) => Ok((4, 3)),
         _ => Err(unsupported_tiff_sample_type(
             color_type,
             "native PDF fast path",
@@ -1061,7 +1152,8 @@ fn composite_planar_tiff_pixels(
     plane_stride: usize,
     row_stride: usize,
 ) -> Result<Vec<u8>> {
-    let source_channels = tiff_pdf_source_channels(color_type)?;
+    let (bytes, _) = raster_bytes_per_pixel(color_type)?;
+    let source_channels = bytes / (color_type.bit_depth() as usize / 8);
     if planes < source_channels || row_stride < width {
         return Err(DECODED_LEN_ERR.into());
     }
@@ -1099,6 +1191,16 @@ fn composite_planar_tiff_pixels(
             }
             pixels.truncate(pixel_count);
             Ok(pixels)
+        }
+        TiffColorType::RGB(16) if row_stride == width * 2 => {
+            let mut rgb = vec![0; pixel_count * 6];
+            for (i, pixel) in rgb.chunks_exact_mut(6).enumerate() {
+                for (plane, sample) in pixel.chunks_exact_mut(2).enumerate() {
+                    let at = plane * plane_stride + i * 2;
+                    sample.copy_from_slice(&pixels[at..at + 2]);
+                }
+            }
+            Ok(rgb)
         }
         TiffColorType::RGB(8) => {
             let mut rgb = vec![0u8; pixel_count.checked_mul(3).ok_or(DECODED_LEN_ERR)?];
@@ -1249,15 +1351,10 @@ pub(super) fn unsupported_tiff_sample_type(
     color_type: TiffColorType,
     consumer: &str,
 ) -> Box<dyn std::error::Error> {
-    if color_type.bit_depth() != 8 {
-        format!("Only 8-bit TIFF samples are supported by the {consumer}: {color_type:?}").into()
-    } else {
-        format!("Unsupported TIFF color type for {consumer}: {color_type:?}").into()
-    }
+    format!("Unsupported TIFF color type for {consumer}: {color_type:?}").into()
 }
 
-/// SampleFormat 1 (unsigned integer) is the TIFF default; the 8-bit paths
-/// need `DecodingResult::U8`, which signed or floating samples do not decode to.
+/// SampleFormat 1 (unsigned integer) is the TIFF default.
 pub(super) fn ensure_unsigned_tiff_samples<R: Read + Seek>(
     decoder: &mut Decoder<R>,
     consumer: &str,
@@ -1266,87 +1363,52 @@ pub(super) fn ensure_unsigned_tiff_samples<R: Read + Seek>(
         .find_tag_unsigned_vec::<u16>(Tag::SampleFormat)?
         .unwrap_or_default();
     if formats.iter().any(|format| *format != 1) {
-        return Err(
-            format!("Only unsigned 8-bit TIFF samples are supported by the {consumer}").into(),
-        );
+        return Err(format!("Only unsigned TIFF samples are supported by the {consumer}").into());
     }
     Ok(())
 }
 
-#[cfg(test)]
-fn build_tiff_pdf_page(
-    width: u32,
-    height: u32,
-    dpi: (f64, f64),
-    color_type: TiffColorType,
-    orientation: u16,
-    associated_alpha: bool,
-    decoded: DecodingResult,
-) -> Result<ImagePage> {
-    let complete_len = match &decoded {
-        DecodingResult::U8(pixels) => pixels.len(),
-        _ => 0,
-    };
-    build_tiff_pdf_page_from_layout(
-        width,
-        height,
-        dpi,
-        color_type,
-        orientation,
-        associated_alpha,
-        decoded,
-        1,
-        None,
-        None,
-        complete_len,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 fn build_tiff_pdf_page_from_layout(
-    width: u32,
-    height: u32,
+    (width, height): (u32, u32),
     (dpi_x, dpi_y): (f64, f64),
     color_type: TiffColorType,
     orientation: u16,
     associated_alpha: bool,
-    decoded: DecodingResult,
-    planes: usize,
-    plane_stride: Option<usize>,
-    row_stride: Option<usize>,
-    complete_len: usize,
+    mut pixels: Vec<u8>,
+    pool: Option<&ThreadPool>,
+    layout: tiff::decoder::BufferLayoutPreference,
     icc_profile: Option<Vec<u8>>,
 ) -> Result<ImagePage> {
-    let pixels = match decoded {
-        DecodingResult::U8(pixels) => pixels,
-        _ => {
-            return Err("Only 8-bit TIFF samples are supported by the native PDF fast path".into())
+    let planes = layout.planes;
+    if color_type == TiffColorType::YCbCr(8) && planes == 1 {
+        for p in pixels.chunks_exact_mut(3) {
+            let [y, cb, cr] = [
+                i32::from(p[0]),
+                i32::from(p[1]) - 128,
+                i32::from(p[2]) - 128,
+            ];
+            let channel = |delta: i32| (y + ((delta + 32768) >> 16)).clamp(0, 255) as u8;
+            p.copy_from_slice(&[
+                channel(91881 * cr),
+                channel(-22554 * cb - 46802 * cr),
+                channel(116130 * cb),
+            ]);
         }
-    };
-
-    let (source_channels, output_channels, compress_neutral_rgb_as_gray) = match color_type {
-        TiffColorType::Gray(8) => (1usize, 1usize, false),
-        TiffColorType::GrayA(8) => (2usize, 1usize, false),
-        TiffColorType::RGB(8) => (3usize, 3usize, false),
-        TiffColorType::RGBA(8) => (4usize, 3usize, true),
-        _ => {
-            return Err(format!(
-                "Unsupported TIFF color type for native PDF fast path: {color_type:?}"
-            )
-            .into());
-        }
-    };
+    }
+    let (_, output_channels) = raster_bytes_per_pixel(color_type)?;
     let pixel_count = (width as usize)
         .checked_mul(height as usize)
         .ok_or(DECODED_LEN_ERR)?;
 
     let opaque_pixels = if planes > 1 {
-        if pixels.len() < complete_len {
-            return Err(DECODED_LEN_ERR.into());
-        }
-        let plane_stride = plane_stride.ok_or(DECODED_LEN_ERR)?;
-        let row_stride = row_stride.unwrap_or(width as usize);
+        let plane_stride = layout
+            .plane_stride
+            .map(NonZeroUsize::get)
+            .ok_or(DECODED_LEN_ERR)?;
+        let row_stride = layout
+            .row_stride
+            .map(NonZeroUsize::get)
+            .unwrap_or(width as usize);
         composite_planar_tiff_pixels(
             pixels,
             width as usize,
@@ -1358,12 +1420,6 @@ fn build_tiff_pdf_page_from_layout(
             row_stride,
         )?
     } else {
-        let expected_len = pixel_count
-            .checked_mul(source_channels)
-            .ok_or(DECODED_LEN_ERR)?;
-        if pixels.len() != expected_len {
-            return Err(DECODED_LEN_ERR.into());
-        }
         match color_type {
             TiffColorType::GrayA(8) => {
                 composite_gray_alpha_onto_white_in_place(pixels, associated_alpha)
@@ -1375,7 +1431,7 @@ fn build_tiff_pdf_page_from_layout(
 
     let (oriented_width, oriented_height, pixels) =
         orient_tiff_pixels(opaque_pixels, width, height, output_channels, orientation)?;
-    let (colors, color_space, compressed) = if compress_neutral_rgb_as_gray
+    let (colors, color_space, compressed) = if color_type == TiffColorType::RGBA(8)
         && icc_profile.is_none()
         && is_rgb_data_grayscale(&pixels, pixel_count)
     {
@@ -1389,7 +1445,7 @@ fn build_tiff_pdf_page_from_layout(
             )?,
         )
     } else {
-        let color_space = if output_channels == 1 {
+        let color_space = if output_channels <= 2 {
             "DeviceGray"
         } else {
             "DeviceRGB"
@@ -1398,11 +1454,20 @@ fn build_tiff_pdf_page_from_layout(
         (
             output_channels,
             color_space,
-            deflate_up_filtered_slices(&pixels, bytes_per_row, oriented_height as usize)?,
+            match pool.filter(|_| pixels.len() >= 8 << 20) {
+                Some(pool) => {
+                    pool.install(|| crate::flate::parallel_rows(&pixels, bytes_per_row))?
+                }
+                None => {
+                    deflate_up_filtered_slices(&pixels, bytes_per_row, oriented_height as usize)?
+                }
+            },
         )
     };
+    let bits = color_type.bit_depth();
+    let colors = colors / usize::from(bits / 8);
     let decode_params = format!(
-        "<< /Predictor 12 /Colors {colors} /BitsPerComponent 8 /Columns {oriented_width} >>"
+        "<< /Predictor 12 /Colors {colors} /BitsPerComponent {bits} /Columns {oriented_width} >>"
     );
 
     Ok(ImagePage {
@@ -1413,6 +1478,7 @@ fn build_tiff_pdf_page_from_layout(
         color_space,
         icc_profile,
         payload: ImagePayload::RawFlate {
+            bits,
             data: compressed,
             decode_params,
         },
@@ -1445,7 +1511,7 @@ fn read_tiff_icc_profile<R: Read + Seek>(
     }
     let channels = match color_type {
         TiffColorType::Gray(_) | TiffColorType::GrayA(_) => 1,
-        TiffColorType::RGB(_) | TiffColorType::RGBA(_) => 3,
+        TiffColorType::RGB(_) | TiffColorType::RGBA(_) | TiffColorType::YCbCr(_) => 3,
         _ => return None,
     };
     let mut profile = vec![0; profile_len as usize];
@@ -1529,11 +1595,13 @@ fn orient_pixels_const<const C: usize>(
     const TILE: usize = 32;
     let row_bytes = w * C;
     match orientation {
-        2 => {
-            for y in 0..h {
-                let src = &pixels[y * row_bytes..(y + 1) * row_bytes];
-                let dst = &mut oriented[y * row_bytes..(y + 1) * row_bytes];
-                if C == 1 {
+        2..=4 => {
+            for (y, dst) in oriented.chunks_exact_mut(row_bytes).enumerate() {
+                let sy = if orientation == 2 { y } else { h - 1 - y };
+                let src = &pixels[sy * row_bytes..(sy + 1) * row_bytes];
+                if orientation == 4 {
+                    dst.copy_from_slice(src);
+                } else if C == 1 {
                     dst.copy_from_slice(src);
                     dst.reverse();
                 } else {
@@ -1543,91 +1611,19 @@ fn orient_pixels_const<const C: usize>(
                 }
             }
         }
-        3 => {
-            for y in 0..h {
-                let src = &pixels[(h - 1 - y) * row_bytes..(h - y) * row_bytes];
-                let dst = &mut oriented[y * row_bytes..(y + 1) * row_bytes];
-                if C == 1 {
-                    dst.copy_from_slice(src);
-                    dst.reverse();
-                } else {
-                    for (d, s) in dst.chunks_exact_mut(C).zip(src.chunks_exact(C).rev()) {
-                        d.copy_from_slice(s);
-                    }
-                }
-            }
-        }
-        4 => {
-            for y in 0..h {
-                let src = &pixels[(h - 1 - y) * row_bytes..(h - y) * row_bytes];
-                let dst = &mut oriented[y * row_bytes..(y + 1) * row_bytes];
-                dst.copy_from_slice(src);
-            }
-        }
-        5 => {
-            // dst(x, y) = src(y, x), dst_w = h, dst_h = w
+        5..=8 => {
             for by in (0..w).step_by(TILE) {
-                let y_end = (by + TILE).min(w);
                 for bx in (0..h).step_by(TILE) {
-                    let x_end = (bx + TILE).min(h);
-                    for y in by..y_end {
-                        let dst_row = y * h;
-                        for x in bx..x_end {
-                            let s = (x * w + y) * C;
-                            let d = (dst_row + x) * C;
-                            oriented[d..d + C].copy_from_slice(&pixels[s..s + C]);
-                        }
-                    }
-                }
-            }
-        }
-        6 => {
-            // dst(x, y) = src(y, h - 1 - x), dst_w = h, dst_h = w
-            for by in (0..w).step_by(TILE) {
-                let y_end = (by + TILE).min(w);
-                for bx in (0..h).step_by(TILE) {
-                    let x_end = (bx + TILE).min(h);
-                    for y in by..y_end {
-                        let dst_row = y * h;
-                        for x in bx..x_end {
-                            let s = ((h - 1 - x) * w + y) * C;
-                            let d = (dst_row + x) * C;
-                            oriented[d..d + C].copy_from_slice(&pixels[s..s + C]);
-                        }
-                    }
-                }
-            }
-        }
-        7 => {
-            // dst(x, y) = src(w - 1 - y, h - 1 - x), dst_w = h, dst_h = w
-            for by in (0..w).step_by(TILE) {
-                let y_end = (by + TILE).min(w);
-                for bx in (0..h).step_by(TILE) {
-                    let x_end = (bx + TILE).min(h);
-                    for y in by..y_end {
-                        let dst_row = y * h;
-                        let sy = w - 1 - y;
-                        for x in bx..x_end {
-                            let s = ((h - 1 - x) * w + sy) * C;
-                            let d = (dst_row + x) * C;
-                            oriented[d..d + C].copy_from_slice(&pixels[s..s + C]);
-                        }
-                    }
-                }
-            }
-        }
-        8 => {
-            // dst(x, y) = src(w - 1 - y, x), dst_w = h, dst_h = w
-            for by in (0..w).step_by(TILE) {
-                let y_end = (by + TILE).min(w);
-                for bx in (0..h).step_by(TILE) {
-                    let x_end = (bx + TILE).min(h);
-                    for y in by..y_end {
-                        let dst_row = y * h;
-                        let sy = w - 1 - y;
-                        for x in bx..x_end {
-                            let s = (x * w + sy) * C;
-                            let d = (dst_row + x) * C;
+                    for y in by..(by + TILE).min(w) {
+                        let sx = if orientation >= 7 { w - 1 - y } else { y };
+                        for x in bx..(bx + TILE).min(h) {
+                            let sy = if matches!(orientation, 6 | 7) {
+                                h - 1 - x
+                            } else {
+                                x
+                            };
+                            let s = (sy * w + sx) * C;
+                            let d = (y * h + x) * C;
                             oriented[d..d + C].copy_from_slice(&pixels[s..s + C]);
                         }
                     }
@@ -1660,27 +1656,11 @@ fn orient_tiff_pixels(
     let h = height as usize;
     match channels {
         1 => orient_pixels_const::<1>(&pixels, &mut oriented, w, h, orientation),
+        2 => orient_pixels_const::<2>(&pixels, &mut oriented, w, h, orientation),
         3 => orient_pixels_const::<3>(&pixels, &mut oriented, w, h, orientation),
-        _ => {
-            for y in 0..oriented_height as usize {
-                for x in 0..oriented_width as usize {
-                    let (source_x, source_y) = match orientation {
-                        2 => (w - 1 - x, y),
-                        3 => (w - 1 - x, h - 1 - y),
-                        4 => (x, h - 1 - y),
-                        5 => (y, x),
-                        6 => (y, h - 1 - x),
-                        7 => (w - 1 - y, h - 1 - x),
-                        8 => (w - 1 - y, x),
-                        _ => (x, y),
-                    };
-                    let source_offset = (source_y * w + source_x) * channels;
-                    let target_offset = (y * oriented_width as usize + x) * channels;
-                    oriented[target_offset..target_offset + channels]
-                        .copy_from_slice(&pixels[source_offset..source_offset + channels]);
-                }
-            }
-        }
+        4 => orient_pixels_const::<4>(&pixels, &mut oriented, w, h, orientation),
+        6 => orient_pixels_const::<6>(&pixels, &mut oriented, w, h, orientation),
+        _ => return Err("Unsupported TIFF pixel width".into()),
     }
     Ok((oriented_width, oriented_height, oriented))
 }

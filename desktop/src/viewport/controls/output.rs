@@ -1728,6 +1728,14 @@ impl Viewer {
             "left" | "right" if !in_field && row.cycles() => {
                 self.choose_row(row, if key == "left" { -1 } else { 1 }, window, cx)
             }
+            "enter"
+                if !in_field
+                    && !event.is_held
+                    && row == d.scope
+                    && !matches!(d.target, Target::Split | Target::File(Format::Pdf)) =>
+            {
+                self.choose_row(Row::Apply, 1, window, cx)
+            }
             "enter" | "space" if !in_field && !event.is_held => self.choose_row(row, 1, window, cx),
             _ => {}
         }
@@ -3129,8 +3137,7 @@ mod tests {
             assert!(v.output_dialog_mut().unwrap().picture.is_waiting());
         });
         cx.run_until_parked();
-        let save = cx.debug_bounds("dialog-button-2").unwrap();
-        cx.simulate_click(save.center(), gpui::Modifiers::none());
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(cx.did_prompt_for_new_path());
         cx.simulate_new_path_selection(|_| None);
@@ -3711,8 +3718,8 @@ mod tests {
         });
         cx.run_until_parked();
 
-        // Initial cursor starts on the active Selected scope: Enter keeps Selected, not All.
-        cx.simulate_keystrokes("enter");
+        // Space keeps the selected pages.
+        cx.simulate_keystrokes("space");
         cx.run_until_parked();
         cx.read(|cx| {
             let Some(Dialog {

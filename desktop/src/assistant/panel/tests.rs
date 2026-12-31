@@ -3149,6 +3149,11 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         }
     });
     btns(visual, "none-installed", false, true);
+    visual.update(|window, cx| {
+        set_open(&owner, None, false, window, cx);
+        set_open(&owner, None, true, window, cx);
+    });
+    btns(visual, "still none on reopen", false, true);
     visual.update(|_, cx| {
         cx.global_mut::<Assistant>()
             .instances

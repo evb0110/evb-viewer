@@ -1007,10 +1007,7 @@ impl Viewer {
         self.raw_busy_or_saving(cx) && self.busy_loading.is_shown()
     }
 
-    /// Painted chrome focus state: hides transient `busy` / `saving` states for the
-    /// first 300 ms and omits `modal` so opening a dialog never greys out toolbar,
-    /// status bar, or sidebar chrome behind the modal scrim, while `focus_state`
-    /// still refuses commands immediately.
+    /// Hide transient busy and saving states for the first 300 ms.
     pub(super) fn visual_focus_state(&self, window: &Window, cx: &App) -> Focus {
         let mut focus = self.focus_state(window, cx);
         if !self.visual_busy_shown(cx) {
@@ -1019,7 +1016,6 @@ impl Viewer {
             // A page operation holds every edit.
             focus.editable = self.can_edit_after_paging(cx);
         }
-        focus.modal = false;
         focus
     }
 
@@ -1047,6 +1043,8 @@ impl Viewer {
         let kept = self.keeping_start_while_opening(cx);
         let document = self.document.as_ref().filter(|_| !kept);
         let edits = document.and_then(|doc| doc.edits.as_ref());
+        let (dirty, annotation) =
+            self.with_local_edits(cx, crate::workspace::document::SharedDocument::dirty);
         let (previous, next) = self.view_mode.turn_targets(self.page, self.pages().len());
         Focus {
             document: document.map(|doc| doc.id),
@@ -1059,10 +1057,9 @@ impl Viewer {
             has_path: !kept && self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
             tool: self.tool_in_hand(cx).map(super::editor::Tool::action),
-            dirty: self.unsaved(cx),
-            // Undo applies a picture being placed, then takes it back.
-            undo: self.editor.image.is_some() || edits.is_some_and(PilotEdit::can_undo),
-            redo: edits.is_some_and(PilotEdit::can_redo),
+            dirty,
+            undo: annotation || edits.is_some_and(PilotEdit::can_undo),
+            redo: !annotation && edits.is_some_and(PilotEdit::can_redo),
             composition: if self.review_typing(window, cx) {
                 Some(Composition::Review)
             } else if self
@@ -1136,7 +1133,6 @@ impl Viewer {
     pub(crate) fn menu_focus(&self, window: &Window, cx: &App) -> (Focus, bool, bool) {
         let mut focus = self.visual_focus_state(window, cx);
         focus.working = None;
-        focus.modal = self.modal_open(cx);
         let (scan_undo, scan_redo) = if self.scan_focused(window) {
             self.scan_history_available(cx)
         } else {

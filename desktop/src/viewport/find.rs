@@ -876,8 +876,12 @@ pub(super) mod tests {
         cx.run_until_parked();
         cx.simulate_input("Row");
         cx.simulate_keystrokes("enter");
+        three_matches(&view, cx, true);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(state(&view, cx).1, Some(1));
         three_matches(&view, cx, false);
-        for current in [1, 2, 0] {
+        assert_eq!(state(&view, cx).1, Some(1));
+        for current in [2, 0] {
             cx.simulate_keystrokes("enter");
             assert_eq!(state(&view, cx), ("Row".into(), Some(current), 3));
         }
@@ -2379,7 +2383,7 @@ fn literal(text: &str) -> String {
 fn step_beyond(found: &Found, forward: bool) -> Option<(Offset, Want)> {
     let first = found.results.first()?.match_index;
     let last = found.results.last()?.match_index;
-    if found.cancelled || (!found.truncated && first == 0) {
+    if found.provisional || found.cancelled || (!found.truncated && first == 0) {
         return None;
     }
     Some(if forward {
@@ -2962,9 +2966,9 @@ impl Viewer {
             && !self.scan_open()
             && self.controls.dialog_kind().is_none()
             && !self.converting()
-            && self
-                .found()
-                .is_some_and(|found| !found.searching && !found.results.is_empty())
+            && self.found().is_some_and(|found| {
+                (!found.searching || found.provisional) && !found.results.is_empty()
+            })
     }
 
     /// Next or Previous match, across result windows.
@@ -3271,16 +3275,11 @@ impl Viewer {
         if sidebar.text.is_empty() {
             return None;
         }
-        let found = sidebar.found.as_ref();
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
         let focuses = &sidebar.focuses;
-        let has_matches = if self.in_all_search() {
-            self.all_search_has_matches(cx)
-        } else {
-            found.is_some_and(|f| !f.results.is_empty())
-        };
+        let has_matches = self.can_step_match(cx);
         let step = |forward: bool, cx: &mut Context<Self>| {
             let (id, key, icon, handle) = if forward {
                 (

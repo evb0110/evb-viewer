@@ -1210,6 +1210,7 @@ fn draft_commands_drop_an_empty_label_and_commit_before_a_tool_or_page_turn(
             let focus = viewer.focus_state(window, cx);
             assert!(!viewer.unsaved(cx));
             assert!(!focus.dirty);
+            assert!(!Action::Reader(Command::Undo).state(focus).enabled);
             assert!(!Action::Reader(Command::Save).state(focus).enabled);
             for action in [
                 Action::Reader(Command::PageNavigation),
@@ -1237,7 +1238,7 @@ fn draft_commands_drop_an_empty_label_and_commit_before_a_tool_or_page_turn(
             assert_eq!(viewer.editor.snapshots(cx).count(), 1);
             viewer.edit_draft(sticky("Before moving"), window, cx);
             let focus = viewer.focus_state(window, cx);
-            assert!(!Action::Reader(Command::Undo).state(focus).enabled);
+            assert!(Action::Reader(Command::Undo).state(focus).enabled);
             viewer.run_action(Action::NextPage, Origin::Toolbar, window, cx);
             assert_eq!(viewer.page, 2);
             assert_eq!(viewer.editor.snapshots(cx).count(), 2);

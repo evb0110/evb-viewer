@@ -232,7 +232,12 @@ fn composes(path: &Path, components: &[(&str, &Path)], page: u32, size: (u32, u3
         .collect();
     let names: Vec<&str> = components.iter().map(|(name, _)| *name).collect();
     let upright = oracle(&scratch.0, &inputs, &names, page, size);
-    for rotation in [0u16, 90, 180, 270] {
+    // With few threads the session converts the page once and cuts the tiles
+    // from it. With more it can compose each tile from the page's layers.
+    for (threads, rotation) in [1, 4]
+        .into_iter()
+        .flat_map(|threads| [0u16, 90, 180, 270].map(|rotation| (threads, rotation)))
+    {
         let (dw, dh) = if rotation.is_multiple_of(180) {
             size
         } else {
@@ -252,7 +257,11 @@ fn composes(path: &Path, components: &[(&str, &Path)], page: u32, size: (u32, u3
                 .enumerate()
                 .map(|(index, rect)| tile(index as u64, page, (dw, dh), rotation, *rect)),
         );
-        let replies = view(&lines);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let replies = pool.install(|| view(&lines));
         let mut composed = vec![0; dw as usize * dh as usize * 4];
         for (reply, rect) in replies[1..].iter().zip(rects) {
             let header = &reply.header;
@@ -270,11 +279,15 @@ fn composes(path: &Path, components: &[(&str, &Path)], page: u32, size: (u32, u3
         let expected = display(&upright, (size.0 as usize, size.1 as usize), rotation);
         assert!(
             composed == expected,
-            "{} page {page} rotation {rotation}",
+            "{} page {page} rotation {rotation} threads {threads}",
             path.display()
         );
-        // One conversion served all four tiles.
-        assert_eq!(replies[4].header["counters"]["decodes"], 1);
+        // All four tiles come from one read of the page.
+        let counters = |reply: usize| &replies[reply].header["counters"];
+        assert_eq!(counters(4)["componentReads"], counters(1)["componentReads"]);
+        if threads == 1 {
+            assert_eq!(counters(4)["decodes"], 1);
+        }
     }
 }
 

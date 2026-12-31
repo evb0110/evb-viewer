@@ -235,8 +235,20 @@ pub fn write_images(
                     BatchOutput::Ready((index, name)) => {
                         let name = name?;
                         let mut page_number = 0;
+                        let workers = host.workers();
+                        let source = (workers > 1 && names.len() == 1)
+                            .then(|| host.input_file(index))
+                            .flatten();
+                        let pool = source.and_then(|file| {
+                            scan_primitives::parallel::ThreadPoolBuilder::new()
+                                .num_threads(workers)
+                                .build()
+                                .ok()
+                                .map(|pool| (file, pool))
+                        });
                         tiff_io::visit_tiff_pdf_pages_from_reader(
                             Input::open(host, index)?,
+                            pool.as_ref(),
                             name,
                             max_pixels,
                             None,
