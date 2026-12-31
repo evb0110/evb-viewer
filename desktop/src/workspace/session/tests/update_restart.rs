@@ -2772,3 +2772,80 @@ fn scan_choices_survive_restart_and_a_second_crash(
     }
     std::fs::remove_dir_all(profile.root).unwrap();
 }
+
+/// Back leads where it led before the restart, and nowhere in a file that changed meanwhile.
+#[gpui::test]
+fn back_survives_the_restart_unless_the_file_changed(cx: &mut gpui::TestAppContext) {
+    let back = if cfg!(target_os = "macos") {
+        "cmd-["
+    } else {
+        "alt-left"
+    };
+    // The only window with its document drawn, and the page it shows.
+    fn drawn(cx: &gpui::TestAppContext) -> (gpui::VisualTestContext, Entity<Viewer>) {
+        let handle = cx.read(|cx| workspaces(cx)[0]);
+        let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+        let mut window = gpui::VisualTestContext::from_window(handle.window(), cx);
+        window.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            viewer.update(cx, |viewer, cx| {
+                viewer.commit_open_for_test(cx);
+                window.focus(&viewer.focus_handle(cx), cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        (window, viewer)
+    }
+    fn press(keys: &str, window: &mut gpui::VisualTestContext) {
+        window.simulate_keystrokes(keys);
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window
+            .executor()
+            .advance_clock(crate::workspace::navigation::SETTLE);
+        window.run_until_parked();
+    }
+    for changed in [false, true] {
+        let profile = Profile::new("w45-back");
+        let path = profile.root.join("book.pdf");
+        std::fs::write(&path, blank()).unwrap();
+        let mut before = cx.new_app();
+        let writes = before.update(|cx| {
+            let (options, writes) = profile.app(cx);
+            let opened =
+                (cx.global::<Session>().readers).inert_pdf_pages(path.clone(), vec![PAGE; 9]);
+            window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+            writes
+        });
+        settle(&writes, &profile.checkpoints, &mut before);
+        let (mut window, viewer) = drawn(&before);
+        press("end", &mut window);
+        press("home", &mut window);
+        assert_eq!(window.read(|cx| viewer.read(cx).page_for_test()), 1);
+        let ready = ask_restart(&mut before);
+        settle(&writes, &profile.checkpoints, &mut before);
+        assert_eq!(ready.get(), Some(true));
+        before.update(finish_update_restart);
+        settle(&writes, &profile.checkpoints, &mut before);
+
+        if changed {
+            let mut other = blank();
+            other.push(b'\n');
+            std::fs::write(&path, other).unwrap();
+        }
+        let mut next = cx.new_app();
+        let restore = claim(&profile.checkpoints).unwrap();
+        let (writes, _shown) = next.update(|cx| {
+            let (options, writes) = profile.app(cx);
+            let shown = (cx.global::<Session>().readers).inert_pdf_pages(path, vec![PAGE; 9]);
+            let mapped = restore_windows(restore, &profile.checkpoints, &options, cx);
+            (writes, (shown, mapped))
+        });
+        settle(&writes, &profile.checkpoints, &mut next);
+        let (mut window, viewer) = drawn(&next);
+        press(back, &mut window);
+        let page = window.read(|cx| viewer.read(cx).page_for_test());
+        assert_eq!(page, if changed { 1 } else { 9 }, "changed {changed}");
+        std::fs::remove_dir_all(profile.root).unwrap();
+    }
+}
