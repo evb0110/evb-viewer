@@ -3835,8 +3835,8 @@ impl Viewer {
             .pt(px(crate::ui::tokens::SPACE_3XL * scale))
             .child(display_group);
         if !is_djvu {
-            let can_remove = editable && chosen.len() > 1;
-            let remove_label = if chosen.len() > 1 {
+            let can_remove = editable && !chosen.is_empty();
+            let remove_label = if !chosen.is_empty() {
                 strings.count("bookmarks.deleteSelectedBookmarks", removed)
             } else {
                 strings.text("bookmarks.removeBookmark").to_owned()
@@ -6502,6 +6502,7 @@ mod tests {
                         bookmarks: Some(vec![
                             json!({"title": "Chapter 1", "pageIndex": 0, "items": []}),
                             json!({"title": "Chapter 2", "pageIndex": 1, "items": []}),
+                            json!({"title": "Chapter 3", "pageIndex": 2, "items": []}),
                         ]),
                         ..Default::default()
                     },
@@ -6516,7 +6517,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let bookmark_count = |cx: &mut gpui::VisualTestContext| {
+        let bookmark_titles = |cx: &mut gpui::VisualTestContext| {
             cx.read(|cx| {
                 view.read(cx)
                     .edit_snapshot()
@@ -6526,7 +6527,9 @@ mod tests {
                     .bookmarks
                     .as_ref()
                     .unwrap()
-                    .len()
+                    .iter()
+                    .map(|item| item["title"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>()
             })
         };
         let add_bounds = cx
@@ -6537,7 +6540,10 @@ mod tests {
             .expect("bookmark-remove button");
         cx.simulate_click(remove_bounds.center(), gpui::Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(bookmark_count(cx), 2);
+        assert_eq!(
+            bookmark_titles(cx),
+            vec!["Chapter 1", "Chapter 2", "Chapter 3"]
+        );
 
         select_path(&view, &[0], cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -6547,8 +6553,9 @@ mod tests {
         );
         cx.simulate_click(remove_bounds.center(), gpui::Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(bookmark_count(cx), 2);
+        assert_eq!(bookmark_titles(cx), vec!["Chapter 2", "Chapter 3"]);
 
+        select_path(&view, &[0], cx);
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.outline().unwrap().selection.toggle(vec![1]);
@@ -6580,7 +6587,7 @@ mod tests {
         );
         cx.simulate_click(remove_bounds.center(), gpui::Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(bookmark_count(cx), 0);
+        assert!(bookmark_titles(cx).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
