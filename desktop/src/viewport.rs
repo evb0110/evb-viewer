@@ -55,7 +55,7 @@ pub use tab::{
     LostWork, Silent, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState,
     WorkspaceContext, resolve_tab_lifecycle,
 };
-pub(crate) use tab::{RestoreGroup, opening_state};
+pub(crate) use tab::{Panels, RestoreGroup, opening_state};
 pub(crate) mod pilot;
 mod thumbnails;
 mod unit;
@@ -1081,6 +1081,7 @@ pub struct Viewer {
     inserting: Option<pages::Inserting>,
     /// This reader as a tab of its window (M14).
     tab: tab::Tab,
+    pub(crate) panel_widths: tab::PanelWidths,
     /// Whether this view is currently the active (shown) tab in its workspace pane.
     /// Standalone views stay `true`; `WorkspaceWindow::reconcile_tab_lifecycle`
     /// keeps workspace tabs in sync so hidden tabs never emit false render stalls.
@@ -1352,6 +1353,7 @@ impl Viewer {
             health: Default::default(),
             released: false,
             tab: tab::Tab::default(),
+            panel_widths: Default::default(),
             pane_visible: true,
             ahead: Vec::new(),
             near_ahead: 0,

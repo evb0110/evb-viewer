@@ -13640,6 +13640,17 @@ fn reopen_closed_tab_restores_page_and_zoom_skips_missing_files_and_updates_menu
 
     handle
         .update(&mut view, |w, window, cx| {
+            Settings::set_preference(
+                crate::shell::settings::PreferenceEdit::AssistantPanelEnabled(true),
+                cx,
+            );
+            crate::assistant::runtime::install_with(Some(root.clone()), true, vec![], cx);
+            crate::assistant::panel::toggle(
+                Some(beta_id.clone()),
+                Some(beta_viewer.clone()),
+                window,
+                cx,
+            );
             w.close_tab(&beta_id, window, cx);
             w.close_tab(&gamma_id, window, cx);
         })
@@ -13664,6 +13675,11 @@ fn reopen_closed_tab_restores_page_and_zoom_skips_missing_files_and_updates_menu
         .update(&mut view, |w, _, cx| {
             let tabs = w.agent_tabs().1;
             let active = w.active_viewer().expect("active viewer");
+            assert!(crate::assistant::panel::is_open(
+                w.agent_tabs().0.unwrap(),
+                active.read(cx),
+                cx
+            ));
             (
                 tabs.len(),
                 w.notice_texts_for_test(),
