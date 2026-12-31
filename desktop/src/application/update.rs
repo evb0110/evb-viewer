@@ -18,7 +18,10 @@ use evb_updater::{
 };
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Global};
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, SystemTime},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -33,6 +36,7 @@ pub(crate) enum StateSummary {
     Disabled,
     Idle,
     Checking,
+    RateLimited(SystemTime),
     Stopping,
     Available { version: String },
     Downloading { version: String, percent: u8 },
@@ -269,6 +273,8 @@ struct Owner {
     source: Source,
     check_origin: Origin,
     check_result: Option<gpui::Task<()>>,
+    // Kept through the retry so a second refusal cannot start another timer.
+    quota_until: Option<SystemTime>,
     last_up_to_date: Option<UpToDateStatus>,
     last_error: Option<LastError>,
     /// Technical details start closed for every new failure.
@@ -315,6 +321,9 @@ impl Owner {
     }
 
     fn summary(&self) -> StateSummary {
+        if let Some(reset) = self.quota_until.filter(|_| self.check_result.is_some()) {
+            return StateSummary::RateLimited(reset);
+        }
         match &self.source {
             Source::Live(updates) if updates.stopping() => StateSummary::Stopping,
             // Nothing can be cancelled any more, though the installer still works.
@@ -652,6 +661,7 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         source: Source::Live(updates),
         check_origin: Origin::Auto,
         check_result: None,
+        quota_until: None,
         last_up_to_date: None,
         last_error: None,
         details_open: false,
@@ -1084,6 +1094,18 @@ pub(crate) fn status_presentation(cx: &App) -> Option<StatusPresentation> {
         tone: StatusTone::Muted,
         action: Some(StatusAction::Settings),
     };
+    if let StateSummary::RateLimited(reset) = state {
+        let time = jiff::Timestamp::try_from(reset)
+            .unwrap()
+            .to_zoned(jiff::tz::TimeZone::system());
+        let at = time.strftime("%H:%M:%S").to_string();
+        item.label = strings
+            .text("updates.githubBusyStatus")
+            .replace("{time}", &at);
+        item.tooltip = strings.text("updates.githubBusy").replace("{time}", &at);
+        item.tone = StatusTone::Warning;
+        return Some(item);
+    }
     let failed_step = owner.last_error.as_ref().map(|error| error.step);
     let install_failed = failed_step == Some(UpdateStep::Install);
     let key = match &state {
@@ -1293,6 +1315,13 @@ fn second_way(owner: &Owner) -> Option<Command> {
 pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
     let owner = cx.try_global::<Owner>()?;
     let strings = &cx.global::<Settings>().active.strings;
+    if matches!(owner.summary(), StateSummary::RateLimited(_)) {
+        return Some(PanelStatus {
+            text: status_presentation(cx)?.tooltip,
+            detail: None,
+            error: true,
+        });
+    }
     if let Some(error) = &owner.last_error
         && !matches!(owner.summary(), StateSummary::Checking)
     {
@@ -1482,6 +1511,29 @@ fn handle_event(
     version: Option<String>,
     cx: &mut App,
 ) {
+    let retry = cx.global_mut::<Owner>().quota_until.take().is_some();
+    if !retry
+        && !download
+        && !installing
+        && let Event::Refused(Refusal::RateLimited(reset)) = &event
+        && let Ok(delay) = reset.duration_since(SystemTime::now())
+        && !delay.is_zero()
+        && delay <= Duration::from_secs(3600)
+    {
+        let timer = cx.background_executor().timer(delay);
+        let task = cx.spawn(async move |cx| {
+            timer.await;
+            cx.update(|cx| {
+                cx.global_mut::<Owner>().check_result = None;
+                check(origin, cx);
+            });
+        });
+        let owner = cx.global_mut::<Owner>();
+        owner.quota_until = Some(*reset);
+        owner.check_result = Some(task);
+        cx.refresh_windows();
+        return;
+    }
     let result = (origin != Origin::Auto
         && !installing
         && (matches!(event, Event::Refused(_))
@@ -1926,6 +1978,9 @@ fn check(origin: Origin, cx: &mut App) {
     let nightly = nightly_choice(cx).and(cx.global::<Settings>().native_nightly());
     let skipped = cx.global::<Settings>().skipped_version().map(str::to_owned);
     let owner = cx.global_mut::<Owner>();
+    if matches!(owner.summary(), StateSummary::RateLimited(_)) {
+        return;
+    }
     // The running check answers the user, a second one would tell no more.
     let taken_over = origin == Origin::Manual && owner.checking_quietly();
     let (started, job) = match &mut owner.source {
@@ -2343,6 +2398,7 @@ pub(crate) mod test_support {
             }),
             check_origin: Origin::Auto,
             check_result: None,
+            quota_until: None,
             last_up_to_date: None,
             last_error: None,
             details_open: false,
@@ -2448,9 +2504,139 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
+#[path = "../../updater/tests/selector/server.rs"]
+mod server;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::shell::catalog::{LANGUAGES, Strings};
+
+    #[gpui::test]
+    fn github_quota_waits_for_one_retry(cx: &mut gpui::TestAppContext) {
+        use super::server::{Response, Server};
+        use evb_updater::{
+            Arch, CheckRequest, Os, PublisherPolicy, Selection, Target, Updater,
+            fixture::FixtureConfig,
+        };
+        use test_support::*;
+
+        let server = Server::new();
+        let updater = Updater::fixture(FixtureConfig {
+            origin: server.origin.clone(),
+            ca_der: server.ca.clone(),
+            target: Target {
+                os: Os::Linux,
+                arch: Arch::X64,
+            },
+            policy: PublisherPolicy::LinuxPackage,
+            channel: Channel::Stable,
+            native_only: false,
+        })
+        .unwrap();
+        let ask = || {
+            updater.check(&CheckRequest {
+                running: &ReleaseTag::parse_version("0.2.6").unwrap(),
+                channel: Channel::Stable,
+                native_nightly: None,
+                cohort: None,
+            })
+        };
+        server.set(
+            "/landing/api/releases/latest",
+            Response::ok(r#"{"release":{"tag":"v0.2.7"}}"#),
+        );
+        let path = "/api/repos/evb0110/evb-viewer/releases/tags/v0.2.7";
+        let reset = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 60;
+        server.first(
+            path,
+            [
+                Response::status(403),
+                Response::status(429).header("retry-after", "45"),
+                Response::status(403)
+                    .header("x-ratelimit-remaining", "0")
+                    .header("x-ratelimit-reset", &reset.to_string()),
+            ],
+        );
+        assert!(matches!(ask(), Err(Refusal::Unavailable(_))));
+        assert!(matches!(ask(), Err(Refusal::RateLimited(_))));
+        let refusal = ask().unwrap_err();
+        assert_eq!(
+            refusal,
+            Refusal::RateLimited(SystemTime::UNIX_EPOCH + Duration::from_secs(reset))
+        );
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            install_mock(StateSummary::Checking, cx);
+            simulate_event(
+                Event::Refused(refusal),
+                StateSummary::Idle,
+                Origin::Manual,
+                false,
+                false,
+                false,
+                cx,
+            );
+            assert_eq!(
+                status_presentation(cx).unwrap().tooltip,
+                panel_status(cx).unwrap().text
+            );
+            perform(Command::Check, cx);
+            check(Origin::Auto, cx);
+        });
+        cx.executor().advance_clock(Duration::from_secs(55));
+        cx.update(|cx| assert!(performed(cx).is_empty()));
+        let name = "EVB-Viewer-0.2.7-amd64.deb";
+        let download = format!("/gh/evb0110/evb-viewer/releases/download/v0.2.7/{name}");
+        server.redirect(&download, 302, "/assets/package");
+        server.set(
+            path,
+            Response::ok(
+                serde_json::json!({
+                    "tag_name": "v0.2.7", "draft": false, "prerelease": false,
+                    "assets": [{
+                        "name": name, "size": 1, "state": "uploaded",
+                        "digest": format!("sha256:{}", "ab".repeat(32)),
+                        "browser_download_url": format!("{}{download}", server.origin)
+                    }]
+                })
+                .to_string(),
+            ),
+        );
+        cx.executor().advance_clock(Duration::from_secs(6));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(performed(cx), [Command::Check]);
+            let Selection::Available(candidate) = ask().unwrap() else {
+                panic!("no offer")
+            };
+            set_obstacle(Blocked::new(Problem::ByHand, "unpacked"), cx);
+            simulate_event(
+                Event::Available,
+                StateSummary::Available {
+                    version: candidate.tag.version().to_owned(),
+                },
+                Origin::Manual,
+                false,
+                false,
+                false,
+                cx,
+            );
+            assert!(panel_status(cx).unwrap().text.contains("0.2.7"));
+        });
+        assert_eq!(
+            server
+                .requests()
+                .iter()
+                .filter(|(url, _)| url == path)
+                .count(),
+            4
+        );
+    }
 
     #[gpui::test]
     fn failed_reload_keeps_the_confirmed_update_channel(cx: &mut gpui::TestAppContext) {
@@ -2834,6 +3020,8 @@ mod tests {
                 "updates.retryStatus",
                 "updates.checkingStatus",
                 "updates.checkFailedStatus",
+                "updates.githubBusy",
+                "updates.githubBusyStatus",
                 "errors.settings.save",
                 "updates.restartHeldDescription",
                 "updates.draftPending",
@@ -2896,6 +3084,7 @@ mod tests {
                     !text
                         .replace("{version}", APP_VERSION)
                         .replace("{percent}", "50")
+                        .replace("{time}", "13:15")
                         .replace("{folder}", "/Applications/Utilities")
                         .contains('{'),
                     "{code} {key}"

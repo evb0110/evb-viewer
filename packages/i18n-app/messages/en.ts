@@ -2708,6 +2708,8 @@ export default {
         errorTitle: 'Update failed',
         errorDescription: 'Could not complete the update: {message}',
         checkFailedStatus: 'Could not check',
+        githubBusyStatus: 'GitHub busy · Retry {time}',
+        githubBusy: 'GitHub is busy for this network. We’ll try again at {time}.',
         checkFailed: 'The update check failed, but your current version keeps working: try again in a few minutes.',
         checkTimedOut: 'The update check timed out. Try again later.',
         networkUnavailable:

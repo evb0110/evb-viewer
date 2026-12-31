@@ -281,7 +281,9 @@ pub enum Disposition {
 pub enum Refusal {
     UnsupportedTarget(&'static str),
     UnsupportedTrustPath(&'static str),
-    /// Network, rate limit, timeout or a refused redirect.
+    /// GitHub declined the release lookup until this time.
+    RateLimited(std::time::SystemTime),
+    /// Network, timeout or a refused redirect.
     Unavailable(String),
     /// Release metadata is malformed or does not bind to this target.
     Metadata(String),
@@ -326,9 +328,11 @@ impl Refusal {
     pub fn disposition(&self) -> Disposition {
         match self {
             Self::UnsupportedTarget(_) | Self::UnsupportedTrustPath(_) => Disposition::Unsupported,
-            Self::Unavailable(_) | Self::Busy | Self::Storage(_) | Self::Cancelled => {
-                Disposition::Retry
-            }
+            Self::RateLimited(_)
+            | Self::Unavailable(_)
+            | Self::Busy
+            | Self::Storage(_)
+            | Self::Cancelled => Disposition::Retry,
             Self::Metadata(_)
             | Self::Integrity(_)
             | Self::Withdrawn { .. }
@@ -346,6 +350,7 @@ impl fmt::Display for Refusal {
             Self::UnsupportedTarget(reason) | Self::UnsupportedTrustPath(reason) => {
                 write!(formatter, "unsupported: {reason}")
             }
+            Self::RateLimited(_) => formatter.write_str("GitHub API rate limit reached"),
             Self::Unavailable(reason) => write!(formatter, "update service unavailable: {reason}"),
             Self::Metadata(reason) => write!(formatter, "release metadata refused: {reason}"),
             Self::Integrity(reason) => write!(formatter, "update bytes refused: {reason}"),
