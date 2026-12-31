@@ -194,19 +194,11 @@ pub fn is_open(tab: &str, viewer: &Viewer, cx: &App) -> bool {
 
 /// Keeps the panel open for `tab` without moving keyboard focus, e.g. when
 /// splitting a pane or opening a document into an empty tab while the panel is open.
-pub fn inherit_open(
-    was_open: bool,
-    tab: Option<&str>,
-    viewer: Option<&Entity<Viewer>>,
-    cx: &mut App,
-) {
-    if !was_open || !runtime::enabled(cx) {
+pub fn inherit_open(tab: &str, viewer: &Viewer, cx: &mut App) {
+    if !runtime::enabled(cx) {
         return;
     }
-    let Some((tab, viewer)) = tab.zip(viewer) else {
-        return;
-    };
-    let owner = DocumentTab::of(tab.to_owned(), viewer.read(cx), cx);
+    let owner = DocumentTab::of(tab.to_owned(), viewer, cx);
     ensure(&owner, cx);
     runtime::recheck_on_return(cx);
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&owner) {
@@ -254,6 +246,9 @@ pub(super) fn set_open(
     else {
         return;
     };
+    if let Some(viewer) = viewer {
+        cx.notify(viewer.entity_id());
+    }
     if !open {
         popover.update(cx, |p, cx| p.close(false, window, cx));
     }
@@ -546,7 +541,7 @@ fn mount_with_state(
     let strings = cx.global::<Settings>().active.strings.clone();
     let target = Target {
         owner: owner.clone(),
-        viewer,
+        viewer: viewer.clone(),
     };
     let has_document = state.path.is_some();
     let key = key_of_state(&owner, &state, cx);
@@ -639,12 +634,17 @@ fn mount_with_state(
     let banner_el = header::render_provider_banner(&owner, dismissed_banner.as_deref(), theme, cx);
     let lightbox_el = composer::render_lightbox(&owner, &pasted, expanded_image, theme, window, cx);
 
-    let persisted_width = cx.global::<Settings>().active.assistant_width as f32;
+    let persisted_width = viewer
+        .read(cx)
+        .panel_widths
+        .assistant
+        .map(f32::from)
+        .unwrap_or_else(|| cx.global::<Settings>().active.assistant_width as f32);
     let id = sash_id(window);
     let limits = width_limits(window);
     let panel_width = ui::Sash::live_size(id.clone(), cx)
         .unwrap_or(persisted_width)
-        .min(*limits.end());
+        .clamp(*limits.start(), *limits.end());
     composer::sync_composer_width(&field, panel_width, cx);
     let action_viewer = target.viewer.clone();
     let composer_el = composer::render_composer(
@@ -683,6 +683,10 @@ fn mount_with_state(
         ASSISTANT_WIDTH_DEFAULT as f32,
         move |next, change, _, cx| {
             if change == ui::SashChange::Finished {
+                viewer.update(cx, |viewer, cx| {
+                    viewer.panel_widths.assistant = Some(next.round() as u16);
+                    cx.notify();
+                });
                 Settings::set_preference(
                     PreferenceEdit::AssistantWidth(f64::from(next.round())),
                     cx,

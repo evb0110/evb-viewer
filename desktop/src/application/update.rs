@@ -1034,8 +1034,8 @@ pub(crate) fn update_notice(window: &gpui::Window, cx: &App) -> Option<ToastItem
         _ => return None,
     };
     let settings = cx.global::<Settings>();
-    let pending = owner.notice == Notice::Pending;
-    if pending && (!window.is_window_active() || settings.update_offered_today()) {
+    let offered = settings.update_offered(version);
+    if owner.notice == Notice::Pending && (offered || !window.is_window_active()) {
         return None;
     }
     let strings = &settings.active.strings;
@@ -1046,6 +1046,7 @@ pub(crate) fn update_notice(window: &gpui::Window, cx: &App) -> Option<ToastItem
     };
     let title = strings.text(title).replace("{version}", version);
     let action = strings.text(action).to_owned();
+    let remember = (!offered).then(|| version.clone());
     let accept = ToastAction::new("update-accept", action, move |_, cx| {
         if restart {
             perform_shown(Command::Install, &shown, cx);
@@ -1062,10 +1063,10 @@ pub(crate) fn update_notice(window: &gpui::Window, cx: &App) -> Option<ToastItem
         .action(ToastAction::new("update-later", defer, |_, cx| {
             dismiss_notice(cx)
         }));
-    if pending {
-        item = item.on_shown(|cx| {
+    if let Some(version) = remember {
+        item = item.on_shown(move |cx| {
             cx.global_mut::<Owner>().notice = Notice::Shown;
-            Settings::remember_update_offer(cx);
+            Settings::remember_update_offer(version, cx);
         });
     }
     Some(item)

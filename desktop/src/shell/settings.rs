@@ -871,6 +871,9 @@ impl Preferences {
                 data["tabMemoryPolicy"] = "conservative".into();
             }
         }
+        if let Some(settings) = data.as_object_mut() {
+            settings.remove("updateOfferDay");
+        }
         data["version"] = VERSION.into();
     }
 
@@ -1389,13 +1392,13 @@ impl Settings {
         self.skipped_version() == Some(tag.version())
     }
 
-    pub fn update_offered_today(&self) -> bool {
-        self.data["updateOfferDay"] == jiff::Zoned::now().date().to_string()
+    pub fn update_offered(&self, version: &str) -> bool {
+        self.data["updateOfferVersion"] == version
     }
 
-    pub fn remember_update_offer(cx: &mut App) {
+    pub fn remember_update_offer(version: String, cx: &mut App) {
         let store = cx.global_mut::<Self>();
-        store.data["updateOfferDay"] = jiff::Zoned::now().date().to_string().into();
+        store.data["updateOfferVersion"] = version.into();
         if store.can_persist() {
             Preferences::migrate(&mut store.data);
             store.pending = true;
