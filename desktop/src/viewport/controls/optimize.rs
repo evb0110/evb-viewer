@@ -1961,21 +1961,14 @@ impl Viewer {
                     let mut card = RadioCard::new(index, strings.text(label_key).to_owned())
                         .description(strings.text(optimize::preset_description(index)).to_owned());
                     if recommended == Some(index) {
-                        card = card.badge(
-                            Badge::new(strings.text("optimizePdf.recommended").to_owned())
-                                .tone(BadgeTone::Primary)
-                                .variant(BadgeVariant::Subtle)
-                                .size(BadgeSize::Xs),
-                        );
+                        card = card.title_meta(strings.text("optimizePdf.recommended").to_owned());
                     }
                     card
                 })
                 .collect();
-            let selected_preset = if dialog.custom.is_some() {
-                None
-            } else {
-                Some(dialog.preset)
-            };
+            let selected_preset = (dialog.custom.is_none()
+                && (dialog.user_selected_preset || dialog.inspection.shown().is_some()))
+            .then_some(dialog.preset);
             let preset_entity = entity.clone();
             body = body.child(
                 div()

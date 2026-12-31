@@ -7,6 +7,31 @@ use gpui::{BoxShadow, Hsla, StatefulInteractiveElement, Styled, px, rgba};
 /// leaves the control's size, its neighbours' hit targets and the look of its
 /// state (`ui::state`) unchanged.
 pub trait KeyboardControl: StatefulInteractiveElement {
+    /// Keep the focused button in place while disabled, but skip it on the way in.
+    fn keyboard_button(
+        self,
+        theme: Theme,
+        colors: StateColors,
+        enabled: Option<crate::ui::Held>,
+    ) -> Self
+    where
+        Self: crate::ui::ControlStates,
+    {
+        let button = self.keyboard_control(theme);
+        if let Some(held) = enabled {
+            button
+                .control_states(colors, held)
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    window.prevent_default()
+                })
+        } else {
+            button
+                .tab_stop(false)
+                .opacity(crate::ui::tokens::OPACITY_DISABLED)
+                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+        }
+    }
+
     /// Leave the sample colour and its selected border visible.
     fn keyboard_swatch(self, focus: &gpui::FocusHandle, theme: Theme) -> Self {
         self.track_focus(focus)

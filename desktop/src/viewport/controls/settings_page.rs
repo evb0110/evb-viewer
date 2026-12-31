@@ -663,16 +663,7 @@ fn settings_button(
         .line_height(relative(tokens::LINE_HEIGHT_TEXT))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.text);
-    if let Some(held) = enabled {
-        btn.keyboard_control(theme)
-            .control_states(theme.raised, held)
-            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                window.prevent_default()
-            })
-    } else {
-        btn.opacity(tokens::OPACITY_DISABLED)
-            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-    }
+    btn.keyboard_button(theme, theme.raised, enabled)
 }
 
 impl Viewer {
