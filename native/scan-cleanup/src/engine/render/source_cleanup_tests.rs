@@ -367,6 +367,32 @@ fn the_owned_rail_is_painted_by_neither_bilevel_nor_grayscale_output() {
 }
 
 #[test]
+fn a_moved_split_preserves_an_inset_rule_but_cleans_a_rail_meeting_the_scanner_bed() {
+    let mut request = options(None, Some(742.0));
+    request.crop_content = false;
+    request.output_mode = OutputMode::Grayscale;
+    for bed in [false, true] {
+        let mut image = spread();
+        for y in 0..60 {
+            image.row_mut(y).fill(if bed { 0 } else { 255 });
+            image.row_mut(HEIGHT - 1 - y).fill(255);
+        }
+        // A frame corner and the scanner bed both widen at the top of the line.
+        if !bed {
+            image.row_mut(59)[450..RAIL_X + 3].fill(0);
+        }
+        for y in 410..424 {
+            image.row_mut(y)[680..684].fill(0);
+            image.row_mut(y)[689..692].fill(0);
+        }
+        let page = clean_page(&image, &request, 0).unwrap();
+        let left = &page.outputs[0];
+        assert_eq!(dark(left, RAIL_X + 1, 300), !bed);
+        assert!(dark(left, 682, 416) && dark(left, 690, 416));
+    }
+}
+
+#[test]
 fn bw_detail_zoom_replays_the_base_leafs_owned_rail() {
     check_detail_rail(OutputMode::Bw);
 }
