@@ -6806,6 +6806,7 @@ impl Render for WorkspaceWindow {
         for viewer in self.tabs.values() {
             viewer.update(cx, |viewer, cx| viewer.commit_open_if_ready(cx));
         }
+        let mut cache_chrome = !window.is_a11y_active();
         while let Some(opening) = self.opening.front() {
             let target = self.model.pane_of(&opening.source).map(|p| p.id.clone());
             let Some((previous, source)) = self.pane_viewer(target.as_deref()) else {
@@ -6816,7 +6817,7 @@ impl Render for WorkspaceWindow {
                 break;
             }
             let id = self.opening.pop_front().unwrap().id;
-            // The queued-open indicator also belongs to other windows.
+            cache_chrome = false;
             cx.refresh_windows();
             self.model.insert(id.clone(), target.as_deref(), true);
             if target.is_none() {
@@ -6941,8 +6942,8 @@ impl Render for WorkspaceWindow {
         let shown_pane = |cx: &App| self.active_viewer().map(|viewer| viewer.read(cx).pane());
         let old_pane = shown_pane(cx);
         let panes = self.node_element(&layout, body, px(0.), window, cx);
-        // The bars show the zoom, which follows the size of the active pane.
-        let cache_chrome = !window.is_a11y_active() && shown_pane(cx) == old_pane;
+        // The bars name the active document and show the zoom, which follows pane size.
+        cache_chrome &= shown_pane(cx) == old_pane;
         let shared_toolbar = if zen {
             // In fullscreen `SharedToolbar::render` yields only the active viewer's
             // deferred menu overlay (or `Empty`) with zero layout height, keeping its
