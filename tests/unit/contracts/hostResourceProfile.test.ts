@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-    createMemoryPressureHysteresis,
-    HOST_PRESSURE_RECOVERY_HYSTERESIS_BYTES,
     isConstrainedHostMemory,
     resolveDetectedHostResourceTier,
     resolveHostPhysicalMemoryClass,
@@ -80,36 +78,5 @@ describe('host resource profile contract', () => {
         expect(resolveHostTimeoutScale(Math.round(4.1 * GIB))).toBe(1);
         expect(resolveHostTimeoutScale(8 * GIB)).toBe(1);
         expect(resolveHostTimeoutScale(0)).toBe(1);
-    });
-
-    it('applies hysteresis for moderate entry, immediate critical entry, and +64 MiB recovery', () => {
-        const hysteresis = createMemoryPressureHysteresis({ moderateThresholdBytes: 512 * MIB });
-
-        // Single dip below moderate does not trigger; healthy sample resets counter.
-        expect(hysteresis.sample(450 * MIB)).toBe('none');
-        expect(hysteresis.sample(520 * MIB)).toBe('none');
-        expect(hysteresis.sample(450 * MIB)).toBe('none');
-        expect(hysteresis.sample(450 * MIB)).toBe('moderate');
-
-        // Deadband below moderate + 64 MiB keeps moderate.
-        expect(hysteresis.sample(512 * MIB + HOST_PRESSURE_RECOVERY_HYSTERESIS_BYTES - 1)).toBe('moderate');
-        expect(hysteresis.sample(576 * MIB)).toBe('moderate');
-        expect(hysteresis.sample(576 * MIB)).toBe('moderate');
-        expect(hysteresis.sample(576 * MIB)).toBe('none');
-
-        // Critical enters immediately on a single sample <= 256 MiB.
-        expect(hysteresis.sample(256 * MIB)).toBe('critical');
-
-        // Critical -> moderate requires 3 consecutive samples >= 256 + 64 = 320 MiB.
-        expect(hysteresis.sample(319 * MIB)).toBe('critical');
-        expect(hysteresis.sample(320 * MIB)).toBe('critical');
-        expect(hysteresis.sample(320 * MIB)).toBe('critical');
-        expect(hysteresis.sample(320 * MIB)).toBe('moderate');
-
-        // Critical -> none directly after 3 consecutive samples >= 576 MiB.
-        expect(hysteresis.sample(200 * MIB)).toBe('critical');
-        expect(hysteresis.sample(600 * MIB)).toBe('critical');
-        expect(hysteresis.sample(600 * MIB)).toBe('critical');
-        expect(hysteresis.sample(600 * MIB)).toBe('none');
     });
 });

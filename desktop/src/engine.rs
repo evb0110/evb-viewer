@@ -1255,6 +1255,7 @@ pub enum Reply {
     Data {
         generation: u64,
         data: Option<Value>,
+        #[cfg_attr(not(test), allow(dead_code))]
         payload: Vec<u8>,
     },
     Released,
@@ -1276,6 +1277,7 @@ pub struct Tile {
     pub width: u32,
     pub height: u32,
     /// The engine reused its prepared page instead of preparing one.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub reused: bool,
     /// Characters are missing until this is done. Then the page has to be asked for again.
     pub fonts: Option<FontsReady>,
@@ -1320,6 +1322,7 @@ pub struct DjvuTile {
     pub generation: u64,
     pub rect: [u32; 4],
     /// False when the page has no layer for the mode; the tile is white.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub present: bool,
     pub counters: DjvuCounters,
     pub pixels: Vec<u8>,
