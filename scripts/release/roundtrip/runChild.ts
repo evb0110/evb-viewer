@@ -8,17 +8,15 @@ import { childEnvironment, REPO_ROOT, type TSandbox } from './sandbox';
 import { isWorkScenario, type TScenario } from './scenarios';
 import { READ, SAVED, WORK } from './work';
 
-/** An external tool, the native store's test binary or one of the two frozen Stable releases. */
+/** A test command, the native store's test binary or one of the two frozen Stable releases. */
 export type TAdapter =
-    | string
     | { readonly command: string; readonly args?: readonly string[] }
     | { readonly testBinary: string }
     | { readonly release: 'current' | 'older'; readonly directory: string };
 
-export const isTestBinary = (adapter: TAdapter): adapter is { readonly testBinary: string } =>
-    typeof adapter === 'object' && 'testBinary' in adapter;
+export const isTestBinary = (adapter: TAdapter): adapter is { readonly testBinary: string } => 'testBinary' in adapter;
 
-const roleOf = (adapter: TAdapter) => (typeof adapter === 'object' && 'release' in adapter ? 'legacy' : 'native');
+const roleOf = (adapter: TAdapter) => ('release' in adapter ? 'legacy' : 'native');
 
 const child = join(REPO_ROOT, 'tests', 'fixtures', 'release', 'roundtrip');
 
@@ -72,9 +70,6 @@ function run(
             read: READ,
             ...(crashScenario && isWorkScenario(crashScenario) ? { work: WORK[crashScenario] } : {}),
         });
-    } else if (typeof adapter === 'string') {
-        executable = adapter;
-        args = [operation, ...flags];
     } else if ('command' in adapter) {
         executable = adapter.command;
         args = [...(adapter.args ?? []), operation, ...flags];

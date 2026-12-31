@@ -25,7 +25,7 @@ import { parsePolicyModeFromSource, selectReleaseGateRequirements } from '../ci/
 /** @typedef {{conclusion?: string | null, event?: string, head_branch?: string, head_repository?: {full_name?: string}, head_sha?: string, html_url?: string, id: number, run_number?: number, status?: string}} IWorkflowRun */
 /** @typedef {(command: string, args: string[], options?: import('node:child_process').ExecFileSyncOptions) => string} TCommandRunner */
 /** @typedef {{write: (chunk: string) => unknown}} IWritable */
-/** @typedef {{stable?: boolean, appearanceTimeoutMs?: number | undefined, completionTimeoutMs?: number | undefined, pollIntervalMs?: number | undefined, nowFn?: (() => number) | undefined, sleepFn?: (milliseconds: number) => Promise<unknown>, runCommand?: TCommandRunner | undefined, stderr?: IWritable | undefined, failOnLookupError?: boolean | undefined}} IWaitOptions */
+/** @typedef {{stable?: boolean, appearanceTimeoutMs?: number | undefined, completionTimeoutMs?: number | undefined, pollIntervalMs?: number | undefined, nowFn?: (() => number) | undefined, sleepFn?: (milliseconds: number) => Promise<unknown>, runCommand?: TCommandRunner | undefined, stderr?: IWritable | undefined}} IWaitOptions */
 
 // A target that is not a version-only release commit must have its own CI
 // run; this window covers the API lag between a push and its run listing.
@@ -373,7 +373,6 @@ export async function waitForExactShaCiGates(
         // Only .write is part of the contract; keep the option narrow so test
         // harnesses can satisfy it without impersonating process.stderr.
         stderr = { write: (chunk) => process.stderr.write(chunk) },
-        failOnLookupError = false,
     } = {},
 ) {
     const versionOnlyParentSha = readVersionOnlyParent(targetSha, runCommand);
@@ -391,9 +390,6 @@ export async function waitForExactShaCiGates(
                 knownRun = latestRun;
             }
         } catch (error) {
-            if (failOnLookupError) {
-                throw error;
-            }
             // Transient API failures must not abort the wait; the deadlines
             // below keep the loop bounded and fail-closed.
             stderr.write(
@@ -425,9 +421,6 @@ export async function waitForExactShaCiGates(
             try {
                 gatesConclusion = readGatesOkConclusion(knownRun.id, runCommand);
             } catch (error) {
-                if (failOnLookupError) {
-                    throw error;
-                }
                 gatesLookupError = error instanceof Error ? getCliErrorMessage(error).split('\n')[0] : String(error);
             }
             if (gatesLookupError === null && gatesConclusion !== 'success') {
@@ -518,8 +511,6 @@ const isDirectCliRun = process.argv[1] && path.resolve(process.argv[1]) === path
 
 if (isDirectCliRun) {
     const argv = process.argv.slice(2);
-    const noticeIfMissing = argv.includes('--notice-if-no-main-run');
-    const failOnLookupError = argv.includes('--fail-on-lookup-error');
     const requestedTarget = argv.find((argument) => !argument.startsWith('--')) ?? 'HEAD';
     /** @param {string} argument @returns {string} */
     const resolveCliTarget = (argument) => {
@@ -533,21 +524,7 @@ if (isDirectCliRun) {
     };
     const targetSha = resolveCliTarget(requestedTarget);
     const stable = process.env.EVB_RELEASE_CHANNEL === 'stable';
-    if (noticeIfMissing) {
-        try {
-            const matchingRun = findLatestMatchingRun(targetSha, defaultCommandRunner, stable);
-            if (!matchingRun) {
-                process.stdout.write(
-                    `::notice::No ci.yml push run on main exists for dry-run commit ${targetSha}; exact-SHA gate lookup succeeded.\n`,
-                );
-                process.exit(0);
-            }
-        } catch (error) {
-            process.stderr.write(`::error::Exact-SHA CI lookup failed: ${getCliErrorMessage(error)}\n`);
-            process.exit(1);
-        }
-    }
-    waitForExactShaCiGates(targetSha, { failOnLookupError, stable })
+    waitForExactShaCiGates(targetSha, { stable })
         .then(({ id }) => {
             process.stdout.write(`::notice::Release target ${targetSha} passed exact-SHA CI run ${id}.\n`);
         })

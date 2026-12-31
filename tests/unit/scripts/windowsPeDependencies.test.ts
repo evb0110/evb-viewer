@@ -1,18 +1,14 @@
-import { copyFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { createTestTemporaryDirectorySync } from '@tests/helpers/removeTemporaryDirectory';
 
 interface IWindowsPeDependenciesModule {
-    bundleWindowsMsvcRuntime: (options: {
-        directories: string[];
-        sourceDirectories: Partial<Record<keyof typeof machineCodes, string>>;
-    }) => string[];
     verifyWindowsPeDependencies: (options: { allowedMachines: string[]; files: string[]; systemDllPattern: RegExp }) => string[];
 }
 
-const { bundleWindowsMsvcRuntime, verifyWindowsPeDependencies } = (await import(
+const { verifyWindowsPeDependencies } = (await import(
     pathToFileURL(join(process.cwd(), 'scripts/release/windows-pe-dependencies.mjs')).href
 )) as IWindowsPeDependenciesModule;
 
@@ -80,16 +76,6 @@ function createPeFixture(
     return fixturePath;
 }
 
-function createPeFile(
-    filePath: string,
-    machine: keyof typeof machineCodes,
-    imports: string[],
-    linkerVersion?: number,
-    fileVersion?: number,
-) {
-    copyFileSync(createPeFixture(machine, imports, linkerVersion, fileVersion), filePath);
-}
-
 describe('Windows PE dependency helpers', () => {
     it('does not satisfy an import with a DLL bundled beside another tool', () => {
         const toolPath = createPeFixture('arm64', ['custom-runtime.dll']);
@@ -119,67 +105,5 @@ describe('Windows PE dependency helpers', () => {
             expect.stringContaining('expected one of arm64, got x64'),
             expect.stringContaining('Missing bundled DLL dependency "custom-runtime.dll"'),
         ]);
-    });
-
-    it('bundles the imported Visual C++ runtime and its own runtime imports into each tool directory', () => {
-        const sourceDirectory = createTestTemporaryDirectorySync('evb-pe-system32-');
-        // The 14.51 runtime release is itself linked by the 14.50 toolset.
-        createPeFile(join(sourceDirectory, 'msvcp140.dll'), 'x64', ['KERNEL32.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll'], 1450, 1451);
-        createPeFile(join(sourceDirectory, 'vcruntime140.dll'), 'x64', ['KERNEL32.dll'], 1451);
-        createPeFile(join(sourceDirectory, 'vcruntime140_1.dll'), 'x64', ['VCRUNTIME140.dll'], 1451);
-        createPeFile(join(sourceDirectory, 'concrt140.dll'), 'x64', [], 1451);
-        const launcherBin = createTestTemporaryDirectorySync('evb-pe-launcher-');
-        createPeFile(join(launcherBin, 'evb-windows-job-launcher.exe'), 'x64', ['KERNEL32.dll', 'MSVCP140.dll'], 1451);
-        const helperBin = createTestTemporaryDirectorySync('evb-pe-helper-');
-        createPeFile(join(helperBin, 'helper.exe'), 'x64', ['VCRUNTIME140.dll'], 1444);
-        createPeFile(join(helperBin, 'vcruntime140.dll'), 'x64', [], 1444);
-
-        bundleWindowsMsvcRuntime({
-            directories: [launcherBin, helperBin],
-            sourceDirectories: { x64: sourceDirectory },
-        });
-
-        expect(readdirSync(launcherBin).sort()).toEqual([
-            'evb-windows-job-launcher.exe',
-            'msvcp140.dll',
-            'vcruntime140.dll',
-            'vcruntime140_1.dll',
-        ]);
-        expect(
-            bundleWindowsMsvcRuntime({
-                directories: [helperBin],
-                sourceDirectories: {},
-            }),
-        ).toEqual([]);
-        expect(readdirSync(helperBin).sort()).toEqual(['helper.exe', 'vcruntime140.dll']);
-        expect(
-            verifyWindowsPeDependencies({
-                allowedMachines: ['x64'],
-                files: readdirSync(launcherBin).map((name) => join(launcherBin, name)),
-                systemDllPattern: /^kernel32\.dll$/iu,
-            }),
-        ).toEqual([]);
-    });
-
-    it("refuses to bundle a host runtime older than a tool's toolset or of another architecture", () => {
-        const sourceDirectory = createTestTemporaryDirectorySync('evb-pe-system32-');
-        createPeFile(join(sourceDirectory, 'vcruntime140.dll'), 'x64', [], 1444);
-        const toolBin = createTestTemporaryDirectorySync('evb-pe-tesseract-');
-        createPeFile(join(toolBin, 'tesseract.exe'), 'x64', ['VCRUNTIME140.dll'], 1451);
-
-        expect(() =>
-            bundleWindowsMsvcRuntime({
-                directories: [toolBin],
-                sourceDirectories: { x64: sourceDirectory },
-            }),
-        ).toThrow(/vcruntime140\.dll 14\.44 is older than the MSVC 14\.51 toolset/u);
-        const arm64ToolBin = createTestTemporaryDirectorySync('evb-pe-arm64-');
-        createPeFile(join(arm64ToolBin, 'tesseract.exe'), 'arm64', ['VCRUNTIME140.dll'], 1444);
-        expect(() =>
-            bundleWindowsMsvcRuntime({
-                directories: [arm64ToolBin],
-                sourceDirectories: { arm64: sourceDirectory },
-            }),
-        ).toThrow(/vcruntime140\.dll is x64; .* needs arm64/u);
     });
 });

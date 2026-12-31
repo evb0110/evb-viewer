@@ -275,14 +275,10 @@ async function hashFile(filePath) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const [command, artifactDirectory, ...extraArguments] = process.argv.slice(2);
     const verifyAfterGenerate = command === 'generate' && extraArguments.length === 1 && extraArguments[0] === '--verify';
-    if (
-        !artifactDirectory ||
-        (!verifyAfterGenerate && extraArguments.length > 0) ||
-        (command !== 'generate' && command !== 'generate-and-verify' && command !== 'verify')
-    ) {
-        throw new Error('Usage: release-checksums.mjs <generate|generate-and-verify|verify> <artifact-directory> [--verify]');
+    if (!artifactDirectory || (!verifyAfterGenerate && extraArguments.length > 0) || (command !== 'generate' && command !== 'verify')) {
+        throw new Error('Usage: release-checksums.mjs <generate|verify> <artifact-directory> [--verify]');
     }
-    if (command === 'generate-and-verify' || verifyAfterGenerate) {
+    if (verifyAfterGenerate) {
         await generateAndVerifyReleaseChecksums(artifactDirectory);
     } else if (command === 'generate') {
         await generateReleaseChecksums(artifactDirectory);

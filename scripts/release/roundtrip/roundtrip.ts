@@ -220,16 +220,7 @@ export async function runScenario(root: string, name: TScenario, direction: IDir
     }
 }
 
-export async function runRoundtrip(options: {
-    workDir: string;
-    scenarios?: readonly string[];
-    nativeWriter?: string | undefined;
-    nativeReader?: string | undefined;
-    nativeStoreTests?: string | undefined;
-}) {
-    if (options.nativeStoreTests && (options.nativeWriter || options.nativeReader)) {
-        throw new Error('Choose the native store test binary or external adapters');
-    }
+export async function runRoundtrip(options: { workDir: string; scenarios?: readonly string[]; nativeStoreTests?: string | undefined }) {
     const scenarios = options.scenarios?.length
         ? v.parse(v.array(scenarioSchema), [...new Set(options.scenarios)])
         : scenarioSchema.options;
@@ -243,12 +234,6 @@ export async function runRoundtrip(options: {
             { label: 'legacy-to-native', writer: legacy, reader: adapter },
             { label: 'older-to-native', writer: { ...legacy, release: 'older' }, reader: adapter },
         );
-    }
-    if (options.nativeWriter) {
-        directions.push({ label: 'native-to-legacy', reader: legacy, writer: resolve(options.nativeWriter) });
-    }
-    if (options.nativeReader) {
-        directions.push({ label: 'legacy-to-native', writer: legacy, reader: resolve(options.nativeReader) });
     }
     const tasks: Array<{ direction: IDirection; scenario: TScenario; late: TLate | null; root: string }> = [];
     for (const direction of directions) {
@@ -309,8 +294,6 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
         options: {
             work: { type: 'string' },
             scenario: { type: 'string', multiple: true },
-            'native-writer': { type: 'string' },
-            'native-reader': { type: 'string' },
             'native-store-tests': { type: 'string' },
         },
     });
@@ -318,8 +301,6 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
     const report = await runRoundtrip({
         workDir,
         scenarios: values.scenario ?? [],
-        nativeWriter: values['native-writer'],
-        nativeReader: values['native-reader'],
         nativeStoreTests: values['native-store-tests'],
     });
     for (const run of report.runs) {

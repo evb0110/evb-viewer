@@ -172,15 +172,3 @@ export async function waitForWorkflowRunStart({
         `Timed out while locating ${workflowLabel}. ` + 'Set EVB_GITHUB_WORKFLOW_START_TIMEOUT_MS to a larger value if needed.',
     );
 }
-
-/** @param {string} runUrl */
-export function getRunArtifactsUrl(runUrl) {
-    return `${runUrl}#artifacts`;
-}
-
-/** @param {string} runUrl */
-export function getRepositoryUrlFromRunUrl(runUrl) {
-    const match = String(runUrl).match(/^(https:\/\/github\.com\/[^/]+\/[^/]+)\/actions\/runs\/\d+/u);
-
-    return match?.[1] ?? '';
-}

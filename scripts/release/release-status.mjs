@@ -7,7 +7,7 @@ import path from 'node:path';
 import { listWorkflowRuns } from './github-workflow-run.mjs';
 import { run } from './command-runner.mjs';
 import { androidAssetNames } from './androidReleaseArtifacts.mjs';
-import { macOnlyMarker, nativeMarkerFile } from './desktopReleaseFiles.mjs';
+import { macOnlyMarker } from './desktopReleaseFiles.mjs';
 import { requiredDesktopFiles } from './nativeArtifacts.ts';
 import { parseChecksumManifest } from './release-checksums.mjs';
 import { MAC_ONLY_MARKER, isReleaseTagForChannel } from './releaseTag.mjs';
@@ -41,8 +41,7 @@ export async function summarizeReleaseStatus(
     tag,
     { runCommand = run, listWorkflowRunsFn = listWorkflowRuns, env = process.env, verifyMirrorObjectsFn = verifyMirrorObjects } = {},
 ) {
-    const channel = isReleaseTagForChannel(tag, 'nightly') ? 'nightly' : 'stable';
-    if (!isReleaseTagForChannel(tag, channel)) {
+    if (!isReleaseTagForChannel(tag, 'stable')) {
         throw new Error(`Expected a release tag such as v1.2.3, received "${tag}"`);
     }
     const version = tag.slice(1);
@@ -54,20 +53,15 @@ export async function summarizeReleaseStatus(
     const androidAssets = assets.filter((name) => /^EVB-Viewer-.+-android-/u.test(name));
     const sums = recordedFiles(tag, assets, runCommand);
     const recorded = sums.map(({ name }) => name);
-    const mac = channel === 'stable' && recorded.includes(MAC_ONLY_MARKER);
+    const mac = recorded.includes(MAC_ONLY_MARKER);
     const androidFiles = Object.values(androidAssetNames(tag));
-    const requireAndroid = channel === 'nightly' || androidFiles.some((name) => assets.includes(name) || recorded.includes(name));
+    const requireAndroid = androidFiles.some((name) => assets.includes(name) || recorded.includes(name));
     const desktop = requiredDesktopFiles(version, mac ? 'mac' : 'all');
     const required = new Set([...desktop, CHECKSUM_FILENAME, ...(requireAndroid ? androidFiles : []), ...recorded]);
-    // The archived Android Nightlies predate the native desktop marker.
-    if (channel === 'nightly') {
-        required.delete(nativeMarkerFile);
-    }
     const missing = [...required].filter((name) => !assets.includes(name));
     const runs = listWorkflowRunsFn('release.yml', { runCommand });
     // `Release v1.2.3` only: a substring would also take `Release v1.2.30`.
-    const title = `${channel === 'nightly' ? 'Nightly' : 'Release'} ${tag}`;
-    const workflow = runs.find((item) => item.displayTitle === title) ?? null;
+    const workflow = runs.find((item) => item.displayTitle === `Release ${tag}`) ?? null;
     let mirror = 'not checked';
     try {
         const mirrorEnv = { ...env };
@@ -90,11 +84,9 @@ export async function summarizeReleaseStatus(
                 throw new Error('Mac-only release binding or GitHub digest differs');
             }
             common = marker.common;
-        }
-        if (channel === 'nightly' || mac) {
             const latest = JSON.parse(runCommand('gh', ['api', 'repos/{owner}/{repo}/releases/latest']));
             if (
-                (mac && latest.tag_name !== common) ||
+                latest.tag_name !== common ||
                 !isReleaseTagForChannel(latest.tag_name, 'stable') ||
                 latest.draft !== false ||
                 latest.prerelease !== false
@@ -107,7 +99,7 @@ export async function summarizeReleaseStatus(
         }
         await verifyMirrorObjectsFn({
             tag,
-            channel,
+            channel: 'stable',
             requireAndroid,
             ...(mac ? { common, sums } : {}),
             env: mirrorEnv,
@@ -119,7 +111,7 @@ export async function summarizeReleaseStatus(
     const isPublic =
         release.isDraft === false &&
         release.tagName === tag &&
-        (channel === 'nightly' ? release.isPrerelease === true && Boolean(release.publishedAt) : release.isPrerelease !== true) &&
+        release.isPrerelease !== true &&
         (!requireAndroid || androidAssets.length === Object.keys(androidAssetNames(tag)).length);
     const mirrorOk = mirror === `matches ${tag}`;
     const complete = isPublic && missing.length === 0 && mirrorOk;

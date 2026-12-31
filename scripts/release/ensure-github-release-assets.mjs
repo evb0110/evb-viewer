@@ -1,6 +1,6 @@
 import { getCliErrorMessage } from '../lib/cli-error.mjs';
 import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { assertReleaseRecordSize } from './desktopReleaseFiles.mjs';
 import { hashFile } from './release-hash.mjs';
-import { isReleaseTagForChannel, parseReleaseChannel } from './releaseTag.mjs';
+import { isReleaseTagForChannel } from './releaseTag.mjs';
 
 const execFileAsync = promisify(execFile);
 export const UPLOAD_CONCURRENCY = 8;
@@ -19,19 +19,8 @@ const TRANSIENT_GH_UPLOAD_ERROR_PATTERN =
     /\b(?:429|500|502|503|504|ECONNRESET|ETIMEDOUT|EPIPE|ECONNREFUSED|EAI_AGAIN|EHOSTUNREACH|EOF)\b|connection reset|timed out|TLS handshake|secondary rate limit|unexpected EOF/iu;
 const ALREADY_EXISTS_UPLOAD_ERROR_PATTERN = /already_exists|asset (?:with|under) the same name already exists|HTTP 422/iu;
 
-/** @typedef {(args: string[]) => string} TGitHubCliRunner */
 /** @typedef {(args: string[]) => Promise<string>} TAsyncGitHubCliRunner */
 /** @typedef {{assets?: Array<{digest?: unknown, name?: unknown, state?: unknown}>, databaseId?: unknown}} IReleasePayload */
-
-/** @param {string[]} args @returns {string} */
-function runGh(args) {
-    return String(
-        execFileSync('gh', args, {
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'inherit'],
-        }),
-    );
-}
 
 /** @param {string[]} args @returns {Promise<string>} */
 async function runGhAsync(args) {
@@ -68,13 +57,6 @@ export async function assertImmutableAssetDigest(localPath, remoteSha256) {
         throw new Error(`Immutable release asset mismatch for ${path.basename(localPath)}: local=${localHash} remote=${expectedHash}`);
     }
     return localHash;
-}
-
-/** @param {string} repo @param {string} tag @param {TGitHubCliRunner} [run] @returns {Set<string>} */
-export function getReleaseAssetNames(repo, tag, run = runGh) {
-    /** @type {IReleasePayload} */
-    const release = JSON.parse(run(['release', 'view', tag, '--repo', repo, '--json', 'assets']));
-    return new Set((release.assets ?? []).flatMap((asset) => (typeof asset.name === 'string' ? [asset.name] : [])));
 }
 
 /** @param {string} repo @param {string} tag @param {TAsyncGitHubCliRunner} [runAsync] @returns {Promise<Map<string, string | null>>} */
@@ -301,12 +283,10 @@ export async function ensureGithubReleaseAssets({
     if (!repo) {
         throw new Error('GH_REPO is required when checking immutable release assets.');
     }
-    if (
-        !tag ||
-        !isReleaseTagForChannel(tag, parseReleaseChannel(channel), drill) ||
-        !Array.isArray(assetPaths) ||
-        assetPaths.length === 0
-    ) {
+    if (channel !== 'stable') {
+        throw new Error(`Unsupported release channel: ${channel}`);
+    }
+    if (!tag || !isReleaseTagForChannel(tag, 'stable', drill) || !Array.isArray(assetPaths) || assetPaths.length === 0) {
         throw new Error('Usage: ensure-github-release-assets.mjs <tag> <asset> [asset...]');
     }
 

@@ -10,7 +10,6 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadImage } from '@napi-rs/canvas';
 import { parse } from 'yaml';
-import { parseMacUpdaterFileEntries } from '../../scripts/release/notarize-macos-dmgs.mjs';
 import { macBundleInfo, macDmgOptions, selectDeveloperId, stageLegacyLauncher } from './package-macos.mjs';
 import { nativeInstallerNames } from '../../scripts/release/nativeArtifacts.ts';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
@@ -1606,9 +1605,6 @@ test('each native Nightly feed describes the actual bytes and one architecture',
         assert.equal(parsed.path, name);
         assert.equal(parsed.sha512, sha512);
         assert.deepEqual(parsed.files, [{ url: name, size: bytes.length, sha512 }]);
-        if (platform === 'darwin') {
-            assert.deepEqual(parseMacUpdaterFileEntries(metadata.name, metadata.text), parsed.files);
-        }
     }
     assert.deepEqual(names, new Set(['native-nightly-mac.yml', 'native-nightly-win-x64.yml', 'native-nightly-win-arm64.yml']));
 });
