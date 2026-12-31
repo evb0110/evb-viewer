@@ -1,11 +1,11 @@
-/** Native installers are built from the checkout, not the Electron archive.
+/** Native installers are built from the checkout.
  * Bind each leg to its final signed bytes and checkout before artifact upload.
  * Finalization runs without node_modules, so keep this module dependency-free.
  */
 import { createHash } from 'node:crypto';
 import { copyFile, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { isReleaseTagForChannel, parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
+import { MAC_ONLY_MARKER, NATIVE_MARKER, isReleaseTagForChannel, parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
 import { assertDesktopAssetSize } from './desktopReleaseFiles.mjs';
 
 export interface INativeTarget {
@@ -33,7 +33,7 @@ export function nativeTargets(platforms: TNativePlatforms) {
 }
 
 export function nativeInstallerNames({ platform, arch }: INativeTarget, version: string, identity?: INativeBuild['identity']) {
-    const stable = isReleaseTagForChannel('v' + version, 'stable');
+    const stable = identity === 'stable' || isReleaseTagForChannel('v' + version, 'stable');
     const nightly = identity === 'native-nightly';
     const base = (stable || nightly ? 'EVB-Viewer-' : 'EVB-Viewer-Next-') + version + '-';
     const feed = stable ? 'latest-' : nightly ? 'native-nightly-' : 'next-';
@@ -47,6 +47,18 @@ export function nativeInstallerNames({ platform, arch }: INativeTarget, version:
         throw new Error('The native macOS package requires Apple silicon');
     }
     return { primary: base + 'arm64.dmg', other: [base + 'arm64.zip', feed + 'mac.yml'] };
+}
+
+export function requiredDesktopFiles(version: string, platforms: TNativePlatforms, signedMac = true) {
+    const files = Object.values(nativeTargets(platforms)).flatMap((target) => {
+        const { primary, other } = nativeInstallerNames(target, version, 'stable');
+        return [primary, ...other];
+    });
+    return [
+        ...files.filter((name) => signedMac || name !== 'latest-mac.yml'),
+        NATIVE_MARKER,
+        ...(platforms === 'mac' ? [MAC_ONLY_MARKER] : []),
+    ];
 }
 
 export interface INativeBuild {

@@ -7,7 +7,8 @@ import path from 'node:path';
 import { listWorkflowRuns } from './github-workflow-run.mjs';
 import { run } from './command-runner.mjs';
 import { androidAssetNames } from './androidReleaseArtifacts.mjs';
-import { builtDesktopApp, macOnlyFiles, macOnlyMarker, requiredDesktopFiles } from './desktopReleaseFiles.mjs';
+import { macOnlyMarker, nativeMarkerFile } from './desktopReleaseFiles.mjs';
+import { requiredDesktopFiles } from './nativeArtifacts.ts';
 import { parseChecksumManifest } from './release-checksums.mjs';
 import { MAC_ONLY_MARKER, isReleaseTagForChannel } from './releaseTag.mjs';
 import { verifyMirrorObjects } from './verifyReleaseMirror.mjs';
@@ -56,12 +57,12 @@ export async function summarizeReleaseStatus(
     const mac = channel === 'stable' && recorded.includes(MAC_ONLY_MARKER);
     const androidFiles = Object.values(androidAssetNames(tag));
     const requireAndroid = channel === 'nightly' || androidFiles.some((name) => assets.includes(name) || recorded.includes(name));
-    const required = new Set([
-        ...(mac ? macOnlyFiles(version) : requiredDesktopFiles(version, builtDesktopApp(version, [...assets, ...recorded]))),
-        CHECKSUM_FILENAME,
-        ...(requireAndroid ? androidFiles : []),
-        ...recorded,
-    ]);
+    const desktop = requiredDesktopFiles(version, mac ? 'mac' : 'all');
+    const required = new Set([...desktop, CHECKSUM_FILENAME, ...(requireAndroid ? androidFiles : []), ...recorded]);
+    // The archived Android Nightlies predate the native desktop marker.
+    if (channel === 'nightly') {
+        required.delete(nativeMarkerFile);
+    }
     const missing = [...required].filter((name) => !assets.includes(name));
     const runs = listWorkflowRunsFn('release.yml', { runCommand });
     // `Release v1.2.3` only: a substring would also take `Release v1.2.30`.
@@ -72,7 +73,7 @@ export async function summarizeReleaseStatus(
         const mirrorEnv = { ...env };
         let common;
         if (mac) {
-            const expected = macOnlyFiles(version).sort().join('\n');
+            const expected = desktop.sort().join('\n');
             if (
                 recorded.slice().sort().join('\n') !== expected ||
                 assets.filter((name) => name !== CHECKSUM_FILENAME).join('\n') !== expected

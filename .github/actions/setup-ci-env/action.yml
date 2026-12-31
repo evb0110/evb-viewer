@@ -472,7 +472,7 @@ runs:
     # build that the strict build rebuilt without the WASM target.
     # Swatinem/rust-cache exports CARGO_INCREMENTAL=0 on cache misses;
     # getCargoFingerprintEnvironment() treats that release default as unset so
-    # hits, misses, and downstream jobs unpacking electron-e2e-build.tar share
+    # hits, misses, and downstream jobs unpacking browser-e2e-build.tar share
     # one build ID.
     - name: Identify browser WASM sources
       if: inputs.wasm == 'true'

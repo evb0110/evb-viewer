@@ -419,7 +419,7 @@ again, in one line.
 - **Daily full runs and Stable/Android release safety:** macOS, Windows,
   Windows engine, browser, and Android lanes run in full daily on
   `main` (`ci.yml` `schedule`, syncing `ci-daily-failure`) and are enforced in
-  full before any Stable, Electron Nightly, or Android release
+  full before any Stable or Android release
   (`requireFullCiForDesktopFocus`). `release.yml`, `ci-nightly.yml`,
   `store-appx.yml`, and `offload.yml` stay on `windows-2022` with full thin-LTO
   `-O3` (`CGU=1`) release builds.

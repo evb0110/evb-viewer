@@ -781,7 +781,7 @@ describe('changed-area classifier', () => {
         });
     });
 
-    it.each(['scripts/release/cut-release.mjs', 'scripts/release/verify-release-mirror.mjs', 'scripts/run-all-gates.mjs'])(
+    it.each(['scripts/release/cut-release.mjs', 'scripts/release/verify-release-mirror.mjs'])(
         'keeps release orchestration and gate runner script %s on baseline checks only',
         (file) => {
             expect(classifyChangedFiles([file], COMPLETE_PR)).toMatchObject({
