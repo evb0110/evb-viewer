@@ -1012,7 +1012,6 @@ pub struct Viewer {
     generation: u64,
     planned: Vec<TileKey>,
     wheel: wheel::Stream,
-    zoom_settles: Option<Instant>,
     gesture: Option<ZoomGesture>,
     /// Zoom began without a complete old frame: suppress stretched stand-ins until sharp rows arrive.
     zoom_waiting_sharp: bool,
@@ -1135,6 +1134,7 @@ struct HeldBefore {
 }
 
 struct ZoomGesture {
+    settles: Option<Instant>,
     _wake: Task<()>,
     sample: Option<(HeldBefore, Vec<Placed>)>,
 }
@@ -1330,7 +1330,6 @@ impl Viewer {
             generation: 0,
             planned: Vec::new(),
             wheel: wheel::Stream::default(),
-            zoom_settles: None,
             gesture: None,
             zoom_waiting_sharp: false,
             page_hitbox: None,
@@ -1591,7 +1590,7 @@ impl Viewer {
             if let Some(h) = self.page_turn_hold.take() {
                 retired.extend(h.frame.images.into_iter().map(|(_, i)| i));
             }
-            (self.zoom_settles, self.gesture, self.zoom_waiting_sharp) = (None, None, false);
+            (self.gesture, self.zoom_waiting_sharp) = (None, false);
         }
         self.rail.stretched.clear();
         retired.extend(self.rail.stretched.left.drain(..).map(|(_, i)| i));
@@ -1724,7 +1723,7 @@ impl Viewer {
             "counts": tiles.map(|tiles| format!("{:?}", tiles.counts)),
             "states": tiles.map(Tiles::state_counts),
             "ledger": self.ledger_json(),
-            "settling": self.zoom_settles.is_some(),
+            "settling": self.zoom_settling(),
         })
     }
 
@@ -2865,6 +2864,10 @@ impl Viewer {
         self.rested = false;
     }
 
+    fn zoom_settling(&self) -> bool {
+        self.gesture.as_ref().is_some_and(|g| g.settles.is_some())
+    }
+
     fn zoom_hold_before(&self) -> Option<&HeldBefore> {
         self.page_turn_hold
             .as_ref()
@@ -2903,8 +2906,7 @@ impl Viewer {
                         hold.deadline = None;
                     }
                     hold.kind = HoldKind::Turn(same_page);
-                    (self.zoom_settles, self.gesture, self.zoom_waiting_sharp) =
-                        (None, None, false);
+                    (self.gesture, self.zoom_waiting_sharp) = (None, false);
                     need_marks =
                         (!same_page && hold.marks.is_empty()).then(|| hold.frame.places.clone());
                 }
@@ -2984,7 +2986,7 @@ impl Viewer {
     }
 
     fn clear_page_turn_hold(&mut self) {
-        (self.zoom_settles, self.gesture, self.zoom_waiting_sharp) = (None, None, false);
+        (self.gesture, self.zoom_waiting_sharp) = (None, false);
         self.drop_held_frame();
     }
 
@@ -3054,7 +3056,6 @@ impl Viewer {
 
     fn zoom_to(&mut self, zoom: Zoom, focus: (f64, f64)) {
         self.gesture = None;
-        self.zoom_settles = None;
         self.apply_zoom(zoom, focus);
         self.withdraw_outdated_zoom_work(None);
     }
@@ -3164,7 +3165,7 @@ impl Viewer {
             return false;
         };
         let hold = self.page_turn_hold.take().expect("checked");
-        (self.zoom_settles, self.gesture, self.zoom_waiting_sharp) = (None, None, false);
+        (self.gesture, self.zoom_waiting_sharp) = (None, false);
         self.set_current_page(before.page);
         let (scroll, geom) = if self.same_surface(&before) {
             self.zoom = before.zoom;
@@ -3591,10 +3592,10 @@ impl Viewer {
     }
 
     fn cancel_pending_zoom_for_scroll(&mut self) {
-        if self.gesture.is_some() {
+        if let Some(gesture) = &mut self.gesture {
             // Request the new position immediately, retaining the pinch
             // picture until this scale has its first sharp view.
-            self.zoom_settles = None;
+            gesture.settles = None;
         } else if self.zoom_hold_before().is_some()
             && !self
                 .geometry
@@ -3780,7 +3781,7 @@ impl Viewer {
                 self.clear_page_turn_hold();
             }
             let sample = self.gesture.take().and_then(|g| g.sample);
-            self.zoom_settles = Some(cx.background_executor().now() + grace);
+            let settles = Some(cx.background_executor().now() + grace);
             let wait = cx.background_executor().timer(grace);
             let wake = cx.spawn(async move |this, cx| {
                 wait.await;
@@ -3788,6 +3789,7 @@ impl Viewer {
             });
             self.gesture = Some(ZoomGesture {
                 _wake: wake,
+                settles,
                 sample,
             });
             self.apply_zoom(Zoom::Manual(next), pointer);
@@ -4284,10 +4286,10 @@ impl Viewer {
         layout_plan_secs += place_started.elapsed().as_secs_f64();
         self.geometry = Some(geometry);
         let places = self.placements(&placed, scale_factor);
-        let moving_zoom = self.zoom_settles.is_some_and(|until| now < until);
-        if !moving_zoom {
-            self.zoom_settles = None;
+        if let Some(gesture) = &mut self.gesture {
+            gesture.settles = gesture.settles.filter(|&until| now < until);
         }
+        let moving_zoom = self.zoom_settling();
         let asks = self.engine_asks(cx);
         let asks_pages = asks.pages > 0;
         if asks_pages {
@@ -4327,14 +4329,8 @@ impl Viewer {
                 sample = None;
             }
             let wanted = sample.as_ref().map_or(placed.as_slice(), |(_, p)| p);
-            if !self.plan(
-                wanted,
-                viewport,
-                scale_factor,
-                driven,
-                asks.speculative && !moving_zoom,
-                cx,
-            ) {
+            let speculative = asks.speculative && !moving_zoom;
+            if !self.plan(wanted, viewport, scale_factor, driven, speculative, cx) {
                 return self.prepare(bounds, scale_factor, read_notes, cx);
             }
             if moving_zoom
@@ -4347,7 +4343,7 @@ impl Viewer {
         }
         let mut frame = self.frame(&placed, bounds, scale_factor, now, cx);
         if !frame.waiting {
-            (self.zoom_settles, self.gesture) = (None, None);
+            self.gesture = None;
         }
         // A page still opening has one loading mark, and a fast one has none.
         if self.opening_indicator_shown(cx)
@@ -5053,6 +5049,7 @@ impl Viewer {
 
     fn send_requests(&mut self, cx: &mut Context<Self>) {
         let asks = self.engine_asks(cx);
+        let settled = asks.speculative && !self.zoom_settling();
         let turning = self.turning();
         if self.retry_delayed() || asks.pages == 0 {
             return;
@@ -5185,10 +5182,9 @@ impl Viewer {
         let mut started_text = false;
         let read_id = self.tile_request_id.wrapping_add(1);
         if failed.is_none()
-            && asks.speculative
+            && settled
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.visible_work_done()
-            && self.zoom_settles.is_none()
             && let Some(query) = document.text.request(read_id, self.page)
         {
             self.tile_request_id = read_id;
@@ -5229,9 +5225,8 @@ impl Viewer {
         }
         // A base can start only when the reader is idle.
         if failed.is_none()
-            && asks.speculative
+            && settled
             && !started_text
-            && self.zoom_settles.is_none()
             && let Some(document) = self.document.as_mut()
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.visible_work_done()
@@ -5921,7 +5916,7 @@ impl Viewer {
     }
 
     fn check_rest(&mut self, refused: bool, window: &Window, cx: &mut Context<Self>) {
-        if self.rested || self.zoom_settles.is_some() || self.quiet.on {
+        if self.rested || self.zoom_settling() || self.quiet.on {
             return;
         }
         let Some(document) = &self.document else {
@@ -10960,7 +10955,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 let at = viewer.page_hitbox.as_ref().unwrap().bounds.center();
                 viewer.zoom_by(1.213, at, ZOOM_GRACE, cx);
-                viewer.zoom_settles = None;
+                viewer.cancel_pending_zoom_for_scroll();
             });
         };
         view.update(cx, |viewer, _| viewer.zoom = Zoom::Manual(1.0));
