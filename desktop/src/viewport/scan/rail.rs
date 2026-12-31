@@ -300,6 +300,7 @@ impl Viewer {
     pub(super) fn plan_scan_thumbnails(&mut self, cx: &mut Context<Self>) {
         let visible = self.scan.rail.wanted_visible.clone();
         let overscan = self.scan.rail.wanted_overscan.clone();
+        let (ahead, near) = self.scan_ahead(cx);
         let mut planned = self.scan.demand.clone();
         planned.extend(visible.iter().cloned());
         let changed = planned != self.planned;
@@ -310,21 +311,24 @@ impl Viewer {
         let retry = self.document.as_ref().is_some_and(|document| {
             document.tiles.needs_plan() || document.tiles.missing() > 0 || self.ledger.over_share()
         });
-        if changed || retry || overscan != self.rail_overscan {
+        if changed || retry || ahead != self.ahead || overscan != self.rail_overscan {
             self.rail_overscan = overscan.clone();
+            self.ahead = ahead.clone();
             if let Some(document) = self.document.as_mut() {
                 let mut keep = self.scan.demand.clone();
+                keep.extend(ahead.iter().cloned());
                 if let Some(result) = &self.scan.result {
                     result.session.plan(&keep, None);
                 }
                 keep.extend(visible.iter().cloned());
                 keep.extend(overscan.iter().cloned());
                 document.session.plan(&keep, None);
+                document.tiles.set_paged_ahead(Some([near, ahead.len()]));
                 document.tiles.plan_with_rail(
                     self.scan.demand.clone(),
                     visible,
                     overscan,
-                    Vec::new(),
+                    ahead,
                     &mut self.ledger,
                 );
             }

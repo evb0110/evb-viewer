@@ -178,10 +178,7 @@ pub(super) fn fit_with_shared_scale(
 
 /// Returns Cleaned outputs in display order: physical order (`[Left, Right]`) for LTR and
 /// reversed (`[Right, Left]`) for RTL spreads (`PreviewShell.vue:2172`). Original stays physical.
-pub(super) fn ordered_cleaned_outputs(
-    outputs: &[Shown],
-    reading_order: ReadingOrder,
-) -> Vec<&Shown> {
+pub(super) fn ordered_cleaned_outputs<T>(outputs: &[T], reading_order: ReadingOrder) -> Vec<&T> {
     if reading_order == ReadingOrder::Rtl && outputs.len() > 1 {
         outputs.iter().rev().collect()
     } else {
@@ -431,18 +428,7 @@ impl Viewer {
                     _ => return None,
                 };
                 let canvas_size = self
-                    .scan
-                    .result
-                    .as_ref()
-                    .and_then(|result| {
-                        let (_, n) = result
-                            .mapping
-                            .get(&page)?
-                            .iter()
-                            .find(|(side, _)| *side == half)?;
-                        let (a, b) = result.pages.get(*n as usize - 1)?.turned_size(0);
-                        Some((a as f32, b as f32))
-                    })
+                    .scan_cleaned_size(page, half)
                     .unwrap_or(((region.w * w) as f32, h as f32));
                 Some(Shown {
                     half,
@@ -487,6 +473,14 @@ impl Viewer {
             })
     }
 
+    fn scan_cleaned_size(&self, page: u32, half: Half) -> Option<(f32, f32)> {
+        let result = self.scan.result.as_ref()?;
+        let halves = result.mapping.get(&page)?;
+        let (_, n) = halves.iter().find(|(side, _)| *side == half)?;
+        let (w, h) = result.pages.get(*n as usize - 1)?.turned_size(0);
+        Some((w as f32, h as f32))
+    }
+
     fn scan_result_available(&self) -> bool {
         self.scan
             .result
@@ -496,6 +490,7 @@ impl Viewer {
 
     fn scan_sheet_tiles(
         &self,
+        (page, turn): (u32, u16),
         stage: Bounds<Pixels>,
         sheets: &[Bounds<Pixels>],
         scale: f32,
@@ -512,7 +507,7 @@ impl Viewer {
                     let Some(book) = &self.scan.result else { break };
                     let Some(&(_, n)) = book
                         .mapping
-                        .get(&self.scan.page)
+                        .get(&page)
                         .and_then(|v| v.iter().find(|(side, _)| side == half))
                     else {
                         break;
@@ -522,15 +517,16 @@ impl Viewer {
                     };
                     (book.id, book.revision.clone(), 0, n, *sheet, 0)
                 } else {
-                    let n = self.scan.page;
+                    let n = page;
                     let Some(mut sheet) = doc.pages.get(n as usize - 1).copied() else {
                         break;
                     };
-                    if let Some((_, view)) = self.scan.media {
+                    let media = self.scan.media.filter(|(page, _)| *page == n);
+                    if let Some((_, view)) = media {
                         sheet.view_box = view;
                     }
                     (
-                        if self.scan.media.is_some() {
+                        if media.is_some() {
                             super::media_id(doc.id)
                         } else {
                             doc.id
@@ -539,7 +535,7 @@ impl Viewer {
                         doc.appearance_on(n),
                         n,
                         sheet,
-                        self.scan.geometry.as_ref().map_or(0, |g| g.rotation),
+                        turn,
                     )
                 };
             let (w, h) = sheet.turned_size(turn);
@@ -587,7 +583,10 @@ impl Viewer {
         halves: &[Half],
         cx: &mut Context<Self>,
     ) -> (Vec<Picture>, bool) {
-        let mut keys = self.scan_sheet_tiles(stage, sheets, scale, halves);
+        self.scan.preview_ui.stage_scale_factor = scale;
+        let turn = self.scan.geometry.as_ref().map_or(0, |g| g.rotation);
+        let at = (self.scan.page, turn);
+        let mut keys = self.scan_sheet_tiles(at, stage, sheets, scale, halves);
         let Some(doc) = &self.document else {
             return (vec![], false);
         };
@@ -605,7 +604,7 @@ impl Viewer {
                 self.scan.zoom,
                 self.scan.pan,
             );
-            let fallback = self.scan_sheet_tiles(stage, &[source], scale, &[]);
+            let fallback = self.scan_sheet_tiles(at, stage, &[source], scale, &[]);
             if doc.tiles.all_ready(fallback.iter().map(|(k, _)| k)) {
                 self.scan
                     .demand
@@ -640,6 +639,66 @@ impl Viewer {
         }
         (ready, original)
     }
+
+    /// The next and the previous page as a step would show them, once the visible page is
+    /// ready, and how many of the tiles are the first one's.
+    pub(super) fn scan_ahead(&self, cx: &gpui::App) -> (Vec<crate::tiles::TileKey>, usize) {
+        let (mut ahead, mut near) = (vec![], 0);
+        let views = self.ledger.policy().read_ahead_views();
+        let (Some(shared), Some(doc), Some(stage)) = (
+            self.shared(),
+            &self.document,
+            self.scan.preview_ui.stage_bounds,
+        ) else {
+            return (ahead, near);
+        };
+        if views == 0 || self.scan.demand.is_empty() || !doc.tiles.all_ready(&self.scan.demand) {
+            return (ahead, near);
+        }
+        let options = &shared.read(cx).scan.options;
+        let records = self.scan_preview_records(cx);
+        let order = self.scan_display_order(options.reading_order, cx);
+        let scale = self.scan.preview_ui.stage_scale_factor;
+        let (zoom, pan) = (self.scan.zoom, self.scan.pan);
+        for page in [self.scan.page + 1, self.scan.page - 1]
+            .into_iter()
+            .filter(|page| (1..=self.scan_page_count()).contains(page))
+            .take(views)
+        {
+            let turn = options.page_ref(page).rotation_degrees;
+            let cleaned: Vec<_> = Half::ALL
+                .into_iter()
+                .filter(|_| !self.scan_wants_original(cx))
+                .filter_map(|half| Some((half, self.scan_cleaned_size(page, half)?)))
+                .collect();
+            let (halves, sizes): (Vec<_>, Vec<_>) = ordered_cleaned_outputs(&cleaned, order)
+                .into_iter()
+                .copied()
+                .unzip();
+            let sheets = if halves.is_empty() {
+                let other_view = records
+                    .as_ref()
+                    .and_then(|r| r.page(page))
+                    .is_some_and(|r| r.alternate_view.is_some());
+                let Some(sheet) = self.pages().get(page as usize - 1).filter(|_| !other_view)
+                else {
+                    continue;
+                };
+                let (w, h) = sheet.turned_size(turn);
+                let fitted = fit(stage, w.round().max(1.) as f32, h.round().max(1.) as f32);
+                vec![zoomed_bounds(fitted, zoom, pan)]
+            } else {
+                fit_cleaned_spread(stage, &sizes, zoom, pan).2
+            };
+            let tiles = self.scan_sheet_tiles((page, turn), stage, &sheets, scale, &halves);
+            ahead.extend(tiles.into_iter().map(|(key, _)| key));
+            if near == 0 {
+                near = ahead.len();
+            }
+        }
+        (ahead, near)
+    }
+
     // The reader may have only tiles of a zoomed page, not a whole-page stand-in.
     fn paint_scan_entry(&self, window: &mut gpui::Window) {
         if let Some(frame) = &self.last_complete_frame
@@ -1577,8 +1636,6 @@ impl Viewer {
                                                     height,
                                                     cx,
                                                 );
-                                                viewer.scan.preview_ui.stage_scale_factor =
-                                                    scale_factor;
                                                 viewer.scan.output_bounds.clear();
                                                 for (&half, &rect) in
                                                     output_halves.iter().zip(half_rects.iter())
