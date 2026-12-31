@@ -6224,16 +6224,16 @@ impl Viewer {
     /// The one commit of an open, as a browser commits a navigation. Until it
     /// runs, a Start page and the window around it stay as they were; then the
     /// page, the names, the menus and Recent Files change together.
-    fn commit_open(&mut self, cx: &mut Context<Self>) {
+    fn commit_open(&mut self, cx: &mut Context<Self>) -> bool {
         if !matches!(self.status, Status::Presenting) {
-            return;
+            return false;
         }
         self.status = Status::Open;
         self.view_event("open");
         self.controls.dismiss_start_after_open();
         cx.notify();
         let Some(path) = self.saved_path(cx).map(std::path::Path::to_path_buf) else {
-            return;
+            return true;
         };
         if std::mem::take(&mut self.tab.record_recent) {
             crate::workspace::session::opened_file(&path, cx);
@@ -6241,6 +6241,7 @@ impl Viewer {
             self.remember(cx);
         }
         cx.emit(TabEvent::FileOpened(path));
+        true
     }
 
     #[cfg(test)]
@@ -6289,10 +6290,8 @@ impl Viewer {
 
     /// Commits once the first page can be painted, or an error stands in for it.
     /// A view that is not on screen has nobody watching and does not wait.
-    pub(crate) fn commit_open_if_ready(&mut self, cx: &mut Context<Self>) {
-        if !self.pane_visible || !self.presenting_first_picture() {
-            self.commit_open(cx);
-        }
+    pub(crate) fn commit_open_if_ready(&mut self, cx: &mut Context<Self>) -> bool {
+        (!self.pane_visible || !self.presenting_first_picture()) && self.commit_open(cx)
     }
 
     /// Whether this view is waiting on the first visible tiles of a newly opened

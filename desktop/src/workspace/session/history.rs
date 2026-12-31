@@ -52,9 +52,22 @@ enum Update {
     Barrier(oneshot::Sender<()>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RecentLoad {
+    Ready,
+    Failed,
+    Retrying,
+}
+
+impl From<bool> for RecentLoad {
+    fn from(failed: bool) -> Self {
+        if failed { Self::Failed } else { Self::Ready }
+    }
+}
+
 pub(super) struct History {
     entries: Arc<[Entry]>,
-    load_failed: bool,
+    load: RecentLoad,
     requests: mpsc::UnboundedSender<Request>,
 }
 
@@ -221,14 +234,14 @@ impl History {
                             .map(label)
                             .eq(entries.iter().map(label));
                         let redraw = changed
-                            || history.load_failed != load_failed
+                            || history.load != load_failed.into()
                             || history
                                 .entries
                                 .iter()
                                 .zip(entries.iter())
                                 .any(|(a, b)| a.availability != b.availability);
                         history.entries = entries;
-                        history.load_failed = load_failed;
+                        history.load = load_failed.into();
                         if changed {
                             crate::shell::menus(cx);
                         }
@@ -256,7 +269,7 @@ impl History {
         .detach();
         Self {
             entries,
-            load_failed,
+            load: load_failed.into(),
             requests,
         }
     }
@@ -391,13 +404,18 @@ pub fn restore_removed_recent(cx: &App) {
     enqueue(Request::RestoreRemoved, cx);
 }
 
-pub fn retry_recent(cx: &App) {
-    enqueue(Request::Reload, cx);
+pub fn retry_recent(cx: &mut App) {
+    let session = cx.global_mut::<Session>();
+    if session.profile.is_some() && session.recent.load != RecentLoad::Retrying {
+        session.recent.load = RecentLoad::Retrying;
+        enqueue(Request::Reload, cx);
+        cx.refresh_windows();
+    }
 }
 
-pub fn recent_load_failed(cx: &App) -> bool {
+pub fn recent_load(cx: &App) -> RecentLoad {
     cx.try_global::<Session>()
-        .is_some_and(|session| session.recent.load_failed)
+        .map_or(RecentLoad::Ready, |session| session.recent.load)
 }
 
 /// `now` is the fact of the file at `path`.

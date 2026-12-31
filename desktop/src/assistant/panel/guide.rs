@@ -307,7 +307,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
             )
         })
         .when(
-            matches!(g.registration, Some(Registration::Mismatched)) && running,
+            matches!(g.registration, Some(Registration::Mismatched)) && running && !g.busy,
             |d| {
                 d.child(div().flex().pt(px(tokens::SPACE_XS * scale)).child(button(
                     "mcp-guide-repair",

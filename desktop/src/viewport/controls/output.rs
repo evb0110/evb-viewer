@@ -398,6 +398,9 @@ impl OutputDialog {
     fn rows(&self) -> Vec<Row> {
         let mut rows = vec![Row::Close];
         if matches!(self.target, Target::File(Format::Pdf)) {
+            if self.djvu_info_error().is_some() {
+                rows.push(Row::Retry);
+            }
             rows.extend([Row::Conversion, Row::AdvancedRaster]);
         }
         rows.push(Row::All);
@@ -515,6 +518,9 @@ impl OutputDialog {
             Row::Metadata => s.text("pageOps.extractOmitMetadata").to_owned(),
             Row::Marks => s.text("print.marks").to_owned(),
             Row::Previous => s.text("pageDropdown.previousPage").to_owned(),
+            Row::Retry if self.target == Target::File(Format::Pdf) => {
+                s.text("common.retry").to_owned()
+            }
             Row::Retry => s.text("print.tryPreview").to_owned(),
             Row::Next => s.text("pageDropdown.nextPage").to_owned(),
             Row::PrintLayout => s.text("print.printLayout").to_owned(),
@@ -656,7 +662,7 @@ impl OutputDialog {
 
     fn djvu_info_error(&self) -> Option<&str> {
         self.djvu_info
-            .shown()
+            .current()
             .and_then(|res| res.as_ref().err())
             .map(String::as_str)
     }
@@ -1549,6 +1555,9 @@ impl Viewer {
                 Row::Metadata => {
                     d.layout.extras.include_metadata = !d.layout.extras.include_metadata
                 }
+                Row::Retry if d.target == Target::File(Format::Pdf) => {
+                    return self.start_djvu_info_load(cx);
+                }
                 Row::Retry => d.picture.forget(),
                 Row::Previous => d.sheet = d.sheet.saturating_sub(1).max(1),
                 Row::Next => d.sheet = (d.sheet + 1).min(d.sheets()),
@@ -1762,6 +1771,12 @@ impl Viewer {
         let print = matches!(d.target, Target::Print(_));
         let pdf = d.target == Target::ExportPdf;
         let djvu = d.target == Target::File(Format::Pdf);
+        let rows = d.rows();
+        let active_row = dialog
+            .focus
+            .is_focused(window)
+            .then(|| rows.get(dialog.selected).copied())
+            .flatten();
         let selected_pages = d.pages(cx);
         let djvu_source = djvu.then(|| d.djvu_source_estimate(cx));
         let conversion_allowed =
@@ -1948,12 +1963,12 @@ impl Viewer {
                                 .border_color(theme.border)
                                 .bg(theme.chrome)
                                 .text_color(theme.text)
-                                .control_states(theme.raised, false)
+                                .control_states(theme.raised, active_row == Some(Row::Retry))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
                                 })
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                    viewer.start_djvu_info_load(cx);
+                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                    viewer.choose_row(Row::Retry, 1, window, cx);
                                 }))
                                 .child(retry_label),
                         ),
@@ -1961,12 +1976,6 @@ impl Viewer {
             }
         }
 
-        let rows = d.rows();
-        let active_row = dialog
-            .focus
-            .is_focused(window)
-            .then(|| rows.get(dialog.selected).copied())
-            .flatten();
         let scope_rows: Vec<Row> = rows
             .iter()
             .copied()

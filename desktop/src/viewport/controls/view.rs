@@ -2532,12 +2532,13 @@ impl Viewer {
 
         if let Some(silent) = self.silent() {
             let key = match (silent.arrives, silent.unsaved) {
+                _ if silent.asking => "status.checkingOriginalFile",
                 (true, true) => "errors.workspace.fileArrivesDescription",
                 (true, false) => "errors.workspace.fileArrivesFileDescription",
                 (false, true) => "errors.workspace.driveSilentDescription",
                 (false, false) => "errors.workspace.driveSilentFileDescription",
             };
-            let tone = if silent.arrives {
+            let tone = if silent.arrives || silent.asking {
                 ToastTone::Info
             } else {
                 ToastTone::Warning
@@ -3225,7 +3226,7 @@ impl Viewer {
             .clone();
         let query = search.read(cx).text(cx).to_owned();
         let entries = session::recent_entries(cx);
-        let load_failed = session::recent_load_failed(cx);
+        let load = session::recent_load(cx);
         let filtered = crate::workspace::recent::filter_entries(entries, &query);
         let strings = &cx.global::<Settings>().active.strings;
         let now_ms = crate::workspace::recent::current_time_ms();
@@ -3455,7 +3456,8 @@ impl Viewer {
                 })
         };
 
-        let body: AnyElement = if load_failed && entries.is_empty() {
+        let body: AnyElement = if load != session::RecentLoad::Ready && entries.is_empty() {
+            let retrying = load == session::RecentLoad::Retrying;
             let err_text = text(cx, "errors.recent.load");
             let retry_text = text(cx, "common.retry");
             div()
@@ -3489,9 +3491,11 @@ impl Viewer {
                         .border_1()
                         .border_color(theme.border)
                         .text_color(theme.text)
-                        .control_states(theme.bar, false)
+                        .control_states(theme.bar, retrying)
                         .child(retry_text)
-                        .on_click(|_: &ClickEvent, _, cx| session::retry_recent(cx)),
+                        .when(!retrying, |button| {
+                            button.on_click(|_: &ClickEvent, _, cx| session::retry_recent(cx))
+                        }),
                 )
                 .into_any_element()
         } else if filtered.is_empty() {
@@ -3807,6 +3811,7 @@ impl Viewer {
                             );
                         if let Some(reveal_path) = reveal_target {
                             loc_btn = loc_btn
+                                .keyboard_control(theme)
                                 .control_states(theme.row.lifting(theme.text), false)
                                 .on_click(move |_: &ClickEvent, _, cx| {
                                     cx.stop_propagation();

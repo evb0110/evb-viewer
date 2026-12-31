@@ -6850,10 +6850,10 @@ impl Render for WorkspaceWindow {
             }
         }
         // Before the chrome is built, so it names a document on the frame it appears.
-        for viewer in self.tabs.values() {
-            viewer.update(cx, |viewer, cx| viewer.commit_open_if_ready(cx));
-        }
         let mut cache_chrome = !window.is_a11y_active();
+        for viewer in self.tabs.values() {
+            cache_chrome &= !viewer.update(cx, |viewer, cx| viewer.commit_open_if_ready(cx));
+        }
         while let Some(opening) = self.opening.front() {
             let target = self
                 .model
