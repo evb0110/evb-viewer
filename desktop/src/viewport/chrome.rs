@@ -150,7 +150,7 @@ struct StatusBarKey {
     revision_bytes: Option<u64>,
     zoom_percent: i64,
     save_state: SaveDotState,
-    save_actionable: bool,
+    save_actionable: (bool, bool),
     failed_save: Option<SaveFailure>,
     document_id: Option<u64>,
 }
@@ -175,6 +175,9 @@ impl Viewer {
         {
             return 0;
         }
+        if let Some(shown) = self.margins.zoom_before {
+            return shown;
+        }
         (self.scale_for_target(page, self.viewport) * 100.0).round() as i64
     }
 
@@ -196,7 +199,12 @@ impl Viewer {
             document: document.map(|doc| doc.id),
             pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
             whiteboard: document.is_some() && self.is_whiteboard(cx),
-            editable: !kept && self.editable(),
+            editable: !kept
+                && if visual_busy {
+                    self.editable()
+                } else {
+                    self.can_edit_after_paging(cx)
+                },
             can_annotate: !kept && self.can_annotate(),
             has_path: !kept && self.saved_path(cx).is_some(),
             tool: self.tool_in_hand(cx).map(super::editor::Tool::action),
@@ -232,6 +240,7 @@ impl Viewer {
                 .as_ref()
                 .is_some_and(|s| s.open && s.panel == super::tab::Panel::Annotations),
             saving: visual_busy && raw_saving,
+            working: self.working(cx).filter(|_| !kept),
             save_failed: self
                 .shared()
                 .is_some_and(|shared| shared.read(cx).save_failed()),
@@ -368,7 +377,8 @@ impl Viewer {
                     .is_some_and(|(view, id)| view == viewer_id && Some(id) == document_id)
             })
             .map(|failed| failed.kind);
-        let save_actionable = status_save_action(failure).state(focus).enabled;
+        let save = status_save_action(failure).state(focus);
+        let save_actionable = (save.enabled, save.working);
         if key.pane != self.pane
             || key.viewport != viewport
             || key.docked_widths != docked_widths
@@ -427,7 +437,8 @@ impl Viewer {
                     .is_some_and(|(view, id)| view == viewer_id && Some(id) == document_id)
             })
             .map(|failed| failed.kind);
-        let save_actionable = status_save_action(failure).state(focus).enabled;
+        let save = status_save_action(failure).state(focus);
+        let save_actionable = (save.enabled, save.working);
         let file_path = (!is_start_tool)
             .then(|| self.saved_path(cx))
             .flatten()

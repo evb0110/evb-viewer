@@ -2058,7 +2058,7 @@ impl Viewer {
                                     .icon_color(theme.muted)
                                     .states(theme.row)
                                     .hover_fg(theme.strong)
-                                    .on_click(move |_, window, cx| {
+                                    .on_remove(move |_, window, cx| {
                                         entity.update(cx, |viewer, cx| {
                                             viewer.ocr_activate(remove_act, window, cx)
                                         });

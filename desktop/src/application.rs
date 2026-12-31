@@ -586,6 +586,15 @@ pub fn pending(cx: &App) -> usize {
     cx.global::<Workspace>().queue.items.len()
 }
 
+pub(crate) fn pending_recent(path: &Path, cx: &App) -> Option<u64> {
+    cx.global::<Workspace>()
+        .queue
+        .items
+        .iter()
+        .find(|item| item.recent && item.path == path)
+        .map(|item| item.id)
+}
+
 pub fn pending_file(cx: &App) -> Option<&std::ffi::OsStr> {
     cx.global::<Workspace>().queue.single_file()
 }
@@ -1056,9 +1065,9 @@ fn pump(cx: &mut App) {
     if let Some((path, result, new_tab, target, external)) = workspace.queue.ready() {
         workspace.presenting = true;
         workspace.ahead.settled(&path);
-        cx.spawn(async move |cx| {
-            // Nothing is awaited here: every other file waits for this one now.
-            cx.update(|cx| match result {
+        // Present before the next draw: the request has already left the queue.
+        cx.defer(move |cx| {
+            match result {
                 Ok(opened) => session::present_in(opened, new_tab, target, cx),
                 // M18: a protected or damaged PDF opens through its working copy.
                 Err(Refused { error, grant }) if crate::pilot_edit::opens_prepared(&error.code) => {
@@ -1086,13 +1095,10 @@ fn pump(cx: &mut App) {
                         cx,
                     )
                 }
-            });
-            cx.update(|cx| {
-                cx.global_mut::<Workspace>().presenting = false;
-                pump(cx);
-            });
-        })
-        .detach();
+            }
+            cx.global_mut::<Workspace>().presenting = false;
+            pump(cx);
+        });
     }
 }
 

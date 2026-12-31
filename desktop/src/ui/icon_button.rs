@@ -258,6 +258,20 @@ impl IconButton {
         self
     }
 
+    /// For a button whose row disappears when activated.
+    pub(crate) fn on_remove(
+        self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click(move |event, window, cx| {
+            if first_click(event.click_count()) {
+                handler(event, window, cx);
+            } else {
+                cx.stop_propagation();
+            }
+        })
+    }
+
     /// Activation handler wired through GPUI `.on_click` so assistive
     /// technology (AT-SPI, UIA, macOS AX) can press/invoke this control.
     pub fn on_click(
@@ -267,6 +281,11 @@ impl IconButton {
         self.on_click = Some(Rc::new(handler));
         self
     }
+}
+
+/// A replacement under the pointer must not inherit the rest of a multi-click.
+pub(crate) fn first_click(count: usize) -> bool {
+    count < 2
 }
 
 impl RenderOnce for IconButton {

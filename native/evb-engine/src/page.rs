@@ -33,20 +33,14 @@ pub(super) fn image_budget(
         .with_content_bytes(bytes / 4)
 }
 
-/// The host supplies its effective job allowance, including any low-memory
-/// setting or cgroup cap. Follow the desktop ledger's tiers. Even the smallest
-/// retains one 300 dpi A4 or Letter RGB plane (~25 MiB) across visible tiles.
+/// An eighth of what a page's pictures may take decoded. At most 128 MiB: a
+/// 600 dpi page in color with its drawn copy, so zooming and scrolling do not
+/// decode it again. The smallest keeps a 300 dpi A4 or Letter page (~25 MiB).
 /// This is a ceiling for one prepared page, not a reservation per image. The
 /// pages a view session keeps share the same ceiling.
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub(super) fn image_cache_bytes(memory_mb: usize) -> usize {
-    let mib = match memory_mb {
-        ..=2048 => 32,
-        2049..=4096 => 40,
-        4097..=8192 => 48,
-        _ => 64,
-    };
-    mib << 20
+    memory_mb.clamp(2048, 8192) * ((1 << 20) / 64)
 }
 
 struct Stage<'a> {
@@ -189,14 +183,10 @@ pub(super) fn execute(
 fn image_cache_follows_the_job_tier_and_retains_a_full_scan() {
     for (memory, mib) in [
         (0, 32),
-        (1024, 32),
         (2048, 32),
-        (2049, 40),
-        (4096, 40),
-        (4097, 48),
-        (8192, 48),
-        (8193, 64),
-        (usize::MAX, 64),
+        (4096, 64),
+        (8192, 128),
+        (usize::MAX, 128),
     ] {
         let bytes = image_cache_bytes(memory);
         assert_eq!(bytes, mib << 20);

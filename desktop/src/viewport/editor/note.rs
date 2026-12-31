@@ -769,7 +769,7 @@ impl Viewer {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(can_delete_header, |row| {
                 row.child(div().debug_selector(|| "note-delete".into()).child(
-                    button("note-delete", "ph:trash", delete_label).on_click(
+                    button("note-delete", "ph:trash", delete_label).on_remove(
                         move |_, window, cx| {
                             delete_view.update(cx, |viewer, cx| {
                                 if viewer.editor.raise_card(&delete_id) {

@@ -810,7 +810,7 @@ fn strip_button(
     selector: String,
     label: String,
     theme: Theme,
-    on_activate: impl Fn(&mut Window, &mut App) + 'static,
+    on_activate: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
@@ -825,7 +825,7 @@ fn strip_button(
         .justify_center()
         .control_states(theme.raised, false)
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
+        .on_click(on_activate)
         .on_key_down(move |event: &KeyDownEvent, _, cx| {
             // GPUI makes the click itself when the key is released.
             if matches!(event.keystroke.key.as_str(), "enter" | "space")
@@ -913,8 +913,10 @@ fn render_waiting_strip(
                     format!("assistant-waiting-cancel-{row_idx}"),
                     label.clone(),
                     theme,
-                    move |window, cx| {
-                        cancel_waiting(&cancel_target, &cancel_key, submission_id, window, cx)
+                    move |event, window, cx| {
+                        if crate::ui::icon_button::first_click(event.click_count()) {
+                            cancel_waiting(&cancel_target, &cancel_key, submission_id, window, cx)
+                        }
                     },
                 )
                 .size(px(20.0))
@@ -939,7 +941,7 @@ fn render_waiting_strip(
                 "assistant-waiting-toggle".to_owned(),
                 count_text.clone(),
                 theme,
-                move |_, cx| {
+                move |_, _, cx| {
                     if let Some(p) = cx.global_mut::<Assistant>().panels.get_mut(&toggle_owner) {
                         p.waiting_expanded = !p.waiting_expanded;
                     }
@@ -1041,7 +1043,7 @@ fn render_stashed_strip(
                     "assistant-stashed-restore".to_owned(),
                     restore_label.clone(),
                     theme,
-                    move |window, cx| restore_stashed(&restore_owner, last_idx, window, cx),
+                    move |_, window, cx| restore_stashed(&restore_owner, last_idx, window, cx),
                 )
                 .px(px(tokens::SPACE_LG))
                 .py(px(tokens::SPACE_XS))
@@ -1055,7 +1057,11 @@ fn render_stashed_strip(
                     "assistant-stashed-dismiss".to_owned(),
                     dismiss_label.clone(),
                     theme,
-                    move |_, cx| dismiss_stashed(&dismiss_owner, last_idx, cx),
+                    move |event, _, cx| {
+                        if crate::ui::icon_button::first_click(event.click_count()) {
+                            dismiss_stashed(&dismiss_owner, last_idx, cx);
+                        }
+                    },
                 )
                 .size(px(20.0))
                 .child(svg().path("ph:x").size(px(12.0)).text_color(theme.muted))
@@ -1446,9 +1452,11 @@ pub(super) fn render_composer(
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })
-                        .on_click(move |_: &ClickEvent, window, cx| {
+                        .on_click(move |event: &ClickEvent, window, cx| {
                             cx.stop_propagation();
-                            remove_image(&remove_owner, id, window, cx);
+                            if crate::ui::icon_button::first_click(event.click_count()) {
+                                remove_image(&remove_owner, id, window, cx);
+                            }
                         })
                         .on_key_down(move |event: &KeyDownEvent, window, cx| {
                             if matches!(event.keystroke.key.as_str(), "enter" | "space")

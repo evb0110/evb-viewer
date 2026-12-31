@@ -561,6 +561,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = action.state(focus);
+        let live = state.enabled || state.working;
         let active = &cx.global::<Settings>().active;
         let scale = active.scale();
         let (id, key, default_icon) = action.descriptor();
@@ -601,9 +602,9 @@ impl Viewer {
         }
         .shortcut(shortcut)
         .selected(state.selected)
-        .open(open)
-        .focus_handle(toolbar_button_focus(id, state.enabled, window, cx))
-        .disabled(!state.enabled)
+        .open(open || state.working)
+        .focus_handle(toolbar_button_focus(id, live, window, cx))
+        .disabled(!live)
         .width(px(control_w))
         .height(px(control_h))
         .padding_x(px(if segmented {
@@ -651,7 +652,7 @@ impl Viewer {
         let button = full_height_press(
             track_button(button, diagnostic_id(action), cx),
             id,
-            state.enabled.then_some(&press),
+            live.then_some(&press),
             cx,
         );
         if action == Action::Menu && state.enabled {
@@ -777,8 +778,9 @@ impl Viewer {
         };
         let save_state = save.state(focus);
         let save_as_state = save_as.state(focus);
-        let primary_enabled = save_state.enabled && !focus.saving;
-        let trigger_enabled = primary_enabled || save_as_state.enabled;
+        let can_save = save_state.enabled && !focus.saving;
+        let primary_enabled = can_save || save_state.working;
+        let trigger_enabled = can_save || save_as_state.enabled;
 
         let save_label = text(
             cx,
@@ -793,7 +795,7 @@ impl Viewer {
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let primary_w = (tokens::TOOLBAR_SAVE_PRIMARY_WIDTH * scale).round();
         let trigger_w = (tokens::TOOLBAR_SAVE_TRIGGER_WIDTH * scale).round();
-        // Status bar owns the single Save loading mark; the toolbar button stays disabled with its floppy icon.
+        // Status bar owns the single Save loading mark; the toolbar button stays pressed with its floppy icon.
         let icon_name = "ph:floppy-disk";
         let primary_ink = if focus.save_failed {
             theme.error
@@ -813,6 +815,7 @@ impl Viewer {
                 .shortcut(save_shortcut)
                 .focus_handle(toolbar_button_focus("save", primary_enabled, window, cx))
                 .disabled(!primary_enabled)
+                .open(save_state.working)
                 .width(px(primary_w))
                 .height(px(control_h))
                 .icon_size(px(tokens::TOOLBAR_ICON_SIZE * scale))
@@ -2113,8 +2116,9 @@ impl Viewer {
             // Keep Undo/Redo mounted as long as edit history exists so a
             // temporary block (Save, dialog, label commit) or DjVu view never shifts controls.
             if layout.history {
+                let steps = matches!(focus.working, Some(Reader(Undo | Redo)));
                 let has_edit_history =
-                    Reader(Undo).state(focus).visible && (focus.undo || focus.redo);
+                    Reader(Undo).state(focus).visible && (focus.undo || focus.redo || steps);
                 if has_edit_history {
                     left = left.child(
                         div()
@@ -2561,6 +2565,19 @@ impl Viewer {
             items.push(item.lifetime(ToastLifetime::Persistent).dismissible(false));
         }
 
+        // The status bar tells of a Save.
+        let running = match self.working(cx) {
+            Some(Action::Reader(Command::Undo)) => Some("pageOps.undoing"),
+            Some(Action::Reader(Command::Redo)) => Some("pageOps.redoing"),
+            Some(Action::HideMargins) => Some("zoom.findingMargins"),
+            _ => None,
+        };
+        if let Some(key) = running.filter(|_| self.working_loading.is_shown()) {
+            let id = format!("viewer-working-{tab_id}");
+            let item = ToastItem::new(id, ToastTone::Info, text(cx, key));
+            items.push(item.lifetime(ToastLifetime::Persistent).dismissible(false));
+        }
+
         // Stable's XFA notice: it stays until closed or the document goes.
         if let Some(document) = &self.document
             && let Some(form) = document.xfa_form()
@@ -2589,7 +2606,9 @@ impl Viewer {
             );
         }
 
+        // A step that runs decides whether this is still so.
         if let Some(notice) = self.controls.undo_notice
+            && running.is_none()
             && (notice.pages.is_none() || !self.keeping_start_while_opening(cx))
             && self.current_undo_notice(notice, cx)
         {
@@ -3035,7 +3054,7 @@ impl Viewer {
         }
         let mut item = if matches!(
             notice_key,
-            Some("noteWindow.writeNote" | "pageOps.canceled")
+            Some("noteWindow.writeNote" | "pageOps.canceled" | "zoom.noMargins")
         ) {
             ToastItem::new(id, ToastTone::Info, title)
         } else {
@@ -3578,6 +3597,13 @@ impl Viewer {
             let reveal_label = text(cx, "status.showInFolder");
             let unavailable_label = text(cx, "emptyState.fileUnavailable");
 
+            let busy = self.opening_in_progress(cx);
+            let held = self.controls.recent_click.as_ref().and_then(|(path, id)| {
+                (application::pending_recent(path, cx) == Some(*id)
+                    || matches!(self.status, Status::Opening | Status::Presenting)
+                        && self.options.file.as_ref() == Some(path))
+                .then_some(path)
+            });
             for (index, entry) in filtered.iter().enumerate() {
                 let location = entry.location(entries);
                 let name = recent_name(entry, cx);
@@ -3685,7 +3711,7 @@ impl Viewer {
                         .icon_color(theme.dimmed)
                         .states(theme.row)
                         .hover_fg(theme.text)
-                        .on_click(move |_: &ClickEvent, _, cx| {
+                        .on_remove(move |_: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             session::remove_recent(remove_path.clone(), cx);
                         }),
@@ -3716,9 +3742,17 @@ impl Viewer {
                     } else {
                         divider
                     })
-                    .map(crate::ui::navigation_cursor)
-                    .control_states(theme.bar, false)
+                    .when(!busy, |row| {
+                        crate::ui::navigation_cursor(row).control_states(theme.bar, Held::Off)
+                    })
+                    .when(held == Some(&open_path), |row| {
+                        row.control_states(theme.bar, Held::Open)
+                    })
                     .child(name_cell);
+                #[cfg(test)]
+                if row.style().background == Some(theme.bar.pressed.into()) {
+                    row = row.debug_selector(|| format!("recent-pressed-{index}"));
+                }
 
                 if !compact_table {
                     let location_cell = {
@@ -3819,37 +3853,30 @@ impl Viewer {
                             },
                         ));
                 }
-                row =
-                    row.child(remove_btn)
-                        .on_click(cx.listener({
-                            let path = open_path.clone();
-                            move |viewer, event: &ClickEvent, _, cx| {
-                                if viewer.opening_in_progress(cx)
-                                    || viewer.controls.recent_click.as_ref().is_some_and(
-                                        |(p, at)| {
-                                            *p == path
-                                                && at.elapsed()
-                                                    < std::time::Duration::from_millis(500)
-                                        },
-                                    )
-                                {
-                                    return;
-                                }
+                row = row
+                    .child(remove_btn)
+                    .on_click(cx.listener({
+                        let path = open_path.clone();
+                        move |viewer, event: &ClickEvent, _, cx| {
+                            if viewer.opening_in_progress(cx) {
+                                return;
+                            }
+                            application::ahead::chosen(&path, cx);
+                            if event.modifiers().secondary(cx) {
+                                cx.emit(super::super::TabEvent::OpenInNewTab(path.clone()));
+                            } else {
+                                session::open_recent(path.clone(), cx);
                                 viewer.controls.recent_click =
-                                    Some((path.clone(), std::time::Instant::now()));
-                                application::ahead::chosen(&path, cx);
-                                if event.modifiers().secondary(cx) {
-                                    cx.emit(super::super::TabEvent::OpenInNewTab(path.clone()));
-                                } else {
-                                    session::open_recent(path.clone(), cx);
-                                }
+                                    application::pending_recent(&path, cx)
+                                        .map(|id| (path.clone(), id));
                             }
-                        }))
-                        .on_aux_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
-                            if event.is_middle_click() && !viewer.opening_in_progress(cx) {
-                                cx.emit(super::super::TabEvent::OpenInNewTab(open_path.clone()));
-                            }
-                        }));
+                        }
+                    }))
+                    .on_aux_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
+                        if event.is_middle_click() && !viewer.opening_in_progress(cx) {
+                            cx.emit(super::super::TabEvent::OpenInNewTab(open_path.clone()));
+                        }
+                    }));
                 list = list.child(row);
             }
 
@@ -6992,7 +7019,10 @@ mod tests {
             "100 ms save must not disable or grey out any rendered toolbar button"
         );
         assert!(
-            visual_100ms == visual_before,
+            Focus {
+                working: None,
+                ..visual_100ms
+            } == visual_before,
             "100 ms save must not change any visual toolbar/status state"
         );
         assert!(
@@ -7028,6 +7058,12 @@ mod tests {
         cx.simulate_click(bounds_100ms["print"].center(), gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(&*seen.borrow(), &["errors.annotation.historyBusy"]);
+
+        // The pressed Save itself stays down, and takes another press without a word.
+        assert!(Action::Reader(Command::Save).state(visual_100ms).working);
+        cx.simulate_click(bounds_100ms["save"].center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(seen.borrow().len(), 1);
 
         // 2. Save held for 1 second (>= 300 ms): Undo/Redo and Back/Forward stay mounted at exact
         //    bounds, and ONLY conflicting controls turn disabled while reading controls stay enabled.

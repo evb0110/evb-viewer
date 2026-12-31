@@ -52,6 +52,10 @@ fn main() -> io::Result<ExitCode> {
         }
         [command] if command == "view" => {
             evb_native_support::allocator::return_freed_buffers();
+            #[cfg(not(target_family = "wasm"))]
+            let _ = rayon::ThreadPoolBuilder::new()
+                .num_threads(evb_engine::view::cores())
+                .build_global();
             evb_engine::view::serve(io::BufReader::new(io::stdin()), io::stdout().lock())?;
             Ok(ExitCode::SUCCESS)
         }

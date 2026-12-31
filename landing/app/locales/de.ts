@@ -479,7 +479,7 @@ export default {
             li2: 'Du kannst mehrere PDFs, DjVu-Dateien oder Bilder gleichzeitig auswählen. Browser-Zusammenführungen sind speicherbegrenzt; nutze Desktop für größere Stapel.',
             li3: 'Auf dem Desktop behält eine einzelne Datei ihren Namen mit .pdf, und ein kombiniertes PDF wird ungespeichert geöffnet; „Speichern unter“ schlägt einen Namen wie {example} neben der zuerst gewählten Datei vor.',
             li4: 'Auf dem Desktop zeigt die Kombinieren-Liste die Seitenzahl jeder Datei, behält deine Liste beim Wechsel zu einer anderen Seite und läuft weiter, während du liest. Das kombinierte PDF öffnet sich in einem neuen Tab, sodass deine aktuelle Arbeit erhalten bleibt.',
-            li5: '{openRecent} speichert den Verlauf und enthält einen Befehl zum Löschen zuletzt verwendeter Dateien. Auf dem Desktop öffnen sich Bücher wieder dort, wo du aufgehört hast; deaktiviere „Dokumente an der zuletzt gelesenen Stelle wieder öffnen“ in den Einstellungen, wenn du die erste Seite bevorzugst.',
+            li5: '{openRecent} speichert den Verlauf und enthält einen Befehl zum Löschen zuletzt verwendeter Dateien. Aktiviere „Dokumente an der zuletzt gelesenen Stelle wieder öffnen“ in den Einstellungen, um Bücher dort wieder zu öffnen, wo du aufgehört hast.',
             convertIntro:
                 'Öffnen Sie eine DjVu-Datei. Klicken Sie über der ersten Seite auf {menuPath} und wählen Sie die Einstellungen für die Konvertierung.',
         },

@@ -329,6 +329,7 @@ version = "0.46.0"
 dependencies = [
  "djvu-pixmap",
  "djvu-zp",
+ "rayon",
  "thiserror 2.0.21",
  "wide",
 ]
@@ -425,6 +426,7 @@ dependencies = [
 name = "evb-djvu"
 version = "0.1.0"
 dependencies = [
+ "djvu-iw44",
  "djvu-rs",
  "evb-native-support",
  "jbig2-codec",
@@ -591,7 +593,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-reader"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=ac59c5e41febedd894b65dcb2e992d8fba5677cb#ac59c5e41febedd894b65dcb2e992d8fba5677cb"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=6c79cf3e93d44c5b21b0cdfb7c3a028015cbc609#6c79cf3e93d44c5b21b0cdfb7c3a028015cbc609"
 dependencies = [
  "evb-pdf-wasm-support",
  "hayro-ccitt",
@@ -626,7 +628,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-tile"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=ac59c5e41febedd894b65dcb2e992d8fba5677cb#ac59c5e41febedd894b65dcb2e992d8fba5677cb"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=6c79cf3e93d44c5b21b0cdfb7c3a028015cbc609#6c79cf3e93d44c5b21b0cdfb7c3a028015cbc609"
 dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",
@@ -647,7 +649,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-wasm-support"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=ac59c5e41febedd894b65dcb2e992d8fba5677cb#ac59c5e41febedd894b65dcb2e992d8fba5677cb"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=6c79cf3e93d44c5b21b0cdfb7c3a028015cbc609#6c79cf3e93d44c5b21b0cdfb7c3a028015cbc609"
 dependencies = [
  "serde",
  "serde_json",
@@ -916,7 +918,7 @@ dependencies = [
 [[package]]
 name = "hayro-interpret"
 version = "0.10.0"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=ac59c5e41febedd894b65dcb2e992d8fba5677cb#ac59c5e41febedd894b65dcb2e992d8fba5677cb"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=6c79cf3e93d44c5b21b0cdfb7c3a028015cbc609#6c79cf3e93d44c5b21b0cdfb7c3a028015cbc609"
 dependencies = [
  "bitflags",
  "hayro-ccitt",
@@ -1848,7 +1850,7 @@ dependencies = [
 [[package]]
 name = "vello_cpu"
 version = "0.4.0"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=ac59c5e41febedd894b65dcb2e992d8fba5677cb#ac59c5e41febedd894b65dcb2e992d8fba5677cb"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=6c79cf3e93d44c5b21b0cdfb7c3a028015cbc609#6c79cf3e93d44c5b21b0cdfb7c3a028015cbc609"
 dependencies = [
  "bytemuck",
  "fearless_simd",
