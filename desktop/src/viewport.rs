@@ -349,6 +349,7 @@ impl Document {
         Some(TileKey {
             document: self.id,
             revision: self.revision.clone(),
+            exact_text: false,
             appearance: self.appearance,
             page,
             rotation,
@@ -4631,6 +4632,7 @@ impl Viewer {
         Some(TileKey {
             document: document.id,
             revision: document.revision.clone(),
+            exact_text: self.scale_factor >= 1.5 && matches!(document.source, Source::Pdf(_)),
             appearance: document.appearance_on(page.page as u32),
             page: page.page as u32,
             rotation: page.rotation,
@@ -5143,6 +5145,7 @@ impl Viewer {
                     matrix,
                     width: key.rect[2],
                     height: key.rect[3],
+                    exact_text: key.exact_text,
                     preview: document.tiles.is_thumbnail(&key),
                     view: document.tiles.unfinished_area(&key),
                     opaque: true,
@@ -5461,6 +5464,7 @@ impl Viewer {
             matrix,
             width,
             height,
+            exact_text: false,
             preview: true,
             view: None,
             opaque: true,
@@ -5743,8 +5747,17 @@ impl Viewer {
                         settled = settled || key.revision == probe.revision;
                         let delta_rot = (360 + page.rotation - key.rotation) % 360;
                         let (rect, (rw, rh)) = tiles::rotate_rect(key.rect, key.raster, delta_rot);
-                        let sx = f64::from(page.raster.0) / f64::from(rw.max(1));
-                        let sy = f64::from(page.raster.1) / f64::from(rh.max(1));
+                        // PDF tiles use the exact transform. Only DjVu fits a whole pixel grid.
+                        let (sx, sy) = match document.source {
+                            Source::Pdf(_) => {
+                                let ratio = page.scale / f64::from_bits(key.scale);
+                                (ratio, ratio)
+                            }
+                            Source::Djvu(_) => (
+                                f64::from(page.raster.0) / f64::from(rw.max(1)),
+                                f64::from(page.raster.1) / f64::from(rh.max(1)),
+                            ),
+                        };
                         let [tx, ty, tw, th] = rect.map(f64::from);
                         let painted_image = if delta_rot == 0 {
                             image.clone()
@@ -7523,6 +7536,7 @@ impl Viewer {
                     TileKey {
                         document: doc.id,
                         revision: doc.revision.clone(),
+                        exact_text: false,
                         appearance: doc.appearance,
                         page,
                         rotation: 0,
@@ -7834,6 +7848,7 @@ mod tests {
             let thumb = TileKey {
                 document: doc_id,
                 revision: doc.revision.clone(),
+                exact_text: false,
                 appearance: 0,
                 page: 2,
                 rotation: 0,
@@ -9858,6 +9873,7 @@ mod tests {
             let viewport_key = TileKey {
                 document: doc.id,
                 revision: Arc::clone(&doc.revision),
+                exact_text: false,
                 appearance: 0,
                 page: 1,
                 rotation: 0,
@@ -9868,6 +9884,7 @@ mod tests {
             let rail_key = TileKey {
                 document: doc.id,
                 revision: Arc::clone(&doc.revision),
+                exact_text: false,
                 appearance: 0,
                 page: 1,
                 rotation: 0,
@@ -10042,6 +10059,7 @@ mod tests {
             let key = TileKey {
                 document: 1,
                 revision: Arc::from("rev-1"),
+                exact_text: false,
                 appearance: 0,
                 page: 3,
                 rotation: 0,
@@ -10950,7 +10968,7 @@ mod tests {
         let pinch = |cx: &mut gpui::VisualTestContext| {
             view.update(cx, |viewer, cx| {
                 let at = viewer.page_hitbox.as_ref().unwrap().bounds.center();
-                viewer.zoom_by(1.2, at, ZOOM_GRACE, cx);
+                viewer.zoom_by(1.213, at, ZOOM_GRACE, cx);
                 viewer.zoom_settles = None;
             });
         };
@@ -10962,12 +10980,12 @@ mod tests {
         pinch(cx);
         let during = draw(cx);
         assert_ne!(during, before);
-        assert!(
-            before
-                .1
-                .iter()
-                .all(|(_, id)| during.1.iter().any(|(_, shown)| shown == id))
-        );
+        // The held tiles follow the exact pinch even when the page size rounds.
+        for (old, id) in &before.1 {
+            let (new, _) = during.1.iter().find(|(_, shown)| shown == id).unwrap();
+            assert!((f32::from(new.size.width) - f32::from(old.size.width) * 1.213).abs() < 0.01);
+            assert!((f32::from(new.size.height) - f32::from(old.size.height) * 1.213).abs() < 0.01);
+        }
         view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
         let after = draw(cx);
         assert_eq!(after.0, during.0);
@@ -11064,6 +11082,7 @@ mod tests {
             deliver_tiles(viewer, &mut generation);
             let at_2x = viewer.prepare(bounds, 2.0, false, cx);
             let keys_2x = keys_of(&at_2x);
+            assert!(keys_2x.iter().all(|key| key.exact_text));
             viewer
                 .document
                 .as_mut()
@@ -11096,6 +11115,7 @@ mod tests {
             let settled_1x = viewer.prepare(bounds, 1.0, false, cx);
             assert!(viewer.page_turn_hold.is_none());
             let keys_1x = keys_of(&settled_1x);
+            assert!(keys_1x.iter().all(|key| !key.exact_text));
             let bytes_1x_gpu: u64 = keys_1x.iter().map(TileKey::bytes).sum();
             for _ in 0..3 {
                 viewer.retire_painted_tiles(&keys_1x, cx);
@@ -12301,6 +12321,7 @@ mod tests {
             let key = TileKey {
                 document: doc.id,
                 revision: Arc::clone(&doc.revision),
+                exact_text: false,
                 appearance: 0,
                 page: 1,
                 rotation: 0,
@@ -13739,6 +13760,7 @@ mod tests {
                 document: 1,
                 page: 1,
                 revision: Arc::from(base_rev),
+                exact_text: false,
                 appearance: 0,
                 rotation: base_rot,
                 scale: 1000,
@@ -13757,6 +13779,7 @@ mod tests {
                 document: 1,
                 page: 1,
                 revision: Arc::from(partial_rev),
+                exact_text: false,
                 appearance: 0,
                 rotation: partial_rot,
                 scale: 4000,
@@ -13775,6 +13798,7 @@ mod tests {
                 document: 1,
                 page: 1,
                 revision: Arc::from(target_rev),
+                exact_text: false,
                 appearance: 0,
                 rotation: target_rot,
                 scale: 1200,

@@ -49,6 +49,8 @@ pub struct TileKey {
     pub rotation: u16,
     /// Device pixels per point, as `f64` bits.
     pub scale: u64,
+    /// Display glyphs at their PDF positions without fitting to the pixel grid.
+    pub exact_text: bool,
     /// Exact post-rotation device grid used to resample a DjVu page.
     pub raster: (u32, u32),
     /// Rectangle in the page raster: x, y, width, height in device pixels.
@@ -79,7 +81,10 @@ impl TileKey {
 
     /// The same page raster, any rectangle: tiles a paint may stand in for.
     pub fn same_raster(&self, other: &Self) -> bool {
-        self.same_picture(other) && self.scale == other.scale && self.raster == other.raster
+        self.same_picture(other)
+            && self.exact_text == other.exact_text
+            && self.scale == other.scale
+            && self.raster == other.raster
     }
 }
 
@@ -395,9 +400,6 @@ pub struct Counts {
     pub evicted: u64,
     pub partial_visible_tile_frames: u64,
 }
-
-/// Prior raster identity selected as a stand-in group (`(revision, appearance, rotation, scale, raster)`).
-type StandInGroup<'a> = (&'a str, u64, u16, u64, (u32, u32));
 
 #[derive(Debug)]
 struct InFlight {
@@ -1346,7 +1348,7 @@ impl<I> Tiles<I> {
         // each wanted raster (plus a whole-page base only when it is being
         // painted underneath a partial stand-in), so superseded intermediate
         // zoom rasters and unpainted bases shed immediately under budget pressure.
-        let mut active_stand_in_groups: Vec<(u64, u32, StandInGroup<'_>)> = Vec::new();
+        let mut active_stand_in_groups: Vec<&TileKey> = Vec::new();
         let mut seen_probes: Vec<&TileKey> = Vec::new();
         for wanted in target_plan {
             if seen_probes.iter().any(|probe| probe.same_raster(wanted)) {
@@ -1361,28 +1363,20 @@ impl<I> Tiles<I> {
                 continue;
             }
             if let Some(group) = self.best_stand_in_group(wanted) {
-                active_stand_in_groups.push((wanted.document, wanted.page, group));
+                active_stand_in_groups.push(group);
                 if !self.group_covers_keys(wanted, group, &page_keys)
                     && let Some(base) = self.whole_page_base_group(wanted)
-                    && base != group
+                    && !base.same_raster(group)
                 {
-                    active_stand_in_groups.push((wanted.document, wanted.page, base));
+                    active_stand_in_groups.push(base);
                 }
             }
         }
         let is_stand_in = |key: &TileKey, entry: &Entry<I>| {
             !entry.thumbnail
-                && active_stand_in_groups.iter().any(|&(doc, page, group)| {
-                    key.document == doc
-                        && key.page == page
-                        && (
-                            key.revision.as_ref(),
-                            key.appearance,
-                            key.rotation,
-                            key.scale,
-                            key.raster,
-                        ) == group
-                })
+                && active_stand_in_groups
+                    .iter()
+                    .any(|group| key.same_raster(group))
         };
         let mut retained: Vec<(bool, bool, bool, u64, bool, TileKey)> = self
             .entries
@@ -2312,6 +2306,7 @@ impl<I> Tiles<I> {
                     State::UploadPending(_) | State::Visible(_) | State::Retained(_)
                 )
                 && existing.same_picture(demand)
+                && existing.exact_text == demand.exact_text
                 && thumbnail_fits(existing.raster.0, demand.raster.0))
             .then_some(((existing.raster.0, true, entry.painted), existing))
         });
@@ -2650,7 +2645,7 @@ impl<I> Tiles<I> {
     pub fn gesture_picture<'a>(&'a self, probe: &'a TileKey) -> PageReveal<'a, I> {
         let mut images = self
             .whole_page_base_group(probe)
-            .map(|group| self.group_tiles(probe.document, probe.page, group))
+            .map(|group| self.group_tiles(group))
             .unwrap_or_default();
         images.retain(|(key, _)| !self.held.contains(*key));
         images.extend(
@@ -2732,7 +2727,7 @@ impl<I> Tiles<I> {
             let Some(group) = self.whole_page_base_group(probe) else {
                 return PageReveal::Shell;
             };
-            let images = self.group_tiles(probe.document, probe.page, group);
+            let images = self.group_tiles(group);
             // Prefer one full picture over a stack of same-raster old patches.
             if let Some(&whole) = images
                 .iter()
@@ -2746,23 +2741,16 @@ impl<I> Tiles<I> {
         let mut stand_ins = Vec::new();
         if !self.group_covers_keys(probe, best, &refs)
             && let Some(base) = self.whole_page_base_group(probe)
-            && base != best
+            && !base.same_raster(best)
         {
-            let same_raster = base
-                == (
-                    probe.revision.as_ref(),
-                    probe.appearance,
-                    probe.rotation,
-                    probe.scale,
-                    probe.raster,
-                );
+            let same_raster = base.same_raster(probe);
             stand_ins.extend(
-                self.group_tiles(probe.document, probe.page, base)
+                self.group_tiles(base)
                     .into_iter()
                     .filter(|(key, _)| !same_raster || self.is_base(key)),
             );
         }
-        stand_ins.extend(self.group_tiles(probe.document, probe.page, best));
+        stand_ins.extend(self.group_tiles(best));
         substitutes(stand_ins)
     }
 
@@ -2778,8 +2766,7 @@ impl<I> Tiles<I> {
         self.reveal_page_with_summary(probe, page_keys, summary, false, false)
     }
 
-    fn group_rects(&self, document: u64, page: u32, group: StandInGroup<'_>) -> Vec<[u32; 4]> {
-        let (rev, app, rot, scale, raster) = group;
+    fn group_rects(&self, group: &TileKey) -> Vec<[u32; 4]> {
         self.entries
             .iter()
             .filter_map(|(key, entry)| {
@@ -2788,25 +2775,13 @@ impl<I> Tiles<I> {
                         entry.state,
                         State::Retained(_) | State::Visible(_) | State::UploadPending(_)
                     )
-                    && key.document == document
-                    && key.page == page
-                    && key.revision.as_ref() == rev
-                    && key.appearance == app
-                    && key.rotation == rot
-                    && key.scale == scale
-                    && key.raster == raster)
-                    .then_some(key.rect)
+                    && key.same_raster(group))
+                .then_some(key.rect)
             })
             .collect()
     }
 
-    fn group_tiles<'a>(
-        &'a self,
-        document: u64,
-        page: u32,
-        group: StandInGroup<'_>,
-    ) -> Vec<(&'a TileKey, &'a I)> {
-        let (rev, app, rot, scale, raster) = group;
+    fn group_tiles<'a>(&'a self, group: &TileKey) -> Vec<(&'a TileKey, &'a I)> {
         let mut images: Vec<_> = self
             .entries
             .iter()
@@ -2819,40 +2794,28 @@ impl<I> Tiles<I> {
                 else {
                     return None;
                 };
-                (key.document == document
-                    && key.page == page
-                    && key.revision.as_ref() == rev
-                    && key.appearance == app
-                    && key.rotation == rot
-                    && key.scale == scale
-                    && key.raster == raster)
-                    .then_some((key, image))
+                key.same_raster(group).then_some((key, image))
             })
             .collect();
         images.sort_by_key(|(key, _)| !self.is_base(key));
         images
     }
 
-    fn group_covers_whole_page(&self, document: u64, page: u32, group: StandInGroup<'_>) -> bool {
-        let (rw, rh) = group.4;
+    fn group_covers_whole_page(&self, group: &TileKey) -> bool {
+        let (rw, rh) = group.raster;
         if rw == 0 || rh == 0 {
             return false;
         }
-        let rects = self.group_rects(document, page, group);
+        let rects = self.group_rects(group);
         rects_cover_box(&rects, [0, 0, u64::from(rw), u64::from(rh)])
     }
 
-    fn group_covers_keys(
-        &self,
-        probe: &TileKey,
-        group: StandInGroup<'_>,
-        page_keys: &[&TileKey],
-    ) -> bool {
+    fn group_covers_keys(&self, probe: &TileKey, group: &TileKey, page_keys: &[&TileKey]) -> bool {
         if page_keys.is_empty() {
             return true;
         }
-        let delta_rot = (360 + probe.rotation - group.2) % 360;
-        let rects = self.group_rects(probe.document, probe.page, group);
+        let delta_rot = (360 + probe.rotation - group.rotation) % 360;
+        let rects = self.group_rects(group);
         if rects.is_empty() {
             return false;
         }
@@ -2860,7 +2823,7 @@ impl<I> Tiles<I> {
         let rotated_rects: Vec<[u32; 4]> = rects
             .into_iter()
             .map(|rect| {
-                let (r, raster) = rotate_rect(rect, group.4, delta_rot);
+                let (r, raster) = rotate_rect(rect, group.raster, delta_rot);
                 rotated_raster = raster;
                 r
             })
@@ -2906,9 +2869,9 @@ impl<I> Tiles<I> {
     /// matching revision, rotation and appearance, and falling back to an older
     /// whole-page base when a partial zoomed-in stand-in spans an edit, turn or
     /// appearance switch so the page never shows a partial patch on white paper.
-    fn whole_page_base_group<'a>(&'a self, page: &TileKey) -> Option<StandInGroup<'a>> {
+    fn whole_page_base_group<'a>(&'a self, page: &TileKey) -> Option<&'a TileKey> {
         type BaseRank = (bool, bool, bool, u64, u64);
-        let mut candidates: Vec<(StandInGroup<'a>, BaseRank)> = Vec::new();
+        let mut candidates: Vec<(&'a TileKey, BaseRank)> = Vec::new();
         for (key, entry) in &self.entries {
             if entry.thumbnail
                 || !matches!(
@@ -2921,13 +2884,7 @@ impl<I> Tiles<I> {
             {
                 continue;
             }
-            let group: StandInGroup<'a> = (
-                key.revision.as_ref(),
-                key.appearance,
-                key.rotation,
-                key.scale,
-                key.raster,
-            );
+            let group = key;
             let area = u64::from(key.raster.0).saturating_mul(u64::from(key.raster.1));
             let rank: BaseRank = (
                 key.revision == page.revision,
@@ -2936,7 +2893,7 @@ impl<I> Tiles<I> {
                 area,
                 entry.painted,
             );
-            if let Some(existing) = candidates.iter_mut().find(|(g, _)| *g == group) {
+            if let Some(existing) = candidates.iter_mut().find(|(g, _)| g.same_raster(group)) {
                 existing.1.4 = existing.1.4.max(entry.painted);
             } else {
                 candidates.push((group, rank));
@@ -2944,7 +2901,7 @@ impl<I> Tiles<I> {
         }
         candidates
             .into_iter()
-            .filter(|(group, _)| self.group_covers_whole_page(page.document, page.page, *group))
+            .filter(|(group, _)| self.group_covers_whole_page(group))
             .max_by_key(|(_, rank)| *rank)
             .map(|(group, _)| group)
     }
@@ -2953,9 +2910,9 @@ impl<I> Tiles<I> {
     /// frame, then matching revision/rotation/appearance, then largest raster
     /// area). Shared by [`Self::stand_ins`] and [`Self::shed_to_target`] so
     /// eviction protects only the group actually displayed (R05.1).
-    fn best_stand_in_group<'a>(&'a self, page: &TileKey) -> Option<StandInGroup<'a>> {
+    fn best_stand_in_group<'a>(&'a self, page: &TileKey) -> Option<&'a TileKey> {
         type Rank = (u64, bool, bool, bool, u64);
-        let mut best_group: Option<(StandInGroup<'a>, Rank)> = None;
+        let mut best_group: Option<(&'a TileKey, Rank)> = None;
         for (key, entry) in &self.entries {
             if entry.thumbnail
                 || entry.base
@@ -2969,13 +2926,7 @@ impl<I> Tiles<I> {
             {
                 continue;
             }
-            let group: StandInGroup<'a> = (
-                key.revision.as_ref(),
-                key.appearance,
-                key.rotation,
-                key.scale,
-                key.raster,
-            );
+            let group = key;
             let area = u64::from(key.raster.0).saturating_mul(u64::from(key.raster.1));
             let rank = (
                 entry.painted,
@@ -3005,7 +2956,7 @@ impl<I> Tiles<I> {
     ) -> impl Iterator<Item = (&'a TileKey, &'a I)> {
         let chosen = self.best_stand_in_group(page);
         let tiles = match chosen {
-            Some(group) => self.group_tiles(page.document, page.page, group),
+            Some(group) => self.group_tiles(group),
             None => Vec::new(),
         };
         tiles.into_iter()
@@ -3317,24 +3268,17 @@ impl<I> Tiles<I> {
         if active_viewport.is_empty() {
             return 0;
         }
-        let mut kept_bases: Vec<(u64, u32, StandInGroup<'_>)> = Vec::new();
+        let mut kept_bases: Vec<&TileKey> = Vec::new();
         let mut seen_visible: Vec<&TileKey> = Vec::new();
         for active in visible {
             if seen_visible.iter().any(|probe| probe.same_raster(active)) {
                 continue;
             }
             seen_visible.push(active);
-            let active_group: StandInGroup<'_> = (
-                active.revision.as_ref(),
-                active.appearance,
-                active.rotation,
-                active.scale,
-                active.raster,
-            );
-            if !self.group_covers_whole_page(active.document, active.page, active_group)
+            if !self.group_covers_whole_page(active)
                 && let Some(base) = self.whole_page_base_group(active)
             {
-                kept_bases.push((active.document, active.page, base));
+                kept_bases.push(base);
             }
         }
         let stale: Vec<TileKey> = self
@@ -3348,16 +3292,7 @@ impl<I> Tiles<I> {
                 {
                     return false;
                 }
-                let group: StandInGroup<'_> = (
-                    key.revision.as_ref(),
-                    key.appearance,
-                    key.rotation,
-                    key.scale,
-                    key.raster,
-                );
-                if kept_bases.iter().any(|&(doc, page, base)| {
-                    key.document == doc && key.page == page && base == group
-                }) {
+                if kept_bases.iter().any(|base| key.same_raster(base)) {
                     return false;
                 }
                 if entry.base {
@@ -3592,11 +3527,7 @@ impl<I> Tiles<I> {
                 .then(|| self.whole_page_base_group(probe))
                 .flatten();
             for group in [best, base].into_iter().flatten() {
-                keep.extend(
-                    self.group_tiles(probe.document, probe.page, group)
-                        .into_iter()
-                        .map(|(k, _)| k.clone()),
-                );
+                keep.extend(self.group_tiles(group).into_iter().map(|(k, _)| k.clone()));
             }
         }
         let retire: Vec<_> = self
@@ -3709,6 +3640,7 @@ mod tests {
         TileKey {
             document: 1,
             revision: "r1".into(),
+            exact_text: false,
             appearance: 0,
             page,
             rotation: 0,
@@ -4388,6 +4320,14 @@ mod tests {
         assert_eq!(tiles.retire_other_scales(&mut ledger), 2);
         assert!(tiles.frame_painted(&mut ledger).is_empty());
         assert_eq!(tiles.frame_painted(&mut ledger).len(), 2);
+
+        // Moving displays can keep the same pixel size while changing text placement.
+        let exact = TileKey {
+            exact_text: true,
+            ..at_1p5[0].clone()
+        };
+        assert!(tiles.image(&exact).is_none());
+        assert_eq!(tiles.stand_ins(&exact).count(), 3);
 
         // Zoom to 1.75x under zoom grace: layout updates probe to 1.75x while
         // `plan()` has NOT yet run, so 1.5x tiles are still `State::Visible`.
@@ -7608,6 +7548,7 @@ mod tests {
         let row0 = TileKey {
             document: 1,
             revision: Arc::from("r1"),
+            exact_text: false,
             appearance: 0,
             page: 5,
             scale: 1.0_f64.to_bits(),

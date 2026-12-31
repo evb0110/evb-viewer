@@ -912,6 +912,10 @@ impl Viewer {
         tiles::grid(pixel_w, pixel_h, full, single_tile)
             .first()
             .and_then(|rect| self.key(&placed, *rect))
+            .map(|key| TileKey {
+                exact_text: false,
+                ..key
+            })
     }
 
     /// Lays out the virtualized single-column page list in `bounds` with tier-derived

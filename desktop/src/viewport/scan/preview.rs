@@ -564,6 +564,7 @@ impl Viewer {
                     TileKey {
                         document,
                         revision: revision.clone(),
+                        exact_text: false,
                         appearance,
                         page,
                         rotation: (sheet.rotation + turn) % 360,
