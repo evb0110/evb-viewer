@@ -4125,7 +4125,7 @@ mod tests {
                 .write_image::<colortype::RGB8>(1, 1, &[255, 0, 0])
                 .unwrap();
             encoder
-                .write_image::<colortype::Gray16>(1, 1, &[1])
+                .write_image::<colortype::Gray64>(1, 1, &[1])
                 .unwrap();
         }
         let mut output = Vec::new();
@@ -4135,7 +4135,7 @@ mod tests {
             &PdfBuildOptions::default(),
             |_| {},
         )
-        .expect_err("the 16-bit second frame is rejected");
+        .expect_err("the 64-bit second frame is rejected");
 
         assert!(
             error.to_string().contains("Unsupported TIFF color type"),

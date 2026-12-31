@@ -1748,24 +1748,35 @@ fn rgb16_strips_keep_low_bytes_and_predictor_across_deflate_blocks() {
         let mut image = encoder.new_image::<colortype::RGB16>(w, h).unwrap();
         image.rows_per_strip(32).unwrap();
         image.write_data(&samples).unwrap();
+        encoder
+            .write_image::<colortype::Gray16>(2, 1, &[0x1234, 0xabcd])
+            .unwrap();
     }
     let pool = scan_primitives::parallel::ThreadPoolBuilder::new()
         .num_threads(2)
         .build()
         .unwrap();
-    let source = (File::open(&path).unwrap(), pool);
-    visit_tiff_pdf_pages_from_reader(
-        File::open(&path).unwrap(),
+    let file = File::open(&path).unwrap();
+    let source = (file.try_clone().unwrap(), pool);
+    let count = visit_tiff_pdf_pages_from_reader(
+        file,
         Some(&source),
         "rgb16",
         10_000_000,
         None,
-        1,
+        2,
         None,
         |page| {
             let ImagePayload::RawFlate { bits: 16, data, .. } = page.payload else {
                 panic!("expected a 16-bit image")
             };
+            if page.color_space == "DeviceGray" {
+                assert_eq!(
+                    inflate_up_filtered(&data, 2, 1, 2),
+                    [0x12, 0x34, 0xab, 0xcd]
+                );
+                return Ok(());
+            }
             assert_eq!(
                 inflate_up_filtered(&data, w as usize, h as usize, 6),
                 samples
@@ -1777,5 +1788,6 @@ fn rgb16_strips_keep_low_bytes_and_predictor_across_deflate_blocks() {
         },
     )
     .unwrap();
+    assert_eq!(count, 2);
     fs::remove_file(path).unwrap();
 }

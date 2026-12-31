@@ -755,7 +755,7 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
                     .read_image_bytes(&mut pixels)
                     .map_err(|e| failed(e.into()))?;
             }
-            if color_type == TiffColorType::RGB(16) && cfg!(target_endian = "little") {
+            if color_type.bit_depth() == 16 && cfg!(target_endian = "little") {
                 for pair in pixels.chunks_exact_mut(2) {
                     pair.swap(0, 1);
                 }
@@ -898,7 +898,7 @@ fn resolve_tiff_pdf_color_type<R: Read + Seek>(decoder: &mut Decoder<R>) -> Resu
                 "native PDF fast path",
             ))
         }
-        TiffColorType::Gray(8)
+        TiffColorType::Gray(8 | 16)
         | TiffColorType::GrayA(8)
         | TiffColorType::RGB(8 | 16)
         | TiffColorType::YCbCr(8)
@@ -948,6 +948,7 @@ fn is_tiff_planar<R: Read + Seek>(decoder: &mut Decoder<R>) -> bool {
 fn raster_bytes_per_pixel(color_type: TiffColorType) -> Result<(usize, usize)> {
     match color_type {
         TiffColorType::Gray(8) => Ok((1, 1)),
+        TiffColorType::Gray(16) => Ok((2, 2)),
         TiffColorType::GrayA(8) => Ok((2, 1)),
         TiffColorType::RGB(8) | TiffColorType::YCbCr(8) => Ok((3, 3)),
         TiffColorType::RGB(16) => Ok((6, 6)),
@@ -1444,7 +1445,7 @@ fn build_tiff_pdf_page_from_layout(
             )?,
         )
     } else {
-        let color_space = if output_channels == 1 {
+        let color_space = if output_channels <= 2 {
             "DeviceGray"
         } else {
             "DeviceRGB"
@@ -1463,8 +1464,8 @@ fn build_tiff_pdf_page_from_layout(
             },
         )
     };
-    let bits = if colors == 6 { 16 } else { 8 };
-    let colors = colors.min(3);
+    let bits = color_type.bit_depth();
+    let colors = colors / usize::from(bits / 8);
     let decode_params = format!(
         "<< /Predictor 12 /Colors {colors} /BitsPerComponent {bits} /Columns {oriented_width} >>"
     );
@@ -1655,6 +1656,7 @@ fn orient_tiff_pixels(
     let h = height as usize;
     match channels {
         1 => orient_pixels_const::<1>(&pixels, &mut oriented, w, h, orientation),
+        2 => orient_pixels_const::<2>(&pixels, &mut oriented, w, h, orientation),
         3 => orient_pixels_const::<3>(&pixels, &mut oriented, w, h, orientation),
         4 => orient_pixels_const::<4>(&pixels, &mut oriented, w, h, orientation),
         6 => orient_pixels_const::<6>(&pixels, &mut oriented, w, h, orientation),
