@@ -159,8 +159,8 @@ Linux uses the installed DEB and a real polkit prompt on a disposable display.
      --version "$candidate_version" --receipt "evidence/$system.json"
    ```
 
-   The installed 0.1.999 reader checks the public feed, defers the offer,
-   checks again, downloads, installs and restarts. A second session is
+   The 0.1.999 build runs candidate code. It checks the public feed, downloads
+   the update automatically and restarts when clicked. A second session is
    interrupted with unsaved edits and the exact candidate installer replaces
    the public build. This tests recovery into a draft that the public feed
    cannot offer yet. On Mac the same checks cover the Nightly choice, plus a
@@ -175,7 +175,7 @@ Linux uses the installed DEB and a real polkit prompt on a disposable display.
    only `current user` and explicitly exclude `all users, with elevation`.
 3. **After publication**, replace `--outgoing "$paired_0_1_999"` with `--live`,
    omit the Nightly arguments and use a fresh runner and receipt. Pass the
-   previous Stable as `--public` and the published build as `--incoming`, with
+   previous Stable (0.2.5 or newer) as `--public` and the published build as `--incoming`, with
    its marker alongside it. This proves the actual public offer,
    download and restart from the previous Stable to the newly published one.
 
