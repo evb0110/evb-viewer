@@ -4448,6 +4448,10 @@ impl Viewer {
         self.tab_ready()
     }
 
+    pub(crate) fn showing_document(&self) -> bool {
+        self.tab_ready() && self.has_document_or_cold()
+    }
+
     pub(crate) fn tab_ready(&self) -> bool {
         self.silent().is_some()
             || (!self.is_cold() && !matches!(self.status, Status::Opening | Status::Presenting))
@@ -7450,6 +7454,7 @@ impl Viewer {
             .map_or(0, |doc| doc.reader.release_count())
     }
 
+    #[cfg(test)]
     pub(crate) fn has_last_complete_frame(&self) -> bool {
         self.last_complete_frame.is_some()
     }
