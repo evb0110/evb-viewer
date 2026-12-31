@@ -1120,7 +1120,7 @@ pub struct Viewer {
 
 /// How long a turn may keep the previous page. A heavy scan can take seconds,
 /// while the page number already belongs to the new page.
-const PAGE_TURN_HOLD_LIMIT: Duration = Duration::from_secs(1);
+pub(crate) const PAGE_TURN_HOLD_LIMIT: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 struct HeldBefore {
@@ -1468,9 +1468,6 @@ impl Viewer {
         }
         self.pane_visible = visible;
         if !visible {
-            if self.borrowing_picture() {
-                self.clear_page_turn_hold();
-            }
             self.pause_pdf();
             self.drop_ocr_probe();
             self.health.clear_rest_watch();
@@ -2069,9 +2066,7 @@ impl Viewer {
         self.layout_cache.borrow_mut().clear();
         self.geometry = None;
         self.resize_anchor = None;
-        if !self.borrowing_picture() {
-            self.clear_page_turn_hold();
-        }
+        self.clear_page_turn_hold();
         self.rested = false;
         self.last_input = Instant::now();
         self.attach(digests, cx);
@@ -2888,41 +2883,6 @@ impl Viewer {
     /// Every jump to another place keeps the picture until the place is complete.
     fn hold_for_jump(&mut self, page: usize) {
         self.hold_picture(HoldKind::Turn(page == self.page));
-    }
-
-    fn borrowing_picture(&self) -> bool {
-        self.page_turn_hold
-            .as_ref()
-            .is_some_and(|h| h.frame.document_id.is_none())
-    }
-
-    /// A tab replacing another in the same pane borrows only its pixels, never its
-    /// tile leases, hits or annotations. The ordinary turn deadline bounds the loan.
-    pub(crate) fn hold_tab_picture(&mut self, from: &gpui::Entity<Self>, cx: &mut Context<Self>) {
-        if self.document.is_none() && !self.is_cold() && !matches!(self.status, Status::Opening) {
-            return;
-        }
-        let previous = from.read(cx);
-        let Some(mut frame) = previous.last_complete_frame.clone() else {
-            return;
-        };
-        if self.pane != Default::default() && self.pane != previous.pane {
-            return;
-        }
-        self.pane = previous.pane;
-        self.clear_page_turn_hold();
-        frame.document_id = None;
-        frame.keys.clear();
-        frame.places.clear();
-        self.page_turn_hold = Some(PageTurnHold {
-            kind: HoldKind::Turn(false),
-            marks: Vec::new(),
-            frame,
-            pressed: false,
-            deadline: None,
-        });
-        self.start_page_turn_deadline(cx);
-        cx.notify();
     }
 
     /// Keeps the complete picture on screen until the new view is complete.
@@ -4485,7 +4445,12 @@ impl Viewer {
             let bounds = Bounds::new(Default::default(), gpui::size(px(w as f32), px(h as f32)));
             self.prepare(bounds, window.scale_factor(), false, cx);
         }
-        !matches!(self.status, Status::Opening | Status::Presenting)
+        self.tab_ready()
+    }
+
+    pub(crate) fn tab_ready(&self) -> bool {
+        self.silent().is_some()
+            || (!self.is_cold() && !matches!(self.status, Status::Opening | Status::Presenting))
     }
 
     /// The page area as last drawn, and its scale factor, once the first page is in it.

@@ -187,7 +187,6 @@ impl Viewer {
                 // The Start page and its Settings and Combine pages cover the
                 // canvas. A press on one of their fields leaves the keyboard there.
                 if viewer.document.is_none()
-                    || viewer.borrowing_picture()
                     || viewer.is_settings_page()
                     || viewer.is_combine_page()
                 {
