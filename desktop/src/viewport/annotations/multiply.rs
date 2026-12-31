@@ -10,7 +10,6 @@ use std::sync::Arc;
 const SAME_CORNER: f32 = 0.125;
 
 /// One highlight: its lines as corner points in turning order, joined like the one path a Save writes.
-#[derive(Clone)]
 struct Mark {
     lines: Vec<[[f32; 2]; 4]>,
     /// Blue, green, red.
@@ -67,14 +66,27 @@ impl PageMark {
         let axis = |at: f32, start: Pixels, length: Pixels, pixels: u32| {
             (at - f32::from(start)) / f32::from(length) * (pixels as f32 - 2.) + 1.
         };
-        let mut mark = self.mark.clone();
-        for [x, y] in mark.lines.as_flattened_mut() {
-            *x = axis(*x, bounds.origin.x, bounds.size.width, size[0]);
-            *y = axis(*y, bounds.origin.y, bounds.size.height, size[1]);
-        }
-        mark.lines
-            .retain(|line| span(line, 0, size[0]).is_some() && span(line, 1, size[1]).is_some());
-        (!mark.lines.is_empty()).then_some(mark)
+        let lines: Vec<_> = self
+            .mark
+            .lines
+            .iter()
+            .filter_map(|line| {
+                let local = line.map(|[x, y]| {
+                    [
+                        axis(x, bounds.origin.x, bounds.size.width, size[0]),
+                        axis(y, bounds.origin.y, bounds.size.height, size[1]),
+                    ]
+                });
+                span(&local, 0, size[0])?;
+                span(&local, 1, size[1])?;
+                Some(local)
+            })
+            .collect();
+        (!lines.is_empty()).then_some(Mark {
+            lines,
+            ink: self.mark.ink,
+            opacity: self.mark.opacity,
+        })
     }
 }
 
@@ -86,21 +98,88 @@ fn span(line: &[[f32; 2]; 4], axis: usize, pixels: u32) -> Option<std::ops::Rang
     (start < end).then_some(start..end)
 }
 
-/// How much of the pixel around `[x, y]` the line covers.
-fn cover(line: &[[f32; 2]; 4], [x, y]: [f32; 2]) -> f32 {
-    let edge = |i: usize| {
-        let ([ax, ay], [bx, by]) = (line[i], line[(i + 1) % 4]);
-        let (dx, dy) = (bx - ax, by - ay);
-        (dx * (y - ay) - dy * (x - ax)) / dx.hypot(dy).max(f32::EPSILON)
-    };
-    let [ax, ay] = line[0];
-    let [bx, by] = line[1];
-    let [cx, cy] = line[2];
-    // The corners of a page turned by a quarter run the other way round.
-    let turn = ((bx - ax) * (cy - by) - (by - ay) * (cx - bx)).signum();
-    (0..4)
-        .map(|i| (edge(i) * turn + 0.5).clamp(0., 1.))
-        .fold(1., f32::min)
+#[derive(Clone, Copy)]
+struct Edge {
+    ax: f32,
+    ay: f32,
+    dx: f32,
+    dy: f32,
+    len: f32,
+}
+
+/// One highlight quad with edge lengths and orientation precomputed once per tile.
+struct Quad {
+    edges: [Edge; 4],
+    turn: f32,
+    across: std::ops::Range<usize>,
+    down: std::ops::Range<usize>,
+    rect: bool,
+}
+
+impl Quad {
+    fn new(line: &[[f32; 2]; 4], width: u32, height: u32) -> Option<Self> {
+        let across = span(line, 0, width)?;
+        let down = span(line, 1, height)?;
+        let [[ax, ay], [bx, by], [cx, cy], [dx, dy]] = *line;
+        // The corners of a page turned by a quarter run the other way round.
+        let turn = ((bx - ax) * (cy - by) - (by - ay) * (cx - bx)).signum();
+        let edges = std::array::from_fn(|i| {
+            let ([x0, y0], [x1, y1]) = (line[i], line[(i + 1) % 4]);
+            let (ex, ey) = (x1 - x0, y1 - y0);
+            Edge {
+                ax: x0,
+                ay: y0,
+                dx: ex,
+                dy: ey,
+                len: ex.hypot(ey).max(f32::EPSILON),
+            }
+        });
+        let rect = (ax - cx).abs() >= f32::EPSILON
+            && (ay - cy).abs() >= f32::EPSILON
+            && ((ax == bx && by == cy && cx == dx && dy == ay)
+                || (ay == by && bx == cx && cy == dy && dx == ax));
+        Some(Self {
+            edges,
+            turn,
+            across,
+            down,
+            rect,
+        })
+    }
+
+    fn cover_at(&self, row_num: [f32; 4], px: f32) -> f32 {
+        let mut c = 1.0f32;
+        for (e, num) in std::iter::zip(self.edges, row_num) {
+            c = c.min(((num - e.dy * (px - e.ax)) / e.len * self.turn + 0.5).clamp(0., 1.));
+            if c == 0. {
+                break;
+            }
+        }
+        c
+    }
+
+    fn paint_row(&self, y: usize, covered: &mut [f32], col_start: usize) {
+        let py = y as f32 + 0.5;
+        let row_num = self.edges.map(|e| e.dx * (py - e.ay));
+        let row = &mut covered[self.across.start - col_start..self.across.end - col_start];
+        if self.rect && row.len() > 3 {
+            let last = row.len() - 1;
+            row[0] = row[0].max(self.cover_at(row_num, self.across.start as f32 + 0.5));
+            row[last] = row[last].max(self.cover_at(row_num, (self.across.end - 1) as f32 + 0.5));
+            let interior = self.cover_at(row_num, (self.across.start + 1) as f32 + 0.5);
+            if interior == 1. {
+                row[1..last].fill(1.);
+            } else if interior > 0. {
+                for at in &mut row[1..last] {
+                    *at = at.max(interior);
+                }
+            }
+        } else {
+            for (at, x) in row.iter_mut().zip(self.across.clone()) {
+                *at = at.max(self.cover_at(row_num, x as f32 + 0.5));
+            }
+        }
+    }
 }
 
 /// `source` with the marks multiplied in, each at its opacity.
@@ -108,35 +187,51 @@ fn multiply(source: &RenderImage, marks: &[Mark]) -> Option<Arc<RenderImage>> {
     let size = source.size(0);
     let (width, height) = (size.width.0 as u32, size.height.0 as u32);
     let mut pixels = source.as_bytes(0)?.to_vec();
+    let mut quads = Vec::new();
+    let mut covered = Vec::<f32>::new();
+    let joined = |a: std::ops::Range<usize>, b: std::ops::Range<usize>| {
+        a.start.min(b.start)..a.end.max(b.end)
+    };
     for mark in marks {
-        let spans: Vec<_> = mark
-            .lines
-            .iter()
-            .filter_map(|line| Some((line, span(line, 0, width)?, span(line, 1, height)?)))
-            .collect();
+        quads.clear();
+        quads.extend(
+            mark.lines
+                .iter()
+                .filter_map(|line| Quad::new(line, width, height)),
+        );
         // Only the rows and columns the mark reaches: a page can hold hundreds of short marks.
-        let joined = |a: std::ops::Range<usize>, b: std::ops::Range<usize>| {
-            a.start.min(b.start)..a.end.max(b.end)
-        };
-        let columns = spans.iter().map(|it| it.1.clone()).reduce(joined);
-        let rows = spans.iter().map(|it| it.2.clone()).reduce(joined);
-        let (Some(columns), Some(rows)) = (columns, rows) else {
+        let Some(rows) = quads.iter().map(|q| q.down.clone()).reduce(joined) else {
             continue;
         };
-        let mut covered = vec![0f32; columns.len()];
+        let full: [[u8; 256]; 3] = mark.ink.map(|ink| {
+            let kept = 1. - mark.opacity * (1. - ink);
+            std::array::from_fn(|v| (v as f32 * kept).round() as u8)
+        });
         for y in rows {
-            covered.fill(0.);
-            for (line, across, _) in spans.iter().filter(|(_, _, down)| down.contains(&y)) {
-                for x in across.clone() {
-                    let at = &mut covered[x - columns.start];
-                    *at = at.max(cover(line, [x as f32 + 0.5, y as f32 + 0.5]));
-                }
+            let Some(row_cols) = quads
+                .iter()
+                .filter(|q| q.down.contains(&y))
+                .map(|q| q.across.clone())
+                .reduce(joined)
+            else {
+                continue;
+            };
+            covered.clear();
+            covered.resize(row_cols.len(), 0.);
+            for q in quads.iter().filter(|q| q.down.contains(&y)) {
+                q.paint_row(y, &mut covered, row_cols.start);
             }
-            let row = &mut pixels.as_chunks_mut::<4>().0[y * width as usize..][columns.clone()];
-            for (pixel, covered) in std::iter::zip(row, &covered) {
-                for (channel, ink) in std::iter::zip(pixel, mark.ink) {
-                    let kept = 1. - covered * mark.opacity * (1. - ink);
-                    *channel = (f32::from(*channel) * kept).round() as u8;
+            let row = &mut pixels.as_chunks_mut::<4>().0[y * width as usize..][row_cols];
+            for (pixel, &coverage) in std::iter::zip(row, &covered) {
+                if coverage == 1. {
+                    pixel[0] = full[0][pixel[0] as usize];
+                    pixel[1] = full[1][pixel[1] as usize];
+                    pixel[2] = full[2][pixel[2] as usize];
+                } else if coverage > 0. {
+                    for (channel, ink) in std::iter::zip(pixel, mark.ink) {
+                        let kept = 1. - coverage * mark.opacity * (1. - ink);
+                        *channel = (f32::from(*channel) * kept).round() as u8;
+                    }
                 }
             }
         }
@@ -442,5 +537,87 @@ mod tests {
         let (bare, retired) = shown(&mut cache, &[]);
         assert_eq!(at(&bare, 3, 2), [255; 4]);
         assert_eq!(retired, 1);
+    }
+
+    fn reference_cover(line: &[[f32; 2]; 4], [x, y]: [f32; 2]) -> f32 {
+        let edge = |i: usize| {
+            let ([ax, ay], [bx, by]) = (line[i], line[(i + 1) % 4]);
+            let (dx, dy) = (bx - ax, by - ay);
+            (dx * (y - ay) - dy * (x - ax)) / dx.hypot(dy).max(f32::EPSILON)
+        };
+        let [ax, ay] = line[0];
+        let [bx, by] = line[1];
+        let [cx, cy] = line[2];
+        let turn = ((bx - ax) * (cy - by) - (by - ay) * (cx - bx)).signum();
+        (0..4)
+            .map(|i| (edge(i) * turn + 0.5).clamp(0., 1.))
+            .fold(1., f32::min)
+    }
+
+    #[test]
+    fn multiply_matches_reference_on_upright_slanted_and_overlapping_highlights() {
+        let (width, height) = (160u32, 64u32);
+        let pixels = image::RgbaImage::from_fn(width, height, |x, y| {
+            image::Rgba([
+                ((x * 7 + y * 3) % 256) as u8,
+                ((x * 13 + y * 5) % 256) as u8,
+                255u8.saturating_sub((y * 4) as u8),
+                211,
+            ])
+        });
+        let source = RenderImage::new([image::Frame::new(pixels)]);
+        let upright = [
+            [-3.2, 0.9823529],
+            [148.7, 0.9823529],
+            [148.7, 14.6],
+            [-3.2, 14.6],
+        ];
+        let mut turned = upright;
+        turned.reverse();
+        turned.rotate_left(1);
+        let upright_gap = [[12.3, 28.1], [120.4, 28.1], [120.4, 39.8], [12.3, 39.8]];
+        let slanted_a = [[18.2, 6.4], [132.6, 16.9], [131.1, 31.3], [16.7, 20.8]];
+        let mut slanted_b = [[40.5, 42.2], [154.0, 22.7], [156.4, 36.5], [42.9, 56.0]];
+        slanted_b.reverse();
+        let narrow_rect = [[60.1, 10.2], [62.4, 10.2], [62.4, 52.8], [60.1, 52.8]];
+        let tiny = [[10.1, 8.2], [10.3, 8.2], [10.3, 8.7], [10.1, 8.7]];
+        let marks = [
+            Mark {
+                lines: vec![upright, upright_gap, slanted_a],
+                ink: [0., 0.25, 0.9],
+                opacity: 0.72,
+            },
+            Mark {
+                lines: vec![turned, slanted_b],
+                ink: [0.22, 0.85, 0.1],
+                opacity: 0.39,
+            },
+            Mark {
+                lines: vec![narrow_rect, tiny],
+                ink: [0., 1., 1.],
+                opacity: 1.,
+            },
+        ];
+        let actual = multiply(&source, &marks).unwrap();
+        let mut reference = source.as_bytes(0).unwrap().to_vec();
+        for (i, pixel) in reference.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (i % width as usize, i / width as usize);
+            for mark in &marks {
+                let coverage = mark
+                    .lines
+                    .iter()
+                    .filter(|line| {
+                        span(line, 0, width).is_some_and(|r| r.contains(&x))
+                            && span(line, 1, height).is_some_and(|r| r.contains(&y))
+                    })
+                    .map(|line| reference_cover(line, [x as f32 + 0.5, y as f32 + 0.5]))
+                    .fold(0., f32::max);
+                for (value, ink) in pixel.iter_mut().zip(mark.ink) {
+                    *value = (f32::from(*value) * (1. - coverage * mark.opacity * (1. - ink)))
+                        .round() as u8;
+                }
+            }
+        }
+        assert_eq!(actual.as_bytes(0).unwrap(), reference.as_slice());
     }
 }

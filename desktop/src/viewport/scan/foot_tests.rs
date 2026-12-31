@@ -985,6 +985,73 @@ fn the_page_keys_turn_the_scan_after_a_click_on_any_control(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_step_to_the_next_or_previous_scan_is_sharp_at_once(cx: &mut TestAppContext) {
+    use crate::{ledger::Pool, shell::settings::PerformanceMode};
+    let pool = Pool::for_mode(PerformanceMode::Auto, Some(32 << 30), None);
+    cx.update(|cx| crate::viewport::install_memory_pool_for_test(pool, cx));
+    let (dir, view, cx) = open("scan-neighbours", PAGES, cx);
+    checked(&view, &dir, cx, &[]);
+    // The page, whether all of it is sharp, and which other pages are being prepared.
+    let state = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let sharp = v.document.as_ref().unwrap().tiles.all_ready(&v.scan.demand);
+            let ahead: std::collections::BTreeSet<_> = v.ahead.iter().map(|k| k.page).collect();
+            (
+                v.scan.page,
+                sharp && !v.scan.demand.is_empty(),
+                ahead.into_iter().collect::<Vec<_>>(),
+            )
+        })
+    };
+    // The engine answers all it is asked until the workspace asks for nothing more.
+    let rest = |cx: &mut VisualTestContext| {
+        for _ in 0..4 {
+            view.update(cx, |v, cx| {
+                let white = image::RgbaImage::from_pixel(4, 4, image::Rgba([255; 4]));
+                let picture = crate::viewport::page_picture(white).unwrap();
+                let tiles = &mut v.document.as_mut().unwrap().tiles;
+                while let Some(key) = tiles.next_request(v.tile_request_id + 1, &v.ledger) {
+                    v.tile_request_id += 1;
+                    let _ = tiles.delivered(v.tile_request_id, true, &mut v.ledger);
+                    tiles.uploaded(&key, picture.clone(), &mut v.ledger);
+                }
+                cx.notify();
+            });
+            draw(cx);
+        }
+    };
+    let press = |cx: &mut VisualTestContext, key: &str| {
+        cx.simulate_keystrokes(key);
+        draw(cx);
+    };
+
+    press(cx, "end");
+    assert_eq!(
+        state(cx),
+        (6, false, vec![]),
+        "the visible scan comes first"
+    );
+    rest(cx);
+    press(cx, "pageup");
+    assert_eq!(state(cx), (5, true, vec![4, 6]));
+    press(cx, "home");
+    assert_eq!(state(cx), (1, false, vec![]), "work for page 4 is dropped");
+    rest(cx);
+    press(cx, "pagedown");
+    assert_eq!(state(cx), (2, true, vec![1, 3]));
+
+    view.update(cx, |v, _| v.ledger.pool().note_low_memory_pressure());
+    draw(cx);
+    assert_eq!(
+        state(cx).2,
+        Vec::<u32>::new(),
+        "low memory prepares nothing"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn picture_tools_borrow_the_original_until_closed(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("scan-picture-view", PAGES, cx);
     checked(&view, &dir, cx, &[]);
