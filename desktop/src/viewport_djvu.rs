@@ -175,7 +175,7 @@ mod tests {
         TileKey {
             document,
             revision: "revision".into(),
-            exact_text: false,
+            exact_placement: false,
             appearance: 0,
             page: 3,
             rotation: 90,

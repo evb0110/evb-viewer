@@ -361,7 +361,7 @@ fn saved_pixels(
         matrix: [columns / width, 0., 0., -rows / height, 0., rows],
         width: columns as u32,
         height: rows as u32,
-        exact_text: false,
+        exact_placement: false,
         preview: false,
         view: None,
         opaque: false,

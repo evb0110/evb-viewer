@@ -292,7 +292,7 @@ impl Viewer {
                 matrix: region.matrix,
                 width: region.pixels[0],
                 height: region.pixels[1],
-                exact_text: false,
+                exact_placement: false,
                 preview: false,
                 view: None,
                 opaque: false,

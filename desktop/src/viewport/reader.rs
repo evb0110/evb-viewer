@@ -1777,7 +1777,7 @@ mod tests {
         TileKey {
             document,
             revision: "one".into(),
-            exact_text: false,
+            exact_placement: false,
             appearance: 1,
             page: 3,
             rotation: 0,
@@ -1797,7 +1797,7 @@ mod tests {
                     matrix: [1., 0., 0., 1., 0., 0.],
                     width: 1,
                     height: 1,
-                    exact_text: false,
+                    exact_placement: false,
                     preview: false,
                     view: None,
                     opaque: true,
