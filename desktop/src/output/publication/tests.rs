@@ -2599,6 +2599,7 @@ fn an_export_replaces_the_chosen_file_after_a_mark_and_no_other() {
         {
             return testing::clear();
         }
+        // chance-ok: the clock of the file system goes in steps
         std::thread::sleep(std::time::Duration::from_millis(20));
         change_unseen(&path, b"approved").unwrap();
         let other = b.path("other");
