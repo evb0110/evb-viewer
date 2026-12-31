@@ -7,7 +7,7 @@ use crate::{
 use anyhow::Result;
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
-use evb_pointer::frames;
+use evb_pointer::{Source, frames};
 use gpui::{
     AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, ExternalDragPayload,
     ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource, KeyDownEvent,
@@ -3393,8 +3393,11 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
                 // Synthetic drag is used for selecting long buffer contents while buffer is being scrolled.
                 // External file drag and drop is able to emit its own synthetic mouse events which will conflict
                 // with these ones.
-                if !lock.external_files_dragged {
-                    lock.synthetic_drag_counter += 1;
+                lock.synthetic_drag_counter += 1;
+                // The timer has no tablet data, so a pen's drag would come back as the mouse's.
+                if !lock.external_files_dragged
+                    && !matches!(pointer.source, Source::Pen | Source::Eraser)
+                {
                     let executor = lock.foreground_executor.clone();
                     executor
                         .spawn(synthetic_drag(
