@@ -13519,6 +13519,9 @@ fn reopen_closed_tab_looks_for_the_file_away_from_the_ui(cx: &mut gpui::TestAppC
             .iter()
             .any(|n| n.contains("beta.pdf"))
     };
+    let settled = crate::application::update::workspace_settled;
+    view.update(|_, cx| crate::application::present_for_test(cx));
+    assert!(view.read(settled));
     let told_at_once = handle
         .update(&mut view, |w, window, cx| {
             w.reopen_closed_tab(window, cx);
@@ -13526,7 +13529,9 @@ fn reopen_closed_tab_looks_for_the_file_away_from_the_ui(cx: &mut gpui::TestAppC
         })
         .unwrap();
     assert!(!told_at_once, "the UI thread waited for the drive");
+    assert!(!view.read(settled), "a restart would lose the tab");
     view.run_until_parked();
+    assert!(view.read(settled));
     assert!(handle.update(&mut view, |w, _, _| told(w)).unwrap());
     std::fs::remove_dir_all(root).unwrap();
 }

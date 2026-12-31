@@ -2164,12 +2164,10 @@ pub(crate) fn cancel_restart(cx: &mut App) {
     }
 }
 
-fn workspace_settled(cx: &App) -> bool {
-    let workspace = cx.global::<Workspace>();
+pub(crate) fn workspace_settled(cx: &App) -> bool {
     cx.global::<Settings>().settled()
-        && !workspace.presenting
-        && workspace.queue.active == 0
-        && workspace.queue.items.is_empty()
+        && !cx.global::<Workspace>().presenting
+        && super::pending(cx) == 0
 }
 
 fn begin_install(cx: &mut App) {
