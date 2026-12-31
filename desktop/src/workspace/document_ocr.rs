@@ -369,10 +369,10 @@ impl SharedDocument {
                         edits.apply_ocr(&basis, &revision, candidate.path(), during, None, &|| {
                             stopped.cancelled()
                         });
-                    if applied.as_ref().is_err_and(|error| error.code != "cancelled")
-                        && let Some(pages) = candidate.pages
+                    if applied.is_ok()
+                        && let Some(pages) = &mut candidate.pages
                     {
-                        pages.keep();
+                        pages.0 = None;
                     }
                     applied
                 })
@@ -581,7 +581,7 @@ impl SharedDocument {
         }
     }
 
-    /// Throws the run away before its result is committed.
+    /// Ends the run before its result is committed. A later run goes on from its pages.
     pub fn cancel_ocr(&mut self, cx: &mut Context<Self>) {
         if self.ocr.active() {
             self.ocr.cancel();
@@ -616,14 +616,18 @@ impl SharedDocument {
         cx: &mut Context<Self>,
     ) {
         let content = |document: &Self| document.edits.as_ref().map_or(0, PilotEdit::content);
-        let before = content(self);
+        let revision =
+            |document: &Self| (document.edits.as_ref()).map_or(1, PilotEdit::file_revision);
+        let (before, read) = (content(self), revision(self));
         self.bytes_committed(adopted, cx);
+        let revision = revision(self);
+        let left = outline.stopped.iter().flat_map(|stopped| &stopped.left);
+        self.ocr.read(read, revision, left.copied().collect());
         let _ = run.commit.set(Committed {
             before,
             after: content(self),
         });
         if let Some(offer) = &mut self.scan.ocr_offer {
-            let revision = self.edits.as_ref().map_or(1, PilotEdit::file_revision);
             offer.cover(revision, outline.pages_with_text());
             // The errors name no page that a later run could be asked for: such a run covers none.
             // Pages where OCR found no text stay uncovered so the offer still stands for them;

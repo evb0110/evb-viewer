@@ -1,15 +1,17 @@
 //! A document's OCR: its chosen settings and its one run, which every view of the document shows
 //! and none of them owns (Electron's "The document's OCR run: views show it, none of them owns it").
 use super::{
-    chooser::{Pages, Settings},
+    chooser::{self, PageRange, Pages, Settings, custom_pages},
     models::{Models, State},
     registry,
     run::{Handle, Outline, Phase},
 };
-use crate::{jobs::eta::Estimate, pilot_edit::Commit, shell::catalog::Strings};
+use crate::{
+    history::pages::PageMap, jobs::eta::Estimate, pilot_edit::Commit, shell::catalog::Strings,
+};
 use gpui::{App, Global};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::{Arc, OnceLock, Weak},
 };
@@ -109,6 +111,8 @@ pub struct Session {
     /// What the dialog edits: the next run's settings, never the last one's.
     pub settings: Settings,
     pub origin: Origin,
+    /// The page choice by file revision since a run was stopped, so an Undo brings it back.
+    choices: BTreeMap<u64, (PageRange, String)>,
     pub sample: Option<[u32; 2]>,
     pub pending: Weak<std::sync::atomic::AtomicBool>,
     pub status: Status,
@@ -134,6 +138,44 @@ pub struct Session {
 impl Session {
     pub fn active(&self) -> bool {
         matches!(self.status, Status::Running(_) | Status::Applying)
+    }
+
+    /// A run made file revision `after` of `before`. The next one is to read `left`, or, when that
+    /// is empty, again what the reader chose.
+    pub fn read(&mut self, before: u64, after: u64, left: BTreeSet<u32>) {
+        let choice = (self.settings.page_range, self.settings.custom.clone());
+        if !left.is_empty() {
+            self.choices.entry(before).or_insert(choice);
+        } else if self.choices.get(&before) != Some(&choice) {
+            return;
+        }
+        self.choose(after, left);
+    }
+
+    /// `revision` is current now. Its pages went where `map` says.
+    pub fn moved(&mut self, revision: u64, map: Option<&PageMap>) {
+        if let Some(choice) = self.choices.get(&revision).cloned() {
+            (self.settings.page_range, self.settings.custom) = choice;
+        } else if let Some(map) = map
+            && !self.choices.is_empty()
+            && self.settings.page_range == PageRange::Custom
+            && let Some(pages) = custom_pages(&self.settings.custom, map.previous_count())
+        {
+            self.choose(revision, map.follow(&pages.numbers().collect()));
+        } else if !self.choices.is_empty() {
+            let choice = (self.settings.page_range, self.settings.custom.clone());
+            self.choices.insert(revision, choice);
+        }
+    }
+
+    fn choose(&mut self, revision: u64, left: BTreeSet<u32>) {
+        let own = self.choices.first_key_value();
+        let choice = match own.filter(|_| left.is_empty()) {
+            Some((_, own)) => own.clone(),
+            None => (PageRange::Custom, chooser::page_list(left)),
+        };
+        self.choices.insert(revision, choice.clone());
+        (self.settings.page_range, self.settings.custom) = choice;
     }
 
     /// Languages for a file that has none of its own yet: those of the last OCR in any file, else
@@ -244,7 +286,7 @@ impl Session {
         }
     }
 
-    /// Throws a run away before its result is committed; a committed result stays and says so.
+    /// Ends a run before its result is committed; a committed result stays and says so.
     pub fn cancel(&mut self) {
         if self.active()
             && let Some(run) = &self.run
@@ -684,6 +726,40 @@ fn an_unconfirmed_file_suggests_reloading_and_first_protects_edits() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_run_leaves_its_unread_pages_to_the_next_one() {
+        let mut session = Session::default();
+        let shows = |session: &Session, range, custom: &str| {
+            let now = (session.settings.page_range, &*session.settings.custom);
+            assert_eq!(now, (range, custom));
+        };
+        session.read(1, 2, BTreeSet::new());
+        shows(&session, PageRange::All, "");
+        // Pages 100 to 300 were asked for, and Stop came at 180.
+        (session.settings.page_range, session.settings.custom) =
+            (PageRange::Custom, "100-300".into());
+        session.read(2, 3, (181..=300).collect());
+        shows(&session, PageRange::Custom, "181-300");
+        session.moved(2, None);
+        shows(&session, PageRange::Custom, "100-300");
+        session.moved(3, None);
+        shows(&session, PageRange::Custom, "181-300");
+        // A page before them goes, and comes back.
+        session.moved(4, Some(&PageMap::delete(400, &[0]).unwrap()));
+        shows(&session, PageRange::Custom, "180-299");
+        session.moved(3, None);
+        // A second Stop, then the rest.
+        session.read(3, 5, [200, 250, 251].into());
+        shows(&session, PageRange::Custom, "200, 250-251");
+        // A Save makes a new revision of the same pages.
+        session.moved(6, None);
+        shows(&session, PageRange::Custom, "200, 250-251");
+        session.read(6, 7, BTreeSet::new());
+        shows(&session, PageRange::Custom, "100-300");
+        session.moved(5, None);
+        shows(&session, PageRange::Custom, "200, 250-251");
+    }
 
     #[test]
     fn ocr_outcome_distinguishes_app_and_temporary_disk_full_from_network_errors() {

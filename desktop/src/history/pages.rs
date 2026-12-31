@@ -5,6 +5,7 @@
 //!
 //! D28: Electron switches to compact ranges above 4,096 pages. One `u32` per page stays small even for
 //! the 21,601-page document it was written for, so the native map has one form.
+use std::collections::BTreeSet;
 
 /// Where one page of the result came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +207,15 @@ impl PageMap {
     /// Where each page of the result came from.
     pub fn slots(&self) -> &[Slot] {
         &self.pages
+    }
+
+    /// Where the one-based `pages` are now.
+    pub fn follow(&self, pages: &BTreeSet<u32>) -> BTreeSet<u32> {
+        (1..)
+            .zip(&self.pages)
+            .filter(|(_, slot)| matches!(slot, Slot::From(old) if pages.contains(&(old + 1))))
+            .map(|(page, _)| page)
+            .collect()
     }
 
     /// The zero-based page `page` became, or none when the operation removed it.

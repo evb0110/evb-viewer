@@ -96,6 +96,8 @@ pub struct Stopped {
     /// How many of the pages it had read got text.
     pub with_text: u32,
     pub total: u32,
+    /// The pages asked for that it had not read.
+    pub left: Vec<u32>,
 }
 
 impl Outline {
@@ -190,7 +192,18 @@ impl Outline {
 pub struct Candidate {
     pub output: jobs::Output,
     /// The recognized pages it was written from.
-    pub pages: Option<jobs::Output>,
+    pub pages: Option<Finished>,
+}
+
+/// The folder of finished pages, kept for the next run of the same job until the document has them.
+pub struct Finished(pub Option<jobs::Output>);
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        if let Some(pages) = self.0.take() {
+            pages.keep();
+        }
+    }
 }
 
 impl Candidate {
@@ -233,10 +246,10 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// Throws the run away.
+    /// Ends the run without a result. The finished pages stay for the next run of the same job.
     pub fn cancel(&self) {
         self.cancel.cancel();
-        self.recognition.stop();
+        self.recognition.interrupt(true);
         self.job.stop();
     }
 
@@ -564,6 +577,7 @@ fn recognize(
         Err(error) => return engine_failed("engine", error),
     };
     if handle.cancelled() {
+        pages.keep();
         return Finish::Cancelled;
     }
     let stopped = report.is_null();
@@ -587,22 +601,14 @@ fn recognize(
     if stopped && finished.is_empty() {
         return Finish::Cancelled;
     }
+    let pages = Finished(Some(pages));
     events(Event::Phase(Phase::Validating));
-    let read = finished.keys().copied().collect();
+    let read: BTreeSet<u32> = finished.keys().copied().collect();
     let written = write(supervisor, handle, *owner, settings, input, finished);
     let (output, report) = match written {
         Ok(result) => result,
-        Err(error) => {
-            // Only the reader's own cancel throws pages away. "Try again" goes on from them.
-            if handle.cancel.is_cancelled() {
-                return Finish::Cancelled;
-            }
-            pages.keep();
-            return match error {
-                None => Finish::Cancelled,
-                error => engine_failed("engine", error),
-            };
-        }
+        Err(None) => return Finish::Cancelled,
+        Err(error) => return engine_failed("engine", error),
     };
     let Some(output) = output else {
         // The pages read until the stop had no text.
@@ -617,11 +623,14 @@ fn recognize(
         outline.diagnostics.extend(added.diagnostics);
         outline.omitted += added.omitted;
         outline.no_text_count = added.no_text_count;
-        outline.read = Some(read);
         outline.stopped = Some(Stopped {
             with_text: report["recognizedPages"].as_u64().unwrap_or(0) as u32,
             total: requested,
+            left: (request.pages.numbers())
+                .filter(|page| !read.contains(page))
+                .collect(),
         });
+        outline.read = Some(read.into_iter().collect());
     }
     drill::delay_at("ocr-validation");
     match validate(input, &output.path, &report, handle) {
@@ -674,7 +683,8 @@ pub fn follow(
 ) -> Result<Outline, Option<Box<Finish>>> {
     let input = pinned(&request.basis, handle)?;
     let outline = outline.clone();
-    let folder = candidate.pages.as_ref().ok_or(None)?;
+    let folder = candidate.pages.as_ref().and_then(|pages| pages.0.as_ref());
+    let folder = folder.ok_or(None)?;
     let mut read = finished_pages(&folder.path)
         .map_err(|error| Box::new(engine_failed("engine", Some(error.into()))))?;
     let mut finished = BTreeMap::new();
@@ -735,6 +745,10 @@ pub fn follow(
         no_text_count: count("noTextPages"),
         stopped: outline.stopped.map(|stopped| Stopped {
             with_text: count("recognizedPages"),
+            left: (stopped.left.iter())
+                .filter_map(|page| now.get(page).copied())
+                .chain(changed.iter().copied())
+                .collect(),
             ..stopped
         }),
         read: Some(read),
