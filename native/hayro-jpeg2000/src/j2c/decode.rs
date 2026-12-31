@@ -431,45 +431,46 @@ fn decode_sub_band_bitplanes(
     let precincts_range = sub_band.precincts.clone();
     let half_step = 0.5_f32 * dequantization_step;
 
+    // build_precincts appends the blocks of a band consecutively in stream order.
+    let precincts = &storage.precincts[precincts_range];
+    let blocks = match (precincts.first(), precincts.last()) {
+        (Some(first), Some(last)) => {
+            &storage.code_blocks[first.code_blocks.start..last.code_blocks.end]
+        }
+        _ => &[],
+    };
+    let coefficients = &mut storage.coefficients[sub_band_coeffs];
     let mut sub_band_prezeroed = !storage.coefficients_dirty;
     if !sub_band_prezeroed && sb_area > 0 {
-        let mut covered_area = 0_usize;
-        for precinct_idx in precincts_range.clone() {
-            for cb_idx in storage.precincts[precinct_idx].code_blocks.clone() {
-                let rect = storage.code_blocks[cb_idx].rect;
-                covered_area += rect.width() as usize * rect.height() as usize;
-            }
-        }
-        if covered_area < sb_area {
-            storage.coefficients[sub_band_coeffs.clone()].fill(0.0);
+        let covered: u64 = blocks.iter().map(|block| block.rect.area()).sum();
+        if covered < sb_area as u64 {
+            coefficients.fill(0.0);
             sub_band_prezeroed = true;
         }
     }
+    if !storage.coefficients_dirty {
+        storage.coefficients_dirty = blocks.iter().any(|block| block.number_of_coding_passes != 0);
+    }
 
-    for precinct_idx in precincts_range {
-        let code_blocks_range = storage.precincts[precinct_idx].code_blocks.clone();
-        for cb_idx in code_blocks_range {
-            let code_block = &storage.code_blocks[cb_idx];
+    let decode_rows = |tile_ctx: &mut TileDecodeContext,
+                       blocks: &[CodeBlock],
+                       base_store: &mut [f32],
+                       top: u32|
+     -> Result<()> {
+        for code_block in blocks {
+            cancel.check()?;
             let cb_rect = code_block.rect;
             let x_offset = (cb_rect.x0 - sb_rect.x0) as usize;
-            let y_offset = (cb_rect.y0 - sb_rect.y0) as usize;
+            let y_offset = (cb_rect.y0 - top) as usize;
             let cb_w = cb_rect.width() as usize;
             let cb_h = cb_rect.height() as usize;
 
             if code_block.number_of_coding_passes == 0 {
                 if !sub_band_prezeroed {
-                    zero_code_block_rect(
-                        &mut storage.coefficients[sub_band_coeffs.clone()],
-                        sb_width,
-                        x_offset,
-                        y_offset,
-                        cb_w,
-                        cb_h,
-                    );
+                    zero_code_block_rect(base_store, sb_width, x_offset, y_offset, cb_w, cb_h);
                 }
                 continue;
             }
-            cancel.check()?;
 
             let decode_result = bitplane::decode(
                 code_block,
@@ -479,11 +480,10 @@ fn decode_sub_band_bitplanes(
                 irreversible,
                 component_info.roi_shift,
                 tile_ctx,
-                storage,
+                &storage.layers[code_block.layers.clone()],
+                &storage.segments,
                 header.strict,
             )?;
-
-            let base_store = &mut storage.coefficients[sub_band_coeffs.clone()];
 
             match decode_result {
                 BitPlaneDecodeResult::Skipped => {
@@ -492,7 +492,6 @@ fn decode_sub_band_bitplanes(
                     }
                 }
                 BitPlaneDecodeResult::Fast => {
-                    storage.coefficients_dirty = true;
                     let cb_w = tile_ctx.bit_plane_decode_context.width as usize;
                     let cb_h = tile_ctx.bit_plane_decode_context.height as usize;
                     let stripe_coeffs = &tile_ctx.bit_plane_decode_context.stripe_coeffs;
@@ -533,7 +532,6 @@ fn decode_sub_band_bitplanes(
                     }
                 }
                 BitPlaneDecodeResult::Slow => {
-                    storage.coefficients_dirty = true;
                     let mut base_idx = y_offset * sb_width + x_offset;
 
                     for (coefficients, coefficient_states) in
@@ -557,9 +555,44 @@ fn decode_sub_band_bitplanes(
                 }
             }
         }
+        Ok(())
+    };
+
+    #[cfg(all(feature = "std", not(target_family = "wasm")))]
+    if sb_area >= 65_536 && scan_primitives::parallel::current_num_threads() > 1 {
+        use scan_primitives::parallel::prelude::*;
+
+        // Within one precinct each block row spans the band. With several,
+        // split only between whole rows of precincts so errors stay ordered.
+        let mut groups = Vec::new();
+        let mut rest = &mut *coefficients;
+        let mut start = 0;
+        let mut top = sb_rect.y0;
+        for (i, block) in blocks.iter().enumerate() {
+            if block.rect.x0 == sb_rect.x0
+                && block.rect.y0 > top
+                && (precincts.len() == 1 || block.y_idx == 0)
+            {
+                cancel.check()?;
+                let rows = (block.rect.y0 - top) as usize;
+                let (part, tail) = rest.split_at_mut(rows * sb_width);
+                groups.push((&blocks[start..i], part, top));
+                rest = tail;
+                start = i;
+                top = block.rect.y0;
+            }
+        }
+        groups.push((&blocks[start..], rest, top));
+        return groups
+            .into_par_iter()
+            .map_init(TileDecodeContext::default, |ctx, (blocks, part, top)| {
+                decode_rows(ctx, blocks, part, top)
+            })
+            .find_first(Result::is_err)
+            .unwrap_or(Ok(()));
     }
 
-    Ok(())
+    decode_rows(tile_ctx, blocks, coefficients, sb_rect.y0)
 }
 
 #[inline]
