@@ -4579,3 +4579,78 @@ fn restore_stashed_draft_waits_while_ime_is_composing_and_keeps_draft_intact(
         );
     });
 }
+
+#[gpui::test]
+fn idle_stop_and_disabled_speed_stay_in_place(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::{models::Model, runtime::Catalog};
+
+    let (_tmp, owner, key, _host, visual) = setup_send_harness(cx, "stable-stop-speed");
+    visual.simulate_resize(gpui::size(gpui::px(960.), gpui::px(600.)));
+
+    visual.update(|window, cx| {
+        let mut codex = Instance::slot(Driver::Codex, "codex");
+        codex.enabled = true;
+        let model = Model {
+            id: "plain-model".into(),
+            label: "Plain Model".into(),
+            is_default: true,
+            ..Model::default()
+        };
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.profile = None;
+        assistant.instances = Some(vec![codex]);
+        assistant.selected = Some("codex".into());
+        assistant
+            .catalogs
+            .insert("codex".into(), Catalog::Ready(vec![model]));
+        assistant.panels.get_mut(&owner).unwrap().instance = Some("codex".into());
+        window.draw(cx).clear(cx);
+    });
+
+    let stop_idle = visual
+        .debug_bounds("assistant-stop")
+        .expect("Stop must keep its slot when idle");
+    let paste_idle = visual
+        .debug_bounds("icon-button:assistant-paste-image")
+        .expect("Paste Image button");
+    let picker_idle = visual
+        .debug_bounds("assistant-model-picker-trigger")
+        .expect("model picker trigger");
+    visual.simulate_click(stop_idle.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+
+    // Starting a turn must not shift Stop, Paste Image, or the model picker trigger.
+    visual.update(|window, cx| {
+        let chats = cx.global_mut::<Assistant>().chats.as_mut().unwrap();
+        let c = chats.open_for_test(&key, Driver::Codex);
+        c.status = Status::Streaming;
+        window.draw(cx).clear(cx);
+    });
+    assert_eq!(visual.debug_bounds("assistant-stop"), Some(stop_idle));
+    assert_eq!(
+        visual.debug_bounds("icon-button:assistant-paste-image"),
+        Some(paste_idle)
+    );
+    assert_eq!(
+        visual.debug_bounds("assistant-model-picker-trigger"),
+        Some(picker_idle)
+    );
+
+    // Opening the model picker for a model without Fast keeps Standard/Fast visible and disabled.
+    visual.simulate_click(picker_idle.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    let speed = visual
+        .debug_bounds("assistant-picker-speed")
+        .expect("Standard/Fast control must stay in place when Fast is unavailable");
+    let fast_half = gpui::point(speed.right() - gpui::px(8.), speed.center().y);
+    visual.simulate_click(fast_half, gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        let choice = crate::assistant::runtime::choice_for(&owner, "codex", cx);
+        assert!(
+            !choice.fast,
+            "clicking disabled Fast must not enable fast mode"
+        );
+    });
+}

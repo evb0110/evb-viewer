@@ -938,6 +938,7 @@ pub struct ChoiceRow {
     id: ElementId,
     label: SharedString,
     selected: bool,
+    disabled: bool,
     keyboard_focus: bool,
     press: Press,
 }
@@ -953,9 +954,15 @@ impl ChoiceRow {
             id: id.into(),
             label: label.into(),
             selected,
+            disabled: false,
             keyboard_focus: false,
             press: Box::new(press),
         }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 
     /// Mark the standalone row under the caller's keyboard cursor. The caller keeps focus.
@@ -1084,7 +1091,8 @@ impl RenderOnce for RadioGroup {
         let is_horizontal = self.orientation == RadioOrientation::Horizontal;
         let keyboard_ring = window.last_input_was_keyboard();
         let items = self.options.into_iter().enumerate().map(|(index, option)| {
-            let active = !disabled && self.active == Some(index);
+            let row_disabled = disabled || option.disabled;
+            let active = !row_disabled && self.active == Some(index);
             let label = option.label.clone();
             let circle = h_flex()
                 .debug_selector(|| format!("{}-indicator", option.id))
@@ -1115,7 +1123,7 @@ impl RenderOnce for RadioGroup {
                             .spread_radius(pad(tokens::FOCUS_RING_WIDTH)),
                     ])
                 });
-            let row = if disabled {
+            let row = if row_disabled {
                 h_flex()
                     .debug_selector(|| option.id.to_string())
                     .id(option.id)

@@ -373,7 +373,7 @@ impl Viewer {
                     .into(),
                 );
             }
-            if editable && !read_only && colored {
+            if colored {
                 let swatches = ANNOTATION_COLOR_SWATCHES
                     .iter()
                     .map(|&hex| {
@@ -389,6 +389,7 @@ impl Viewer {
                             Some(hex),
                         )
                         .selected(current.as_deref() == Some(hex))
+                        .disabled(!editable || read_only)
                     })
                     .collect();
                 entries.push(ui::MenuEntry::ColorSwatches {
@@ -403,20 +404,20 @@ impl Viewer {
                         .to_owned()
                         .into(),
                 ));
-            } else if editable {
-                entries.push(
-                    ui::MenuItem::new(
-                        Choice::Canvas(CanvasChoice::DeleteAnnotation { ids, generation }),
-                        if several {
-                            strings.count("contextMenu.deleteAnnotations", count)
-                        } else {
-                            strings.text(annotation_delete_key(&entity)).to_owned()
-                        },
-                    )
-                    .danger()
-                    .into(),
-                );
             }
+            entries.push(
+                ui::MenuItem::new(
+                    Choice::Canvas(CanvasChoice::DeleteAnnotation { ids, generation }),
+                    if several {
+                        strings.count("contextMenu.deleteAnnotations", count)
+                    } else {
+                        strings.text(annotation_delete_key(&entity)).to_owned()
+                    },
+                )
+                .danger()
+                .disabled(!editable || read_only)
+                .into(),
+            );
         }
 
         // 3. Text selection & markup section (`PdfAnnotationContextMenu.vue`).
@@ -831,17 +832,22 @@ impl Viewer {
         );
     }
 
-    /// The rows of the menu of the bookmark at `path`, or `None` when it cannot be edited.
+    /// The rows of the menu of the bookmark at `path`, or `None` on DjVu.
     pub(super) fn bookmark_menu_entries(
         &mut self,
         path: &[usize],
         cx: &gpui::App,
     ) -> Option<Vec<ui::MenuEntry<Choice>>> {
-        let state = self.bookmark_menu_state(path)?;
-        let (bold, italic, color) = (state.bold, state.italic, state.color);
-        if !state.editable {
+        if self
+            .document
+            .as_ref()
+            .is_some_and(|doc| matches!(doc.source, Source::Djvu(_)))
+        {
             return None;
         }
+        let state = self.bookmark_menu_state(path)?;
+        let (bold, italic, color) = (state.bold, state.italic, state.color);
+        let locked = !state.editable;
         let target = self.bookmark_identity(path)?;
         let item_choice = |choice| Choice::Bookmark(target.clone(), choice);
         let strings = cx.global::<Settings>().active.strings.clone();
@@ -859,7 +865,8 @@ impl Viewer {
                 } else {
                     ui::MenuStyleFlagState::Off
                 },
-            ),
+            )
+            .disabled(locked),
             ui::MenuStyleToggle::new(
                 item_choice(BookmarkChoice::ToggleItalic),
                 strings.text(if italic {
@@ -873,7 +880,8 @@ impl Viewer {
                 } else {
                     ui::MenuStyleFlagState::Off
                 },
-            ),
+            )
+            .disabled(locked),
         ];
         let swatches: Vec<ui::MenuColorSwatch<Choice>> = std::iter::once(
             ui::MenuColorSwatch::new(
@@ -881,7 +889,8 @@ impl Viewer {
                 strings.text("bookmarks.defaultColor"),
                 None,
             )
-            .selected(color.is_none() && !state.color_mixed),
+            .selected(color.is_none() && !state.color_mixed)
+            .disabled(locked),
         )
         .chain(BOOKMARK_COLOR_PRESETS.iter().map(|&preset| {
             let name = color_name(preset).map_or(preset, |key| strings.text(key));
@@ -897,6 +906,7 @@ impl Viewer {
                         .as_deref()
                         .is_some_and(|c| c.eq_ignore_ascii_case(preset)),
             )
+            .disabled(locked)
         }))
         .collect();
 
@@ -916,51 +926,54 @@ impl Viewer {
                 strings.text("bookmarks.rename"),
             )
             .shortcut("F2")
+            .disabled(locked)
             .into(),
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::MoveUp),
                 strings.text("bookmarks.moveUp"),
             )
             .shortcut(alt_key("↑"))
-            .disabled(!state.can_move_up)
+            .disabled(locked || !state.can_move_up)
             .into(),
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::MoveDown),
                 strings.text("bookmarks.moveDown"),
             )
             .shortcut(alt_key("↓"))
-            .disabled(!state.can_move_down)
+            .disabled(locked || !state.can_move_down)
             .into(),
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::Indent),
                 strings.text("bookmarks.nest"),
             )
             .shortcut(alt_key("→"))
-            .disabled(!state.can_indent)
+            .disabled(locked || !state.can_indent)
             .into(),
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::Outdent),
                 strings.text("bookmarks.moveOut"),
             )
             .shortcut(alt_key("←"))
-            .disabled(!state.can_outdent)
+            .disabled(locked || !state.can_outdent)
             .into(),
             ui::MenuEntry::Separator,
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::AddSiblingAbove),
                 strings.text("bookmarks.addSiblingAbove"),
             )
+            .disabled(locked)
             .into(),
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::AddSiblingBelow),
                 strings.text("bookmarks.addSiblingBelow"),
             )
+            .disabled(locked)
             .into(),
             ui::MenuItem::new(
                 item_choice(BookmarkChoice::AddChild),
                 strings.text("bookmarks.addChild"),
             )
-            .disabled(!state.can_add_child)
+            .disabled(locked || !state.can_add_child)
             .into(),
             ui::MenuEntry::Separator,
             ui::MenuEntry::BookmarkStyle {
@@ -979,6 +992,7 @@ impl Viewer {
             )
             .shortcut(delete_hint)
             .danger()
+            .disabled(locked)
             .into(),
         ];
 
@@ -1677,6 +1691,123 @@ mod tests {
                 "context-menu recolour must not overwrite the shared shape colour"
             );
             assert!(viewer.menu_open(cx));
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn locked_annotation_and_bookmark_menus_keep_items_disabled(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("locked-menus-grey", cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.document.as_ref().expect("document").pages[0];
+                let draft = crate::pilot_edit::NoteDraft::sticky(0, page, [120., 620.], "#f59e0b");
+                viewer.open_draft(draft, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let click_at = cx.debug_bounds("note-draft-pin").expect("pin").center();
+        cx.simulate_input("note");
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.commit_note(window, cx)));
+        cx.run_until_parked();
+
+        // Replace the committed note with an identical readOnly copy and add a bookmark.
+        view.update(cx, |viewer, cx| {
+            let mut edits = viewer
+                .document
+                .as_ref()
+                .and_then(|d| d.edits.as_ref())
+                .expect("edits")
+                .clone();
+            let note = edits.live().next().expect("committed note").clone();
+            let mut fields = note.fields.clone();
+            fields.insert("readOnly".into(), serde_json::Value::Bool(true));
+            edits.remove(&note.identity.id).unwrap();
+            edits
+                .create(
+                    Kind::Note,
+                    note.page_index,
+                    serde_json::Value::Object(fields),
+                )
+                .unwrap();
+            edits.import_metadata(crate::history::metadata::Metadata {
+                bookmarks: Some(vec![serde_json::json!({
+                    "title": "Chapter 1",
+                    "pageIndex": 0,
+                    "items": []
+                })]),
+                ..Default::default()
+            });
+            viewer.commit_edits(edits, cx);
+        });
+        cx.run_until_parked();
+
+        // Read-only annotation keeps its colour swatches and Delete item, both disabled.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.canvas_context_menu(click_at, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("menu-swatch-0").is_some(),
+            "read-only annotation must keep colour swatches visible"
+        );
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            let enabled = viewer.controls.choices(cx);
+            assert!(
+                !enabled.contains(&"set-annotation-color"),
+                "read-only colour swatches must be disabled: {enabled:?}"
+            );
+            assert!(
+                !enabled.contains(&"delete-annotation"),
+                "read-only Delete item must be disabled: {enabled:?}"
+            );
+            let delete_label = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("contextMenu.deleteStickyNote")
+                .to_owned();
+            let has_delete = crate::ui::a11y_nodes(window)
+                .values()
+                .any(|node| node["aria"]["label"] == delete_label);
+            assert!(
+                has_delete,
+                "read-only annotation menu must still show Delete item ({delete_label})"
+            );
+        });
+
+        // Locked PDF bookmark still opens its menu with all items disabled.
+        view.update(cx, |viewer, cx| {
+            if let Some(edits) = viewer.document.as_mut().and_then(|d| d.edits.as_mut()) {
+                edits.set_paging(true);
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
+                let entries = viewer
+                    .bookmark_menu_entries(&[0], cx)
+                    .expect("locked PDF bookmark must still return menu entries");
+                assert!(entries.iter().all(|entry| match entry {
+                    ui::MenuEntry::Item(item) => item.disabled,
+                    ui::MenuEntry::BookmarkStyle {
+                        toggles, swatches, ..
+                    } => {
+                        toggles.iter().all(|t| t.disabled) && swatches.iter().all(|s| s.disabled)
+                    }
+                    ui::MenuEntry::Separator | ui::MenuEntry::Label(_) => true,
+                    _ => true,
+                }));
+            });
         });
         let _ = fs::remove_dir_all(dir);
     }

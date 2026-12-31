@@ -67,32 +67,28 @@ pub struct Context {
     pub others: Vec<(WorkspaceHandle, String)>,
 }
 
-/// The menu's commands with their labels (`TabBar.vue` `menuSections`).
-pub fn commands(context: &Context, strings: &Strings) -> Vec<(TabCommand, String)> {
+/// The menu's commands with their labels and disabled states (`TabBar.vue` `menuSections`).
+pub fn commands(context: &Context, strings: &Strings) -> Vec<(TabCommand, String, bool)> {
     use TabCommand::*;
-    let can_close = !context.moving;
-    let mut commands = vec![NewTab, ReopenClosedTab];
-    if can_close {
-        commands.push(Close);
-    }
-    if can_close && context.pane_tabs > 1 {
-        commands.push(CloseOthers);
-    }
-    if can_close && context.index + 1 < context.pane_tabs {
-        commands.push(CloseToRight);
-    }
-    if !context.moving && context.can_split {
-        commands.extend([SplitRight, SplitDown]);
-    }
+    let mut commands = vec![
+        (NewTab, false),
+        (ReopenClosedTab, false),
+        (Close, context.moving),
+        (CloseOthers, context.moving || context.pane_tabs <= 1),
+        (
+            CloseToRight,
+            context.moving || context.index + 1 >= context.pane_tabs,
+        ),
+        (SplitRight, context.moving || !context.can_split),
+        (SplitDown, context.moving || !context.can_split),
+    ];
     if context.has_file {
-        commands.extend([RevealInFolder, CopyPath]);
+        commands.extend([(RevealInFolder, false), (CopyPath, false)]);
     }
-    if !context.moving && context.window_tabs > 1 {
-        commands.push(MoveToNewWindow);
-    }
+    commands.push((MoveToNewWindow, context.moving || context.window_tabs <= 1));
     let mut labelled: Vec<_> = commands
         .into_iter()
-        .map(|command| {
+        .map(|(command, disabled)| {
             let key = match command {
                 NewTab => "tabs.newTab",
                 ReopenClosedTab => "tabs.reopenClosedTab",
@@ -106,18 +102,17 @@ pub fn commands(context: &Context, strings: &Strings) -> Vec<(TabCommand, String
                 MoveToNewWindow => "menu.moveTabToNewWindow",
                 MoveToWindow(_) => unreachable!("labelled below"),
             };
-            (command, strings.text(key).to_owned())
+            (command, strings.text(key).to_owned(), disabled)
         })
         .collect();
-    if !context.moving {
-        let move_to = strings.text("menu.moveTabToWindow");
-        labelled.extend(context.others.iter().map(|(handle, title)| {
-            (
-                MoveToWindow(*handle),
-                format!("{move_to}: \u{2068}{title}\u{2069}"),
-            )
-        }));
-    }
+    let move_to = strings.text("menu.moveTabToWindow");
+    labelled.extend(context.others.iter().map(|(handle, title)| {
+        (
+            MoveToWindow(*handle),
+            format!("{move_to}: \u{2068}{title}\u{2069}"),
+            context.moving,
+        )
+    }));
     labelled
 }
 
@@ -125,16 +120,16 @@ pub fn commands(context: &Context, strings: &Strings) -> Vec<(TabCommand, String
 mod tests {
     use super::{TabCommand::*, *};
 
-    fn kinds(context: &Context) -> Vec<TabCommand> {
+    fn items(context: &Context) -> Vec<(TabCommand, bool)> {
         commands(context, &Strings::default())
             .into_iter()
-            .map(|(command, _)| command)
+            .map(|(command, _, disabled)| (command, disabled))
             .collect()
     }
 
     #[test]
     fn the_menu_offers_stables_commands_where_they_apply() {
-        // The only tab of a window, with no file: a new tab, closing it and splitting.
+        // The only tab of a window, with no file: unavailable tab/window actions stay grey.
         let alone = Context {
             pane_tabs: 1,
             window_tabs: 1,
@@ -142,8 +137,17 @@ mod tests {
             ..Context::default()
         };
         assert_eq!(
-            kinds(&alone),
-            [NewTab, ReopenClosedTab, Close, SplitRight, SplitDown]
+            items(&alone),
+            [
+                (NewTab, false),
+                (ReopenClosedTab, false),
+                (Close, false),
+                (CloseOthers, true),
+                (CloseToRight, true),
+                (SplitRight, false),
+                (SplitDown, false),
+                (MoveToNewWindow, true),
+            ]
         );
         // The middle of three tabs of a saved PDF.
         let middle = Context {
@@ -155,18 +159,18 @@ mod tests {
             ..Context::default()
         };
         assert_eq!(
-            kinds(&middle),
+            items(&middle),
             [
-                NewTab,
-                ReopenClosedTab,
-                Close,
-                CloseOthers,
-                CloseToRight,
-                SplitRight,
-                SplitDown,
-                RevealInFolder,
-                CopyPath,
-                MoveToNewWindow
+                (NewTab, false),
+                (ReopenClosedTab, false),
+                (Close, false),
+                (CloseOthers, false),
+                (CloseToRight, false),
+                (SplitRight, false),
+                (SplitDown, false),
+                (RevealInFolder, false),
+                (CopyPath, false),
+                (MoveToNewWindow, false),
             ]
         );
         // The last tab cannot close tabs to its right; a full layout cannot split.
@@ -176,25 +180,39 @@ mod tests {
             ..middle.clone()
         };
         assert_eq!(
-            kinds(&last),
+            items(&last),
             [
-                NewTab,
-                ReopenClosedTab,
-                Close,
-                CloseOthers,
-                RevealInFolder,
-                CopyPath,
-                MoveToNewWindow
+                (NewTab, false),
+                (ReopenClosedTab, false),
+                (Close, false),
+                (CloseOthers, false),
+                (CloseToRight, true),
+                (SplitRight, true),
+                (SplitDown, true),
+                (RevealInFolder, false),
+                (CopyPath, false),
+                (MoveToNewWindow, false),
             ]
         );
-        // While a tab moves between windows, tab-closing and splitting are unavailable.
+        // While a tab moves between windows, tab-closing, splitting and moving stay grey.
         let moving = Context {
             moving: true,
             ..middle
         };
         assert_eq!(
-            kinds(&moving),
-            [NewTab, ReopenClosedTab, RevealInFolder, CopyPath]
+            items(&moving),
+            [
+                (NewTab, false),
+                (ReopenClosedTab, false),
+                (Close, true),
+                (CloseOthers, true),
+                (CloseToRight, true),
+                (SplitRight, true),
+                (SplitDown, true),
+                (RevealInFolder, false),
+                (CopyPath, false),
+                (MoveToNewWindow, true),
+            ]
         );
     }
 }

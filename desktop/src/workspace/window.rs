@@ -1685,11 +1685,12 @@ impl WorkspaceWindow {
         let (commands, rows): (Vec<_>, Vec<_>) =
             tab_menu::commands(&context, &settings.active.strings)
                 .into_iter()
-                .map(|(command, label)| {
+                .map(|(command, label, disabled)| {
                     let row = ChoiceRow {
                         label,
-                        disabled: command == TabCommand::ReopenClosedTab
-                            && !session::has_closed_tabs(cx),
+                        disabled: disabled
+                            || (command == TabCommand::ReopenClosedTab
+                                && !session::has_closed_tabs(cx)),
                         icon: command.icon(),
                         section: command.section(),
                     };
