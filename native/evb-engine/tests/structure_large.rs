@@ -1,9 +1,6 @@
 use evb_engine::{run, Control};
 use evb_native_support::{job::Host, NativeError, NativeErrorCode};
-use evb_pdf_page_ops::{
-    optimization::{optimize, OptimizeOptions, OptimizePreset},
-    structure::{execute_sources, Operation},
-};
+use evb_pdf_page_ops::structure::{execute_sources, Operation};
 use serde_json::{json, Value};
 use std::{
     fs::{self, File, OpenOptions},
@@ -291,7 +288,7 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
         guarded.bytes_read.load(Ordering::Relaxed)
     );
 
-    // 2. Prove remaining eager structure ops and rasterizing lossy optimize reject oversize BEFORE reading any bytes,
+    // 2. Prove remaining eager structure ops reject oversize BEFORE reading any bytes,
     //    and file-backed streaming ops reject oversize single streams without touching the sparse hole.
     let zero_read_host = GuardedSparseHost {
         path: pdf_path.clone(),
@@ -325,17 +322,6 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
             .unwrap_or_else(|| panic!("{op:?}: expected NativeError, got {err}"));
         assert_eq!(native.code, NativeErrorCode::TooLarge, "{op:?}");
     }
-    let opt_options = OptimizeOptions {
-        preset: OptimizePreset::BalancedScanned,
-        settings: None,
-        remove_pdfa: None,
-        comparison_bytes: None,
-    };
-    let opt_err = optimize(&zero_read_host, &opt_options).unwrap_err();
-    let opt_native = opt_err
-        .downcast_ref::<NativeError>()
-        .expect("optimize must return NativeError::TooLarge");
-    assert_eq!(opt_native.code, NativeErrorCode::TooLarge);
 
     // 3. Full job-level protocol checks via evb_engine::run.
     let scratch = dir.path().join("scratch");
@@ -407,7 +393,7 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
         );
     }
 
-    // 5b. Job-level optimize on an oversize (> 512 MiB) sparse PDF also raises typed 'too-large'.
+    // 5b. Optimize refuses a single stream above 512 MiB with typed 'too-large' and leaves no output.
     let oversize_opt_path = dir.path().join("oversize-optimize.pdf");
     write_sparse_single_stream_pdf(&oversize_opt_path, 513 * 1024 * 1024, false);
     let opt_scratch = dir.path().join("scratch-optimize");
@@ -418,6 +404,9 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
     );
     assert_eq!(opt_ev["type"], "error", "optimize oversize: {opt_ev}");
     assert_eq!(opt_ev["code"], "too-large", "optimize oversize: {opt_ev}");
+    for scratch in fs::read_dir(&opt_scratch).unwrap() {
+        assert!(!scratch.unwrap().path().join("output").exists());
+    }
 
     // 6. Corrupt-xref 2.1 GiB PDF fails check/page-count cleanly and raises too-large on conformance-repair.
     let corrupt_path = dir.path().join("corrupt-2.1gib.pdf");
@@ -755,7 +744,7 @@ fn file_backed_structural_optimize_over_512mib_matches_inspection() {
         "expected > 512 MiB, got {total_bytes}"
     );
 
-    // 1. Inspection recommends lossless (never lossy BalancedScanned) for > 512 MiB multi-stream PDFs.
+    // 1. Inspection recommends by content, as for smaller files.
     let inspect_ev = run_job(
         &[&pdf_path],
         &dir.path().join("scratch-inspect"),
@@ -767,7 +756,7 @@ fn file_backed_structural_optimize_over_512mib_matches_inspection() {
     assert_eq!(inspect_ev["type"], "result", "inspect: {inspect_ev}");
     let inspect_data = &inspect_ev["result"]["report"]["data"];
     assert_eq!(inspect_data["pageCount"], 129);
-    assert_eq!(inspect_data["recommendedPreset"], "lossless");
+    assert_eq!(inspect_data["recommendedPreset"], "balancedScanned");
 
     // 2. Structural-only optimize succeeds over 512 MiB and shrinks strictly while preserving pages and pixels.
     let structural_scratch = dir.path().join("scratch-structural");
@@ -840,22 +829,31 @@ fn file_backed_structural_optimize_over_512mib_matches_inspection() {
         );
     }
 
-    // 3. The inspection-recommended Lossless preset also succeeds on the same > 512 MiB book.
-    let lossless_scratch = dir.path().join("scratch-lossless");
-    let lossless_ev = run_job(
-        &[&pdf_path],
-        &lossless_scratch,
-        json!({
-            "kind": "optimize",
-            "options": { "preset": "lossless" }
-        }),
-    );
-    assert_eq!(
-        lossless_ev["type"], "result",
-        "lossless preset: {lossless_ev}"
-    );
-    assert_eq!(lossless_ev["result"]["report"]["outcome"], "ready");
-    assert_eq!(lossless_ev["result"]["report"]["pageCount"], 129);
+    // 3. The presets that redraw whole pages and the lossless one succeed on the same > 512 MiB book.
+    for (preset, replaced) in [
+        ("balancedScanned", 129),
+        ("blackAndWhite", 129),
+        ("lossless", 0),
+    ] {
+        let scratch = dir.path().join(format!("scratch-{preset}"));
+        let ev = run_job(
+            &[&pdf_path],
+            &scratch,
+            json!({ "kind": "optimize", "options": { "preset": preset } }),
+        );
+        assert_eq!(ev["type"], "result", "{preset}: {ev}");
+        let report = &ev["result"]["report"];
+        assert_eq!(report["outcome"], "ready", "{preset}: {ev}");
+        assert_eq!(report["pageCount"], 129, "{preset}: {ev}");
+        assert_eq!(
+            report["diagnostics"]["replacedPages"], replaced,
+            "{preset}: {ev}"
+        );
+        let output = scratch.join(ev["result"]["output"].as_str().unwrap());
+        for tail in ["opt-raster-tail", "opt-pass0-tail"] {
+            assert!(!output.with_file_name(tail).exists(), "{preset}: {tail}");
+        }
+    }
 
     // 4. Inspection omits recommendedPreset when a single stream exceeds 512 MiB and cannot be optimized.
     let single_stream_path = dir.path().join("oversize-single-stream.pdf");

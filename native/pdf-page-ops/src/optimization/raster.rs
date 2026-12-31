@@ -12,6 +12,9 @@ use evb_pdf_tile::{ImageBudget, SinglePageSlice, TileBackground, MAX_PDF_BYTES};
 
 const MAX_PIXELS: u64 = 80_000_000;
 const MAX_DIMENSION: u32 = 40_000;
+/// The replaced pages as revisions that follow the source. Only one piece is in memory.
+pub(super) const TAIL: &str = "opt-raster-tail";
+const TAIL_PIECE_BYTES: u64 = if cfg!(test) { 1 } else { 64 << 20 };
 
 struct RenderPlan {
     w: u32,
@@ -146,17 +149,17 @@ fn encode(image: &[u8], size: PdfPageSize, settings: &Settings, workers: usize) 
 
 pub(super) fn replace(
     host: &impl Host,
-    input: &[u8],
+    source: &impl ByteSource,
+    len: u64,
     settings: &Settings,
     count: u32,
-) -> Result<(Vec<u8>, Vec<u32>)> {
+) -> Result<(u64, Vec<u32>)> {
     use evb_native_support::batch::{
         decoded_batch_budget, run_ordered_batch, BatchOutput, BatchStep,
     };
     use std::cell::Cell;
 
-    let len = input.len() as u64;
-    let mut pdf = SourcePdf::open_append_base(input, len)?;
+    let mut pdf = SourcePdf::open_append_base(RangeCacheSource::new(source), len)?;
     let mut base = pdf.take_append_base()?;
     let resolver = PageTreeResolver::new(&base.previous_document)?;
     let structural = Some(&pdf as StructuralSource);
@@ -177,7 +180,7 @@ pub(super) fn replace(
         Cached {
             number: u32,
             name: String,
-            has_image: bool,
+            bytes: u64,
         },
         Empty {
             number: u32,
@@ -192,11 +195,11 @@ pub(super) fn replace(
         |number| {
             host.progress(completed_progress.get(), total)?;
             let name = format!("page-{number}.pdf");
-            if let Some(bytes) = host.scratch(&name)? {
+            if let Some(bytes) = host.scratch_len(&name)? {
                 return Ok(BatchStep::Ready(RasterReady::Cached {
                     number,
                     name,
-                    has_image: !bytes.is_empty(),
+                    bytes,
                 }));
             }
             let id = resolver.page_id(&base.previous_document, number)?;
@@ -213,7 +216,7 @@ pub(super) fn replace(
                 if let Some(plan) = plan_render(geometry, dpi) {
                     let viewer = match &mut session {
                         Some(viewer) => viewer,
-                        None => session.insert(ViewerSourceSession::request(input, len)?),
+                        None => session.insert(ViewerSourceSession::request(source, len)?),
                     };
                     read_selected_page_slice(
                         &viewer.source,
@@ -257,17 +260,13 @@ pub(super) fn replace(
                 BatchOutput::Ready(RasterReady::Cached {
                     number,
                     name,
-                    has_image,
+                    bytes,
                 }) => {
                     let next = completed_progress.get().max(2 * number);
                     completed_progress.set(next);
                     host.progress(next, total)?;
-                    if has_image {
-                        pages.push(ReplacePageImagesPage {
-                            page_number: number,
-                            replacement: name,
-                            replacement_page_number: 1,
-                        });
+                    if bytes != 0 {
+                        pages.push((number, name, bytes));
                     }
                 }
                 BatchOutput::Ready(RasterReady::Empty { number, name }) => {
@@ -288,11 +287,7 @@ pub(super) fn replace(
                     completed_progress.set(next);
                     host.progress(next, total)?;
                     if !encoded.is_empty() {
-                        pages.push(ReplacePageImagesPage {
-                            page_number: number,
-                            replacement: name,
-                            replacement_page_number: 1,
-                        });
+                        pages.push((number, name, encoded.len() as u64));
                     }
                 }
             }
@@ -301,25 +296,43 @@ pub(super) fn replace(
     )?;
     drop(session);
     host.progress(count * 2, total)?;
-    if pages.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+    let mut tail = host.create(TAIL)?;
+    let mut tail_len = 0;
+    let mut replaced = Vec::new();
+    let mut pages = pages.into_iter().peekable();
+    while pages.peek().is_some() {
+        let mut room = TAIL_PIECE_BYTES;
+        let mut piece = Vec::new();
+        while let Some((number, name, bytes)) =
+            pages.next_if(|page| piece.is_empty() || page.2 <= room)
+        {
+            room = room.saturating_sub(bytes);
+            piece.push(ReplacePageImagesPage {
+                page_number: number,
+                replacement: name,
+                replacement_page_number: 1,
+            });
+        }
+        let report = replace_page_images_in(
+            &mut base,
+            structural,
+            &ReplacePageImagesFile {
+                pages: piece,
+                max_byte_ratio: LOSSY_RATIO,
+            },
+            |name| {
+                host.progress(count * 2, total)?;
+                load_pdf_bytes(&host.scratch(name)?.ok_or("Missing optimized page")?)
+            },
+        )?;
+        if report.changed {
+            let revision = appended_revision_bytes(&mut base)?;
+            tail.write_all(&revision)?;
+            base.advance_verified_revision_bytes(&revision)?;
+            tail_len += revision.len() as u64;
+            replaced.extend(report.changed_pages);
+        }
     }
-    let report = replace_page_images_in(
-        &mut base,
-        structural,
-        &ReplacePageImagesFile {
-            pages,
-            max_byte_ratio: LOSSY_RATIO,
-        },
-        |name| {
-            host.progress(count * 2, total)?;
-            load_pdf_bytes(&host.scratch(name)?.ok_or("Missing optimized page")?)
-        },
-    )?;
-    let tail = if report.changed {
-        appended_revision_bytes(&mut base)?
-    } else {
-        Vec::new()
-    };
-    Ok((tail, report.changed_pages))
+    tail.flush()?;
+    Ok((tail_len, replaced))
 }

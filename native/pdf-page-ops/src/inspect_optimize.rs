@@ -424,23 +424,16 @@ fn inspect_pdf_optimize_in<S: ByteSource>(
         }
     }
 
-    let recommended_preset = if source_len > MAX_ENCODED_PDF_BYTES as u64 {
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = has_oversize_stream;
-            None
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            (!has_oversize_stream).then_some(OptimizePreset::Lossless)
-        }
-    } else {
-        Some(breakdown.recommend(
+    // One stream above the ceiling cannot be rewritten, nor a larger file in the browser.
+    let refused = has_oversize_stream
+        || cfg!(target_family = "wasm") && source_len > MAX_ENCODED_PDF_BYTES as u64;
+    let recommended_preset = (!refused).then(|| {
+        breakdown.recommend(
             page_count,
             summary.image_count,
             pages.scanned_eligible_pages,
-        ))
-    };
+        )
+    });
 
     Ok(InspectPdfOptimizeReport {
         format: INSPECT_PDF_OPTIMIZE_FORMAT,
