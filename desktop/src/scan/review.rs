@@ -759,11 +759,7 @@ impl OcrOffer {
         }
         let last = &self.covered[&last];
         let pages = match map {
-            Some(map) => (1u32..)
-                .zip(map.slots())
-                .filter(|(_, slot)| matches!(slot, Slot::From(old) if last.contains(&(old + 1))))
-                .map(|(page, _)| page)
-                .collect(),
+            Some(map) => map.follow(last),
             None => last.clone(),
         };
         self.covered.insert(revision, pages);

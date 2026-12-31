@@ -240,6 +240,16 @@ pub fn custom_pages(text: &str, total: u32) -> Option<Pages> {
     Some(Pages::Ranges(page_range::merge_ranges(ranges)))
 }
 
+/// `pages` as a reader types them.
+pub fn page_list(pages: impl IntoIterator<Item = u32>) -> String {
+    let spans = page_range::runs(pages).into_iter();
+    let spans = spans.map(|(first, last)| match first == last {
+        true => first.to_string(),
+        false => format!("{first}-{last}"),
+    });
+    spans.collect::<Vec<_>>().join(", ")
+}
+
 impl Settings {
     /// D28: custom pages go to the engine as merged ranges, not a page list.
     pub fn pages(&self, current: u32, total: u32) -> Option<Pages> {

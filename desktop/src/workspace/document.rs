@@ -1198,8 +1198,11 @@ impl SharedDocument {
         self.generation += 1;
         self.ocr.revised();
         self.scan.expire_queued_run(self.generation);
-        if let (Some(offer), Some(edits)) = (&mut self.scan.ocr_offer, &self.edits) {
-            offer.revised(edits.file_revision(), map);
+        if let Some(edits) = &self.edits {
+            self.ocr.moved(edits.file_revision(), map);
+            if let Some(offer) = &mut self.scan.ocr_offer {
+                offer.revised(edits.file_revision(), map);
+            }
         }
     }
 

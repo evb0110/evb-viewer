@@ -7955,6 +7955,18 @@ impl Recognizer {
 
     /// Reads the six pages of `doc`; `stop` presses Stop after the third.
     fn run(&self, doc: &Check, stop: bool) -> (Arc<super::OcrBasis>, crate::ocr::run::Finish) {
+        self.run_until(doc, |handle| {
+            if stop {
+                handle.finish()
+            }
+        })
+    }
+
+    fn run_until(
+        &self,
+        doc: &Check,
+        third: impl Fn(&crate::ocr::run::Handle),
+    ) -> (Arc<super::OcrBasis>, crate::ocr::run::Finish) {
         use crate::ocr::{chooser::Pages, models::Models, run};
         let basis = Arc::new(doc.edits.ocr_basis().unwrap());
         let (tx, events) = std::sync::mpsc::channel();
@@ -7977,9 +7989,7 @@ impl Recognizer {
                 .recv_timeout(std::time::Duration::from_secs(60))
                 .unwrap()
             {
-                run::Event::Phase(run::Phase::Processing { done: 3, .. }) if stop => {
-                    handle.finish()
-                }
+                run::Event::Phase(run::Phase::Processing { done: 3, .. }) => third(&handle),
                 run::Event::Phase(_) => {}
                 run::Event::Finished(finish) => return (basis, finish),
             }
@@ -8029,6 +8039,7 @@ fn stopping_recognition_adds_exactly_the_finished_pages_as_one_step() {
     let stopped = outline.stopped.unwrap();
     assert_eq!(outline.read.unwrap(), [1, 2, 3]);
     assert_eq!((stopped.with_text, stopped.total), (3, 6));
+    assert_eq!(stopped.left, [4, 5, 6]);
     adopt(&mut doc, &basis, &candidate);
     assert_eq!(
         words(&current(&doc)),
@@ -8061,6 +8072,33 @@ fn a_failed_write_keeps_the_pages_for_the_next_try() {
     );
     let read = fs::read_to_string(recognizer.folder.path().join("read")).unwrap();
     assert_eq!(read, "1 2 3 4 5 6 ", "no page is read twice");
+}
+
+/// A closed tab cancels the run. A quit ends every job of the process.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and pdftotext"]
+fn a_close_or_quit_during_recognition_keeps_the_pages_for_the_next_run() {
+    use crate::ocr::run::Finish;
+    for quit in [false, true] {
+        let doc = check(&format!("ocr-closed-{quit}"), 6);
+        let recognizer = Recognizer::new();
+        let (_, finish) = recognizer.run_until(&doc, |handle| {
+            if quit {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                assert!(recognizer.supervisor.stop_all(true, until));
+            } else {
+                handle.cancel();
+            }
+        });
+        assert!(!matches!(finish, Finish::Written(..)));
+        recognizer.supervisor.reopen();
+        recognizer.mark("go");
+        let (_, finish) = recognizer.run(&doc, false);
+        assert!(matches!(finish, Finish::Written(..)));
+        let read = fs::read_to_string(recognizer.folder.path().join("read")).unwrap();
+        assert_eq!(read, "1 2 3 4 5 6 ", "no page is read twice, quit: {quit}");
+    }
 }
 
 #[cfg(unix)]
