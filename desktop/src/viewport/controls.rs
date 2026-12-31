@@ -1041,11 +1041,24 @@ impl Viewer {
                 .is_some_and(|page| page.provider_modal_open(cx))
     }
 
+    pub(super) fn at_actual_size(&self) -> bool {
+        if self.scan_open() {
+            return (self.scan_scale() - 1.0).abs() < 0.0001;
+        }
+        matches!(self.zoom, Zoom::Manual(scale) if (scale - 1.0).abs() < 0.0001)
+    }
+
     pub(super) fn blocked_zoom_step(&self, page: usize) -> Option<Action> {
-        let scale = self.scale_for_target(page, self.viewport);
-        if step_zoom(scale, -1) == scale {
+        let blocked = |direction| {
+            if self.scan_open() {
+                return self.scan_zoom_blocked(direction);
+            }
+            let scale = self.scale_for_target(page, self.viewport);
+            step_zoom(scale, direction) == scale
+        };
+        if blocked(-1) {
             Some(Action::ZoomOut)
-        } else if step_zoom(scale, 1) == scale {
+        } else if blocked(1) {
             Some(Action::Reader(Command::Zoom))
         } else {
             None
@@ -1098,7 +1111,7 @@ impl Viewer {
             fullscreen: shell::fullscreen(window),
             continuous: self.continuous,
             blocked_zoom_step: document.and_then(|_| self.blocked_zoom_step(self.page)),
-            actual_size: matches!(self.zoom, Zoom::Manual(scale) if (scale - 1.0).abs() < 0.0001),
+            actual_size: self.at_actual_size(),
             fit_width: self.zoom == Zoom::FitWidth,
             fit_height: self.zoom == Zoom::FitHeight,
             equalize_widths: self.equalize_widths,
@@ -2903,6 +2916,9 @@ impl Viewer {
             Find if source == Origin::Agent => self.focus_search(window, cx),
             Find => self.find(window, cx),
             ZoomToArea | SelectDrawings => self.toggle_area(action, cx),
+            Reader(Zoom | ActualSize) | ZoomOut if self.scan_open() => {
+                self.scan_zoom_command(action, cx)
+            }
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
                 self.command_zoom(
