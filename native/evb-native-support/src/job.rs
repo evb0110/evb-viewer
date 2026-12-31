@@ -107,6 +107,11 @@ pub trait Host {
     }
     fn workers(&self) -> usize;
 
+    /// Duplicate the already open input for concurrent strip readers, when available.
+    fn input_file(&self, _index: usize) -> Option<std::fs::File> {
+        None
+    }
+
     /// The flag that is set when the job is cancelled, for work that runs away
     /// from the thread of the host.
     fn cancel_flag(&self) -> Option<Arc<AtomicBool>> {

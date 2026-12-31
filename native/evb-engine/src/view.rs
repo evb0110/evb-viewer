@@ -798,17 +798,27 @@ enum Incoming {
 }
 
 /// Serves requests from `input` until `close` or end of input.
-pub fn serve(input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
+pub fn serve(input: impl BufRead + Send, output: impl Write + Send) -> io::Result<()> {
     serve_with_idle_hook(input, output, || {})
+}
+
+fn cancelled_reply(generation: Option<u64>) -> (Reply, Vec<u8>) {
+    (
+        Reply::Error {
+            generation,
+            code: "cancelled".into(),
+            message: "The request was cancelled".into(),
+        },
+        Vec::new(),
+    )
 }
 
 #[doc(hidden)]
 pub fn serve_with_idle_hook(
     input: impl BufRead + Send,
-    output: impl Write,
+    output: impl Write + Send,
     mut on_idle_release: impl FnMut(),
 ) -> io::Result<()> {
-    let mut output = io::BufWriter::with_capacity(1 << 16, output);
     let mut view = View::default();
     let cancelled_before = view.cancelled_before.clone();
     let (tx, rx) = mpsc::channel::<Incoming>();
@@ -865,6 +875,38 @@ pub fn serve_with_idle_hook(
                 }
             }
         });
+        // Only the large tier fills four slots. With just two, writing
+        // directly is faster on the wheel. Open supplies the host total.
+        let (tx, replies) = mpsc::sync_channel::<(Reply, Vec<u8>, Option<mpsc::SyncSender<()>>)>(0);
+        let mut direct = Some((io::BufWriter::with_capacity(1 << 16, output), replies));
+        let mut writer = None;
+        let mut send = |total_mb: Option<usize>, reply, payload: Vec<u8>, ack| {
+            if let Some((mut output, replies)) = direct.take_if(|_| total_mb.unwrap_or(0) > 8192) {
+                // No queued payloads. Open waits for its flush in either mode.
+                writer = Some(scope.spawn(move || -> io::Result<()> {
+                    for (reply, payload, ack) in replies {
+                        // Interest can change while the preceding reply blocks.
+                        let (reply, payload) = match reply {
+                            Reply::Tile { generation, .. } | Reply::DjvuTile { generation, .. }
+                                if generation < cancelled.load(Ordering::Acquire) =>
+                            {
+                                cancelled_reply(Some(generation))
+                            }
+                            _ => (reply, payload),
+                        };
+                        write_reply(&mut output, reply, &payload)?;
+                        drop(ack);
+                    }
+                    Ok(())
+                }));
+            }
+            if let Some((output, _)) = &mut direct {
+                write_reply(output, reply, &payload)
+            } else {
+                tx.send((reply, payload, ack))
+                    .map_err(|_| io::ErrorKind::BrokenPipe.into())
+            }
+        };
         loop {
             let incoming = match rx.recv_timeout(PICTURE_HOLD) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -880,7 +922,7 @@ pub fn serve_with_idle_hook(
                 Incoming::FontsListed => {
                     release_prepared_tile_pages();
                     view.awaiting_fonts.borrow_mut().clear();
-                    write_reply(&mut output, Reply::FontsReady, &[])?;
+                    send(view.total_mb, Reply::FontsReady, Vec::new(), None)?;
                     continue;
                 }
                 Incoming::Request(request, ack) => (request, ack),
@@ -923,17 +965,9 @@ pub fn serve_with_idle_hook(
                     };
                     (reply, Vec::new())
                 }
-                _ => (
-                    Reply::Error {
-                        generation,
-                        code: "cancelled".into(),
-                        message: "The request was cancelled".into(),
-                    },
-                    Vec::new(),
-                ),
+                _ => cancelled_reply(generation),
             };
-            write_reply(&mut output, reply, &payload)?;
-            drop(open_ack);
+            send(view.total_mb, reply, payload, open_ack)?;
             if !view.awaiting_fonts.borrow().is_empty() {
                 fonts_listed.take().into_iter().for_each(system_fonts::list);
             }
@@ -941,7 +975,8 @@ pub fn serve_with_idle_hook(
                 break;
             }
         }
-        Ok(())
+        drop(tx);
+        writer.map_or(Ok(()), |writer| writer.join().unwrap())
     })
 }
 

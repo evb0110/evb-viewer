@@ -657,7 +657,7 @@ mod tests {
             Err(error) => error,
         };
         assert!(
-            error.to_string().contains("Only 8-bit TIFF samples"),
+            error.to_string().contains("Unsupported TIFF color type"),
             "unexpected error: {error}"
         );
         assert_eq!(budget.metrics().peak_in_flight_bytes, 0);

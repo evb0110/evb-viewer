@@ -4,9 +4,10 @@
 //! render by construction. Pages too large to retain are rendered per
 //! rectangle by the decoder instead.
 use crate::{
-    render_cancellable, DjVuPage, Error, Mode, PixelFormat, Raster, Rectangle, RenderOptions,
-    Result,
+    dimensions, render::has_windows, render_cancellable, DjVuPage, Error, Mode, PixelFormat,
+    Raster, Rectangle, RenderOptions, Result,
 };
+use scan_primitives::parallel::current_num_threads;
 use std::sync::Arc;
 
 /// One converted page: the page number, mode and upright target size.
@@ -33,6 +34,8 @@ struct Covering {
     /// Upright position of the raster's first pixel.
     origin: (usize, usize),
     stride: usize,
+    /// The raster is the requested tile, finished.
+    done: bool,
 }
 
 pub struct TileCache {
@@ -154,13 +157,20 @@ impl TileCache {
             raster: source,
             origin,
             stride,
-        }) = self.covering(key, upright, page, check.clone())?
+            done,
+        }) = self.covering(key, upright, rotation == 0, page, check.clone())?
         else {
             return Ok(Tile {
                 bytes: vec![255; width * height * 4],
                 present: false,
             });
         };
+        if done {
+            return Ok(Tile {
+                bytes: Arc::try_unwrap(source).map_or_else(|r| r.bytes.clone(), |r| r.bytes),
+                present: true,
+            });
+        }
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(width * height * 4)
@@ -200,6 +210,7 @@ impl TileCache {
         &mut self,
         key: TileKey,
         upright: Rectangle,
+        as_shown: bool,
         page: impl FnOnce() -> Result<&'p DjVuPage>,
         cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<Option<Covering>> {
@@ -207,6 +218,7 @@ impl TileCache {
             raster,
             origin: (0, 0),
             stride: key.width * 3,
+            done: false,
         };
         if let Some(index) = self.entries.iter().position(|(k, _)| *k == key) {
             let entry = self.entries.remove(index);
@@ -222,18 +234,30 @@ impl TileCache {
             .checked_mul(key.height)
             .and_then(|pixels| pixels.checked_mul(3))
             .ok_or(Error::Invalid("DjVu target dimensions exceed limit"))?;
-        let retain = bytes <= self.budget;
-        let options = RenderOptions {
-            mode: key.mode,
-            pixel_format: PixelFormat::Rgb,
-            target_width: Some(key.width),
-            target_height: Some(key.height),
-            rect: (!retain).then_some(upright),
-        };
         let page = page()?;
         if cancelled() {
             return Err(Error::Cancelled);
         }
+        // The page's own layers answer an enlarged rectangle at once and take
+        // far less memory than the whole enlarged page. With fewer threads,
+        // scrolling through a page made before is faster.
+        let (w, h, _) = dimensions(page);
+        let enlarged = key.width >= w
+            && key.height >= h
+            && current_num_threads() >= 4
+            && has_windows(page, key.mode);
+        let retain = bytes <= self.budget && !enlarged;
+        let options = RenderOptions {
+            mode: key.mode,
+            pixel_format: if retain || !as_shown {
+                PixelFormat::Rgb
+            } else {
+                PixelFormat::Rgba
+            },
+            target_width: Some(key.width),
+            target_height: Some(key.height),
+            rect: (!retain).then_some(upright),
+        };
         if retain {
             // Make room before allocating the new conversion whenever old
             // pictures and the new one would exceed the budget together, so
@@ -255,6 +279,7 @@ impl TileCache {
                 stride: raster.width * 3,
                 raster,
                 origin: (upright.x, upright.y),
+                done: as_shown,
             }));
         }
         self.entries.push((key, raster.clone()));
