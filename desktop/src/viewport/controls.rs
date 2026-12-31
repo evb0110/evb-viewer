@@ -21,6 +21,7 @@ use crate::{
     ui,
     workspace::{
         close::{Changes, Confirmations, Decision, Job, Scope},
+        document::SaveKind,
         session,
     },
 };
@@ -989,12 +990,19 @@ impl Viewer {
             })
     }
 
+    pub(super) fn raw_saving(&self, cx: &App) -> bool {
+        (self.editor.busy() && !self.editor.busy_non_save())
+            || self.shared().is_some_and(|shared| shared.read(cx).saving)
+    }
+
     /// The command whose work runs, as the owner of that work knows it.
     pub(super) fn working(&self, cx: &App) -> Option<Action> {
         use crate::history::ledger::Direction;
         let shared = self.shared().map(|shared| shared.read(cx));
-        if let Some(shared) = shared.filter(|shared| shared.saving) {
-            return Some(status_bar::status_save_action(shared.saving_intent()));
+        if self.raw_saving(cx) {
+            let saved = shared.filter(|shared| shared.saving);
+            let kind = saved.map_or(Some(SaveKind::SaveAs), |shared| shared.saving_intent());
+            return Some(status_bar::status_save_action(kind));
         }
         match shared.and_then(|shared| shared.stepping(self.shown_generation())) {
             Some(Direction::Undo) => Some(Action::Reader(Command::Undo)),
@@ -1123,7 +1131,7 @@ impl Viewer {
                 .sidebar
                 .as_ref()
                 .is_some_and(|s| s.open && s.panel == super::tab::Panel::Annotations),
-            saving: self.shared().is_some_and(|shared| shared.read(cx).saving),
+            saving: self.raw_saving(cx),
             working: self.working(cx).filter(|_| !kept),
             save_failed: self
                 .shared()

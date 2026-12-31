@@ -2582,6 +2582,47 @@ fn a_chosen_file_changed_without_a_trace_before_the_export_is_kept() {
     }
 }
 
+/// A mark on the chosen file, such as a tag, leaves no copy of it beside the export. Another file with the same
+/// bytes that takes the name right before the swap goes back there.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn an_export_replaces_the_chosen_file_after_a_mark_and_no_other() {
+    for is_other in [false, true] {
+        let b = Batch::new();
+        let path = b.path("book.docx");
+        fs::write(&path, b"approved").unwrap();
+        testing::let_time_pass();
+        let chosen = b.select("book.docx");
+        if !witness::Seen::at_path(&path, false)
+            .unwrap()
+            .is_some_and(|seen| seen.lasting().is_some())
+        {
+            return testing::clear();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        change_unseen(&path, b"approved").unwrap();
+        let other = b.path("other");
+        fs::write(&other, b"approved").unwrap();
+        let fact = witness::path_fact(&other).unwrap();
+        if is_other {
+            let target = path.clone();
+            testing::on("s4-swap", move || match other.exists() {
+                true => fs::rename(&other, &target),
+                false => Ok(()),
+            });
+        }
+        let result = chosen.write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+        testing::clear();
+        assert_eq!(result.is_err(), is_other);
+        assert!(!b.path("book (original).docx").exists());
+        if is_other {
+            assert_eq!(witness::path_fact(&path).unwrap(), fact);
+        } else {
+            assert_eq!(fs::read(&path).unwrap(), b"complete");
+        }
+    }
+}
+
 /// Another program writes to the new name before the export is done: that is no success, and its file stays.
 #[test]
 fn an_export_replaced_before_it_is_done_is_no_success() {

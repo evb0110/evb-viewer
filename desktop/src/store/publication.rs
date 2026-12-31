@@ -105,7 +105,8 @@ pub enum Expected {
     /// know it before the file is there, and then its Save can be under way. So this one looks for nothing beside it.
     Fresh(#[allow(dead_code, reason = "held, never read")] Option<lease::DestinationLock>),
     Version(String),
-    /// The same version, with a lasting local approval from when its bytes were known.
+    /// The same version, with a lasting local approval from when its bytes were known. Its volume keeps size, time
+    /// and file id, so without an `Original` another file with these bytes is not the approved one.
     Stamped(String, String),
 }
 
@@ -145,6 +146,11 @@ impl Expected {
         };
         let Some(original) = original else {
             return if let Some(content) = witness::content_fact(version) {
+                if matches!(self, Self::Stamped(..)) {
+                    return Ok(
+                        self.matches(found.as_deref()) && witness::holds(destination, content)?
+                    );
+                }
                 Ok(witness::same_length(found.as_deref(), Some(version))
                     && witness::holds_choice(destination, content)?)
             } else {
@@ -296,10 +302,11 @@ pub fn with_content(destination: &Path, expected: Expected) -> io::Result<Expect
     let Expected::Version(version) = &expected else {
         return Ok(expected);
     };
-    if witness::content_fact(version).is_some() {
-        return Ok(expected);
-    }
     if let Some(fact) = witness::approved_fact(version) {
+        if let Some(content) = witness::content_fact(fact) {
+            let approval = version.replacen(&format!(" {content}"), "", 1);
+            return Ok(Expected::Stamped(fact.into(), approval));
+        }
         let is_approved = || witness::is_approved(destination, Some(version));
         if !is_approved()? {
             return Ok(expected);
@@ -318,6 +325,9 @@ pub fn with_content(destination: &Path, expected: Expected) -> io::Result<Expect
         } else {
             expected
         });
+    }
+    if witness::content_fact(version).is_some() {
+        return Ok(expected);
     }
     let Some(stat) = witness::path_stat(destination)? else {
         return Ok(expected);
@@ -1201,11 +1211,14 @@ pub fn publish(
         let kept_original = if is_fresh {
             None
         } else {
+            let is_other = original.is_none()
+                && matches!(expected, Expected::Stamped(..))
+                && !expected.matches(witness::path_fact(&displaced)?.as_deref());
             settle_displaced(
                 destination,
                 expected.version(),
                 Some(&mut installed),
-                known,
+                known.filter(|_| !is_other),
                 kept.as_ref(),
                 Some(&temp),
                 None,

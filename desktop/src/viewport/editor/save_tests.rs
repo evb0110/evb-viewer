@@ -942,6 +942,144 @@ fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::Tes
     let _ = fs::remove_dir_all(dir);
 }
 
+/// After the reader chose an existing file, only the same file with the same bytes is replaced without another
+/// question, also when a tag or an indexer has moved its change time. The Save shows from the choice on.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[gpui::test]
+fn save_as_replaces_the_chosen_file_after_a_mark_and_no_other(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::testing as hooks;
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::{close::Scope, document::SharedDocument, session::Session};
+    use gpui::AppContext as _;
+
+    let dir = crate::store::testing::scratch("save-as-marked");
+    let source = dir.join("sample.pdf");
+    let original = crate::whiteboard::build_blank_pdf(4);
+    fs::write(&source, &original).unwrap();
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    install(cx, None, Some(store.clone()));
+    cx.update(crate::field::install);
+    cx.update(|cx| {
+        let settings = cx.global_mut::<crate::shell::settings::Settings>();
+        settings.active.optimize_pdf_on_save_as = false;
+    });
+    // What another program does to the chosen file, which keeps its size and modification time.
+    let interfere = |case: &str, target: &std::path::Path| -> std::io::Result<()> {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let modified = fs::metadata(target)?.modified()?;
+        let other = target.with_extension("other");
+        let written = match case {
+            "mark" => target,
+            "rewrite" => {
+                fs::write(target, b"changed!")?;
+                target
+            }
+            _ => {
+                fs::write(&other, b"approved")?;
+                &other
+            }
+        };
+        fs::File::options()
+            .write(true)
+            .open(written)?
+            .set_modified(modified)?;
+        if written == other {
+            fs::rename(&other, target)?;
+        }
+        Ok(())
+    };
+    for case in ["mark", "rewrite", "other file", "other file at the swap"] {
+        let folder = dir.join(case);
+        fs::create_dir(&folder).unwrap();
+        let copy = folder.join("copy.pdf");
+        fs::write(&copy, b"approved").unwrap();
+        hooks::let_time_pass();
+        if crate::store::witness::Seen::at_path(&copy, false)
+            .unwrap()
+            .unwrap()
+            .lasting()
+            .is_none()
+        {
+            hooks::clear();
+            return;
+        }
+        let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
+        let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let shared =
+                cx.new(|cx| SharedDocument::new(source.clone(), revision.clone(), Some(edits), cx));
+            let view = cx.new(|cx| {
+                let mut viewer = test_tab("save-as-marked", shared, &grant, window, cx);
+                viewer.document.as_mut().unwrap().revision = revision.clone().into();
+                viewer
+            });
+            crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
+        });
+        let view = cx.update(|_, cx| host.read(cx).viewer());
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+        let (looks, wait) = futures::channel::oneshot::channel();
+        super::CHOICE_GATE.with(|cell| *cell.borrow_mut() = Some(wait));
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as_with_receipt(None, cx)));
+        cx.run_until_parked();
+        cx.simulate_new_path_selection(|_| Some(copy.clone()));
+        cx.run_until_parked();
+        // A slow drive still looks at the chosen file.
+        cx.executor()
+            .advance_clock(crate::ui::motion::LOADING_REVEAL_DELAY);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.visual_focus_state(window, cx).saving, "{case}");
+            assert!(viewer.is_close_blocked(Scope::Tab, false, cx), "{case}");
+        });
+        looks.send(()).unwrap();
+        let begun = |cx: &gpui::App| view.read(cx).shared().unwrap().read(cx).saving;
+        while !cx.read(begun) {
+            assert!(cx.executor().tick(), "{case}: the Save never began");
+        }
+        cx.update(|window, cx| {
+            assert!(
+                view.read(cx).visual_focus_state(window, cx).saving,
+                "{case}: the sign went away"
+            );
+        });
+        if case == "other file at the swap" {
+            let target = copy.clone();
+            hooks::on("s4-swap", move || interfere(case, &target));
+        } else {
+            interfere(case, &copy).unwrap();
+        }
+        cx.run_until_parked();
+        hooks::clear();
+        assert_eq!(
+            cx.did_prompt_for_new_path(),
+            matches!(case, "rewrite" | "other file"),
+            "{case}"
+        );
+        let beside = folder.join("copy (original).pdf");
+        let expected: &[u8] = match case {
+            "rewrite" => b"changed!",
+            "other file" => b"approved",
+            _ => &original,
+        };
+        assert_eq!(fs::read(&copy).unwrap(), expected, "{case}");
+        // Too late for a question, so that file stays beside the new one.
+        let is_kept = case == "other file at the swap";
+        assert_eq!(beside.exists(), is_kept, "{case}");
+        if cx.did_prompt_for_new_path() {
+            cx.simulate_new_path_selection(|_| None);
+            cx.run_until_parked();
+        }
+        let _ = gate.send(Err(crate::engine::Error::new("closed", "closed")));
+        cx.run_until_parked();
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
 #[gpui::test]
 fn a_save_that_lost_the_files_own_rights_says_so(cx: &mut gpui::TestAppContext) {
     use crate::shell::catalog::{LANGUAGES, Strings};
@@ -3893,7 +4031,7 @@ fn a_drive_that_dies_after_a_save_as_holds_nothing_back(cx: &mut gpui::TestAppCo
             // Another program replaces the file after the reader agreed to it.
             let target = copy.clone();
             view.update(cx, |viewer, cx| {
-                let fact = crate::store::witness::choice(&target).unwrap();
+                let fact = crate::store::witness::choice(&target, true).unwrap();
                 fs::write(&target, b"of another program").unwrap();
                 let intent = SaveIntent::SaveAs { path: target, fact };
                 viewer.publish_with_receipt(intent, None, cx);
@@ -4177,7 +4315,7 @@ fn an_older_save_that_succeeds_keeps_a_newer_save_as_failure_and_retry(
             doc.was_overtaken(),
             "B must admit its Save As choice while A's Save is still running"
         );
-        assert_eq!(b.read(cx).editor.busy, Some(BusyKind::Picker));
+        assert_eq!(b.read(cx).editor.busy, Some(BusyKind::Saving));
     });
 
     // Now B's slow-share check expires without finishing in time.
@@ -4306,7 +4444,7 @@ fn an_older_save_that_fails_while_another_chooser_is_open_asks_nothing_over_it(
     let (receipt_a, mut wait_a) = SaveReceipt::new("save-as conflict unfinished");
     let (receipt_b, mut wait_b) = SaveReceipt::new("chooser B unfinished");
     let (tx_b, rx_b) = futures::channel::oneshot::channel();
-    let fact = crate::store::witness::choice(&target).unwrap();
+    let fact = crate::store::witness::choice(&target, true).unwrap();
     fs::write(&target, b"of another program").unwrap();
     cx.update(|_, cx| {
         a.update(cx, |viewer, cx| {

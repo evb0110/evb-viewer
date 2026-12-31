@@ -398,7 +398,7 @@ fn a_replaced_version_written_during_its_comparison_is_kept() {
         if clock_stands {
             hooks::stop_clock();
         }
-        let chosen = witness::choice(target).unwrap().unwrap();
+        let chosen = witness::choice(target, true).unwrap().unwrap();
         let displaced = publication::displaced_path(target);
         let mut is_written = false;
         hooks::on("content-read", move || {
@@ -859,7 +859,7 @@ fn save_as_keeps_a_change_where_no_change_time_is_told() {
         hooks::on("change-time", || Err(io::Error::other(drill::Forced)));
         let unknown = witness::approval(&target).unwrap();
         assert!(!witness::is_approved(&target, unknown.as_deref()).unwrap());
-        let chosen = witness::choice(&target).unwrap().unwrap();
+        let chosen = witness::choice(&target, true).unwrap().unwrap();
         if moves {
             // A sync client keeps touching the file after the reader confirmed its bytes.
             hooks::clear();

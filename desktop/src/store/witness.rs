@@ -714,12 +714,23 @@ fn tells_last_change(approval: &str) -> bool {
 }
 
 /// The version of `path` as a reader just chose it: its `approval`, or where that proves nothing, its content.
-/// Can read the whole file.
-pub fn choice(path: &Path) -> io::Result<Option<String>> {
-    match approval(path)? {
-        Some(approval) if !tells_last_change(&approval) => file_witness(path, true),
-        approval => Ok(approval),
+/// With `reads` a lasting approval has the content before the change time: a later mark moves only that time, and
+/// then the bytes tell. Can read the whole file.
+pub fn choice(path: &Path, reads: bool) -> io::Result<Option<String>> {
+    let Some(seen) = Seen::at_path(path, false)? else {
+        return Ok(None);
+    };
+    if !tells_last_change(&seen.approval) {
+        return file_witness(path, true);
     }
+    let mut version = seen.approval;
+    if reads
+        && seen.is_lasting
+        && let Ok(Some(content)) = approved_content(path, &version)
+    {
+        version = version.replacen(CHANGED, &format!(" {content}{CHANGED}"), 1);
+    }
+    Ok(Some(version))
 }
 
 /// A sync client can move the change time on every probe, even after the
@@ -874,10 +885,8 @@ fn change_time(file: &File, _stat: &Stat) -> io::Result<Option<i128>> {
 /// Whether the file at `path` is still the one a reader approved, by its `approval` or its `file_witness`.
 pub fn is_approved(path: &Path, version: Option<&str>) -> io::Result<bool> {
     Ok(match version {
-        Some(version) if content_fact(version).is_some() => {
-            same(path_fact(path)?.as_deref(), Some(version))
-        }
-        Some(version) => approval(path)?.is_some_and(|found| proves_unchanged(&found, version)),
+        Some(told) if tells_last_change(told) => same(approval(path)?.as_deref(), version),
+        Some(_) => same(path_fact(path)?.as_deref(), version),
         None => approval(path)?.is_none(),
     })
 }

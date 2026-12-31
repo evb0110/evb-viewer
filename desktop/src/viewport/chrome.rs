@@ -193,7 +193,6 @@ impl Viewer {
         let total_pages = self.pages().len();
         let (previous, next) = self.view_mode.turn_targets(page, total_pages);
         let visual_busy = self.visual_busy_shown(cx);
-        let raw_saving = self.shared().is_some_and(|shared| shared.read(cx).saving);
         let opening_now = !kept && matches!(self.status, Status::Opening);
         Focus {
             document: document.map(|doc| doc.id),
@@ -239,7 +238,7 @@ impl Viewer {
                 .sidebar
                 .as_ref()
                 .is_some_and(|s| s.open && s.panel == super::tab::Panel::Annotations),
-            saving: visual_busy && raw_saving,
+            saving: visual_busy && self.raw_saving(cx),
             working: self.working(cx).filter(|_| !kept),
             save_failed: self
                 .shared()

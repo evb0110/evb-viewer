@@ -162,7 +162,7 @@ impl Destination {
             ));
         }
         // A file that appears after this look is not approved, so nobody checks it.
-        let before = witness::choice(&path)?;
+        let before = witness::choice(&path, true)?;
         drill::point("export-chosen")?;
         let would_replace = |input: &&Path| {
             lease::lookup_key(input) == lease::lookup_key(&path)
@@ -384,6 +384,9 @@ struct Entry {
     /// The content of the staged file. `None` in the record of an older version too, which knows neither this nor
     /// `approved`.
     exported: Option<String>,
+    /// The choice was lasting, so the replaced file keeps its time and id. A restart always asks for them.
+    #[serde(skip)]
+    is_strict: bool,
     /// The content of the file the export may replace. `None` where it could not be read as approved.
     approved: Option<String>,
 }
@@ -498,6 +501,9 @@ impl Entry {
         let chosen = target.before.as_deref();
         Ok(Self {
             keep_visible: (),
+            is_strict: chosen
+                .and_then(witness::approved_fact)
+                .is_some_and(|known| witness::content_fact(known).is_some()),
             // The metadata fact leads each kind of version.
             before: chosen
                 .and_then(|chosen| chosen.split(' ').next())
@@ -623,9 +629,10 @@ impl Entry {
         // A volume that lost the replaced file left no backup. The export is all there is.
         let staged = self.staged.as_deref();
         let before = self.before.as_deref();
+        let replaced = witness::path_fact(&self.backup)?;
         if !is_moved(&self.target, staged, self.exported.as_deref())?
-            || (witness::path_fact(&self.backup)?.is_some()
-                && !is_moved(&self.backup, before, self.approved.as_deref())?)
+            || (self.is_strict && replaced.is_some() && replaced != self.before)
+            || (replaced.is_some() && !is_moved(&self.backup, before, self.approved.as_deref())?)
         {
             return Err(replace::changed());
         }
