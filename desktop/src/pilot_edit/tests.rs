@@ -5740,7 +5740,9 @@ fn a_save_knows_the_same_bytes_in_a_new_file() {
             assert_eq!(saved, Ok(super::Saved::Done));
             assert_eq!(std::fs::read(&path).unwrap(), changed);
         } else {
-            assert_eq!(saved.unwrap_err().code, "conflict");
+            let error = saved.unwrap_err();
+            // Without a reason the notice says that the book itself changed on the disk.
+            assert_eq!((&*error.code, error.user_reason), ("conflict", None));
             assert_eq!(std::fs::read(&path).unwrap(), bytes);
         }
         assert!(!root.path().join("source (original).pdf").exists());

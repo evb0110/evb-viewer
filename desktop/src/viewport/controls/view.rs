@@ -3111,6 +3111,8 @@ impl Viewer {
                     | "errors.save.writeFailed"
                     | "errors.save.otherFailure"
             )
+            // An extraction to a taken name has the same text.
+            || *key == "errors.export.nameTaken" && self.told_failure().1.is_some()
         );
         // A copy that failed is asked for once more, not a Save As.
         let failed_copy = is_refused && self.editor.is_copy_refused();

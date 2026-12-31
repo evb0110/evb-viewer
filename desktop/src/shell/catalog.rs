@@ -185,6 +185,7 @@ impl NoticeText {
                 | "errors.save.signedOriginal"
                 | "errors.save.incompleteOriginal"
                 | "errors.save.nameTaken"
+                | "errors.export.nameTaken"
                 | "errors.save.reservedTarget"
                 | "errors.save.reopenFailed"
                 | "errors.save.otherFailure" => Self::EditsOpen(key),

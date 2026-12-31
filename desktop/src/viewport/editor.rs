@@ -2556,7 +2556,10 @@ impl Viewer {
         };
         let mut chooser = shared.update(cx, |doc, cx| doc.open_chooser(&self.tab.id, cx));
         self.editor.busy = Some(BusyKind::Picker);
-        self.editor.feedback_key("");
+        // Asked again after a refusal, which stays on view.
+        if changed.is_none() {
+            self.editor.feedback_key("");
+        }
         self.sync_loading_delays(cx);
         cx.spawn(async move |this, cx| {
             let choice = destination
@@ -3170,7 +3173,9 @@ fn look_at_choice(
         let fact = version.map_err(|error| classify_save_as_choice_error(&path, error))?;
         // The question of the system was not about this file, so the chooser asks again.
         if fact.is_some() && witness::came_since(&path, closed) {
-            return Err(Error::new("conflict", crate::store::replace::changed()));
+            let mut error = Error::new("conflict", crate::store::replace::changed());
+            error.user_reason = (own != path).then_some(crate::engine::UserReason::OutputNameTaken);
+            return Err(error);
         }
         Ok(Some(SaveIntent::SaveAs { path, fact }))
     };

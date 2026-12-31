@@ -1060,6 +1060,18 @@ fn save_as_replaces_the_chosen_file_after_a_mark_and_no_other(cx: &mut gpui::Tes
             matches!(case, "rewrite" | "other file"),
             "{case}"
         );
+        if cx.did_prompt_for_new_path() {
+            cx.read(|cx| {
+                let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
+                let toast = toasts
+                    .iter()
+                    .find(|toast| toast.id.as_ref() == "viewer-editor-tab-1")
+                    .unwrap();
+                let strings = &cx.global::<super::Settings>().active.strings;
+                let told = strings.text("errors.export.nameTaken");
+                assert!(toast.title.contains(told), "{case}: {}", toast.title);
+            });
+        }
         let beside = folder.join("copy (original).pdf");
         let expected: &[u8] = match case {
             "rewrite" => b"changed!",
@@ -4063,12 +4075,13 @@ fn a_drive_that_dies_after_a_save_as_holds_nothing_back(cx: &mut gpui::TestAppCo
             if is_conflict {
                 let notice = viewer.editor.notice.as_ref().map(|notice| notice.key());
                 assert!(
-                    matches!(
-                        notice,
-                        Some("errors.save.originalChanged" | "errors.save.fileChanged")
-                    ),
+                    matches!(notice, Some("errors.export.nameTaken")),
                     "{notice:?}"
                 );
+                let toasts = viewer.collect_toasts("tab-1", &view, cx);
+                let mut actions = toasts.iter().flat_map(|toast| &toast.actions);
+                let offers_name = actions.any(|action| action.id.as_ref() == "save-refusal-as");
+                assert_eq!(offers_name, !is_overtaken);
             }
         });
         let expected = if is_conflict {
