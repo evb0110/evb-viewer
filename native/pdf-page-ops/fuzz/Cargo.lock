@@ -695,6 +695,7 @@ name = "hayro-jpeg2000"
 version = "0.6.0"
 dependencies = [
  "fearless_simd",
+ "scan-primitives",
 ]
 
 [[package]]

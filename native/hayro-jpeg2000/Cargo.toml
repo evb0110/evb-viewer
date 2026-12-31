@@ -43,7 +43,10 @@ simd = [
     "fearless_simd",
     "std",
 ]
-std = []
+std = ["dep:scan-primitives"]
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+scan-primitives = { version = "0.1.0", path = "../scan-primitives", optional = true }
 
 [lib]
 name = "hayro_jpeg2000"
