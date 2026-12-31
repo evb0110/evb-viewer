@@ -944,6 +944,47 @@ fn cleaned_page_click_and_drag_leave_the_result_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_page_keys_turn_the_scan_after_a_click_on_any_control(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-page-keys", PAGES, cx);
+    checked(&view, &dir, cx, &[]);
+    let press = |cx: &mut VisualTestContext, key: &str| {
+        cx.simulate_keystrokes(key);
+        draw(cx);
+        cx.read(|cx| view.read(cx).scan.page)
+    };
+    let mut dead = Vec::new();
+    for id in [
+        "scan-zoomin",
+        "scan-zoomout",
+        "scan-zoomreset",
+        "scan-fit",
+        "scan-compare",
+        "scan-compare",
+        "scan-advanced",
+        "scan-doc-rotation-control",
+        "scan-doc-margins-link",
+    ] {
+        view.update(cx, |v, _| v.scan.page = 1);
+        draw(cx);
+        click(cx, id);
+        if (press(cx, "pagedown"), press(cx, "pageup")) != (2, 1) {
+            dead.push(id);
+        }
+    }
+    assert!(dead.is_empty(), "{dead:?}");
+
+    let margins = |cx: &mut VisualTestContext| review(&view, cx, |r| r.options.margins_mm.top_mm);
+    let before = margins(cx);
+    click(cx, "scan-doc-margin-top-input-area");
+    assert_eq!(press(cx, "pageup"), 1);
+    assert_eq!(press(cx, "pagedown"), 1, "a number field keeps its keys");
+    assert_eq!(press(cx, "pageup"), 1);
+    press(cx, "enter");
+    assert_ne!(margins(cx), before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn picture_tools_borrow_the_original_until_closed(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("scan-picture-view", PAGES, cx);
     checked(&view, &dir, cx, &[]);
