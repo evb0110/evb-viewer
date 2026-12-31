@@ -276,7 +276,6 @@ const DESKTOP_WASM_MANIFEST = 'scripts/desktopWasmManifest.mjs';
 // without dragging in unrelated browser specs.
 const RELEASE_PACKAGING_VALIDATOR_PATTERNS = Object.freeze([
     'scripts/release/assert-linux-glibc-baseline.mjs',
-    'scripts/release/build-provenance.mjs',
     'scripts/release/windows-pe-dependencies.mjs',
 ]);
 

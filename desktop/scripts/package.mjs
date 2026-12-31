@@ -224,7 +224,7 @@ try {
             copyright: shipping.copyright,
             // The builder requires an Electron version even with --prepackaged.
             electronVersion: '44.9.1',
-            directories: { output: installers },
+            directories: { output: installers, ...(store && { buildResources: path.join(root, 'build') }) },
             artifactName: prefix + '-${version}-${arch}.${ext}',
             publish: null,
             ...(plan.buildsAssociations && { fileAssociations: shipping.fileAssociations }),
