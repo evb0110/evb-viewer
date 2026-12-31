@@ -27,6 +27,7 @@ pub struct TileRequest {
     pub height: u32,
     /// A thumbnail: the engine keeps the pages it has prepared instead.
     pub preview: bool,
+    pub exact_text: bool,
     /// The tiles of this view still to be requested, `[x, y, width, height]`
     /// from this tile's corner. The engine may draw them all at once.
     pub view: Option<[i32; 4]>,
@@ -255,6 +256,7 @@ impl Session {
             height: tile.height,
             opaque: tile.opaque,
             preview: tile.preview,
+            exact_text: tile.exact_text,
             view: tile.view,
             slice: tile.slice,
         };
@@ -303,6 +305,7 @@ impl Session {
             height: tile.height,
             opaque: tile.opaque,
             preview: tile.preview,
+            exact_text: tile.exact_text,
             view: tile.view,
             slice: tile.slice,
         };

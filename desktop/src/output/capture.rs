@@ -93,6 +93,7 @@ impl Plan {
                         matrix,
                         width,
                         height,
+                        exact_text: false,
                         preview: false,
                         view: None,
                         opaque: true,

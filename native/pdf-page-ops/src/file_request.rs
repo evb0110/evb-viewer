@@ -471,6 +471,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                     #[serde(default)]
                     preview: bool,
+                    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                    #[serde(default)]
+                    exact_text: bool,
                     /// Only gets the page ready for the tiles to come. Nothing is drawn.
                     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                     #[serde(default)]
@@ -597,6 +600,11 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     TileBackground::OpaqueWhite
                 } else {
                     TileBackground::Transparent
+                };
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                let background = evb_pdf_tile::TileOptions {
+                    background,
+                    exact_text: tile.exact_text,
                 };
                 // Stream whole rows to the sink. With the viewer bounds above,
                 // two half-height strips plus a two-row overlap fit the tile cap.

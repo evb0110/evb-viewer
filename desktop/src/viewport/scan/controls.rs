@@ -5418,6 +5418,7 @@ mod tests {
                 let key = TileKey {
                     document: 99,
                     revision: Arc::from("rev-old"),
+                    exact_text: false,
                     appearance: 0,
                     page: 1,
                     rotation: 0,

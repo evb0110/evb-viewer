@@ -74,6 +74,8 @@ enum Request {
         /// A thumbnail, which must not displace a page the viewer draws.
         #[serde(default)]
         preview: bool,
+        #[serde(default)]
+        exact_text: bool,
         /// `[x, y, width, height]` around the tiles of this view still to be
         /// requested, in pixels from this tile's corner. A page that costs as
         /// much for a tile as for all of them draws them together.
@@ -197,6 +199,7 @@ struct TilePayload<'a> {
     matrix: [f64; 6],
     revision: &'a str,
     preview: bool,
+    exact_text: bool,
     prepare: bool,
     view: Option<[i32; 4]>,
     slice: &'a RawValue,
@@ -446,6 +449,7 @@ impl View {
                 height,
                 opaque,
                 preview,
+                exact_text,
                 view,
                 slice,
             } => {
@@ -459,6 +463,7 @@ impl View {
                     matrix,
                     revision: &host.document.revision,
                     preview,
+                    exact_text,
                     prepare: false,
                     view,
                     slice: &slice,
@@ -496,6 +501,7 @@ impl View {
                     matrix: [1., 0., 0., 1., 0., 0.],
                     revision: &host.document.revision,
                     preview: false,
+                    exact_text: false,
                     prepare: true,
                     view: None,
                     slice: &slice,
