@@ -35,7 +35,7 @@ const { values } = parseArgs({
 });
 if (!values.bin || !values.out) {
     throw new Error(
-        'usage: package.mjs --bin DIR --out NEW_DIR [--identity next|nightly|native-nightly|stable|store --version V] [--unsigned] [--check-only [--viewer-only] [--allow-debug]]',
+        'usage: package.mjs --bin DIR --out NEW_DIR [--identity next|native-nightly|stable|store --version V] [--unsigned] [--check-only [--viewer-only] [--allow-debug]]',
     );
 }
 const checkOnly = values['check-only'];

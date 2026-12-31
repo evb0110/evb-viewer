@@ -136,7 +136,7 @@ async function buildLeg(build: INativeBuild, out: string, stage: string, signing
 }
 
 async function main() {
-    const identity = v.parse(v.picklist(['stable', 'native-nightly', 'nightly']), process.env.EVB_RELEASE_IDENTITY || 'stable');
+    const identity = v.parse(v.picklist(['stable', 'native-nightly']), process.env.EVB_RELEASE_IDENTITY || 'stable');
     const commit = validateCheckout(identity);
     const signing = takeSigningEnvironment();
     const temp = v.parse(v.pipe(v.string(), v.nonEmpty()), process.env.RUNNER_TEMP);

@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// EVB Viewer Nightly and Next share the protected Nightly environment.
-// Each has its own tags and release attempts, independent of Electron.
+// Cut an EVB Viewer Nightly in the protected Nightly environment.
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,15 +13,12 @@ import { assertReleaseRecordSize } from './desktopReleaseFiles.mjs';
 import { nativeInstallerNames, nativeTargets } from './nativeArtifacts.ts';
 import { requireAncestor, withdrawnTags } from './nightly-releases.mjs';
 import { compareSemverTags, parseNightlyTag } from './releaseTag.mjs';
-import { requireNightlyCi, resolvePolicyModeAtCommit, waitForExactShaCiGates } from './wait-for-exact-sha-ci.mjs';
+import { requireNightlyCi, resolvePolicyModeAtCommit } from './wait-for-exact-sha-ci.mjs';
 import { selectReleaseGateRequirements } from '../ci/lanes.ts';
 
 const API = 'repos/{owner}/{repo}';
 const VALIDATE_JOB_NAME = 'Validate release target and credentials';
-/** @typedef {'next' | 'native'} TProduct */
 /** @typedef {import('./nativeArtifacts.ts').TNativePlatforms} TPlatforms */
-const titles = { next: 'Next', native: 'Native Nightly' };
-const products = { next: 'EVB Viewer Next', native: 'EVB Viewer Nightly' };
 const BREAKPOINT_WORKFLOW = 'platform-breakpoint.yml';
 const BREAKPOINT_GATE_JOB_NAME = 'breakpoint_ok';
 const DEFAULT_WAIT_POLL_MS = 5_000;
@@ -31,10 +27,10 @@ const DEFAULT_DRAFT_TIMEOUT_MS = 90 * 60_000;
 const SHA_RE = /^[a-f0-9]{40}$/u;
 const SHA256_DIGEST_RE = /^sha256:[a-f0-9]{64}$/u;
 const USAGE =
-    'Usage: node scripts/release/cut-next.mjs [--native-nightly] --plan | --assert-no-live-release-in-flight | --assert-candidate <sha> <version> | --build [--sha <sha>] [--platforms mac|all] | --publish <version>';
+    'Usage: node scripts/release/cut-next.mjs --assert-no-live-release-in-flight | --native-nightly (--plan | --assert-candidate <sha> <version> | --build [--sha <sha> | --platforms mac|all] | --publish <version>)';
 
-/** @typedef {{name: string, size: number, digest: string}} INextReleaseFile */
-/** @typedef {{tag: string, sha: string, version: string, releaseId: number, platforms: TPlatforms, files: INextReleaseFile[]}} INextReleaseManifest */
+/** @typedef {{name: string, size: number, digest: string}} INightlyReleaseFile */
+/** @typedef {{tag: string, sha: string, version: string, releaseId: number, platforms: TPlatforms, files: INightlyReleaseFile[]}} INightlyReleaseManifest */
 
 /** @param {unknown} value @returns {value is Record<string, unknown>} */
 function isPlainObject(value) {
@@ -73,13 +69,13 @@ function compareStrings(left, right) {
     return left < right ? -1 : left > right ? 1 : 0;
 }
 
-/** @param {string} version @param {TProduct} [product] */
-export function parseNextVersion(version, product = 'next') {
+/** @param {string} version */
+export function parseNightlyVersion(version) {
     const parsed = typeof version === 'string' ? parseNightlyTag('v' + version) : null;
     if (!parsed || parsed.baseVersion === '0.0.1') {
-        throw new Error(`Invalid Next release version: ${version}`);
+        throw new Error(`Invalid Nightly release version: ${version}`);
     }
-    return { version, tag: product + '-v' + version };
+    return { version, tag: 'native-v' + version };
 }
 
 /** @param {TPlatforms} platforms */
@@ -88,11 +84,11 @@ export function nightlyNotes(platforms) {
     return `Experimental build for ${systems}. Replaces EVB Viewer and shares its profile. Back up your work before installing.`;
 }
 
-/** @param {string} version @param {TProduct} [product] @param {TPlatforms} [platforms] @returns {string[]} */
-export function expectedNextAssetNames(version, product = 'next', platforms = 'all') {
+/** @param {string} version @param {TPlatforms} [platforms] @returns {string[]} */
+export function expectedNightlyAssetNames(version, platforms = 'all') {
     const names = [];
     for (const target of Object.values(nativeTargets(platforms))) {
-        const { primary, other } = nativeInstallerNames(target, version, product === 'native' ? 'native-nightly' : 'nightly');
+        const { primary, other } = nativeInstallerNames(target, version, 'native-nightly');
         names.push(primary, ...other);
     }
     return names.sort(compareStrings);
@@ -118,7 +114,7 @@ export function readRemoteTagSha(tag, execute = run) {
     return payload.object.sha;
 }
 
-/** @param {unknown} value @param {string} label @returns {INextReleaseFile} */
+/** @param {unknown} value @param {string} label @returns {INightlyReleaseFile} */
 function parseManifestFile(value, label) {
     if (!isPlainObject(value)) {
         throw new Error(`Invalid ${label} entry`);
@@ -135,53 +131,52 @@ function parseManifestFile(value, label) {
 }
 
 /**
- * Parses and validates the JSON manifest uploaded as artifact `next-release-<version>`.
+ * Parses and validates the JSON manifest uploaded as artifact `native-release-<version>`.
  * @param {string} raw
- * @param {TProduct} [product]
- * @returns {INextReleaseManifest}
+ * @returns {INightlyReleaseManifest}
  */
-export function parseNextManifest(raw, product = 'next') {
-    const parsed = parseJson(raw, 'Next release manifest');
+export function parseNightlyManifest(raw) {
+    const parsed = parseJson(raw, 'Nightly release manifest');
     if (!isPlainObject(parsed)) {
-        throw new Error('Next release manifest must be a JSON object');
+        throw new Error('Nightly release manifest must be a JSON object');
     }
     const keys = Object.keys(parsed).sort(compareStrings);
-    const platforms = product === 'native' ? parsed.platforms : 'all';
+    const platforms = parsed.platforms;
     if (platforms !== 'mac' && platforms !== 'all') {
         throw new Error('Unknown native Nightly platforms');
     }
-    if (keys.join(',') !== (product === 'native' ? 'files,platforms,releaseId,sha,tag,version' : 'files,releaseId,sha,tag,version')) {
-        throw new Error('Unexpected keys in Next release manifest');
+    if (keys.join(',') !== 'files,platforms,releaseId,sha,tag,version') {
+        throw new Error('Unexpected keys in Nightly release manifest');
     }
     if (typeof parsed.version !== 'string') {
-        throw new Error('Invalid version in Next release manifest');
+        throw new Error('Invalid version in Nightly release manifest');
     }
-    const { version, tag } = parseNextVersion(parsed.version, product);
+    const { version, tag } = parseNightlyVersion(parsed.version);
     if (parsed.tag !== tag) {
-        throw new Error(`Next release manifest tag ${String(parsed.tag)} does not match ${tag}`);
+        throw new Error(`Nightly release manifest tag ${String(parsed.tag)} does not match ${tag}`);
     }
     if (typeof parsed.sha !== 'string' || !SHA_RE.test(parsed.sha)) {
-        throw new Error('Invalid commit SHA in Next release manifest');
+        throw new Error('Invalid commit SHA in Nightly release manifest');
     }
     if (!isPositiveInt(parsed.releaseId)) {
-        throw new Error('Invalid releaseId in Next release manifest');
+        throw new Error('Invalid releaseId in Nightly release manifest');
     }
     if (!Array.isArray(parsed.files)) {
-        throw new Error('Next release manifest files must be an array');
+        throw new Error('Nightly release manifest files must be an array');
     }
     const files = parsed.files
-        .map((entry) => parseManifestFile(entry, 'Next release manifest file'))
+        .map((entry) => parseManifestFile(entry, 'Nightly release manifest file'))
         .sort((a, b) => compareStrings(a.name, b.name));
     assert.deepEqual(
         files.map((file) => file.name),
-        expectedNextAssetNames(version, product, platforms),
-        'Next release manifest asset names do not match nativeInstallerNames',
+        expectedNightlyAssetNames(version, platforms),
+        'Nightly release manifest asset names do not match nativeInstallerNames',
     );
     return { tag, platforms, sha: parsed.sha, version, releaseId: parsed.releaseId, files };
 }
 
 /**
- * Shared verifier for both draft and published Next releases.
+ * Shared verifier for both draft and published Nightly releases.
  * Confirms release ID, tag, draft/prerelease flags, all nine uploaded assets
  * (name, size, sha256 digest, state=uploaded) against nativeInstallerNames,
  * and the remote Git tag commit SHA.
@@ -191,26 +186,25 @@ export function parseNextManifest(raw, product = 'next') {
  *   sha: string,
  *   version: string,
  *   releaseId: number,
- *   files: INextReleaseFile[],
+ *   files: INightlyReleaseFile[],
  *   draft: boolean,
- *   product?: TProduct,
  *   platforms?: TPlatforms,
  * }} params
  */
-export function verifyNextRelease({ execute = run, tag, sha, version, releaseId, files, draft, product = 'next', platforms = 'all' }) {
-    const expected = parseNextVersion(version, product);
-    assert.equal(tag, expected.tag, 'Next release tag mismatch');
-    assert.match(sha, SHA_RE, 'Invalid Next release commit SHA');
-    assert.ok(isPositiveInt(releaseId), 'Invalid Next release ID');
+export function verifyNightlyRelease({ execute = run, tag, sha, version, releaseId, files, draft, platforms = 'all' }) {
+    const expected = parseNightlyVersion(version);
+    assert.equal(tag, expected.tag, 'Nightly release tag mismatch');
+    assert.match(sha, SHA_RE, 'Invalid Nightly release commit SHA');
+    assert.ok(isPositiveInt(releaseId), 'Invalid Nightly release ID');
     assert.equal(typeof draft, 'boolean', 'Expected boolean draft state');
 
     const expectedFiles = files
-        .map((file) => parseManifestFile(file, 'expected Next asset'))
+        .map((file) => parseManifestFile(file, 'expected Nightly asset'))
         .sort((a, b) => compareStrings(a.name, b.name));
     assert.deepEqual(
         expectedFiles.map((file) => file.name),
-        expectedNextAssetNames(version, product, platforms),
-        'Expected Next asset names do not match nativeInstallerNames',
+        expectedNightlyAssetNames(version, platforms),
+        'Expected Nightly asset names do not match nativeInstallerNames',
     );
 
     const remoteRaw = execute('gh', ['api', `${API}/releases/${releaseId}`]);
@@ -227,9 +221,7 @@ export function verifyNextRelease({ execute = run, tag, sha, version, releaseId,
         throw new Error(`Unexpected GitHub release payload for ${tag}`);
     }
 
-    if (product === 'native') {
-        assert.equal(remote.target_commitish, sha, 'Native Nightly draft targets another commit');
-    }
+    assert.equal(remote.target_commitish, sha, 'Native Nightly draft targets another commit');
     const remoteAssets = remote.assets
         .map((asset) => {
             if (
@@ -260,28 +252,25 @@ export function verifyNextRelease({ execute = run, tag, sha, version, releaseId,
             prerelease: true,
             assets: expectedFiles.map((file) => ({ ...file, state: 'uploaded' })),
         },
-        'Unexpected Next release or asset digest',
+        'Unexpected Nightly release or asset digest',
     );
-    assert.equal(readRemoteTagSha(tag, execute), sha, 'Next tag moved');
+    assert.equal(readRemoteTagSha(tag, execute), sha, 'Nightly tag moved');
 }
 
 /**
  * @param {typeof run} execute
- * @param {TProduct} product
  * @param {string} currentRun
  * @param {string} [ignoredTag]
  */
-function inventory(execute, product, currentRun, ignoredTag = '') {
+function inventory(execute, currentRun, ignoredTag = '') {
     execute('git', ['fetch', '--tags', 'origin', 'main']);
     const { lastTag } = readLatestStableTag(execute);
     if (!lastTag) {
-        throw new Error('No release version to base Next on');
+        throw new Error('No release version to base Nightly on');
     }
     const base = bumpReleaseVersion(releaseVersionParts(lastTag), 'patch');
-    const title = titles[product];
-    const allTags = execute('git', ['tag', '--list', product + '-v*'])
-        .split('\n')
-        .filter(Boolean);
+    const title = 'Native Nightly';
+    const allTags = execute('git', ['tag', '--list', 'native-v*']).split('\n').filter(Boolean);
     const tags = ignoredTag ? allTags.filter((tag) => tag !== ignoredTag) : allTags;
     // A draft may have no Git ref. Also reserve failed signing attempts, even if
     // no draft was created. Only the first dispatch can use a given version.
@@ -290,7 +279,7 @@ function inventory(execute, product, currentRun, ignoredTag = '') {
         '--paginate',
         `${API}/releases?per_page=100`,
         '--jq',
-        `.[] | select(.tag_name | startswith("${product}-v")) | .tag_name`,
+        `.[] | select(.tag_name | startswith("native-v")) | .tag_name`,
     ]).split('\n');
     const attempts = execute('gh', [
         'api',
@@ -303,24 +292,24 @@ function inventory(execute, product, currentRun, ignoredTag = '') {
     for (const row of attempts.split('\n').filter(Boolean)) {
         const [id, tag] = row.split('\t');
         if (!id || !/^[1-9]\d*$/u.test(id) || !tag) {
-            throw new Error('Malformed Next reservation');
+            throw new Error('Malformed Nightly reservation');
         }
         if (!currentRun || BigInt(id) < BigInt(currentRun)) {
-            used.add(product + '-' + tag);
+            used.add('native-' + tag);
         }
     }
     return { base, lastTag, allTags, tags, used };
 }
 
-/** @param {string} base @param {string} day @param {Iterable<string>} used @param {TProduct} [product] */
-export function nextVersion(base, day, used, product = 'next') {
+/** @param {string} base @param {string} day @param {Iterable<string>} used */
+export function nextVersion(base, day, used) {
     const prefix = 'v' + base + '-nightly.' + day + '.';
     let sequence = 1;
     for (const name of used) {
-        if (!name.startsWith(product + '-v')) {
+        if (!name.startsWith('native-v')) {
             continue;
         }
-        const tag = name.slice(product.length + 1);
+        const tag = name.slice('native-'.length);
         const prior = parseNightlyTag(tag);
         if (!prior) {
             continue;
@@ -328,12 +317,12 @@ export function nextVersion(base, day, used, product = 'next') {
         if (tag.startsWith(prefix)) {
             sequence = Math.max(sequence, prior.sequence + 1);
         } else if (compareSemverTags(tag, prefix + '1') >= 0) {
-            throw new Error('Next release must be newer than ' + name);
+            throw new Error('Nightly release must be newer than ' + name);
         }
     }
     const tag = prefix + sequence;
     if (!parseNightlyTag(tag) || base === '0.0.1') {
-        throw new Error('Invalid or exhausted Next release date');
+        throw new Error('Invalid or exhausted Nightly release date');
     }
     return tag.slice(1);
 }
@@ -344,29 +333,28 @@ export function nextVersion(base, day, used, product = 'next') {
  *   date?: Date,
  *   candidate?: {sha: string, version: string, runId: string},
  *   allowReservedTag?: boolean,
- *   product?: TProduct,
  * }} [options]
  */
-export function planNext({ execute = run, date = new Date(), candidate, product = 'next', allowReservedTag = false } = {}) {
+export function planNightly({ execute = run, date = new Date(), candidate, allowReservedTag = false } = {}) {
     if (!candidate) {
         assertNoReleaseInFlight({ runCommand: execute, channel: 'nightly' });
     } else if (!/^[1-9]\d*$/u.test(candidate.runId) || !SHA_RE.test(candidate.sha)) {
-        throw new Error('Expected a hosted Next candidate');
+        throw new Error('Expected a hosted Nightly candidate');
     }
-    const candidateTag = candidate && allowReservedTag ? product + '-v' + candidate.version : '';
-    const { base, lastTag, allTags, tags, used } = inventory(execute, product, candidate?.runId ?? '', candidateTag);
+    const candidateTag = candidate && allowReservedTag ? 'native-v' + candidate.version : '';
+    const { base, lastTag, allTags, tags, used } = inventory(execute, candidate?.runId ?? '', candidateTag);
     const sha = candidate?.sha ?? execute('git', ['rev-parse', 'origin/main']);
     if (candidateTag && allTags.includes(candidateTag)) {
         const taggedSha = execute('git', ['rev-parse', '--verify', candidateTag + '^{commit}']);
         if (taggedSha !== sha) {
-            throw new Error(`Existing Next tag ${candidateTag} points to ${taggedSha}, expected ${sha}`);
+            throw new Error(`Existing Nightly tag ${candidateTag} points to ${taggedSha}, expected ${sha}`);
         }
     }
     // The gate additionally pins the exact workflow head. During packaging
     // other commits can land on main without invalidating these signed bytes.
     execute('git', ['merge-base', '--is-ancestor', sha, 'origin/main']);
     requireAncestor(lastTag, sha, execute);
-    const offset = product.length + 1;
+    const offset = 'native-'.length;
     const previous = tags
         .filter((tag) => parseNightlyTag(tag.slice(offset)))
         .sort((a, b) => compareSemverTags(b.slice(offset), a.slice(offset)))[0];
@@ -376,21 +364,18 @@ export function planNext({ execute = run, date = new Date(), candidate, product 
     const today = date.toISOString().slice(0, 10).replaceAll('-', '');
     const day = candidate ? parseNightlyTag('v' + candidate.version)?.date : today;
     if (!day || day > today) {
-        throw new Error('Invalid Next release date');
+        throw new Error('Invalid Nightly release date');
     }
-    const version = nextVersion(base, day, used, product);
+    const version = nextVersion(base, day, used);
     if (candidate && candidate.version !== version) {
-        throw new Error('Unexpected or already reserved Next version. Expected ' + version);
+        throw new Error('Unexpected or already reserved Nightly version. Expected ' + version);
     }
-    // Only the hosted Next gate checks CI here. The local build already waited,
-    // and native Nightlies build in parallel with CI until publication.
-    const ci = product === 'next' && candidate && !allowReservedTag ? requireNightlyCi(sha, execute).id : undefined;
-    return { sha, version, tag: product + '-v' + version, ci };
+    return { sha, version, tag: 'native-v' + version };
 }
 
 /**
  * Lists open PRs targeting `main` that touch `.github/` and have auto-merge
- * enabled, so `cut-next.mjs --build` can warn the operator before dispatch
+ * enabled, so `cut-next.mjs --native-nightly --build` can warn the operator before dispatch
  * (already-green PRs will not re-run the `Publication Policy` guard).
  * Never mutates PR state.
  * @param {{ runCommand?: typeof run | undefined }} [options]
@@ -640,12 +625,11 @@ function requireMacNightlyEvidence(sha, buildRunId, runCommand, pushJobs) {
 }
 
 /**
- * Polls `release.yml` until both the dispatched Next run's validation gate
+ * Polls `release.yml` until both the dispatched Nightly run's validation gate
  * (`Validate release target and credentials`) and tag reservation job
- * (`Reserve EVB Viewer Next tag`) succeed.
+ * (`Reserve EVB Viewer Nightly tag`) succeed.
  * @param {{
  *   runCommand?: typeof run | undefined,
- *   product?: TProduct,
  *   version: string,
  *   sha: string,
  *   pollIntervalMs?: number | undefined,
@@ -655,8 +639,7 @@ function requireMacNightlyEvidence(sha, buildRunId, runCommand, pushJobs) {
  *   stderr?: {write: (chunk: string) => unknown} | undefined,
  * }} options
  */
-export async function waitForNextValidationGate({
-    product = 'next',
+export async function waitForNightlyValidationGate({
     runCommand = run,
     version,
     sha,
@@ -666,7 +649,7 @@ export async function waitForNextValidationGate({
     sleepFn = (milliseconds) => delay(milliseconds),
     stderr = { write: (chunk) => process.stderr.write(chunk) },
 }) {
-    const expectedTitle = titles[product] + ' v' + version;
+    const expectedTitle = 'Native Nightly v' + version;
     const startedAt = nowFn();
     /** @type {{id: number, html_url: string} | null} */
     let releaseRun = null;
@@ -679,14 +662,14 @@ export async function waitForNextValidationGate({
                 'Accept: application/vnd.github+json',
                 `${API}/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main&per_page=20`,
             ]);
-            const runs = parseWorkflowRuns(payload, 'dispatched Next release runs');
+            const runs = parseWorkflowRuns(payload, 'dispatched Nightly release runs');
             const match = runs
                 .filter((item) => item.head_sha === sha && item.display_title === expectedTitle)
                 .sort((left, right) => left.id - right.id)
                 .at(-1);
             if (match) {
                 releaseRun = { id: match.id, html_url: match.html_url };
-                stderr.write(`Dispatched ${titles[product]} release run ${releaseRun.id} (${releaseRun.html_url || expectedTitle}).\n`);
+                stderr.write(`Dispatched Native Nightly release run ${releaseRun.id} (${releaseRun.html_url || expectedTitle}).\n`);
             }
         }
 
@@ -697,16 +680,16 @@ export async function waitForNextValidationGate({
                 'Accept: application/vnd.github+json',
                 `${API}/actions/runs/${releaseRun.id}/jobs?per_page=100`,
             ]);
-            const jobs = parseWorkflowJobs(jobsPayload, 'Next release jobs');
+            const jobs = parseWorkflowJobs(jobsPayload, 'Nightly release jobs');
             const gateJob = jobs.find((item) => item.name === VALIDATE_JOB_NAME);
             if (gateJob?.status === 'completed' && gateJob.conclusion !== 'success') {
-                throw new Error(`Next release run ${releaseRun.id} validation gate concluded '${gateJob.conclusion ?? 'unknown'}'.`);
+                throw new Error(`Nightly release run ${releaseRun.id} validation gate concluded '${gateJob.conclusion ?? 'unknown'}'.`);
             }
-            const reserveJob = jobs.find((item) => item.name === `Reserve ${products[product]} tag`);
+            const reserveJob = jobs.find((item) => item.name === 'Reserve EVB Viewer Nightly tag');
             if (gateJob?.status === 'completed' && gateJob.conclusion === 'success' && reserveJob?.status === 'completed') {
                 if (reserveJob.conclusion !== 'success') {
                     throw new Error(
-                        `Next release run ${releaseRun.id} tag reservation job concluded '${reserveJob.conclusion ?? 'unknown'}'.`,
+                        `Nightly release run ${releaseRun.id} tag reservation job concluded '${reserveJob.conclusion ?? 'unknown'}'.`,
                     );
                 }
                 return {
@@ -721,8 +704,8 @@ export async function waitForNextValidationGate({
         if (nowFn() - startedAt >= timeoutMs) {
             throw new Error(
                 releaseRun
-                    ? `Next release run ${releaseRun.id} validation/tag-reservation gate did not complete within ${Math.round(timeoutMs / 60_000)}m.`
-                    : `Dispatched Next release run for ${expectedTitle} (${sha}) did not appear within ${Math.round(timeoutMs / 60_000)}m.`,
+                    ? `Nightly release run ${releaseRun.id} validation/tag-reservation gate did not complete within ${Math.round(timeoutMs / 60_000)}m.`
+                    : `Dispatched Nightly release run for ${expectedTitle} (${sha}) did not appear within ${Math.round(timeoutMs / 60_000)}m.`,
             );
         }
         await sleepFn(pollIntervalMs);
@@ -730,13 +713,12 @@ export async function waitForNextValidationGate({
 }
 
 /**
- * Polls `release.yml` until `Verify and draft EVB Viewer Next` (`draft_next`)
+ * Polls `release.yml` until `Verify and draft EVB Viewer Nightly` (`draft_nightly`)
  * succeeds, failing fast if any required job fails or cancels. Used as Phase 2
- * of the two-phase Next freeze so `.github/` changes stay frozen until the
+ * of the two-phase Nightly freeze so `.github/` changes stay frozen until the
  * draft release is created and verified.
  * @param {{
  *   runCommand?: typeof run | undefined,
- *   product?: TProduct,
  *   releaseRunId: number,
  *   releaseUrl?: string | undefined,
  *   pollIntervalMs?: number | undefined,
@@ -746,8 +728,7 @@ export async function waitForNextValidationGate({
  *   stderr?: {write: (chunk: string) => unknown} | undefined,
  * }} options
  */
-export async function waitForNextDraft({
-    product = 'next',
+export async function waitForNightlyDraft({
     runCommand = run,
     releaseRunId,
     releaseUrl = '',
@@ -758,8 +739,8 @@ export async function waitForNextDraft({
     stderr = { write: (chunk) => process.stderr.write(chunk) },
 }) {
     const startedAt = nowFn();
-    const draftJobName = `Verify and draft ${products[product]}`;
-    const runLabel = `${titles[product]} release run ${releaseRunId}${releaseUrl ? ` (${releaseUrl})` : ''}`;
+    const draftJobName = 'Verify and draft EVB Viewer Nightly';
+    const runLabel = `Native Nightly release run ${releaseRunId}${releaseUrl ? ` (${releaseUrl})` : ''}`;
 
     while (true) {
         /** @type {Array<{name: string, status: string, conclusion: string | null}>} */
@@ -772,7 +753,7 @@ export async function waitForNextDraft({
                 'Accept: application/vnd.github+json',
                 `${API}/actions/runs/${releaseRunId}/jobs?per_page=100`,
             ]);
-            jobs = parseWorkflowJobs(jobsPayload, 'Next release jobs');
+            jobs = parseWorkflowJobs(jobsPayload, 'Nightly release jobs');
         } catch (error) {
             if (!isTransientGitHubCliError(error)) {
                 throw error;
@@ -812,7 +793,7 @@ export async function waitForNextDraft({
                         'Accept: application/vnd.github+json',
                         `${API}/actions/runs/${releaseRunId}`,
                     ]);
-                    const runInfo = parseJson(runPayload, 'Next release run status');
+                    const runInfo = parseJson(runPayload, 'Nightly release run status');
                     if (isPlainObject(runInfo) && runInfo.status === 'completed') {
                         throw new Error(
                             `${runLabel} completed with conclusion '${String(runInfo.conclusion ?? 'unknown')}' without running ${draftJobName}.`,
@@ -834,20 +815,15 @@ export async function waitForNextDraft({
 }
 
 /**
- * Waits for `origin/main` (or an explicit pinned head SHA) to obtain a green
- * exact-SHA `ci.yml` `gates_ok` push verdict, verifies `origin/main` did not
- * move, runs `planNext()`, starts `platform-breakpoint.yml` in parallel if
- * none is green or running on that SHA, dispatches `release.yml`, and enforces
- * the two-phase Next freeze:
- * - Phase 1: once `Validate release target and credentials` and `Reserve EVB Viewer Next tag`
+ * Dispatch the build and breakpoint together. Publication checks CI on the tagged commit.
+ * - Phase 1: once `Validate release target and credentials` and `Reserve EVB Viewer Nightly tag`
  *   succeed, prints `APP MERGES OK: ... .github/ changes stay frozen until the draft is ready.`
- * - Phase 2: waits until `Verify and draft EVB Viewer Next` (`draft_next`)
+ * - Phase 2: waits until `Verify and draft EVB Viewer Nightly` (`draft_nightly`)
  *   succeeds, then prints `FREEZE OVER` (or throws non-zero on failure).
  * @param {{
  *   execute?: typeof run | undefined,
  *   date?: Date | undefined,
  *   targetSha?: string | undefined,
- *   product?: TProduct,
  *   platforms?: TPlatforms,
  *   pollIntervalMs?: number | undefined,
  *   gateTimeoutMs?: number | undefined,
@@ -857,11 +833,10 @@ export async function waitForNextDraft({
  *   stderr?: {write: (chunk: string) => unknown} | undefined,
  * }} [options]
  */
-export async function buildNext({
+export async function buildNightly({
     execute = run,
     date = new Date(),
     targetSha,
-    product = 'next',
     platforms = 'mac',
     pollIntervalMs = DEFAULT_WAIT_POLL_MS,
     gateTimeoutMs = DEFAULT_GATE_TIMEOUT_MS,
@@ -870,36 +845,10 @@ export async function buildNext({
     sleepFn = (milliseconds) => delay(milliseconds),
     stderr = { write: (chunk) => process.stderr.write(chunk) },
 } = {}) {
-    assertNoReleaseInFlight({ runCommand: execute, channel: 'nightly' });
-    execute('git', ['fetch', '--tags', 'origin', 'main']);
-    const headSha = execute('git', ['rev-parse', 'origin/main']);
-    const sha = targetSha ?? headSha;
-    if (!SHA_RE.test(sha)) {
-        throw new Error('Expected a 40-character lowercase hex SHA for --sha');
-    }
-    if (sha !== headSha) {
-        throw new Error(`origin/main is at ${headSha}, not requested candidate ${sha}; freeze main before cutting ${titles[product]}.`);
-    }
-
-    let ci;
-    if (product === 'next') {
-        ci = await waitForExactShaCiGates(sha, {
-            pollIntervalMs,
-            runCommand: execute,
-            nowFn,
-            sleepFn,
-            stderr,
-        });
-
-        execute('git', ['fetch', '--no-tags', 'origin', 'main']);
-        const currentHead = execute('git', ['rev-parse', 'origin/main']);
-        if (currentHead !== sha) {
-            throw new Error(`origin/main moved from ${sha} to ${currentHead} while waiting for CI; aborting before dispatch.`);
-        }
-    }
-    const plan = planNext({ execute, date, product });
-    if (plan.sha !== sha) {
-        throw new Error(`origin/main moved from ${sha} to ${plan.sha} during planning; aborting before dispatch.`);
+    const plan = planNightly({ execute, date });
+    const { sha } = plan;
+    if (targetSha !== undefined && targetSha !== sha) {
+        throw new Error(`origin/main is at ${sha}, not requested candidate ${targetSha}; freeze main before cutting Native Nightly.`);
     }
 
     /** @type {{breakpointRunId?: number, breakpointUrl?: string, breakpointStatus?: string}} */
@@ -910,12 +859,12 @@ export async function buildNext({
     } catch {
         mode = 'full';
     }
-    const releaseRequirements = selectReleaseGateRequirements('nightly-next', mode);
+    const releaseRequirements = selectReleaseGateRequirements('nightly', mode);
     if (releaseRequirements.requirePlatformBreakpoint) {
         breakpointInfo = startPlatformBreakpointIfNeeded({
             runCommand: execute,
             sha,
-            platform: product === 'native' && platforms === 'mac' ? 'mac' : 'all',
+            platform: platforms,
             stderr,
         });
     }
@@ -943,15 +892,16 @@ export async function buildNext({
         '-f',
         'channel=nightly',
         '-f',
-        ...(product === 'native' ? ['native_nightly=true', '-f', 'platforms=' + platforms] : ['publish_next=true']),
+        'native_nightly=true',
+        '-f',
+        'platforms=' + platforms,
         '-f',
         'candidate_sha=' + plan.sha,
         '-f',
         'version=' + plan.version,
     ]);
 
-    const gate = await waitForNextValidationGate({
-        product,
+    const gate = await waitForNightlyValidationGate({
         runCommand: execute,
         version: plan.version,
         sha: plan.sha,
@@ -965,8 +915,7 @@ export async function buildNext({
         `APP MERGES OK: ${plan.tag} validated and reserved on ${plan.sha} (release run ${gate.releaseRunId}); .github/ changes stay frozen until the draft is ready.\n`,
     );
 
-    const draft = await waitForNextDraft({
-        product,
+    const draft = await waitForNightlyDraft({
         runCommand: execute,
         releaseRunId: gate.releaseRunId,
         releaseUrl: gate.releaseUrl,
@@ -977,27 +926,26 @@ export async function buildNext({
         stderr,
     });
     stderr.write(`FREEZE OVER: ${plan.tag} draft ready on ${plan.sha} (release run ${gate.releaseRunId}).\n`);
-    return { ...plan, ci: ci?.id, ...breakpointInfo, dispatched: true, appMergesOk: true, freezeOver: true, ...gate, ...draft };
+    return { ...plan, ...breakpointInfo, dispatched: true, appMergesOk: true, freezeOver: true, ...gate, ...draft };
 }
 
 /**
- * Lists all GitHub releases whose `tag_name` starts with `next-v`.
+ * Lists all GitHub releases whose `tag_name` starts with `native-v`.
  * @param {typeof run} execute
- * @param {TProduct} product
  */
-function readNextReleases(execute, product) {
+function readNightlyReleases(execute) {
     const raw = execute('gh', [
         'api',
         '--paginate',
         `${API}/releases?per_page=100`,
         '--jq',
-        `.[] | select(.tag_name | startswith("${product}-v")) | {id, tag_name, draft, prerelease} | @json`,
+        `.[] | select(.tag_name | startswith("native-v")) | {id, tag_name, draft, prerelease} | @json`,
     ]);
     return raw
         .split('\n')
         .filter(Boolean)
         .map((line) => {
-            const item = parseJson(line, 'Next release inventory row');
+            const item = parseJson(line, 'Nightly release inventory row');
             if (
                 !isPlainObject(item) ||
                 !isPositiveInt(item.id) ||
@@ -1005,7 +953,7 @@ function readNextReleases(execute, product) {
                 typeof item.draft !== 'boolean' ||
                 typeof item.prerelease !== 'boolean'
             ) {
-                throw new Error('Malformed GitHub Next release record');
+                throw new Error('Malformed GitHub Nightly release record');
             }
             return { id: item.id, tag_name: item.tag_name, draft: item.draft, prerelease: item.prerelease };
         });
@@ -1038,21 +986,20 @@ function readWithdrawnTags(execute, envText = process.env.NUXT_RELEASE_WITHDRAWN
 
 /**
  * Locates the unique successful `release.yml` `workflow_dispatch` build run on
- * `main` at `sha` for `Next v<version>`.
+ * `main` at `sha` for `Native Nightly v<version>`.
  * @param {string} version
  * @param {string} sha
  * @param {typeof run} execute
- * @param {TProduct} product
  */
-function findNextBuildRun(version, sha, execute, product) {
-    const expectedTitle = titles[product] + ' v' + version;
+function findNightlyBuildRun(version, sha, execute) {
+    const expectedTitle = 'Native Nightly v' + version;
     const raw = execute('gh', [
         'api',
         '-H',
         'Accept: application/vnd.github+json',
         `${API}/actions/workflows/release.yml/runs?head_sha=${sha}&branch=main&event=workflow_dispatch&per_page=100`,
     ]);
-    const matching = parseWorkflowRuns(raw, 'Next build runs').filter(
+    const matching = parseWorkflowRuns(raw, 'Nightly build runs').filter(
         (item) =>
             item.path === '.github/workflows/release.yml' &&
             item.event === 'workflow_dispatch' &&
@@ -1075,16 +1022,15 @@ function findNextBuildRun(version, sha, execute, product) {
 }
 
 /**
- * Downloads and validates the `next-release-<version>` JSON artifact produced
+ * Downloads and validates the `native-release-<version>` JSON artifact produced
  * by `buildRunId`.
  * @param {number} buildRunId
  * @param {string} version
  * @param {typeof run} execute
- * @param {TProduct} [product]
- * @returns {INextReleaseManifest}
+ * @returns {INightlyReleaseManifest}
  */
-function readNextBuildManifest(buildRunId, version, execute, product = 'next') {
-    const artifactName = product + '-release-' + version;
+function readNightlyBuildManifest(buildRunId, version, execute) {
+    const artifactName = 'native-release-' + version;
     const rawArtifacts = execute('gh', [
         'api',
         '-H',
@@ -1104,49 +1050,47 @@ function readNextBuildManifest(buildRunId, version, execute, product = 'next') {
     if (matches.length !== 1) {
         throw new Error(`Expected one non-expired ${artifactName} artifact on run ${buildRunId}, found ${matches.length}`);
     }
-    const dir = mkdtempSync(join(tmpdir(), 'evb-next-publish-'));
+    const dir = mkdtempSync(join(tmpdir(), 'evb-nightly-publish-'));
     try {
         execute('gh', ['run', 'download', String(buildRunId), '--name', artifactName, '--dir', dir]);
         const expectedFile = artifactName + '.json';
         const entries = readdirSync(dir);
         assert.deepEqual(entries, [expectedFile], `Unexpected contents in artifact ${artifactName}`);
-        return parseNextManifest(readFileSync(join(dir, expectedFile), 'utf8'), product);
+        return parseNightlyManifest(readFileSync(join(dir, expectedFile), 'utf8'));
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }
 }
 
 /**
- * Publishes an already-built Next draft release locally by flipping `draft=false`
+ * Publishes an already-built Nightly draft release locally by flipping `draft=false`
  * after verifying every security, CI, breakpoint, inventory, and digest gate.
  * A second call on an already published version verifies it, makes no changes,
  * and reports that it is already published.
  * @param {string} version
  * @param {{
  *   execute?: typeof run | undefined,
- *   product?: TProduct,
  *   envText?: string | undefined,
  *   stderr?: {write: (chunk: string) => unknown} | undefined,
  * }} [options]
  */
-export function publishNextRelease(
+export function publishNightlyRelease(
     version,
     {
         execute = run,
-        product = 'next',
         envText = process.env.NUXT_RELEASE_WITHDRAWN_TAGS ?? '',
         stderr = { write: (chunk) => process.stderr.write(chunk) },
     } = {},
 ) {
-    const { tag } = parseNextVersion(version, product);
+    const { tag } = parseNightlyVersion(version);
     const withdrawn = readWithdrawnTags(execute, envText);
     if (withdrawn.has(tag)) {
-        throw new Error(`Next release ${tag} is withdrawn and cannot be published`);
+        throw new Error(`Nightly release ${tag} is withdrawn and cannot be published`);
     }
 
     const sha = readRemoteTagSha(tag, execute);
-    const nextReleases = readNextReleases(execute, product);
-    const matches = nextReleases.filter((item) => item.tag_name === tag);
+    const nightlyReleases = readNightlyReleases(execute);
+    const matches = nightlyReleases.filter((item) => item.tag_name === tag);
     if (matches.length !== 1) {
         throw new Error(`Expected exactly one GitHub release for ${tag}, found ${matches.length}`);
     }
@@ -1158,11 +1102,11 @@ export function publishNextRelease(
         throw new Error(`GitHub release ${tag} (id ${release.id}) is not a prerelease`);
     }
 
-    const buildRun = findNextBuildRun(version, sha, execute, product);
+    const buildRun = findNightlyBuildRun(version, sha, execute);
     if (!buildRun) {
         throw new Error(`Missing build run for ${tag}`);
     }
-    const manifest = readNextBuildManifest(buildRun.id, version, execute, product);
+    const manifest = readNightlyBuildManifest(buildRun.id, version, execute);
     if (manifest.tag !== tag || manifest.version !== version || manifest.sha !== sha || manifest.releaseId !== release.id) {
         throw new Error(
             `Manifest from run ${buildRun.id} does not match ${tag} (expected sha=${sha} releaseId=${release.id}, saw sha=${manifest.sha} releaseId=${manifest.releaseId})`,
@@ -1170,8 +1114,8 @@ export function publishNextRelease(
     }
 
     if (!release.draft) {
-        verifyNextRelease({ execute, product, ...manifest, draft: false });
-        stderr.write(`Next release ${tag} (release ${release.id}) is already published; no changes made.\n`);
+        verifyNightlyRelease({ execute, ...manifest, draft: false });
+        stderr.write(`Nightly release ${tag} (release ${release.id}) is already published; no changes made.\n`);
         return {
             tag,
             version,
@@ -1186,26 +1130,26 @@ export function publishNextRelease(
 
     assertNoLiveReleaseInFlight({ runCommand: execute });
 
-    for (const other of nextReleases) {
+    for (const other of nightlyReleases) {
         if (other.draft) {
             continue;
         }
-        const otherElectronShaped = other.tag_name.slice(product.length + 1);
-        if (!parseNightlyTag(otherElectronShaped)) {
+        const otherVersion = other.tag_name.slice('native-'.length);
+        if (!parseNightlyTag(otherVersion)) {
             continue;
         }
-        if (compareSemverTags('v' + version, otherElectronShaped) <= 0) {
-            throw new Error(`Next release ${tag} must be higher than already published ${other.tag_name}`);
+        if (compareSemverTags('v' + version, otherVersion) <= 0) {
+            throw new Error(`Nightly release ${tag} must be higher than already published ${other.tag_name}`);
         }
     }
 
-    const macOnly = product === 'native' && manifest.platforms === 'mac';
+    const macOnly = manifest.platforms === 'mac';
     const { jobs } = requireNightlyCi(sha, execute, macOnly);
     const notes = macOnly ? requireMacNightlyEvidence(sha, buildRun.id, execute, jobs) : '';
     if (!macOnly) {
         requireGreenBreakpoint(sha, execute);
     }
-    verifyNextRelease({ execute, product, ...manifest, draft: true });
+    verifyNightlyRelease({ execute, ...manifest, draft: true });
 
     execute('gh', [
         'api',
@@ -1220,7 +1164,7 @@ export function publishNextRelease(
         'make_latest=false',
         ...(notes ? ['-f', `body=${nightlyNotes('mac')}\n\n${notes}`] : []),
     ]);
-    verifyNextRelease({ execute, product, ...manifest, draft: false });
+    verifyNightlyRelease({ execute, ...manifest, draft: false });
     stderr.write(`Published ${tag} (release ${release.id}) on ${sha}.\n`);
     return {
         tag,
@@ -1235,34 +1179,32 @@ export function publishNextRelease(
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-    const argv = process.argv.slice(2);
-    const product = argv[0] === '--native-nightly' ? 'native' : 'next';
-    if (product === 'native') {
-        argv.shift();
-    }
+    const [command, ...argv] = process.argv.slice(2);
     const [mode, arg1, arg2] = argv;
-    if (mode === '--plan' && argv.length === 1) {
-        console.log(JSON.stringify(planNext({ product })));
-    } else if (mode === '--assert-no-live-release-in-flight' && argv.length === 1) {
+    if (command === '--assert-no-live-release-in-flight' && !argv.length) {
         assertNoLiveReleaseInFlight();
+    } else if (command !== '--native-nightly') {
+        throw new Error(USAGE);
+    } else if (mode === '--plan' && argv.length === 1) {
+        console.log(JSON.stringify(planNightly()));
     } else if (mode === '--assert-candidate' && arg1 && arg2 && argv.length === 3) {
-        console.log(JSON.stringify(planNext({ product, candidate: { sha: arg1, version: arg2, runId: process.env.GITHUB_RUN_ID ?? '' } })));
+        console.log(JSON.stringify(planNightly({ candidate: { sha: arg1, version: arg2, runId: process.env.GITHUB_RUN_ID ?? '' } })));
     } else if (mode === '--build') {
         /** @type {string | undefined} */
         let targetSha;
         /** @type {TPlatforms} */
         let platforms = 'mac';
-        if (argv.length === 3 && product === 'native' && arg1 === '--platforms' && (arg2 === 'mac' || arg2 === 'all')) {
+        if (argv.length === 3 && arg1 === '--platforms' && (arg2 === 'mac' || arg2 === 'all')) {
             platforms = arg2;
         } else if (argv.length === 3 && arg1 === '--sha' && arg2) {
             targetSha = arg2;
         } else if (argv.length !== 1) {
             throw new Error(USAGE);
         }
-        const result = await buildNext({ targetSha, product, platforms });
+        const result = await buildNightly({ targetSha, platforms });
         console.log(JSON.stringify(result));
     } else if (mode === '--publish' && arg1 && argv.length === 2) {
-        const result = publishNextRelease(arg1, { product });
+        const result = publishNightlyRelease(arg1);
         console.log(JSON.stringify(result));
     } else {
         throw new Error(USAGE);

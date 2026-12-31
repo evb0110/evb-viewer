@@ -21,7 +21,7 @@ export type TCiPolicyMode = 'desktop-focus' | 'full';
 export type TCiTier = 'push' | 'breakpoint' | 'daily' | 'release';
 export type TCiPlatform = 'linux-x64' | 'linux-arm64' | 'macos-arm64' | 'windows-x64' | 'windows-arm64';
 export type TCiWorkflowFile = 'ci.yml' | 'platform-breakpoint.yml' | 'ci-nightly.yml';
-export type TReleaseGateChannel = 'stable' | 'android' | 'nightly-next';
+export type TReleaseGateChannel = 'stable' | 'android' | 'nightly';
 
 export interface ICiWorkflowJobRef {
     readonly file: TCiWorkflowFile;
@@ -733,7 +733,7 @@ export function selectReleaseGateRequirements(
 } {
     const deferredDaily = selectDailyDeferredCiLanes(mode).map((lane) => lane.id);
     const breakpointLanes = selectBreakpointLanes(mode).map((lane) => lane.id);
-    if (channel === 'nightly-next') {
+    if (channel === 'nightly') {
         return {
             mode,
             requireFullCi: false,
@@ -890,7 +890,7 @@ function runCli(argv = process.argv.slice(2)) {
     const reqArg = argv.find((arg) => arg.startsWith('--release-requirements='));
     if (reqArg) {
         const channel = reqArg.slice('--release-requirements='.length);
-        if (channel !== 'stable' && channel !== 'android' && channel !== 'nightly-next') {
+        if (channel !== 'stable' && channel !== 'android' && channel !== 'nightly') {
             throw new Error(`Unknown release gate channel: ${channel}`);
         }
         const modeArg = argv.find((arg) => arg.startsWith('--mode='))?.slice('--mode='.length);

@@ -104,7 +104,7 @@ function readMainReleaseTip(runCommand) {
     };
 }
 
-const NIGHTLY_RUN_TITLE_RE = /^(?:Native Nightly|Next|Nightly)\b/u;
+const NIGHTLY_RUN_TITLE_RE = /^(?:Native Nightly|Nightly)\b/u;
 const STABLE_DRILL_TITLE_RE = /^Release drill\b/u;
 
 /** @param {{runCommand?: typeof run, listWorkflowRunsFn?: typeof listWorkflowRuns, channel?: 'stable' | 'nightly'}} [options] */

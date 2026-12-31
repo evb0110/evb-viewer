@@ -33,10 +33,8 @@ export function nativeTargets(platforms: TNativePlatforms) {
 }
 
 export function nativeInstallerNames({ platform, arch }: INativeTarget, version: string, identity?: INativeBuild['identity']) {
-    const stable = identity === 'stable' || isReleaseTagForChannel('v' + version, 'stable');
-    const nightly = identity === 'native-nightly';
-    const base = (stable || nightly ? 'EVB-Viewer-' : 'EVB-Viewer-Next-') + version + '-';
-    const feed = stable ? 'latest-' : nightly ? 'native-nightly-' : 'next-';
+    const base = 'EVB-Viewer-' + version + '-';
+    const feed = identity === 'native-nightly' ? 'native-nightly-' : 'latest-';
     if (platform === 'linux') {
         return { primary: base + (arch === 'x64' ? 'amd64' : arch) + '.deb', other: [] };
     }
@@ -62,7 +60,7 @@ export function requiredDesktopFiles(version: string, platforms: TNativePlatform
 }
 
 export interface INativeBuild {
-    readonly identity: 'native-nightly' | 'nightly' | 'stable';
+    readonly identity: 'native-nightly' | 'stable';
     readonly version: string;
     readonly commit: string;
 }
@@ -121,7 +119,7 @@ export async function verifyNativeMatrix(
     version: string,
     assets: string,
     receipts: string,
-    identity: INativeBuild['identity'] = 'nightly',
+    identity: INativeBuild['identity'],
     platforms: TNativePlatforms = 'all',
 ) {
     const installers = new Set<string>();
