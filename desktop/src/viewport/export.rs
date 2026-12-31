@@ -613,13 +613,12 @@ impl Viewer {
                     })
                     .to_owned();
                 let cancel_viewer = weak;
-                item = item.action(ToastAction::new(
-                    "docx-status-action",
-                    cancel_label,
-                    move |_, cx| {
+                item = item.action(
+                    ToastAction::new("docx-status-action", cancel_label, move |_, cx| {
                         let _ = cancel_viewer.update(cx, |viewer, cx| viewer.cancel_export(cx));
-                    },
-                ));
+                    })
+                    .stops(),
+                );
             }
             return Some(item);
         }

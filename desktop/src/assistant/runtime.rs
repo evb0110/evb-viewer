@@ -1775,7 +1775,10 @@ pub fn recheck_on_return(cx: &mut App) {
         .flatten()
         .filter(|i| {
             i.enabled
-                && (a.catalogs.get(&i.id).is_some_and(Catalog::is_failed)
+                && (a
+                    .catalogs
+                    .get(&i.id)
+                    .is_some_and(|c| c.is_failed() && !c.is_missing())
                     || a.statuses
                         .get(&i.id)
                         .is_some_and(|s| s.auth == Auth::SignedOut))
@@ -1931,15 +1934,18 @@ pub fn probe(instance: &Instance, cx: &mut App) {
     let Some(profile) = assistant.profile.clone() else {
         return;
     };
-    if matches!(
-        assistant.catalogs.get(&instance.id),
-        Some(Catalog::Checking | Catalog::Ready(_))
-    ) {
+    let catalog = assistant.catalogs.get(&instance.id);
+    if matches!(catalog, Some(Catalog::Ready(_)))
+        || (catalog.is_some() && assistant.probes.contains_key(&instance.id))
+    {
         return;
     }
-    assistant
-        .catalogs
-        .insert(instance.id.clone(), Catalog::Checking);
+    // Keep the last answer on screen while looking for a newly installed provider.
+    if !catalog.is_some_and(Catalog::is_missing) {
+        assistant
+            .catalogs
+            .insert(instance.id.clone(), Catalog::Checking);
+    }
     assistant.next_probe += 1;
     let run = assistant.next_probe;
     assistant.probes.insert(instance.id.clone(), run);
@@ -2014,6 +2020,7 @@ pub(crate) fn finish_probe(id: &str, status: Status, catalog: Catalog, cx: &mut 
     let failed = catalog.is_failed() || status.auth == Auth::SignedOut;
     let pending: Vec<(DocumentTab, PendingSend)> = {
         let assistant = cx.global_mut::<Assistant>();
+        assistant.probes.remove(id);
         assistant.statuses.insert(id.to_owned(), status);
         assistant.catalogs.insert(id.to_owned(), catalog);
         let default = assistant.default_instance();
