@@ -178,17 +178,6 @@ pub(crate) fn read_netpbm_file_admitted(
     read_netpbm_reader_inner(file, file_len, max_pixels, false, admit_raster)
 }
 
-/// Reads a PGM or PPM stream from any seekable reader with a known total length.
-#[cfg(test)]
-pub(crate) fn read_netpbm_reader_admitted<R: Read + Seek>(
-    reader: R,
-    file_len: u64,
-    max_pixels: u64,
-    admit_raster: impl FnOnce(u64) -> Result<()>,
-) -> Result<OwnedNetpbm> {
-    read_netpbm_reader_inner(reader, file_len, max_pixels, false, admit_raster)
-}
-
 fn read_netpbm_reader_inner<R: Read + Seek>(
     mut source: R,
     file_len: u64,
