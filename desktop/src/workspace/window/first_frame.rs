@@ -1038,8 +1038,8 @@ fn beside(cx: &mut TestAppContext) -> Rig {
     rig
 }
 
-fn open_slow(rig: &mut Rig) {
-    let path = rig.root.join("slow.pdf");
+fn open_slow(rig: &mut Rig, name: &str) {
+    let path = rig.root.join(name);
     std::fs::write(&path, b"%PDF-1.4\n%slow\n").unwrap();
     rig.with(|w, window, cx| {
         let opened = cx.global::<Session>().readers.inert_pdf(path, PAGE);
@@ -1050,12 +1050,23 @@ fn open_slow(rig: &mut Rig) {
 }
 
 #[gpui::test]
-fn beside_a_slow_file_gets_its_own_tab_within_one_second(cx: &mut TestAppContext) {
+fn beside_each_slow_file_in_front_gets_its_own_tab_within_one_second(cx: &mut TestAppContext) {
     let mut rig = beside(cx);
-    open_slow(&mut rig);
-    rig.view.executor().advance_clock(Duration::from_secs(1));
-    rig.settle();
-    rig.with(|w, _, _| assert!(w.title.contains("slow.pdf"), "{}", w.title));
+    open_slow(&mut rig, "slow.pdf");
+    let after = |rig: &mut Rig, milliseconds, name: &str| {
+        let time = Duration::from_millis(milliseconds);
+        rig.view.executor().advance_clock(time);
+        rig.settle();
+        rig.with(|w, _, _| assert!(w.title.contains(name), "{}", w.title));
+    };
+    rig.view
+        .executor()
+        .advance_clock(Duration::from_millis(500));
+    open_slow(&mut rig, "later.pdf");
+    after(&mut rig, 500, "slow.pdf");
+    // The next file gets its own second.
+    after(&mut rig, 900, "slow.pdf");
+    after(&mut rig, 100, "later.pdf");
     rig.finish();
 }
 
@@ -1067,7 +1078,7 @@ fn keep_focus(cx: &mut TestAppContext, close: bool) {
             assert!(v.begin_stroke_for_test(cx) && v.end_stroke_for_test(cx));
         })
     });
-    open_slow(&mut rig);
+    open_slow(&mut rig, "slow.pdf");
     if close {
         rig.with(|w, window, cx| assert!(!w.try_close(window, cx)));
     } else {
@@ -1107,7 +1118,7 @@ fn beside_the_unsaved_question_keeps_the_keyboard(cx: &mut TestAppContext) {
 #[gpui::test]
 fn beside_another_open_finds_the_waiting_file(cx: &mut TestAppContext) {
     let mut rig = beside(cx);
-    open_slow(&mut rig);
+    open_slow(&mut rig, "slow.pdf");
     let grant = crate::application::grant::Grant::acquire(rig.root.join("slow.pdf")).unwrap();
     rig.with(|w, window, cx| assert!(w.reveal(&grant, false, window, cx)));
     rig.finish();

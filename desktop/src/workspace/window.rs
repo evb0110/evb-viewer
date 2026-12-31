@@ -530,7 +530,9 @@ struct SideClose {
 /// A reader waiting for its first picture. Only new tabs need an insertion point.
 struct Opening {
     id: String,
+    /// Set when the tab comes to the front of the row.
     hold: Option<gpui::Task<()>>,
+    overdue: bool,
     background: bool,
     source: Option<String>,
     command: Option<TabCommand>,
@@ -543,23 +545,12 @@ impl Opening {
         id: String,
         source: Option<String>,
         closed: Option<session::ClosedTab>,
-        cx: &mut Context<WorkspaceWindow>,
+        cx: &App,
     ) -> Self {
-        let tab = id.clone();
-        let hold = cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(crate::viewport::PAGE_TURN_HOLD_LIMIT)
-                .await;
-            let _ = this.update(cx, |workspace, cx| {
-                if let Some(opening) = workspace.opening.iter_mut().find(|o| o.id == tab) {
-                    opening.hold = None;
-                    cx.notify();
-                }
-            });
-        });
         Self {
             id,
-            hold: Some(hold),
+            hold: None,
+            overdue: false,
             background: false,
             source,
             command: None,
@@ -1220,11 +1211,29 @@ impl WorkspaceWindow {
             session::call_off_close(window, cx);
             self.opening
                 .push_back(Opening::new(id, Some(source), closed, cx));
+            self.hold_front(cx);
             self.schedule_checkpoint(cx);
         } else {
             let id = self.add(seed, false, window, cx);
             self.activate(&id, window, cx);
         }
+    }
+
+    fn hold_front(&mut self, cx: &mut Context<Self>) {
+        let Some(opening) = self.opening.front_mut().filter(|o| o.hold.is_none()) else {
+            return;
+        };
+        let tab = opening.id.clone();
+        opening.hold = Some(cx.spawn(async move |this, cx| {
+            let limit = crate::viewport::PAGE_TURN_HOLD_LIMIT;
+            cx.background_executor().timer(limit).await;
+            let _ = this.update(cx, |workspace, cx| {
+                if let Some(opening) = workspace.opening.iter_mut().find(|o| o.id == tab) {
+                    opening.overdue = true;
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     #[cfg(test)]
@@ -6878,10 +6887,11 @@ impl Render for WorkspaceWindow {
                 break;
             };
             let pane = source.read(cx).pane();
-            if opening.hold.is_some()
+            if !opening.overdue
                 && !self.tabs[&opening.id]
                     .update(cx, |v, cx| v.prepare_opening_tab(pane, window, cx))
             {
+                self.hold_front(cx);
                 break;
             }
             let opening = self.opening.pop_front().unwrap();
