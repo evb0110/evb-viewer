@@ -146,7 +146,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-wasm-support"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=6c79cf3e93d44c5b21b0cdfb7c3a028015cbc609#6c79cf3e93d44c5b21b0cdfb7c3a028015cbc609"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=dbc8b46046d658821d77c8a17594cc3a3bc1a6ec#dbc8b46046d658821d77c8a17594cc3a3bc1a6ec"
 dependencies = [
  "serde",
  "serde_json",
@@ -244,6 +244,7 @@ name = "hayro-jpeg2000"
 version = "0.6.0"
 dependencies = [
  "fearless_simd",
+ "scan-primitives",
 ]
 
 [[package]]
