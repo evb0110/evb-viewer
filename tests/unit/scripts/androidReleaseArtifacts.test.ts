@@ -78,51 +78,53 @@ describe.skipIf(process.platform === 'win32')('Android release assets', () => {
                 await expect(assertAndroidReleaseAssets({ ...settings, commitSha: 'd'.repeat(40) })).rejects.toThrow('expected commit');
                 const entry = all.files.find((file) => file.path === 'index.html')!;
                 const blob = await readVerifiedAndroidBlob(join(blobDirectory, `${entry.sha256}.gz`), entry);
-                const trailer = new Uint8Array(blob.subarray(-8));
-                const range = `bytes=${blob.length - 8}-`;
-                const span = `bytes ${blob.length - 8}-${blob.length - 1}`;
-                const contentRange = `${span}/${blob.length}`;
-                const requests: string[] = [];
-                const gateway: typeof fetch = async (url, init) => {
-                    expect(
-                        String(url).endsWith(`/${rootPath}/android-web/blobs/sha256/${entry.sha256.slice(0, 2)}/${entry.sha256}.gz`),
-                    ).toBe(true);
-                    expect(new Headers(init?.headers).get('Accept-Encoding')).toBe('identity');
-                    const requestedRange = new Headers(init?.headers).get('Range');
-                    requests.push(requestedRange ?? init?.method ?? 'GET');
-                    if (requestedRange) {
-                        return new Response(trailer, { status: 206, headers: { 'Content-Range': contentRange } });
+                if (channel === 'stable') {
+                    const trailer = new Uint8Array(blob.subarray(-8));
+                    const range = `bytes=${blob.length - 8}-`;
+                    const span = `bytes ${blob.length - 8}-${blob.length - 1}`;
+                    const contentRange = `${span}/${blob.length}`;
+                    const requests: string[] = [];
+                    const gateway: typeof fetch = async (url, init) => {
+                        expect(
+                            String(url).endsWith(`/${rootPath}/android-web/blobs/sha256/${entry.sha256.slice(0, 2)}/${entry.sha256}.gz`),
+                        ).toBe(true);
+                        expect(new Headers(init?.headers).get('Accept-Encoding')).toBe('identity');
+                        const requestedRange = new Headers(init?.headers).get('Range');
+                        requests.push(requestedRange ?? init?.method ?? 'GET');
+                        if (requestedRange) {
+                            return new Response(trailer, { status: 206, headers: { 'Content-Range': contentRange } });
+                        }
+                        return init?.method === 'HEAD'
+                            ? new Response(null, { headers: { 'content-length': String(entry.gzSize) } })
+                            : new Response(new Uint8Array(blob));
+                    };
+                    await probeStagedAndroidRoute(settings, gateway);
+                    expect(requests).toEqual(['HEAD', 'GET', range]);
+                    for (const invalid of [
+                        new Response(new Uint8Array(blob)),
+                        new Response(trailer, { status: 200, headers: { 'Content-Range': contentRange } }),
+                        new Response(trailer, { status: 206 }),
+                        new Response(trailer, { status: 206, headers: { 'Content-Range': `bytes 0-7/${blob.length}` } }),
+                        new Response(trailer, { status: 206, headers: { 'Content-Range': `${span}/${blob.length + 1}` } }),
+                        new Response(new Uint8Array(blob.subarray(0, 8)), { status: 206, headers: { 'Content-Range': contentRange } }),
+                        new Response(trailer.subarray(1), { status: 206, headers: { 'Content-Range': contentRange } }),
+                    ]) {
+                        await expect(
+                            probeStagedAndroidRoute(settings, async (url, init) =>
+                                new Headers(init?.headers).has('Range') ? invalid : gateway(url, init),
+                            ),
+                        ).rejects.toThrow('range');
                     }
-                    return init?.method === 'HEAD'
-                        ? new Response(null, { headers: { 'content-length': String(entry.gzSize) } })
-                        : new Response(new Uint8Array(blob));
-                };
-                await probeStagedAndroidRoute(settings, gateway);
-                expect(requests).toEqual(['HEAD', 'GET', range]);
-                for (const invalid of [
-                    new Response(new Uint8Array(blob)),
-                    new Response(trailer, { status: 200, headers: { 'Content-Range': contentRange } }),
-                    new Response(trailer, { status: 206 }),
-                    new Response(trailer, { status: 206, headers: { 'Content-Range': `bytes 0-7/${blob.length}` } }),
-                    new Response(trailer, { status: 206, headers: { 'Content-Range': `${span}/${blob.length + 1}` } }),
-                    new Response(new Uint8Array(blob.subarray(0, 8)), { status: 206, headers: { 'Content-Range': contentRange } }),
-                    new Response(trailer.subarray(1), { status: 206, headers: { 'Content-Range': contentRange } }),
-                ]) {
+                    await expect(probeStagedAndroidRoute(settings, async () => new Response(null, { status: 404 }))).rejects.toThrow(
+                        'HTTP 404',
+                    );
                     await expect(
                         probeStagedAndroidRoute(settings, async (url, init) =>
-                            new Headers(init?.headers).has('Range') ? invalid : gateway(url, init),
+                            init?.method === 'HEAD' ? gateway(url, init) : new Response('wrong bytes'),
                         ),
-                    ).rejects.toThrow('range');
+                    ).rejects.toThrow('compressed size mismatch');
+                    await expect(probeStagedAndroidRoute({ ...settings, tag: 'v0.0.0-drill.99' }, gateway)).rejects.toThrow('tag');
                 }
-                await expect(probeStagedAndroidRoute(settings, async () => new Response(null, { status: 404 }))).rejects.toThrow(
-                    'HTTP 404',
-                );
-                await expect(
-                    probeStagedAndroidRoute(settings, async (url, init) =>
-                        init?.method === 'HEAD' ? gateway(url, init) : new Response('wrong bytes'),
-                    ),
-                ).rejects.toThrow('compressed size mismatch');
-                await expect(probeStagedAndroidRoute({ ...settings, tag: 'v0.0.0-drill.99' }, gateway)).rejects.toThrow('tag');
                 await expect(
                     assertAndroidReleaseAssets({ ...settings, channel: channel === 'nightly' ? 'stable' : 'nightly' }),
                 ).rejects.toThrow('channel');

@@ -12,64 +12,23 @@ interface IWorkflowStep {
     name?: string;
     run?: string;
 }
-type TReleasePlatform = 'linux' | 'mac' | 'win';
 type TReleaseEnv = Record<string, string>;
-interface IMacUpdaterFileInfo {
-    sha512: string;
-    size: number;
-}
-interface IReleaseTarget {
-    arch: string;
-    expectsUpdaterMetadata?: boolean;
-    isPrimaryHostTarget?: boolean;
-    platform: string;
-}
 
 interface IReleasePolicyModule {
     assertPublishUpdaterMetadataPolicy: (artifactNames: string[], env?: TReleaseEnv) => void;
-    detectHostReleasePlatform: (nodePlatform?: string) => TReleasePlatform;
-    expectsUpdaterMetadata: (target: IReleaseTarget, env?: TReleaseEnv) => boolean;
-    getRequiredArtifactPatterns: (target: IReleaseTarget, env?: TReleaseEnv) => RegExp[];
-    parseUpdaterMetadataFileUrls: (metadataFileName: string, metadataText: string) => string[];
-    shouldVerifyPackagedStartup: (target: IReleaseTarget, env?: TReleaseEnv) => boolean;
 }
 
 interface IMacDmgNotarizationModule {
-    assertMacUpdaterMetadataHashes: (options: {
-        artifactNames: string[];
-        readArtifactInfo: (artifactName: string) => IMacUpdaterFileInfo;
-        readMetadataText: (fileName: string) => string;
-    }) => boolean;
-    computeArtifactFileInfo: (filePath: string) => IMacUpdaterFileInfo;
-    notarizeMacDmgArtifacts: (options?: {
-        arch?: string;
-        artifactsDir?: string;
-        env?: TReleaseEnv;
-        platform?: NodeJS.Platform;
-        projectRoot?: string;
-    }) => {
+    notarizeMacDmgArtifacts: (options?: { artifactsDir?: string; env?: TReleaseEnv; platform?: NodeJS.Platform; projectRoot?: string }) => {
         processed: number;
         skipped: boolean;
     };
-    parseMacUpdaterFileEntries: (
-        metadataFileName: string,
-        metadataText: string,
-    ) => Array<{
-        sha512: string;
-        size: number;
-        url: string;
-    }>;
 }
 
-const {
-    detectHostReleasePlatform,
-    assertPublishUpdaterMetadataPolicy,
-    expectsUpdaterMetadata,
-    getRequiredArtifactPatterns,
-    parseUpdaterMetadataFileUrls,
-    shouldVerifyPackagedStartup,
-} = (await import(pathToFileURL(resolve(process.cwd(), 'scripts/release/policy.mjs')).href)) as IReleasePolicyModule;
-const { assertMacUpdaterMetadataHashes, computeArtifactFileInfo, notarizeMacDmgArtifacts, parseMacUpdaterFileEntries } = (await import(
+const { assertPublishUpdaterMetadataPolicy } = (await import(
+    pathToFileURL(resolve(process.cwd(), 'scripts/release/policy.mjs')).href
+)) as IReleasePolicyModule;
+const { notarizeMacDmgArtifacts } = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/release/notarize-macos-dmgs.mjs')).href
 )) as IMacDmgNotarizationModule;
 
@@ -78,9 +37,9 @@ function writeExecutable(filePath: string, lines: string[]): void {
     chmodSync(filePath, 0o755);
 }
 
-function createFakeDmgNotaryTools(binDir: string): string {
+function createFakeDmgNotaryTools(binDir: string): void {
     // Shell fixtures keep the real subprocess boundary without starting a Node
-    // runtime for every codesign, notarytool, stapler and blockmap operation.
+    // runtime for every codesign, notarytool and stapler operation.
     writeExecutable(join(binDir, 'codesign'), ['#!/bin/sh', 'if [ "$1" = "-dv" ]; then echo "not signed" >&2; exit 1; fi', 'exit 0']);
     writeExecutable(join(binDir, 'xcrun'), [
         '#!/bin/sh',
@@ -92,99 +51,19 @@ function createFakeDmgNotaryTools(binDir: string): string {
         '  *) echo "Unexpected xcrun args: $*" >&2; exit 2 ;;',
         'esac',
     ]);
-    writeFileSync(join(binDir, 'package.json'), '{"type": "commonjs"}\n');
-    const appBuilderPath = join(binDir, 'app-builder');
-    writeExecutable(appBuilderPath, [
-        '#!/usr/bin/env node',
-        "const { createHash } = require('node:crypto');",
-        "const { readFileSync, statSync, writeFileSync } = require('node:fs');",
-        'const args = process.argv.slice(2);',
-        "if (args[0] !== 'blockmap') process.exit(2);",
-        "const inputPath = args[args.indexOf('--input') + 1];",
-        "const outputPath = args[args.indexOf('--output') + 1];",
-        "writeFileSync(outputPath, 'blockmap');",
-        'process.stdout.write(JSON.stringify({',
-        "    sha512: createHash('sha512').update(readFileSync(inputPath)).digest('base64'),",
-        '    size: statSync(inputPath).size,',
-        '}));',
-    ]);
-    return appBuilderPath;
 }
 
 describe('release policy', () => {
-    it('keeps updater metadata and startup verification aligned with signing state', () => {
-        const macTarget = {
-            arch: 'arm64',
-            expectsUpdaterMetadata: true,
-            isPrimaryHostTarget: true,
-            platform: 'mac',
-        };
-        const unsignedEnv = {};
-        const signedEnv = {
-            CSC_KEY_PASSWORD: 'secret',
-            CSC_LINK: 'base64://cert',
-        };
-
-        expect(expectsUpdaterMetadata(macTarget, unsignedEnv)).toBe(false);
-        expect(expectsUpdaterMetadata(macTarget, signedEnv)).toBe(true);
-        expect(expectsUpdaterMetadata(macTarget, { EVB_RELEASE_HAS_MAC_SIGNING: 'true' })).toBe(true);
-        expect(shouldVerifyPackagedStartup(macTarget, unsignedEnv)).toBe(false);
-        expect(shouldVerifyPackagedStartup(macTarget, signedEnv)).toBe(true);
-    });
-
-    it('reports supported host platforms and required packaged artifacts', () => {
-        expect(detectHostReleasePlatform('darwin')).toBe('mac');
-        expect(detectHostReleasePlatform('linux')).toBe('linux');
-        expect(detectHostReleasePlatform('win32')).toBe('win');
-        expect(() => detectHostReleasePlatform('freebsd')).toThrow('Unsupported local release platform "freebsd"');
-
-        expect(
-            getRequiredArtifactPatterns(
-                {
-                    arch: 'arm64',
-                    expectsUpdaterMetadata: true,
-                    platform: 'mac',
-                },
-                {
-                    CSC_KEY_PASSWORD: 'password',
-                    CSC_LINK: 'certificate',
-                },
-            ).map((pattern: RegExp) => pattern.source),
-        ).toEqual(['\\.dmg$', '\\.zip$']);
-
-        expect(
-            getRequiredArtifactPatterns(
-                {
-                    arch: 'arm64',
-                    expectsUpdaterMetadata: true,
-                    platform: 'mac',
-                },
-                { EVB_RELEASE_HAS_MAC_SIGNING: 'true' },
-            ).map((pattern: RegExp) => pattern.source),
-        ).toEqual(['\\.dmg$', '\\.zip$']);
-
-        expect(
-            getRequiredArtifactPatterns(
-                {
-                    arch: 'arm64',
-                    expectsUpdaterMetadata: true,
-                    platform: 'mac',
-                },
-                {},
-            ).map((pattern: RegExp) => pattern.source),
-        ).toEqual(['\\.dmg$']);
-    });
-
     it('rejects publish-time updater metadata that does not match signing policy', () => {
         expect(() =>
-            assertPublishUpdaterMetadataPolicy(['EVB Viewer-0.1.0-arm64.dmg', 'latest-mac.yml', 'EVB Viewer-0.1.0-arm64.dmg.blockmap'], {
+            assertPublishUpdaterMetadataPolicy(['EVB Viewer-0.1.0-arm64.dmg', 'latest-mac.yml'], {
                 EVB_RELEASE_HAS_MAC_SIGNING: 'false',
                 EVB_RELEASE_HAS_WINDOWS_SIGNING: 'false',
             }),
         ).toThrow('latest-mac.yml');
 
         expect(() =>
-            assertPublishUpdaterMetadataPolicy(['EVB Viewer Setup 0.1.0.exe', 'latest.yml', 'EVB Viewer Setup 0.1.0.exe.blockmap'], {
+            assertPublishUpdaterMetadataPolicy(['EVB Viewer Setup 0.1.0.exe', 'latest.yml'], {
                 EVB_RELEASE_HAS_MAC_SIGNING: 'false',
                 EVB_RELEASE_HAS_WINDOWS_SIGNING: 'false',
             }),
@@ -199,14 +78,7 @@ describe('release policy', () => {
 
         expect(() =>
             assertPublishUpdaterMetadataPolicy(
-                [
-                    'EVB Viewer-0.1.0-arm64.dmg',
-                    'latest-mac.yml',
-                    'EVB Viewer-0.1.0-arm64.dmg.blockmap',
-                    'EVB Viewer Setup 0.1.0.exe',
-                    'latest.yml',
-                    'EVB Viewer Setup 0.1.0.exe.blockmap',
-                ],
+                ['EVB Viewer-0.1.0-arm64.dmg', 'latest-mac.yml', 'EVB Viewer Setup 0.1.0.exe', 'latest.yml'],
                 {
                     EVB_RELEASE_HAS_MAC_SIGNING: 'true',
                     EVB_RELEASE_HAS_WINDOWS_SIGNING: 'true',
@@ -215,241 +87,45 @@ describe('release policy', () => {
         ).not.toThrow();
     });
 
-    describe('updater metadata file url validation', () => {
-        it('rejects unsafe url entries', () => {
-            expect(() => parseUpdaterMetadataFileUrls('latest-mac.yml', 'files:\n  - url: ../evil.zip\n')).toThrow(/Unsafe path entry/u);
-        });
+    // macOS codesign and xcrun fixtures are POSIX executables; notarization never runs on Windows.
+    it.skipIf(process.platform === 'win32')('signs, notarizes and staples DMGs', () => {
+        const projectRoot = mkdtempSync(join(tmpdir(), 'evb-dmg-notary-'));
 
-        it('rejects stale macOS updater metadata hashes and sizes', () => {
-            const macMetadata = [
-                'version: 0.1.0',
-                'files:',
-                '  - url: EVB-Viewer-0.1.0-arm64.zip',
-                '    sha512: zip-hash',
-                '    size: 100',
-                '  - url: EVB-Viewer-0.1.0-arm64.dmg',
-                '    sha512: dmg-hash',
-                '    size: 250',
-                'path: EVB-Viewer-0.1.0-arm64.zip',
-                'sha512: zip-hash',
-            ].join('\n');
-            const artifactInfo = new Map([
-                [
-                    'EVB-Viewer-0.1.0-arm64.zip',
-                    {
-                        sha512: 'zip-hash',
-                        size: 100,
-                    },
-                ],
-                [
-                    'EVB-Viewer-0.1.0-arm64.dmg',
-                    {
-                        sha512: 'dmg-hash',
-                        size: 250,
-                    },
-                ],
-            ]);
-            const readArtifactInfo = (artifactName: string) => {
-                const info = artifactInfo.get(artifactName);
-                if (!info) {
-                    throw new Error(`Missing test artifact info: ${artifactName}`);
-                }
-                return info;
-            };
+        try {
+            const artifactsDir = join(projectRoot, 'release');
+            const binDir = join(projectRoot, 'bin');
+            mkdirSync(artifactsDir, { recursive: true });
+            mkdirSync(binDir, { recursive: true });
+
+            createFakeDmgNotaryTools(binDir);
+            const dmgPath = join(artifactsDir, 'EVB-Viewer-0.1.0-arm64.dmg');
+            writeFileSync(dmgPath, 'dmg-before-staple');
 
             expect(
-                assertMacUpdaterMetadataHashes({
-                    artifactNames: ['EVB-Viewer-0.1.0-arm64.zip', 'EVB-Viewer-0.1.0-arm64.dmg', 'latest-mac.yml'],
-                    readArtifactInfo,
-                    readMetadataText: () => macMetadata,
-                }),
-            ).toBe(true);
-
-            artifactInfo.set('EVB-Viewer-0.1.0-arm64.dmg', {
-                sha512: 'new-dmg-hash',
-                size: 250,
-            });
-            expect(() =>
-                assertMacUpdaterMetadataHashes({
-                    artifactNames: ['EVB-Viewer-0.1.0-arm64.zip', 'EVB-Viewer-0.1.0-arm64.dmg', 'latest-mac.yml'],
-                    readArtifactInfo,
-                    readMetadataText: () => macMetadata,
-                }),
-            ).toThrow(/hash mismatch/u);
-
-            artifactInfo.set('EVB-Viewer-0.1.0-arm64.dmg', {
-                sha512: 'dmg-hash',
-                size: 251,
-            });
-            expect(() =>
-                assertMacUpdaterMetadataHashes({
-                    artifactNames: ['EVB-Viewer-0.1.0-arm64.zip', 'EVB-Viewer-0.1.0-arm64.dmg', 'latest-mac.yml'],
-                    readArtifactInfo,
-                    readMetadataText: () => macMetadata,
-                }),
-            ).toThrow(/size mismatch/u);
-        });
-
-        // macOS codesign and xcrun fixtures are POSIX executables; notarization never runs on Windows.
-        it.skipIf(process.platform === 'win32')('notarizes and staples DMGs before refreshing macOS updater hashes', () => {
-            const projectRoot = mkdtempSync(join(tmpdir(), 'evb-dmg-notary-'));
-
-            try {
-                const artifactsDir = join(projectRoot, 'release');
-                const binDir = join(projectRoot, 'bin');
-                mkdirSync(artifactsDir, { recursive: true });
-                mkdirSync(binDir, { recursive: true });
-
-                const appBuilderPath = createFakeDmgNotaryTools(binDir);
-                const dmgName = 'EVB-Viewer-0.1.0-arm64.dmg';
-                const zipName = 'EVB-Viewer-0.1.0-arm64.zip';
-                const dmgPath = join(artifactsDir, dmgName);
-                const zipPath = join(artifactsDir, zipName);
-                const metadataPath = join(artifactsDir, 'latest-mac.yml');
-                writeFileSync(dmgPath, 'dmg-before-staple');
-                writeFileSync(zipPath, 'zip-bytes');
-
-                const zipInfo = computeArtifactFileInfo(zipPath);
-                writeFileSync(
-                    metadataPath,
-                    [
-                        'version: 0.1.0',
-                        'files:',
-                        `  - url: ${zipName}`,
-                        `    sha512: ${zipInfo.sha512}`,
-                        `    size: ${zipInfo.size}`,
-                        `  - url: ${dmgName}`,
-                        '    sha512: stale-dmg-hash',
-                        '    size: 1',
-                        `path: ${zipName}`,
-                        `sha512: ${zipInfo.sha512}`,
-                    ].join('\n'),
-                );
-
-                expect(
-                    notarizeMacDmgArtifacts({
-                        arch: 'arm64',
-                        artifactsDir: 'release',
-                        env: {
-                            APP_BUILDER_BINARY: appBuilderPath,
-                            APPLE_API_ISSUER: 'issuer',
-                            APPLE_API_KEY: '/tmp/AuthKey_Test.p8',
-                            APPLE_API_KEY_ID: 'key-id',
-                            CSC_NAME: 'Developer ID Application: Example (TEAMID)',
-                            PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`,
-                        },
-                        platform: 'darwin',
-                        projectRoot,
-                    }),
-                ).toEqual({
-                    processed: 1,
-                    skipped: false,
-                });
-
-                const updatedMetadata = readFileSync(metadataPath, 'utf8');
-                const dmgInfo = computeArtifactFileInfo(dmgPath);
-                expect(readFileSync(`${dmgPath}.blockmap`, 'utf8')).toBe('blockmap');
-                expect(readFileSync(`${dmgPath}.stapled`, 'utf8')).toBe('1');
-                expect(parseMacUpdaterFileEntries('latest-mac.yml', updatedMetadata)).toEqual([
-                    {
-                        sha512: zipInfo.sha512,
-                        size: zipInfo.size,
-                        url: zipName,
+                notarizeMacDmgArtifacts({
+                    artifactsDir: 'release',
+                    env: {
+                        APPLE_API_ISSUER: 'issuer',
+                        APPLE_API_KEY: '/tmp/AuthKey_Test.p8',
+                        APPLE_API_KEY_ID: 'key-id',
+                        CSC_NAME: 'Developer ID Application: Example (TEAMID)',
+                        PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`,
                     },
-                    {
-                        sha512: dmgInfo.sha512,
-                        size: dmgInfo.size,
-                        url: dmgName,
-                    },
-                ]);
-                expect(updatedMetadata.split(/\r?\n/u).slice(-2)).toEqual([`path: ${zipName}`, `sha512: ${zipInfo.sha512}`]);
-            } finally {
-                rmSync(projectRoot, {
-                    force: true,
-                    recursive: true,
-                });
-            }
-        });
+                    platform: 'darwin',
+                    projectRoot,
+                }),
+            ).toEqual({
+                processed: 1,
+                skipped: false,
+            });
 
-        it.skipIf(process.platform === 'win32')(
-            'inserts the stapled DMG entry into latest-mac.yml when dmg.writeUpdateInfo is false',
-            () => {
-                const projectRoot = mkdtempSync(join(tmpdir(), 'evb-dmg-notary-insert-'));
-
-                try {
-                    const artifactsDir = join(projectRoot, 'release');
-                    const binDir = join(projectRoot, 'bin');
-                    mkdirSync(artifactsDir, { recursive: true });
-                    mkdirSync(binDir, { recursive: true });
-
-                    const appBuilderPath = createFakeDmgNotaryTools(binDir);
-                    const dmgName = 'EVB-Viewer-0.1.0-arm64.dmg';
-                    const zipName = 'EVB-Viewer-0.1.0-arm64.zip';
-                    const dmgPath = join(artifactsDir, dmgName);
-                    const zipPath = join(artifactsDir, zipName);
-                    const metadataPath = join(artifactsDir, 'latest-mac.yml');
-                    writeFileSync(dmgPath, 'dmg-before-staple');
-                    writeFileSync(zipPath, 'zip-bytes');
-
-                    const zipInfo = computeArtifactFileInfo(zipPath);
-                    writeFileSync(
-                        metadataPath,
-                        [
-                            'version: 0.1.0',
-                            'files:',
-                            `  - url: ${zipName}`,
-                            `    sha512: ${zipInfo.sha512}`,
-                            `    size: ${zipInfo.size}`,
-                            `path: ${zipName}`,
-                            `sha512: ${zipInfo.sha512}`,
-                            "releaseDate: '2026-12-12T00:00:00.000Z'",
-                        ].join('\n'),
-                    );
-
-                    expect(
-                        notarizeMacDmgArtifacts({
-                            arch: 'arm64',
-                            artifactsDir: 'release',
-                            env: {
-                                APP_BUILDER_BINARY: appBuilderPath,
-                                APPLE_API_ISSUER: 'issuer',
-                                APPLE_API_KEY: '/tmp/AuthKey_Test.p8',
-                                APPLE_API_KEY_ID: 'key-id',
-                                CSC_NAME: 'Developer ID Application: Example (TEAMID)',
-                                PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`,
-                            },
-                            platform: 'darwin',
-                            projectRoot,
-                        }),
-                    ).toEqual({
-                        processed: 1,
-                        skipped: false,
-                    });
-
-                    const updatedMetadata = readFileSync(metadataPath, 'utf8');
-                    const dmgInfo = computeArtifactFileInfo(dmgPath);
-                    expect(readFileSync(`${dmgPath}.blockmap`, 'utf8')).toBe('blockmap');
-                    expect(parseMacUpdaterFileEntries('latest-mac.yml', updatedMetadata)).toEqual([
-                        {
-                            sha512: zipInfo.sha512,
-                            size: zipInfo.size,
-                            url: zipName,
-                        },
-                        {
-                            sha512: dmgInfo.sha512,
-                            size: dmgInfo.size,
-                            url: dmgName,
-                        },
-                    ]);
-                    expect(updatedMetadata).toContain(`path: ${zipName}\nsha512: ${zipInfo.sha512}`);
-                } finally {
-                    rmSync(projectRoot, {
-                        force: true,
-                        recursive: true,
-                    });
-                }
-            },
-        );
+            expect(readFileSync(`${dmgPath}.stapled`, 'utf8')).toBe('1');
+        } finally {
+            rmSync(projectRoot, {
+                force: true,
+                recursive: true,
+            });
+        }
     });
 
     it.skipIf(process.platform === 'win32')('requires packaging credentials only when the gate builds packages', () => {

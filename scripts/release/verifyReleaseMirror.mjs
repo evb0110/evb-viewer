@@ -7,32 +7,26 @@ import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createMirrorClient, mirrorDrillPrefix, parseMirrorChannelArgs, resolveMirrorChannel } from './publish-release-mirror.mjs';
 import { assertReleaseRecordSize } from './desktopReleaseFiles.mjs';
-import { isReleaseTagForChannel, parseReleaseChannel } from './releaseTag.mjs';
+import { isReleaseTagForChannel } from './releaseTag.mjs';
 import { androidAssetNames, verifyAndroidBlobBytes, verifySignedAndroidManifest } from './androidReleaseArtifacts.mjs';
 import {
-    DEFAULT_NIGHTLY_UPDATES_MIRROR_METADATA_URL,
-    DEFAULT_NIGHTLY_UPDATES_MIRROR_RELEASE_BASE_URL,
     DEFAULT_UPDATES_MIRROR_METADATA_URL,
     DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL,
 } from '../../packages/contracts/updateMirrorDefaults.mjs';
 
-/** @param {string} tag @param {'stable'|'nightly'} channel @param {string} [runId] */
-function mirrorUrls(tag, channel, runId) {
-    if (!isReleaseTagForChannel(tag, channel, runId !== undefined)) {
-        throw new Error(`Expected a ${channel} ${runId ? 'drill' : 'release'} tag, received ${tag}`);
+/** @param {string} tag @param {string} [runId] */
+function mirrorUrls(tag, runId) {
+    if (!isReleaseTagForChannel(tag, 'stable', runId !== undefined)) {
+        throw new Error(`Expected a stable ${runId ? 'drill' : 'release'} tag, received ${tag}`);
     }
     if (runId !== undefined) {
         if (!/^\d+$/u.test(runId) || !tag.endsWith('.' + runId)) {
             throw new Error('Drill run ID must match the release tag');
         }
-        const releaseBase =
-            channel === 'nightly' ? DEFAULT_NIGHTLY_UPDATES_MIRROR_RELEASE_BASE_URL : DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL;
-        const root = releaseBase.replace(/\/releases$/u, '/drill/' + runId);
-        return { metadataUrl: root + '/channels/' + channel + '.json', releaseBase: root + '/releases' };
+        const root = DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL.replace(/\/releases$/u, '/drill/' + runId);
+        return { metadataUrl: root + '/channels/stable.json', releaseBase: root + '/releases' };
     }
-    return channel === 'nightly'
-        ? { metadataUrl: DEFAULT_NIGHTLY_UPDATES_MIRROR_METADATA_URL, releaseBase: DEFAULT_NIGHTLY_UPDATES_MIRROR_RELEASE_BASE_URL }
-        : { metadataUrl: DEFAULT_UPDATES_MIRROR_METADATA_URL, releaseBase: DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL };
+    return { metadataUrl: DEFAULT_UPDATES_MIRROR_METADATA_URL, releaseBase: DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL };
 }
 
 /** @param {Array<{name: string}>} assets @param {string} tag @param {boolean} required */
@@ -152,8 +146,8 @@ function androidBlobUrl(releaseBase, sha256) {
 // Probe one real signed entry before publication, without consulting or changing stable.
 /** @param {{artifactDirectory: string, tag: string, channel?: string, drillRunId?: string, trustedKeys: string, certificate: string}} options @param {typeof fetch} [fetchFn] */
 export async function probeStagedAndroidRoute(options, fetchFn = fetch) {
-    const channel = parseReleaseChannel(options.channel ?? 'stable');
-    const { releaseBase } = mirrorUrls(options.tag, channel, options.drillRunId);
+    resolveMirrorChannel({}, options.channel);
+    const { releaseBase } = mirrorUrls(options.tag, options.drillRunId);
     const names = androidAssetNames(options.tag);
     const manifest = verifySignedAndroidManifest(
         await readFile(path.join(options.artifactDirectory, names.manifest)),
@@ -200,10 +194,10 @@ async function verifyMirrorObjects({
 }) {
     const transport = { fetchFn, delayFn };
     const channel = resolveMirrorChannel(env, requestedChannel);
-    if (drillRunId !== undefined && (channel === 'nightly' || env.GITHUB_RUN_ID !== undefined) && env.GITHUB_RUN_ID !== drillRunId) {
+    if (drillRunId !== undefined && env.GITHUB_RUN_ID !== undefined && env.GITHUB_RUN_ID !== drillRunId) {
         throw new Error('Drill run ID differs from GITHUB_RUN_ID');
     }
-    const { metadataUrl, releaseBase } = mirrorUrls(tag, channel, drillRunId);
+    const { metadataUrl, releaseBase } = mirrorUrls(tag, drillRunId);
     let metadata;
     let manifest;
     let publicRoute = false;
@@ -227,7 +221,6 @@ async function verifyMirrorObjects({
         if (
             common &&
             (!sums ||
-                channel !== 'stable' ||
                 drillRunId ||
                 files.length !== sums.length + 1 ||
                 !files.some((/** @type {{name:string}} */ asset) => asset.name === 'SHA256SUMS') ||
@@ -287,8 +280,8 @@ async function verifyMirrorObjects({
             throw error;
         }
         const { bucket, client } = createMirrorClientFn(env);
-        const root = mirrorDrillPrefix(channel, drillRunId);
-        const channelKey = `${root}channels/${channel}.json`;
+        const root = mirrorDrillPrefix(drillRunId);
+        const channelKey = `${root}channels/stable.json`;
         const releaseKey = `${root}releases/${tag}`;
         const channelObject = await client.send(
             new GetObjectCommand({
@@ -394,8 +387,8 @@ async function verify(
         throw new Error('Expected a release tag and GITHUB_REPOSITORY');
     }
     const channel = resolveMirrorChannel(env, requestedChannel);
-    if (tag !== '--latest' || channel !== 'stable' || drillRunId !== undefined) {
-        mirrorUrls(tag, channel, drillRunId);
+    if (tag !== '--latest' || drillRunId !== undefined) {
+        mirrorUrls(tag, drillRunId);
     }
     let requireAndroid = false;
     if (!drillRunId) {
@@ -412,25 +405,11 @@ async function verify(
         if (!isReleaseTagForChannel(release.tag_name, 'stable') || release.draft === true || release.prerelease === true) {
             throw new Error('GitHub latest is not a published stable release');
         }
-        if (channel === 'nightly') {
-            const nightly = await readPublic(
-                { fetchFn, delayFn },
-                `https://api.github.com/repos/${repository}/releases/tags/${encodeURIComponent(tag)}`,
-                token ? { headers: { authorization: `Bearer ${token}` } } : undefined,
-            );
-            const publishedText = await nightly.text();
-            assertReleaseRecordSize(`GitHub nightly release ${tag} record`, publishedText);
-            const published = JSON.parse(publishedText);
-            if (published.tag_name !== tag || published.prerelease !== true || published.draft !== false || !published.published_at) {
-                throw new Error(`GitHub nightly ${tag} is not a published prerelease`);
-            }
-            requireAndroid = hasAndroidPackage(published.assets ?? [], tag, false);
-        } else if (tag !== '--latest' && release.tag_name !== tag) {
+        if (tag !== '--latest' && release.tag_name !== tag) {
             throw new Error(`GitHub latest release is ${release.tag_name ?? 'missing'}, expected ${tag}`);
-        } else {
-            tag = release.tag_name;
-            requireAndroid = hasAndroidPackage(release.assets ?? [], tag, false);
         }
+        tag = release.tag_name;
+        requireAndroid = hasAndroidPackage(release.assets ?? [], tag, false);
     }
     return verifyMirrorObjects({
         tag,
@@ -451,7 +430,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
         const { args, channel } = parseMirrorChannelArgs(process.argv.slice(2));
         const [tag, drillFlag, runId] = args;
         if (!tag || !(args.length === 1 || (args.length === 3 && drillFlag === '--drill' && runId))) {
-            throw new Error('Usage: verifyReleaseMirror.mjs <release tag|--latest> [--channel stable|nightly] [--drill <run id>]');
+            throw new Error('Usage: verifyReleaseMirror.mjs <release tag|--latest> [--channel stable] [--drill <run id>]');
         }
         const result = await verify(tag, { channel, ...(runId ? { drillRunId: runId } : {}) });
         process.stdout.write(

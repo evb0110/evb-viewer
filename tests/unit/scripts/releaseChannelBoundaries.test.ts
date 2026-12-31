@@ -34,10 +34,9 @@ describe('releases against published Nightlies', () => {
     it('accepts immutable uploads only under the explicit channel and drill grammar', async () => {
         const options = { repo: 'owner/repo', assetPaths: ['missing-test-asset'] };
         await expect(ensureGithubReleaseAssets({ ...options, channel: 'stable', tag: nightlyTag })).rejects.toThrow('Usage');
-        await expect(ensureGithubReleaseAssets({ ...options, channel: 'nightly', tag: nightlyTag })).rejects.toThrow('missing locally');
-        await expect(
-            ensureGithubReleaseAssets({ ...options, channel: 'nightly', tag: 'v0.0.0-nightly.drill.7', drill: true }),
-        ).rejects.toThrow('missing locally');
+        await expect(ensureGithubReleaseAssets({ ...options, channel: 'nightly', tag: nightlyTag })).rejects.toThrow(
+            'Unsupported release channel',
+        );
     });
 });
 

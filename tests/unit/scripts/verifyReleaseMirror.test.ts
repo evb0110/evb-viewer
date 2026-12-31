@@ -77,63 +77,6 @@ describe('public release mirror verification', () => {
         ]);
     });
 
-    it('verifies a public nightly without using the production mirror or leaking credentials', async () => {
-        const tag = 'v0.1.605-nightly.20261215.10';
-        const requests: string[] = [];
-        const fetchFn: typeof fetch = async (input, init) => {
-            const url = new URL(String(input));
-            requests.push(url.pathname);
-            if (url.hostname === 'api.github.com') {
-                expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture');
-                return url.pathname.endsWith('/latest')
-                    ? response({ tag_name: 'v0.1.604', prerelease: false, draft: false })
-                    : response({ tag_name: tag, prerelease: true, draft: false, published_at: '2026-12-15T03:00:00Z' });
-            }
-            expect(new Headers(init?.headers).has('authorization')).toBe(false);
-            expect(url.pathname).toContain('/evb-viewer/nightly/');
-            return response({ release: { tag }, assets: [{ name: 'test.deb' }] });
-        };
-        const opts = { channel: 'nightly', repository: 'owner/repo', env: { GH_TOKEN: 'fixture' }, fetchFn };
-        await expect(verify(tag, opts)).resolves.toEqual({ tag, publicRoute: true });
-        expect(requests).toEqual([
-            '/repos/owner/repo/releases/latest',
-            `/repos/owner/repo/releases/tags/${tag}`,
-            expect.stringMatching(/\/nightly\/channels\/nightly\.json$/u),
-            expect.stringContaining(`/nightly/releases/${tag}/manifest.json`),
-            expect.stringContaining(`/nightly/releases/${tag}/test.deb`),
-        ]);
-        await expect(verify(tag, { ...opts, fetchFn: async () => response({ tag_name: tag }) })).rejects.toThrow('latest');
-        await expect(
-            verify(tag, { ...opts, fetchFn: async () => response({ tag_name: 'v0.1.604', draft: false, prerelease: false }) }),
-        ).rejects.toThrow('published prerelease');
-        await expect(verify(tag, { ...opts, channel: 'stable' })).rejects.toThrow('stable');
-        await expect(verify('--latest', opts)).rejects.toThrow('nightly');
-    });
-
-    it('isolates nightly drills by run, including fallbacks; refuses a wrong public channel', async () => {
-        const tag = 'v0.0.0-nightly.drill.102';
-        const options = { channel: 'nightly', tag, drillRunId: '102', env: { GITHUB_RUN_ID: '102' } };
-        const paths: string[] = [];
-        const fetchFn: typeof fetch = async (input) => {
-            paths.push(new URL(String(input)).pathname);
-            return response({ release: { tag }, assets: [{ name: 'drill.zip' }] });
-        };
-        await expect(verifyMirrorObjects({ ...options, fetchFn })).resolves.toEqual({ tag, publicRoute: true });
-        expect(paths).toHaveLength(3);
-        expect(paths[0]).toContain('/evb-viewer/nightly/drill/102/channels/nightly.json');
-        expect(paths[2]).toContain(`/evb-viewer/nightly/drill/102/releases/${tag}/drill.zip`);
-        const noIo = vi.fn(fetchFn);
-        await expect(verifyMirrorObjects({ ...options, drillRunId: '12', fetchFn: noIo })).rejects.toThrow('run ID');
-        await expect(verifyMirrorObjects({ ...options, fetchFn: noIo, env: { GITHUB_RUN_ID: '12' } })).rejects.toThrow('GITHUB_RUN_ID');
-        await expect(verifyMirrorObjects({ ...options, fetchFn: noIo, env: {} })).rejects.toThrow('GITHUB_RUN_ID');
-        await expect(verifyMirrorObjects({ ...options, channel: 'stable', fetchFn: noIo })).rejects.toThrow('stable drill tag');
-        await expect(verifyMirrorObjects({ ...options, tag: 'v0.0.0-drill.102', fetchFn: noIo })).rejects.toThrow('nightly drill tag');
-        expect(noIo).not.toHaveBeenCalled();
-        await expect(verifyMirrorObjects({ ...options, fetchFn: async () => response(mirrorChannel) })).rejects.toThrow(
-            'Mirror channel points',
-        );
-    });
-
     it.each([200, 404])('requires the second public asset, allowing a Range fallback (status=%s)', async (secondStatus) => {
         const attempts: Array<[string, RequestInit | undefined]> = [];
         const fetchFn: typeof fetch = async (url, init) => {
@@ -270,10 +213,9 @@ describe('public release mirror verification', () => {
         expect(maxActiveHeadRequests).toBe(8);
     });
 
-    it.each([
-        { channel: 'stable', tag: 'v0.0.0-drill.99', root: 'evb-viewer/drill/99/' },
-        { channel: 'nightly', tag: 'v0.0.0-nightly.drill.99', root: 'evb-viewer/nightly/drill/99/' },
-    ])('falls back to isolated S3 drill objects for $channel when HTTP is unavailable', async ({ channel, tag, root }) => {
+    it('falls back to isolated S3 drill objects for stable when HTTP is unavailable', async () => {
+        const tag = 'v0.0.0-drill.99';
+        const root = 'evb-viewer/drill/99/';
         const commands: unknown[] = [];
         const fetchFn: typeof fetch = async () => response({}, 404);
         const manifest = {
@@ -303,14 +245,14 @@ describe('public release mirror verification', () => {
         await expect(
             verifyMirrorObjects({
                 tag,
-                channel,
+                channel: 'stable',
                 drillRunId: '99',
                 env: { GITHUB_RUN_ID: '99' },
                 fetchFn,
                 createMirrorClientFn: createMirrorClientFn as never,
             }),
         ).resolves.toEqual({ publicRoute: false, tag });
-        expect(commands[0]).toMatchObject({ input: { Key: `${root}channels/${channel}.json` } });
+        expect(commands[0]).toMatchObject({ input: { Key: `${root}channels/stable.json` } });
         expect(commands[1]).toMatchObject({ input: { Key: `${root}releases/${tag}/manifest.json` } });
         expect(commands.filter((command) => command instanceof HeadObjectCommand).map((command) => command.input.Key)).toEqual([
             `${root}releases/${tag}/a.deb`,

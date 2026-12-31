@@ -27,7 +27,7 @@ const DEFAULT_DRAFT_TIMEOUT_MS = 90 * 60_000;
 const SHA_RE = /^[a-f0-9]{40}$/u;
 const SHA256_DIGEST_RE = /^sha256:[a-f0-9]{64}$/u;
 const USAGE =
-    'Usage: node scripts/release/cut-next.mjs --assert-no-live-release-in-flight | --native-nightly (--plan | --assert-candidate <sha> <version> | --build [--sha <sha> | --platforms mac|all] | --publish <version>)';
+    'Usage: node scripts/release/cut-next.mjs --assert-no-live-release-in-flight | --native-nightly (--assert-candidate <sha> <version> | --build [--sha <sha> | --platforms mac|all] | --publish <version>)';
 
 /** @typedef {{name: string, size: number, digest: string}} INightlyReleaseFile */
 /** @typedef {{tag: string, sha: string, version: string, releaseId: number, platforms: TPlatforms, files: INightlyReleaseFile[]}} INightlyReleaseManifest */
@@ -1185,8 +1185,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         assertNoLiveReleaseInFlight();
     } else if (command !== '--native-nightly') {
         throw new Error(USAGE);
-    } else if (mode === '--plan' && argv.length === 1) {
-        console.log(JSON.stringify(planNightly()));
     } else if (mode === '--assert-candidate' && arg1 && arg2 && argv.length === 3) {
         console.log(JSON.stringify(planNightly({ candidate: { sha: arg1, version: arg2, runId: process.env.GITHUB_RUN_ID ?? '' } })));
     } else if (mode === '--build') {

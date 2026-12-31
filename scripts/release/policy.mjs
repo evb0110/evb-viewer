@@ -2,76 +2,6 @@ export function hasDeveloperIdSigningCredentials(env = process.env) {
     return Boolean(env.CSC_LINK && env.CSC_KEY_PASSWORD);
 }
 
-/** @param {IReleaseTarget} target @param {NodeJS.ProcessEnv} [env] @returns {boolean} */
-export function expectsUpdaterMetadata(target, env = process.env) {
-    if (!target.expectsUpdaterMetadata) {
-        return false;
-    }
-
-    if (target.platform === 'mac' && !hasMacPublishUpdaterMetadataPolicy(env)) {
-        return false;
-    }
-
-    return true;
-}
-
-/** @param {NodeJS.Platform} [nodePlatform] @returns {'mac' | 'linux' | 'win'} */
-export function detectHostReleasePlatform(nodePlatform = process.platform) {
-    switch (nodePlatform) {
-        case 'darwin':
-            return 'mac';
-        case 'linux':
-            return 'linux';
-        case 'win32':
-            return 'win';
-        default:
-            throw new Error(`Unsupported local release platform "${nodePlatform}"`);
-    }
-}
-
-/** @param {{platform?: NodeJS.Platform, arch?: string}} [options] @returns {IReleaseTarget[]} */
-export function getLocalReleaseTargets(options = {}) {
-    const platform = detectHostReleasePlatform(options.platform ?? process.platform);
-    const arch = options.arch ?? process.arch;
-
-    if (arch !== 'arm64' && arch !== 'x64') {
-        throw new Error(`Unsupported local release arch "${arch}"`);
-    }
-
-    // Local packaging verifies the current host package only. Cross-arch macOS
-    // packages require matching bundled native-tool resources and are covered by
-    // the GitHub release/build matrix on the corresponding runner architecture.
-    const targetArchs = [arch];
-
-    return targetArchs.map((targetArch) => ({
-        arch: targetArch,
-        expectsUpdaterMetadata: (platform === 'mac' && targetArch === 'arm64') || platform === 'win',
-        isPrimaryHostTarget: targetArch === arch,
-        platform,
-    }));
-}
-
-/** @param {IReleaseTarget} target @param {NodeJS.ProcessEnv} [env] @returns {RegExp[]} */
-export function getRequiredArtifactPatterns(target, env = process.env) {
-    switch (target.platform) {
-        case 'mac':
-            // Unsigned local mac verification prunes updater metadata; the DMG
-            // is the release-critical manual-install artifact in that mode.
-            return expectsUpdaterMetadata(target, env) ? [/\.dmg$/, /\.zip$/] : [/\.dmg$/];
-        case 'linux':
-            return [/\.deb$/];
-        case 'win':
-            return [/\.exe$/];
-        default:
-            return [];
-    }
-}
-
-/** @param {IReleaseTarget} target @param {NodeJS.ProcessEnv} [env] @returns {boolean} */
-export function shouldVerifyPackagedStartup(target, env = process.env) {
-    return target.platform === 'mac' && hasDeveloperIdSigningCredentials(env);
-}
-
 export function hasMacPublishUpdaterMetadataPolicy(env = process.env) {
     if (env.EVB_RELEASE_HAS_MAC_SIGNING === 'true') {
         return true;
@@ -93,98 +23,10 @@ export function assertPublishUpdaterMetadataPolicy(artifactNames, env = process.
         if (/^latest(?:-win(?:-.*)?)?\.yml$/u.test(fileName)) {
             return false;
         }
-        if (/^latest.*\.yml$/u.test(fileName)) {
-            return true;
-        }
-        if (fileName.endsWith('.dmg.blockmap') || fileName.endsWith('.zip.blockmap')) {
-            return !hasMacPolicy;
-        }
-        if (fileName.endsWith('.exe.blockmap')) {
-            return false;
-        }
-        return fileName.endsWith('.blockmap');
+        return /^latest.*\.yml$/u.test(fileName);
     });
 
     if (forbidden.length > 0) {
         throw new Error('Release artifacts include updater metadata forbidden by publish policy: ' + forbidden.sort().join(', '));
     }
 }
-
-/** @param {string} metadataFileName @param {string} artifactPath @returns {string} */
-function assertSafeArtifactReference(metadataFileName, artifactPath) {
-    if (
-        artifactPath.startsWith('/') ||
-        /^[A-Za-z]:[\\/]/u.test(artifactPath) ||
-        artifactPath.split(/[\\/]/u).some((segment) => segment === '' || segment === '.' || segment === '..')
-    ) {
-        throw new Error(`Unsafe path entry in ${metadataFileName}: ${artifactPath}`);
-    }
-
-    return artifactPath;
-}
-
-/** @param {string} metadataFileName @param {string} metadataText @returns {string} */
-export function parseUpdaterMetadataPath(metadataFileName, metadataText) {
-    const pathLine = metadataText.split(/\r?\n/u).find((line) => /^path:\s*/u.test(line));
-
-    if (!pathLine) {
-        throw new Error(`Missing path entry in ${metadataFileName}`);
-    }
-
-    const match = pathLine.match(/^path:\s*(?:"([^"]+)"|'([^']+)'|([^#\s]+))\s*(?:#.*)?$/u);
-    if (!match) {
-        throw new Error(`Unsupported path entry in ${metadataFileName}: ${pathLine}`);
-    }
-
-    const artifactPath = match[1] ?? match[2] ?? match[3];
-    if (artifactPath === undefined) {
-        throw new Error(`Missing path value in ${metadataFileName}`);
-    }
-    return assertSafeArtifactReference(metadataFileName, artifactPath);
-}
-
-/** @param {string} metadataFileName @param {string} metadataText @returns {string[]} */
-export function parseUpdaterMetadataFileUrls(metadataFileName, metadataText) {
-    const urls = [];
-
-    for (const line of metadataText.split(/\r?\n/u)) {
-        const match = line.match(/^\s*(?:-\s*)?url:\s*(?:"([^"]+)"|'([^']+)'|([^#\s]+))\s*(?:#.*)?$/u);
-        if (!match) {
-            continue;
-        }
-        const artifactPath = match[1] ?? match[2] ?? match[3];
-        if (artifactPath !== undefined) {
-            urls.push(assertSafeArtifactReference(metadataFileName, artifactPath));
-        }
-    }
-
-    return urls;
-}
-
-export function createReleaseVerificationEnvs(baseEnv = process.env) {
-    const releaseCiEnv = {
-        ...baseEnv,
-        CI: 'true',
-    };
-
-    return {
-        releaseAutomationEnv: {
-            ...releaseCiEnv,
-            EVB_AUTOMATION_HIDE_WINDOW: '1',
-            EVB_AUTOMATION_NO_FOCUS: '1',
-        },
-        releaseCiEnv,
-    };
-}
-
-/** @param {NodeJS.ProcessEnv} [baseEnv] @returns {NodeJS.ProcessEnv} */
-export function getReleaseCiEnv(baseEnv = process.env) {
-    return createReleaseVerificationEnvs(baseEnv).releaseCiEnv;
-}
-
-/** @param {NodeJS.ProcessEnv} [baseEnv] @returns {NodeJS.ProcessEnv} */
-export function getReleaseAutomationEnv(baseEnv = process.env) {
-    return createReleaseVerificationEnvs(baseEnv).releaseAutomationEnv;
-}
-/** @typedef {{arch: string, expectsUpdaterMetadata: boolean, isPrimaryHostTarget: boolean, platform: 'mac' | 'linux' | 'win'}} IReleaseTarget */
-/** @typedef {(metadataFileName: string) => string} TReadMetadata */

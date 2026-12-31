@@ -24,11 +24,10 @@ import {
     verifyAndroidBlobBytes,
     verifySignedAndroidManifest,
 } from './androidReleaseArtifacts.mjs';
-import { MAC_ONLY_MARKER, compareSemverTags, isReleaseTagForChannel, parseReleaseChannel } from './releaseTag.mjs';
+import { MAC_ONLY_MARKER, compareSemverTags, isReleaseTagForChannel } from './releaseTag.mjs';
 
 const RETAINED_RELEASE_COUNT = 4;
 const STABLE_ROOT = 'evb-viewer/';
-const NIGHTLY_ROOT = STABLE_ROOT + 'nightly/';
 // Every upload request now carries at most one part, so a single request
 // never has more than a few seconds of legitimate work; the total bound only
 // has to outlast a slow part, not a whole installer.
@@ -116,15 +115,9 @@ export async function publishReleaseMirror({
     }
     const channel = resolveMirrorChannel(environment, requestedChannel);
     const mirrorPaths = resolveMirrorPaths(environment, { drill, channel });
-    const acceptsTag = mirrorTagValidator(channel, drill, mirrorPaths.releasePrefix);
+    const acceptsTag = mirrorTagValidator(drill, mirrorPaths.releasePrefix);
     if (!acceptsTag(releaseTag)) {
         throw new Error(`Invalid release tag: ${releaseTag}`);
-    }
-
-    // Only a staged, recoverable transaction may alter the Nightly pointer.
-    // Don't let a retired command be interpreted as one-shot publication.
-    if (channel === 'nightly' && publishChannel && !(activateOnly && durableTransaction)) {
-        throw new Error('Nightly publication requires --stage followed by --activate-only --transaction');
     }
 
     const { bucket, client } = createMirrorClient(environment, providedClient);
@@ -292,7 +285,7 @@ export async function publishReleaseMirror({
             }
             throw error;
         }
-        if (!drill && channel === 'stable') {
+        if (!drill) {
             // The release is live from here on. Old files are only cleaned up
             // now, and no failure of that may take the release back.
             const wayBack = [previousChannel?.tag, transaction?.transaction.previousChannel?.tag].filter((tag) => tag !== undefined);
@@ -393,13 +386,16 @@ export function requireEnvironment(environment, name) {
     return value;
 }
 
-/** @param {NodeJS.ProcessEnv} environment @param {string} [requestedChannel] */
+/** @param {NodeJS.ProcessEnv} environment @param {string} [requestedChannel] @returns {'stable'} */
 export function resolveMirrorChannel(environment, requestedChannel) {
-    const channel = parseReleaseChannel(requestedChannel ?? environment.EVB_RELEASE_CHANNEL ?? 'stable');
-    if (environment.EVB_RELEASE_CHANNEL !== undefined && environment.EVB_RELEASE_CHANNEL !== channel) {
+    const channel = requestedChannel ?? environment.EVB_RELEASE_CHANNEL ?? 'stable';
+    if (channel !== 'stable') {
+        throw new Error(`Unsupported mirror channel: ${channel}`);
+    }
+    if (environment.EVB_RELEASE_CHANNEL !== undefined && environment.EVB_RELEASE_CHANNEL !== 'stable') {
         throw new Error('Mirror channel conflicts with EVB_RELEASE_CHANNEL');
     }
-    return channel;
+    return 'stable';
 }
 
 /** @param {string[]} argv */
@@ -409,59 +405,53 @@ export function parseMirrorChannelArgs(argv) {
     if (index === -1) {
         return { args, channel: resolveMirrorChannel(process.env) };
     }
-    const channel = parseReleaseChannel(args[index + 1]);
+    const channel = resolveMirrorChannel(process.env, args[index + 1] ?? '');
     args.splice(index, 2);
     if (args.includes('--channel')) {
         throw new Error('Duplicate --channel option');
     }
-    return { args, channel: resolveMirrorChannel(process.env, channel) };
+    return { args, channel };
 }
 
-/** @param {'stable' | 'nightly'} channel @param {string | undefined} runId */
-export function mirrorDrillPrefix(channel, runId) {
+/** @param {string | undefined} runId */
+export function mirrorDrillPrefix(runId) {
     if (!runId || !/^\d+$/u.test(runId)) {
         throw new Error('Invalid mirror drill run ID');
     }
-    return (channel === 'nightly' ? NIGHTLY_ROOT : STABLE_ROOT) + 'drill/' + runId + '/';
+    return STABLE_ROOT + 'drill/' + runId + '/';
 }
 
-/** @param {'stable' | 'nightly'} channel @param {boolean} drill @param {string} releasePrefix */
-function mirrorTagValidator(channel, drill, releasePrefix) {
+/** @param {boolean} drill @param {string} releasePrefix */
+function mirrorTagValidator(drill, releasePrefix) {
     return (/** @type {string} */ tag) =>
-        isReleaseTagForChannel(tag, channel, drill) &&
-        (!drill || releasePrefix === mirrorDrillPrefix(channel, tag.split('.').at(-1)) + 'releases/');
+        isReleaseTagForChannel(tag, 'stable', drill) &&
+        (!drill || releasePrefix === mirrorDrillPrefix(tag.split('.').at(-1)) + 'releases/');
 }
 
 /** @param {NodeJS.ProcessEnv} [environment] @param {{drill?: boolean, channel?: string}} [options] @returns {IMirrorPaths} */
 export function resolveMirrorPaths(environment = process.env, { drill = false, channel: requestedChannel } = {}) {
-    const channel = resolveMirrorChannel(environment, requestedChannel);
-    const root = channel === 'nightly' ? NIGHTLY_ROOT : STABLE_ROOT;
-    const releasePrefix = environment.MIRROR_RELEASE_PREFIX?.trim() || root + 'releases/';
-    const channelKey = environment.MIRROR_CHANNEL_KEY?.trim() || root + 'channels/' + channel + '.json';
+    resolveMirrorChannel(environment, requestedChannel);
+    const releasePrefix = environment.MIRROR_RELEASE_PREFIX?.trim() || STABLE_ROOT + 'releases/';
+    const channelKey = environment.MIRROR_CHANNEL_KEY?.trim() || STABLE_ROOT + 'channels/stable.json';
     if (drill) {
-        const runId = new RegExp('^' + root + 'drill/(\\d+)/releases/$', 'u').exec(releasePrefix)?.[1];
+        const runId = new RegExp('^' + STABLE_ROOT + 'drill/(\\d+)/releases/$', 'u').exec(releasePrefix)?.[1];
         if (
             !runId ||
-            channelKey !== mirrorDrillPrefix(channel, runId) + 'channels/' + channel + '.json' ||
-            ((channel === 'nightly' || environment.GITHUB_RUN_ID !== undefined) && environment.GITHUB_RUN_ID !== runId)
+            channelKey !== mirrorDrillPrefix(runId) + 'channels/stable.json' ||
+            (environment.GITHUB_RUN_ID !== undefined && environment.GITHUB_RUN_ID !== runId)
         ) {
-            throw new Error(`Drill mirror publication requires matching ${root}drill/<run-id>/ paths`);
+            throw new Error(`Drill mirror publication requires matching ${STABLE_ROOT}drill/<run-id>/ paths`);
         }
-    } else if (releasePrefix !== root + 'releases/' || channelKey !== root + 'channels/' + channel + '.json') {
-        throw new Error(
-            `${channel === 'stable' ? 'Production' : 'Nightly'} mirror publication requires the canonical release prefix and channel key`,
-        );
+    } else if (releasePrefix !== STABLE_ROOT + 'releases/' || channelKey !== STABLE_ROOT + 'channels/stable.json') {
+        throw new Error('Production mirror publication requires the canonical release prefix and channel key');
     }
     return { channelKey, releasePrefix };
 }
 
 /** @param {ICleanupMirrorOptions} options @returns {Promise<{deletedKeys: string[]}>} */
 export async function cleanupMirrorPrefix({ channel: requestedChannel, environment = process.env, prefix, client: providedClient }) {
-    const channel = resolveMirrorChannel(environment, requestedChannel);
-    if (channel === 'nightly' && environment.EVB_RELEASE_CHANNEL !== 'nightly') {
-        throw new Error('Nightly drill cleanup requires EVB_RELEASE_CHANNEL=nightly');
-    }
-    const cleanupPrefix = mirrorDrillPrefix(channel, environment.GITHUB_RUN_ID);
+    resolveMirrorChannel(environment, requestedChannel);
+    const cleanupPrefix = mirrorDrillPrefix(environment.GITHUB_RUN_ID);
     if (prefix !== cleanupPrefix) {
         throw new Error(`Refusing to clean a non-drill mirror prefix: ${prefix ?? ''}`);
     }
@@ -1636,7 +1626,7 @@ export async function reconcileReleasePromotion({
 }) {
     const channel = resolveMirrorChannel(environment, requestedChannel);
     const mirrorPaths = resolveMirrorPaths(environment, { drill, channel });
-    const acceptsTag = mirrorTagValidator(channel, drill, mirrorPaths.releasePrefix);
+    const acceptsTag = mirrorTagValidator(drill, mirrorPaths.releasePrefix);
     if (!acceptsTag(releaseTag)) {
         throw new Error(`Invalid release tag: ${releaseTag}`);
     }
@@ -1645,7 +1635,7 @@ export async function reconcileReleasePromotion({
     if (!current) {
         return 'missing';
     }
-    const state = parseGithubReleaseState(githubState, releaseTag, channel === 'nightly' || drill);
+    const state = parseGithubReleaseState(githubState, releaseTag, drill);
     if (state === 'unresolved') {
         return 'unresolved';
     }
@@ -1728,9 +1718,7 @@ async function publishMirrorChannel(
             compareSemverTags(releaseTag, current.tag) < 0 &&
             environment.EVB_ALLOW_RELEASE_ROLLBACK !== '1'
         ) {
-            throw new Error(
-                `Refusing to move ${channelKey.endsWith('/nightly.json') ? 'nightly' : 'stable'} mirror backward from ${current.tag} to ${releaseTag}`,
-            );
+            throw new Error(`Refusing to move stable mirror backward from ${current.tag} to ${releaseTag}`);
         }
         if (current?.size === size && current.sha256 === sha256) {
             return false;
