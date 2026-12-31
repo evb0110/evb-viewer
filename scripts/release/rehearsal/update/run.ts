@@ -5,7 +5,6 @@ import { basename, join } from 'node:path';
 import { PDFDocument, rgb } from 'pdf-lib';
 import * as v from 'valibot';
 import { DEFAULT_SETTINGS } from '@contracts/settings';
-import { compareSemverTags } from '../../../../packages/contracts/releaseChannels.mjs';
 import { fingerprint, waitForCheckpoint, waitForComposition } from '../installedProfile';
 import { savedNotes } from '../installedProof';
 import { waitUntil } from '../installedReader';
@@ -148,27 +147,14 @@ async function exercise(app: TReader, route: TRoute, directory: string) {
     let next;
     if (automatic) {
         const ready = `Version ${to.version} is ready. Click to install and restart.`;
-        let restart = ready;
-        // Only published readers through 0.2.4 use dialogs. The synthetic 0.1.999 runs candidate code.
-        if (from.version !== '0.1.999' && compareSemverTags('v' + from.version, 'v0.2.4') <= 0) {
-            const download = `press:Update ${to.version} is available. Click to download.` as const;
-            if (nightly) {
-                await app.act(download, 70_000);
-            } else if (await app.act('press:Check for Updates', windows ? 180_000 : 25_000, download)) {
-                await app.act(`see:Version ${to.version} is available`, 70_000);
-                await app.act('press:Download');
-            }
-            // Download closes the old dialog. Open it again so the install action outlives the toast.
-            await app.act(`press:${ready}`, 300_000);
-            restart = 'Install and Restart';
-        } else if (!nightly) {
+        if (!nightly) {
             // The two-minute automatic check may already be downloading or ready.
             await app.act('press:Check for Updates', 300_000, `see:${ready}`);
         }
-        await app.act(`see:${restart}`, 300_000);
+        await app.act(`see:${ready}`, 300_000);
         await verifiedStage(stage, to, windows);
         await preserved();
-        next = await app.restart(old, restart);
+        next = await app.restart(old, ready);
     } else {
         assert.ok(old.kill('SIGKILL'), 'Could not interrupt the outgoing reader');
         await app.stopped(old);

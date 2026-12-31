@@ -60,12 +60,10 @@ export async function reader(directory: string) {
     }
     // Only a missing element returns zero. Once a control receives input it is never clicked again.
     async function act(step: TAction, timeout = windows ? 120_000 : 25_000, alternative?: TAction) {
-        let matched = false;
         await waitUntil(
             alternative ? step + ' or ' + alternative : step,
             async () => {
-                matched = Boolean(await input(step));
-                if (matched || (alternative && (await input(alternative)))) {
+                if ((await input(step)) || (alternative && (await input(alternative)))) {
                     return true;
                 }
                 if (step.startsWith('see:Version ') && (await input('see:The update service could not be reached'))) {
@@ -80,7 +78,6 @@ export async function reader(directory: string) {
             }
             throw error;
         });
-        return matched;
     }
     async function settings(nightly: boolean) {
         await keys('settings', 'select-all', 'u', 'p', 'd', 'a', 't', 'e', 's');
