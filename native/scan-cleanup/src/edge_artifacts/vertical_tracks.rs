@@ -1757,16 +1757,7 @@ fn qualify(
     let contact = scale.px(CONTACT_MM);
     let touches_head = top_contact || track.top() <= sheet.0 + contact;
     let touches_tail = bottom_contact || track.bottom() + contact >= sheet.1;
-    let corroborated = match track.kind {
-        TrackKind::Binding => {
-            touches_head
-                || touches_tail
-                || track.segments.len() >= 2
-                || (search.seam_supported && span >= SEAM_SPAN_FRACTION * height as f64)
-        }
-        TrackKind::OuterLeft | TrackKind::OuterRight => true,
-    };
-    if !corroborated {
+    if track.kind == TrackKind::Binding && !touches_head && !touches_tail {
         return None;
     }
     if paired_border(search, components, &track, scale) {
@@ -2349,9 +2340,18 @@ fn trace_flare(
         let narrowing = raw_narrowing
             && (!is_binding_flare || overhang_has_dark_core_ink(search, previous, run));
         if !within || narrowing {
-            // A run widening past the flare's lateral bound is the sheet's
-            // own edge band once the edge is reached; otherwise stop.
-            return finish(rows, reached);
+            // A dark half-row distinguishes the scanner bed from a local ink junction.
+            let bed = track.kind == TrackKind::Binding
+                && !within
+                && search
+                    .raw
+                    .row(next_y)
+                    .iter()
+                    .filter(|&&v| v <= dark_core_cutoff(&search.ink.paper))
+                    .count()
+                    * 2
+                    >= search.raw.width();
+            return finish(rows, reached || bed);
         }
         rows.push(run);
         previous = run;

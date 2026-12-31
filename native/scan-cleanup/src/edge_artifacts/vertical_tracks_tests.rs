@@ -98,8 +98,8 @@ fn chromatic_rules_near_the_binding_and_outer_edge_are_protected() {
     let mut sheet = Sheet::new().text_blocks();
     let mut color = scan_primitives::RgbImage::new(WIDTH, HEIGHT, [255; 3]);
     for (x, rgb, gray) in [(12, [0, 0, 192], 22), (580, [192, 0, 0], 57)] {
-        sheet.fill(x, 20, 4, HEIGHT - 40, gray);
-        for y in 20..HEIGHT - 20 {
+        sheet.fill(x, 0, 4, HEIGHT - 20, gray);
+        for y in 0..HEIGHT - 20 {
             for column in x..x + 4 {
                 color.set(column, y, rgb);
             }
@@ -119,7 +119,7 @@ fn chromatic_rules_near_the_binding_and_outer_edge_are_protected() {
         ownership.cutter_support_mask(WIDTH, HEIGHT),
     ] {
         for x in [12, 580] {
-            assert!(!covers_any(&mask, x, 20, 4, HEIGHT - 40));
+            assert!(!covers_any(&mask, x, 0, 4, HEIGHT - 20));
         }
     }
 }
@@ -1216,7 +1216,7 @@ fn extended_binding_flare_requires_a_full_trunk_and_edge_contact() {
     );
 
     // 2. A long binding trunk (>= 35% of height) starting at 18% from the head
-    //    must discard extended-zone flare rows that stop short of the edge.
+    //    and its flare both end on paper, so neither belongs to the binding.
     let mut unreached_sheet = Sheet::new().text_blocks();
     unreached_sheet.fill(595, 144, 10, 440, 80);
     // >10 mm tonal wedge extending upward from y=144 to y=92 (stops 92 px short
@@ -1224,8 +1224,8 @@ fn extended_binding_flare_requires_a_full_trunk_and_edge_contact() {
     unreached_sheet.fill(564, 92, 72, 52, 185);
     let (_, unreached_mask) = unreached_sheet.ownership(&[600.0]);
     assert!(
-        unreached_mask.get(600, 350),
-        "long seam-supported trunk stays owned"
+        !covers_any(&unreached_mask, 595, 144, 10, 440),
+        "a long interior line is not evidence of a binding"
     );
     assert!(
         !covers_any(&unreached_mask, 564, 92, 72, 48),
