@@ -5879,6 +5879,32 @@ fn reopen_sampled_file_reloads_when_bytes_between_samples_change(cx: &mut gpui::
 }
 
 #[gpui::test]
+fn opening_a_rewritten_file_during_ocr_warns_until_it_can_reload(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("reopen-ocr", &["book.pdf"], cx);
+    let owner = front_document(handle, &mut view).1;
+    let viewer = view.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    owner.update(&mut view, |doc, _| {
+        doc.ocr.status = crate::ocr::session::Status::Running(crate::ocr::run::Phase::Preparing);
+    });
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n% revised\n").unwrap();
+    present_path(&path, None, &mut view);
+    assert_eq!(front_document(handle, &mut view).1, owner);
+    assert!(view.read(|cx| {
+        viewer
+            .read(cx)
+            .editor_notice_for_test()
+            .contains("documentBusyTitle")
+    }));
+    owner.update(&mut view, |doc, _| {
+        doc.ocr.status = crate::ocr::session::Status::Idle
+    });
+    present_path(&path, None, &mut view);
+    assert_ne!(front_document(handle, &mut view).1, owner);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn opening_a_rewritten_busy_file_does_not_fail_a_save(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("open-busy", &["book.pdf"], cx);
     let owner = front_document(handle, &mut view).1;
@@ -5889,6 +5915,15 @@ fn opening_a_rewritten_busy_file_does_not_fail_a_save(cx: &mut gpui::TestAppCont
     assert_eq!(front_document(handle, &mut view).1, owner);
     assert!(view.read(|cx| owner.read(cx).saving));
     assert!(!view.read(|cx| owner.read(cx).save_failed()));
+    assert!(!view.read(|cx| {
+        handle
+            .read(cx)
+            .unwrap()
+            .active_viewer()
+            .unwrap()
+            .read(cx)
+            .has_editor_feedback_for_test()
+    }));
     std::fs::remove_dir_all(root).unwrap();
 }
 

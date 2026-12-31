@@ -1929,6 +1929,7 @@ fn present_checked(
     digests: Option<Digests>,
     cx: &mut App,
 ) {
+    use document::Reopen;
     let (handle, target_pane) = target_window(target.as_ref(), cx);
     let from_disk = handle.is_some_and(|handle| {
         handle
@@ -1951,9 +1952,9 @@ fn present_checked(
                 let doc = owner.read(cx);
                 if doc.shows(opened.grant()) && doc.changed_on_disk(opened.grant()) {
                     let preferred = Some(window) == handle && target_pane.as_ref() == Some(pane);
-                    let dirty = viewer.read(cx).shows_unsaved(cx);
-                    let entry = (window, tab.clone(), viewer.clone(), preferred, dirty);
-                    if doc.matches_content(digests.as_ref()) {
+                    let response = doc.reopen(viewer.read(cx), digests.as_ref(), cx);
+                    let entry = (window, tab.clone(), viewer.clone(), preferred, response);
+                    if response == Reopen::Same {
                         equal.push(entry);
                     } else {
                         changed.push(entry);
@@ -1974,14 +1975,17 @@ fn present_checked(
         }
     }
     if !changed.is_empty() {
-        changed.sort_by_key(|entry| (!entry.4, !entry.3));
-        let (window, tab, viewer, _, dirty) = changed[0].clone();
-        if dirty {
-            viewer.update(cx, Viewer::disk_conflict);
-        } else if !changed
-            .iter()
-            .any(|entry| entry.2.read(cx).is_eviction_protected(cx))
-        {
+        changed.sort_by_key(|entry| (entry.4, !entry.3));
+        let (window, tab, viewer, _, response) = changed[0].clone();
+        if response == Reopen::Conflict {
+            viewer.update(cx, |v, cx| v.disk_notice("errors.save.originalChanged", cx));
+        } else if let Reopen::Busy { saving } = response {
+            if !saving {
+                viewer.update(cx, |v, cx| {
+                    v.disk_notice("notifications.documentBusyTitle", cx)
+                });
+            }
+        } else {
             let mut ready = opened;
             for (_, _, view, ..) in &changed {
                 view.update(cx, |v, cx| {

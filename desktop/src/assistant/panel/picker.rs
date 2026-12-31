@@ -1634,15 +1634,7 @@ fn render_picker_content(
                                         .control_states(theme.raised, false)
                                         .on_click(move |_: &ClickEvent, window, cx| {
                                             focus_search(&owner, window, cx);
-                                            let catalogs =
-                                                &mut cx.global_mut::<Assistant>().catalogs;
-                                            if catalogs
-                                                .get(&inst.id)
-                                                .is_some_and(Catalog::is_missing)
-                                            {
-                                                catalogs.remove(&inst.id);
-                                            }
-                                            runtime::probe(&inst, cx);
+                                            runtime::probe(&inst, true, cx);
                                             cx.refresh_windows();
                                         })
                                         .child(

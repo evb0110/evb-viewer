@@ -188,8 +188,7 @@ pub struct Assistant {
     /// The version and login each instance last reported.
     pub statuses: HashMap<String, Status>,
     /// The last catalog run of an instance; an earlier one is dropped.
-    probes: HashMap<String, u64>,
-    next_probe: u64,
+    probes: HashMap<String, Arc<Instance>>,
     /// The CLIs those runs started; they end with the assistant.
     probing: Children,
     /// Persisted default model, effort and speed per instance (W38).
@@ -592,7 +591,6 @@ fn install_inner(
         catalogs: HashMap::new(),
         statuses: HashMap::new(),
         probes: HashMap::new(),
-        next_probe: 0,
         probing: Children::default(),
         choices: stored_prefs.choices,
         tab_choices: HashMap::new(),
@@ -1711,7 +1709,7 @@ fn saved(
         if assistant.applied.0
             && let Some(instance) = instance.filter(|i| i.enabled)
         {
-            probe(&instance, cx);
+            probe(&instance, false, cx);
         }
         trace(cx);
     }
@@ -1927,33 +1925,37 @@ fn persist_preferences(assistant: &mut Assistant) {
     }
 }
 
-/// Reads the instance's model catalog unless it is known or being read.
-/// Only the user's opening of the model choice or of Settings calls this.
-pub fn probe(instance: &Instance, cx: &mut App) {
+/// Explicit retries show Checking immediately, even when joining automatic discovery.
+pub fn probe(instance: &Instance, refresh: bool, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
     let Some(profile) = assistant.profile.clone() else {
         return;
     };
     let catalog = assistant.catalogs.get(&instance.id);
-    if matches!(catalog, Some(Catalog::Ready(_)))
-        || (catalog.is_some() && assistant.probes.contains_key(&instance.id))
-    {
+    if !refresh && matches!(catalog, Some(Catalog::Ready(_))) {
         return;
     }
-    // Keep the last answer on screen while looking for a newly installed provider.
-    if !catalog.is_some_and(Catalog::is_missing) {
+    if refresh || !catalog.is_some_and(Catalog::is_missing) {
         assistant
             .catalogs
             .insert(instance.id.clone(), Catalog::Checking);
     }
-    assistant.next_probe += 1;
-    let run = assistant.next_probe;
-    assistant.probes.insert(instance.id.clone(), run);
+    let joining = assistant
+        .probes
+        .get(&instance.id)
+        .is_some_and(|running| running.starts_like(instance));
+    sync_checking_delay(cx);
+    if joining {
+        return;
+    }
+    let assistant = cx.global_mut::<Assistant>();
+    let instance = Arc::new(instance.clone());
+    assistant
+        .probes
+        .insert(instance.id.clone(), instance.clone());
     let shell = assistant.shell.clone();
     let jobs = assistant.jobs.clone();
     let children = assistant.probing.clone();
-    sync_checking_delay(cx);
-    let instance = instance.clone();
     crate::worker::run("evb-assistant-probe", move |refused| {
         let cwd = profile.join("assistant").join("cwd");
         let mut status = Status {
@@ -2004,13 +2006,16 @@ pub fn probe(instance: &Instance, cx: &mut App) {
             return;
         }
         status.checked = Instant::now();
-        let id = instance.id;
         let _ = jobs.unbounded_send(Box::new(move |cx: &mut App| {
             let assistant = cx.global::<Assistant>();
-            if assistant.probes.get(&id) != Some(&run) {
+            if !assistant
+                .probes
+                .get(&instance.id)
+                .is_some_and(|run| Arc::ptr_eq(run, &instance))
+            {
                 return;
             }
-            finish_probe(&id, status, catalog, cx);
+            finish_probe(&instance.id, status, catalog, cx);
         }));
     });
     trace(cx);
@@ -2073,7 +2078,7 @@ pub fn probe_enabled(cx: &mut App) {
         .map(|all| all.iter().filter(|i| i.enabled).cloned().collect())
         .unwrap_or_default();
     for instance in enabled {
-        probe(&instance, cx);
+        probe(&instance, false, cx);
     }
 }
 
