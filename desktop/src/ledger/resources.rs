@@ -52,6 +52,10 @@ impl Resources {
         }
     }
 
+    pub(crate) fn scheduling_mb() -> Option<u64> {
+        Self::current().scheduling_memory().map(|bytes| bytes >> 20)
+    }
+
     pub(crate) fn worker(self, available: Option<u64>) -> (usize, Option<u64>) {
         if self.mode == PerformanceMode::Low {
             (1, Some(available.map_or(GIB, |free| free.min(GIB))))

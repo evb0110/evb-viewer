@@ -43,10 +43,15 @@ fn plan_render(geometry: PageGeometry, dpi: u32) -> Option<RenderPlan> {
     Some(RenderPlan { w, h, matrix, dpi })
 }
 
-fn render_slice(slice: Vec<u8>, plan: RenderPlan, gray: bool) -> Result<(Vec<u8>, PdfPageSize)> {
+fn render_slice(
+    slice: Vec<u8>,
+    plan: RenderPlan,
+    gray: bool,
+    picture: usize,
+) -> Result<(Vec<u8>, PdfPageSize)> {
     let RenderPlan { w, h, matrix, dpi } = plan;
     let pixels = u64::from(w) * u64::from(h);
-    let mut page = SinglePageSlice::open_with_image_budget(slice, ImageBudget::for_job())?;
+    let mut page = SinglePageSlice::open_with_image_budget(slice, ImageBudget::for_job(picture))?;
     let magic = if gray { "P5" } else { "P6" };
     let channels = if gray { 1 } else { 3 };
     let mut image = format!("{magic}\n{w} {h}\n255\n").into_bytes();
@@ -82,11 +87,12 @@ fn render_slice(slice: Vec<u8>, plan: RenderPlan, gray: bool) -> Result<(Vec<u8>
 fn render_and_encode_slice(
     slice: Vec<u8>,
     plan: RenderPlan,
+    picture: usize,
     settings: &Settings,
     workers: usize,
 ) -> std::result::Result<Vec<u8>, String> {
     let gray = settings.color_mode != OptimizeColor::Original;
-    let Ok((image, size)) = render_slice(slice, plan, gray) else {
+    let Ok((image, size)) = render_slice(slice, plan, gray, picture) else {
         // Unsupported or over-budget slices retain their source content.
         return Ok(Vec::new());
     };
@@ -163,6 +169,8 @@ pub(super) fn replace(
         3u64
     };
     let completed_progress = Cell::new(0u32);
+    let picture = host.picture_bytes();
+    let max_slice = ImageBudget::for_job(picture).slice_bytes();
     let host_workers = host.workers();
 
     enum RasterReady {
@@ -212,7 +220,7 @@ pub(super) fn replace(
                         viewer.len,
                         &mut viewer.indexes,
                         number,
-                        MAX_PDF_BYTES,
+                        max_slice,
                         0,
                         &ReaderSliceOptions::default(),
                     )
@@ -241,7 +249,7 @@ pub(super) fn replace(
         },
         |(number, name, slice, plan), in_parallel| {
             let inner_workers = if in_parallel { 1 } else { host_workers };
-            let encoded = render_and_encode_slice(slice, plan, settings, inner_workers)?;
+            let encoded = render_and_encode_slice(slice, plan, picture, settings, inner_workers)?;
             Ok::<_, String>((number, name, encoded))
         },
         |out| -> Result<()> {

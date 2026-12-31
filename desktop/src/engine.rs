@@ -618,6 +618,7 @@ pub(crate) fn build_run_request(
         "job": job,
         "cores": budget.cores,
         "memoryMb": budget.memory_mb,
+        "totalMb": crate::ledger::resources::Resources::scheduling_mb(),
     }))
 }
 
