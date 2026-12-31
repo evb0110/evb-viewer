@@ -1170,13 +1170,13 @@ impl Viewer {
         cx.notify();
     }
 
-    /// The tool or Zoom to Area is done: the pointer that was on before comes back, the Hand or
+    /// The tool or the dragged area is done: the pointer that was on before comes back, the Hand or
     /// Text selection. With something selected the reader goes on with that, so Text selection
     /// stays, and a picture being placed keeps it until `clear_picture`. Whatever takes the presses on the page next calls this first: only one does at a time.
     pub(super) fn end_tool(&mut self) {
         self.retire_form_notice();
         self.drag = None;
-        self.area_armed = false;
+        self.area = None;
         if self.editor.busy() {
             return;
         }
@@ -1201,14 +1201,14 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Zooms to the next area dragged on a page, or calls that off.
-    pub(super) fn toggle_area(&mut self, cx: &mut Context<Self>) {
-        let on = !self.area_armed;
+    /// Gives the next area dragged on a page to `action`, or calls that off.
+    pub(super) fn toggle_area(&mut self, action: Action, cx: &mut Context<Self>) {
+        let on = self.area != Some(action);
         if on && self.editor.tool.is_some() && self.editor.busy() {
             return;
         }
         self.end_tool();
-        self.area_armed = on;
+        self.area = on.then_some(action);
         cx.notify();
     }
 
@@ -1220,7 +1220,7 @@ impl Viewer {
         self.cancel_capture(cx);
         self.retire_form_notice();
         self.drag = None;
-        self.area_armed = false;
+        self.area = None;
         // A shortcut can arrive while the last pointer to move was the pen.
         let source = evb_pointer::current().source;
         self.take_in_hand(source, cx);

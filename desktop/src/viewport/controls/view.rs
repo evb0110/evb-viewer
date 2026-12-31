@@ -1777,7 +1777,7 @@ impl Viewer {
                         None,
                         text(cx, "zoom.zoomToArea"),
                         text(cx, "zoom.zoomToArea"),
-                        self.area_armed,
+                        self.area == Some(Action::ZoomToArea),
                         Action::ZoomToArea,
                         cx,
                     )),

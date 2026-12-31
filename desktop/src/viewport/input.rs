@@ -343,7 +343,7 @@ impl Viewer {
                     .filter(|doc| {
                         tool.is_none()
                             && !placing
-                            && !viewer.area_armed
+                            && viewer.area.is_none()
                             && !modifier
                             && !event.modifiers.shift
                             && doc.text.form_field_at(event.position)
@@ -354,21 +354,21 @@ impl Viewer {
                     })
                     .map(|doc| (doc.id, event.position));
                 // The wheel's zoom modifier drags out an area (#2510).
-                if !viewer.area_armed
+                if viewer.area.is_none()
                     && (placing || (!draw && !viewer.hand))
                     && viewer.frame_pointer(event.position)
                 {
                     viewer.input("annotation-frame", json!({}));
-                } else if placing && !viewer.area_armed && !viewer.hand && !modifier {
+                } else if placing && viewer.area.is_none() && !viewer.hand && !modifier {
                     // Beside the picture, as beside an open label. Panning and zooming leave it.
                     viewer.finish_image(true, cx);
                 } else if !placing
-                    && !viewer.area_armed
+                    && viewer.area.is_none()
                     && (event.modifiers.shift || modifier)
                     && viewer.toggle_annotation(event.position, cx)
                 {
                     viewer.input("annotation-toggle", json!({}));
-                } else if viewer.area_armed || modifier {
+                } else if viewer.area.is_some() || modifier {
                     viewer.input("area-start", json!({}));
                     viewer.drag = Some(Drag::Area(event.position, event.position));
                 } else if viewer.hand
@@ -529,7 +529,7 @@ impl Viewer {
             && self.editor.tool.is_none()
             && !self.editor.busy()
             && !self.hand
-            && !self.area_armed
+            && self.area.is_none()
             && self.document.as_ref().is_some_and(|doc| {
                 doc.note_entity_at(position).is_none()
                     && doc.text.cursor(position) == gpui::CursorStyle::IBeam
@@ -655,7 +655,7 @@ impl Viewer {
             window.set_window_cursor_style(cursor);
         }
         let Some(doc) = &self.document else { return };
-        if self.capture.active() || self.area_armed {
+        if self.capture.active() || self.area.is_some() {
             return;
         }
         let shown = self.page_cursor.get();

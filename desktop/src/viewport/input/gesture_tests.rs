@@ -761,6 +761,93 @@ fn clean(view: &Entity<Viewer>, cx: &VisualTestContext) {
     });
 }
 
+#[gpui::test]
+fn a_dragged_rectangle_selects_the_drawings_its_lines_touch(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("select-drawings", cx);
+    open_annotations_panel(&view, cx);
+    let row = |id: &str, tool: &str, x: f64, locked: bool| {
+        let wide = if tool == "draw" { 0.1 } else { 0.9 };
+        serde_json::from_value(json!({"kind":"shape","identity":{"id":id,"pdfRef":format!("{id} 0 R")},
+            "pageIndex":0,"revision":1,"persistedRevision":1,"deleted":false,"tool":tool,"readOnly":locked,
+            "rect":{"left":x,"top":0.1,"width":wide,"height":0.1},
+            "strokes":[[{"x":x,"y":0.1},{"x":x + 0.1,"y":0.2}]],
+            "strokeColor":"#ff0000","strokeWidth":2,"fill":null,"opacity":1}))
+        .unwrap()
+    };
+    view.update(cx, |viewer, cx| {
+        let (_, mut edits) = viewer.edit_snapshot().unwrap();
+        let rows = vec![
+            row("10", "rectangle", 0.05, false),
+            row("11", "draw", 0.1, false),
+            row("12", "draw", 0.4, false),
+            row("13", "draw", 0.3, true),
+            row("14", "draw", 0.7, false),
+        ];
+        edits.import(rows, "rev-1").unwrap();
+        viewer.hand = true;
+        viewer.commit_edits(edits, cx);
+    });
+    cx.run_until_parked();
+    let press = |id, cx: &mut VisualTestContext| {
+        let button = button_named(id, cx).center();
+        cx.simulate_click(button, Modifiers::none());
+        cx.run_until_parked();
+    };
+    let tool = "icon-button:annotation-select-drawings";
+    let drag = |from: Point<Pixels>, to, modifiers, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_down(from, Left, modifiers);
+        cx.simulate_mouse_move(to, Left, modifiers);
+        cx.simulate_mouse_up(to, Left, modifiers);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            (
+                view.read(cx).editor.selected.join(" "),
+                view.read(cx).area.is_some(),
+            )
+        })
+    };
+    let lefts = |cx: &VisualTestContext| {
+        cx.read(|cx| {
+            let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+            ["11", "12", "14"]
+                .map(|id| Some(edits.get(id)?.fields["rect"]["left"].as_f64()? as f32))
+        })
+    };
+    let before = [Some(0.1), Some(0.4), Some(0.7)];
+    let none = Modifiers::none();
+
+    press(tool, cx);
+    let from = at(&view, cx, 0.08, 0.12);
+    let jitter = drag(from, from + point(px(3.), px(3.)), none, cx);
+    assert_eq!(jitter, (String::new(), true));
+    // Beside the first stroke but inside its frame.
+    let gap = at(&view, cx, 0.17, 0.11);
+    let beside = drag(gap, at(&view, cx, 0.19, 0.13), none, cx);
+    assert_eq!(beside, (String::new(), true));
+    // It ends halfway through the second stroke, inside a large box, over a locked one.
+    let both = drag(from, at(&view, cx, 0.45, 0.18), none, cx);
+    assert_eq!(both, ("11 12".to_owned(), false));
+
+    drag(gap, gap + point(px(30.), px(0.)), none, cx);
+    let [a, b, c] = lefts(cx);
+    assert!(a > before[0] && b > before[1] && c == before[2]);
+    view.update(cx, |viewer, cx| viewer.history(false, cx));
+    assert_eq!(lefts(cx), before);
+
+    press(tool, cx);
+    let to = at(&view, cx, 0.75, 0.18);
+    let added = drag(at(&view, cx, 0.68, 0.12), to, Modifiers::shift(), cx);
+    assert_eq!(added.0, "11 12 14");
+    for _ in 0..2 {
+        press("icon-button:annotation-delete-selected", cx);
+        assert_eq!(lefts(cx), [None; 3]);
+    }
+    view.update(cx, |viewer, cx| viewer.history(false, cx));
+    assert_eq!(lefts(cx), before);
+    clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn tablet_mode(view: &Entity<Viewer>, cx: &mut VisualTestContext, tool: Tool) {
     cx.update(|_, cx| {
         cx.global_mut::<crate::shell::settings::Settings>()
@@ -1117,7 +1204,7 @@ fn only_one_mode_takes_the_presses_on_a_page(cx: &mut gpui::TestAppContext) {
             let viewer = view.read(cx);
             (
                 viewer.editor.tool.is_some(),
-                viewer.area_armed,
+                viewer.area.is_some(),
                 viewer.capture.active(),
             )
         })
@@ -2323,7 +2410,7 @@ fn a_drag_hides_the_saved_square_until_escape_then_selection_clears(cx: &mut gpu
 }
 
 fn open_annotations_panel(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
-    cx.simulate_resize(gpui::size(px(1024.), px(700.)));
+    cx.simulate_resize(gpui::size(px(1024.), px(740.)));
     cx.update(|window, cx| {
         window.activate_window();
         view.update(cx, |viewer, cx| {

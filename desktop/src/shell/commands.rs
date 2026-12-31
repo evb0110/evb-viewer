@@ -67,6 +67,7 @@ actions!(
         HideMargins,
         RightToLeftPages,
         ZoomToArea,
+        SelectDrawings,
         ContinuousScroll,
         CycleViewMode,
         ViewModeSingle,
@@ -191,6 +192,8 @@ pub enum Action {
     Edit,
     /// Arms one drag that zooms to the dragged area (#2510).
     ZoomToArea,
+    /// Arms one drag that selects the drawings it touches.
+    SelectDrawings,
     // Page operations (M18) on the page list's selection, else the current page.
     RotatePagesClockwise,
     RotatePagesCounterclockwise,
@@ -299,7 +302,8 @@ pub struct Focus {
     /// A turn moves by the displayed row, including both pages of a spread.
     pub has_previous_page: bool,
     pub has_next_page: bool,
-    pub zoom_area: bool,
+    /// The command the next dragged area is for.
+    pub area: Option<Action>,
     /// Tabs in this window, and other windows: what a move or merge needs.
     pub tabs: usize,
     pub can_reopen_closed_tab: bool,
@@ -445,6 +449,11 @@ impl Action {
             Self::Find => ("search", "menu.find", "ph:magnifying-glass"),
             Self::Edit => ("edit", "toolbar.annotations", "ph:pencil-simple"),
             Self::ZoomToArea => ("zoom-to-area", "zoom.zoomToArea", "ph:selection-plus"),
+            Self::SelectDrawings => (
+                "select-drawings",
+                "annotations.selectDrawings",
+                "ph:selection",
+            ),
             Self::RotatePagesClockwise => {
                 ("rotate-pages-cw", "pageOps.rotateCw", "ph:arrow-clockwise")
             }
@@ -741,6 +750,7 @@ impl Action {
                 | RotateRight
                 | Find
                 | ZoomToArea
+                | SelectDrawings
                 | Highlight
                 | Underline
                 | StrikeOut
@@ -825,8 +835,8 @@ impl Action {
             Reader(ActualSize) => Some(focus.actual_size),
             Reader(FitWidth) => Some(focus.fit_width),
             Reader(FitHeight) => Some(focus.fit_height),
-            Reader(DragMode) => Some(focus.hand && focus.tool.is_none() && !focus.zoom_area),
-            Reader(TextSelect) => Some(!focus.hand && focus.tool.is_none() && !focus.zoom_area),
+            Reader(DragMode) => Some(focus.hand && focus.tool.is_none() && focus.area.is_none()),
+            Reader(TextSelect) => Some(!focus.hand && focus.tool.is_none() && focus.area.is_none()),
             Reader(ViewMode) => Some(focus.facing),
             ViewModeSingle => Some(focus.view_mode == crate::layout::ViewMode::Single),
             ViewModeFacing => Some(focus.view_mode == crate::layout::ViewMode::Facing),
@@ -836,7 +846,7 @@ impl Action {
             RightToLeftPages => Some(focus.right_to_left),
             EqualizePageWidths => Some(focus.equalize_widths),
             HideMargins => Some(focus.hide_margins),
-            ZoomToArea => Some(focus.zoom_area),
+            ZoomToArea | SelectDrawings => Some(focus.area == Some(self)),
             Reader(ToggleSidebar) => Some(focus.sidebar),
             Reader(ToggleTextReview) => Some(focus.review),
             Reader(ScanCleanup) => Some(focus.scan),
@@ -876,7 +886,7 @@ impl Action {
             // A page alone in its row has no left or right neighbour.
             RightToLeftPages => (open, focus.facing && !composing),
             Reader(QuickNote) | Edit | Highlight | Underline | StrikeOut | Squiggly | TextBox
-            | Draw | Rectangle | Circle | Line | Arrow | Image | PasteImage => {
+            | Draw | Rectangle | Circle | Line | Arrow | Image | PasteImage | SelectDrawings => {
                 (focus.pdf, annotating)
             }
             DeleteAnnotation => (focus.pdf, annotating && focus.annotation),
@@ -1061,6 +1071,7 @@ impl Action {
             Self::Find => Box::new(Find),
             Self::Edit => Box::new(ToggleAnnotations),
             Self::ZoomToArea => Box::new(ZoomToArea),
+            Self::SelectDrawings => Box::new(SelectDrawings),
             Self::RotatePagesClockwise => Box::new(RotatePagesClockwise),
             Self::RotatePagesCounterclockwise => Box::new(RotatePagesCounterclockwise),
             Self::DeletePages => Box::new(DeletePages),
@@ -1243,6 +1254,8 @@ impl Action {
             Some(Self::Edit)
         } else if any.is::<ZoomToArea>() {
             Some(Self::ZoomToArea)
+        } else if any.is::<SelectDrawings>() {
+            Some(Self::SelectDrawings)
         } else if any.is::<RotatePagesClockwise>() {
             Some(Self::RotatePagesClockwise)
         } else if any.is::<RotatePagesCounterclockwise>() {
@@ -2282,7 +2295,7 @@ mod tests {
         for hand in [false, true] {
             let zoom_area = Focus {
                 hand,
-                zoom_area: true,
+                area: Some(Action::ZoomToArea),
                 ..base
             };
             assert!(Action::ZoomToArea.state(zoom_area).selected);
@@ -2341,6 +2354,7 @@ mod tests {
             Find,
             Edit,
             ZoomToArea,
+            SelectDrawings,
             RotatePagesClockwise,
             RotatePagesCounterclockwise,
             DeletePages,
@@ -2422,6 +2436,7 @@ mod tests {
                 | Find
                 | Edit
                 | ZoomToArea
+                | SelectDrawings
                 | RotatePagesClockwise
                 | RotatePagesCounterclockwise
                 | DeletePages

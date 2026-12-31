@@ -281,7 +281,8 @@ impl Document {
         self.entity_at_with_selection(position, &[])
     }
 
-    /// Topmost live annotation under a window pixel position, accounting for which shapes
+    /// Topmost live annotation under a window pixel position. The frames of a selected group come
+    /// first, so a press anywhere in one takes the group. Otherwise it accounts for which shapes
     /// are currently selected (unselected unfilled rectangles/circles and all lines/strokes
     /// only match on their stroke, leaving empty interiors open for text selection).
     pub(super) fn entity_at_with_selection(
@@ -295,6 +296,17 @@ impl Document {
         let placement = self.text.placement(page_index as usize + 1)?;
         let placed = Placed { placement, page };
         let slop = self.annotation_slop(page_index as usize + 1);
+        let in_frame =
+            |entity: &Entity| Frame::of(entity, page).is_some_and(|frame| frame.contains(at, slop));
+        if selected.len() > 1
+            && let Some(member) = edits.on_page(page_index).find(|entity| {
+                entity.kind == Kind::Shape
+                    && selected.contains(&entity.identity.id)
+                    && in_frame(entity)
+            })
+        {
+            return Some(member);
+        }
         edits
             .on_page(page_index)
             .filter(|entity| match entity.kind {
@@ -309,7 +321,7 @@ impl Document {
                     at,
                     selected.iter().any(|id| id == &entity.identity.id),
                 ),
-                _ => Frame::of(entity, page).is_some_and(|frame| frame.contains(at, slop)),
+                _ => in_frame(entity),
             })
             .last()
     }
@@ -345,6 +357,52 @@ impl Viewer {
         );
         cx.notify();
         true
+    }
+
+    /// Selects the drawings whose lines the dragged rectangle touches: what the eraser takes, on
+    /// every page in the rectangle. The tool stays on until it has selected something.
+    pub(super) fn select_drawings(&mut self, start: Point<Pixels>, end: Point<Pixels>, add: bool) {
+        self.area = Some(Action::SelectDrawings);
+        if distance(start, end) < DRAG_START || self.editor.busy() {
+            return;
+        }
+        let pane = self.page_area();
+        let end = end.clamp(&pane.origin, &pane.bottom_right());
+        let area = Bounds::from_corners(start.min(&end), start.max(&end));
+        let Some(doc) = &mut self.document else {
+            return;
+        };
+        let Some(edits) = &doc.edits else {
+            return;
+        };
+        let mut ids = if add {
+            self.editor.selected.clone()
+        } else {
+            Vec::new()
+        };
+        for number in doc.text.placed_pages() {
+            let Some(placement) = doc.text.placement(number) else {
+                continue;
+            };
+            let page = doc.pages[number - 1];
+            let placed = Placed { placement, page };
+            for entity in edits.on_page(number as u32 - 1) {
+                if entity.kind == Kind::Shape
+                    && kinds::movable(entity)
+                    && !ids.contains(&entity.identity.id)
+                    && placed.line_enters(entity, area)
+                {
+                    ids.push(entity.identity.id.clone());
+                }
+            }
+        }
+        doc.text.clear();
+        self.input("select-drawings", json!({"count": ids.len()}));
+        self.editor.selected = ids;
+        if !self.editor.selected.is_empty() {
+            self.end_tool();
+            self.hand = false;
+        }
     }
 
     /// The framed annotation and its grip under the pointer: the selected one
@@ -508,7 +566,8 @@ impl Viewer {
             if self.hand {
                 doc.note_entity_at(position)
             } else {
-                doc.entity_at_with_selection(position, &self.editor.selected)
+                // By its line: a frame of the group can lie over a drawing to add.
+                doc.entity_at_with_selection(position, &[])
             }
             .map(|entity| (entity.identity.id.clone(), entity.kind))
         };

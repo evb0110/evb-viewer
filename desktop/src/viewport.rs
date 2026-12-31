@@ -76,7 +76,7 @@ use crate::{
     pilot_edit::{OpenedFile, PilotEdit},
     selection::layer::{Layer, PageData, Placement, Press, paint_mark},
     session::{Session, TileRequest},
-    shell::{catalog::Strings, settings::Settings, theme::Theme},
+    shell::{catalog::Strings, commands::Action, settings::Settings, theme::Theme},
     tiles::{self, Delivery, PageReveal, TileKey, Tiles},
     viewport_djvu::Djvu,
     worker,
@@ -215,7 +215,7 @@ enum Drag {
     /// The hand tool or middle mouse button moves the pages with the pointer (A04). Last, where the
     /// press was.
     Pan(gpui::Point<Pixels>, MouseButton, gpui::Point<Pixels>),
-    /// Zoom to the dragged area (#2510), from where it started.
+    /// The area being dragged out for `Viewer::area`, or to zoom (#2510), from where it started.
     Area(gpui::Point<Pixels>, gpui::Point<Pixels>),
     /// Annotation press consumed while a previous page was still visible.
     HeldPage(MouseButton),
@@ -760,7 +760,7 @@ struct Frame {
     /// page's geometry (marks, annotations, notices) waits for its picture.
     /// A held zoom leaves this unset: its marks are placed on the shown picture.
     held: bool,
-    /// The zoom-to-area rectangle being dragged.
+    /// The rectangle being dragged out.
     area: Option<Bounds<Pixels>>,
     /// A visible page still waits for its sharp picture.
     waiting: bool,
@@ -1066,8 +1066,8 @@ pub struct Viewer {
         MouseButton,
         Point<Pixels>,
     )>,
-    /// Zoom to Area is armed for the next drag.
-    area_armed: bool,
+    /// What the next drag over an area is for: `ZoomToArea` or `SelectDrawings`.
+    area: Option<Action>,
     /// The press that is down began on a form field, with nothing else there to use it.
     form_press: Option<(u64, Point<Pixels>)>,
     capture: capture::Capture,
@@ -1370,7 +1370,7 @@ impl Viewer {
             scan_progress_notify_count: Rc::new(Cell::new(0)),
             drag: None,
             link_tab_press: None,
-            area_armed: false,
+            area: None,
             form_press: None,
             capture: Default::default(),
             rail: thumbnails::Rail::default(),
@@ -3867,8 +3867,9 @@ impl Viewer {
             // A thumb is where the last move put it.
             if let Drag::Area(start, _) = drag {
                 // A click without a drag only disarms.
-                self.area_armed = false;
-                if self.zoom_to_area(start, event.position) {
+                if self.area.take() == Some(Action::SelectDrawings) {
+                    self.select_drawings(start, event.position, event.modifiers.shift);
+                } else if self.zoom_to_area(start, event.position) {
                     self.input("zoom-area", json!({"zoom": self.scale(self.viewport)}));
                 }
             }
@@ -6569,8 +6570,11 @@ impl Render for Viewer {
         });
         let pages = settings.strings.text("sidebar.pages").to_owned();
         let hint_text = self.capture.hint(&settings.strings).or_else(|| {
-            self.area_armed
-                .then(|| settings.strings.text("zoom.zoomToAreaHint").to_owned())
+            let key = match self.area? {
+                Action::SelectDrawings => "annotations.selectDrawingsHint",
+                _ => "zoom.zoomToAreaHint",
+            };
+            Some(settings.strings.text(key).to_owned())
         });
         let opening = self.opening_indicator(cx);
         let showing_opening = opening.is_some();
@@ -6687,7 +6691,7 @@ impl Render for Viewer {
             )
             .when(
                 self.capture.active()
-                    || self.area_armed
+                    || self.area.is_some()
                     || matches!(self.drag, Some(Drag::Area(..))),
                 |area| area.cursor(gpui::CursorStyle::Crosshair),
             )
@@ -10788,7 +10792,7 @@ mod tests {
                     edits.import(vec![entity], "rev-1").unwrap();
                     viewer.commit_edits(edits, cx);
                 }
-                viewer.area_armed = case == "area";
+                viewer.area = (case == "area").then_some(Action::ZoomToArea);
                 viewer.hand = case == "pan";
                 cx.notify();
             });

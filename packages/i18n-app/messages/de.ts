@@ -1253,6 +1253,8 @@ export default {
         page: 'Seite',
         annotations: 'Anmerkungen',
         select: 'Anmerkungen auswählen',
+        selectDrawings: 'Zeichnungen auswählen',
+        selectDrawingsHint: 'Ziehen Sie über die Zeichnungen, um sie auszuwählen. Esc bricht ab.',
         searchAnnotations: 'Anmerkungen, Text, Autor, Seite suchen...',
         copyAll: 'Alle Anmerkungen kopieren',
         copyShown: plural({

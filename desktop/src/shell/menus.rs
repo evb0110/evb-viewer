@@ -455,6 +455,7 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             tool(Action::Circle, Box::new(commands::Circle)),
             tool(Action::Line, Box::new(commands::Line)),
             tool(Action::Arrow, Box::new(commands::Arrow)),
+            tool(Action::SelectDrawings, Box::new(commands::SelectDrawings)),
             MenuItem::separator(),
             MenuItem::action(label("menu.insertImageFromFile"), commands::InsertImage)
                 .disabled(!enabled(Action::Image)),
@@ -1238,7 +1239,7 @@ mod tests {
         ));
 
         let zooming = Focus {
-            zoom_area: true,
+            area: Some(Action::ZoomToArea),
             ..base
         };
         assert!(!checked_in_view(

@@ -359,7 +359,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         if self.capture.active()
-            || self.area_armed
+            || self.area.is_some()
             || self.drag.is_some()
             || self.editor.carry.is_some()
             || self.editor.tool.is_some_and(super::Tool::markup)
