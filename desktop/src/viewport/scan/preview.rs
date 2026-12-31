@@ -615,12 +615,16 @@ impl Viewer {
         }
         if halves.is_empty()
             && let ([sheet], Some((probe, _))) = (sheets, keys.first())
-            && !doc.tiles.all_ready(&self.scan.demand)
-            && let Some((available, _)) = doc.tiles.whole_page_stand_in(probe)
         {
-            // Borrow a complete reader picture during a resize or on entry.
-            // The request remains for this stage's exact device scale.
-            keys = vec![(available.clone(), *sheet)];
+            if doc.tiles.all_ready(&self.scan.demand) {
+                self.last_complete_frame = None;
+            } else if let Some((available, _)) = doc.tiles.whole_page_stand_in(probe) {
+                // The request remains for this stage's exact device scale.
+                keys = vec![(available.clone(), *sheet)];
+            } else if self.last_complete_frame.is_some() && self.page == self.scan.page as usize {
+                // Keep the reader until the whole sheet can replace it.
+                keys.clear();
+            }
         }
         self.plan_scan_thumbnails(cx);
         let Some(doc) = &mut self.document else {
