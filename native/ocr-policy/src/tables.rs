@@ -292,7 +292,7 @@ impl Assignment {
             return false;
         }
         // Dense unspanned columns are usually prose, not a table.
-        if g.cols != 2 || g.rows < 6 || g.cells.iter().any(|c| c.row_span > 1 || c.col_span > 1) {
+        if g.cols != 2 || g.cells.iter().any(|c| c.row_span > 1 || c.col_span > 1) {
             return true;
         }
         let mut counts = vec![0.; g.cells.len()];
