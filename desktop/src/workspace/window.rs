@@ -531,10 +531,42 @@ struct SideClose {
 struct Opening {
     id: String,
     hold: Option<gpui::Task<()>>,
+    background: bool,
     source: Option<String>,
     command: Option<TabCommand>,
     pending: std::rc::Weak<()>,
     closed: Option<session::ClosedTab>,
+}
+
+impl Opening {
+    fn new(
+        id: String,
+        source: Option<String>,
+        closed: Option<session::ClosedTab>,
+        cx: &mut Context<WorkspaceWindow>,
+    ) -> Self {
+        let tab = id.clone();
+        let hold = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(crate::viewport::PAGE_TURN_HOLD_LIMIT)
+                .await;
+            let _ = this.update(cx, |workspace, cx| {
+                if let Some(opening) = workspace.opening.iter_mut().find(|o| o.id == tab) {
+                    opening.hold = None;
+                    cx.notify();
+                }
+            });
+        });
+        Self {
+            id,
+            hold: Some(hold),
+            background: false,
+            source,
+            command: None,
+            pending: crate::application::pending_view(cx),
+            closed,
+        }
+    }
 }
 
 pub struct WorkspaceWindow {
@@ -1185,14 +1217,9 @@ impl WorkspaceWindow {
             && (viewer.read(cx).has_last_complete_frame() || !self.opening.is_empty())
         {
             let id = self.create_tab(seed.tab, window, cx);
-            self.opening.push_back(Opening {
-                id,
-                hold: None,
-                source: Some(source),
-                command: None,
-                pending: crate::application::pending_view(cx),
-                closed,
-            });
+            session::call_off_close(window, cx);
+            self.opening
+                .push_back(Opening::new(id, Some(source), closed, cx));
             self.schedule_checkpoint(cx);
         } else {
             let id = self.add(seed, false, window, cx);
@@ -1477,27 +1504,8 @@ impl WorkspaceWindow {
             })
             && self.tabs.get(tab).is_some_and(|v| !v.read(cx).tab_ready())
         {
-            // The old page belongs to the shown tab, so there is no page-turn hold
-            // in the incoming viewer. Give the switch the same lifetime.
-            let hold = cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(crate::viewport::PAGE_TURN_HOLD_LIMIT)
-                    .await;
-                let _ = this.update(cx, |workspace, cx| {
-                    if let Some(opening) = workspace.opening.front_mut() {
-                        opening.hold = None;
-                        cx.notify();
-                    }
-                });
-            });
-            self.opening.push_front(Opening {
-                id: tab.into(),
-                hold: Some(hold),
-                source: None,
-                command: None,
-                pending: crate::application::pending_view(cx),
-                closed: None,
-            });
+            self.opening
+                .push_front(Opening::new(tab.into(), None, None, cx));
             if let Some(handle) = self.tab_focuses.get(tab) {
                 window.focus(handle, cx);
             }
@@ -1783,7 +1791,7 @@ impl WorkspaceWindow {
         let target = session::workspaces(cx)
             .into_iter()
             .find(|h| h.window_id().as_u64() == window_id);
-        if let (Some(target), Some(tab)) = (target, self.model.active_tab().cloned()) {
+        if let (Some(target), Some(tab)) = (target, self.chosen_tab().cloned()) {
             self.transfer(&tab, Target::Window(target), window, cx);
         }
     }
@@ -3271,10 +3279,17 @@ impl WorkspaceWindow {
         let tab = active
             .filter(shows)
             .or_else(|| self.model.tabs().into_iter().find(shows));
-        let Some(tab) = tab else {
+        if let Some(tab) = tab {
+            self.activate(&tab, window, cx);
+        } else if self
+            .opening
+            .iter()
+            .any(|o| o.pending.strong_count() > 0 && shows(&o.id))
+        {
+            session::call_off_close(window, cx);
+        } else {
             return false;
-        };
-        self.activate(&tab, window, cx);
+        }
         window.activate_window();
         true
     }
@@ -5575,7 +5590,7 @@ impl WorkspaceWindow {
                 continue;
             };
             let target = self.model.pane_of(source).map(|p| p.id.as_str());
-            model.insert(reader.id.clone(), target, true);
+            model.insert(reader.id.clone(), target, !reader.background);
         }
         for tab in self.model.tabs() {
             if self
@@ -6863,30 +6878,35 @@ impl Render for WorkspaceWindow {
                 break;
             };
             let pane = source.read(cx).pane();
-            if (opening.source.is_some() || opening.hold.is_some())
+            if opening.hold.is_some()
                 && !self.tabs[&opening.id]
                     .update(cx, |v, cx| v.prepare_opening_tab(pane, window, cx))
             {
                 break;
             }
-            let Opening {
-                id,
-                source,
-                command,
-                ..
-            } = self.opening.pop_front().unwrap();
+            let opening = self.opening.pop_front().unwrap();
+            let id = opening.id;
             cache_chrome = false;
             cx.refresh_windows();
-            if source.is_some() {
-                self.model.insert(id.clone(), target.as_deref(), true);
-                if target.is_none() {
+            let show = !opening.background
+                && !self.active_viewer().is_some_and(|v| {
+                    let v = v.read(cx);
+                    v.deciding_close().is_some() || v.modal_open(cx)
+                });
+            if opening.source.is_some() {
+                self.model.insert(id.clone(), target.as_deref(), show);
+                if show && target.is_none() {
                     self.close_vacant_tab(&previous, window, cx);
                 }
-                self.activate(&id, window, cx);
-            } else {
-                self.show_tab(&id, window, cx);
             }
-            if let Some(command) = command {
+            if !show {
+                self.sync_context(cx);
+                self.reconcile_tab_lifecycle(cx);
+                self.schedule_checkpoint(cx);
+                continue;
+            }
+            self.show_tab(&id, window, cx);
+            if let Some(command) = opening.command {
                 self.run_tab_command(&id, command, window, cx);
             }
         }
@@ -7312,7 +7332,16 @@ impl Render for WorkspaceWindow {
                 workspace.middle_press = None;
             }),
         )
-        .capture_key_down(|_, window, cx| Settings::follow_display(window, cx))
+        .capture_key_down(cx.listener(|w, _, window, cx| {
+            Settings::follow_display(window, cx);
+            if !w.opening.is_empty()
+                && field::focused_edit_state(window, cx).is_some_and(|f| f.can_paste)
+            {
+                for opening in &mut w.opening {
+                    opening.background = opening.source.is_some();
+                }
+            }
+        }))
         .child(display_follower())
         .children(top_strip)
         .child(shared_toolbar)

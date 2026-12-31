@@ -1024,7 +1024,7 @@ impl Viewer {
         focus
     }
 
-    fn modal_open(&self, cx: &App) -> bool {
+    pub(crate) fn modal_open(&self, cx: &App) -> bool {
         self.controls.dialog.is_some()
             || self.converting()
             || self
