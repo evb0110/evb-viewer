@@ -2083,7 +2083,6 @@ impl Viewer {
                     )),
             )
         } else {
-            let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
             let mut left = div()
                 .flex_none()
                 .flex()
@@ -2115,30 +2114,16 @@ impl Viewer {
                 }
                 left = left.child(file);
             }
-            // Keep Undo/Redo mounted as long as edit history exists so a
-            // temporary block (Save, dialog, label commit) or DjVu view never shifts controls.
             if layout.history {
-                let steps = matches!(focus.working, Some(Reader(Undo | Redo)));
-                let has_edit_history =
-                    Reader(Undo).state(focus).visible && (focus.undo || focus.redo || steps);
-                if has_edit_history {
-                    left = left.child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                            .child(self.control(Reader(Undo), focus, window, cx))
-                            .child(self.control(Reader(Redo), focus, window, cx)),
-                    );
-                } else {
-                    left = left.child(
-                        div()
-                            .flex_none()
-                            .w(px(control_h * 2.0 + tokens::TOOLBAR_GROUP_GAP * scale))
-                            .h(px(control_h)),
-                    );
-                }
+                left = left.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                        .child(self.control(Reader(Undo), focus, window, cx))
+                        .child(self.control(Reader(Redo), focus, window, cx)),
+                );
             }
 
             let mut center = div()
@@ -2150,40 +2135,29 @@ impl Viewer {
                 .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
 
             if layout.nav_history {
-                let has_nav_history = focus.back || focus.forward;
-                if has_nav_history {
-                    center = center.child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                            .child(self.icon_control(
-                                Reader(NavigateBack),
-                                None,
-                                true,
-                                focus,
-                                window,
-                                cx,
-                            ))
-                            .child(self.icon_control(
-                                Reader(NavigateForward),
-                                None,
-                                true,
-                                focus,
-                                window,
-                                cx,
-                            )),
-                    );
-                } else {
-                    let seg_w = (control_h * 0.85).round();
-                    center = center.child(
-                        div()
-                            .flex_none()
-                            .w(px(seg_w * 2.0 + tokens::TOOLBAR_GROUP_GAP * scale))
-                            .h(px(control_h)),
-                    );
-                }
+                center = center.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                        .child(self.icon_control(
+                            Reader(NavigateBack),
+                            None,
+                            true,
+                            focus,
+                            window,
+                            cx,
+                        ))
+                        .child(self.icon_control(
+                            Reader(NavigateForward),
+                            None,
+                            true,
+                            focus,
+                            window,
+                            cx,
+                        )),
+                );
             }
 
             let (page_group, _) = self.page_control_group(layout, focus, window, cx);
@@ -4868,6 +4842,25 @@ mod tests {
             window.resize(gpui::size(px(1440.), px(900.)));
         });
         cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let focus = view.read(cx).focus_state(window, cx);
+            for (id, command) in [
+                ("undo", Command::Undo),
+                ("redo", Command::Redo),
+                ("navigate-back", Command::NavigateBack),
+                ("navigate-forward", Command::NavigateForward),
+            ] {
+                assert!(
+                    view.read(cx).buttons.iter().any(|(key, _)| *key == id),
+                    "DjVu toolbar should still draw {id}"
+                );
+                assert!(
+                    !Action::Reader(command).state(focus).enabled,
+                    "DjVu {id} should start disabled"
+                );
+            }
+        });
         for id in ["toolbar-annotate", "toolbar-scan-ocr"] {
             let position = cx.read(|cx| {
                 view.read(cx)
@@ -4956,16 +4949,65 @@ mod tests {
 
     #[gpui::test]
     fn back_names_its_destination_and_returns_to_that_page(cx: &mut gpui::TestAppContext) {
+        use crate::pilot_edit::NoteDraft;
+        use std::collections::BTreeMap;
+
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("back-target", cx);
         let handle = cx.update(|window, _| window.window_handle());
         cx.simulate_accessibility_activation();
         cx.simulate_window_resize(handle, gpui::size(px(1600.), px(820.)));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(cx.debug_bounds("navigate-back").is_none());
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.jump_edge(true, cx)));
+        let history_buttons = [
+            ("undo", Command::Undo),
+            ("redo", Command::Redo),
+            ("navigate-back", Command::NavigateBack),
+            ("navigate-forward", Command::NavigateForward),
+        ];
+        cx.update(|window, cx| {
+            let focus = view.read(cx).focus_state(window, cx);
+            for (id, command) in history_buttons {
+                assert!(
+                    !Action::Reader(command).state(focus).enabled,
+                    "fresh PDF {id} should be disabled"
+                );
+            }
+        });
+        for (id, _) in history_buttons {
+            assert!(
+                cx.debug_bounds(id).is_some(),
+                "fresh PDF should draw disabled {id}"
+            );
+        }
+        let bounds_before: BTreeMap<_, _> =
+            cx.read(|cx| view.read(cx).buttons.iter().copied().collect());
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let mut edits = viewer.edit_snapshot().unwrap().1;
+                let page = viewer.pages()[0];
+                let mut note = NoteDraft::sticky(0, page, [50., 50.], "#ffd400").unwrap();
+                note.text = "Edit".into();
+                edits.accept_sticky(note).unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.jump_edge(true, cx);
+            })
+        });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds_after: BTreeMap<_, _> =
+            cx.read(|cx| view.read(cx).buttons.iter().copied().collect());
+        assert_eq!(bounds_after, bounds_before);
+        cx.update(|window, cx| {
+            let focus = view.read(cx).focus_state(window, cx);
+            assert!(Action::Reader(Command::Undo).state(focus).enabled);
+            assert!(!Action::Reader(Command::Redo).state(focus).enabled);
+            assert!(Action::Reader(Command::NavigateBack).state(focus).enabled);
+            assert!(
+                !Action::Reader(Command::NavigateForward)
+                    .state(focus)
+                    .enabled
+            );
+        });
         let back = cx.debug_bounds("navigate-back").expect("Back after a jump");
         let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
         assert!(tree.contains("Back to page \u{2068}1\u{2069}"));
