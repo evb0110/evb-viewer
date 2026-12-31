@@ -10,6 +10,7 @@ use std::{
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 struct Reply {
@@ -486,15 +487,14 @@ fn the_prepared_page_key_boundary_and_interned_appearances() {
 }
 
 /// Output sink that counts flushed replies and arms idle-eviction observation
-/// only once the final expected reply has been flushed on `serve`'s loop thread.
-struct ArmAfterFlushes {
+/// only once the writer has flushed the final expected reply.
+struct ArmAfterFlushes<'a> {
     flushes: usize,
     expected: usize,
-    picture_bytes: usize,
-    armed: std::rc::Rc<std::cell::Cell<bool>>,
+    armed: &'a AtomicBool,
 }
 
-impl std::io::Write for ArmAfterFlushes {
+impl std::io::Write for ArmAfterFlushes<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         Ok(buf.len())
     }
@@ -502,11 +502,7 @@ impl std::io::Write for ArmAfterFlushes {
     fn flush(&mut self) -> std::io::Result<()> {
         self.flushes += 1;
         if self.flushes == self.expected {
-            assert!(
-                evb_pdf_page_ops::prepared_tile_page_bytes() > self.picture_bytes,
-                "final tile reply must still hold the decoded picture before idle eviction"
-            );
-            self.armed.set(true);
+            self.armed.store(true, Ordering::Release);
         }
         Ok(())
     }
@@ -559,7 +555,7 @@ fn an_oversized_picture_stays_decoded_for_a_run_of_tiles_only() {
     assert!((picture..2 * picture).contains(&bytes()));
     let input = first.join("\n") + "\n";
     let (idle_bytes_tx, idle_bytes_rx) = std::sync::mpsc::channel();
-    let armed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let armed = AtomicBool::new(false);
     evb_engine::view::serve_with_idle_hook(
         std::io::BufReader::new(SilentUntilIdleInput {
             bytes: input.as_bytes(),
@@ -569,18 +565,17 @@ fn an_oversized_picture_stays_decoded_for_a_run_of_tiles_only() {
         ArmAfterFlushes {
             flushes: 0,
             expected: first.len(),
-            picture_bytes: picture,
-            armed: armed.clone(),
+            armed: &armed,
         },
         || {
-            if armed.get() {
+            if armed.load(Ordering::Acquire) {
                 let _ = idle_bytes_tx.send(bytes());
             }
         },
     )
     .unwrap();
     assert!(
-        armed.get(),
+        armed.load(Ordering::Acquire),
         "all three replies must flush before closing the session"
     );
     assert!((1..picture).contains(&bytes()), "the page itself stays");

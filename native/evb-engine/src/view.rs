@@ -787,56 +787,7 @@ enum Incoming {
 
 /// Serves requests from `input` until `close` or end of input.
 pub fn serve(input: impl BufRead + Send, output: impl Write + Send) -> io::Result<()> {
-    // No queued payloads. The writer has one reply while the renderer
-    // computes the next. Open remains a barrier until its reply is flushed.
-    let view = View::default();
-    let cancelled_before = view.cancelled_before.clone();
-    thread::scope(|scope| {
-        let (send, replies) =
-            mpsc::sync_channel::<(Reply, Vec<u8>, Option<mpsc::SyncSender<()>>)>(0);
-        let writer = scope.spawn(move || -> io::Result<()> {
-            let mut output = io::BufWriter::with_capacity(1 << 16, output);
-            for (reply, payload, ack) in replies {
-                // Interest may have changed while the previous payload blocked.
-                let (reply, payload) = match reply {
-                    Reply::Tile { generation, .. } | Reply::DjvuTile { generation, .. }
-                        if generation < cancelled_before.load(Ordering::Acquire) =>
-                    {
-                        cancelled_reply(Some(generation))
-                    }
-                    _ => (reply, payload),
-                };
-                write_reply(&mut output, reply, &payload)?;
-                drop(ack);
-            }
-            Ok(())
-        });
-        let result = serve_replies(
-            view,
-            input,
-            || {},
-            move |reply, payload, ack| {
-                send.send((reply, payload, ack))
-                    .map_err(|_| io::ErrorKind::BrokenPipe.into())
-            },
-        );
-        writer.join().unwrap().and(result)
-    })
-}
-
-#[doc(hidden)]
-pub fn serve_with_idle_hook(
-    input: impl BufRead + Send,
-    output: impl Write,
-    on_idle_release: impl FnMut(),
-) -> io::Result<()> {
-    let mut output = io::BufWriter::with_capacity(1 << 16, output);
-    serve_replies(
-        View::default(),
-        input,
-        on_idle_release,
-        |reply, payload, _ack| write_reply(&mut output, reply, &payload),
-    )
+    serve_with_idle_hook(input, output, || {})
 }
 
 fn cancelled_reply(generation: Option<u64>) -> (Reply, Vec<u8>) {
@@ -850,12 +801,13 @@ fn cancelled_reply(generation: Option<u64>) -> (Reply, Vec<u8>) {
     )
 }
 
-fn serve_replies(
-    mut view: View,
+#[doc(hidden)]
+pub fn serve_with_idle_hook(
     input: impl BufRead + Send,
+    output: impl Write + Send,
     mut on_idle_release: impl FnMut(),
-    mut send: impl FnMut(Reply, Vec<u8>, Option<mpsc::SyncSender<()>>) -> io::Result<()>,
 ) -> io::Result<()> {
+    let mut view = View::default();
     let cancelled_before = view.cancelled_before.clone();
     let (tx, rx) = mpsc::channel::<Incoming>();
     // The font list must not keep the loop alive after the end of input.
@@ -866,6 +818,27 @@ fn serve_replies(
     });
     thread::scope(|scope| {
         let cancelled = &cancelled_before;
+        // No queued payloads. The writer has one reply while the renderer
+        // computes the next. Open remains a barrier until its reply is flushed.
+        let (send, replies) =
+            mpsc::sync_channel::<(Reply, Vec<u8>, Option<mpsc::SyncSender<()>>)>(0);
+        let writer = scope.spawn(move || -> io::Result<()> {
+            let mut output = io::BufWriter::with_capacity(1 << 16, output);
+            for (reply, payload, ack) in replies {
+                // Interest may have changed while the previous payload blocked.
+                let (reply, payload) = match reply {
+                    Reply::Tile { generation, .. } | Reply::DjvuTile { generation, .. }
+                        if generation < cancelled.load(Ordering::Acquire) =>
+                    {
+                        cancelled_reply(Some(generation))
+                    }
+                    _ => (reply, payload),
+                };
+                write_reply(&mut output, reply, &payload)?;
+                drop(ack);
+            }
+            Ok(())
+        });
         scope.spawn(move || {
             for line in input.split(b'\n') {
                 match line {
@@ -926,7 +899,9 @@ fn serve_replies(
                 Incoming::FontsListed => {
                     release_prepared_tile_pages();
                     view.awaiting_fonts.borrow_mut().clear();
-                    send(Reply::FontsReady, Vec::new(), None)?;
+                    if send.send((Reply::FontsReady, Vec::new(), None)).is_err() {
+                        break;
+                    }
                     continue;
                 }
                 Incoming::Request(request, ack) => (request, ack),
@@ -971,7 +946,9 @@ fn serve_replies(
                 }
                 _ => cancelled_reply(generation),
             };
-            send(reply, payload, open_ack)?;
+            if send.send((reply, payload, open_ack)).is_err() {
+                break;
+            }
             if !view.awaiting_fonts.borrow().is_empty() {
                 fonts_listed.take().into_iter().for_each(system_fonts::list);
             }
@@ -979,7 +956,8 @@ fn serve_replies(
                 break;
             }
         }
-        Ok(())
+        drop(send);
+        writer.join().unwrap()
     })
 }
 
