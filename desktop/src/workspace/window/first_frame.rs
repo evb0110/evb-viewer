@@ -1028,3 +1028,109 @@ fn start_page_with_recent_files_settles_on_the_first_frame(cx: &mut TestAppConte
     rig.sweep("Start with recent files");
     rig.finish();
 }
+
+fn beside(cx: &mut TestAppContext) -> Rig {
+    let mut rig = Rig::new(crate::store::testing::scratch("beside"), cx);
+    rig.settle();
+    let pdf = rig.pdf.clone();
+    rig.with(|w, _, cx| w.tabs[&pdf].update(cx, Viewer::upload_planned_tiles_for_test));
+    rig.settle();
+    rig
+}
+
+fn open_slow(rig: &mut Rig) {
+    let path = rig.root.join("slow.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n%slow\n").unwrap();
+    rig.with(|w, window, cx| {
+        let opened = cx.global::<Session>().readers.inert_pdf(path, PAGE);
+        w.open_document(opened, false, true, None, window, cx);
+    });
+    rig.settle();
+    rig.with(|w, _, _| assert_eq!(w.placed_tabs(), 3));
+}
+
+#[gpui::test]
+fn beside_a_slow_file_gets_its_own_tab_within_one_second(cx: &mut TestAppContext) {
+    let mut rig = beside(cx);
+    open_slow(&mut rig);
+    rig.view.executor().advance_clock(Duration::from_secs(1));
+    rig.settle();
+    rig.with(|w, _, _| assert!(w.title.contains("slow.pdf"), "{}", w.title));
+    rig.finish();
+}
+
+fn keep_focus(cx: &mut TestAppContext, close: bool) {
+    let mut rig = beside(cx);
+    let pdf = rig.pdf.clone();
+    rig.with(|w, _, cx| {
+        w.tabs[&pdf].update(cx, |v, cx| {
+            assert!(v.begin_stroke_for_test(cx) && v.end_stroke_for_test(cx));
+        })
+    });
+    open_slow(&mut rig);
+    if close {
+        rig.with(|w, window, cx| assert!(!w.try_close(window, cx)));
+    } else {
+        rig.viewer_action(Action::Find);
+        rig.settle();
+        rig.view.simulate_keystrokes("a");
+    }
+    rig.settle();
+    let focus = rig.view.update(|window, cx| window.focused(cx).unwrap());
+    rig.with(|w, _, cx| {
+        w.opening_for_test()
+            .update(cx, Viewer::upload_planned_tiles_for_test)
+    });
+    rig.settle();
+    rig.with(|w, window, cx| {
+        assert_eq!(w.placed_tabs(), 4);
+        assert_eq!(
+            w.tabs[&pdf].read(cx).deciding_close(),
+            close.then_some(Scope::Window)
+        );
+        assert_eq!(w.model.active_tab(), Some(&pdf));
+        assert!(focus.is_focused(window));
+    });
+    rig.finish();
+}
+
+#[gpui::test]
+fn beside_typing_keeps_the_keyboard(cx: &mut TestAppContext) {
+    keep_focus(cx, false);
+}
+
+#[gpui::test]
+fn beside_the_unsaved_question_keeps_the_keyboard(cx: &mut TestAppContext) {
+    keep_focus(cx, true);
+}
+
+#[gpui::test]
+fn beside_another_open_finds_the_waiting_file(cx: &mut TestAppContext) {
+    let mut rig = beside(cx);
+    open_slow(&mut rig);
+    let grant = crate::application::grant::Grant::acquire(rig.root.join("slow.pdf")).unwrap();
+    rig.with(|w, window, cx| assert!(w.reveal(&grant, false, window, cx)));
+    rig.finish();
+}
+
+#[gpui::test]
+fn beside_a_switch_never_marks_the_old_page(cx: &mut TestAppContext) {
+    let mut rig = beside(cx);
+    let pdf = rig.pdf.clone();
+    rig.run(Action::NewTab);
+    crate::viewport::SLOW_FILES.set(true);
+    rig.with(|w, window, cx| w.open_prepared("waiting.pdf".into(), false, None, window, cx));
+    crate::viewport::SLOW_FILES.set(false);
+    rig.show(&pdf);
+    rig.viewer_action(Action::Draw);
+    rig.settle();
+    rig.run(Action::PreviousTab);
+    rig.settle();
+    rig.view.simulate_mouse_down(
+        point(px(550.), px(400.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    rig.with(|w, _, cx| assert!(!w.tabs[&pdf].read(cx).has_active_stroke_for_test()));
+    rig.finish();
+}
