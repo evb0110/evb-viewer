@@ -1,0 +1,73 @@
+{
+    "source": "Shared D48 Fit Width outlier golden cases verified in Rust (desktop/src/layout.rs) and TypeScript.",
+    "fits": [
+        {
+            "name": "single-exact-2x-and-tolerance",
+            "viewMode": "single",
+            "continuousScroll": true,
+            "page": 1,
+            "rawWidth": 1040,
+            "pages": [
+                { "width": 500, "height": 700 },
+                { "width": 500, "height": 700 },
+                { "width": 1000.000001, "height": 700 }
+            ],
+            "fitWidth": 0.9999999990000001
+        },
+        {
+            "name": "single-just-over-2x-ignored",
+            "viewMode": "single",
+            "continuousScroll": true,
+            "page": 1,
+            "rawWidth": 1040,
+            "pages": [
+                { "width": 500, "height": 700 },
+                { "width": 500, "height": 700 },
+                { "width": 1005, "height": 700 }
+            ],
+            "fitWidth": 2
+        },
+        {
+            "name": "single-extreme-outlier-invariant-on-outlier-page",
+            "viewMode": "single",
+            "continuousScroll": true,
+            "page": 3,
+            "rawWidth": 1040,
+            "pages": [
+                { "width": 500, "height": 700 },
+                { "width": 500, "height": 700 },
+                { "width": 4435, "height": 6250 }
+            ],
+            "fitWidth": 2
+        },
+        {
+            "name": "single-paged-fits-outlier",
+            "viewMode": "single",
+            "continuousScroll": false,
+            "page": 3,
+            "rawWidth": 1040,
+            "pages": [
+                { "width": 500, "height": 700 },
+                { "width": 500, "height": 700 },
+                { "width": 4435, "height": 6250 }
+            ],
+            "fitWidth": 0.22547914317925592
+        },
+        {
+            "name": "facing-outlier-spread-ignored",
+            "viewMode": "facing",
+            "continuousScroll": true,
+            "page": 6,
+            "rawWidth": 1040,
+            "pages": [
+                { "width": 500, "height": 700 },
+                { "width": 500, "height": 700 },
+                { "width": 500, "height": 700 },
+                { "width": 500, "height": 700 },
+                { "width": 500, "height": 700 },
+                { "width": 2500, "height": 700 }
+            ],
+            "fitWidth": 0.98
+        }
+    ]
+}

@@ -987,3 +987,33 @@ fn warmed_session_outputs_refuse_unverified_objstm_ancestors() {
         "decodePageImageFile must refuse unverified /ObjStm ancestor: {decode_img}"
     );
 }
+
+#[test]
+fn a_large_progressive_scan_can_be_previewed_and_printed() {
+    let mut bytes = Vec::new();
+    let mut encoder = jpeg_encoder::Encoder::new(&mut bytes, 75);
+    encoder.set_progressive(true);
+    encoder
+        .encode(
+            &vec![42; 8100 * 8000],
+            8100,
+            8000,
+            jpeg_encoder::ColorType::Luma,
+        )
+        .unwrap();
+    let scan = Scan::page(
+        "progressive",
+        72,
+        "/Width 8100/Height 8000/BitsPerComponent 8/ColorSpace/DeviceGray/Filter/DCTDecode",
+        bytes,
+        None,
+    );
+    for job in [
+        json!({"kind":"pdf-operation","options":{"operation":"renderPageTile","pages":[1],
+            "payload":{"width":72,"height":72,"matrix":[1,0,0,-1,0,72],"opaque":true,"slice":{"intent":"none"}}}}),
+        json!({"kind":"image-export","options":{"source":"pdf","format":"png","desktop":true,"print":true}}),
+    ] {
+        let event = scan.run(job);
+        assert_eq!(event["type"], "result", "{event}");
+    }
+}

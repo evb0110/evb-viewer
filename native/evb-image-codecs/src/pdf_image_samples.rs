@@ -8,6 +8,7 @@
 
 use std::io::Cursor;
 
+use evb_native_support::jpeg_color_transform;
 use hayro_jpeg2000::{DecodeError, DecodeSettings, Image, ValidationError};
 use zune_jpeg::{
     zune_core::{colorspace::ColorSpace, options::DecoderOptions},
@@ -38,50 +39,6 @@ fn admit(width: u32, height: u32, components: u8, max_pixels: u64) -> Result<()>
         return Err("image has no components".into());
     }
     Ok(())
-}
-
-/// Returns the Adobe APP14 `ColorTransform` code if the JPEG header carries an
-/// Adobe APP14 marker before the start of scan. Per ISO 32000-1 Table 13, an
-/// Adobe APP14 marker overrides the PDF `DCTDecode` `/ColorTransform` value.
-pub fn jpeg_adobe_app14_color_transform(bytes: &[u8]) -> Option<u8> {
-    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
-        return None;
-    }
-    let mut index = 2;
-    let mut transform = None;
-    while index < bytes.len() {
-        if bytes[index] != 0xFF {
-            return transform;
-        }
-        while index < bytes.len() && bytes[index] == 0xFF {
-            index += 1;
-        }
-        if index >= bytes.len() {
-            return transform;
-        }
-        let marker = bytes[index];
-        index += 1;
-        match marker {
-            // Stuffed byte or start of scan / end of image.
-            0x00 | 0xD9 | 0xDA => return transform,
-            // Standalone markers with no length field (TEM, RST0..RST7, SOI).
-            0x01 | 0xD0..=0xD8 => continue,
-            _ => {}
-        }
-        if index + 2 > bytes.len() {
-            return transform;
-        }
-        let segment_len = usize::from(u16::from_be_bytes([bytes[index], bytes[index + 1]]));
-        if segment_len < 2 || index + segment_len > bytes.len() {
-            return transform;
-        }
-        let payload = &bytes[index + 2..index + segment_len];
-        if marker == 0xEE && payload.len() >= 12 && &payload[..5] == b"Adobe" {
-            transform = Some(payload[11]);
-        }
-        index += segment_len;
-    }
-    transform
 }
 
 const JPEG_END: [u8; 2] = [0xFF, 0xD9];
@@ -172,10 +129,7 @@ pub fn decode_dct_rust_with_color_transform(
         return Ok(None);
     }
     if components == 3 {
-        // Adobe APP14 takes precedence over the PDF transform even with JFIF.
-        let transform = jpeg_adobe_app14_color_transform(bytes)
-            .map(i64::from)
-            .or(color_transform);
+        let transform = jpeg_color_transform(bytes, color_transform);
         match (transform, decoder.input_colorspace()) {
             (None, _) | (Some(1), Some(ColorSpace::YCbCr)) => {}
             // Matching output to input returns raw components.
@@ -353,13 +307,13 @@ mod tests {
     #[test]
     fn parses_adobe_app14_color_transform_before_sos_only() {
         let jfif = encode_solid_red_jpeg();
-        assert_eq!(jpeg_adobe_app14_color_transform(&jfif), None);
+        assert_eq!(jpeg_color_transform(&jfif, None), None);
         assert_eq!(
-            jpeg_adobe_app14_color_transform(&with_adobe_app14(&jfif, 0)),
+            jpeg_color_transform(&with_adobe_app14(&jfif, 0), None),
             Some(0)
         );
         assert_eq!(
-            jpeg_adobe_app14_color_transform(&with_adobe_app14(&jfif, 1)),
+            jpeg_color_transform(&with_adobe_app14(&jfif, 1), None),
             Some(1)
         );
         // Bytes matching APP14 after SOS must be ignored.
@@ -368,7 +322,7 @@ mod tests {
             0xFF, 0xEE, 0x00, 0x0E, b'A', b'd', b'o', b'b', b'e', 0x00, 0x64, 0x00, 0x00, 0x00,
             0x00, 0x00,
         ]);
-        assert_eq!(jpeg_adobe_app14_color_transform(&trailing), None);
+        assert_eq!(jpeg_color_transform(&trailing, None), None);
     }
 
     /// A noisy picture, so every block carries data up to its end.
@@ -514,7 +468,7 @@ mod tests {
             out
         };
 
-        let cases: &[(&str, Vec<u8>, Option<u8>)] = &[
+        let cases: &[(&str, Vec<u8>, Option<i64>)] = &[
             (
                 "app14 ending at EOF",
                 concat(&[&[0xFF, 0xD8], &APP14_TRANSFORM_1]),
@@ -595,7 +549,7 @@ mod tests {
 
         for (label, bytes, expected) in cases {
             assert_eq!(
-                jpeg_adobe_app14_color_transform(bytes),
+                jpeg_color_transform(bytes, None),
                 *expected,
                 "case: {label}"
             );

@@ -1218,7 +1218,7 @@ impl Viewer {
             let key = crate::application::open_error_key(&error.code, self.options.file.as_deref());
             self.open_error(key, self.options.file.clone(), cx);
         } else {
-            self.disk_conflict(cx);
+            self.disk_notice("errors.save.originalChanged", cx);
         }
         false
     }
@@ -1497,10 +1497,8 @@ impl Viewer {
     }
 
     fn movable(&self) -> bool {
-        // The view owns a running export or combine, which ends when this window lets the view go.
         self.accepts_input()
-            && !self.exporting()
-            && !self.combine_busy()
+            && self.view_jobs().next().is_none()
             && !matches!(self.status, Status::Opening)
             && !self.tab.reopening
             && !self.tab.silent.is_some_and(|silent| silent.asking)

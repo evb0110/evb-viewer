@@ -308,7 +308,10 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
     const githubRepositoryApiUrl = `${githubApiBase}/repos/${encodeURIComponent(githubOwner)}/${encodeURIComponent(githubRepo)}`;
 
     if (channel === 'nightly') {
-        const unavailable = () => createError({ statusCode: 503, statusMessage: 'No nightly release is currently available' });
+        const unavailable = () => {
+            setHeader(event, 'x-evb-release-catalog', 'none-eligible');
+            return createError({ statusCode: 503, statusMessage: 'No nightly release is currently available' });
+        };
         const witness = await readActiveNightlyWitness(releaseMirrorBaseUrl, withdrawnTags, NIGHTLY_WITNESS_TIMEOUT_MS);
         if (!witness) {
             throw unavailable();
@@ -322,8 +325,14 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
                 retry: 0,
                 signal: AbortSignal.timeout(GITHUB_RELEASE_FETCH_TIMEOUT_MS),
             });
-        } catch {
-            throw unavailable();
+        } catch (error) {
+            if (getReleaseFetchStatusCode(error) === 404) {
+                throw unavailable();
+            }
+            throw createError({
+                statusCode: 502,
+                statusMessage: 'Nightly release catalog is temporarily unavailable',
+            });
         }
         if (
             !release ||
@@ -410,7 +419,7 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
             statusMessage: typeof error === 'object' && error && 'statusMessage' in error ? error.statusMessage : undefined,
         });
         throw createError({
-            statusCode: 503,
+            statusCode: 502,
             statusMessage: 'Release catalog is temporarily unavailable',
         });
     }
@@ -429,7 +438,7 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
         cohort,
     );
     if (!release) {
-        // Tells a withdrawal from an outage, which is a 503 as well.
+        // Tells a withdrawal from a proxy 503 outage.
         setHeader(event, 'x-evb-release-catalog', 'none-eligible');
         throw createError({
             statusCode: 503,

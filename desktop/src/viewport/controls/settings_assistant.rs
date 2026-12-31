@@ -350,16 +350,7 @@ fn refresh_single_provider(instance: Instance, cx: &mut App) {
     runtime::load_instances(cx);
     runtime::refresh_secrets(&instance.id, cx);
     if instance.enabled {
-        {
-            let assistant = cx.global_mut::<Assistant>();
-            if !matches!(
-                assistant.catalogs.get(&instance.id),
-                Some(Catalog::Checking)
-            ) {
-                assistant.catalogs.remove(&instance.id);
-            }
-        }
-        runtime::probe(&instance, cx);
+        runtime::probe(&instance, true, cx);
     }
     cx.refresh_windows();
 }
@@ -381,16 +372,7 @@ fn refresh_all_providers(selected_id: Option<String>, cx: &mut App) {
         if !instance.enabled {
             continue;
         }
-        {
-            let assistant = cx.global_mut::<Assistant>();
-            if !matches!(
-                assistant.catalogs.get(&instance.id),
-                Some(Catalog::Checking)
-            ) {
-                assistant.catalogs.remove(&instance.id);
-            }
-        }
-        runtime::probe(&instance, cx);
+        runtime::probe(&instance, true, cx);
     }
     cx.refresh_windows();
 }
@@ -3628,6 +3610,47 @@ mod tests {
                 .cloned()
                 .unwrap_or_default()
         }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn retry_joins_discovery_and_shows_checking(cx: &mut TestAppContext) {
+        use crate::assistant::providers::{Blocked, double, store_path};
+        cx.executor().allow_parking();
+        let (rig, mut cx) = setup_host(cx);
+        let cli = rig.profile.path().join("codex");
+        let calls = rig.profile.path().join("calls");
+        double::script(
+            &cli,
+            &format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && echo check >> '{}'\nexit 1\n",
+                calls.display()
+            ),
+        );
+        let mut settings: serde_json::Value = serde_json::from_str(FILE).unwrap();
+        settings["instances"][0]["binaryPath"] = serde_json::json!(cli);
+        std::fs::write(store_path(rig.profile.path()), settings.to_string()).unwrap();
+        cx.update(|_, cx| {
+            runtime::load_instances(cx);
+            cx.global_mut::<Assistant>()
+                .catalogs
+                .insert("codex".into(), Catalog::Blocked(Blocked::Missing));
+            runtime::probe_enabled(cx);
+            assert!(cx.global::<Assistant>().catalogs["codex"].is_missing());
+            refresh_single_provider(instances(cx)[0].clone(), cx);
+            assert!(matches!(
+                cx.global::<Assistant>().catalogs["codex"],
+                Catalog::Checking
+            ));
+            refresh_all_providers(None, cx);
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while cx.read(|cx| !cx.global::<Assistant>().statuses.contains_key("codex")) {
+            assert!(std::time::Instant::now() < deadline);
+            cx.run_until_parked();
+            std::thread::yield_now();
+        }
+        assert_eq!(std::fs::read_to_string(calls).unwrap(), "check\n");
     }
 
     fn setup_host(cx: &mut TestAppContext) -> (Rig, VisualTestContext) {

@@ -30,20 +30,38 @@ function resolveFitWidthAvailableSize(rawSize: number, page: TPageNumber, viewMo
     return resolveFitAvailableWidth(rawSize, row.end - row.start + 1);
 }
 
+function medianPositive(values: number[]) {
+    values.sort((left, right) => left - right);
+    const mid = Math.floor(values.length / 2);
+    return values.length % 2 === 1 ? values[mid]! : 0.5 * (values[mid - 1]! + values[mid]!);
+}
+
 /**
- * Return the largest base width for each row shape in a continuous document.
+ * Return the continuous Fit Width base width for each row shape, ignoring
+ * outlier rows wider than 2x that shape's median width (D48).
  */
 export function resolvePdfFitWidthRowWidths(options: {
     readonly metrics: IPdfPageMetric[];
     readonly viewMode: TPdfViewMode;
     readonly totalPages: number;
 }) {
-    const widthRows = new Map<number, number>();
+    const grouped = new Map<number, number[]>();
     for (const row of iterateCandidateFitRows(options)) {
         const width = resolveCurrentSpreadBaseWidth(options.metrics, options.viewMode, options.totalPages, row.start);
         if (width) {
-            widthRows.set(row.columns, Math.max(widthRows.get(row.columns) ?? 0, width));
+            const list = grouped.get(row.columns) ?? [];
+            list.push(width);
+            grouped.set(row.columns, list);
         }
+    }
+    const widthRows = new Map<number, number>();
+    for (const [columns, list] of grouped) {
+        const median = medianPositive(list);
+        const cap = median * 2 * (1 + 1e-6);
+        widthRows.set(
+            columns,
+            list.reduce((best, width) => (width <= cap && width > best ? width : best), median),
+        );
     }
     return widthRows;
 }
@@ -58,21 +76,23 @@ export function resolvePdfFitWidthDimensions(options: IResolvePdfFitWidthDimensi
     }
 
     const widthRows = options.widthRows ?? resolvePdfFitWidthRowWidths(options);
-    let result: IPdfFitWidthDimensions = {
-        availableSize: currentAvailableSize,
-        baseDimension: options.currentWidth,
-    };
+    let result: IPdfFitWidthDimensions | null = null;
     for (const [columns, width] of widthRows) {
         const availableSize = resolveFitAvailableWidth(options.rawSize, columns);
-        if (availableSize <= 0) {
+        if (availableSize <= 0 || width <= 0) {
             continue;
         }
-        if (result.availableSize <= 0 || availableSize / width < result.availableSize / result.baseDimension) {
+        if (result === null || availableSize / width < result.availableSize / result.baseDimension) {
             result = {
                 availableSize,
                 baseDimension: width,
             };
         }
     }
-    return result;
+    return (
+        result ?? {
+            availableSize: currentAvailableSize,
+            baseDimension: options.currentWidth,
+        }
+    );
 }

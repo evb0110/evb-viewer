@@ -308,4 +308,31 @@ class UpdateTrackTest {
         assertEquals(listOf(11, 12), approved.staleIds)
         assertFalse(approved.clearTracking)
     }
+
+    @Test fun latestStatusSeparatesPausedRolloutFromOutageMirrorFallback() {
+        assertTrue(latestStatusFailure(503, "none-eligible") is RolloutPaused)
+        assertTrue(latestStatusFailure(503, null) is IOException)
+        assertTrue(latestStatusFailure(502, null) is IOException)
+        assertTrue(latestStatusFailure(404, null) is IllegalStateException)
+
+        val mirrorPayload = """{"release":{"tag":"v0.1.608"}}""".toByteArray()
+        assertNull(resolveLatestMetadata(stable, allowMirror = true, { throw latestStatusFailure(503, "none-eligible") }) {
+            error("paused rollout must not consult mirror")
+        })
+        for (status in listOf(503, 502)) {
+            assertEquals("0.1.608", resolveLatestMetadata(stable, allowMirror = true, { throw latestStatusFailure(status, null) }) {
+                mirrorPayload
+            })
+            assertThrows(IOException::class.java) {
+                resolveLatestMetadata(stable, allowMirror = false, { throw latestStatusFailure(status, null) }) {
+                    error("mirror disabled")
+                }
+            }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            resolveLatestMetadata(stable, allowMirror = true, { throw latestStatusFailure(404, null) }) {
+                error("4xx must not consult mirror")
+            }
+        }
+    }
 }

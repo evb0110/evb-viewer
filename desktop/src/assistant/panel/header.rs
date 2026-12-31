@@ -82,14 +82,12 @@ pub(super) fn refresh_status(owner: &DocumentTab, cx: &mut App) {
         panel.dismissed_banner = None;
     }
     if let Some(instance) = selected_instance(owner, cx) {
-        // Clear any stale auth/catalog entry so Try again re-probes cleanly.
         let assistant = cx.global_mut::<Assistant>();
-        assistant.catalogs.remove(&instance.id);
         assistant.statuses.remove(&instance.id);
         if let Some(panel) = assistant.panels.get_mut(owner) {
             panel.checking_requested = true;
         }
-        runtime::probe(&instance, cx);
+        runtime::probe(&instance, true, cx);
         let checking = matches!(
             cx.global::<Assistant>().catalogs.get(&instance.id),
             Some(Catalog::Checking)

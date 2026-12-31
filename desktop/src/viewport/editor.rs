@@ -2287,8 +2287,8 @@ impl Viewer {
         }
     }
 
-    pub(crate) fn disk_conflict(&mut self, cx: &mut Context<Self>) {
-        self.editor.feedback_key("errors.save.originalChanged");
+    pub(crate) fn disk_notice(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        self.editor.feedback_key(key);
         cx.notify();
     }
 

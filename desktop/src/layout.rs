@@ -2278,6 +2278,10 @@ mod tests {
         .unwrap()
     });
 
+    static FIT_WIDTH_GOLDENS: LazyLock<Value> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../tests/fixtures/fit-width-golden.json")).unwrap()
+    });
+
     #[test]
     fn layouts_and_projections_reproduce_the_typescript_goldens() {
         let mut checked = check_layouts(&GOLDENS);
@@ -2361,6 +2365,34 @@ mod tests {
         assert_eq!(FacingFirstSingle.turn_targets(1, 8), (None, Some(2)));
         assert_eq!(FacingFirstSingle.turn_targets(3, 8), (Some(1), Some(4)));
         assert_eq!(FacingFirstSingle.turn_targets(8, 8), (Some(6), None));
+    }
+
+    /// D48: shared continuous and paged Fit Width outlier golden cases also
+    /// verified in TypeScript (`resolvePdfFitWidthDimensions.test.ts`).
+    #[test]
+    fn fit_width_outlier_goldens_match_shared_fixture() {
+        let cases = FIT_WIDTH_GOLDENS["fits"].as_array().unwrap();
+        assert_eq!(cases.len(), 5);
+        for case in cases {
+            let widths: Vec<f64> = case["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|page| number(&page["width"]))
+                .collect();
+            let mode: ViewMode = serde_json::from_value(case["viewMode"].clone()).unwrap();
+            close(
+                fit_width_scale(
+                    &widths,
+                    case["page"].as_u64().unwrap() as usize,
+                    number(&case["rawWidth"]),
+                    case["continuousScroll"].as_bool().unwrap(),
+                    mode,
+                ),
+                number(&case["fitWidth"]),
+                case["name"].as_str().unwrap_or("fit-width-golden"),
+            );
+        }
     }
 
     /// A28: facing and cover-first rows, odd page counts included.

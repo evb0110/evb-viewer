@@ -595,6 +595,8 @@ pub(crate) enum RestartState {
     Assistant,
 }
 
+type RunningJob = (Job, Option<(u32, u32)>);
+
 impl Viewer {
     pub(crate) fn restart_state(&self, cx: &App) -> RestartState {
         if crate::assistant::panel::has_unsent(&self.tab.id, self, cx) {
@@ -1302,7 +1304,7 @@ impl Viewer {
 
     /// The long jobs that closing this view would stop, and the pages each has done of how many
     /// once it counts them. A document's own jobs go on while another view `survives`.
-    pub(super) fn running_jobs(&self, survives: bool, cx: &App) -> Vec<(Job, Option<(u32, u32)>)> {
+    pub(super) fn running_jobs(&self, survives: bool, cx: &App) -> Vec<RunningJob> {
         let document = self
             .shared()
             .filter(|_| !survives)
@@ -1310,10 +1312,20 @@ impl Viewer {
         document
             .into_iter()
             .flatten()
-            .chain(self.export_job())
-            .chain(self.optimize_job().map(|job| (job, None)))
-            .chain(self.combine_job().map(|job| (job, None)))
+            .chain(self.view_jobs().flatten())
             .collect()
+    }
+
+    /// Every occupied slot prevents transfer. Only jobs Close can stop carry a question.
+    pub(super) fn view_jobs(&self) -> impl Iterator<Item = Option<RunningJob>> {
+        self.exporting()
+            .then(|| self.export_job())
+            .into_iter()
+            .chain(self.optimize_job().map(|job| Some((job, None))))
+            .chain(
+                self.combine_busy()
+                    .then(|| self.combine_job().map(|job| (job, None))),
+            )
     }
 
     /// Whether the open dialog keeps its view open: it has work running, or it is itself the

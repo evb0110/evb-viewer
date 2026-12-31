@@ -63,6 +63,12 @@ impl StorageFault {
     }
 }
 
+/// One direct picture can use a quarter of physical RAM, up to 3 GiB.
+pub fn picture_bytes(total_mb: Option<usize>) -> usize {
+    let total = total_mb.unwrap_or(crate::batch::DEFAULT_MEMORY_MB);
+    total.min(12288) * (1 << 18)
+}
+
 pub trait Host {
     fn input_len(&self, index: usize) -> io::Result<u64>;
     fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
@@ -121,6 +127,10 @@ pub trait Host {
     /// Effective memory allowance in MiB supplied by the host, when known.
     fn memory_mb(&self) -> Option<usize> {
         None
+    }
+
+    fn picture_bytes(&self) -> usize {
+        picture_bytes(self.memory_mb())
     }
 
     fn input(&self, index: usize) -> io::Result<Vec<u8>> {

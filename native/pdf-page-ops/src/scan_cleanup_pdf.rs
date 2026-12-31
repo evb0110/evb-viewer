@@ -3011,8 +3011,8 @@ pub(crate) fn image_samples_read<'d>(
     read_stream: &impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<Cow<'d, Stream>>,
 ) -> Result<Option<evb_image_codecs::pdf_image_samples::DecodedSamples>> {
     use evb_image_codecs::pdf_image_samples::{
-        decode_ccitt_g4, decode_dct, decode_dct_rust_with_color_transform, decode_jbig2_generic,
-        decode_jpx, jpeg_adobe_app14_color_transform, DecodedSamples,
+        decode_ccitt_g4, decode_dct_rust_with_color_transform, decode_jbig2_generic, decode_jpx,
+        DecodedSamples,
     };
 
     let dictionary = &stream.dict;
@@ -3236,23 +3236,14 @@ pub(crate) fn image_samples_read<'d>(
                 width,
                 height,
             })?;
-            // Per ISO 32000-1 Table 13, an Adobe APP14 marker overrides PDF
-            // /ColorTransform, and /ColorTransform is ignored for 1-component images.
-            if components == 3
-                && color_transform.is_some()
-                && jpeg_adobe_app14_color_transform(&payload).is_none()
-            {
-                decode_dct_rust_with_color_transform(
-                    &payload,
-                    width,
-                    height,
-                    3,
-                    color_transform,
-                    max_pixels,
-                )?
-            } else {
-                decode_dct(&payload, width, height, components as u8, max_pixels)?
-            }
+            decode_dct_rust_with_color_transform(
+                &payload,
+                width,
+                height,
+                components as u8,
+                color_transform,
+                max_pixels,
+            )?
         }
         [b"JPXDecode"] if bits == 8 => {
             let loaded = load_encoded_stream()?;
@@ -6658,20 +6649,37 @@ mod tests {
             other => panic!("expected near raster for ColorTransform 1, got {other:?}"),
         }
 
-        // Adobe APP14 transform=1 overrides PDF ColorTransform 0 -> red.
-        let app14_doc = jpeg_doc(
-            with_adobe_app14_marker(&jfif_red, 1),
-            Some(dictionary! { "ColorTransform" => 0 }),
-        );
-        match render_scan_cleanup_raster(&app14_doc, scan_request_72()).unwrap() {
-            ScanRaster::Raster { rgb, .. } => {
-                let px = &rgb[(100 * 200 + 100) * 3..(100 * 200 + 100) * 3 + 3];
-                assert!(
-                    px[0] > 240 && px[1] < 10 && px[2] < 10,
-                    "APP14=1 must override ColorTransform 0, got {px:?}"
-                );
-            }
-            other => panic!("expected raster when APP14 overrides ColorTransform, got {other:?}"),
+        // An Adobe transform overrides conflicting PDF parameters in both paths.
+        for (adobe, pdf, expected) in [(1, 0, [254, 0, 0]), (0, 1, [76, 85, 255])] {
+            let mut doc = jpeg_doc(
+                with_adobe_app14_marker(&jfif_red, adobe),
+                Some(dictionary! { "ColorTransform" => pdf }),
+            );
+            let ScanRaster::Raster { rgb, .. } =
+                render_scan_cleanup_raster(&doc, scan_request_72()).unwrap()
+            else {
+                panic!("expected raster for Adobe {adobe}");
+            };
+            let center = 100 * 200 + 100;
+            let ink = &rgb[center * 3..][..3];
+            assert!(
+                ink.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1),
+                "{ink:?}"
+            );
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            let rgba = evb_pdf_tile::SinglePageSlice::open(bytes)
+                .unwrap()
+                .render_tile(
+                    200,
+                    200,
+                    evb_pdf_tile::TileBackground::OpaqueWhite,
+                    [1., 0., 0., -1., 0., 200.],
+                )
+                .unwrap()
+                .complete()
+                .unwrap();
+            assert_eq!(&rgba[center * 4..][..3], ink, "Adobe {adobe}, PDF {pdf}");
         }
 
         // Invalid ColorTransform without APP14 returns Unsupported.
@@ -9503,6 +9511,12 @@ pub struct ScanSource<'a> {
 impl<'a> ScanSource<'a> {
     pub fn open(data: &'a [u8]) -> Result<Self> {
         Self::new(ScanInput::Bytes(data), data.len() as u64)
+    }
+    pub fn picture_bytes(&self) -> usize {
+        match self.data {
+            ScanInput::Snapshot(host, _) => host.picture_bytes(),
+            ScanInput::Bytes(_) => evb_native_support::job::picture_bytes(None),
+        }
     }
     pub fn snapshot(host: &'a impl evb_native_support::job::Host) -> Result<Self> {
         Self::new(

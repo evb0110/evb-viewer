@@ -23,7 +23,7 @@ use files::Files;
 #[cfg(target_family = "wasm")]
 use wasm::Files;
 
-use evb_native_support::{job::Host, NativeErrorEnvelope};
+use evb_native_support::{batch::DEFAULT_MEMORY_MB, job::Host, NativeErrorEnvelope};
 pub use protocol::Event;
 use protocol::{Job, JobResult, Outcome, Request};
 use sha2::{Digest, Sha256};
@@ -58,6 +58,7 @@ struct Context<'a> {
     workers: usize,
     last_safe_workers: AtomicUsize,
     memory_mb: Option<usize>,
+    total_mb: Option<usize>,
     available_memory_mb: fn() -> Option<usize>,
 }
 
@@ -168,6 +169,13 @@ impl Host for Context<'_> {
         safe.min(ceiling)
     }
 
+    fn picture_bytes(&self) -> usize {
+        // The renderer admits one large picture. Leave half the job for concurrent pages.
+        let cap = self.memory_mb.unwrap_or(DEFAULT_MEMORY_MB);
+        evb_native_support::job::picture_bytes(self.total_mb.or(self.memory_mb))
+            .min(cap.saturating_mul(1 << 19))
+    }
+
     fn memory_mb(&self) -> Option<usize> {
         self.memory_mb
     }
@@ -228,6 +236,7 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
         workers,
         last_safe_workers: AtomicUsize::new(workers),
         memory_mb: request.memory_mb,
+        total_mb: request.total_mb,
         available_memory_mb: evb_native_support::batch::host_available_memory_mb,
     };
     // A range read has no resumable outputs. Hashing the entire document
@@ -491,6 +500,7 @@ fn context_workers_throttles_during_memory_dip_and_recovers_to_max_workers() {
         workers: 4,
         last_safe_workers: AtomicUsize::new(4),
         memory_mb: Some(4096),
+        total_mb: None,
         available_memory_mb: simulated_available,
     };
 
@@ -529,6 +539,7 @@ fn context_workers_treats_zero_as_one_and_failed_query_keeps_last_safe_allowance
         workers: 4,
         last_safe_workers: AtomicUsize::new(4),
         memory_mb: Some(4096),
+        total_mb: None,
         available_memory_mb: simulated_available,
     };
 
