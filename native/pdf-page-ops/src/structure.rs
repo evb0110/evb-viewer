@@ -14,7 +14,6 @@ use lopdf::{xref::XrefEntry, Dictionary, Document, Object, ObjectId, Stream};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 
-mod pages;
 mod recovery;
 mod write;
 pub(crate) use write::write_packed_document;
@@ -32,23 +31,7 @@ pub enum Operation {
     Rewrite,
     ConformanceRepair,
     LosslessRewrite,
-    OptimizeRewrite {
-        recompress: bool,
-    },
-    AssemblePages {
-        primary: Option<usize>,
-        selections: Vec<Selection>,
-        coalesce: bool,
-    },
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "bindings", ts(rename = "StructureSelection"))]
-pub struct Selection {
-    pub input: usize,
-    pub range: Option<String>,
+    OptimizeRewrite { recompress: bool },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -90,11 +73,6 @@ pub fn execute_sources<S: ByteSource>(
             };
             check_source(source, *len)
         }
-        Operation::AssemblePages {
-            primary,
-            selections,
-            coalesce,
-        } => assemble_sources(inputs, *primary, selections, *coalesce, output),
         Operation::LosslessRewrite | Operation::OptimizeRewrite { .. } => {
             execute_rewrite_modern(operation, inputs, output)
         }
@@ -288,168 +266,6 @@ fn check_source<S: ByteSource>(source: &S, len: u64) -> Result<Report> {
             })
         }
     }
-}
-
-pub(super) enum AssembleInput<'a, S: ByteSource> {
-    Indexed {
-        pdf: SourcePdf<RangeCacheSource<&'a S>>,
-        pages: Vec<ObjectId>,
-    },
-    Eager {
-        doc: Document,
-        pages: Vec<ObjectId>,
-        reals: Reals,
-    },
-}
-
-impl<S: ByteSource> AssembleInput<'_, S> {
-    pub(super) fn document(&self) -> &Document {
-        match self {
-            Self::Indexed { pdf, .. } => &pdf.document,
-            Self::Eager { doc, .. } => doc,
-        }
-    }
-
-    pub(super) fn pages(&self) -> &[ObjectId] {
-        match self {
-            Self::Indexed { pages, .. } | Self::Eager { pages, .. } => pages,
-        }
-    }
-
-    pub(super) fn reals(&self) -> &Reals {
-        match self {
-            Self::Indexed { pdf, .. } => pdf.reals(),
-            Self::Eager { reals, .. } => reals,
-        }
-    }
-
-    pub(super) fn stream_range(&self, id: ObjectId) -> Option<(u64, u64)> {
-        match self {
-            Self::Indexed { pdf, .. } => pdf.stream_range(id).map(|(_, offset, len)| (offset, len)),
-            Self::Eager { .. } => None,
-        }
-    }
-
-    pub(super) fn read_page_content(&self, page_id: ObjectId) -> Result<Vec<u8>> {
-        match self {
-            Self::Indexed { pdf, .. } => Ok(page_content_read_with_limit(
-                &pdf.document,
-                page_id,
-                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
-                |id, stream, limit| pdf.with_bytes(id, stream, limit),
-            )?),
-            Self::Eager { doc, .. } => Ok(page_content_with_limit(
-                doc,
-                page_id,
-                MAX_DECOMPRESSED_PDF_STREAM_BYTES,
-            )?),
-        }
-    }
-}
-
-fn open_assemble_input<'a, S: ByteSource>(
-    source: &'a S,
-    len: u64,
-    warnings: &mut Vec<String>,
-) -> Result<AssembleInput<'a, S>> {
-    let cached = RangeCacheSource::new(source);
-    match SourcePdf::open_plaintext(cached, len) {
-        Ok(pdf) => {
-            if is_encrypted_trailer(&pdf.document.trailer) {
-                return Err(encrypted_error());
-            }
-            let tree = PageTreeResolver::validated(&pdf.document)?;
-            let pages = tree.validated_pages().ok_or("Missing page tree")?;
-            if pages.is_empty() {
-                return Err(no_pages_error());
-            }
-            check_page_count_ceiling(pages.len())?;
-            let pages = pages.to_vec();
-            Ok(AssembleInput::Indexed { pdf, pages })
-        }
-        Err(error) => {
-            if error.downcast_ref::<NativeError>().is_some_and(|e| {
-                matches!(
-                    e.code,
-                    NativeErrorCode::Encrypted | NativeErrorCode::NeedsPassword
-                )
-            }) || SourcePdf::trailer_encrypt_entry(&RangeCacheSource::new(source), len)
-                .ok()
-                .flatten()
-                .is_some()
-            {
-                return Err(encrypted_error());
-            }
-            if is_terminal_native_error(error.as_ref()) || len > MAX_EAGER_BYTES {
-                return Err(error);
-            }
-            let bytes = read_eager(source, len)?;
-            let (doc, pages) = load(&bytes, warnings)?;
-            assert_plaintext_base(&doc, "Cannot assemble encrypted PDFs")?;
-            let reals = write::spellings(&bytes, &doc)?;
-            Ok(AssembleInput::Eager { doc, pages, reals })
-        }
-    }
-}
-
-fn assemble_sources<S: ByteSource>(
-    inputs: &[(S, u64)],
-    primary: Option<usize>,
-    selections: &[Selection],
-    coalesce: bool,
-    output: &mut impl Write,
-) -> Result<Report> {
-    if selections.is_empty()
-        || primary.is_some_and(|p| p >= inputs.len())
-        || selections.iter().any(|s| s.input >= inputs.len())
-    {
-        return Err("Invalid page selection or primary input".into());
-    }
-    #[cfg(target_family = "wasm")]
-    for (_, len) in inputs {
-        ensure_eager_len(*len)?;
-    }
-
-    let mut warnings = Vec::new();
-    let mut loaded = Vec::with_capacity(inputs.len());
-    for (source, len) in inputs {
-        loaded.push(open_assemble_input(source, *len, &mut warnings)?);
-    }
-    let mut reals = Reals::new();
-    let mut stream_origins = pages::StreamOrigins::new();
-    let (mut doc, pages) = pages::assemble(
-        &loaded,
-        primary,
-        selections,
-        coalesce,
-        &mut reals,
-        &mut stream_origins,
-    )?;
-    let page_count = u32::try_from(pages.len())?;
-    assert_plaintext_base(&doc, "Cannot assemble encrypted PDFs")?;
-    doc.prune_objects();
-    // A full save regenerates these containers. Their old numbers and
-    // those of pruned objects must not inflate the new trailer /Size.
-    doc.objects
-        .retain(|_, obj| !matches!(obj.type_name(), Ok(b"XRef" | b"ObjStm" | b"Linearized")));
-    doc.max_id = doc.objects.keys().next_back().ok_or("Empty PDF")?.0;
-    if doc.max_id == u32::MAX {
-        return Err("PDF object id overflow".into());
-    }
-    write::save_with_streams(
-        &doc,
-        &reals,
-        |id| {
-            let &(input_index, offset, len) = stream_origins.get(&id)?;
-            Some((&inputs[input_index].0, offset, len))
-        },
-        output,
-    )?;
-    Ok(Report {
-        page_count,
-        warnings,
-        pages_missing: false,
-    })
 }
 
 /// Shared indexed modern writer used by `LosslessRewrite`, `OptimizeRewrite`,

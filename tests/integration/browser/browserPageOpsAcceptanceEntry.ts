@@ -975,23 +975,7 @@ Reflect.set(globalThis, '__evbRunBrowserStructureAcceptance', async () => {
     if (selection.status !== 'written' || !selection.data) {
         throw new Error(JSON.stringify(selection));
     }
-    await runBrowserEngine(
-        {
-            kind: 'pdf-structure',
-            options: {
-                kind: 'assemble-pages',
-                primary: 0,
-                selections: [
-                    { input: 1, range: '1' },
-                    { input: 0, range: '1' },
-                ],
-                coalesce: true,
-            },
-        },
-        [new Blob([selection.data as BlobPart]), dense],
-        { outputPath: 'structure/assembled.pdf' },
-    );
-    const assembled = await read(await staged('assembled.pdf'));
+    const extracted = await read(new Blob([selection.data as BlobPart]));
     let refusal: { code: unknown; message: string } | undefined;
     try {
         await rewrite(oversized, 'structure/refused.pdf');
@@ -1002,7 +986,7 @@ Reflect.set(globalThis, '__evbRunBrowserStructureAcceptance', async () => {
         refusal = { code: Reflect.get(error, 'code'), message: error.message };
     }
     const refusedSize = (await staged('refused.pdf')).size;
-    const assembledAfterFailure = await read(await staged('assembled.pdf'));
+    const denseAfterFailure = await read(await staged('dense.pdf'));
     await rewrite(dense, 'structure/refused.pdf');
     return {
         inputSizes: [dense.size, sparse.size, oversized.size],
@@ -1013,8 +997,8 @@ Reflect.set(globalThis, '__evbRunBrowserStructureAcceptance', async () => {
         validation,
         denseFromBytes: await read(denseFromBytes.output),
         denseFromBlob: await read(await staged('dense.pdf')),
-        assembled,
-        assembledAfterFailure,
+        extracted,
+        denseAfterFailure,
         refusal,
         refusedSize,
         recovered: await read(await staged('refused.pdf')),

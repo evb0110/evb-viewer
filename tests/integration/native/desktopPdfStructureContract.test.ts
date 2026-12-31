@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { access, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -194,7 +194,7 @@ describe('desktop evb-engine PDF structure contract', () => {
             await runEngine(
                 {
                     kind: 'pdf-structure',
-                    options: { kind: 'assemble-pages', primary: 0, selections: [{ input: 0, range: null }], coalesce: false },
+                    options: { kind: 'rewrite' },
                 },
                 [source],
                 { outputPath },
@@ -203,73 +203,4 @@ describe('desktop evb-engine PDF structure contract', () => {
             checkWithExternalQpdf(outputPath);
         }
     });
-
-    it(
-        'matches external qpdf page-subset oracle on Unicode paths and preserves multi-file assembly ordering',
-        async () => {
-            tempRoot = await mkdtemp(join(tmpdir(), 'evb-pdf-structure-pages-'));
-            const inputPath = join(tempRoot, '日本語 файл with spaces.pdf');
-            const outputPath = join(tempRoot, 'out 子セット.pdf');
-            const oraclePath = join(tempRoot, 'oracle-subset.pdf');
-            const otherPath = join(tempRoot, 'other.pdf');
-            const assembledPath = join(tempRoot, 'assembled.pdf');
-            await createMultiPagePdf(inputPath, 3, [
-                [610, 790],
-                [620, 790],
-                [630, 790],
-            ]);
-            await createMultiPagePdf(otherPath, 2, [
-                [410, 590],
-                [420, 590],
-            ]);
-
-            await runEngine(
-                {
-                    kind: 'pdf-structure',
-                    options: {
-                        kind: 'assemble-pages',
-                        primary: 0,
-                        selections: [{ input: 0, range: '3,1' }],
-                        coalesce: false,
-                    },
-                },
-                [inputPath],
-                { outputPath },
-            );
-
-            const primaryPages = await readPages(inputPath);
-            const secondaryPages = await readPages(otherPath);
-            const outputPages = await readPages(outputPath);
-            expect(outputPages).toEqual([primaryPages[2], primaryPages[0]]);
-            await expect(verifyPdfStructureStrict(outputPath)).resolves.toBeUndefined();
-            checkWithExternalQpdf(outputPath);
-
-            if (hasExternalQpdf()) {
-                execFileSync('qpdf', [inputPath, '--pages', inputPath, '3,1', '--', oraclePath], { encoding: 'utf8' });
-                expect(outputPages).toEqual(await readPages(oraclePath));
-            }
-
-            await runEngine(
-                {
-                    kind: 'pdf-structure',
-                    options: {
-                        kind: 'assemble-pages',
-                        primary: 0,
-                        selections: [
-                            { input: 1, range: '2' },
-                            { input: 0, range: '2' },
-                            { input: 1, range: '1' },
-                        ],
-                        coalesce: true,
-                    },
-                },
-                [inputPath, otherPath],
-                { outputPath: assembledPath },
-            );
-            expect(await readPages(assembledPath)).toEqual([secondaryPages[1], primaryPages[1], secondaryPages[0]]);
-            await expect(verifyPdfStructureStrict(assembledPath)).resolves.toBeUndefined();
-            checkWithExternalQpdf(assembledPath);
-        },
-        TIMEOUT_MS,
-    );
 });

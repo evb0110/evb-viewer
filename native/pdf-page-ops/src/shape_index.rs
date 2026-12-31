@@ -1,21 +1,14 @@
 use super::*;
-use crate::annotation_index::JsonlChunk;
-#[cfg(test)]
-use evb_native_support::output::AtomicOutput;
 
 #[path = "free_text_frame.rs"]
 pub(crate) mod free_text_frame;
 use serde::Serialize;
 use std::collections::HashSet;
-#[cfg(test)]
-use std::{io::Write, path::Path};
 
-const EMBEDDED_SHAPE_INDEX_FORMAT: &str = "evb-pdf-embedded-shape-index";
-const EMBEDDED_SHAPE_INDEX_SCHEMA_VERSION: u64 = 1;
-const EMBEDDED_SHAPE_INDEX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SHAPE_ARRAY_VALUES: usize = 40_000;
 const MAX_SHAPE_POINTS: usize = 100_000;
 const MAX_SHAPE_STROKES: usize = 4_096;
+#[cfg(test)]
 const MAX_SHAPE_DIAGNOSTICS: usize = 100_000;
 
 /// One point in the page's normalized marker coordinate space.
@@ -60,6 +53,7 @@ pub(crate) struct EmbeddedShapeIndexEntry {
     pub(crate) modified_at: Option<i64>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct EmbeddedShapeIndexDiagnostic {
@@ -70,6 +64,7 @@ pub(crate) struct EmbeddedShapeIndexDiagnostic {
     pub(crate) reason: String,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Default)]
 pub(crate) struct EmbeddedShapeIndexScan {
     pub(crate) entry_count: u64,
@@ -87,6 +82,7 @@ pub(crate) struct EmbeddedShapeIndexCollection {
 /// Visit every supported embedded shape without reading page streams or
 /// materializing the PDF input. The callback is called in page/annotation
 /// order, the same order as the PDF.js importer.
+#[cfg(test)]
 pub(crate) fn scan_embedded_shape_index<F>(
     document: &impl PdfObjectSource,
     mut on_entry: F,
@@ -280,86 +276,7 @@ pub(crate) fn collect_embedded_shape_index(
     })
 }
 
-/// Host-file streaming variant of `write_embedded_shape_index_path`: streams
-/// the JSONL shape index sidecar directly into `write_chunk`.
-pub(crate) fn write_embedded_shape_index_to_sink<S: ByteSource>(
-    source: S,
-    len: u64,
-    mut write_chunk: impl FnMut(&[u8]) -> Result<()>,
-) -> Result<u32> {
-    let document = SourcePdf::open(source, len)
-        .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?
-        .document;
-    assert_plaintext_base(
-        &document,
-        "Encrypted PDFs are not supported by the embedded shape index operation",
-    )?;
-    let page_count = u64::try_from(document.page_ids().len())?;
-    let chunk_limit = EMBEDDED_SHAPE_INDEX_CHUNK_BYTES;
-    let header = format!(
-        "{{\"format\":\"{EMBEDDED_SHAPE_INDEX_FORMAT}\",\"schemaVersion\":{EMBEDDED_SHAPE_INDEX_SCHEMA_VERSION},\"pageCount\":{page_count},\"chunkBytes\":{chunk_limit}}}\n"
-    );
-    let mut total_bytes: u64 = 0;
-    let mut push_bytes = |bytes: &[u8]| -> Result<()> {
-        total_bytes = total_bytes
-            .checked_add(u64::try_from(bytes.len())?)
-            .ok_or("Embedded shape index sidecar byte count overflow")?;
-        if total_bytes > u64::try_from(MAX_SIDECAR_BYTES)? {
-            return Err(domain_error(
-                NativeErrorCode::TooLarge,
-                "Embedded shape index exceeds the sidecar byte limit",
-            ));
-        }
-        write_chunk(bytes)
-    };
-    push_bytes(header.as_bytes())?;
-    let mut chunk = JsonlChunk::indexed(0);
-    let mut next_chunk_index = 0_u64;
-    scan_embedded_shape_index(&document, |entry| {
-        let encoded_entry = serde_json::to_vec(&entry)?;
-        if !chunk.try_push(&encoded_entry, chunk_limit) {
-            if chunk.entry_count == 0 {
-                return Err(domain_error(
-                    NativeErrorCode::TooLarge,
-                    "Embedded shape index entry exceeds the 4 MiB chunk limit",
-                ));
-            }
-            let finished =
-                std::mem::replace(&mut chunk, JsonlChunk::indexed(next_chunk_index)).finish();
-            push_bytes(&finished)?;
-            next_chunk_index = next_chunk_index
-                .checked_add(1)
-                .ok_or("Embedded shape index chunk number overflow")?;
-            chunk = JsonlChunk::indexed(next_chunk_index);
-            if !chunk.try_push(&encoded_entry, chunk_limit) {
-                return Err(domain_error(
-                    NativeErrorCode::TooLarge,
-                    "Embedded shape index entry exceeds the 4 MiB chunk limit",
-                ));
-            }
-        }
-        Ok(())
-    })?;
-    if chunk.entry_count > 0 {
-        let finished = chunk.finish();
-        push_bytes(&finished)?;
-    }
-    Ok(u32::try_from(page_count)?)
-}
-
 #[cfg(test)]
-fn write_embedded_shape_index_with_chunk_limit(
-    document: &impl PdfObjectSource,
-    output_path: &Path,
-    chunk_limit: usize,
-) -> Result<EmbeddedShapeIndexScan> {
-    let page_count = u64::try_from(document.page_ids().len())?;
-    let mut writer = EmbeddedShapeIndexWriter::new(output_path, page_count, chunk_limit)?;
-    let scan = scan_embedded_shape_index(document, |entry| writer.push(entry))?;
-    writer.finish()?;
-    Ok(scan)
-}
-
 fn push_shape_index_diagnostic(
     scan: &mut EmbeddedShapeIndexScan,
     page_index: u64,
@@ -1097,116 +1014,10 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
 }
 
 #[cfg(test)]
-struct EmbeddedShapeIndexWriter {
-    output: AtomicOutput,
-    chunk_limit: usize,
-    chunk: JsonlChunk,
-    next_chunk_index: u64,
-    total_bytes: u64,
-}
-
-#[cfg(test)]
-impl EmbeddedShapeIndexWriter {
-    #[cfg(test)]
-    fn new(output_path: &Path, page_count: u64, chunk_limit: usize) -> Result<Self> {
-        if !(64..=EMBEDDED_SHAPE_INDEX_CHUNK_BYTES).contains(&chunk_limit) {
-            return Err(domain_error(
-                NativeErrorCode::TooLarge,
-                "Embedded shape index chunk limit must fit its JSON envelope and stay within 4 MiB",
-            ));
-        }
-        let output = AtomicOutput::create(output_path)?;
-        #[cfg(unix)]
-        output
-            .file()?
-            .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-        let mut writer = Self {
-            output,
-            chunk_limit,
-            chunk: JsonlChunk::indexed(0),
-            next_chunk_index: 0,
-            total_bytes: 0,
-        };
-        let header = format!(
-            "{{\"format\":\"{EMBEDDED_SHAPE_INDEX_FORMAT}\",\"schemaVersion\":{EMBEDDED_SHAPE_INDEX_SCHEMA_VERSION},\"pageCount\":{page_count},\"chunkBytes\":{chunk_limit}}}\n"
-        );
-        writer.write_bounded(header.as_bytes())?;
-        Ok(writer)
-    }
-
-    #[cfg(test)]
-    fn push(&mut self, entry: EmbeddedShapeIndexEntry) -> Result<()> {
-        let encoded_entry = serde_json::to_vec(&entry)?;
-        if !self.chunk.try_push(&encoded_entry, self.chunk_limit) {
-            if self.chunk.entry_count == 0 {
-                return Err(domain_error(
-                    NativeErrorCode::TooLarge,
-                    "Embedded shape index entry exceeds the 4 MiB chunk limit",
-                ));
-            }
-            self.flush_chunk()?;
-            if !self.chunk.try_push(&encoded_entry, self.chunk_limit) {
-                return Err(domain_error(
-                    NativeErrorCode::TooLarge,
-                    "Embedded shape index entry exceeds the 4 MiB chunk limit",
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    fn flush_chunk(&mut self) -> Result<()> {
-        if self.chunk.entry_count == 0 {
-            return Ok(());
-        }
-        let chunk =
-            std::mem::replace(&mut self.chunk, JsonlChunk::indexed(self.next_chunk_index)).finish();
-        self.write_bounded(&chunk)?;
-        self.next_chunk_index = self
-            .next_chunk_index
-            .checked_add(1)
-            .ok_or("Embedded shape index chunk number overflow")?;
-        self.chunk = JsonlChunk::indexed(self.next_chunk_index);
-        Ok(())
-    }
-
-    #[cfg(test)]
-    fn write_bounded(&mut self, bytes: &[u8]) -> Result<()> {
-        let next_total = self
-            .total_bytes
-            .checked_add(u64::try_from(bytes.len())?)
-            .ok_or("Embedded shape index sidecar byte count overflow")?;
-        if next_total > u64::try_from(MAX_SIDECAR_BYTES)? {
-            return Err(domain_error(
-                NativeErrorCode::TooLarge,
-                "Embedded shape index exceeds the sidecar byte limit",
-            ));
-        }
-        self.output.file_mut()?.write_all(bytes)?;
-        self.total_bytes = next_total;
-        Ok(())
-    }
-
-    #[cfg(test)]
-    fn finish(mut self) -> Result<()> {
-        self.flush_chunk()?;
-        self.output.publish()?;
-        Ok(())
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
-    use lopdf::{dictionary, Document, Object, ObjectId, Stream};
-    use serde_json::Value;
-    use std::{
-        collections::{BTreeMap, HashMap, HashSet},
-        fs,
-        path::PathBuf,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use lopdf::{dictionary, Document, Object, ObjectId};
+    use std::collections::{BTreeMap, HashMap, HashSet};
 
     struct SparsePdfObjectSource {
         objects: HashMap<ObjectId, Object>,
@@ -1225,16 +1036,6 @@ mod tests {
         fn root_id(&self) -> Result<ObjectId> {
             Err("test source has no catalog".into())
         }
-    }
-
-    fn temporary_path(label: &str) -> PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "evb-pdf-page-ops-shape-index-{label}-{nonce}.jsonl"
-        ))
     }
 
     fn page_document(rotation: i64) -> (Document, ObjectId) {
@@ -1268,22 +1069,6 @@ mod tests {
             "Annots",
             Object::Array(annotations.iter().copied().map(Object::Reference).collect()),
         );
-    }
-
-    fn read_sidecar(path: &PathBuf) -> Vec<Value> {
-        String::from_utf8(fs::read(path).unwrap())
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
-    }
-
-    fn entries(sidecar: &[Value]) -> Vec<&Value> {
-        sidecar
-            .iter()
-            .skip(1)
-            .flat_map(|chunk| chunk["entries"].as_array().unwrap())
-            .collect()
     }
 
     fn shape_key(value: &str) -> Object {
@@ -1630,67 +1415,5 @@ mod tests {
             scanned_objects < 100,
             "stable-key lookup retained/scanned past the first match: {scanned_objects} objects"
         );
-    }
-
-    #[test]
-    fn writes_bounded_jsonl_without_stream_contents() {
-        let (mut document, page_id) = page_document(0);
-        let annotation_id = document.add_object(Object::Dictionary(complete_shape_dict(
-            "Square",
-            Some("evb-shape:writer"),
-        )));
-        set_page_annotations(&mut document, page_id, &[annotation_id]);
-        let stream_id = document.add_object(Stream::new(
-            dictionary! {"Length" => 21},
-            b"secret stream payload".to_vec(),
-        ));
-        document
-            .get_dictionary_mut(page_id)
-            .unwrap()
-            .set("Contents", Object::Reference(stream_id));
-        let output = temporary_path("bounded");
-
-        write_embedded_shape_index_with_chunk_limit(&document, &output, 512).unwrap();
-
-        let sidecar = read_sidecar(&output);
-        assert_eq!(sidecar[0]["format"], EMBEDDED_SHAPE_INDEX_FORMAT);
-        assert_eq!(entries(&sidecar).len(), 1);
-        for chunk in sidecar.iter().skip(1) {
-            assert!(serde_json::to_vec(chunk).unwrap().len() < 512);
-        }
-        assert!(!String::from_utf8(fs::read(&output).unwrap())
-            .unwrap()
-            .contains("secret stream payload"));
-        fs::remove_file(output).unwrap();
-    }
-
-    #[test]
-    fn dispatches_embedded_shape_index_for_a_small_pdf() {
-        let (mut document, page_id) = page_document(0);
-        let annotation_id = document.add_object(Object::Dictionary(complete_shape_dict(
-            "Square",
-            Some("evb-shape:path"),
-        )));
-        set_page_annotations(&mut document, page_id, &[annotation_id]);
-        let input = temporary_path("path-input");
-        let output = temporary_path("path-output");
-        document.save(&input).unwrap();
-
-        crate::test_requests::execute(
-            crate::FileOperation::EmbeddedShapeIndex,
-            &[&input],
-            Some(&output),
-            0,
-            &[],
-            b"",
-        )
-        .unwrap();
-
-        let sidecar = read_sidecar(&output);
-        assert_eq!(sidecar[0]["format"], EMBEDDED_SHAPE_INDEX_FORMAT);
-        assert_eq!(entries(&sidecar).len(), 1);
-        assert_eq!(entries(&sidecar)[0]["stableKey"], "evb-shape:path");
-        fs::remove_file(input).unwrap();
-        fs::remove_file(output).unwrap();
     }
 }

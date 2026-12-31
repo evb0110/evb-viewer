@@ -28,7 +28,6 @@ pub enum FileOperation {
     SplitPagesFile,
     OverlayTextFile,
     PrintLayoutFile,
-    EmbeddedShapeIndex,
     PlacedImageSource,
     CropFile,
     EqualizePageSizes,
@@ -435,9 +434,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             SplitPagesFile => return self.split_pages_file(pages, tail, source_count),
             OverlayTextFile => return self.overlay_text_file(pages, tail, source_count),
             PrintLayoutFile => return self.print_layout_file(pages, tail, source_count),
-            EmbeddedShapeIndex => {
-                return self.embedded_shape_index_to_sink(pages, tail, source_count)
-            }
             PlacedImageSource => {
                 return self.placed_image_source_to_sink(pages, tail, source_count)
             }
@@ -1222,23 +1218,6 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let mut response = written_response(page_count);
         response.data.extend(report);
         Ok(response)
-    }
-
-    fn embedded_shape_index_to_sink(
-        &self,
-        pages: &[u32],
-        tail: &[u8],
-        source_count: u32,
-    ) -> Result<FileReport> {
-        if source_count != 1 || !pages.is_empty() || !tail.is_empty() {
-            return Err("Embedded shape index takes one source and no other input".into());
-        }
-        let len = self.source_len(0)?;
-        self.sink_len.set(0);
-        let page_count = write_embedded_shape_index_to_sink(self.source(0), len, |bytes| {
-            self.sink().write_all(bytes).map_err(io_domain_error)
-        })?;
-        Ok(written_response(page_count))
     }
 
     fn placed_image_source_to_sink(
