@@ -3136,6 +3136,10 @@ impl Viewer {
             }
             _ => self.relayout_around(focus, true, |viewer| viewer.zoom = zoom),
         }
+        if self.continuous && self.ledger.policy().read_ahead_views() > 1 {
+            self.scroll_dir.1 = 0;
+            self.last_scroll = self.scroll;
+        }
     }
 
     fn withdraw_outdated_zoom_work(&mut self, geometry: Option<&Arc<Geometry>>) {
@@ -3248,6 +3252,9 @@ impl Viewer {
         self.wheel.fence();
         self.scroll_dir.1 = 0;
         self.position_page(page);
+        if self.continuous && self.ledger.policy().read_ahead_views() > 1 {
+            self.last_scroll = self.scroll;
+        }
     }
 
     /// Shared placement for commands, layout and paged wheel turns. Only
@@ -4905,8 +4912,14 @@ impl Viewer {
             return (ahead, near, primary);
         }
 
+        let landing = |page| {
+            let anchor = self.turn_anchor(Anchor::page_start(page), false);
+            let scroll = geometry.settled(geometry.scroll_for_anchor(&anchor, None));
+            self.place_at(geometry, scroll, scale_factor)
+        };
         let mut near = 0;
         let mut push_placed = |candidates: &[Placed], immediate: bool| {
+            let before = ahead.len();
             for page in candidates {
                 let visible = page.viewport_rect(viewport, sf);
                 for key in self.page_keys(page, visible, Some(dir_y)) {
@@ -4918,6 +4931,7 @@ impl Viewer {
             if immediate {
                 near = ahead.len();
             }
+            ahead.len() > before
         };
 
         // A page command lands on the start of the next row, even when
@@ -4926,13 +4940,12 @@ impl Viewer {
         if self.jump_landing == Some(self.page) && self.scroll_dir.1 != 0 && !active_motion {
             let mut page = self.page;
             for step in 0..self.ledger.policy().read_ahead_views() {
-                let Some(target) = turns(page).0 else {
+                let (next, back) = turns(page);
+                let Some(target) = next.or(back.filter(|_| step == 0 && budget_pages > 1)) else {
                     break;
                 };
                 page = target;
-                let anchor = self.turn_anchor(Anchor::page_start(page), false);
-                let scroll = geometry.settled(geometry.scroll_for_anchor(&anchor, None));
-                push_placed(&self.place_at(geometry, scroll, scale_factor), step == 0);
+                push_placed(&landing(page), step == 0);
             }
             // A turn needs the same whole landings as paged mode. Only a
             // scroll needs the adjoining strips and their separate byte cap.
@@ -4994,6 +5007,18 @@ impl Viewer {
                 }
                 push_placed(&next_placed, step == 1);
             }
+        }
+
+        // Keep the wheel strips first. At rest, finish just the view a
+        // Next command will reveal, without requesting the rest of its page.
+        let (back, next) = self.view_mode.turn_targets(self.page, self.pages().len());
+        if !active_motion
+            && budget_pages > 1
+            && let Some(target) = next.or(back)
+            && push_placed(&landing(target), false)
+        {
+            let primary = ahead.len();
+            return (ahead, near, primary);
         }
 
         // 3. Additional leading-edge pages in scroll direction up to tier depth
@@ -9540,9 +9565,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn paged_307_retina_and_4k_ready_after_turn_direction_change_and_last_page(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn sharp_turns_after_jumps_direction_changes_and_the_last_page(cx: &mut gpui::TestAppContext) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let page_box = sheet(504.0, 715.68);
             {
@@ -9670,6 +9693,19 @@ mod tests {
                 "4K window on 4 GiB tier must settle all {tiles_4k} tiles of next page 5"
             );
             assert!(viewer.ledger.used() <= viewer.ledger.share());
+
+            // At 307% the rows below the first screen leave less than one
+            // screen in the wheel budget. The first Next must still be sharp.
+            close_tiles(viewer);
+            viewer.ledger = Pool::for_memory(Some(8 << 30)).join();
+            viewer.continuous = true;
+            viewer.geometry = None;
+            viewer.jump(1);
+            settle_view(viewer, bounds_4k, 2.0, &mut gen_id, cx);
+            viewer.turn(true);
+            let frame = viewer.prepare(bounds_4k, 2.0, false, cx);
+            assert_eq!(viewer.page, 2);
+            assert!(!frame.waiting && !frame.images.is_empty());
         });
     }
 
