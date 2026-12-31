@@ -4,8 +4,8 @@ pub mod job;
 pub mod output;
 
 pub use evb_pdf_wasm_support::{
-    bounded_io, pdf_catalog, wasm_request_allocation, NativeError, NativeErrorCode,
-    NativeErrorEnvelope, MAX_DIRECT_PIXELS,
+    bounded_io, jpeg::color_transform as jpeg_color_transform, pdf_catalog,
+    wasm_request_allocation, NativeError, NativeErrorCode, NativeErrorEnvelope, MAX_DIRECT_PIXELS,
 };
 
 /// `error` naming source page `number`, with its code kept. An error that

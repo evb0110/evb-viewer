@@ -410,7 +410,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-reader"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=5e2b9a5df281d9ccdf2abdd1fd7c75ab4d5df003#5e2b9a5df281d9ccdf2abdd1fd7c75ab4d5df003"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=67d44b558821dfe70df6c67d10e7e077961d97f8#67d44b558821dfe70df6c67d10e7e077961d97f8"
 dependencies = [
  "evb-pdf-wasm-support",
  "hayro-ccitt",
@@ -431,7 +431,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-tile"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=5e2b9a5df281d9ccdf2abdd1fd7c75ab4d5df003#5e2b9a5df281d9ccdf2abdd1fd7c75ab4d5df003"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=67d44b558821dfe70df6c67d10e7e077961d97f8#67d44b558821dfe70df6c67d10e7e077961d97f8"
 dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",
@@ -453,7 +453,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-wasm-support"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=5e2b9a5df281d9ccdf2abdd1fd7c75ab4d5df003#5e2b9a5df281d9ccdf2abdd1fd7c75ab4d5df003"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=67d44b558821dfe70df6c67d10e7e077961d97f8#67d44b558821dfe70df6c67d10e7e077961d97f8"
 dependencies = [
  "serde",
  "serde_json",
@@ -662,9 +662,10 @@ dependencies = [
 [[package]]
 name = "hayro-interpret"
 version = "0.10.0"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=5e2b9a5df281d9ccdf2abdd1fd7c75ab4d5df003#5e2b9a5df281d9ccdf2abdd1fd7c75ab4d5df003"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=67d44b558821dfe70df6c67d10e7e077961d97f8#67d44b558821dfe70df6c67d10e7e077961d97f8"
 dependencies = [
  "bitflags",
+ "evb-pdf-wasm-support",
  "hayro-ccitt",
  "hayro-cmap",
  "hayro-font",
@@ -1440,7 +1441,7 @@ dependencies = [
 [[package]]
 name = "vello_cpu"
 version = "0.4.0"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=5e2b9a5df281d9ccdf2abdd1fd7c75ab4d5df003#5e2b9a5df281d9ccdf2abdd1fd7c75ab4d5df003"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=67d44b558821dfe70df6c67d10e7e077961d97f8#67d44b558821dfe70df6c67d10e7e077961d97f8"
 dependencies = [
  "bytemuck",
  "fearless_simd",
