@@ -3136,6 +3136,10 @@ impl Viewer {
             }
             _ => self.relayout_around(focus, true, |viewer| viewer.zoom = zoom),
         }
+        self.reset_read_direction();
+    }
+
+    fn reset_read_direction(&mut self) {
         if self.continuous && self.ledger.policy().read_ahead_views() > 1 {
             self.scroll_dir.1 = 0;
             self.last_scroll = self.scroll;
@@ -3252,9 +3256,7 @@ impl Viewer {
         self.wheel.fence();
         self.scroll_dir.1 = 0;
         self.position_page(page);
-        if self.continuous && self.ledger.policy().read_ahead_views() > 1 {
-            self.last_scroll = self.scroll;
-        }
+        self.reset_read_direction();
     }
 
     /// Shared placement for commands, layout and paged wheel turns. Only
@@ -3380,6 +3382,7 @@ impl Viewer {
                 .explicit_jump(key, live, self.navigation_rows());
         }
         self.position_anchor(anchor.into(), across);
+        self.reset_read_direction();
     }
 
     fn destination_anchor(&self, page: usize, fraction: f64, offset: f64) -> Anchor {
@@ -5013,6 +5016,7 @@ impl Viewer {
         // Next command will reveal, without requesting the rest of its page.
         let (back, next) = self.view_mode.turn_targets(self.page, self.pages().len());
         if !active_motion
+            && self.scroll_dir.1 == 0
             && budget_pages > 1
             && let Some(target) = next.or(back)
             && push_placed(&landing(target), false)
