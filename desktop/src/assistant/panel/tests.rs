@@ -3302,7 +3302,7 @@ fn inherited_open_panel_keeps_focus_on_page_and_space_chooses_nothing(
         // Simulate a new tab inheriting an already-open panel while the page holds focus.
         let page_focus = viewer.read(cx).focus_handle(cx);
         w.focus(&page_focus, cx);
-        inherit_open(true, Some(owner.tab.as_str()), Some(&viewer), cx);
+        viewer.update(cx, |v, cx| inherit_open(&owner.tab, v, cx));
         w.draw(cx).clear(cx);
         assert!(is_open(&owner.tab, viewer.read(cx), cx));
         assert!(

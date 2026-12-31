@@ -18,14 +18,7 @@ describe('native resource manifest', () => {
     });
 
     it('parses every supported platform/arch tag with executable suffix and rejects invalid tags', () => {
-        expect(NATIVE_RESOURCE_PLATFORM_ARCHES).toEqual([
-            'darwin-x64',
-            'darwin-arm64',
-            'linux-x64',
-            'linux-arm64',
-            'win32-x64',
-            'win32-arm64',
-        ]);
+        expect(NATIVE_RESOURCE_PLATFORM_ARCHES).toEqual(['darwin-arm64', 'linux-x64', 'linux-arm64', 'win32-x64', 'win32-arm64']);
         for (const tag of NATIVE_RESOURCE_PLATFORM_ARCHES) {
             const parsed = parseNativeResourcePlatformArch(tag);
             expect(parsed.platformArch).toBe(tag);

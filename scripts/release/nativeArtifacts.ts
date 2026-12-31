@@ -1,11 +1,11 @@
-/** Native installers are built from the checkout, not the Electron archive.
+/** Native installers are built from the checkout.
  * Bind each leg to its final signed bytes and checkout before artifact upload.
  * Finalization runs without node_modules, so keep this module dependency-free.
  */
 import { createHash } from 'node:crypto';
 import { copyFile, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { isReleaseTagForChannel, parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
+import { MAC_ONLY_MARKER, NATIVE_MARKER, isReleaseTagForChannel, parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
 import { assertDesktopAssetSize } from './desktopReleaseFiles.mjs';
 
 export interface INativeTarget {
@@ -33,10 +33,8 @@ export function nativeTargets(platforms: TNativePlatforms) {
 }
 
 export function nativeInstallerNames({ platform, arch }: INativeTarget, version: string, identity?: INativeBuild['identity']) {
-    const stable = isReleaseTagForChannel('v' + version, 'stable');
-    const nightly = identity === 'native-nightly';
-    const base = (stable || nightly ? 'EVB-Viewer-' : 'EVB-Viewer-Next-') + version + '-';
-    const feed = stable ? 'latest-' : nightly ? 'native-nightly-' : 'next-';
+    const base = 'EVB-Viewer-' + version + '-';
+    const feed = identity === 'native-nightly' ? 'native-nightly-' : 'latest-';
     if (platform === 'linux') {
         return { primary: base + (arch === 'x64' ? 'amd64' : arch) + '.deb', other: [] };
     }
@@ -49,8 +47,20 @@ export function nativeInstallerNames({ platform, arch }: INativeTarget, version:
     return { primary: base + 'arm64.dmg', other: [base + 'arm64.zip', feed + 'mac.yml'] };
 }
 
+export function requiredDesktopFiles(version: string, platforms: TNativePlatforms, signedMac = true) {
+    const files = Object.values(nativeTargets(platforms)).flatMap((target) => {
+        const { primary, other } = nativeInstallerNames(target, version, 'stable');
+        return [primary, ...other];
+    });
+    return [
+        ...files.filter((name) => signedMac || name !== 'latest-mac.yml'),
+        NATIVE_MARKER,
+        ...(platforms === 'mac' ? [MAC_ONLY_MARKER] : []),
+    ];
+}
+
 export interface INativeBuild {
-    readonly identity: 'native-nightly' | 'nightly' | 'stable';
+    readonly identity: 'native-nightly' | 'stable';
     readonly version: string;
     readonly commit: string;
 }
@@ -109,7 +119,7 @@ export async function verifyNativeMatrix(
     version: string,
     assets: string,
     receipts: string,
-    identity: INativeBuild['identity'] = 'nightly',
+    identity: INativeBuild['identity'],
     platforms: TNativePlatforms = 'all',
 ) {
     const installers = new Set<string>();

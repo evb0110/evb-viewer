@@ -35,6 +35,7 @@ use gpui::{
     Focusable, FontWeight, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Role,
     Styled, Subscription, Task, Window, div, prelude::*, px,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Instant};
 
@@ -217,6 +218,21 @@ pub fn resolve_tab_lifecycle(
         .collect()
 }
 
+/// A tab follows the shared defaults until the reader resizes a panel in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PanelWidths {
+    pub sidebar: Option<u16>,
+    pub assistant: Option<u16>,
+}
+
+/// The same layout travels with a live tab and its checkpoint. Search text stays in memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Panels {
+    sidebar: Option<(bool, Panel)>,
+    assistant: bool,
+    widths: PanelWidths,
+}
+
 /// Where a view is in its document, and what it carries when it moves or goes cold.
 #[derive(Clone)]
 pub struct ViewState {
@@ -229,7 +245,8 @@ pub struct ViewState {
     hide_margins: bool,
     anchor: Option<Anchor>,
     history: History,
-    sidebar: Option<(bool, String, Panel, super::search_all::SearchScope)>,
+    panels: Panels,
+    query: (String, super::search_all::SearchScope),
     /// A split or transfer keeps the submitted search separate from unsubmitted field edits.
     search: Option<super::find::Repeat>,
     /// Only live views carry the open workspace across a move or split.
@@ -303,10 +320,30 @@ impl ViewState {
             hide_margins: tab.hide_margins,
             anchor: tab.anchor,
             history: History::default(),
-            sidebar: None,
+            panels: tab.panels.unwrap_or_default(),
+            query: Default::default(),
             search: None,
             scan_review: tab.scan_review.clone(),
             scan: false,
+        }
+    }
+
+    fn checkpoint(&self) -> TabState {
+        TabState {
+            current_page: Some(self.page as u64),
+            zoom: Some(match self.zoom {
+                Zoom::Manual(z) => z,
+                _ => 1.0,
+            }),
+            zoom_mode: Some(zoom_mode(self.zoom).to_owned()),
+            continuous_scroll: Some(self.continuous),
+            view_mode: Some(view_mode_str(self.view_mode).to_owned()),
+            right_to_left: self.right_to_left,
+            hide_margins: self.hide_margins,
+            view_rotation: Some(self.rotation),
+            anchor: self.anchor,
+            panels: Some(self.panels),
+            ..TabState::default()
         }
     }
 
@@ -321,7 +358,8 @@ impl ViewState {
             hide_margins: view.view_mode.hide_margins,
             anchor: view.anchor,
             history: History::default(),
-            sidebar: None,
+            panels: Panels::default(),
+            query: Default::default(),
             search: None,
             scan: false,
             scan_review: None,
@@ -347,19 +385,7 @@ pub(crate) fn opening_state(
         requires_save_as_on_first_save: owner.filter(|owner| owner.requires_save_as).map(|_| true),
         was_encrypted: owner.map(|owner| owner.protected),
         scan_review: view.and_then(|v| v.scan_review.clone()),
-        current_page: view.map(|v| v.page as u64),
-        zoom: view.map(|v| match v.zoom {
-            Zoom::Manual(z) => z,
-            _ => 1.0,
-        }),
-        zoom_mode: view.map(|v| zoom_mode(v.zoom).to_owned()),
-        continuous_scroll: view.map(|v| v.continuous),
-        view_mode: view.map(|v| view_mode_str(v.view_mode).to_owned()),
-        right_to_left: view.and_then(|v| v.right_to_left),
-        hide_margins: view.is_some_and(|v| v.hide_margins),
-        view_rotation: view.map(|v| v.rotation),
-        anchor: view.and_then(|v| v.anchor),
-        ..TabState::default()
+        ..view.map_or_else(TabState::default, ViewState::checkpoint)
     }
 }
 
@@ -443,7 +469,7 @@ impl EventEmitter<TabEvent> for Viewer {}
 
 /// The sidebar's tabs (`TDocumentSidebarTab`): pages, annotations, bookmarks,
 /// and search in its own tab (C6, Handoff 12).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Panel {
     #[default]
     Pages,
@@ -938,7 +964,7 @@ impl Viewer {
         if self.document.is_none() || self.tab.cold.is_some() || self.is_eviction_protected(cx) {
             return false;
         }
-        let view = self.capture_view(true);
+        let view = self.capture_view(true, cx);
         let zoom_scale = self.scale(self.viewport);
         let path = self.shared().map_or_else(
             || self.document.as_ref().expect("checked").grant.path.clone(),
@@ -1470,7 +1496,7 @@ impl Viewer {
         view.history.follow(map);
     }
 
-    pub(super) fn capture_view(&self, history: bool) -> ViewState {
+    pub(super) fn capture_view(&self, history: bool, cx: &gpui::App) -> ViewState {
         ViewState {
             page: self.page,
             zoom: self.zoom,
@@ -1485,11 +1511,17 @@ impl Viewer {
             } else {
                 History::default()
             },
-            sidebar: self
+            panels: Panels {
+                sidebar: self.tab.sidebar.as_ref().map(|s| (s.open, s.panel)),
+                assistant: crate::assistant::panel::is_open(&self.tab.id, self, cx),
+                widths: self.panel_widths,
+            },
+            query: self
                 .tab
                 .sidebar
                 .as_ref()
-                .map(|s| (s.open, s.text.clone(), s.panel, s.search_scope)),
+                .map(|s| (s.text.clone(), s.search_scope))
+                .unwrap_or_default(),
             search: None,
             scan: self.scan_open(),
             scan_review: None,
@@ -1562,7 +1594,7 @@ impl Viewer {
         let (path, mut view) = if let Some(document) = &self.document {
             let path =
                 shared.map_or_else(|| document.grant.path.clone(), SharedDocument::destination);
-            (path, self.capture_view(false))
+            (path, self.capture_view(false, cx))
         } else if let Some(cold) = &self.tab.cold {
             let path = shared.map_or_else(|| cold.path.clone(), SharedDocument::destination);
             (path, cold.view.clone())
@@ -1624,7 +1656,7 @@ impl Viewer {
             generation: Some(self.tab.generation),
             view: Some(ViewState {
                 search: self.search_to_repeat(),
-                ..self.capture_view(history)
+                ..self.capture_view(history, cx)
             }),
             notes: self.editor.transfer_notes(cx),
             stand_ins: self.clone_visible_stand_ins(),
@@ -1693,16 +1725,8 @@ impl Viewer {
                         .map(|_| true),
                     is_djvu: cold.is_djvu,
                     was_encrypted: shared.map(|shared| shared.protected),
-                    current_page: Some(cold.view.page as u64),
                     zoom: Some(cold.zoom_scale),
-                    zoom_mode: Some(zoom_mode(cold.view.zoom).to_owned()),
-                    continuous_scroll: Some(cold.view.continuous),
-                    view_mode: Some(view_mode_str(cold.view.view_mode).to_owned()),
-                    right_to_left: cold.view.right_to_left,
-                    hide_margins: cold.view.hide_margins,
-                    view_rotation: Some(cold.view.rotation),
-                    anchor: cold.view.anchor,
-                    ..TabState::default()
+                    ..cold.view.checkpoint()
                 };
             }
             // A file chosen in a Start tab, or read again, is named by its open alone.
@@ -1726,7 +1750,7 @@ impl Viewer {
             };
         };
         let shared = self.shared().map(|shared| shared.read(cx));
-        let v = self.capture_view(false);
+        let v = self.capture_view(false, cx);
         TabState {
             tab_id: tab.to_owned(),
             pane_id: Some(pane.to_owned()),
@@ -1740,16 +1764,9 @@ impl Viewer {
             requires_save_as_on_first_save: shared.filter(|s| s.requires_save_as).map(|_| true),
             is_djvu: matches!(document.source, super::Source::Djvu(_)),
             was_encrypted: shared.map(|shared| shared.protected),
-            current_page: Some(v.page as u64),
             zoom: Some(self.scale(self.viewport)),
-            zoom_mode: Some(zoom_mode(v.zoom).to_owned()),
-            continuous_scroll: Some(v.continuous),
-            view_mode: Some(view_mode_str(v.view_mode).to_owned()),
-            right_to_left: v.right_to_left,
-            hide_margins: v.hide_margins,
-            view_rotation: Some(v.rotation),
             anchor: v.anchor.filter(|_| self.geometry.is_some()),
-            ..TabState::default()
+            ..v.checkpoint()
         }
     }
 
@@ -1948,7 +1965,14 @@ impl Viewer {
             if view.scan {
                 self.scan_restore(cx);
             }
-            if let Some((open, text, panel, scope)) = view.sidebar {
+            if !self.tab.reopening {
+                self.panel_widths = view.panels.widths;
+                if view.panels.assistant {
+                    crate::assistant::panel::inherit_open(&self.tab.id, self, cx);
+                }
+            }
+            if let Some((open, panel)) = view.panels.sidebar {
+                let (text, scope) = view.query;
                 match &mut self.tab.sidebar {
                     // A reopen keeps the sidebar as it is now, with its focus handles, so the page
                     // list or the results list keeps the keyboard (M18). Results named the old
@@ -2238,7 +2262,7 @@ impl Viewer {
     ) {
         self.tab.reopening = true;
         self.margins.moved = !matches!(moved, Ok(None));
-        let mut view = self.capture_view(true);
+        let mut view = self.capture_view(true, cx);
         self.tab.reopen_at = Some(self.scroll)
             .filter(|scroll| scroll.slack != Default::default() && matches!(moved, Ok(None)));
         // M18: then the view follows its pages through the operation that moved them.
@@ -2476,7 +2500,7 @@ impl Viewer {
         let (Some(path), Some(version)) = (path, version) else {
             return;
         };
-        let v = self.capture_view(false);
+        let v = self.capture_view(false, cx);
         session::remember_view(
             path,
             &version,
@@ -2876,6 +2900,13 @@ impl Viewer {
         ("sidebar-resize-sash", self.tab.sash_key.0).into()
     }
 
+    fn sidebar_width(&self, cx: &gpui::App) -> f32 {
+        self.panel_widths
+            .sidebar
+            .map(f32::from)
+            .unwrap_or_else(|| cx.global::<Settings>().active.sidebar_width as f32)
+    }
+
     /// The widths of a docked sidebar and its resize sash.
     pub(crate) fn docked_widths(&self, cx: &gpui::App) -> [f32; 2] {
         let pane = f32::from(self.pane.width);
@@ -2888,7 +2919,7 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let scale = active.scale();
         let width = ui::Sash::live_size(self.sidebar_sash_id(), cx)
-            .unwrap_or_else(|| docked_sidebar_width(active.sidebar_width as f32, pane, scale));
+            .unwrap_or_else(|| docked_sidebar_width(self.sidebar_width(cx), pane, scale));
         [width, ui::Sash::GAP]
     }
 
@@ -3170,6 +3201,7 @@ impl Viewer {
                             let rounded = f64::from(next_px / scale)
                                 .round()
                                 .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+                            viewer.panel_widths.sidebar = Some(rounded as u16);
                             Settings::set_preference(PreferenceEdit::SidebarWidth(rounded), cx);
                             viewer.record(json!({"event": "sidebar-width", "width": rounded}));
                             viewer.rested = false;
@@ -3191,6 +3223,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> (Option<AnyElement>, Option<AnyElement>) {
         let pane_width = self.effective_pane_width(window);
+        let persisted_width = self.sidebar_width(cx);
         let live_px = ui::Sash::live_size(self.sidebar_sash_id(), cx);
         let has_attachments = self.has_attachments();
         let Some(sidebar) = self.tab.sidebar.as_mut().filter(|s| s.open) else {
@@ -3212,7 +3245,7 @@ impl Viewer {
         let strings = active.strings.clone();
         let scale = active.scale();
         let persisted_width =
-            (active.sidebar_width as f32).clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
+            persisted_width.clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
         let effective_width = if overlay {
             (persisted_width * scale).min((pane_width - 32.0).max(200.0))
         } else {
@@ -4150,7 +4183,7 @@ pub(super) mod tests {
         cx.run_until_parked();
         view.update(cx, |viewer, cx| {
             assert_eq!(viewer.shown_title(cx), "opened.pdf");
-            let saved = viewer.capture_view(false);
+            let saved = viewer.capture_view(false, cx);
             viewer.open_path_with_view(restored.clone(), saved, cx);
         });
         cx.run_until_parked();
@@ -4173,7 +4206,7 @@ pub(super) mod tests {
                 .inert_pdf_pages(next.clone(), vec![PAGE; 4])
         });
         view.update(cx, |viewer, cx| {
-            let mut saved = viewer.capture_view(false);
+            let mut saved = viewer.capture_view(false, cx);
             saved.page = 3;
             saved.zoom = Zoom::Manual(1.5);
             viewer.open_path_with_view(dir.join("missing.pdf"), saved, cx);
@@ -5313,10 +5346,10 @@ pub(super) mod tests {
             (linked.a.clone(), linked.b.clone(), linked.dir.clone())
         });
         cx.update(|_, cx| {
-            a.update(cx, |viewer, _| {
+            a.update(cx, |viewer, cx| {
                 viewer.zoom = Zoom::Manual(1.45);
                 viewer.editor.tool = Some(super::super::editor::Tool::Draw);
-                let mut view = viewer.capture_view(true);
+                let mut view = viewer.capture_view(true, cx);
                 let map = crate::history::pages::PageMap::insert(4, 4, 1).unwrap();
                 let moved = Ok(Some(map));
                 let anchor = Viewer::blank_insert_anchor(Some((7, 4)), 8, &moved).unwrap();
@@ -6603,6 +6636,41 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn bookmarks_and_assistant_follow_the_tab_on_restart_and_reopen(cx: &mut TestAppContext) {
+        use crate::assistant::{panel, runtime};
+        let (dir, _, viewer, cx) = open_remembering("tab-panels", cx);
+        cx.update(|window, cx| {
+            Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+            runtime::install_with(Some(dir.clone()), true, vec![], cx);
+            viewer.update(cx, |v, cx| {
+                v.toggle_sidebar(window, cx);
+                v.show_sidebar_panel(Panel::Bookmarks, window, cx);
+            });
+            panel::toggle(Some("vm-1".into()), Some(viewer.clone()), window, cx);
+            let v = viewer.read(cx);
+            let saved = serde_json::to_vec(&v.checkpoint_tab("vm-1", "pane", cx)).unwrap();
+            let restart = ViewState::from_checkpoint(&serde_json::from_slice(&saved).unwrap());
+            let reopen = v.closed_tab_record(cx).unwrap().view;
+            for (id, state) in [("restart", restart), ("reopen", reopen)] {
+                let mut seed = viewer.read(cx).linked_seed(cx).unwrap();
+                seed.tab_id = Some(id.into());
+                seed.view = Some(state);
+                let tab = cx.new(|cx| Viewer::tab(test_options(), seed, window, cx));
+                let tab = tab.read(cx);
+                assert!(
+                    tab.tab
+                        .sidebar
+                        .as_ref()
+                        .is_some_and(|s| s.open && s.panel == Panel::Bookmarks),
+                    "{id}"
+                );
+                assert!(panel::is_open(id, tab, cx), "{id}");
+            }
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn a_scan_review_follows_the_open_tab_but_not_a_new_open(cx: &mut gpui::TestAppContext) {
         let (dir, path, viewer, cx) = open_remembering("scan-review", cx);
         let owner = cx.read(|cx| viewer.read(cx).shared().unwrap().clone());
@@ -6701,7 +6769,7 @@ pub(super) mod tests {
             let states = view.update(cx, |v, cx| {
                 v.set_view_mode(ViewMode::Facing);
                 v.set_right_to_left(!rtl);
-                let opening = opening_state(&path, None, Some(&v.capture_view(false)));
+                let opening = opening_state(&path, None, Some(&v.capture_view(false, cx)));
                 let hot = v.checkpoint_tab("hot", "pane", cx);
                 assert!(v.release_cold(cx));
                 [hot, v.checkpoint_tab("cold", "pane", cx), opening]
@@ -6715,6 +6783,7 @@ pub(super) mod tests {
             );
             let mut legacy = serde_json::to_value(&states[0]).unwrap();
             legacy.as_object_mut().unwrap().remove("rightToLeft");
+            legacy.as_object_mut().unwrap().remove("panels");
             for (state, expected) in states
                 .iter()
                 .map(|s| (serde_json::to_value(s).unwrap(), !rtl))

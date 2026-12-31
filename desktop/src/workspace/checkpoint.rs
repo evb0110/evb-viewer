@@ -91,6 +91,12 @@ pub struct TabState {
         skip_serializing_if = "Option::is_none"
     )]
     pub anchor: Option<Anchor>,
+    #[serde(
+        default,
+        deserialize_with = "bounded_json::usable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) panels: Option<crate::viewport::Panels>,
     /// Native: the window this tab is moving from, until the move commits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer_from: Option<String>,

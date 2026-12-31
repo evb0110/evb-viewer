@@ -35,7 +35,7 @@ const { values } = parseArgs({
 });
 if (!values.bin || !values.out) {
     throw new Error(
-        'usage: package.mjs --bin DIR --out NEW_DIR [--identity next|nightly|native-nightly|stable|store --version V] [--unsigned] [--check-only [--viewer-only] [--allow-debug]]',
+        'usage: package.mjs --bin DIR --out NEW_DIR [--identity next|native-nightly|stable|store --version V] [--unsigned] [--check-only [--viewer-only] [--allow-debug]]',
     );
 }
 const checkOnly = values['check-only'];
@@ -224,7 +224,7 @@ try {
             copyright: shipping.copyright,
             // The builder requires an Electron version even with --prepackaged.
             electronVersion: '44.9.1',
-            directories: { output: installers },
+            directories: { output: installers, ...(store && { buildResources: path.join(root, 'build') }) },
             artifactName: prefix + '-${version}-${arch}.${ext}',
             publish: null,
             ...(plan.buildsAssociations && { fileAssociations: shipping.fileAssociations }),

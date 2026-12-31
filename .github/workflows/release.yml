@@ -1,5 +1,5 @@
 name: Release
-run-name: ${{ inputs.native_nightly && 'Native Nightly' || inputs.publish_next && 'Next' || inputs.channel == 'nightly' && 'Nightly' || 'Release' }}${{ inputs.dry_run && ' drill' || '' }} ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}
+run-name: ${{ inputs.native_nightly && 'Native Nightly' || inputs.channel == 'nightly' && 'Nightly' || 'Release' }}${{ inputs.dry_run && ' drill' || '' }} ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}
 
 concurrency:
   group: release-${{ github.repository }}${{ inputs.channel == 'nightly' && '-nightly' || '' }}
@@ -58,11 +58,6 @@ on:
         type: choice
         options: [mac, all]
         default: mac
-      publish_next:
-        description: Publish an independent EVB Viewer Next prerelease after M27. Requires a live protected Nightly candidate.
-        required: false
-        default: false
-        type: boolean
 
 permissions:
   attestations: read
@@ -116,7 +111,6 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           NATIVE_NIGHTLY: ${{ inputs.native_nightly }}
           PLATFORMS: ${{ inputs.platforms }}
-          PUBLISH_NEXT: ${{ inputs.publish_next }}
           STABLE_DESKTOP: ${{ inputs.desktop }}
           MAC_COMMON: ${{ inputs.stable_mac_common }}
           REF: ${{ github.ref }}
@@ -157,19 +151,18 @@ jobs:
             echo '::error::Only native desktop releases are supported.'
             exit 1
           fi
-          if [[ "${NATIVE_NIGHTLY:-false}" == true && ( "${PUBLISH_NEXT:-false}" == true || ! "$PLATFORMS" =~ ^(mac|all)$ ) ]]; then
-            echo '::error::Select one native product and either mac or all platforms.'
-            exit 1
-          fi
-          if [[ "${PUBLISH_NEXT:-false}" == true || "${NATIVE_NIGHTLY:-false}" == true ]]; then
+          if [[ "${NATIVE_NIGHTLY:-false}" == true ]]; then
+            if [[ ! "$PLATFORMS" =~ ^(mac|all)$ ]]; then
+              echo '::error::Select either mac or all platforms.'
+              exit 1
+            fi
             if [[ "$EVB_RELEASE_CHANNEL" != nightly || "$DRY_RUN" != false ||
                   -z "$INPUT_VERSION" || -z "$INPUT_CANDIDATE_SHA" ]]; then
               echo '::error::Native packages require an explicit live Nightly candidate without a rehearsal.'
               exit 1
             fi
-            desktop=native
           elif [[ "$EVB_RELEASE_CHANNEL" == nightly ]]; then
-            echo '::error::Nightly builds require publish_next or native_nightly.'
+            echo '::error::Nightly builds require native_nightly.'
             exit 1
           fi
           if [[ "$EVB_RELEASE_CHANNEL" == stable && "$DRY_RUN" == true ]]; then
@@ -210,20 +203,11 @@ jobs:
             TAG="v0.0.0-drill.${RUN_ID}"
             TARGET_SHA="${INPUT_CANDIDATE_SHA:-$GITHUB_SHA}"
             [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ && -z "$INPUT_TAG" ]]
-            if [[ "$EVB_RELEASE_CHANNEL" == nightly ]]; then
-              TAG="v0.0.0-nightly.drill.${RUN_ID}"
-              node --input-type=module -e 'import {requireGreenPush} from "./scripts/release/nightly-releases.mjs"; import {run} from "./scripts/release/cut-release.mjs"; requireGreenPush(process.argv[1], run);' "$TARGET_SHA"
-            fi
             drill=true
           elif [[ "$desktop" == native && "$EVB_RELEASE_CHANNEL" == nightly ]]; then
             TARGET_SHA="$INPUT_CANDIDATE_SHA"
-            if [[ "${NATIVE_NIGHTLY:-false}" == true ]]; then
-              TAG="native-v${INPUT_VERSION}"
-              node scripts/release/cut-next.mjs --native-nightly --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"
-            else
-              TAG="next-v${INPUT_VERSION}"
-              node scripts/release/cut-next.mjs --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"
-            fi
+            TAG="native-v${INPUT_VERSION}"
+            node scripts/release/cut-next.mjs --native-nightly --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"
           elif [ -n "$INPUT_CANDIDATE_SHA" ] || [ -n "$INPUT_VERSION" ]; then
             if [ "${GITHUB_REF:-}" != 'refs/heads/main' ]; then
               echo "::error::Candidate releases must be dispatched from refs/heads/main (saw ${GITHUB_REF:-unset})."
@@ -472,7 +456,7 @@ jobs:
           if-no-files-found: error
 
   package_native:
-    name: ${{ inputs.native_nightly && 'EVB Viewer Nightly' || inputs.channel == 'nightly' && 'EVB Viewer Next' || 'Native' }} package (${{ matrix.os }}, ${{ matrix.arch }})
+    name: ${{ inputs.native_nightly && 'EVB Viewer Nightly' || 'Native' }} package (${{ matrix.os }}, ${{ matrix.arch }})
     needs: [gate]
     if: >-
       ${{ !cancelled() && needs.gate.result == 'success' &&
@@ -481,7 +465,7 @@ jobs:
           inputs.promote_run == '' && inputs.stable_mac_common == '' &&
           ((needs.gate.outputs.channel == 'stable' && needs.gate.outputs.desktop == 'native') ||
            (needs.gate.outputs.channel == 'nightly' && github.sha == needs.gate.outputs.target_sha &&
-            needs.gate.outputs.desktop == 'native' && (inputs.publish_next || inputs.native_nightly && inputs.platforms == 'all') && !inputs.dry_run && needs.gate.outputs.drill == 'false')) }}
+            needs.gate.outputs.desktop == 'native' && inputs.native_nightly && inputs.platforms == 'all' && !inputs.dry_run && needs.gate.outputs.drill == 'false')) }}
     runs-on: ${{ matrix.os }}
     environment: ${{ needs.gate.outputs.channel == 'nightly' && 'nightly' || 'release' }}
     timeout-minutes: 240
@@ -505,7 +489,7 @@ jobs:
     env: &native_env
       JOB_PREFIX: ''
       EVB_RELEASE_DRY_RUN: ${{ needs.gate.outputs.drill }}
-      EVB_RELEASE_IDENTITY: ${{ needs.gate.outputs.channel == 'stable' && 'stable' || inputs.native_nightly && 'native-nightly' || 'nightly' }}
+      EVB_RELEASE_IDENTITY: ${{ needs.gate.outputs.channel == 'stable' && 'stable' || 'native-nightly' }}
       EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
       EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
@@ -587,7 +571,7 @@ jobs:
           if [ "$EVB_RELEASE_TARGET_ARCH" = arm64 ]; then
             find node_modules -path '*/app-builder-bin/linux/arm64/app-builder' -type f -exec chmod +x {} +
           fi
-      - name: Install Next rehearsal prerequisites
+      - name: Install desktop rehearsal prerequisites
         run: |
           if [ "$RUNNER_OS" = Windows ] && [ "$EVB_NATIVE_TARGET_ARCH" = arm64 ]; then
             rustup target add aarch64-pc-windows-msvc
@@ -629,7 +613,7 @@ jobs:
         if: ${{ needs.gate.outputs.desktop == 'native' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: ${{ inputs.native_nightly && 'native' || needs.gate.outputs.channel == 'nightly' && 'next' || 'stable' }}-${{ matrix.platform }}-${{ matrix.arch }}-${{ env.JOB_PREFIX }}${{ github.run_attempt }}
+          name: ${{ inputs.native_nightly && 'native' || 'stable' }}-${{ matrix.platform }}-${{ matrix.arch }}-${{ env.JOB_PREFIX }}${{ github.run_attempt }}
           path: native-nightly-assets/
           if-no-files-found: error
           compression-level: 0
@@ -809,11 +793,11 @@ jobs:
             node desktop/scripts/mac-release-parts.mjs signed "$RUNNER_TEMP/$source"/*.app/Contents/MacOS
           done
 
-  reserve_next_tag:
-    name: Reserve EVB Viewer ${{ inputs.native_nightly && 'Nightly' || 'Next' }} tag
+  reserve_nightly_tag:
+    name: Reserve EVB Viewer Nightly tag
     needs: [gate]
     if: >-
-      ${{ success() && (inputs.publish_next || inputs.native_nightly) && !inputs.dry_run &&
+      ${{ success() && inputs.native_nightly && !inputs.dry_run &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
           github.ref_protected && github.sha == needs.gate.outputs.target_sha &&
           needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly' &&
@@ -831,19 +815,18 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
           TAG: ${{ needs.gate.outputs.tag }}
-          PRODUCT: ${{ inputs.native_nightly && 'native' || 'next' }}
           EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
         run: |
           set -euo pipefail
           [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$TAG" == "${PRODUCT}-v${EVB_RELEASE_VERSION}" ]]
-          [[ "$TAG" =~ ^(native|next)-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-nightly\.[0-9]{8}\.[1-9][0-9]*$ ]]
+          [[ "$TAG" == "native-v${EVB_RELEASE_VERSION}" ]]
+          [[ "$TAG" =~ ^native-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-nightly\.[0-9]{8}\.[1-9][0-9]*$ ]]
           main_head="$(gh api "repos/${GH_REPO}/git/ref/heads/main" --jq .object.sha)"
           if [ "$main_head" != "$TARGET_SHA" ]; then
             echo "::error::main moved from ${TARGET_SHA} to ${main_head} before ${TAG} could be reserved."
             exit 1
           fi
-          # Neither native tag prefix matches release.yml's v* push trigger, and tags created
+          # The native-v prefix does not match release.yml's v* push trigger, and tags created
           # by the workflow token do not trigger workflows anyway. Reserving the
           # tag while origin/main == TARGET_SHA avoids GitHub's 403 restriction on
           # creating refs at commits whose .github/workflows/ differs from main tip.
@@ -856,15 +839,15 @@ jobs:
             exit 1
           fi
 
-  draft_next:
-    name: Verify and draft EVB Viewer ${{ inputs.native_nightly && 'Nightly' || 'Next' }}
-    needs: [gate, reserve_next_tag, package_native, package_mac]
+  draft_nightly:
+    name: Verify and draft EVB Viewer Nightly
+    needs: [gate, reserve_nightly_tag, package_native, package_mac]
     if: >-
-      ${{ !cancelled() && (inputs.publish_next || inputs.native_nightly) && !inputs.dry_run &&
+      ${{ !cancelled() && inputs.native_nightly && !inputs.dry_run &&
           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
           github.ref_protected && github.sha == needs.gate.outputs.target_sha &&
           needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly' &&
-          needs.gate.outputs.drill == 'false' && needs.reserve_next_tag.result == 'success' &&
+          needs.gate.outputs.drill == 'false' && needs.reserve_nightly_tag.result == 'success' &&
           needs.package_mac.result == 'success' &&
           needs.package_native.result == (inputs.native_nightly && inputs.platforms == 'mac' && 'skipped' || 'success') }}
     runs-on: ubuntu-latest
@@ -908,7 +891,7 @@ jobs:
         with:
           artifact-ids: ${{ steps.select.outputs.ids }}
           # download-artifact v8 unpacks one ID directly into path, without an artifact directory.
-          path: ${{ runner.temp }}/next-release/legs${{ inputs.native_nightly && inputs.platforms == 'mac' && '/native-mac-arm64-single' || '' }}
+          path: ${{ runner.temp }}/native-release/legs${{ inputs.native_nightly && inputs.platforms == 'mac' && '/native-mac-arm64-single' || '' }}
           merge-multiple: false
           digest-mismatch: error
       - name: Verify the selected bindings and draft the installers
@@ -916,15 +899,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           EVB_RELEASE_VERSION: ${{ needs.gate.outputs.version }}
-          EVB_NATIVE_NIGHTLY: ${{ inputs.native_nightly }}
-          EVB_NATIVE_PLATFORMS: ${{ inputs.native_nightly && inputs.platforms || 'all' }}
+          EVB_NATIVE_PLATFORMS: ${{ inputs.platforms }}
         run: node scripts/release/publish-next.mjs
       - name: Upload draft manifest
         id: upload_manifest
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: ${{ inputs.native_nightly && 'native' || 'next' }}-release-${{ needs.gate.outputs.version }}
-          path: ${{ runner.temp }}/next-release/${{ inputs.native_nightly && 'native' || 'next' }}-release-${{ needs.gate.outputs.version }}.json
+          name: native-release-${{ needs.gate.outputs.version }}
+          path: ${{ runner.temp }}/native-release/native-release-${{ needs.gate.outputs.version }}.json
           retention-days: 30
           if-no-files-found: error
 
@@ -1004,7 +986,7 @@ jobs:
     env: &low_env
       JOB_PREFIX: low_
       EVB_RELEASE_DRY_RUN: ${{ needs.gate.outputs.drill }}
-      EVB_RELEASE_IDENTITY: ${{ needs.gate.outputs.channel == 'stable' && 'stable' || inputs.native_nightly && 'native-nightly' || 'nightly' }}
+      EVB_RELEASE_IDENTITY: ${{ needs.gate.outputs.channel == 'stable' && 'stable' || 'native-nightly' }}
       EVB_RELEASE_DESKTOP: ${{ needs.gate.outputs.desktop }}
       EVB_RELEASE_VERSION: '0.1.999'
       EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}

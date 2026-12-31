@@ -96,7 +96,6 @@
     "@sentry/core": "10.75.2",
     "@valibot/to-json-schema": "1.8.0",
     "@vueuse/core": "^15.0.0",
-    "electron-updater": "^6.8.9",
     "es-toolkit": "^1.53.1",
     "evb-pdf-rs": "https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.5/evb-pdf-rs-0.1.5.tgz",
     "h3": "1.15.11",

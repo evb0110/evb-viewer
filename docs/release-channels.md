@@ -80,15 +80,16 @@ a release that users can already download.
 ## Desktop app of a stable release
 
 `release.yml` publishes the native app: nine desktop files, update files,
-Android files and Store inputs. The Store edition stays on Electron and is built
-from an old tag.
+Android files and the shared web build. Dispatch `store-appx.yml` on main with
+a published Stable tag to package the native Store edition for x64 and arm64.
+A branch dispatch builds and checks both AppX files without uploading or installing them.
 
 - Rehearse without publishing: dispatch `release.yml` on protected `main` with
   `dry_run=true`, the `version` to package and optionally an
   older green `candidate_sha`. It signs five packages, checks all nine files and
   keeps them for seven days as `native-release-<version>-<attempt>`. It creates
   no draft or tag and writes nothing to the mirror.
-- Release: `pnpm release -- --native` takes the next patch, `minor` the next minor.
+- Release: `pnpm release` takes the next patch, `minor` the next minor.
 - When the web apps or the extension fail after the desktop release, never run
   `pnpm release -- minor` again: it would make a new minor. The failure prints
   the command for what is left, such as
@@ -159,8 +160,8 @@ Linux uses the installed DEB and a real polkit prompt on a disposable display.
      --version "$candidate_version" --receipt "evidence/$system.json"
    ```
 
-   The installed 0.1.999 reader checks the public feed, defers the offer,
-   checks again, downloads, installs and restarts. A second session is
+   The 0.1.999 build runs candidate code. It checks the public feed, downloads
+   the update automatically and restarts when clicked. A second session is
    interrupted with unsaved edits and the exact candidate installer replaces
    the public build. This tests recovery into a draft that the public feed
    cannot offer yet. On Mac the same checks cover the Nightly choice, plus a
@@ -175,7 +176,7 @@ Linux uses the installed DEB and a real polkit prompt on a disposable display.
    only `current user` and explicitly exclude `all users, with elevation`.
 3. **After publication**, replace `--outgoing "$paired_0_1_999"` with `--live`,
    omit the Nightly arguments and use a fresh runner and receipt. Pass the
-   previous Stable as `--public` and the published build as `--incoming`, with
+   previous Stable (0.2.5 or newer) as `--public` and the published build as `--incoming`, with
    its marker alongside it. This proves the actual public offer,
    download and restart from the previous Stable to the newly published one.
 
@@ -293,9 +294,8 @@ A Mac-only build (`platforms=mac`) publishes on evidence from its exact commit:
   `Desktop Native Tests (macOS, part-N)` jobs are green.
 - `Start, open and save in the signed Nightly` is green in `release.yml`. If it
   fails by chance, rerun it with `gh run rerun <run-id> --failed`.
-- No save or recovery test has failed on any system and no save lane is red. A
-  desktop or Rust lane also blocks when its tests crashed or its log counts more
-  failures than it names.
+- Neither Native PDF Save Integration nor Windows Atomic PDF Replacement is red.
+  The release tool reads job conclusions and does not inspect test logs.
 
 Every other red or skipped lane goes into the release notes under "Failed on
 this commit" or "Not run on this commit".
@@ -307,71 +307,18 @@ that build's 30-day `native-release-<version>` artifact and respects
 `NUXT_RELEASE_WITHDRAWN_TAGS`.
 
 Tags use `native-v<next-patch>-nightly.YYYYMMDD.N`. Slots 1 through 99 reset
-each UTC day, independently of Electron and Next. GitHub marks the release as
+each UTC day. GitHub marks the release as
 a prerelease and leaves Latest unchanged. No mirror, Android, Store or web
 publication runs.
 
-## Standalone EVB Viewer Next
+## Installed EVB Viewer Next apps
 
-Next installs alongside the Electron app. It has its own profile and accepts
-only Next updates. Keep Stable, Electron Nightly, Android, mirrors and Store
-separate. Stable and Nightly use separate concurrency groups in `release.yml`,
-so they can run in parallel while two runs of the same kind still exclude each
-other.
+The final release is `next-v0.1.638-nightly.20261225.5`. Keep the tags and files
+available for installed apps. `/api/releases/next` reads that release by tag.
+Withdrawing it through `NUXT_RELEASE_WITHDRAWN_TAGS` pauses offers. The move to
+Stable is described above. New builds use Native Nightly.
 
-For a live Next release, use `next-v<next-patch>-nightly.YYYYMMDD.N` (sequence
-starts at 1 each UTC day; failed attempts, abandoned drafts, withdrawn releases
-and tags reserve their slots independently of Electron). Use an up-to-date
-`origin/main` checkout and run the four steps in order:
-
-1. **Merge to `main`.** Optional read-only check:
-   `node scripts/release/cut-next.mjs --plan`.
-2. **Build the draft and run the breakpoint in parallel:**
-   `node scripts/release/cut-next.mjs --build [--sha <sha>]`.
-   This checks the shared release lock, waits for the exact `origin/main`
-   head's `ci.yml` `gates_ok` push verdict, confirms `origin/main` did not move,
-   starts `platform-breakpoint.yml` if no green or running breakpoint exists on
-   that SHA (without waiting for it), warns about open `.github/` auto-merge
-   PRs, and dispatches `release.yml` (`channel=nightly`, `publish_next=true`,
-   `candidate_sha`, `version`).
-    - **Full freeze (Phase 1):** Keep `main` fixed until `Validate release target
-and credentials` and `Reserve EVB Viewer Next tag` succeed (`APP MERGES OK`);
-      app/code merges may then resume.
-    - **`.github/` freeze (Phase 2):** Keep `.github/` unchanged until `Verify
-and draft EVB Viewer Next` (`draft_next`) finishes (`FREEZE OVER`),
-      reinforced on PRs by `Publication Policy`
-      (`scripts/release/live-release-freeze.mjs`, also exposed as
-      `cut-next.mjs --assert-no-live-release-in-flight`). `draft_next` verifies
-      all five signed legs, uploads the nine assets to a draft prerelease, checks
-      all nine GitHub digests and the tag commit, and uploads the 30-day
-      `next-release-<version>` JSON manifest artifact. Because the tag and draft
-      already exist and publication uses a local `gh` login rather than a
-      workflow token, `.github/` freezes end as soon as the draft is ready.
-3. **Hands-on check on the draft's files.** Test the exact signed installers
-   from the draft release while `platform-breakpoint.yml` finishes. If a build
-   is rejected, leave the draft unpublished (it only uses up its number) and
-   build a fresh version.
-   If only the breakpoint failed, rerun it with `gh run rerun <run-id> --failed`
-   and publish once it is green; the draft stays valid. If the build run itself
-   failed after it created the draft, do not rerun it: build a new version.
-4. **Publish by one local switch:**
-   `node scripts/release/cut-next.mjs --publish <version>` (uses your local `gh`
-   login, no workflow run). It refuses unless the `release.yml`
-   `workflow_dispatch` build on `main` succeeded at the tag SHA, push CI and
-   `breakpoint_ok` are green on that SHA, the tag points at that SHA, exactly
-   one draft prerelease exists for the tag whose nine assets match the build
-   manifest (name, size, digest) and `nativeInstallerNames`, the version is not
-   withdrawn and is higher than every already published Next version, and no
-   live release run is active. It then flips `draft=false`, `prerelease=true`,
-   `make_latest=false` and re-verifies with the shared verifier. Repeating
-   `--publish` on an already published version makes no changes.
-
-Check `/api/releases/next`, GitHub Latest and the Electron feeds after
-publication. To withdraw a public release, add its full `next-v` tag to
-`NUXT_RELEASE_WITHDRAWN_TAGS` on the landing service and publish a higher
-known-good Next build.
-
-### EVB Viewer Next CI lanes, breakpoints, and Windows artifacts
+## Desktop CI lanes, breakpoints, and Windows artifacts
 
 The declarative lane table in `scripts/ci/lanes.ts` (`CI_POLICY_MODE`,
 currently `'desktop-focus'`) is the single source of truth for merge, `main`,
@@ -396,9 +343,7 @@ again, in one line.
   the engine's file writing, the updater, or packaging (read on the next push,
   reopen or ready-for-review). For one complete run without a label:
   `gh workflow run ci.yml --ref <branch>`.
-- **Release CI:** Nightly and Next require a green `ci.yml` push on `main` (and
-  platform breakpoint: macOS-only for Mac Nightly, full for `--platforms all`
-  and Next). Stable requires a full `workflow_dispatch` or `schedule` `ci.yml`
+- **Release CI:** Nightly uses the push and platform checks described above. Stable requires a full `workflow_dispatch` or `schedule` `ci.yml`
   run on the exact candidate SHA (`requireFullCiForDesktopFocus`) with green
   `gates_ok` across every system; pull request and reduced `push` runs never
   qualify for Stable. Both gates verify `.github/`, the CI classifier, lane
@@ -409,7 +354,7 @@ again, in one line.
   allowlist), and unsigned `package.mjs --check-only` dry-runs across Linux,
   macOS, and Windows. Triggered daily on `main` (skipped only when `main` HEAD
   already passed a full breakpoint), started in parallel with builds by
-  `cut-next.mjs --build` (`-f platform=mac` for Mac-only Nightlies, without the
+  `cut-next.mjs --native-nightly --build` (`-f platform=mac` for Mac-only Nightlies, without the
   macOS dry-run and `desktop/tests/`; full for all-platform cuts), and via
   `workflow_dispatch`. A red scheduled run syncs a public
   `ci-breakpoint-failure` GitHub issue and auto-closes it on the next green run.
@@ -420,7 +365,7 @@ again, in one line.
 - **Daily full runs and Stable/Android release safety:** macOS, Windows,
   Windows engine, browser, and Android lanes run in full daily on
   `main` (`ci.yml` `schedule`, syncing `ci-daily-failure`) and are enforced in
-  full before any Stable, Electron Nightly, or Android release
+  full before any Stable or Android release
   (`requireFullCiForDesktopFocus`). `release.yml`, `ci-nightly.yml`,
   `store-appx.yml`, and `offload.yml` stay on `windows-2022` with full thin-LTO
   `-O3` (`CGU=1`) release builds.
@@ -437,7 +382,7 @@ again, in one line.
 The native app installs its own deb after an administrator password (D18 in
 `docs/gpui-migration.md`). It needs no update file, signing key or repository:
 the release entry on GitHub must hold the asset
-`EVB-Viewer-<version>-<amd64|arm64>.deb` (`EVB-Viewer-Next-` for Next) with its
+`EVB-Viewer-<version>-<amd64|arm64>.deb` with its
 size and SHA-256 digest, as every release already does. The Debian version must
 be the release version with `~` for the first `-`.
 

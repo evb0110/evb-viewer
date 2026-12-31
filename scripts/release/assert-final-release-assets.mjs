@@ -4,17 +4,8 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { assertPublishUpdaterMetadataPolicy } from './policy.mjs';
 import { androidAssetNames, assertAndroidReleaseAssets } from './androidReleaseArtifacts.mjs';
-import {
-    assertDesktopAssetSize,
-    builtDesktopApp,
-    macOnlyFiles,
-    macOnlyMarker,
-    nativeMarker,
-    nativeMarkerFile,
-    optionalDesktopFiles,
-    readDesktopFeed,
-    requiredDesktopFiles,
-} from './desktopReleaseFiles.mjs';
+import { assertDesktopAssetSize, macOnlyMarker, nativeMarker, nativeMarkerFile, readDesktopFeed } from './desktopReleaseFiles.mjs';
+import { requiredDesktopFiles } from './nativeArtifacts.ts';
 import { MAC_ONLY_MARKER } from './releaseTag.mjs';
 import { hashFile } from './release-hash.mjs';
 
@@ -22,24 +13,19 @@ const artifactsDir = path.resolve(process.argv[2] ?? 'artifacts');
 const version = process.argv[3] ?? JSON.parse(readFileSync('package.json', 'utf8')).version;
 const files = readdirSync(artifactsDir);
 const signedMac = process.argv[4] !== 'false';
-const app = builtDesktopApp(version, files);
-const ordered = process.env.EVB_RELEASE_DESKTOP;
-if (ordered && ordered !== app) {
-    throw new Error(`This release was ordered with the ${ordered} desktop app, but its files are those of the ${app} app`);
-}
 const common = process.env.EVB_STABLE_MAC_COMMON;
 if (common) {
     const expected = macOnlyMarker(version, process.env.EVB_RELEASE_TARGET_SHA ?? '', common);
     if (
         !signedMac ||
-        ordered !== 'native' ||
+        process.env.EVB_RELEASE_DESKTOP !== 'native' ||
         process.env.EVB_RELEASE_CHANNEL !== 'stable' ||
         readFileSync(path.join(artifactsDir, MAC_ONLY_MARKER), 'utf8') !== expected
     ) {
         throw new Error('Wrong Mac-only release binding');
     }
 }
-const required = common ? macOnlyFiles(version) : requiredDesktopFiles(version, app, signedMac);
+const required = requiredDesktopFiles(version, common ? 'mac' : 'all', signedMac);
 for (const name of required) {
     if (!files.includes(name)) {
         throw new Error(`Missing final release asset: ${name}`);
@@ -49,7 +35,6 @@ for (const name of required) {
 const androidTag = `v${version}`;
 const allowed = new Set([
     ...required,
-    ...optionalDesktopFiles(version, app),
     ...(common ? [] : Object.values(androidAssetNames(androidTag))),
     'release-shared-build.tar',
     'SHA256SUMS',
@@ -58,20 +43,17 @@ const unexpected = files.filter((name) => !allowed.has(name));
 if (unexpected.length) {
     throw new Error(`Unexpected final release asset: ${unexpected.join(', ')}`);
 }
-if (app === 'native') {
-    const marker = readFileSync(path.join(artifactsDir, nativeMarkerFile), 'utf8');
-    const commit = process.env.EVB_RELEASE_TARGET_SHA || JSON.parse(marker).commit;
-    if (!/^[0-9a-f]{40}$/u.test(commit) || marker !== nativeMarker(version, commit)) {
-        throw new Error(`${nativeMarkerFile} is not the one of ${version} from commit ${commit}`);
-    }
+const marker = readFileSync(path.join(artifactsDir, nativeMarkerFile), 'utf8');
+const commit = process.env.EVB_RELEASE_TARGET_SHA || JSON.parse(marker).commit;
+if (!/^[0-9a-f]{40}$/u.test(commit) || marker !== nativeMarker(version, commit)) {
+    throw new Error(`${nativeMarkerFile} is not the one of ${version} from commit ${commit}`);
 }
 assertPublishUpdaterMetadataPolicy(files, { EVB_RELEASE_HAS_MAC_SIGNING: String(signedMac) });
 for (const feed of required.filter((name) => name.endsWith('.yml'))) {
-    for (const entry of readDesktopFeed(feed, readFileSync(path.join(artifactsDir, feed), 'utf8'), version, app)) {
-        const file = path.join(artifactsDir, entry.url);
-        if (entry.size !== statSync(file).size || entry.sha512 !== (await hashFile(file, 'sha512', 'base64'))) {
-            throw new Error(`${feed} does not have the sha512 and size of ${entry.url}`);
-        }
+    const entry = readDesktopFeed(feed, readFileSync(path.join(artifactsDir, feed), 'utf8'), version);
+    const file = path.join(artifactsDir, entry.url);
+    if (entry.size !== statSync(file).size || entry.sha512 !== (await hashFile(file, 'sha512', 'base64'))) {
+        throw new Error(`${feed} does not have the sha512 and size of ${entry.url}`);
     }
 }
 const actualAndroid = files.filter((file) => /^EVB-Viewer-.+-android-/u.test(file));

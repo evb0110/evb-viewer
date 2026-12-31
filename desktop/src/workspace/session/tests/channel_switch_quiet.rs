@@ -147,7 +147,7 @@ fn clicking_the_version_checks_in_place(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn automatic_offer_waits_for_a_page_and_remembers_the_day(cx: &mut gpui::TestAppContext) {
+fn automatic_offer_waits_for_a_page_and_remembers_the_version(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (h, mut v) = reader_win(dir.path(), false, StateSummary::Idle, cx);
     v.update(|window, cx| {
@@ -207,16 +207,18 @@ fn automatic_offer_waits_for_a_page_and_remembers_the_day(cx: &mut gpui::TestApp
     v.run_until_parked();
     assert!(bounds(&mut v).is_none());
     assert!(v.read(|cx| Command::Install.enabled(cx)));
-    event(Event::Available, available("0.2.8"), &v);
-    event(Event::Ready, ready("0.2.8"), &v);
+    event(Event::Ready, ready("0.2.7"), &v);
     assert!(bounds(&mut v).is_none());
     v.cx.update(|cx| {
         cx.set_global(Settings::load(Some(dir.path())));
         test_support::install_mock(StateSummary::Idle, cx);
         update::page_ready(cx);
     });
-    event(Event::Ready, ready("0.2.9"), &v);
+    event(Event::Ready, ready("0.2.7"), &v);
     assert!(bounds(&mut v).is_none());
+    event(Event::Available, available("0.2.8"), &v);
+    event(Event::Ready, ready("0.2.8"), &v);
+    assert_eq!(bounds(&mut v), Some(card));
 }
 
 #[gpui::test]

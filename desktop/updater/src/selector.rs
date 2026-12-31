@@ -826,7 +826,9 @@ impl Updater {
                     "GitHub has no published release {tag}"
                 )));
             }
-            // 403 and 429 are rate limits; nothing is trusted, try later.
+            403 | 429 if let Some(reset) = fetched.retry_at => {
+                return Err(Refusal::RateLimited(reset));
+            }
             status => {
                 return Err(Refusal::Unavailable(format!(
                     "{url} answered HTTP {status}"

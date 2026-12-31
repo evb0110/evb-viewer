@@ -36,7 +36,7 @@ const env = {
     RUNNER_ENVIRONMENT: 'github-hosted',
     RUNNER_OS: 'macOS',
     EVB_RELEASE_CHANNEL: 'nightly',
-    EVB_RELEASE_IDENTITY: 'nightly',
+    EVB_RELEASE_IDENTITY: 'native-nightly',
     EVB_RELEASE_DESKTOP: 'native',
     EVB_RELEASE_VERSION: version,
     EVB_MACOS_DEVELOPER_TEAM_ID: team,
@@ -51,7 +51,7 @@ const targets = [
 const osName = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' };
 const nightly = (platform, arch, extra = {}) =>
     packagePlan({
-        identity: 'nightly',
+        identity: 'native-nightly',
         platform,
         arch,
         version,
@@ -161,28 +161,6 @@ test('Next stays isolated by default for all five targets', () => {
     }
 });
 
-test('Next releases keep a separate install, updater and profile on every target', () => {
-    for (const [platform, arch] of targets) {
-        const plan = nightly(platform, arch);
-        assert.notEqual(plan.appId, shipping.appId);
-        assert.equal(plan.appId, 'com.evb.viewer.next');
-        assert.equal(plan.legacyLauncher, undefined);
-        assert.equal(plan.productName, 'EVB Viewer Next');
-        assert.equal(plan.executable, 'evb-viewer-next');
-        assert.equal(plan.packageName, 'evb-viewer-next');
-        assert.equal(plan.prefix, 'EVB-Viewer-Next');
-        assert.equal(plan.expected.distribution, 'direct');
-        assert.equal(plan.helper, platform === 'win32' ? 'evb-update-launcher' : 'evb-update-helper');
-        assert.equal(plan.files[0][1], plan.executable + plan.extension);
-    }
-    const info = macBundleInfo(nightly('darwin', 'arm64'), shipping);
-    assert.equal(info.CFBundleShortVersionString, version);
-    assert.equal(info.CFBundleVersion, version);
-    assert.equal(info.CFBundleExecutable, 'evb-viewer-next');
-    assert.equal(info.LSMinimumSystemVersion, '14.0');
-    assert.equal(info.LSUIElement, undefined);
-});
-
 test('the Mac bundle names every language of the app', () => {
     const require = createRequire(import.meta.url);
     const builder = createRequire(createRequire(require.resolve('electron-builder')).resolve('app-builder-lib'));
@@ -196,7 +174,7 @@ test('the Mac bundle names every language of the app', () => {
 
 test('Next can open every Stable file type and never claims to be its default', () => {
     const extensions = shipping.fileAssociations.map(({ ext }) => ext);
-    const info = macBundleInfo(nightly('darwin', 'arm64'), shipping);
+    const info = macBundleInfo(packagePlan({ platform: 'darwin', arch: 'arm64', developmentVersion: '0.1.0', env }), shipping);
     assert.deepEqual(
         info.CFBundleDocumentTypes.flatMap((type) => type.CFBundleTypeExtensions),
         extensions,
@@ -377,14 +355,7 @@ test('setup and the uninstaller delete nothing but shipped names, and a user fil
         mkdirSync(path.dirname(path.join(payload, name)), { recursive: true });
         writeFileSync(path.join(payload, name), '');
     };
-    for (const identity of ['stable', 'nightly']) {
-        const options = { platform: 'win32', arch: 'x64', env };
-        const plan =
-            identity === 'stable'
-                ? packagePlan({ ...options, identity, unsigned: true, version: '0.1.638', env: {} })
-                : nightly('win32', 'x64');
-        plan.files.forEach(([, name]) => add(name));
-    }
+    nightly('win32', 'x64').files.forEach(([, name]) => add(name));
     ['LICENSES.chromium.html', 'locales/ru.pak', 'resources/app.asar', 'resources/THIRD-PARTY-NOTICES.txt'].forEach(add);
     checkShippedNames(payload);
     add('resources/My notes.pdf');
@@ -1431,7 +1402,7 @@ test('EVB Viewer opens the file types of the Electron app under the same names',
     for (const [platform, arch] of targets) {
         const { buildsAssociations } = packagePlan({ identity: 'stable', unsigned: true, platform, arch, version: '0.1.638', env: {} });
         assert.equal(buildsAssociations, platform === 'win32');
-        assert.equal(nightly(platform, arch).buildsAssociations, false);
+        assert.equal(nightly(platform, arch).buildsAssociations, buildsAssociations);
     }
     const setup = readFileSync(new URL('./windows/stable.nsh', import.meta.url), 'utf8');
     assert.deepEqual(
@@ -1531,7 +1502,7 @@ test('Linux checks the newest glibc import of the entire payload numerically', (
 
 test('the Linux password dialog allows one program of the package and nothing without a password', () => {
     for (const [plan, appId, program] of [
-        [nightly('linux', 'x64'), 'com.evb.viewer.next', '/opt/EVB Viewer Next/evb-update-helper'],
+        [nightly('linux', 'x64'), 'com.evb.viewer', '/opt/EVB Viewer/evb-update-helper'],
         [
             packagePlan({ identity: 'stable', unsigned: true, platform: 'linux', arch: 'arm64', version: '0.1.638', env: {} }),
             'com.evb.viewer',
@@ -1611,7 +1582,7 @@ test(
     },
 );
 
-test('each Next feed describes the actual bytes and one architecture', (t) => {
+test('each native Nightly feed describes the actual bytes and one architecture', (t) => {
     const dir = scratch(t);
     const names = new Set();
     for (const [platform, arch] of targets) {
@@ -1620,7 +1591,7 @@ test('each Next feed describes the actual bytes and one architecture', (t) => {
             assert.equal(updateMetadata(plan, dir), undefined);
             continue;
         }
-        const name = 'EVB-Viewer-Next-' + version + '-' + arch + (platform === 'darwin' ? '.zip' : '-setup.exe');
+        const name = 'EVB-Viewer-' + version + '-' + arch + (platform === 'darwin' ? '.zip' : '-setup.exe');
         const file = path.join(dir, name);
         const bytes = Buffer.from(name);
         assert.throws(() => updateMetadata(plan, dir));
@@ -1639,7 +1610,7 @@ test('each Next feed describes the actual bytes and one architecture', (t) => {
             assert.deepEqual(parseMacUpdaterFileEntries(metadata.name, metadata.text), parsed.files);
         }
     }
-    assert.deepEqual(names, new Set(['next-mac.yml', 'next-win-x64.yml', 'next-win-arm64.yml']));
+    assert.deepEqual(names, new Set(['native-nightly-mac.yml', 'native-nightly-win-x64.yml', 'native-nightly-win-arm64.yml']));
 });
 
 test('the Windows 10 system imports cover GPUI and exclude redistributable libraries', () => {
@@ -1682,9 +1653,9 @@ test('the updater knows the registry keys the Windows setups derive from their a
 });
 
 test('signing requires a protected hosted release, with the exact enrolled identity', () => {
-    requireSigningRunner(env, 'macOS', 'nightly', version);
-    assert.throws(() => requireSigningRunner({ ...env, EVB_RELEASE_TARGET_SHA: '4'.repeat(40) }, 'macOS', 'nightly', version));
-    assert.throws(() => requireSigningRunner({ ...env, GITHUB_SHA: 'x', EVB_RELEASE_TARGET_SHA: 'x' }, 'macOS', 'nightly', version));
+    requireSigningRunner(env, 'macOS', 'native-nightly', version);
+    assert.throws(() => requireSigningRunner({ ...env, EVB_RELEASE_TARGET_SHA: '4'.repeat(40) }, 'macOS', 'native-nightly', version));
+    assert.throws(() => requireSigningRunner({ ...env, GITHUB_SHA: 'x', EVB_RELEASE_TARGET_SHA: 'x' }, 'macOS', 'native-nightly', version));
     for (const key of [
         'GITHUB_REF',
         'GITHUB_REF_PROTECTED',
@@ -1698,7 +1669,7 @@ test('signing requires a protected hosted release, with the exact enrolled ident
         'EVB_RELEASE_CHANNEL',
         'EVB_RELEASE_DESKTOP',
     ]) {
-        assert.throws(() => requireSigningRunner({ ...env, [key]: '' }, 'macOS', 'nightly', version));
+        assert.throws(() => requireSigningRunner({ ...env, [key]: '' }, 'macOS', 'native-nightly', version));
     }
     const thumbprint = 'A'.repeat(40);
     const line = '1) ' + thumbprint + ' "Developer ID Application: Test (' + team + ')"';

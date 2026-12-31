@@ -26,13 +26,10 @@ export function resolveOffloadE2EPlan({ suite, filter = '' }) {
             needs_node: 'false',
             needs_strict_build: 'false',
             needs_chromium: 'false',
-            needs_electron: 'false',
             needs_tessdata: 'false',
             apt_group: '',
             extra_apt_packages: '',
             browser_mode: '',
-            electron_project: '',
-            electron_spec: '',
         };
     }
 
@@ -44,13 +41,10 @@ export function resolveOffloadE2EPlan({ suite, filter = '' }) {
             needs_node: 'true',
             needs_strict_build: 'true',
             needs_chromium: 'false',
-            needs_electron: 'false',
             needs_tessdata: 'false',
             apt_group: 'pdf',
             extra_apt_packages: '',
             browser_mode: '',
-            electron_project: '',
-            electron_spec: '',
         };
     }
 
@@ -65,13 +59,10 @@ export function resolveOffloadE2EPlan({ suite, filter = '' }) {
                 needs_node: 'true',
                 needs_strict_build: 'false',
                 needs_chromium: 'true',
-                needs_electron: 'false',
                 needs_tessdata: 'false',
                 apt_group: 'chromium-pdf',
                 extra_apt_packages: '',
                 browser_mode: 'esbuild',
-                electron_project: '',
-                electron_spec: '',
             };
         }
         if (nuxtSpecs.has(trimmedFilter)) {
@@ -79,13 +70,10 @@ export function resolveOffloadE2EPlan({ suite, filter = '' }) {
                 needs_node: 'true',
                 needs_strict_build: 'true',
                 needs_chromium: 'true',
-                needs_electron: 'false',
                 needs_tessdata: 'true',
                 apt_group: 'chromium-djvu-print',
                 extra_apt_packages: '',
                 browser_mode: 'nuxt',
-                electron_project: '',
-                electron_spec: '',
             };
         }
         throw new Error(`Unknown browser-integration spec: ${trimmedFilter}`);

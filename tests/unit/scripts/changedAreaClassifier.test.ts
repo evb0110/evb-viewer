@@ -330,7 +330,7 @@ const lanesTable = (await import(pathToFileURL(lanesTablePath).href)) as {
     selectBreakpointJobs: (mode?: 'desktop-focus' | 'full', platform?: 'all' | 'mac') => string[];
     selectBreakpointLanes: (mode?: 'desktop-focus' | 'full', platform?: 'all' | 'mac') => readonly { id: string }[];
     selectReleaseGateRequirements: (
-        channel: 'stable' | 'android' | 'nightly-next',
+        channel: 'stable' | 'android' | 'nightly',
         mode?: 'desktop-focus' | 'full',
     ) => {
         mode: string;
@@ -781,7 +781,7 @@ describe('changed-area classifier', () => {
         });
     });
 
-    it.each(['scripts/release/cut-release.mjs', 'scripts/release/verify-release-mirror.mjs', 'scripts/run-all-gates.mjs'])(
+    it.each(['scripts/release/cut-release.mjs', 'scripts/release/verify-release-mirror.mjs'])(
         'keeps release orchestration and gate runner script %s on baseline checks only',
         (file) => {
             expect(classifyChangedFiles([file], COMPLETE_PR)).toMatchObject({
@@ -2773,7 +2773,7 @@ describe('changed-area classifier', () => {
             expect(lanesTable.selectBreakpointJobs('desktop-focus', 'mac')).toEqual(['macos_desktop_native', 'macos_desktop_tests']);
             expect(lanesTable.selectReleaseGateRequirements('stable', 'desktop-focus').requireFullCi).toBe(true);
             expect(lanesTable.selectReleaseGateRequirements('stable', 'full').requireFullCi).toBe(false);
-            expect(lanesTable.selectReleaseGateRequirements('nightly-next', 'desktop-focus').requirePlatformBreakpoint).toBe(true);
+            expect(lanesTable.selectReleaseGateRequirements('nightly', 'desktop-focus').requirePlatformBreakpoint).toBe(true);
         });
 
         it('summarizes the lanes that run now and those that run after the merge', () => {

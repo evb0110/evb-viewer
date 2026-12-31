@@ -1433,6 +1433,11 @@ impl WorkspaceWindow {
         (self.model.active_tab(), tabs)
     }
 
+    /// Includes tabs still preparing their first frame before joining the tab strip.
+    pub(crate) fn owned_tabs(&self) -> impl Iterator<Item = (&String, &Entity<Viewer>)> {
+        self.tabs.iter()
+    }
+
     pub(super) fn tab_viewer(&self, tab: &str) -> Option<&Entity<Viewer>> {
         self.tabs.get(tab)
     }
@@ -2198,8 +2203,10 @@ impl WorkspaceWindow {
             .is_some_and(|(tab, viewer)| crate::assistant::panel::is_open(tab, viewer.read(cx), cx))
     }
 
-    fn carry_assistant_open(&self, was_open: bool, tab: &str, cx: &mut App) {
-        crate::assistant::panel::inherit_open(was_open, Some(tab), self.tabs.get(tab), cx);
+    fn open_assistant(&self, tab: &str, cx: &mut App) {
+        self.tabs[tab].update(cx, |v, cx| {
+            crate::assistant::panel::inherit_open(tab, v, cx)
+        });
     }
 
     fn run_guarded(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -2774,7 +2781,7 @@ impl WorkspaceWindow {
     fn has_dialog(&self, window: &Window, cx: &App) -> bool {
         self.tabs
             .values()
-            .any(|viewer| viewer.read(cx).dialog_kind().is_some())
+            .any(|viewer| viewer.read(cx).modal_open(cx))
             || crate::assistant::panel::has_open_guide(
                 window.window_handle().window_id().as_u64(),
                 cx,
@@ -2863,6 +2870,7 @@ impl WorkspaceWindow {
         if let Some(item) = crate::application::update::update_notice(window, cx)
             && session::front(cx).is_some_and(|front| front.window_id() == self.window)
             && !self.has_dialog(window, cx)
+            && field::focused_edit_state(window, cx).is_none()
         {
             items.push(item);
         }
@@ -3840,7 +3848,9 @@ impl WorkspaceWindow {
                     }
                 };
                 let id = workspace.add(seed, false, window, cx);
-                workspace.carry_assistant_open(was_open, &id, cx);
+                if was_open {
+                    workspace.open_assistant(&id, cx);
+                }
                 workspace.activate(&id, window, cx);
             });
         })
@@ -4073,7 +4083,6 @@ impl WorkspaceWindow {
                 if !self.tabs.contains_key(&tab_id) || self.moving(&tab_id) {
                     return;
                 }
-                let was_open = self.assistant_open(cx);
                 let target_pane = if let Some(other) = self.model.other_pane(&pane_id) {
                     self.maximized_pane = None;
                     other
@@ -4083,7 +4092,6 @@ impl WorkspaceWindow {
                     return;
                 };
                 if self.model.move_to(&tab_id, &target_pane, None) {
-                    self.carry_assistant_open(was_open, &tab_id, cx);
                     self.record_activation(&tab_id, cx);
                     self.focus_active(window, cx);
                     self.sync_chrome(window, cx);
@@ -4288,7 +4296,6 @@ impl WorkspaceWindow {
             };
             (target, vec![pane])
         };
-        let was_open = self.assistant_open(cx);
         let target_active = self.model.pane(&target).and_then(|p| p.active.clone());
         let mut surviving_keys = BTreeSet::new();
         for other in &self.model.panes {
@@ -4382,7 +4389,6 @@ impl WorkspaceWindow {
             .filter(|id| self.tabs.contains_key(id))
             .or_else(|| target_active.filter(|id| self.tabs.contains_key(id)));
         if let Some(tab) = next_active {
-            self.carry_assistant_open(was_open, &tab, cx);
             self.activate(&tab, window, cx);
         } else {
             self.focus_active(window, cx);
@@ -4476,7 +4482,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        let was_open = self.assistant_open(cx);
+        let inherit = !linked && self.assistant_open(cx);
         let seed = if linked {
             self.model
                 .pane(target)
@@ -4496,7 +4502,9 @@ impl WorkspaceWindow {
             window,
             cx,
         );
-        self.carry_assistant_open(was_open, &id, cx);
+        if inherit {
+            self.open_assistant(&id, cx);
+        }
         self.activate(&id, window, cx);
         session::log(json!({"event": "split", "linked": linked, "tab": id}), cx);
         Some(pane)
@@ -6628,12 +6636,10 @@ impl WorkspaceWindow {
             self.split_pane(pane, direction, linked, window, cx);
             return;
         }
-        let was_open = self.assistant_open(cx);
         let Some(target) = self.model.split_pane(pane, direction) else {
             return;
         };
         self.model.move_to(&dragged.tab, &target, None);
-        self.carry_assistant_open(was_open, &dragged.tab, cx);
         self.moved(&dragged.tab, window, cx);
     }
 

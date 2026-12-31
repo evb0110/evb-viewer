@@ -2758,6 +2758,8 @@ export default {
         errorTitle: 'Échec de la mise à jour',
         errorDescription: 'Impossible de terminer la mise à jour : {message}',
         checkFailedStatus: 'Vérification impossible',
+        githubBusyStatus: 'GitHub saturé · Essai à {time}',
+        githubBusy: 'GitHub est saturé pour ce réseau. Nouvel essai à {time}.',
         checkFailed:
             'La recherche de mises à jour a échoué, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes.',
         checkTimedOut: 'Le délai de recherche des mises à jour est dépassé. Réessayez plus tard.',

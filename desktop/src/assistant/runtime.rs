@@ -1241,7 +1241,7 @@ fn retire_documents(cx: &mut App) {
     let mut live = HashSet::new();
     for handle in crate::workspace::session::workspaces(cx) {
         if let Ok(workspace) = handle.read(cx) {
-            for (tab, _, _, viewer) in workspace.agent_tabs().1 {
+            for (tab, viewer) in workspace.owned_tabs() {
                 live.insert(DocumentTab::of(tab.clone(), viewer.read(cx), cx));
             }
         }

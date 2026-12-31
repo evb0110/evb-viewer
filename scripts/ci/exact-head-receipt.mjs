@@ -13,13 +13,7 @@ const SUPPORTED_RECEIPT_SCHEMA_VERSIONS = new Set([1, 2]);
 export const RECEIPT_ARTIFACT_NAME = 'ci-exact-head-receipt';
 export const RECEIPT_FILE_NAME = 'ci-exact-head-receipt.json';
 export const BROWSER_WASM_ARTIFACT_NAME = 'browser-wasm';
-export const REQUIRED_BASELINE_JOB_NAMES = Object.freeze([
-    'Lint',
-    'Typecheck',
-    'Unit App & Core',
-    'Unit Electron & Scripts',
-    'Staged WASM Tests',
-]);
+export const REQUIRED_BASELINE_JOB_NAMES = Object.freeze(['Lint', 'Typecheck', 'Unit App & Core', 'Unit Scripts', 'Staged WASM Tests']);
 const BUILD_WASM_JOB_NAME = 'Build Browser WASM';
 
 const SHA_PATTERN = /^[a-f0-9]{40}$/u;

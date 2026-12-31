@@ -1,4 +1,5 @@
 // Keep the grammar dependency-free: release gates also use it before pnpm install.
+export const NATIVE_MARKER = 'evb-viewer-native.json';
 export const MAC_ONLY_MARKER = 'evb-viewer-mac-only.json';
 export const RELEASE_CHANNELS = Object.freeze(['stable', 'nightly']);
 const baseVersion = String.raw`(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)`;

@@ -2766,6 +2766,8 @@ export default {
         errorTitle: 'Update fehlgeschlagen',
         errorDescription: 'Das Update konnte nicht abgeschlossen werden: {message}',
         checkFailedStatus: 'Suche fehlgeschlagen',
+        githubBusyStatus: 'GitHub belegt · Ab {time}',
+        githubBusy: 'GitHub ist für dieses Netzwerk ausgelastet. Neuer Versuch um {time} Uhr.',
         checkFailed:
             'Die Suche nach Updates ist fehlgeschlagen, Ihre aktuelle Version funktioniert aber weiter: Versuchen Sie es in einigen Minuten erneut.',
         checkTimedOut: 'Die Suche nach Updates hat das Zeitlimit überschritten. Versuchen Sie es später erneut.',

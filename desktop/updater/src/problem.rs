@@ -81,7 +81,7 @@ impl Problem {
 impl From<&Refusal> for Problem {
     fn from(refusal: &Refusal) -> Self {
         match refusal {
-            Refusal::Unavailable(_) => Self::Network,
+            Refusal::RateLimited(_) | Refusal::Unavailable(_) => Self::Network,
             Refusal::Storage(_) => Self::NoSpace,
             Refusal::Busy => Self::Busy,
             Refusal::Metadata(_) | Refusal::Integrity(_) | Refusal::Publisher(_) => {

@@ -50,9 +50,7 @@ export const MIRROR_BODY_READ_TIMEOUTS = Object.freeze({
     totalTimeoutMs: 180_000,
 });
 const MULTIPART_CONCURRENCY = 4;
-// Internal Store packaging input stays on GitHub Releases (consumed by
-// store-appx.yml via restore-store-inputs.mjs) and is not served to desktop
-// auto-updaters from the public S3 mirror.
+// The shared web build stays on GitHub. Desktop updaters never request it.
 export const MIRROR_EXCLUDED_ASSETS = Object.freeze(new Set(['release-shared-build.tar']));
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const UPLOAD_ATTEMPTS = 3;

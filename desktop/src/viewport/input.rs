@@ -128,7 +128,7 @@ impl Viewer {
             return false;
         };
         let path = self.document.as_ref().map(|doc| doc.grant.path.clone());
-        let mut view = self.capture_view(false);
+        let mut view = self.capture_view(false, cx);
         let number = anchor.page;
         view.go_to(anchor.anchor);
         self.input("link", json!({"page": number, "newTab": true}));

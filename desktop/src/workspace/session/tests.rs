@@ -13519,6 +13519,9 @@ fn reopen_closed_tab_looks_for_the_file_away_from_the_ui(cx: &mut gpui::TestAppC
             .iter()
             .any(|n| n.contains("beta.pdf"))
     };
+    let settled = crate::application::update::workspace_settled;
+    view.update(|_, cx| crate::application::present_for_test(cx));
+    assert!(view.read(settled));
     let told_at_once = handle
         .update(&mut view, |w, window, cx| {
             w.reopen_closed_tab(window, cx);
@@ -13526,7 +13529,9 @@ fn reopen_closed_tab_looks_for_the_file_away_from_the_ui(cx: &mut gpui::TestAppC
         })
         .unwrap();
     assert!(!told_at_once, "the UI thread waited for the drive");
+    assert!(!view.read(settled), "a restart would lose the tab");
     view.run_until_parked();
+    assert!(view.read(settled));
     assert!(handle.update(&mut view, |w, _, _| told(w)).unwrap());
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -13640,6 +13645,17 @@ fn reopen_closed_tab_restores_page_and_zoom_skips_missing_files_and_updates_menu
 
     handle
         .update(&mut view, |w, window, cx| {
+            Settings::set_preference(
+                crate::shell::settings::PreferenceEdit::AssistantPanelEnabled(true),
+                cx,
+            );
+            crate::assistant::runtime::install_with(Some(root.clone()), true, vec![], cx);
+            crate::assistant::panel::toggle(
+                Some(beta_id.clone()),
+                Some(beta_viewer.clone()),
+                window,
+                cx,
+            );
             w.close_tab(&beta_id, window, cx);
             w.close_tab(&gamma_id, window, cx);
         })
@@ -13664,6 +13680,11 @@ fn reopen_closed_tab_restores_page_and_zoom_skips_missing_files_and_updates_menu
         .update(&mut view, |w, _, cx| {
             let tabs = w.agent_tabs().1;
             let active = w.active_viewer().expect("active viewer");
+            assert!(crate::assistant::panel::is_open(
+                w.agent_tabs().0.unwrap(),
+                active.read(cx),
+                cx
+            ));
             (
                 tabs.len(),
                 w.notice_texts_for_test(),

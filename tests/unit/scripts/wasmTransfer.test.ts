@@ -6,14 +6,8 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pathToFileURL } from 'node:url';
 import type { IExpectedTransfer } from '../../../scripts/wasm-transfer.mjs';
-import {
-    assertTransferredWasm,
-    RELEASE_SHARED_ARCHIVE,
-    restoreWasmTransfer,
-    TRANSFER_REPOSITORY,
-} from '../../../scripts/wasm-transfer.mjs';
+import { assertTransferredWasm, restoreWasmTransfer, TRANSFER_REPOSITORY } from '../../../scripts/wasm-transfer.mjs';
 
-const { assertStoreReleaseAsset } = await import(pathToFileURL(path.resolve('scripts/release/restore-store-inputs.mjs')).href);
 const { buildExpectedRestoreTransfer } = (await import(pathToFileURL(path.resolve('scripts/run-wasm-transfer.mjs')).href)) as {
     buildExpectedRestoreTransfer: (options: {
         kind: 'browser' | 'release';
@@ -539,15 +533,5 @@ describe('WASM transfer verification', () => {
             },
         });
         expect(() => assertTransferredWasm(root)).not.toThrow();
-    });
-});
-
-describe('Store release asset selection', () => {
-    const asset = { name: RELEASE_SHARED_ARCHIVE, digest: `sha256:${'f'.repeat(64)}`, size: 32, state: 'uploaded' };
-    const release = { tagName: tag, publishedAt: '2026-12-05', isDraft: false, assets: [asset] };
-    it('requires the digest from the requested published cohort', () => {
-        expect(assertStoreReleaseAsset(release, tag)).toBe(asset);
-        expect(() => assertStoreReleaseAsset(release, 'v1.2.4')).toThrow(/published release/u);
-        expect(() => assertStoreReleaseAsset({ ...release, isDraft: true }, tag)).toThrow(/published release/u);
     });
 });

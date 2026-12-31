@@ -1191,6 +1191,7 @@ impl Updates {
                 }
                 let selection = match selection {
                     Ok(selection) => selection,
+                    Err(error @ Refusal::RateLimited(_)) => return Err(error),
                     // The move does not wait for ever for an answer about Next.
                     Err(refusal) => {
                         let Some(successor) = successor else {
@@ -1218,6 +1219,7 @@ impl Updates {
                     match successor.ask() {
                         Ok(offer @ Selection::Available(_)) => return Ok(successor.checked(offer)),
                         Ok(_) => {}
+                        Err(error @ Refusal::RateLimited(_)) => return Err(error),
                         Err(error) => log::info!("no answer about EVB Viewer: {error}"),
                     }
                 }
