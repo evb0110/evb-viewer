@@ -1,5 +1,4 @@
 import { parseNightlyTag, compareSemverTags } from './releaseTag.mjs';
-import { findLatestMatchingRun, readGatesOkConclusion } from './wait-for-exact-sha-ci.mjs';
 
 /** @typedef {(command:string, args:string[]) => string} TRun */
 /** @typedef {{tag:string, id:number, draft:boolean, prerelease:boolean}} IRelease */
@@ -79,13 +78,4 @@ export function assertNightlyAncestry(version, sha, run) {
     if (latest) {
         requireAncestor(latest.tag, sha, run);
     }
-}
-
-/** @param {string} sha @param {TRun} run */
-export function requireGreenPush(sha, run) {
-    const ci = findLatestMatchingRun(sha, run);
-    if (!ci || ci.conclusion !== 'success' || readGatesOkConclusion(ci.id, run) !== 'success') {
-        throw new Error('No green exact-SHA ci.yml gates_ok push verdict on main for ' + sha);
-    }
-    return ci;
 }

@@ -88,7 +88,7 @@ from an old tag.
   older green `candidate_sha`. It signs five packages, checks all nine files and
   keeps them for seven days as `native-release-<version>-<attempt>`. It creates
   no draft or tag and writes nothing to the mirror.
-- Release: `pnpm release -- --native` takes the next patch, `minor` the next minor.
+- Release: `pnpm release` takes the next patch, `minor` the next minor.
 - When the web apps or the extension fail after the desktop release, never run
   `pnpm release -- minor` again: it would make a new minor. The failure prints
   the command for what is left, such as
@@ -293,9 +293,8 @@ A Mac-only build (`platforms=mac`) publishes on evidence from its exact commit:
   `Desktop Native Tests (macOS, part-N)` jobs are green.
 - `Start, open and save in the signed Nightly` is green in `release.yml`. If it
   fails by chance, rerun it with `gh run rerun <run-id> --failed`.
-- No save or recovery test has failed on any system and no save lane is red. A
-  desktop or Rust lane also blocks when its tests crashed or its log counts more
-  failures than it names.
+- Neither Native PDF Save Integration nor Windows Atomic PDF Replacement is red.
+  The release tool reads job conclusions and does not inspect test logs.
 
 Every other red or skipped lane goes into the release notes under "Failed on
 this commit" or "Not run on this commit".

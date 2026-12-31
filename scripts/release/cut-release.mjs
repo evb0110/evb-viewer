@@ -241,7 +241,7 @@ export function selectOverlappableCandidate({
  * Dispatches release.yml on protected main and returns the created workflow run ID
  * and URL. Prefers the REST API's `return_run_details=true` response and falls back
  * to locating the newest matching `workflow_dispatch` run created after dispatch.
- * @param {{repo: string, candidateSha: string, version: string, desktop?: 'native'}} params
+ * @param {{repo: string, candidateSha: string, version: string}} params
  * @param {{
  *   runCommand?: typeof run,
  *   listWorkflowRunsFn?: typeof listWorkflowRuns,
@@ -251,7 +251,7 @@ export function selectOverlappableCandidate({
  * @returns {Promise<{workflowRunId: number, runUrl: string}>}
  */
 export async function dispatchReleaseWorkflow(
-    { repo, candidateSha, version, desktop },
+    { repo, candidateSha, version },
     { runCommand = run, listWorkflowRunsFn = listWorkflowRuns, waitForWorkflowRunStartFn = waitForWorkflowRunStart, nowFn = Date.now } = {},
 ) {
     const dispatchedAt = new Date(nowFn()).toISOString();
@@ -270,7 +270,6 @@ export async function dispatchReleaseWorkflow(
             `inputs[version]=${version}`,
             '-f',
             'inputs[channel]=stable',
-            ...(desktop === 'native' ? ['-f', 'inputs[desktop]=native'] : []),
             '-F',
             'return_run_details=true',
         ]);
@@ -293,7 +292,6 @@ export async function dispatchReleaseWorkflow(
             `version=${version}`,
             '-f',
             'channel=stable',
-            ...(desktop === 'native' ? ['-f', 'desktop=native'] : []),
         ]);
     }
 

@@ -167,7 +167,6 @@ jobs:
               echo '::error::Native packages require an explicit live Nightly candidate without a rehearsal.'
               exit 1
             fi
-            desktop=native
           elif [[ "$EVB_RELEASE_CHANNEL" == nightly ]]; then
             echo '::error::Nightly builds require publish_next or native_nightly.'
             exit 1
@@ -210,10 +209,6 @@ jobs:
             TAG="v0.0.0-drill.${RUN_ID}"
             TARGET_SHA="${INPUT_CANDIDATE_SHA:-$GITHUB_SHA}"
             [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ && -z "$INPUT_TAG" ]]
-            if [[ "$EVB_RELEASE_CHANNEL" == nightly ]]; then
-              TAG="v0.0.0-nightly.drill.${RUN_ID}"
-              node --input-type=module -e 'import {requireGreenPush} from "./scripts/release/nightly-releases.mjs"; import {run} from "./scripts/release/cut-release.mjs"; requireGreenPush(process.argv[1], run);' "$TARGET_SHA"
-            fi
             drill=true
           elif [[ "$desktop" == native && "$EVB_RELEASE_CHANNEL" == nightly ]]; then
             TARGET_SHA="$INPUT_CANDIDATE_SHA"

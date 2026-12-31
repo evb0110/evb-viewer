@@ -90,7 +90,7 @@ function createHarness(timeline: (elapsedMs: number) => IScriptedMinute) {
             });
         }
         if (spec.includes('/jobs?per_page=100')) {
-            return frame.gatesOk ?? '';
+            return frame.gatesOk ? JSON.stringify({ name: 'gates_ok', conclusion: frame.gatesOk }) : '';
         }
         throw new Error(`Unexpected command in harness: ${spec}`);
     };
@@ -144,7 +144,7 @@ function createParentVerificationHarness({
             }
         }
         if (command === 'gh' && spec.includes('/jobs?per_page=100')) {
-            return parentGates;
+            return JSON.stringify({ name: 'gates_ok', conclusion: parentGates });
         }
         if (command === 'git' && spec.includes('rev-parse --verify --quiet')) {
             return PARENT_SHA;
@@ -430,7 +430,7 @@ describe('waitForExactShaCiGates', () => {
         );
     });
 
-    it('requires a green exact-SHA full ci.yml run for Stable/Electron/Android releases while desktop-focus mode is enabled', () => {
+    it('requires a green exact-SHA full ci.yml run for Stable and Android releases while desktop-focus mode is enabled', () => {
         // Reads declarative CI_POLICY_MODE from scripts/ci/lanes.ts directly.
         const fullModeRunner = (command: string, args: string[]) => {
             if (command === 'git' && args[0] === 'show' && args[1]?.endsWith(':scripts/ci/lanes.ts')) {
@@ -501,7 +501,7 @@ describe('waitForExactShaCiGates', () => {
                     });
                 }
                 if (args.join(' ').includes('/runs/202/jobs')) {
-                    return 'success';
+                    return JSON.stringify({ name: 'gates_ok', conclusion: 'success' });
                 }
                 throw new Error(`Unexpected call: ${command} ${args.join(' ')}`);
             };

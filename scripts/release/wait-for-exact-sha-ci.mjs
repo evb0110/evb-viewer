@@ -159,10 +159,10 @@ export function findLatestFullCiRun(targetSha, runCommand = defaultCommandRunner
 }
 
 /**
- * Guards Stable, Electron Nightly, and Android releases while `DESKTOP_FOCUS`
+ * Guards Stable and Android releases while `DESKTOP_FOCUS`
  * is active in `ci.yml`: requires a completed green exact-SHA full `ci.yml`
  * run (`workflow_dispatch` or `schedule`) with a green `gates_ok` aggregate so
- * Stable/Electron/Android never ship without Android, web/WASM, and Electron
+ * Stable and Android never ship without Android, web/WASM and desktop
  * verification. Returns `{ required: false, run: null }` once `DESKTOP_FOCUS`
  * is flipped back to `'false'`.
  * @param {string} targetSha
@@ -184,7 +184,7 @@ export function requireFullCiForDesktopFocus(targetSha, runCommand = defaultComm
         throw new Error(
             `CI policy mode '${mode}' in scripts/ci/lanes.ts at ${targetSha} defers ` +
                 `${requirements.deferredLanes.length} cross-product lane(s) off per-push. ` +
-                'Stable, Electron Nightly, and Android releases require a completed green full ci.yml run ' +
+                'Stable and Android releases require a completed green full ci.yml run ' +
                 `(workflow_dispatch or schedule) on exact SHA ${targetSha} or flipping CI_POLICY_MODE to 'full'. ` +
                 'Dispatch one with: gh workflow run ci.yml --ref main',
         );
@@ -237,8 +237,9 @@ export function listSuccessfulMainPushRuns(runCommand = defaultCommandRunner, li
     return listMainPushRuns(runCommand, limit).filter((runInfo) => runInfo.conclusion === 'success');
 }
 
-/** @param {number} runId @param {TCommandRunner} [runCommand] @returns {string | undefined} */
-export function readGatesOkConclusion(runId, runCommand = defaultCommandRunner) {
+/** @typedef {{name: string, status: string, conclusion: string | null}} ICiJob */
+/** @param {number} runId @param {TCommandRunner} runCommand @returns {ICiJob[]} */
+function readCiJobs(runId, runCommand) {
     return runCommand('gh', [
         'api',
         '--paginate',
@@ -246,11 +247,31 @@ export function readGatesOkConclusion(runId, runCommand = defaultCommandRunner) 
         'Accept: application/vnd.github+json',
         `repos/{owner}/{repo}/actions/runs/${runId}/jobs?per_page=100`,
         '--jq',
-        '.jobs[] | select(.name == "gates_ok") | .conclusion',
+        '.jobs[] | {name,status,conclusion} | @json',
     ])
         .split('\n')
         .filter(Boolean)
-        .at(-1);
+        .map((line) => JSON.parse(line));
+}
+
+/** @param {ICiJob[]} jobs */
+const gateConclusion = (jobs) => jobs.findLast((job) => job.name === 'gates_ok')?.conclusion ?? undefined;
+
+/** @param {number} runId @param {TCommandRunner} [runCommand] @returns {string | undefined} */
+export function readGatesOkConclusion(runId, runCommand = defaultCommandRunner) {
+    return gateConclusion(readCiJobs(runId, runCommand));
+}
+
+// Mac-only Nightlies need the Linux gate and report other jobs in the release notes.
+// Next and all-platform Nightlies also require success of the whole push run.
+/** @param {string} sha @param {TCommandRunner} runCommand @param {boolean} [macOnly] */
+export function requireNightlyCi(sha, runCommand, macOnly = false) {
+    const push = findLatestMatchingRun(sha, runCommand);
+    const jobs = push ? readCiJobs(push.id, runCommand) : [];
+    if (!push || (!macOnly && push.conclusion !== 'success') || gateConclusion(jobs) !== 'success') {
+        throw new Error(`No green push CI job 'gates_ok' on main for ${sha}`);
+    }
+    return { id: push.id, jobs };
 }
 
 /** @param {IWorkflowRun} runInfo @returns {string} */
