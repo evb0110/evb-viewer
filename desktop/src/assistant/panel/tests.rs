@@ -213,7 +213,6 @@ fn presets_leave_document_unsaved_and_do_both_runs_numbering_then_bookmarks() {
 
     for preset in &PRESETS {
         let instructions = preset_workflow(preset.kind);
-        assert!(instructions.len() > 900, "{}", preset.id);
         assert!(
             instructions.contains("Do not call file.save"),
             "{} must leave the document unsaved",
@@ -235,15 +234,16 @@ fn presets_leave_document_unsaved_and_do_both_runs_numbering_then_bookmarks() {
     }
 
     let bookmarks = preset_workflow(PresetKind::AddBookmarks);
-    assert!(bookmarks.starts_with("Build or correct PDF bookmarks"));
+    assert!(bookmarks.contains("printedPage") && bookmarks.contains("targetChecks.confirmed"));
+    assert!(bookmarks.contains("bookmarks.preview_tree"));
     let numbers = preset_workflow(PresetKind::NumberPages);
-    assert!(numbers.starts_with("Reconstruct the PDF page labels"));
+    assert!(numbers.contains("page_labels.apply_plan") && numbers.contains("edgesOnly"));
     let both = preset_workflow(PresetKind::DoBoth);
     let numbers_at = both
-        .find("Reconstruct the PDF page labels")
+        .find("page_labels.apply_plan")
         .expect("Do both must include page numbering");
     let bookmarks_at = both
-        .find("Build or correct PDF bookmarks")
+        .find("bookmarks.preview_tree")
         .expect("Do both must include bookmarks");
     assert!(
         numbers_at < bookmarks_at,

@@ -487,8 +487,13 @@ impl PageLabels {
         found
     }
 
-    fn find_in_segments(&self, input: &str, folded: bool) -> Option<usize> {
-        let fold = |text: &str| {
+    /// Exact label matches, without navigation's fallback to physical ordinals.
+    pub(crate) fn matching_pages<'a>(
+        &'a self,
+        input: &'a str,
+        folded: bool,
+    ) -> impl Iterator<Item = usize> + 'a {
+        let fold = move |text: &str| {
             if folded {
                 text.to_lowercase()
             } else {
@@ -496,31 +501,21 @@ impl PageLabels {
             }
         };
         let candidate = fold(input);
-        for segment in self.segments.iter() {
-            if segment.style.is_none() {
-                if fold(&segment.prefix) == candidate {
-                    return Some(segment.start_page);
+        self.segments
+            .iter()
+            .filter_map(move |segment| {
+                if segment.style.is_none() {
+                    return (fold(&segment.prefix) == candidate)
+                        .then_some(segment.start_page..=segment.end_page);
                 }
-                continue;
-            }
-            let Some(head) = input.get(..segment.prefix.len()) else {
-                continue;
-            };
-            if fold(head) != fold(&segment.prefix) {
-                continue;
-            }
-            let suffix = &input[segment.prefix.len()..];
-            let Some(number) = segment.parse(&fold(suffix)) else {
-                continue;
-            };
-            let Some(page) = segment.page_of(number) else {
-                continue;
-            };
-            if segment.matches(page, input, folded) {
-                return Some(page);
-            }
-        }
-        None
+                let (head, suffix) = input.split_at_checked(segment.prefix.len())?;
+                if fold(head) != fold(&segment.prefix) {
+                    return None;
+                }
+                let page = segment.page_of(segment.parse(&fold(suffix))?)?;
+                segment.matches(page, input, folded).then_some(page..=page)
+            })
+            .flatten()
     }
 
     /// The page an input names, in `findPageByPageLabelInput`'s order: an
@@ -531,8 +526,9 @@ impl PageLabels {
         if input.is_empty() {
             return None;
         }
-        self.find_in_segments(input, false)
-            .or_else(|| self.find_in_segments(input, true))
+        self.matching_pages(input, false)
+            .next()
+            .or_else(|| self.matching_pages(input, true).next())
             .or_else(|| {
                 input.contains('…').then(|| {
                     self.find_presented(input, false)
@@ -542,7 +538,7 @@ impl PageLabels {
             .or_else(|| {
                 let digits = crate::ui::number_field::page_digits(input)?;
                 if digits != input
-                    && let Some(page) = self.find_in_segments(&digits, false)
+                    && let Some(page) = self.matching_pages(&digits, false).next()
                 {
                     return Some(page);
                 }
