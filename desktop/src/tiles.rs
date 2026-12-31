@@ -1056,16 +1056,41 @@ impl<I> Tiles<I> {
                 .filter(|(_, entry)| entry.ahead && !entry.thumbnail)
                 .map(|(key, _)| key.bytes())
                 .sum();
+            // Views left behind give way to the rows to come. Without this they
+            // fill the share up to the headroom, and nothing is read ahead.
+            let missing: u64 = ahead
+                .iter()
+                .filter(|key| !self.entries.contains_key(*key))
+                .map(TileKey::bytes)
+                .sum();
+            let left_behind: u64 = self
+                .entries
+                .values()
+                .filter(|entry| !entry.wanted && matches!(entry.state, State::Retained(_)))
+                .map(|entry| lease_bytes(&entry.lease))
+                .sum();
+            let room = missing
+                .min(ahead_cap_cpu.saturating_sub(ahead_bytes))
+                .saturating_mul(2)
+                .saturating_add(base_gpu)
+                .min(left_behind);
+            if missing > 0 && room > 0 {
+                self.shed(headroom_combined + room, &viewport_plan, true, ledger);
+            }
             for key in &ahead {
                 if self.entries.contains_key(key)
                     || ahead_bytes.saturating_add(key.bytes()) > ahead_cap_cpu
-                    || ledger
-                        .used()
-                        .saturating_add(headroom_combined)
-                        .saturating_add(base_gpu)
-                        .saturating_add(key.bytes().saturating_mul(2))
-                        > ledger.share()
                 {
+                    continue;
+                }
+                if ledger
+                    .used()
+                    .saturating_add(headroom_combined)
+                    .saturating_add(base_gpu)
+                    .saturating_add(key.bytes().saturating_mul(2))
+                    > ledger.share()
+                {
+                    self.ahead_deferred = self.bytes_coming_back();
                     continue;
                 }
                 let Some(lease) = ledger.reserve(key.bytes()) else {
@@ -1087,6 +1112,15 @@ impl<I> Tiles<I> {
             }
         }
         self.ahead = ahead;
+    }
+
+    /// Tiles given up still hold bytes that a later frame or reply frees.
+    fn bytes_coming_back(&self) -> bool {
+        !self.draining.is_empty()
+            || self
+                .in_flight
+                .iter()
+                .any(|slot| slot.abandoned_lease.is_some())
     }
 
     /// Paged mode: admit read-ahead whole-row atomically in strict direction
@@ -1216,13 +1250,7 @@ impl<I> Tiles<I> {
                     }
                 }
                 if reserved.is_empty() {
-                    if is_primary
-                        && (!self.draining.is_empty()
-                            || self
-                                .in_flight
-                                .iter()
-                                .any(|slot| slot.abandoned_lease.is_some()))
-                    {
+                    if is_primary && self.bytes_coming_back() {
                         self.ahead_deferred = true;
                     }
                     break;
@@ -1383,8 +1411,25 @@ impl<I> Tiles<I> {
                 .filter(|(_, entry)| !entry.wanted)
                 .map(|(key, entry)| (false, true, false, entry.painted, true, key.clone())),
         );
-        retained.sort_by_key(|(stand_in, same_active_scale, wanted, painted, _, _)| {
-            (*stand_in, *same_active_scale, *wanted, *painted)
+        // The page just left goes last and page 1 before it: a reader returns to them.
+        let just_left = retained
+            .iter()
+            .filter(|(_, _, wanted, ..)| !wanted)
+            .max_by_key(|(_, _, _, painted, ..)| *painted)
+            .map(|(.., key)| key.page);
+        retained.sort_by_key(|(stand_in, same_active_scale, wanted, painted, _, key)| {
+            let returned_to = if just_left == Some(key.page) {
+                2
+            } else {
+                u8::from(key.page == 1)
+            };
+            (
+                *stand_in,
+                *same_active_scale,
+                *wanted,
+                returned_to,
+                *painted,
+            )
         });
         let mut evicted = 0usize;
         for (_, _, _, _, is_disk, key) in retained {
@@ -7611,6 +7656,49 @@ mod tests {
         ));
 
         ends_empty(&mut tiles, &mut ledger);
+    }
+
+    #[test]
+    fn views_left_behind_make_room_for_the_rows_a_scroll_comes_to() {
+        let bytes = key(1, 1, 1.0, 0).bytes();
+        // Tiles a view has, tiles the share holds (a CPU and a GPU copy count
+        // as two), the last page, and pages behind it that stay or go.
+        for (rows, share, last, stay, go) in [
+            (8, 48, 6, vec![], vec![1, 4, 5]),
+            (8, 64, 6, vec![5], vec![1, 4]),
+            (2, 64, 20, vec![1, 19], vec![2, 3]),
+        ] {
+            let view = |page: u32| -> Vec<TileKey> {
+                let rows = 0..rows;
+                rows.map(|row| key(1, page, 1.0, row * 512)).collect()
+            };
+            let mut ledger = limited(bytes * share / 2, 2, 1);
+            let mut tiles = Tiles::<u32>::default();
+            let ready = |tiles: &Tiles<u32>, page| {
+                let mut keys = view(page).into_iter();
+                keys.all(|key| tiles.image(&key).is_some())
+            };
+            for page in 1..=last {
+                // Frames follow only while the view asks for them, and that ends.
+                let ended = (0..6).any(|frame| {
+                    tiles.plan_ahead(view(page), view(page + 1), &mut ledger);
+                    settle(&mut tiles, &mut ledger, u64::from(page) * 10 + frame);
+                    tiles.draining() == 0 && !tiles.needs_plan()
+                });
+                assert!(ended, "page {page} kept asking for a new plan");
+                assert!(
+                    ready(&tiles, page + 1),
+                    "nothing read ahead after page {page}"
+                );
+            }
+            for page in stay {
+                assert!(ready(&tiles, page), "page {page} went, share {share}");
+            }
+            for page in go {
+                assert!(!ready(&tiles, page), "page {page} stayed, share {share}");
+            }
+            ends_empty(&mut tiles, &mut ledger);
+        }
     }
 
     #[test]

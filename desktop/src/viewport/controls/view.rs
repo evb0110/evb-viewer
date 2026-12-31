@@ -2421,10 +2421,8 @@ impl Viewer {
             })
     }
 
-    /// A queued path has no tab yet. Matches Stable's `DocumentOpeningOverlay.vue`:
-    /// revealed only after `LOADING_REVEAL_DELAY` (300 ms), rendered as a plain
-    /// spinner and muted label with no card or static progress bar, and never
-    /// shown on the same frame the page paints.
+    /// After the loading delay, keep the status legible above the previous document.
+    /// Start has its own inline hint.
     pub(in crate::viewport) fn opening_indicator(
         &self,
         cx: &mut Context<Self>,
@@ -2438,13 +2436,13 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let over_page_surface = self.is_tool_page();
+        let over_page_surface = self.is_tool_page() || self.document.is_some();
         let status = opening_status(label, application::pending(cx) != 0, theme, scale, cx)
             .max_w_full()
             .when(over_page_surface, |el| {
-                el.px_3()
-                    .py_1p5()
-                    .rounded_full()
+                el.px(px(tokens::SPACE_12XL))
+                    .py(px(tokens::SPACE_9XL))
+                    .rounded(px(tokens::RADIUS_XL))
                     .bg(theme.overlay)
                     .border_1()
                     .border_color(theme.border)

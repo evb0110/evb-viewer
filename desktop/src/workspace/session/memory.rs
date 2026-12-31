@@ -835,7 +835,7 @@ mod tests {
             viewer.update(cx, |v, _| v.trigger_page_turn_hold_for_test(2));
         });
         assert!(cx.read(|cx| viewer.read(cx).has_page_turn_hold_for_test()));
-        assert!(cx.read(|cx| viewer.read(cx).has_last_complete_frame_for_test()));
+        assert!(cx.read(|cx| viewer.read(cx).has_last_complete_frame()));
 
         // Low-memory pressure arrives RIGHT BETWEEN target change and first new plan.
         let _ = cx.update(notify_low_memory);
@@ -844,7 +844,7 @@ mod tests {
             "page_turn_hold must survive pressure before the first new plan"
         );
         assert!(
-            cx.read(|cx| viewer.read(cx).has_last_complete_frame_for_test()),
+            cx.read(|cx| viewer.read(cx).has_last_complete_frame()),
             "last_complete_frame must survive pressure before the first new plan"
         );
     }

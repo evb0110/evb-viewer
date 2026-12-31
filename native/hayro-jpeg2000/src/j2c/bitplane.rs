@@ -2,9 +2,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::arithmetic_decoder::{ArithmeticDecoder, ArithmeticDecoderContext, MqRegs, MqSource};
-use super::build::{CodeBlock, SubBandType};
+use super::build::{CodeBlock, Layer, Segment, SubBandType};
 use super::codestream::CodeBlockStyle;
-use super::decode::{DecompositionStorage, TileDecodeContext};
+use super::decode::TileDecodeContext;
 use crate::error::{DecodingError, Result, bail};
 use crate::reader::BitReader;
 
@@ -23,7 +23,8 @@ pub(crate) fn decode(
     irreversible: bool,
     roi_shift: u8,
     tile_ctx: &mut TileDecodeContext,
-    storage: &DecompositionStorage<'_>,
+    layers: &[Layer],
+    segments: &[Segment<'_>],
     strict: bool,
 ) -> Result<BitPlaneDecodeResult> {
     if code_block.number_of_coding_passes == 0 {
@@ -60,7 +61,7 @@ pub(crate) fn decode(
         is_normal_mode && !style.vertically_causal_context && roi_shift == 0 && bitplanes <= 30;
 
     if use_fast_path {
-        let data = collect_single_stream(code_block, storage, &mut tile_ctx.bit_plane_decode_buffers);
+        let data = collect_single_stream(layers, segments, &mut tile_ctx.bit_plane_decode_buffers);
         tile_ctx.bit_plane_decode_context.reset_fast(
             code_block,
             sub_band_type,
@@ -92,7 +93,8 @@ pub(crate) fn decode(
 
     decode_inner_slow(
         code_block,
-        storage,
+        layers,
+        segments,
         &mut tile_ctx.bit_plane_decode_context,
         &mut tile_ctx.bit_plane_decode_buffers,
     )
@@ -103,17 +105,16 @@ pub(crate) fn decode(
 
 #[inline]
 fn collect_single_stream<'a>(
-    code_block: &CodeBlock,
-    storage: &DecompositionStorage<'a>,
+    layers: &[Layer],
+    segments: &[Segment<'a>],
     bp_buffers: &'a mut BitPlaneDecodeBuffers,
 ) -> &'a [u8] {
-    let layers = &storage.layers[code_block.layers.start..code_block.layers.end];
     // Fast path: 1 layer with 1 segment (the overwhelmingly common case) — zero copy.
     let mut single: Option<&'a [u8]> = None;
     let mut count = 0usize;
     for layer in layers {
         if let Some(range) = layer.segments.clone() {
-            let segs = &storage.segments[range];
+            let segs = &segments[range];
             for seg in segs {
                 if count == 0 {
                     single = Some(seg.data);
@@ -128,7 +129,7 @@ fn collect_single_stream<'a>(
     bp_buffers.combined_layers.clear();
     for layer in layers {
         if let Some(range) = layer.segments.clone() {
-            for seg in &storage.segments[range] {
+            for seg in &segments[range] {
                 bp_buffers.combined_layers.extend_from_slice(seg.data);
             }
         }
@@ -138,7 +139,8 @@ fn collect_single_stream<'a>(
 
 fn decode_inner_slow(
     code_block: &CodeBlock,
-    storage: &DecompositionStorage<'_>,
+    layers: &[Layer],
+    segments: &[Segment<'_>],
     ctx: &mut BitPlaneDecodeContext,
     bp_buffers: &mut BitPlaneDecodeBuffers,
 ) -> Option<()> {
@@ -147,9 +149,9 @@ fn decode_inner_slow(
     let mut last_segment_idx = 0;
     let mut coding_passes = 0;
 
-    for layer in &storage.layers[code_block.layers.start..code_block.layers.end] {
+    for layer in layers {
         if let Some(range) = layer.segments.clone() {
-            let layer_segments = &storage.segments[range.clone()];
+            let layer_segments = &segments[range.clone()];
             for segment in layer_segments {
                 if segment.idx != last_segment_idx {
                     assert_eq!(segment.idx, last_segment_idx + 1);

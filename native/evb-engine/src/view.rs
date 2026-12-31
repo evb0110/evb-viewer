@@ -30,7 +30,7 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicU64, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, OnceLock,
     },
     thread,
     time::{Duration, SystemTime},
@@ -180,8 +180,12 @@ struct Header {
 ///
 /// The renderer still draws a dense PDF drawing in up to four strips at once.
 /// On four cores, half of them made such a page a fifth slower.
+///
+/// Asked once: Linux reads several files for the answer, and each tile needs it.
 pub fn cores() -> usize {
-    thread::available_parallelism().map_or(1, |cores| cores.get().div_ceil(2))
+    static CORES: OnceLock<usize> = OnceLock::new();
+    *CORES
+        .get_or_init(|| thread::available_parallelism().map_or(1, |cores| cores.get().div_ceil(2)))
 }
 
 /// The executor's `renderPageTile` payload, with the session's revision.
@@ -300,7 +304,7 @@ impl View {
     /// The executor's host for one tile request of up to `limit` bytes.
     fn tile_host(&self, generation: u64, limit: usize) -> Result<Host<'_>> {
         let cancelled = self.cancelled_before.clone();
-        let images = crate::page::image_budget(self.memory_mb, move || {
+        let images = crate::page::image_budget(self.memory_mb, self.total_mb, move || {
             generation < cancelled.load(Ordering::Acquire)
         })
         .with_cores(cores());
@@ -745,6 +749,9 @@ impl FileRequestIo for &Host<'_> {
     }
 
     fn source_read(&self, source: u32, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        if let Some(images) = &self.images {
+            images.check().map_err(|_| io::ErrorKind::Interrupted)?;
+        }
         let len = self.source_len(source)?;
         if offset
             .checked_add(buffer.len() as u64)
