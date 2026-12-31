@@ -60,6 +60,8 @@ events and scopes the pointer sample to the normal GPUI callback.
 proximity. A mouse click still carries no tablet information. Next's
 `appkit_tablet_tool_follows_its_own_proximity` test covers a pen and an
 eraser in range together and a tablet cursor.
+GPUI repeats a held drag from a timer, outside that scope, so the repeats of a
+pen's drag arrived as mouse moves. A pen's drag is no longer repeated.
 
 **Save panel names (EVB Viewer).** GPUI 0.3.0 gives the panel no allowed type and then drops
 the last extension of a name such as `a.sql.s` on macOS 15, which also turned a confirmed
