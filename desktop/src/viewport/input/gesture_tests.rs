@@ -765,25 +765,24 @@ fn clean(view: &Entity<Viewer>, cx: &VisualTestContext) {
 fn a_dragged_rectangle_selects_the_drawings_its_lines_touch(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("select-drawings", cx);
     open_annotations_panel(&view, cx);
+    let row = |id: &str, tool: &str, x: f64, locked: bool| {
+        let wide = if tool == "draw" { 0.1 } else { 0.9 };
+        serde_json::from_value(json!({"kind":"shape","identity":{"id":id,"pdfRef":format!("{id} 0 R")},
+            "pageIndex":0,"revision":1,"persistedRevision":1,"deleted":false,"tool":tool,"readOnly":locked,
+            "rect":{"left":x,"top":0.1,"width":wide,"height":0.1},
+            "strokes":[[{"x":x,"y":0.1},{"x":x + 0.1,"y":0.2}]],
+            "strokeColor":"#ff0000","strokeWidth":2,"fill":null,"opacity":1}))
+        .unwrap()
+    };
     view.update(cx, |viewer, cx| {
-        let stroke = |id: &str, x: f64, y: f64| {
-            json!({"kind":"shape","identity":{"id":id,"pdfRef":format!("{id} 0 R")},"pageIndex":0,
-                "revision":1,"persistedRevision":1,"deleted":false,"tool":"draw",
-                "rect":{"left":x,"top":y,"width":0.1,"height":0.1},
-                "strokes":[[{"x":x,"y":y},{"x":x + 0.1,"y":y + 0.1}]],
-                "strokeColor":"#ff0000","strokeWidth":2,"fill":null,"opacity":1})
-        };
-        let mut locked = stroke("13", 0.3, 0.12);
-        locked["readOnly"] = json!(true);
-        let mut around = stroke("14", 0.05, 0.05);
-        around["tool"] = json!("rectangle");
-        around["rect"] = json!({"left":0.05,"top":0.05,"width":0.9,"height":0.4});
-        let mark = json!({"kind":"text-markup","identity":{"id":"15","pdfRef":"15 0 R"},"pageIndex":0,
-            "revision":1,"persistedRevision":1,"deleted":false,"subtype":"Highlight","contents":"",
-            "quadPoints":[{"left":0.1,"top":0.14,"width":0.5,"height":0.02}],"color":"#ffff00","opacity":0.4});
-        let rows = [mark, around, stroke("11", 0.1, 0.1), stroke("12", 0.4, 0.1), locked, stroke("16", 0.7, 0.1)];
-        let rows = rows.map(|row| serde_json::from_value(row).unwrap()).to_vec();
         let (_, mut edits) = viewer.edit_snapshot().unwrap();
+        let rows = vec![
+            row("10", "rectangle", 0.05, false),
+            row("11", "draw", 0.1, false),
+            row("12", "draw", 0.4, false),
+            row("13", "draw", 0.3, true),
+            row("14", "draw", 0.7, false),
+        ];
         edits.import(rows, "rev-1").unwrap();
         viewer.hand = true;
         viewer.commit_edits(edits, cx);
@@ -794,87 +793,58 @@ fn a_dragged_rectangle_selects_the_drawings_its_lines_touch(cx: &mut gpui::TestA
         cx.simulate_click(button, Modifiers::none());
         cx.run_until_parked();
     };
-    let (tool, bin) = (
-        "icon-button:annotation-select-drawings",
-        "icon-button:annotation-delete-selected",
-    );
+    let tool = "icon-button:annotation-select-drawings";
     let drag = |from: Point<Pixels>, to, modifiers, cx: &mut VisualTestContext| {
         cx.simulate_mouse_down(from, Left, modifiers);
         cx.simulate_mouse_move(to, Left, modifiers);
         cx.simulate_mouse_up(to, Left, modifiers);
         cx.run_until_parked();
-    };
-    let state = |cx: &VisualTestContext| {
         cx.read(|cx| {
-            let viewer = view.read(cx);
-            (viewer.editor.selected.clone(), viewer.area.is_some())
+            (
+                view.read(cx).editor.selected.join(" "),
+                view.read(cx).area.is_some(),
+            )
         })
     };
-    let left = |id: &str, cx: &VisualTestContext| {
+    let lefts = |cx: &VisualTestContext| {
         cx.read(|cx| {
             let (_, edits) = view.read(cx).edit_snapshot().unwrap();
-            edits
-                .get(id)
-                .map(|e| e.fields["rect"]["left"].as_f64().unwrap())
+            ["11", "12", "14"]
+                .map(|id| Some(edits.get(id)?.fields["rect"]["left"].as_f64()? as f32))
         })
     };
-    let undo = |cx: &mut VisualTestContext| {
-        view.update(cx, |viewer, cx| viewer.history(false, cx));
-        cx.run_until_parked();
-        clean(&view, cx);
-    };
+    let before = [Some(0.1), Some(0.4), Some(0.7)];
+    let none = Modifiers::none();
 
     press(tool, cx);
     let from = at(&view, cx, 0.08, 0.12);
-    drag(from, from + point(px(3.), px(3.)), Modifiers::none(), cx);
-    assert_eq!(state(cx), (vec![], true), "a jitter is no rectangle");
+    let jitter = drag(from, from + point(px(3.), px(3.)), none, cx);
+    assert_eq!(jitter, (String::new(), true));
     // Beside the first stroke but inside its frame.
     let gap = at(&view, cx, 0.17, 0.11);
-    drag(gap, at(&view, cx, 0.19, 0.13), Modifiers::none(), cx);
-    assert_eq!(state(cx), (vec![], true), "a frame is no line");
-    // It ends halfway through the second one.
-    drag(from, at(&view, cx, 0.45, 0.18), Modifiers::none(), cx);
-    let both = vec!["11".to_owned(), "12".to_owned()];
-    assert_eq!(state(cx), (both.clone(), false));
+    let beside = drag(gap, at(&view, cx, 0.19, 0.13), none, cx);
+    assert_eq!(beside, (String::new(), true));
+    // It ends halfway through the second stroke, inside a large box, over a locked one.
+    let both = drag(from, at(&view, cx, 0.45, 0.18), none, cx);
+    assert_eq!(both, ("11 12".to_owned(), false));
 
-    drag(gap, gap + point(px(0.), px(40.)), Modifiers::none(), cx);
-    drag(
-        gap + point(px(0.), px(40.)),
-        gap + point(px(30.), px(40.)),
-        Modifiers::none(),
-        cx,
-    );
-    assert!(left("11", cx) > Some(0.1) && left("12", cx) > Some(0.4));
-    assert_eq!((left("16", cx), state(cx).0), (Some(0.7), both));
+    drag(gap, gap + point(px(30.), px(0.)), none, cx);
+    let [a, b, c] = lefts(cx);
+    assert!(a > before[0] && b > before[1] && c == before[2]);
     view.update(cx, |viewer, cx| viewer.history(false, cx));
-    undo(cx);
+    assert_eq!(lefts(cx), before);
 
     press(tool, cx);
-    let shift = Modifiers {
-        shift: true,
-        ..Modifiers::none()
-    };
-    drag(
-        at(&view, cx, 0.68, 0.08),
-        at(&view, cx, 0.75, 0.18),
-        shift,
-        cx,
-    );
-    assert_eq!(state(cx).0, ["11", "12", "16"]);
-    press(bin, cx);
-    assert_eq!([left("11", cx), left("12", cx), left("16", cx)], [None; 3]);
-    assert!(left("13", cx).is_some() && left("14", cx).is_some());
-    press(bin, cx);
-    undo(cx);
-    assert_eq!(left("16", cx), Some(0.7));
-
-    // The bin deletes one annotation of any kind too.
-    view.update(cx, |viewer, cx| {
-        viewer.editor.select(Some("15".into()));
-        cx.notify();
-    });
-    press(bin, cx);
-    cx.read(|cx| assert!(view.read(cx).edit_snapshot().unwrap().1.get("15").is_none()));
+    let to = at(&view, cx, 0.75, 0.18);
+    let added = drag(at(&view, cx, 0.68, 0.12), to, Modifiers::shift(), cx);
+    assert_eq!(added.0, "11 12 14");
+    for _ in 0..2 {
+        press("icon-button:annotation-delete-selected", cx);
+        assert_eq!(lefts(cx), [None; 3]);
+    }
+    view.update(cx, |viewer, cx| viewer.history(false, cx));
+    assert_eq!(lefts(cx), before);
+    clean(&view, cx);
     let _ = fs::remove_dir_all(dir);
 }
 

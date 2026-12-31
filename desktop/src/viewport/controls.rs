@@ -84,6 +84,7 @@ const ANNOTATE_MENU: &[Action] = {
         Circle,
         Line,
         Arrow,
+        SelectDrawings,
         Image,
         PasteImage,
         Edit,
@@ -3821,6 +3822,7 @@ fn window_annotate_menu_shows_the_panel_every_tool_and_image_commands(
             "annotations.circle",
             "annotations.line",
             "annotations.arrow",
+            "annotations.selectDrawings",
             "",
             "menu.insertImageFromFile",
             "menu.pasteImageFromClipboard",
@@ -3899,6 +3901,7 @@ fn annotation_parity_menu_lists_the_authoring_tools_before_a_selection(
                 Circle,
                 Line,
                 Arrow,
+                SelectDrawings,
                 Image,
                 PasteImage,
                 Edit

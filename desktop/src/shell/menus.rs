@@ -439,8 +439,6 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
                 .checked(focus.annotations_open)
                 .disabled(!enabled(Action::Edit)),
             MenuItem::separator(),
-            tool(Action::SelectDrawings, Box::new(commands::SelectDrawings)),
-            MenuItem::separator(),
             tool(Action::Draw, Box::new(commands::Draw)),
             tool(Action::TextBox, Box::new(commands::TextBox)),
             tool(
@@ -457,6 +455,7 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             tool(Action::Circle, Box::new(commands::Circle)),
             tool(Action::Line, Box::new(commands::Line)),
             tool(Action::Arrow, Box::new(commands::Arrow)),
+            tool(Action::SelectDrawings, Box::new(commands::SelectDrawings)),
             MenuItem::separator(),
             MenuItem::action(label("menu.insertImageFromFile"), commands::InsertImage)
                 .disabled(!enabled(Action::Image)),
