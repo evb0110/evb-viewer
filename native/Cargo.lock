@@ -709,7 +709,6 @@ dependencies = [
 name = "evb-windows-job-launcher"
 version = "0.1.0"
 dependencies = [
- "libc",
  "windows-sys 0.61.2",
 ]
 

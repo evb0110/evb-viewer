@@ -966,6 +966,7 @@ fn save_as_replaces_the_chosen_file_after_a_mark_and_no_other(cx: &mut gpui::Tes
     });
     // What another program does to the chosen file, which keeps its size and modification time.
     let interfere = |case: &str, target: &std::path::Path| -> std::io::Result<()> {
+        // chance-ok: the clock of the file system goes in steps
         std::thread::sleep(std::time::Duration::from_millis(20));
         let modified = fs::metadata(target)?.modified()?;
         let other = target.with_extension("other");

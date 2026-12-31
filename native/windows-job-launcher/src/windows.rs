@@ -1,17 +1,16 @@
-use std::ffi::{c_void, OsStr, OsString};
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, Write};
+use std::io;
 use std::mem::{size_of, zeroed};
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
-    ERROR_INVALID_PARAMETER, ERROR_IO_PENDING, ERROR_PATH_NOT_FOUND, FILETIME, HANDLE,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    GetLastError, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING,
+    ERROR_PATH_NOT_FOUND, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_OVERLAPPED};
 use windows_sys::Win32::System::Console::{
@@ -27,62 +26,22 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_PROCESS_MEMORY,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, CreateProcessW, GetExitCodeProcess, GetProcessId, GetProcessTimes, OpenProcess,
-    QueryFullProcessImageNameW, ResumeThread, TerminateProcess, WaitForSingleObject,
-    BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED, INFINITE,
-    PROCESS_ACCESS_RIGHTS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOW,
+    CreateEventW, CreateProcessW, GetExitCodeProcess, GetProcessId, ResumeThread, TerminateProcess,
+    WaitForSingleObject, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED, INFINITE,
+    PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOW,
 };
 use windows_sys::Win32::System::IO::{
     CreateIoCompletionPort, GetOverlappedResult, GetQueuedCompletionStatus,
     PostQueuedCompletionStatus, OVERLAPPED,
 };
 
-use crate::{
-    format_filetime_iso8601, format_process_identity_json, parse_windows_command_line,
-    quote_argument, ProcessIdentity, StartTimeResult,
-};
+use crate::quote_argument;
 
 // Standard Win32 job completion messages from <winnt.h>.
 const JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO: u32 = 4;
 const JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT: u32 = 9;
 const JOB_OBJECT_MSG_JOB_MEMORY_LIMIT: u32 = 10;
 const SHUTDOWN_COMPLETION_KEY: usize = 1;
-
-// Native NT process info classes requiring only PROCESS_QUERY_LIMITED_INFORMATION.
-const PROCESS_BASIC_INFORMATION_CLASS: u32 = 0;
-const PROCESS_COMMAND_LINE_INFORMATION_CLASS: u32 = 60;
-const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
-const STATUS_BUFFER_TOO_SMALL: i32 = 0xC000_0023_u32 as i32;
-const STATUS_BUFFER_OVERFLOW: i32 = 0x8000_0005_u32 as i32;
-
-#[repr(C)]
-struct NtProcessBasicInformation {
-    exit_status: i32,
-    peb_base_address: *mut c_void,
-    affinity_mask: usize,
-    base_priority: i32,
-    unique_process_id: usize,
-    inherited_from_unique_process_id: usize,
-}
-
-#[repr(C)]
-struct NtUnicodeString {
-    length: u16,
-    maximum_length: u16,
-    buffer: *const u16,
-}
-
-#[link(name = "ntdll")]
-extern "system" {
-    fn NtQueryInformationProcess(
-        process_handle: HANDLE,
-        process_information_class: u32,
-        process_information: *mut c_void,
-        process_information_length: u32,
-        return_length: *mut u32,
-    ) -> i32;
-}
 
 fn handle(value: HANDLE) -> io::Result<OwnedHandle> {
     if value.is_null() || value == INVALID_HANDLE_VALUE {
@@ -415,220 +374,14 @@ pub fn run_job_mode(
     )
 }
 
-fn open_process_query(
-    pid: u32,
-    additional_access: PROCESS_ACCESS_RIGHTS,
-) -> Result<OwnedHandle, StartTimeResult> {
-    let raw = unsafe {
-        OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION | additional_access,
-            0,
-            pid,
-        )
-    };
-    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
-        let code = unsafe { GetLastError() };
-        return Err(if code == ERROR_INVALID_PARAMETER {
-            StartTimeResult::Gone
-        } else {
-            StartTimeResult::Denied
-        });
-    }
-    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
-}
-
-fn read_handle_start_time(process: HANDLE) -> Option<String> {
-    let mut creation: FILETIME = unsafe { zeroed() };
-    let mut exit: FILETIME = unsafe { zeroed() };
-    let mut kernel: FILETIME = unsafe { zeroed() };
-    let mut user: FILETIME = unsafe { zeroed() };
-    if unsafe { GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) } == 0 {
-        return None;
-    }
-    let ticks = (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime);
-    format_filetime_iso8601(ticks)
-}
-
-fn read_start_time(pid: u32, require_running: bool) -> StartTimeResult {
-    if pid == 0 {
-        return StartTimeResult::Gone;
-    }
-    let access = if require_running {
-        PROCESS_SYNCHRONIZE
-    } else {
-        0
-    };
-    let process = match open_process_query(pid, access) {
-        Ok(handle) => handle,
-        Err(result) => return result,
-    };
-    // Windows retains an exited process object and its creation time as long
-    // as another handle is open. The process object's signal proves exit.
-    if require_running {
-        match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
-            WAIT_OBJECT_0 => return StartTimeResult::Gone,
-            WAIT_TIMEOUT => (),
-            _ => return StartTimeResult::Denied,
-        }
-    }
-    match read_handle_start_time(process.as_raw_handle()) {
-        Some(start_time) => StartTimeResult::Found(start_time),
-        None => StartTimeResult::Denied,
-    }
-}
-
-fn read_executable_path(process: HANDLE) -> Option<String> {
-    let mut capacity = 1024usize;
-    loop {
-        let mut buffer = vec![0u16; capacity];
-        let mut len = buffer.len() as u32;
-        let ok = unsafe { QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut len) };
-        if ok != 0 {
-            buffer.truncate(len as usize);
-            return OsString::from_wide(&buffer).into_string().ok();
-        }
-        if unsafe { GetLastError() } == ERROR_INSUFFICIENT_BUFFER && capacity < 32_768 {
-            capacity *= 2;
-            continue;
-        }
-        return None;
-    }
-}
-
-fn read_parent_pid(process: HANDLE) -> Option<u32> {
-    let mut info: NtProcessBasicInformation = unsafe { zeroed() };
-    let mut returned = 0u32;
-    let status = unsafe {
-        NtQueryInformationProcess(
-            process,
-            PROCESS_BASIC_INFORMATION_CLASS,
-            (&mut info as *mut NtProcessBasicInformation).cast(),
-            size_of::<NtProcessBasicInformation>() as u32,
-            &mut returned,
-        )
-    };
-    if status < 0 {
-        return None;
-    }
-    u32::try_from(info.inherited_from_unique_process_id).ok()
-}
-
-fn read_command_line(process: HANDLE) -> Option<String> {
-    let mut byte_len = 512u32;
-    for _ in 0..4 {
-        let word_count = (byte_len as usize).div_ceil(size_of::<usize>()).max(64);
-        let mut backing = vec![0usize; word_count];
-        let backing_bytes = backing.len() * size_of::<usize>();
-        let mut required = 0u32;
-        let status = unsafe {
-            NtQueryInformationProcess(
-                process,
-                PROCESS_COMMAND_LINE_INFORMATION_CLASS,
-                backing.as_mut_ptr().cast(),
-                backing_bytes as u32,
-                &mut required,
-            )
-        };
-        if status >= 0 {
-            let unicode = unsafe { &*(backing.as_ptr() as *const NtUnicodeString) };
-            if unicode.length == 0 || unicode.buffer.is_null() {
-                return Some(String::new());
-            }
-            let length_bytes = unicode.length as usize;
-            if length_bytes % 2 != 0 {
-                return None;
-            }
-            let base = backing.as_ptr() as usize;
-            let end = base.checked_add(backing_bytes)?;
-            let buf_addr = unicode.buffer as usize;
-            let buf_end = buf_addr.checked_add(length_bytes)?;
-            if buf_addr < base || buf_end > end || buf_addr % std::mem::align_of::<u16>() != 0 {
-                return None;
-            }
-            let units = length_bytes / 2;
-            let slice = unsafe { std::slice::from_raw_parts(unicode.buffer, units) };
-            return Some(String::from_utf16_lossy(slice));
-        }
-        if (status == STATUS_INFO_LENGTH_MISMATCH
-            || status == STATUS_BUFFER_TOO_SMALL
-            || status == STATUS_BUFFER_OVERFLOW)
-            && required > backing_bytes as u32
-            && required <= 2 * 1024 * 1024
-        {
-            byte_len = required;
-            continue;
-        }
-        return None;
-    }
-    None
-}
-
-pub fn read_process_identity(pid: u32) -> Option<ProcessIdentity> {
-    if pid == 0 {
-        return None;
-    }
-    let process = open_process_query(pid, 0).ok()?;
-    let start_time = read_handle_start_time(process.as_raw_handle())?;
-    let executable_path = read_executable_path(process.as_raw_handle())?;
-    let parent_pid = read_parent_pid(process.as_raw_handle());
-    let command_line = read_command_line(process.as_raw_handle()).unwrap_or_default();
-    let arguments = parse_windows_command_line(&command_line);
-    Some(ProcessIdentity {
-        executable_path,
-        arguments,
-        start_time,
-        parent_pid,
-        environment: None,
-    })
-}
-
-pub fn run_start_time_host() -> io::Result<()> {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
-    for line in stdin.lock().lines() {
-        let line = line?;
-        let trimmed = line.trim();
-        if let Some(pid_text) = trimmed.strip_prefix("identity ") {
-            if let Ok(pid) = pid_text.trim().parse::<u32>() {
-                if pid > 0 {
-                    if let Some(identity) = read_process_identity(pid) {
-                        writeln!(out, "{}", format_process_identity_json(&identity))?;
-                        out.flush()?;
-                        continue;
-                    }
-                }
-            }
-            writeln!(out)?;
-            out.flush()?;
-            continue;
-        }
-        let running_pid = trimmed.strip_prefix("running ");
-        if let Ok(pid) = running_pid.unwrap_or(trimmed).parse::<u32>() {
-            if pid > 0 {
-                match read_start_time(pid, running_pid.is_some()) {
-                    StartTimeResult::Found(value) => writeln!(out, "{value}")?,
-                    StartTimeResult::Gone if running_pid.is_some() => writeln!(out, "gone")?,
-                    StartTimeResult::Gone => writeln!(out)?,
-                    StartTimeResult::Denied => writeln!(out, "denied")?,
-                }
-            } else {
-                writeln!(out)?;
-            }
-        } else {
-            writeln!(out)?;
-        }
-        out.flush()?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parse_windows_command_line;
     use std::{
         env,
-        io::{BufReader, Read},
+        ffi::c_void,
+        io::{BufRead, BufReader, Write},
         process::{self, Child, Command, Stdio},
         sync::{atomic::AtomicU64, mpsc},
         thread,
@@ -637,10 +390,149 @@ mod tests {
     use windows_sys::Win32::{
         Foundation::{
             ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_LISTENING, ERROR_PIPE_NOT_CONNECTED,
+            WAIT_TIMEOUT,
         },
         Security::SECURITY_ATTRIBUTES,
         Storage::FileSystem::PIPE_ACCESS_DUPLEX,
+        System::Threading::{
+            OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SYNCHRONIZE,
+        },
     };
+
+    const PROCESS_BASIC_INFORMATION_CLASS: u32 = 0;
+    const PROCESS_COMMAND_LINE_INFORMATION_CLASS: u32 = 60;
+    const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+    const STATUS_BUFFER_TOO_SMALL: i32 = 0xC000_0023_u32 as i32;
+    const STATUS_BUFFER_OVERFLOW: i32 = 0x8000_0005_u32 as i32;
+
+    #[repr(C)]
+    struct NtProcessBasicInformation {
+        exit_status: i32,
+        peb_base_address: *mut c_void,
+        affinity_mask: usize,
+        base_priority: i32,
+        unique_process_id: usize,
+        inherited_from_unique_process_id: usize,
+    }
+
+    #[repr(C)]
+    struct NtUnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *const u16,
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(
+            process_handle: HANDLE,
+            process_information_class: u32,
+            process_information: *mut c_void,
+            process_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    struct ProcessIdentity {
+        arguments: Vec<String>,
+        parent_pid: Option<u32>,
+    }
+
+    fn open_process_query(
+        pid: u32,
+        additional_access: PROCESS_ACCESS_RIGHTS,
+    ) -> io::Result<OwnedHandle> {
+        handle(unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | additional_access,
+                0,
+                pid,
+            )
+        })
+    }
+
+    fn read_parent_pid(process: HANDLE) -> Option<u32> {
+        let mut info: NtProcessBasicInformation = unsafe { zeroed() };
+        let mut returned = 0u32;
+        let status = unsafe {
+            NtQueryInformationProcess(
+                process,
+                PROCESS_BASIC_INFORMATION_CLASS,
+                (&mut info as *mut NtProcessBasicInformation).cast(),
+                size_of::<NtProcessBasicInformation>() as u32,
+                &mut returned,
+            )
+        };
+        if status < 0 {
+            return None;
+        }
+        u32::try_from(info.inherited_from_unique_process_id).ok()
+    }
+
+    fn read_command_line(process: HANDLE) -> Option<String> {
+        let mut byte_len = 512u32;
+        for _ in 0..4 {
+            let word_count = (byte_len as usize).div_ceil(size_of::<usize>()).max(64);
+            let mut backing = vec![0usize; word_count];
+            let backing_bytes = backing.len() * size_of::<usize>();
+            let mut required = 0u32;
+            let status = unsafe {
+                NtQueryInformationProcess(
+                    process,
+                    PROCESS_COMMAND_LINE_INFORMATION_CLASS,
+                    backing.as_mut_ptr().cast(),
+                    backing_bytes as u32,
+                    &mut required,
+                )
+            };
+            if status >= 0 {
+                let unicode = unsafe { &*(backing.as_ptr() as *const NtUnicodeString) };
+                if unicode.length == 0 || unicode.buffer.is_null() {
+                    return Some(String::new());
+                }
+                let length_bytes = unicode.length as usize;
+                if length_bytes % 2 != 0 {
+                    return None;
+                }
+                let base = backing.as_ptr() as usize;
+                let end = base.checked_add(backing_bytes)?;
+                let buf_addr = unicode.buffer as usize;
+                let buf_end = buf_addr.checked_add(length_bytes)?;
+                if buf_addr < base || buf_end > end || buf_addr % std::mem::align_of::<u16>() != 0 {
+                    return None;
+                }
+                let units = length_bytes / 2;
+                let slice = unsafe { std::slice::from_raw_parts(unicode.buffer, units) };
+                return Some(String::from_utf16_lossy(slice));
+            }
+            if (status == STATUS_INFO_LENGTH_MISMATCH
+                || status == STATUS_BUFFER_TOO_SMALL
+                || status == STATUS_BUFFER_OVERFLOW)
+                && required > backing_bytes as u32
+                && required <= 2 * 1024 * 1024
+            {
+                byte_len = required;
+                continue;
+            }
+            return None;
+        }
+        None
+    }
+
+    fn read_process_identity(pid: u32) -> Option<ProcessIdentity> {
+        if pid == 0 {
+            return None;
+        }
+        let process = open_process_query(pid, 0).ok()?;
+        let parent_pid = read_parent_pid(process.as_raw_handle());
+        let command_line = read_command_line(process.as_raw_handle()).unwrap_or_default();
+        let arguments = parse_windows_command_line(&command_line);
+        Some(ProcessIdentity {
+            arguments,
+            parent_pid,
+        })
+    }
 
     const TIMEOUT: Duration = Duration::from_secs(4);
     const MEMORY_LIMIT: u64 = 24 * 1024 * 1024;
@@ -937,14 +829,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "subprocess fixture"]
-    fn start_time_host_fixture() {
-        writeln!(io::stdout().lock(), "protocol-ready").unwrap();
-        run_start_time_host().unwrap();
-        process::exit(0);
-    }
-
-    #[test]
     fn spawn_errors_preserve_protocol_codes_and_stay_on_one_bounded_line() {
         for (os_code, protocol_code) in
             [(2, "ENOENT"), (3, "ENOENT"), (5, "EACCES"), (193, "ESPAWN")]
@@ -1059,109 +943,6 @@ mod tests {
         let error =
             super::launch_suspended(std::ptr::null_mut(), &[executable], true, false).unwrap_err();
         assert_eq!(error.raw_os_error(), Some(6));
-    }
-
-    #[test]
-    fn reads_current_process_start_time_and_identity() {
-        let pid = process::id();
-        let identity = read_process_identity(pid).expect("current process identity");
-        assert!(!identity.executable_path.is_empty());
-        assert_eq!(
-            std::fs::canonicalize(&identity.executable_path).unwrap(),
-            std::fs::canonicalize(env::current_exe().unwrap()).unwrap()
-        );
-        assert!(identity
-            .parent_pid
-            .is_some_and(|parent| parent != 0 && parent != pid));
-        assert_eq!(identity.arguments, env::args().collect::<Vec<_>>());
-        assert!(!identity.start_time.is_empty());
-        let start = StartTimeResult::Found(identity.start_time);
-        assert_eq!(read_start_time(pid, false), start);
-        assert_eq!(read_start_time(pid, true), start);
-    }
-
-    #[test]
-    fn reports_nonexistent_processes() {
-        for pid in [0, u32::MAX] {
-            assert_eq!(read_start_time(pid, false), StartTimeResult::Gone);
-            assert_eq!(read_start_time(pid, true), StartTimeResult::Gone);
-            assert!(read_process_identity(pid).is_none());
-        }
-    }
-
-    #[test]
-    fn start_time_host_answers_identity_running_missing_and_invalid_requests() {
-        let deadline = Instant::now() + TIMEOUT;
-        let mut host = Fixture(
-            fixture_command("start_time_host_fixture")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
-        let pid = process::id();
-        let identity = read_process_identity(pid).unwrap();
-        let mut input = host.0.stdin.take().unwrap();
-        writeln!(input, "{pid}\nrunning {pid}\nidentity {pid}\n4294967295\nrunning 4294967295\nidentity 4294967295\ninvalid").unwrap();
-        drop(input);
-        let mut stdout = host.0.stdout.take().unwrap();
-        let reader = thread::spawn(move || {
-            let mut output = String::new();
-            stdout.read_to_string(&mut output).unwrap();
-            output
-        });
-        assert_eq!(host.exit_code(deadline), 0);
-        let output = reader.join().unwrap();
-        let mut lines = output
-            .lines()
-            .skip_while(|line| !line.ends_with("protocol-ready"));
-        assert!(
-            lines.next().is_some(),
-            "fixture did not start the protocol: {output:?}"
-        );
-        assert_eq!(
-            lines.collect::<Vec<_>>(),
-            [
-                identity.start_time.clone(),
-                identity.start_time.clone(),
-                format_process_identity_json(&identity),
-                String::new(),
-                "gone".into(),
-                String::new(),
-                String::new(),
-            ]
-        );
-    }
-
-    #[test]
-    fn reports_exit_while_a_process_handle_is_still_open() {
-        let job = handle(unsafe { CreateJobObjectW(null(), null()) }).unwrap();
-        let executable = std::env::current_exe().unwrap().into_os_string();
-        let (process, _thread) =
-            launch_suspended(job.as_raw_handle(), &[executable], true, false).unwrap();
-        let process_handle = process.as_raw_handle();
-        let pid = unsafe { GetProcessId(process_handle) };
-        assert_eq!(query_active_processes(job.as_raw_handle()).unwrap(), 1);
-        let live = read_start_time(pid, true);
-        // 259 is STILL_ACTIVE when queried as an exit code, but also a valid exit code.
-        let deadline = Instant::now() + TIMEOUT;
-        check(unsafe { TerminateProcess(process_handle, 259) }).unwrap();
-        assert_eq!(
-            unsafe { WaitForSingleObject(process_handle, remaining_ms(deadline)) },
-            WAIT_OBJECT_0
-        );
-
-        let StartTimeResult::Found(creation_time) = live else {
-            panic!("suspended process must be live");
-        };
-        assert_eq!(
-            read_start_time(pid, false),
-            StartTimeResult::Found(creation_time)
-        );
-        assert_eq!(read_start_time(pid, true), StartTimeResult::Gone);
-        poll_until(deadline, "empty job", || {
-            (query_active_processes(job.as_raw_handle()).unwrap() == 0).then_some(())
-        });
     }
 
     #[test]
