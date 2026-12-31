@@ -1978,7 +1978,10 @@ impl Viewer {
 
         let scope_rows: Vec<Row> = [Row::All, Row::Current, Row::Selected, Row::Range]
             .into_iter()
-            .filter(|row| *row != Row::Current || !d.layout.combine)
+            .filter(|row| {
+                (*row != Row::Current || !d.layout.combine)
+                    && (*row != Row::Selected || !djvu || !d.selection.is_empty())
+            })
             .collect();
         let cursor = active_row.and_then(|active| scope_rows.iter().position(|row| *row == active));
         let mut scope = ui::RadioGroup::new(
@@ -4006,7 +4009,7 @@ mod tests {
         }
 
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("djvu-convert-lazy", cx);
-        cx.simulate_resize(size(px(1280.), px(900.)));
+        cx.simulate_resize(size(px(1280.), px(800.)));
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
 

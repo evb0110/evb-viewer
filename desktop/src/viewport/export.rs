@@ -3583,7 +3583,7 @@ print(json.dumps(dict(type="result", result=dict(output=out, report=dict(data=da
         reopen_djvu(&viewer, view, 3, 4.5);
         view.read(|cx| assert_eq!(viewer.read(cx).page, 3));
         click_banner_and_wait_meta(view);
-        let range_radio = view.debug_bounds("output-row-3").expect("Range radio");
+        let range_radio = view.debug_bounds("output-row-2").expect("Range radio");
         view.simulate_click(range_radio.center(), Modifiers::none());
         view.run_until_parked();
         view.simulate_input("2-4");
