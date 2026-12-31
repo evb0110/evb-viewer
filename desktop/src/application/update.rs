@@ -36,7 +36,7 @@ pub(crate) enum StateSummary {
     Disabled,
     Idle,
     Checking,
-    RateLimited(SystemTime),
+    RateLimited(String),
     Stopping,
     Available { version: String },
     Downloading { version: String, percent: u8 },
@@ -274,7 +274,7 @@ struct Owner {
     check_origin: Origin,
     check_result: Option<gpui::Task<()>>,
     // Kept through the retry so a second refusal cannot start another timer.
-    quota_until: Option<SystemTime>,
+    quota_until: Option<String>,
     last_up_to_date: Option<UpToDateStatus>,
     last_error: Option<LastError>,
     /// Technical details start closed for every new failure.
@@ -321,8 +321,12 @@ impl Owner {
     }
 
     fn summary(&self) -> StateSummary {
-        if let Some(reset) = self.quota_until.filter(|_| self.check_result.is_some()) {
-            return StateSummary::RateLimited(reset);
+        if let Some(reset) = self
+            .quota_until
+            .as_ref()
+            .filter(|_| self.check_result.is_some())
+        {
+            return StateSummary::RateLimited(reset.clone());
         }
         match &self.source {
             Source::Live(updates) if updates.stopping() => StateSummary::Stopping,
@@ -363,7 +367,11 @@ impl Owner {
 
     /// An automatic check is running. The user can take it over.
     fn checking_quietly(&self) -> bool {
-        self.check_origin == Origin::Auto && self.summary() == StateSummary::Checking
+        self.check_origin == Origin::Auto
+            && matches!(
+                self.summary(),
+                StateSummary::Checking | StateSummary::RateLimited(_)
+            )
     }
 
     fn accepts_mutations(&self) -> bool {
@@ -1094,15 +1102,13 @@ pub(crate) fn status_presentation(cx: &App) -> Option<StatusPresentation> {
         tone: StatusTone::Muted,
         action: Some(StatusAction::Settings),
     };
-    if let StateSummary::RateLimited(reset) = state {
-        let time = jiff::Timestamp::try_from(reset)
-            .unwrap()
-            .to_zoned(jiff::tz::TimeZone::system());
-        let at = time.strftime("%H:%M:%S").to_string();
+    if let StateSummary::RateLimited(at) = &state
+        && owner.check_origin != Origin::Auto
+    {
         item.label = strings
             .text("updates.githubBusyStatus")
-            .replace("{time}", &at);
-        item.tooltip = strings.text("updates.githubBusy").replace("{time}", &at);
+            .replace("{time}", at);
+        item.tooltip = panel_status(cx)?.text;
         item.tone = StatusTone::Warning;
         return Some(item);
     }
@@ -1111,6 +1117,7 @@ pub(crate) fn status_presentation(cx: &App) -> Option<StatusPresentation> {
     let key = match &state {
         _ if owner.unread_failure && install_failed
             || owner.check_result.is_some()
+                && !owner.checking_quietly()
                 && matches!(failed_step, Some(UpdateStep::Download | UpdateStep::Verify)) =>
         {
             item.icon = "ph:warning";
@@ -1315,9 +1322,9 @@ fn second_way(owner: &Owner) -> Option<Command> {
 pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
     let owner = cx.try_global::<Owner>()?;
     let strings = &cx.global::<Settings>().active.strings;
-    if matches!(owner.summary(), StateSummary::RateLimited(_)) {
+    if let StateSummary::RateLimited(at) = owner.summary() {
         return Some(PanelStatus {
-            text: status_presentation(cx)?.tooltip,
+            text: strings.text("updates.githubBusy").replace("{time}", &at),
             detail: None,
             error: true,
         });
@@ -1529,7 +1536,15 @@ fn handle_event(
             });
         });
         let owner = cx.global_mut::<Owner>();
-        owner.quota_until = Some(*reset);
+        let minute = jiff::TimestampRound::new()
+            .smallest(jiff::Unit::Minute)
+            .mode(jiff::RoundMode::Ceil);
+        let local = jiff::Timestamp::try_from(*reset)
+            .unwrap()
+            .round(minute)
+            .unwrap()
+            .to_zoned(jiff::tz::TimeZone::system());
+        owner.quota_until = Some(local.strftime("%H:%M").to_string());
         owner.check_result = Some(task);
         cx.refresh_windows();
         return;
@@ -1804,6 +1819,13 @@ pub(crate) fn perform_shown(command: Command, shown: &Option<StateSummary>, cx: 
 
 pub(crate) fn perform(command: Command, cx: &mut App) {
     if !command.enabled(cx) {
+        return;
+    }
+    if command == Command::Check
+        && matches!(cx.global::<Owner>().summary(), StateSummary::RateLimited(_))
+    {
+        cx.global_mut::<Owner>().check_origin = Origin::Manual;
+        cx.refresh_windows();
         return;
     }
     if command.way().is_some() || matches!(command, Command::Install | Command::DownloadPage) {
@@ -2551,7 +2573,9 @@ mod tests {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_secs()
-            + 60;
+            / 60
+            * 60
+            + 119;
         server.first(
             path,
             [
@@ -2571,21 +2595,35 @@ mod tests {
         );
         cx.update(|cx| {
             cx.set_global(Settings::load(None));
-            install_mock(StateSummary::Checking, cx);
-            simulate_event(
-                Event::Refused(refusal),
-                StateSummary::Idle,
-                Origin::Manual,
-                false,
-                false,
-                false,
-                cx,
-            );
-            assert_eq!(
-                status_presentation(cx).unwrap().tooltip,
-                panel_status(cx).unwrap().text
-            );
-            perform(Command::Check, cx);
+            let at = jiff::Timestamp::from_second((reset + 1) as i64)
+                .unwrap()
+                .to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%H:%M")
+                .to_string();
+            for origin in [Origin::Manual, Origin::Auto] {
+                install_mock(StateSummary::Checking, cx);
+                set_check_origin(origin, cx);
+                simulate_event(
+                    Event::Refused(refusal.clone()),
+                    StateSummary::Idle,
+                    origin,
+                    false,
+                    false,
+                    false,
+                    cx,
+                );
+                let initial = status_presentation(cx).unwrap();
+                let panel = panel_status(cx).unwrap().text;
+                assert_eq!(initial.idle, origin == Origin::Auto);
+                assert!(panel.contains(&at));
+                if origin == Origin::Auto {
+                    assert_eq!(initial.action, Some(StatusAction::Run(Command::Check)));
+                    perform(Command::Check, cx);
+                }
+                let shown = status_presentation(cx).unwrap();
+                assert_eq!(shown.tooltip, panel);
+                assert!(shown.label.ends_with(&at));
+            }
             check(Origin::Auto, cx);
         });
         cx.executor().advance_clock(Duration::from_secs(55));
@@ -2607,7 +2645,7 @@ mod tests {
                 .to_string(),
             ),
         );
-        cx.executor().advance_clock(Duration::from_secs(6));
+        cx.executor().advance_clock(Duration::from_secs(65));
         cx.run_until_parked();
         cx.update(|cx| {
             assert_eq!(performed(cx), [Command::Check]);
