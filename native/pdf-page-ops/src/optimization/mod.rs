@@ -3,7 +3,6 @@
 use crate::job_source::{scratch_source, ChainedSource};
 use crate::*;
 use evb_native_support::job::Host;
-use evb_pdf_reader::pdf_source::RangeCacheSource;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -100,7 +99,7 @@ pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
 fn write_optimized_from_incremental<S: ByteSource>(
     host: &impl Host,
     source: &S,
-    pdf: SourcePdf<evb_pdf_reader::pdf_source::RangeCacheSource<&S>>,
+    pdf: SourcePdf<&S>,
     base: IncrementalDocument,
 ) -> Result<u64> {
     // `take_append_base` moved the spellings of the source's numbers here.
@@ -178,7 +177,7 @@ fn recompress_and_rewrite<S: ByteSource>(
         strip_pdfa: metadata && strip_pdfa,
     };
 
-    let mut pdf = SourcePdf::open_append_base(RangeCacheSource::new(source), source_len)?;
+    let mut pdf = SourcePdf::open_append_base(source, source_len)?;
     let mut base = pdf.take_append_base()?;
     let mut pass0_tail_len: Option<u64> = None;
     let mut need_lossless_pass = settings.lossless_image_optimization
@@ -225,7 +224,7 @@ fn recompress_and_rewrite<S: ByteSource>(
         let chained_len = source_len
             .checked_add(tail_len)
             .ok_or("Optimized PDF size overflow")?;
-        let mut pdf2 = SourcePdf::open_append_base(RangeCacheSource::new(&chained), chained_len)?;
+        let mut pdf2 = SourcePdf::open_append_base(&chained, chained_len)?;
         let mut base2 = pdf2.take_append_base()?;
         let instructions = make_instructions(true, false);
         let report = recompress_images_with_pin_budget(
@@ -268,8 +267,7 @@ fn optimize_source(
     use crate::structure::{execute_sources, Operation};
 
     let source = job_source(host, 0);
-    let facts =
-        pdf_conformance_facts_from_source(&RangeCacheSource::new(&source), original_bytes, false)?;
+    let facts = pdf_conformance_facts_from_source(&source, original_bytes, false)?;
     let remove = options.remove_pdfa.unwrap_or(false);
     if let Some(reason) = refusal(
         facts.is_signed,
@@ -284,10 +282,12 @@ fn optimize_source(
         .into());
     }
     let strip_pdfa = remove && facts.pdfa_level.is_some();
-    let page_count = {
-        let pdf = SourcePdf::open_append_base(RangeCacheSource::new(&source), original_bytes)?;
-        PageTreeResolver::new(&pdf.document)?.page_count()
-    };
+    let page_count = execute_sources(
+        &Operation::PageCount,
+        &[(&source, original_bytes)],
+        &mut std::io::sink(),
+    )?
+    .page_count;
     let total = page_count * 2 + 4;
     let (tail_len, replaced) = if settings.raster() {
         raster::replace(host, &source, original_bytes, settings, page_count)?

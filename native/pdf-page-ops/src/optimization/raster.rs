@@ -159,7 +159,7 @@ pub(super) fn replace(
     };
     use std::cell::Cell;
 
-    let mut pdf = SourcePdf::open_append_base(RangeCacheSource::new(source), len)?;
+    let mut pdf = SourcePdf::open_append_base(source, len)?;
     let mut base = pdf.take_append_base()?;
     let resolver = PageTreeResolver::new(&base.previous_document)?;
     let structural = Some(&pdf as StructuralSource);
@@ -176,32 +176,12 @@ pub(super) fn replace(
     let max_slice = ImageBudget::for_job(picture).slice_bytes();
     let host_workers = host.workers();
 
-    enum RasterReady {
-        Cached {
-            number: u32,
-            name: String,
-            bytes: u64,
-        },
-        Empty {
-            number: u32,
-            name: String,
-        },
-    }
-
     run_ordered_batch(
         1..=count,
         host_workers,
         decoded_batch_budget(host.memory_mb()),
         |number| {
             host.progress(completed_progress.get(), total)?;
-            let name = format!("page-{number}.pdf");
-            if let Some(bytes) = host.scratch_len(&name)? {
-                return Ok(BatchStep::Ready(RasterReady::Cached {
-                    number,
-                    name,
-                    bytes,
-                }));
-            }
             let id = resolver.page_id(&base.previous_document, number)?;
             let info = inspect_source_page_for_replacement(&mut base, structural, id, false, true)?;
             let dpi = if info.outcome.is_none() {
@@ -243,54 +223,34 @@ pub(super) fn replace(
                         .saturating_mul(channels)
                         .saturating_add(slice.len() as u64);
                     Ok(BatchStep::Work {
-                        input: (number, name, slice, plan),
+                        input: (number, slice, plan),
                         weight,
                     })
                 }
-                None => Ok(BatchStep::Ready(RasterReady::Empty { number, name })),
+                None => Ok(BatchStep::Ready(number)),
             }
         },
-        |(number, name, slice, plan), in_parallel| {
+        |(number, slice, plan), in_parallel| {
             let inner_workers = if in_parallel { 1 } else { host_workers };
             let encoded = render_and_encode_slice(slice, plan, picture, settings, inner_workers)?;
-            Ok::<_, String>((number, name, encoded))
+            Ok::<_, String>((number, encoded))
         },
         |out| -> Result<()> {
-            match out {
-                BatchOutput::Ready(RasterReady::Cached {
-                    number,
-                    name,
-                    bytes,
-                }) => {
-                    let next = completed_progress.get().max(2 * number);
-                    completed_progress.set(next);
-                    host.progress(next, total)?;
-                    if bytes != 0 {
-                        pages.push((number, name, bytes));
-                    }
-                }
-                BatchOutput::Ready(RasterReady::Empty { number, name }) => {
-                    let mid = completed_progress.get().max(2 * number - 1);
-                    completed_progress.set(mid);
-                    host.progress(mid, total)?;
-                    host.checkpoint(&name, &[])?;
-                    let next = mid.max(2 * number);
-                    completed_progress.set(next);
-                    host.progress(next, total)?;
-                }
-                BatchOutput::Worked((number, name, encoded)) => {
-                    let mid = completed_progress.get().max(2 * number - 1);
-                    completed_progress.set(mid);
-                    host.progress(mid, total)?;
-                    host.checkpoint(&name, &encoded)?;
-                    let next = mid.max(2 * number);
-                    completed_progress.set(next);
-                    host.progress(next, total)?;
-                    if !encoded.is_empty() {
-                        pages.push((number, name, encoded.len() as u64));
-                    }
-                }
+            let (number, encoded) = match out {
+                BatchOutput::Ready(number) => (number, Vec::new()),
+                BatchOutput::Worked(page) => page,
+            };
+            let mid = completed_progress.get().max(2 * number - 1);
+            completed_progress.set(mid);
+            host.progress(mid, total)?;
+            if !encoded.is_empty() {
+                let name = format!("page-{number}.pdf");
+                host.checkpoint(&name, &encoded)?;
+                pages.push((number, name, encoded.len() as u64));
             }
+            let next = mid.max(2 * number);
+            completed_progress.set(next);
+            host.progress(next, total)?;
             Ok(())
         },
     )?;
