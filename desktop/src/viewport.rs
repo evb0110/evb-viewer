@@ -4777,9 +4777,10 @@ impl Viewer {
             self.ahead = ahead.clone();
             self.rail_overscan = rail_overscan.clone();
             if let Some(document) = self.document.as_mut() {
+                let whole = !self.continuous || primary_ahead > 0;
                 document
                     .tiles
-                    .set_paged_ahead((!self.continuous).then_some(primary_ahead));
+                    .set_paged_ahead(whole.then_some(primary_ahead));
                 document.tiles.plan_with_bases(
                     viewport_wanted,
                     rail_wanted,
@@ -4914,6 +4915,9 @@ impl Viewer {
                 let scroll = geometry.settled(geometry.scroll_for_anchor(&anchor, None));
                 push_placed(&self.place_at(geometry, scroll, scale_factor), step == 0);
             }
+            // A turn needs the same whole landings as paged mode. Only a
+            // scroll needs the adjoining strips and their separate byte cap.
+            return (ahead, near, near);
         }
 
         // 1. Horizontal adjacent tiles when zoomed wider than the viewport.
