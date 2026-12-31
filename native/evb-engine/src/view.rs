@@ -58,6 +58,8 @@ enum Request {
         revision: String,
         /// Available memory at open. Older clients use the job protocol's default.
         memory_mb: Option<usize>,
+        /// Fixed for this host, so the same scan keeps its detail after reopening.
+        total_mb: Option<usize>,
         /// Sibling files an indirect DjVu document may read.
         #[serde(default)]
         components: Vec<djvu::ComponentGrant>,
@@ -268,6 +270,7 @@ struct View {
     djvu: Option<djvu::Session>,
     djvu_opens: u64,
     memory_mb: Option<usize>,
+    total_mb: Option<usize>,
     cancelled_before: Arc<AtomicU64>,
     /// The prepared pages that asked for an installed font before the list was there.
     awaiting_fonts: RefCell<HashSet<u32>>,
@@ -345,6 +348,7 @@ impl View {
                 path,
                 revision,
                 memory_mb,
+                total_mb,
                 components,
             } => {
                 let file = File::open(&path)?;
@@ -389,6 +393,7 @@ impl View {
                 self.pdf_reader = None;
                 self.djvu = session;
                 self.memory_mb = memory_mb;
+                self.total_mb = total_mb;
                 self.document = Some(document);
                 self.awaiting_fonts.borrow_mut().clear();
                 Ok((Reply::Opened { djvu: opened }, Vec::new()))
@@ -818,27 +823,6 @@ pub fn serve_with_idle_hook(
     });
     thread::scope(|scope| {
         let cancelled = &cancelled_before;
-        // No queued payloads. The writer has one reply while the renderer
-        // computes the next. Open remains a barrier until its reply is flushed.
-        let (send, replies) =
-            mpsc::sync_channel::<(Reply, Vec<u8>, Option<mpsc::SyncSender<()>>)>(0);
-        let writer = scope.spawn(move || -> io::Result<()> {
-            let mut output = io::BufWriter::with_capacity(1 << 16, output);
-            for (reply, payload, ack) in replies {
-                // Interest may have changed while the previous payload blocked.
-                let (reply, payload) = match reply {
-                    Reply::Tile { generation, .. } | Reply::DjvuTile { generation, .. }
-                        if generation < cancelled.load(Ordering::Acquire) =>
-                    {
-                        cancelled_reply(Some(generation))
-                    }
-                    _ => (reply, payload),
-                };
-                write_reply(&mut output, reply, &payload)?;
-                drop(ack);
-            }
-            Ok(())
-        });
         scope.spawn(move || {
             for line in input.split(b'\n') {
                 match line {
@@ -884,6 +868,38 @@ pub fn serve_with_idle_hook(
                 }
             }
         });
+        // Only the large tier fills four slots. With just two, writing
+        // directly is faster on the wheel. Open supplies the host total.
+        let (tx, replies) = mpsc::sync_channel::<(Reply, Vec<u8>, Option<mpsc::SyncSender<()>>)>(0);
+        let mut direct = Some((io::BufWriter::with_capacity(1 << 16, output), replies));
+        let mut writer = None;
+        let mut send = |total_mb: Option<usize>, reply, payload: Vec<u8>, ack| {
+            if let Some((mut output, replies)) = direct.take_if(|_| total_mb.unwrap_or(0) > 8192) {
+                // No queued payloads. Open waits for its flush in either mode.
+                writer = Some(scope.spawn(move || -> io::Result<()> {
+                    for (reply, payload, ack) in replies {
+                        // Interest can change while the preceding reply blocks.
+                        let (reply, payload) = match reply {
+                            Reply::Tile { generation, .. } | Reply::DjvuTile { generation, .. }
+                                if generation < cancelled.load(Ordering::Acquire) =>
+                            {
+                                cancelled_reply(Some(generation))
+                            }
+                            _ => (reply, payload),
+                        };
+                        write_reply(&mut output, reply, &payload)?;
+                        drop(ack);
+                    }
+                    Ok(())
+                }));
+            }
+            if let Some((output, _)) = &mut direct {
+                write_reply(output, reply, &payload)
+            } else {
+                tx.send((reply, payload, ack))
+                    .map_err(|_| io::ErrorKind::BrokenPipe.into())
+            }
+        };
         loop {
             let incoming = match rx.recv_timeout(PICTURE_HOLD) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -899,9 +915,7 @@ pub fn serve_with_idle_hook(
                 Incoming::FontsListed => {
                     release_prepared_tile_pages();
                     view.awaiting_fonts.borrow_mut().clear();
-                    if send.send((Reply::FontsReady, Vec::new(), None)).is_err() {
-                        break;
-                    }
+                    send(view.total_mb, Reply::FontsReady, Vec::new(), None)?;
                     continue;
                 }
                 Incoming::Request(request, ack) => (request, ack),
@@ -946,9 +960,7 @@ pub fn serve_with_idle_hook(
                 }
                 _ => cancelled_reply(generation),
             };
-            if send.send((reply, payload, open_ack)).is_err() {
-                break;
-            }
+            send(view.total_mb, reply, payload, open_ack)?;
             if !view.awaiting_fonts.borrow().is_empty() {
                 fonts_listed.take().into_iter().for_each(system_fonts::list);
             }
@@ -956,8 +968,8 @@ pub fn serve_with_idle_hook(
                 break;
             }
         }
-        drop(send);
-        writer.join().unwrap()
+        drop(tx);
+        writer.map_or(Ok(()), |writer| writer.join().unwrap())
     })
 }
 
@@ -983,6 +995,7 @@ fn view_read_reuses_persistent_pdf_reader_session() {
             path: pdf.to_string_lossy().into_owned(),
             revision: "rev-1".into(),
             memory_mb: Some(1024),
+            total_mb: None,
             components: Vec::new(),
         })
         .unwrap();
@@ -1033,6 +1046,7 @@ fn djvu_render_cancels_cooperatively_on_live_view_session() {
             path: djvu_path.to_string_lossy().into_owned(),
             revision: "rev-1".into(),
             memory_mb: Some(1024),
+            total_mb: None,
             components: Vec::new(),
         })
         .unwrap();

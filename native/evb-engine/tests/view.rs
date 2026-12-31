@@ -43,7 +43,7 @@ fn view(lines: &[String]) -> Vec<Reply> {
 }
 
 fn open(path: &Path, revision: &str) -> String {
-    json!({"open": {"path": path, "revision": revision}}).to_string()
+    json!({"open": {"path": path, "revision": revision, "totalMb": 16384}}).to_string()
 }
 
 /// A render request with the slice spliced in verbatim, as the key sees it.
