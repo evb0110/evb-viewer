@@ -530,6 +530,7 @@ struct SideClose {
 /// A reader waiting for its first picture. Only new tabs need an insertion point.
 struct Opening {
     id: String,
+    hold: Option<gpui::Task<()>>,
     source: Option<String>,
     command: Option<TabCommand>,
     pending: std::rc::Weak<()>,
@@ -1186,6 +1187,7 @@ impl WorkspaceWindow {
             let id = self.create_tab(seed.tab, window, cx);
             self.opening.push_back(Opening {
                 id,
+                hold: None,
                 source: Some(source),
                 command: None,
                 pending: crate::application::pending_view(cx),
@@ -1458,10 +1460,6 @@ impl WorkspaceWindow {
         if !self.tabs.get(tab).is_some_and(asks) {
             session::call_off_close(window, cx);
         }
-        let leaving_settings = self.model.active_tab().map(String::as_str) != Some(tab)
-            && self
-                .active_viewer()
-                .is_some_and(|v| v.read(cx).is_settings_page());
         if self.model.active_tab().map(String::as_str) != Some(tab)
             && let Some(prev) = self.active_viewer().cloned()
         {
@@ -1473,11 +1471,28 @@ impl WorkspaceWindow {
         if self
             .model
             .pane_of(tab)
-            .is_some_and(|p| p.active.as_deref() != Some(tab))
+            .and_then(|p| p.active.as_deref())
+            .is_some_and(|active| {
+                active != tab && self.tabs[active].read(cx).has_last_complete_frame()
+            })
             && self.tabs.get(tab).is_some_and(|v| !v.read(cx).tab_ready())
         {
+            // The old page belongs to the shown tab, so there is no page-turn hold
+            // in the incoming viewer. Give the switch the same lifetime.
+            let hold = cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(crate::viewport::PAGE_TURN_HOLD_LIMIT)
+                    .await;
+                let _ = this.update(cx, |workspace, cx| {
+                    if let Some(opening) = workspace.opening.front_mut() {
+                        opening.hold = None;
+                        cx.notify();
+                    }
+                });
+            });
             self.opening.push_front(Opening {
                 id: tab.into(),
+                hold: Some(hold),
                 source: None,
                 command: None,
                 pending: crate::application::pending_view(cx),
@@ -1491,6 +1506,14 @@ impl WorkspaceWindow {
             cx.notify();
             return;
         }
+        self.show_tab(tab, window, cx);
+    }
+
+    fn show_tab(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let leaving_settings = self.model.active_tab().map(String::as_str) != Some(tab)
+            && self
+                .active_viewer()
+                .is_some_and(|v| v.read(cx).is_settings_page());
         self.model.activate(tab);
         if leaving_settings {
             crate::assistant::runtime::recheck_on_return(cx);
@@ -6840,7 +6863,10 @@ impl Render for WorkspaceWindow {
                 break;
             };
             let pane = source.read(cx).pane();
-            if !self.tabs[&opening.id].update(cx, |v, cx| v.prepare_opening_tab(pane, window, cx)) {
+            if (opening.source.is_some() || opening.hold.is_some())
+                && !self.tabs[&opening.id]
+                    .update(cx, |v, cx| v.prepare_opening_tab(pane, window, cx))
+            {
                 break;
             }
             let Opening {
@@ -6856,8 +6882,10 @@ impl Render for WorkspaceWindow {
                 if target.is_none() {
                     self.close_vacant_tab(&previous, window, cx);
                 }
+                self.activate(&id, window, cx);
+            } else {
+                self.show_tab(&id, window, cx);
             }
-            self.activate(&id, window, cx);
             if let Some(command) = command {
                 self.run_tab_command(&id, command, window, cx);
             }

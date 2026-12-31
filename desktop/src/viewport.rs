@@ -1120,7 +1120,7 @@ pub struct Viewer {
 
 /// How long a turn may keep the previous page. A heavy scan can take seconds,
 /// while the page number already belongs to the new page.
-const PAGE_TURN_HOLD_LIMIT: Duration = Duration::from_secs(1);
+pub(crate) const PAGE_TURN_HOLD_LIMIT: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 struct HeldBefore {
@@ -4440,7 +4440,8 @@ impl Viewer {
     }
 
     pub(crate) fn tab_ready(&self) -> bool {
-        !self.is_cold() && !matches!(self.status, Status::Opening | Status::Presenting)
+        self.silent().is_some()
+            || (!self.is_cold() && !matches!(self.status, Status::Opening | Status::Presenting))
     }
 
     /// The page area as last drawn, and its scale factor, once the first page is in it.
