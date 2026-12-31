@@ -17,17 +17,18 @@ use std::{
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub(super) fn image_budget(
     memory_mb: Option<usize>,
+    total_mb: Option<usize>,
     cancelled: impl Fn() -> bool + Send + Sync + 'static,
 ) -> evb_pdf_tile::ImageBudget {
     // One eighth of the host's allowance. Keep ordinary 24 MP RGBA pictures
     // usable on small hosts and bound replay even on very large hosts.
     let memory_mb = memory_mb.unwrap_or(2048);
     let bytes = memory_mb.clamp(1024, 8192) * ((1 << 20) / 8);
-    // A single direct scan can have up to 80M four-component samples,
-    // including an extra predictor byte per row. This is cumulative work.
-    // The scan never occupies that much memory, even at the smallest tier.
+    // One direct picture can use a quarter of physical RAM. Older callers
+    // and jobs retain the scan allowance for 80M four-component samples.
+    let scan = total_mb.map_or(320 << 20, |mb| mb.min(12288) * (1 << 18));
     evb_pdf_tile::ImageBudget::new(bytes, cancelled)
-        .with_scan_bytes(320 << 20)
+        .with_scan_bytes(scan)
         .with_cache_bytes(image_cache_bytes(memory_mb))
         // Drawing one very long path takes ten times its instructions.
         .with_content_bytes(bytes / 4)
@@ -77,7 +78,7 @@ impl FileRequestIo for &Stage<'_> {
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     fn tile_image_budget(&self) -> evb_pdf_tile::ImageBudget {
         let cancelled = self.host.control.cancelled.clone();
-        image_budget(self.memory_mb, move || {
+        image_budget(self.memory_mb, None, move || {
             cancelled.load(std::sync::atomic::Ordering::Relaxed)
         })
     }
