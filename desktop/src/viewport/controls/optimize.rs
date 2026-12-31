@@ -3950,6 +3950,7 @@ mod tests {
             viewer.optimize_open(window, cx);
             viewer.optimize_dialog().unwrap().1.state = State::Running(Run::new(stop.clone()));
             viewer.dismiss(window, cx);
+            assert!(viewer.snapshot(cx).is_none(), "moving would stop Optimize");
             viewer.may_close(Scope::Tab, false, &Confirmations::default(), window, cx)
         });
         assert_eq!(decision, Decision::Prompted);

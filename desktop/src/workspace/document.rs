@@ -44,6 +44,15 @@ pub use protected::{Original, find_prepared, prepared};
 #[path = "document_scan.rs"]
 mod scan;
 
+/// The first applicable response across linked views wins.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Reopen {
+    Conflict,
+    Busy { saving: bool },
+    Reload,
+    Same,
+}
+
 /// Up to this size a PDF is read whole when it opens, to know a touched file from a rewritten one. Larger
 /// local files also get a whole read when their change time is too recent to trust.
 const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
@@ -858,6 +867,25 @@ impl SharedDocument {
         digests: Option<&session::Digests>,
     ) -> bool {
         self.shows(grant) && (!self.changed_on_disk(grant) || self.matches_content(digests))
+    }
+
+    pub(super) fn reopen(
+        &self,
+        view: &crate::viewport::Viewer,
+        digests: Option<&session::Digests>,
+        cx: &App,
+    ) -> Reopen {
+        if self.matches_content(digests) {
+            Reopen::Same
+        } else if view.shows_unsaved(cx) {
+            Reopen::Conflict
+        } else if view.is_eviction_protected(cx) {
+            Reopen::Busy {
+                saving: self.saving,
+            }
+        } else {
+            Reopen::Reload
+        }
     }
 
     pub(crate) fn matches_content(&self, digests: Option<&session::Digests>) -> bool {

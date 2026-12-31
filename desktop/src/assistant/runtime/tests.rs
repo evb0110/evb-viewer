@@ -833,7 +833,7 @@ fn quit_ends_a_held_version_or_catalog_check(cx: &mut gpui::TestAppContext) {
                     ("PATH".into(), "/usr/bin:/bin".into()),
                 ];
                 install_with(Some(profile.path().to_owned()), false, env, cx);
-                probe(&instance, cx);
+                probe(&instance, false, cx);
             });
             let until = |done: &dyn Fn() -> bool, bound: Duration| {
                 let deadline = Instant::now() + bound;
