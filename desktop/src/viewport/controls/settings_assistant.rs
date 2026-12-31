@@ -1908,6 +1908,7 @@ fn render_runtime_section(
                         layout,
                     )
                     .icon_color(layout.theme.error)
+                    .disabled(state.read(cx).storing)
                     .on_click(move |_, window, cx| clear(window, cx)),
                 )
             });

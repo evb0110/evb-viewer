@@ -12,8 +12,8 @@ pub(crate) mod memory;
 #[cfg(test)]
 pub(crate) mod tests;
 pub use history::{
-    clear_recent, has_gone_recent, open_recent, open_recent_in_new_tab, opened_file, reading_view,
-    reading_views, recent_entries, recent_files, recent_load_failed, remember_view,
+    RecentLoad, clear_recent, has_gone_recent, open_recent, open_recent_in_new_tab, opened_file,
+    reading_view, reading_views, recent_entries, recent_files, recent_load, remember_view,
     remove_gone_recent, remove_recent, restore_removed_recent, retry_recent,
 };
 pub(crate) use memory::{

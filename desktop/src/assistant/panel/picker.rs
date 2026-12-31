@@ -1544,11 +1544,7 @@ fn render_picker_content(
             .and_then(|inst| cx.global::<Assistant>().catalogs.get(&inst.id))
             .cloned();
         match catalog_state {
-            Some(Catalog::Checking)
-                if !snapshot.is_searching
-                    && snapshot.tab != FAVORITES_TAB
-                    && runtime::checking_indicator_shown(cx) =>
-            {
+            Some(Catalog::Checking) if !snapshot.is_searching && snapshot.tab != FAVORITES_TAB => {
                 list_box = list_box.child(
                     div()
                         .id("assistant-picker-checking")
@@ -1616,7 +1612,6 @@ fn render_picker_content(
                                 ),
                         )
                         .when_some(retry_inst, |el, inst| {
-                            let retry_key_inst = inst.clone();
                             el.child(
                                 div().flex().child(
                                     div()
@@ -1637,17 +1632,16 @@ fn render_picker_content(
                                         .text_color(theme.text)
                                         .control_states(theme.raised, false)
                                         .on_click(move |_: &ClickEvent, _, cx| {
-                                            runtime::probe(&inst, cx);
-                                        })
-                                        .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                                            if matches!(
-                                                event.keystroke.key.as_str(),
-                                                "enter" | "space"
-                                            ) && !event.keystroke.modifiers.modified()
+                                            let catalogs =
+                                                &mut cx.global_mut::<Assistant>().catalogs;
+                                            if catalogs
+                                                .get(&inst.id)
+                                                .is_some_and(Catalog::is_missing)
                                             {
-                                                runtime::probe(&retry_key_inst, cx);
-                                                cx.stop_propagation();
+                                                catalogs.remove(&inst.id);
                                             }
+                                            runtime::probe(&inst, cx);
+                                            cx.refresh_windows();
                                         })
                                         .child(
                                             svg()

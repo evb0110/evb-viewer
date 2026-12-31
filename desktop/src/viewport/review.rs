@@ -1229,7 +1229,7 @@ impl Viewer {
             ));
             tools.push((Tool::Copy, true));
             if has_correction {
-                tools.push((Tool::Apply, !locked));
+                tools.push((Tool::Apply, editable && !locked));
             }
             tools.push((Tool::ExportDocx, !locked && !self.exporting()));
         } else {
@@ -2278,7 +2278,7 @@ impl Viewer {
                         cx.stop_propagation();
                     })
                     .child(apply_label);
-                apply_button = if !dimmed {
+                apply_button = if tools.contains(&(Tool::Apply, true)) {
                     apply_button
                         .keyboard_control(theme)
                         .control_states(theme.raised, false)
