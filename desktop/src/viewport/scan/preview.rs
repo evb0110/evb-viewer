@@ -1075,22 +1075,17 @@ impl Viewer {
                 self.scan.settings_tab == super::SettingsTab::Document,
                 |el| {
                     el.when(!options.preserve_original_quality, |el| {
+                        let original = self.scan.preview_view_mode == PreviewViewMode::Original;
                         el.child(divider()).child(
-                            button(
-                                "scan-compare",
-                                "scanCleanup.preview.original",
-                                self.scan_showing_original(cx),
-                            )
-                            .on_click(cx.listener(
-                                |v, _: &ClickEvent, _, cx| {
-                                    let mode = if v.scan_showing_original(cx) {
+                            button("scan-compare", "scanCleanup.preview.original", original)
+                                .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
+                                    let mode = if original {
                                         PreviewViewMode::Cleaned
                                     } else {
                                         PreviewViewMode::Original
                                     };
                                     v.scan_set_preview_view_mode(mode, cx);
-                                },
-                            )),
+                                })),
                         )
                     })
                     .child(divider())

@@ -1320,24 +1320,29 @@ impl Viewer {
         }
     }
 
-    /// Include input this pane can still commit. A pending picture picker has no edit yet.
-    fn with_local_edits(&self, cx: &gpui::App, check: fn(&SharedDocument) -> bool) -> bool {
-        self.editor.image.is_some()
-            || self.has_unsaved_note(cx)
+    /// Include input this pane can still commit. Only pending annotations can be undone.
+    pub(super) fn with_local_edits(
+        &self,
+        cx: &gpui::App,
+        check: fn(&SharedDocument) -> bool,
+    ) -> (bool, bool) {
+        let annotation = self.editor.image.is_some() || self.has_unsaved_note(cx);
+        let dirty = annotation
             || self.has_typed_value(cx)
-            || self.shared().is_some_and(|s| check(s.read(cx)))
+            || self.shared().is_some_and(|s| check(s.read(cx)));
+        (dirty, annotation)
     }
 
     pub fn unsaved(&self, cx: &gpui::App) -> bool {
-        self.with_local_edits(cx, SharedDocument::dirty)
+        self.with_local_edits(cx, SharedDocument::dirty).0
     }
 
     pub fn shows_unsaved(&self, cx: &gpui::App) -> bool {
-        self.with_local_edits(cx, SharedDocument::shows_unsaved)
+        self.with_local_edits(cx, SharedDocument::shows_unsaved).0
     }
 
     pub(super) fn has_open_edits(&self, cx: &gpui::App) -> bool {
-        self.with_local_edits(cx, SharedDocument::unsaved)
+        self.with_local_edits(cx, SharedDocument::unsaved).0
     }
 
     #[cfg(test)]

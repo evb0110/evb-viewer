@@ -704,8 +704,7 @@ impl Action {
     }
 
     /// Commands that first commit an open note/label before running.
-    /// Save, Save As, Repair and view/zoom controls keep the note open; local
-    /// text-field commands (`Undo`, `Redo`, `Copy`, `SelectAll`) stay with the field.
+    /// Text fields handle their own keyboard Undo before document commands.
     pub fn finishes_note(self) -> bool {
         use Action::*;
         use Command::*;
@@ -713,6 +712,7 @@ impl Action {
             self,
             Reader(
                 QuickNote
+                    | Undo
                     | PageNavigation
                     | DragMode
                     | TextSelect
@@ -805,14 +805,7 @@ impl Action {
                 | Find
                 | ZoomToArea
         );
-        matches!(self, Reader(Undo | Redo)) || (self.finishes_note() && !looks_around)
-    }
-
-    /// Commands handled by the focused text field while a note or label is open.
-    fn note_field_local(self) -> bool {
-        use Action::*;
-        use Command::*;
-        matches!(self, Reader(Undo | Redo) | Copy | SelectAll)
+        matches!(self, Reader(Redo)) || (self.finishes_note() && !looks_around)
     }
 
     pub fn state(self, focus: Focus) -> State {
@@ -820,7 +813,7 @@ impl Action {
         use Command::*;
         let open = focus.document.is_some();
         let composing = match focus.composition {
-            Some(Composition::Note) => self.note_field_local(),
+            Some(Composition::Note) => matches!(self, Reader(Redo) | Copy | SelectAll),
             Some(Composition::Review) => true,
             None => false,
         };
