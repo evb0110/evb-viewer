@@ -1010,6 +1010,9 @@ impl Viewer {
     /// Hide transient busy and saving states for the first 300 ms.
     pub(super) fn visual_focus_state(&self, window: &Window, cx: &App) -> Focus {
         let mut focus = self.focus_state(window, cx);
+        if self.tab.context.switching && !self.opening_indicator_shown(cx) {
+            focus.loading = false;
+        }
         if !self.visual_busy_shown(cx) {
             focus.saving = false;
             focus.busy = false;

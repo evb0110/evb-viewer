@@ -1008,7 +1008,8 @@ impl Viewer {
         let scale = active.scale();
         let width = reader_toolbar_inner_width(f32::from(toolbar_width), scale);
         let layout = ToolbarLayout::for_width(width, scale);
-        let has_document = focus.document.is_some();
+        // A cold neighbour already belongs to a book while its reader reopens.
+        let has_document = focus.document.is_some() || (focus.loading && self.owner().is_some());
         let tasks = if !has_document || !layout.tasks {
             None
         } else if !layout.task_labels {
@@ -1284,6 +1285,7 @@ impl Viewer {
                 .aria_label(label)
                 .aria_keyshortcuts(shortcut.clone())
                 .aria_description(value.clone())
+                .when(count == 0, |slot| slot.invisible())
                 .track_focus(&self.controls.page_button_focus)
                 .flex_none()
                 .flex()

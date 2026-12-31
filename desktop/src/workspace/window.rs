@@ -1437,11 +1437,15 @@ impl WorkspaceWindow {
         }
     }
 
-    fn switching(&self) -> Option<&str> {
+    fn switching(&self) -> Option<&String> {
         self.opening
             .front()
             .filter(|o| o.source.is_none())
-            .map(|o| o.id.as_str())
+            .map(|o| &o.id)
+    }
+
+    fn chosen_tab(&self) -> Option<&String> {
+        self.switching().or_else(|| self.model.active_tab())
     }
 
     fn placed_tabs(&self) -> usize {
@@ -2051,7 +2055,8 @@ impl WorkspaceWindow {
             return;
         }
         if action == Action::Close
-            && let Some(tab) = self.switching().map(str::to_owned)
+            && self.switching().is_some()
+            && let Some(tab) = self.chosen_tab().cloned()
         {
             self.close_tab(&tab, window, cx);
             return;
@@ -3684,7 +3689,7 @@ impl WorkspaceWindow {
             }
             Action::NextTab | Action::PreviousTab => {
                 let delta = if action == Action::NextTab { 1 } else { -1 };
-                if let Some(tab) = self.model.cycle(self.switching(), delta) {
+                if let Some(tab) = self.model.cycle(self.chosen_tab(), delta) {
                     self.activate(&tab, window, cx);
                 }
             }
@@ -5973,7 +5978,7 @@ impl WorkspaceWindow {
                     .when(!shown, |button| {
                         button.control_states(
                             theme.strip.lifting(theme.text),
-                            self.switching() == Some(tab.as_str()),
+                            self.switching() == Some(tab),
                         )
                     })
                     .when(moving, |tab| tab.opacity(0.6))
@@ -7236,19 +7241,19 @@ impl Render for WorkspaceWindow {
                 }
             }))
             .on_action(cx.listener(|w, _: &commands::CloseOtherTabs, window, cx| {
-                if let Some(tab) = w.model.active_tab().cloned() {
+                if let Some(tab) = w.chosen_tab().cloned() {
                     w.close_relative_tabs(&tab, true, window, cx);
                 }
             }))
             .on_action(
                 cx.listener(|w, _: &commands::CloseTabsToRight, window, cx| {
-                    if let Some(tab) = w.model.active_tab().cloned() {
+                    if let Some(tab) = w.chosen_tab().cloned() {
                         w.close_relative_tabs(&tab, false, window, cx);
                     }
                 }),
             )
             .on_action(cx.listener(|w, _: &commands::RevealInFolder, _, cx| {
-                if let Some(tab) = w.model.active_tab() {
+                if let Some(tab) = w.chosen_tab() {
                     w.reveal_in_folder(tab, cx);
                 }
             }))
