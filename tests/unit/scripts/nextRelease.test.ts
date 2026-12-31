@@ -13,7 +13,6 @@ import {
     nextVersion,
     planNext,
     publishNextRelease,
-    readFailedTests,
     startPlatformBreakpointIfNeeded,
 } from '@scripts/release/cut-next.mjs';
 import { compareSemverTags, parseNightlyTag } from '@scripts/release/releaseTag.mjs';
@@ -65,7 +64,7 @@ function repository(gates = 'success', options: { nextTags?: string[]; tagShas?:
             });
         }
         if (line.includes('/85/jobs?')) {
-            return gates;
+            return JSON.stringify({ name: 'gates_ok', status: 'completed', conclusion: gates });
         }
         throw new Error(line);
     };
@@ -339,9 +338,9 @@ function createPublishFixture(options: IPublishFixtureOptions = {}) {
             });
         }
         if (line.includes('/actions/runs/85/jobs?')) {
-            return line.includes('--jq')
-                ? (options.ciGatesOk ?? 'success')
-                : JSON.stringify({ jobs: options.ciJobs ?? [{ name: 'gates_ok', status: 'completed', conclusion: 'success' }] });
+            return (options.ciJobs ?? [{ name: 'gates_ok', status: 'completed', conclusion: options.ciGatesOk ?? 'success' }])
+                .map((item) => JSON.stringify(item))
+                .join('\n');
         }
         if (line.includes('/actions/runs/51257974696/jobs?')) {
             return JSON.stringify({ jobs: options.buildJobs ?? [greenCheck] });
@@ -473,48 +472,37 @@ describe('EVB Viewer native Nightly', () => {
         status: conclusion ? 'completed' : 'in_progress',
         conclusion,
     });
-    const publishMac = (options: IPublishFixtureOptions, logs: Readonly<Record<number, string>> = {}) => {
+    const publishMac = (options: IPublishFixtureOptions) => {
         const fixture = createPublishFixture({ platforms: 'mac', ...options });
         const publish = () =>
             publishNextRelease(fixture.targetVersion, {
                 product: 'native',
                 execute: fixture.execute,
                 stderr: { write: () => {} },
-                readLog: (id) => {
-                    const log = logs[id];
-                    if (log === undefined) {
-                        throw new Error('No log for job ' + id);
-                    }
-                    return log;
-                },
             });
         return { ...fixture, publish };
     };
-    const windows = 'Desktop Native (x86_64-pc-windows-msvc)';
 
     it('publishes a Mac-only build on Linux gate + breakpoint macOS job + signed check and names skipped/red lanes', () => {
-        const mac = publishMac(
-            {
-                breakpointRuns: [
-                    {
-                        id: 505,
-                        head_branch: 'main',
-                        head_sha: sha,
-                        status: 'completed',
-                        conclusion: 'success',
-                        html_url: 'https://example/505',
-                    },
-                ],
-                breakpointJobs: [
-                    ...greenMac,
-                    job(2, 'Desktop Native (Windows)', 'skipped'),
-                    job(9, 'Desktop Native Windows Exe & Package Dry-Run', 'skipped'),
-                    job(10, 'Linux Package Dry-Run', 'skipped'),
-                ],
-                ciJobs: [job(6, 'gates_ok', 'success'), job(8, 'Desktop Engine Tests (Linux)', 'success'), job(4, 'Lint')],
-            },
-            { 4: 'error: unused variable' },
-        );
+        const mac = publishMac({
+            breakpointRuns: [
+                {
+                    id: 505,
+                    head_branch: 'main',
+                    head_sha: sha,
+                    status: 'completed',
+                    conclusion: 'success',
+                    html_url: 'https://example/505',
+                },
+            ],
+            breakpointJobs: [
+                ...greenMac,
+                job(2, 'Desktop Native (Windows)', 'skipped'),
+                job(9, 'Desktop Native Windows Exe & Package Dry-Run', 'skipped'),
+                job(10, 'Linux Package Dry-Run', 'skipped'),
+            ],
+            ciJobs: [job(6, 'gates_ok', 'success'), job(8, 'Desktop Engine Tests (Linux)', 'success'), job(4, 'Lint')],
+        });
         expect(mac.publish().published).toBe(true);
         expect(mac.body()).toContain('Back up your work before installing.');
         expect(mac.body()).toContain('Checked on this commit: Linux gate and Linux engine tests, macOS desktop tests and package dry-run');
@@ -525,37 +513,22 @@ describe('EVB Viewer native Nightly', () => {
         expect(mac.body()).not.toContain('gates_ok');
     });
 
-    const greenGate = job(6, 'gates_ok', 'success');
-    const refusals: ReadonlyArray<readonly [string, IPublishFixtureOptions, Readonly<Record<number, string>>, RegExp]> = [
-        ['an unchecked signed app', { buildJobs: [{ ...greenCheck, conclusion: 'skipped' }] }, {}, /no green job 'Start, open and save/u],
-        ['a red macOS job', { breakpointJobs: [job(1, macJob)] }, {}, /No green .*macOS/u],
-        ['an unfinished macOS job', { breakpointJobs: [job(1, macJob, null)] }, {}, /No green .*macOS/u],
-        ['no green third macOS test part', { breakpointJobs: greenMac.slice(0, 3) }, {}, /No green .*macOS/u],
-        ['a missing push CI run', { ciRuns: [] }, {}, /No green push CI job 'gates_ok'/u],
-        ['a red push CI gate', { ciJobs: [job(6, 'gates_ok')] }, {}, /No green push CI job 'gates_ok'/u],
+    const refusals: ReadonlyArray<readonly [string, IPublishFixtureOptions, RegExp]> = [
+        ['an unchecked signed app', { buildJobs: [{ ...greenCheck, conclusion: 'skipped' }] }, /no green job 'Start, open and save/u],
+        ['a red macOS job', { breakpointJobs: [job(1, macJob)] }, /No green .*macOS/u],
+        ['an unfinished macOS job', { breakpointJobs: [job(1, macJob, null)] }, /No green .*macOS/u],
+        ['no green third macOS test part', { breakpointJobs: greenMac.slice(0, 3) }, /No green .*macOS/u],
+        ['a missing push CI run', { ciRuns: [] }, /No green push CI job 'gates_ok'/u],
+        ['a red push CI gate', { ciJobs: [job(6, 'gates_ok')] }, /No green push CI job 'gates_ok'/u],
+        ['a red save lane', { ciJobs: [job(6, 'gates_ok', 'success'), job(3, 'Native PDF Save Integration')] }, /Native PDF Save/u],
         [
-            'a recovery failure on Windows',
-            { breakpointJobs: [...greenMac, job(3, windows)], ciJobs: [greenGate] },
-            { 3: 'test workspace::session::tests::recovery::reopens ... FAILED' },
-            /recovery::reopens/u,
+            'a red Windows replacement lane',
+            { ciJobs: [job(6, 'gates_ok', 'success'), job(3, 'Windows Atomic PDF Replacement')] },
+            /Windows Atomic/u,
         ],
-        [
-            'a save failure in an engine lane',
-            { ciJobs: [greenGate, job(3, 'Rust (other)')] },
-            { 3: 'test tests::saves_twice ... FAILED' },
-            /saves_twice/u,
-        ],
-        ['a red save lane', { ciJobs: [greenGate, job(3, 'Native PDF Save Integration')] }, { 3: '' }, /Native PDF Save/u],
-        [
-            'tests that stop without a name',
-            { breakpointJobs: [...greenMac, job(3, windows)], ciJobs: [greenGate] },
-            { 3: 'running 3155 tests\n' },
-            /without naming every test/u,
-        ],
-        ['a red lane without a log', { breakpointJobs: [...greenMac, job(3, windows)], ciJobs: [greenGate] }, {}, /No log/u],
     ];
-    it.for(refusals)('refuses a Mac-only build with %s', ([, options, logs, error]) => {
-        const mac = publishMac(options, logs);
+    it.for(refusals)('refuses a Mac-only build with %s', ([, options, error]) => {
+        const mac = publishMac(options);
         expect(mac.publish).toThrow(error);
         expect(mac.state().patchCalls).toBe(0);
     });
@@ -628,74 +601,6 @@ describe('EVB Viewer native Nightly', () => {
         ).toBe('dispatched');
         expect(emptyDispatch).toEqual([['workflow', 'run', 'platform-breakpoint.yml', '--ref', 'main', '-f', 'platform=mac']]);
     });
-
-    describe('failed tests in a job log', () => {
-        const recovery = 'workspace::session::tests::recovery::linked_review_paragraphs_reopen_with_both_corrections';
-        const slice = 'pdf_source::viewer::slice_tests::shared_scans_keep_resources_for_selected_appearances_and_live_edits';
-        // From run 51981755075: one test printed before the verdict of another.
-        const interleaved = [
-            '2026-12-26T17:43:21.0000000Z running 3159 tests',
-            `2026-12-26T17:43:53.0237164Z test workspace::session::tests::recovery::move_drill_child ... test ${recovery} ... FAILED`,
-            '2026-12-26T17:47:27.2576718Z failures:',
-            '2026-12-26T17:47:27.2577362Z ---- ' + recovery + ' stdout ----',
-            '2026-12-26T17:47:27.2586056Z failures:',
-            '2026-12-26T17:47:27.2586781Z     ' + recovery,
-            '2026-12-26T17:47:27.2587425Z ',
-            '2026-12-26T17:47:27.2588061Z test result: FAILED. 2975 passed; 1 failed; 183 ignored; 0 measured; 0 filtered out; finished in 777.71s',
-        ];
-        // From job 160638533479. Nextest repeats the libtest output of the test.
-        const nextest = [
-            '2026-12-26T13:48:52.0000000Z     Starting 1295 tests across 14 binaries (1 test skipped)',
-            `2026-12-26T13:49:06.6613782Z         FAIL [   0.016s] ( 328/1295) evb-pdf-page-ops ${slice}`,
-            '2026-12-26T13:49:06.6615225Z     running 1 test',
-            `2026-12-26T13:49:06.6615890Z     test ${slice} ... FAILED`,
-            '2026-12-26T13:49:06.6617026Z     failures:',
-            '2026-12-26T13:49:06.6617551Z         ' + slice,
-            '2026-12-26T13:49:06.6618442Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 931 filtered out; finished in 0.01s',
-            '2026-12-26T13:49:17.8837216Z      Summary [  25.508s] 331/1295 tests run: 330 passed, 1 failed, 1 skipped',
-            `2026-12-26T13:49:17.8838178Z         FAIL [   0.016s] ( 328/1295) evb-pdf-page-ops ${slice}`,
-        ];
-
-        it('names a failure behind the output of another test', () => {
-            expect(readFailedTests(interleaved.join('\n'))).toEqual({ failed: [recovery], stopped: false, unfinished: '' });
-            const torn = interleaved.with(1, `test ${recovery} ... test a::b ... ok`).toSpliced(2, 0, 'FAILED');
-            expect(readFailedTests(torn.join('\n')).failed).toEqual([recovery]);
-        });
-
-        it('reports more counted than named failures as stopped', () => {
-            const two = interleaved.map((line) => line.replace('1 failed', '2 failed')).join('\n');
-            expect(readFailedTests(two)).toMatchObject({ failed: [recovery], stopped: true });
-        });
-
-        it('reads nextest and says how many tests ran', () => {
-            const expected = { failed: ['evb-pdf-page-ops ' + slice], stopped: false, unfinished: '331 of 1295 tests ran' };
-            expect(readFailedTests(nextest.join('\n'))).toEqual(expected);
-            expect(readFailedTests(nextest.slice(0, 2).join('\n')).stopped).toBe(true);
-        });
-
-        it.for(['SIGABRT', 'TIMEOUT'])('blocks a save test that ended with %s', (status) => {
-            const log = `Starting 2 tests across 1 binary\n     ${status} [   1.200s] (2/2) evb-pdf-page-ops tests::saves_twice\n`;
-            const summary = `Summary [   1.300s] 2 tests run: 1 passed, 1 ${status === 'TIMEOUT' ? 'timed out' : 'failed'}, 0 skipped\n`;
-            expect(readFailedTests(log + summary)).toEqual({
-                failed: ['evb-pdf-page-ops tests::saves_twice'],
-                stopped: false,
-                unfinished: '',
-            });
-            expect(publishMac({ ciJobs: [greenGate, job(3, 'Rust (pdf-page-ops)')] }, { 3: log + summary }).publish).toThrow(
-                /saves_twice/u,
-            );
-        });
-
-        it('blocks a Rust lane that was killed', () => {
-            const log = 'Starting 1295 tests across 14 binaries\n';
-            expect(publishMac({ ciJobs: [greenGate, job(3, 'Rust (engine)')] }, { 3: log }).publish).toThrow(/without naming every test/u);
-        });
-
-        it('sees a crashed test program beside a named failure', () => {
-            const crash = "process didn't exit successfully: `x.exe` (exit code: 0xc0000409, STATUS_STACK_BUFFER_OVERRUN)";
-            expect(readFailedTests([...interleaved, crash].join('\n'))).toMatchObject({ failed: [recovery], stopped: true });
-        });
-    });
 });
 
 describe('EVB Viewer Next delivery', () => {
@@ -724,7 +629,7 @@ describe('EVB Viewer Next delivery', () => {
                 allowReservedTag: true,
                 execute: repository('success', { nextTags: [tag], tagShas: { [tag]: sha } }),
             }),
-        ).toEqual({ tag, version, sha, ci: 85 });
+        ).toEqual({ tag, version, sha });
         expect(() =>
             planNext({
                 date,
@@ -915,7 +820,7 @@ describe('EVB Viewer Next delivery', () => {
                 });
             }
             if (line.includes('/85/jobs?')) {
-                return 'success';
+                return JSON.stringify({ name: 'gates_ok', status: 'completed', conclusion: 'success' });
             }
             if (line.startsWith('gh workflow run release.yml')) {
                 dispatchedArgs = args;
@@ -1361,7 +1266,7 @@ describe('EVB Viewer Next delivery', () => {
                 });
             }
             if (line.includes('/85/jobs?')) {
-                return 'success';
+                return JSON.stringify({ name: 'gates_ok', status: 'completed', conclusion: 'success' });
             }
             if (line.startsWith('gh workflow run')) {
                 dispatched = true;

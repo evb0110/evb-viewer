@@ -22,7 +22,7 @@ import { isReleaseTagForChannel } from './releaseTag.mjs';
 /** @type {Set<'patch'|'minor'|'major'>} */
 const LEVELS = new Set(['patch', 'minor', 'major']);
 const USAGE =
-    'Usage: pnpm release -- [patch|minor|major] [--level patch|minor|major] [--skip-web] [--native] [--dry-run]\n       pnpm release -- --resume-web vX.Y.Z [--skip-vercel] [--skip-yandex] [--skip-extension] [--dry-run]';
+    'Usage: pnpm release -- [patch|minor|major] [--level patch|minor|major] [--skip-web] [--dry-run]\n       pnpm release -- --resume-web vX.Y.Z [--skip-vercel] [--skip-yandex] [--skip-extension] [--dry-run]';
 const RELEASE_WORKTREE_KEEP_CONTENT = [
     'owner: pnpm release',
     'reason: persistent release worktree with warm caches and secret symlinks (.env.yandex.local, .vercel)',
@@ -77,7 +77,6 @@ function parseResumeArgs([tag = '', ...flags]) {
  *   level: 'patch' | 'minor' | 'major',
  *   skipWeb: boolean,
  *   dryRun: boolean,
- *   native?: true,
  *   resume?: {tag: string, skippedTargets: TPublishTargetId[]},
  * }}
  */
@@ -90,7 +89,6 @@ export function parseReleaseArgs(argv) {
     let level = null;
     let skipWeb = false;
     let dryRun = false;
-    let native = false;
 
     for (let index = 0; index < args.length; index += 1) {
         const arg = args[index];
@@ -99,10 +97,6 @@ export function parseReleaseArgs(argv) {
         }
         if (arg === '--skip-web') {
             skipWeb = true;
-            continue;
-        }
-        if (arg === '--native') {
-            native = true;
             continue;
         }
         if (arg === '--dry-run') {
@@ -148,7 +142,6 @@ export function parseReleaseArgs(argv) {
         level: level ?? 'patch',
         skipWeb,
         dryRun,
-        ...(native ? { native } : {}),
     };
 }
 
@@ -469,7 +462,6 @@ export async function runRelease(
             repo,
             candidateSha: plan.candidateSha,
             version: plan.nextVersion,
-            ...(options.native ? { desktop: /** @type {const} */ ('native') } : {}),
         },
         { runCommand },
     );
