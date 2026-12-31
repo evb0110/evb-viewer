@@ -592,7 +592,7 @@ runs:
         key: ${{ steps.prebuilt-wasm-cache.outputs.cache-primary-key }}
 
     - name: Save browser WASM builds on main
-      if: inputs.wasm == 'true' && github.ref == 'refs/heads/main' && steps.wasm-cache.outputs.cache-hit != 'true'
+      if: inputs.wasm == 'true' && inputs.wasm-part != 'threads' && github.ref == 'refs/heads/main' && steps.wasm-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
