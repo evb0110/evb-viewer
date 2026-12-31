@@ -712,21 +712,25 @@ describe('latest release endpoint policy', () => {
         );
     });
 
+    const failWith = (statusCode: number) => async () => Promise.reject(Object.assign(new Error('fail'), { statusCode }));
+
     it.each([
-        { name: 'a withdrawal', withdrawn: release.tag_name, catalog: async () => [release], header: 'none-eligible' },
-        {
-            name: 'an outage',
-            withdrawn: '',
-            catalog: async () => Promise.reject(Object.assign(new Error('blocked'), { statusCode: 404 })),
-            header: undefined,
-        },
-    ])('tells an installed app whether a 503 is $name', async ({ withdrawn, catalog, header }) => {
+        ['stable withdrawal', 'stable', release.tag_name, async () => [release], 503, 'none-eligible'],
+        ['stable outage', 'stable', '', failWith(404), 502, undefined],
+        ['nightly withdrawal', 'nightly', activeTag, async () => nightlyRelease(activeTag), 503, 'none-eligible'],
+        ['nightly outage', 'nightly', '', failWith(503), 502, undefined],
+    ] as const)('distinguishes withdrawal from outage for %s', async (_name, channel, withdrawn, catalog, statusCode, header) => {
+        vi.stubGlobal('getQuery', () => (channel === 'nightly' ? { channel: 'nightly' } : {}));
         vi.stubGlobal('getCookie', vi.fn());
         vi.stubGlobal('setCookie', vi.fn());
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string) => mirrorFixture(url, activeTag)),
+        );
         vi.stubGlobal('$fetch', vi.fn(catalog));
         const setHeader = vi.fn();
         const handler = await channelHandler({ releaseWithdrawnTags: withdrawn }, setHeader);
-        await expect(handler(eventStub)).rejects.toMatchObject({ statusCode: 503 });
+        await expect(handler(eventStub)).rejects.toMatchObject({ statusCode });
         const sent = setHeader.mock.calls.find(([, name]) => name === 'x-evb-release-catalog');
         expect(sent?.[2]).toBe(header);
     });
