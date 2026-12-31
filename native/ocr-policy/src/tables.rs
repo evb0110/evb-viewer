@@ -270,7 +270,8 @@ impl Assignment {
 
     fn valid(&self, layer: &Layer) -> bool {
         let g = &self.grid;
-        if g.confidence < 0.48 || g.cols < 2 || g.rows < 2 || g.cells.is_empty() {
+        // Without two rows on the page, paper around a single one included, the confidence is 0.
+        if g.confidence < 0.48 || g.cols < 2 || g.cells.is_empty() {
             return false;
         }
         let rect = layer.pixels(self.table_bbox);

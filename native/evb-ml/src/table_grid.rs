@@ -337,12 +337,30 @@ fn find_word_lane_cuts(words: &[TableWordBox], rows: &[Vec<usize>]) -> Vec<(f32,
     cuts
 }
 
+/// Drops outer rows (`axis` 1) or columns (`axis` 0) without a word, such as the
+/// paper between the edge of the crop and the table's border. A word is in a strip
+/// that holds more than a quarter of it.
+fn drop_empty_edges(cuts: &mut Vec<f32>, words: &[TableWordBox], axis: usize) {
+    let empty = |strip: &[f32]| {
+        words.iter().all(|word| {
+            let (start, end) = (word.bbox[axis], word.bbox[axis + 2]);
+            end.min(strip[1]) - start.max(strip[0]) <= 0.25 * (end - start)
+        })
+    };
+    while !words.is_empty() && cuts.len() > 2 && empty(&cuts[..2]) {
+        cuts.remove(0);
+    }
+    while !words.is_empty() && cuts.len() > 2 && empty(&cuts[cuts.len() - 2..]) {
+        cuts.pop();
+    }
+}
+
 /// Split-and-merge rectangular table grid decoder:
 /// 1. Proposes row and column cuts from `row_1d` and `col_1d` peaks. An outer
 ///    column cut that no text row separates is a text margin and is dropped;
 ///    when no model column cut remains, column cuts come from word-free
 ///    vertical lanes (`find_word_lane_cuts`).
-/// 2. Builds an initial `R x C` grid.
+/// 2. Builds an initial `R x C` grid without empty outer rows and columns.
 /// 3. Merges horizontally adjacent cells whenever the local 2D vertical seam
 ///    along their shared edge is weak (`< 0.30`) OR an OCR word bridges the seam;
 ///    cells split by a word lane merge only where a word bridges it.
@@ -398,17 +416,18 @@ pub fn decode_split_and_merge_grid(
     col_cuts.extend(col_scored.iter().map(|&(x, _)| x));
     col_cuts.push(1.0f32);
 
-    let nrows = row_cuts.len() - 1;
-    let ncols = col_cuts.len() - 1;
-
     // Average peak confidence across both axes; require at least 2x2 structure for high confidence.
-    let confidence = if nrows < 2 || ncols < 2 {
+    let confidence = if row_cuts.len() < 3 || col_cuts.len() < 3 {
         0.0
     } else {
         let r_mean = row_peaks.iter().map(|&(_, s)| s).sum::<f32>() / row_peaks.len() as f32;
         let c_mean = col_scored.iter().map(|&(_, s)| s).sum::<f32>() / col_scored.len() as f32;
         (0.5 * (r_mean + c_mean)).clamp(0.0, 1.0)
     };
+    drop_empty_edges(&mut row_cuts, words, 1);
+    drop_empty_edges(&mut col_cuts, words, 0);
+    let nrows = row_cuts.len() - 1;
+    let ncols = col_cuts.len() - 1;
 
     // Helper: mean 2D vertical seam strength along x = col_cuts[c] over y in [y1, y2]
     let v_seam_strength = |c_idx: usize, y1: f32, y2: f32| -> f32 {
@@ -676,6 +695,32 @@ mod tests {
     }
 
     #[test]
+    fn decoder_drops_the_paper_around_a_border_and_keeps_an_empty_middle_row() {
+        let seam = vec![0.9f32; 2 * TABLE_OUT_SZ * TABLE_OUT_SZ];
+        let mut rows = vec![0.0f32; TABLE_OUT_SZ];
+        let mut cols = vec![0.0f32; TABLE_OUT_SZ];
+        for bin in [6, 34, 62, 90] {
+            rows[bin] = 0.9;
+        }
+        for bin in [5, 48, 90] {
+            cols[bin] = 0.9;
+        }
+        let word = |x: f32, y: f32| TableWordBox {
+            bbox: [x, y, x + 0.2, y + 0.1],
+        };
+        let words = [
+            word(0.2, 0.15),
+            word(0.6, 0.15),
+            word(0.2, 0.75),
+            word(0.6, 0.75),
+        ];
+        let grid = decode_split_and_merge_grid(&seam, &rows, &cols, &words);
+        assert_eq!((grid.rows, grid.cols), (3, 2), "{grid:?}");
+        assert_eq!((grid.cells[0].row, grid.cells[0].col), (0, 0));
+        assert_eq!(grid.cells.len(), 6, "{:?}", grid.cells);
+    }
+
+    #[test]
     fn analyze_table_grid_decodes_ruled_grid_and_word_bridged_colspan() {
         let w = 384usize;
         let h = 384usize;
@@ -693,9 +738,14 @@ mod tests {
             }
         };
         // Word spanning across x=128 in the top header row forces colSpan >= 2.
-        let words = [TableWordBox {
-            bbox: [0.10, 0.06, 0.60, 0.18],
-        }];
+        let words = [
+            TableWordBox {
+                bbox: [0.10, 0.06, 0.60, 0.18],
+            },
+            TableWordBox {
+                bbox: [0.75, 0.80, 0.90, 0.90],
+            },
+        ];
         let analysis = analyze_table_grid(w, h, sample, &words);
         assert!(analysis.rows >= 3, "rows={}", analysis.rows);
         assert!(analysis.cols >= 2, "cols={}", analysis.cols);
