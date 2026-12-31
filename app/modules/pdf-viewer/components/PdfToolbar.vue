@@ -68,7 +68,6 @@
                 v-if="showHistoryCluster"
                 data-collapse-at="history"
                 class="toolbar-cluster"
-                :class="{ 'is-history-empty': !canUndo && !canRedo }"
             >
                 <div class="toolbar-action toolbar-action--undo">
                     <ToolbarButton
@@ -97,7 +96,6 @@
             <div
                 v-if="showNavigationHistoryCluster"
                 class="toolbar-nav-history app-toolbar-group"
-                :class="{ 'is-history-empty': !canNavigateBack && !canNavigateForward }"
             >
                 <div
                     v-if="isCommandInline('navigate-back')"
@@ -526,12 +524,6 @@ function handleToolbarCommand(command: TToolbarCommand) {
 .toolbar-nav-history {
     flex-shrink: 0;
     min-width: max-content;
-}
-
-/* Keep the page and zoom controls in place when a first edit or link
-   creates history. Edit and View still list the inactive commands. */
-.is-history-empty {
-    visibility: hidden;
 }
 
 .toolbar-title {

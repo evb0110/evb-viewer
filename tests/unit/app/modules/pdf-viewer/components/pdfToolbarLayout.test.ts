@@ -117,6 +117,7 @@ it('expands the page field for document labels instead of truncating page number
     expect(dropdown).not.toMatch(/text-overflow: ellipsis/u);
     expect(toolbar).toMatch(/\.toolbar-center \{\s*--pdf-toolbar-page-field-width: 8rem;/u);
     expect(toolbar).toMatch(/@container \(max-width: 520px\) \{\s*\.toolbar-center \{\s*--pdf-toolbar-page-field-width: 4\.5rem;/u);
+    expect(toolbar).not.toContain('is-history-empty');
 });
 
 it('reserves time before actions in Start recent-file layouts', () => {
