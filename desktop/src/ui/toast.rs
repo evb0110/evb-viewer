@@ -112,6 +112,7 @@ type AppCallback = Rc<dyn Fn(&mut App)>;
 
 #[derive(Clone, Copy, Hash)]
 enum ToastActionStyle {
+    Stop,
     Outline,
     Primary,
     Soft,
@@ -139,6 +140,11 @@ impl ToastAction {
             icon: None,
             on_click: Rc::new(on_click),
         }
+    }
+
+    pub fn stops(mut self) -> Self {
+        self.style = ToastActionStyle::Stop;
+        self
     }
 
     pub fn primary(mut self) -> Self {
@@ -1276,7 +1282,11 @@ impl Render for ToastHost {
                                 .bg(theme.raised.on)
                                 .text_color(primary_bg)
                                 .control_states(theme.raised, true),
-                            ToastActionStyle::Outline => btn
+                            ToastActionStyle::Outline | ToastActionStyle::Stop => btn
+                                .children(
+                                    matches!(style, ToastActionStyle::Stop)
+                                        .then_some(super::stop_place::StopPlace),
+                                )
                                 .border_color(border_default)
                                 .bg(popover_bg)
                                 .text_color(popover_fg)

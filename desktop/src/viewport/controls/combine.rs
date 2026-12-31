@@ -1359,7 +1359,7 @@ impl Viewer {
             let list_title = t("combinePdf.listTitle");
 
             let small_btn = |id: &'static str, icon: &'static str, label: String, enabled: bool| {
-                let mut b = div()
+                div()
                     .id(id)
                     .role(Role::Button)
                     .aria_label(label.clone())
@@ -1375,18 +1375,8 @@ impl Viewer {
                     .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                     .text_color(theme.text)
                     .children(icon_svg(icon, 13.5 * scale, theme.muted))
-                    .child(label);
-                if enabled {
-                    b = b
-                        .keyboard_control(theme)
-                        .control_states(theme.raised, false)
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
-                } else {
-                    b = b
-                        .opacity(tokens::OPACITY_DISABLED)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
-                }
-                b
+                    .child(label)
+                    .keyboard_button(theme, theme.raised, enabled.then_some(ui::Held::Off))
             };
 
             let mut header_actions = div()
@@ -1510,7 +1500,7 @@ impl Viewer {
 
                 let row_icon_btn =
                     |id: (&'static str, u64), icon: &'static str, label: String, enabled: bool| {
-                        let mut b = div()
+                        div()
                             .id(id)
                             .role(Role::Button)
                             .aria_label(label.clone())
@@ -1521,20 +1511,8 @@ impl Viewer {
                             .size(px(26.0 * scale))
                             .rounded(px(tokens::RADIUS_SM))
                             .children(icon_svg(icon, 13.5 * scale, theme.muted))
-                            .app_tooltip(label, "");
-                        if enabled {
-                            b = b
-                                .keyboard_control(theme)
-                                .control_states(theme.row, false)
-                                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                });
-                        } else {
-                            b = b
-                                .opacity(tokens::OPACITY_DISABLED)
-                                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
-                        }
-                        b
+                            .app_tooltip(label, "")
+                            .keyboard_button(theme, theme.row, enabled.then_some(ui::Held::Off))
                     };
 
                 let up_btn = row_icon_btn(

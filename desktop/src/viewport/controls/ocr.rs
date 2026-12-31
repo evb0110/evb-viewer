@@ -2381,13 +2381,16 @@ impl Viewer {
                 toast.phase = Some((session.status.phase(), line.into()));
                 if session.stoppable() {
                     let document = document.downgrade();
-                    toast = toast.action(ToastAction::new(
-                        "ocr-status-cancel",
-                        text(cx, "scanCleanup.stop"),
-                        move |_, cx| {
-                            let _ = document.update(cx, |document, cx| document.stop_ocr(cx));
-                        },
-                    ));
+                    toast = toast.action(
+                        ToastAction::new(
+                            "ocr-status-cancel",
+                            text(cx, "scanCleanup.stop"),
+                            move |_, cx| {
+                                let _ = document.update(cx, |document, cx| document.stop_ocr(cx));
+                            },
+                        )
+                        .stops(),
+                    );
                 }
                 Some(toast)
             }
