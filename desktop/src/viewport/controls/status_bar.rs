@@ -70,7 +70,8 @@ pub(in crate::viewport) fn revision_file_bytes(revision: &str) -> Option<u64> {
 
 pub(super) fn save_dot_tint(state: SaveDotState, theme: Theme) -> gpui::Hsla {
     match state {
-        SaveDotState::Saving | SaveDotState::Clean | SaveDotState::Idle => theme.muted,
+        SaveDotState::Idle => theme.muted.opacity(tokens::OPACITY_DISABLED),
+        SaveDotState::Saving | SaveDotState::Clean => theme.muted,
         SaveDotState::Failed => theme.error,
         SaveDotState::Dirty => theme.primary,
     }
@@ -138,7 +139,14 @@ pub(crate) fn status_save_copy(
             "status.allSaved",
             "status.allSaved",
         ),
-        SaveDotState::Idle => unreachable!(),
+        SaveDotState::Idle => {
+            return (
+                "ph:floppy-disk",
+                String::new(),
+                strings.text("toolbar.save").to_owned(),
+                String::new(),
+            );
+        }
     };
     (
         icon_name,
@@ -330,88 +338,86 @@ impl Viewer {
             focus.save_failed,
             self.shows_unsaved(cx) || focus.recognizing,
         );
-        if save_state != SaveDotState::Idle {
-            if has_metric {
-                metrics = metrics.child(divider(theme, scale));
-            }
-            let target @ (pane, document, failed) = self.status_save_target(cx);
-            let failure = failed
-                .filter(|failed| {
-                    failed
-                        .owner
-                        .is_some_and(|(view, id)| view == pane && Some(id) == document)
-                })
-                .map(|failed| failed.kind);
-            let action = status_save_action(failure);
-            let state = action.state(focus);
-            let tint = save_dot_tint(save_state, theme);
-            let (icon_name, label, aria_label, tooltip) =
-                status_save_copy(save_state, failure, &strings);
-            let mut save_btn = div()
-                .id("status-save-state")
-                .debug_selector(|| "status-save-state".into())
-                .role(Role::Button)
-                .aria_label(SharedString::from(aria_label))
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(4. * scale))
-                .h(px(tokens::STATUSBAR_ACTION_SIZE * scale))
-                .px(px(6. * scale))
-                .rounded(px(tokens::RADIUS_SM))
-                .text_color(tint)
-                .child(crate::ui::motion::icon(icon_name, px(13.5 * scale), tint))
-                .when(show_save_label, |button| {
-                    button.child(
-                        div()
-                            .max_w(px(192. * scale))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .truncate()
-                            .child(label)
-                            // The widest text holds the place, so a save moves nothing beside it.
-                            .children(
-                                ["status.saveChanges", "status.savingChanges", "status.saved"]
-                                    .map(|key| strings.text(key).to_owned())
-                                    .map(|text| div().invisible().h_0().child(text)),
-                            ),
-                    )
-                });
-            if state.enabled || state.working {
-                // GPUI can redraw the bar between mouse down and mouse up. Keep the
-                // pressed target across that redraw, including a switch of active pane.
-                let press = window
-                    .use_keyed_state("status-save-press", cx, |_, _| std::cell::Cell::new(None));
-                let down = press.clone();
-                save_btn = save_btn
-                    .keyboard_control(theme)
-                    .control_states(
-                        theme.bar,
-                        if state.working { Held::Open } else { Held::Off },
-                    )
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        down.read(cx).set(Some(target));
-                        window.prevent_default();
-                    })
-                    .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
-                        let pressed = press.read(cx).take();
-                        if (matches!(event, ClickEvent::Mouse(_)) && pressed != Some(target))
-                            || (failed.is_some() && failure.is_none())
-                            || viewer.status_save_target(cx) != target
-                        {
-                            viewer.editor.feedback_key("status.saveFailed");
-                            cx.notify();
-                            return;
-                        }
-                        viewer.dispatch(action, Origin::StatusBar, document, window, cx);
-                    }));
-            } else {
-                save_btn =
-                    save_btn.a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
-            }
-            metrics =
-                metrics.child(save_btn.app_tooltip_with(tooltip, "", "", STATUSBAR_TOOLTIP_DELAY));
-            has_metric = true;
+        if has_metric {
+            metrics = metrics.child(divider(theme, scale));
         }
+        let target @ (pane, document, failed) = self.status_save_target(cx);
+        let failure = failed
+            .filter(|failed| {
+                failed
+                    .owner
+                    .is_some_and(|(view, id)| view == pane && Some(id) == document)
+            })
+            .map(|failed| failed.kind);
+        let action = status_save_action(failure);
+        let state = action.state(focus);
+        let tint = save_dot_tint(save_state, theme);
+        let (icon_name, label, aria_label, tooltip) =
+            status_save_copy(save_state, failure, &strings);
+        let mut save_btn = div()
+            .id("status-save-state")
+            .debug_selector(|| "status-save-state".into())
+            .role(Role::Button)
+            .aria_label(SharedString::from(aria_label))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4. * scale))
+            .h(px(tokens::STATUSBAR_ACTION_SIZE * scale))
+            .px(px(6. * scale))
+            .rounded(px(tokens::RADIUS_SM))
+            .text_color(tint)
+            .child(crate::ui::motion::icon(icon_name, px(13.5 * scale), tint))
+            .when(show_save_label, |button| {
+                button.child(
+                    div()
+                        .max_w(px(192. * scale))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .truncate()
+                        .child(label)
+                        // The widest text holds the place, so a save moves nothing beside it.
+                        .children(
+                            ["status.saveChanges", "status.savingChanges", "status.saved"]
+                                .map(|key| strings.text(key).to_owned())
+                                .map(|text| div().invisible().h_0().child(text)),
+                        ),
+                )
+            });
+        if save_state != SaveDotState::Idle && (state.enabled || state.working) {
+            // GPUI can redraw the bar between mouse down and mouse up. Keep the
+            // pressed target across that redraw, including a switch of active pane.
+            let press =
+                window.use_keyed_state("status-save-press", cx, |_, _| std::cell::Cell::new(None));
+            let down = press.clone();
+            save_btn = save_btn
+                .keyboard_control(theme)
+                .control_states(
+                    theme.bar,
+                    if state.working { Held::Open } else { Held::Off },
+                )
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    down.read(cx).set(Some(target));
+                    window.prevent_default();
+                })
+                .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+                    let pressed = press.read(cx).take();
+                    if (matches!(event, ClickEvent::Mouse(_)) && pressed != Some(target))
+                        || (failed.is_some() && failure.is_none())
+                        || viewer.status_save_target(cx) != target
+                    {
+                        viewer.editor.feedback_key("status.saveFailed");
+                        cx.notify();
+                        return;
+                    }
+                    viewer.dispatch(action, Origin::StatusBar, document, window, cx);
+                }));
+        } else {
+            save_btn = save_btn.a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+        }
+        metrics = metrics.child(save_btn.when(!tooltip.is_empty(), |button| {
+            button.app_tooltip_with(tooltip, "", "", STATUSBAR_TOOLTIP_DELAY)
+        }));
+        has_metric = true;
 
         // Update status slot (`AppUpdateStatusItem.vue`): projected purely from
         // ongoing update state inside a fixed reserved width so document metrics
@@ -711,9 +717,18 @@ mod tests {
         assert_eq!(saving_label, strings.text("status.savingChanges"));
         assert_eq!(saving_aria, strings.text("status.savingChanges"));
         assert_eq!(saving_tip, strings.text("status.savingChanges"));
+        let (_, idle_label, idle_aria, idle_tip) =
+            status_save_copy(SaveDotState::Idle, None, &strings);
+        assert_eq!(idle_label, "");
+        assert_eq!(idle_aria, strings.text("toolbar.save"));
+        assert_eq!(idle_tip, "");
         assert_eq!(STATUSBAR_TOOLTIP_DELAY, Duration::from_millis(800));
         for dark in [false, true] {
             let theme = Theme::new(dark);
+            assert_eq!(
+                save_dot_tint(SaveDotState::Idle, theme),
+                theme.muted.opacity(tokens::OPACITY_DISABLED)
+            );
             assert_eq!(save_dot_tint(SaveDotState::Clean, theme), theme.muted);
             assert_eq!(save_dot_tint(SaveDotState::Saving, theme), theme.muted);
             assert_eq!(save_dot_tint(SaveDotState::Dirty, theme), theme.primary);

@@ -3201,6 +3201,12 @@ impl Viewer {
             .0
             .clone();
         let query = search.read(cx).text(cx).to_owned();
+        let has_recent = !session::recent_entries(cx).is_empty();
+        search
+            .read(cx)
+            .field()
+            .clone()
+            .update(cx, |f, cx| f.set_disabled(!has_recent, None, cx));
         let entries = session::recent_entries(cx);
         let load = session::recent_load(cx);
         let filtered = crate::workspace::recent::filter_entries(entries, &query);
@@ -3266,18 +3272,17 @@ impl Viewer {
             clear_label,
             cx,
         )
-        .neutral_small();
-        let search_wrapper = (!entries.is_empty()).then(|| {
-            div()
-                .debug_selector(|| "recent-search-box".into())
-                .when(stacked_actions, |d| d.w_full())
-                .when(!stacked_actions, |d| {
-                    d.flex_1()
-                        .min_w(px(tokens::START_SEARCH_MIN_WIDTH * scale))
-                        .max_w(px(tokens::START_SEARCH_WIDTH * scale))
-                })
-                .child(search_box)
-        });
+        .neutral_small()
+        .disabled(!has_recent);
+        let search_wrapper = div()
+            .debug_selector(|| "recent-search-box".into())
+            .when(stacked_actions, |d| d.w_full())
+            .when(!stacked_actions, |d| {
+                d.flex_1()
+                    .min_w(px(tokens::START_SEARCH_MIN_WIDTH * scale))
+                    .max_w(px(tokens::START_SEARCH_WIDTH * scale))
+            })
+            .child(search_box);
 
         let action_buttons = |row: gpui::Div| {
             row.when(any_gone, |row| {
@@ -3320,39 +3325,49 @@ impl Viewer {
                         })),
                 )
             })
-            .when(!entries.is_empty(), |row| {
-                row.child(
-                    div()
-                        .id("clear-history")
-                        .debug_selector(|| "clear-history".into())
-                        .role(Role::Button)
-                        .keyboard_control(theme)
-                        .aria_label(clear_aria.clone())
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_1p5()
-                        .h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                        .px_2()
-                        .rounded_md()
-                        .text_size(px(tokens::TEXT_SIZE_UI * scale))
-                        .text_color(theme.text)
-                        .whitespace_nowrap()
-                        .control_states(theme.bar, false)
-                        .child(
-                            svg()
-                                .path("ph:trash")
-                                .size(px(tokens::CONTROL_ICON_MD * scale))
-                                .flex_none()
-                                .text_color(theme.muted),
-                        )
-                        .when(!icon_only_actions, |b| b.child(clear))
-                        .when(icon_only_actions, |b| b.app_tooltip(clear_aria.clone(), ""))
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                            viewer.dispatch(Action::ClearRecent, Origin::Toolbar, None, window, cx);
-                        })),
-                )
-            })
+            .child(
+                div()
+                    .id("clear-history")
+                    .debug_selector(|| "clear-history".into())
+                    .role(Role::Button)
+                    .aria_label(clear_aria.clone())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1p5()
+                    .h(px(tokens::CONTROL_HEIGHT_SM * scale))
+                    .px_2()
+                    .rounded_md()
+                    .text_size(px(tokens::TEXT_SIZE_UI * scale))
+                    .text_color(theme.text)
+                    .whitespace_nowrap()
+                    .when(has_recent, |b| {
+                        b.keyboard_control(theme)
+                            .control_states(theme.bar, false)
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                viewer.dispatch(
+                                    Action::ClearRecent,
+                                    Origin::Toolbar,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                    })
+                    .when(!has_recent, |b| {
+                        b.opacity(tokens::OPACITY_DISABLED)
+                            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                    })
+                    .child(
+                        svg()
+                            .path("ph:trash")
+                            .size(px(tokens::CONTROL_ICON_MD * scale))
+                            .flex_none()
+                            .text_color(theme.muted),
+                    )
+                    .when(!icon_only_actions, |b| b.child(clear))
+                    .when(icon_only_actions, |b| b.app_tooltip(clear_aria.clone(), "")),
+            )
         };
 
         let title_el = div()
@@ -3384,7 +3399,7 @@ impl Viewer {
                         .items_center()
                         .justify_end()
                         .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
-                        .children(search_wrapper),
+                        .child(search_wrapper),
                 ))
         } else if !stacked_actions {
             div()
@@ -3402,7 +3417,7 @@ impl Viewer {
                         .items_center()
                         .justify_between()
                         .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
-                        .children(search_wrapper)
+                        .child(search_wrapper)
                         .child(action_buttons(
                             div()
                                 .flex()
@@ -3419,17 +3434,15 @@ impl Viewer {
                 .gap(px(tokens::SPACE_MD * scale))
                 .pb(px(tokens::SPACE_MD * scale))
                 .child(title_el)
-                .children(search_wrapper)
-                .when(!entries.is_empty(), |col| {
-                    col.child(action_buttons(
-                        div()
-                            .flex()
-                            .w_full()
-                            .items_center()
-                            .justify_end()
-                            .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale)),
-                    ))
-                })
+                .child(search_wrapper)
+                .child(action_buttons(
+                    div()
+                        .flex()
+                        .w_full()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale)),
+                ))
         };
 
         let body: AnyElement = if load != session::RecentLoad::Ready && entries.is_empty() {
@@ -5094,7 +5107,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_empty_recent_list_says_what_to_do_and_has_no_search(cx: &mut gpui::TestAppContext) {
+    fn an_empty_recent_list_keeps_search_and_clear_history_disabled(cx: &mut gpui::TestAppContext) {
         use crate::viewport::{chrome::ChromeViewerHost, tab::tests::test_options};
         use crate::workspace::recent::Recent;
 
@@ -5106,14 +5119,31 @@ mod tests {
             let recent = Recent::load(None, false).unwrap();
             session::install(None, None, recent, test_options(), (1280., 800.), cx);
         });
-        let (_, cx) = cx.add_window_view(|window, cx| {
+        let (host, cx) = cx.add_window_view(|window, cx| {
             let viewer = cx.new(|cx| Viewer::new(test_options(), "start".into(), window, cx));
             ChromeViewerHost::new(viewer, window, cx)
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(cx.debug_bounds("recent-search").is_none());
-        assert!(cx.debug_bounds("recent-search-box").is_none());
+        let search = cx
+            .debug_bounds("recent-search")
+            .expect("recent-search stays visible");
+        assert!(cx.debug_bounds("recent-search-box").is_some());
+        let clear = cx
+            .debug_bounds("clear-history")
+            .expect("clear-history stays visible");
         assert!(cx.debug_bounds("recent-empty-hint").is_some());
+
+        cx.simulate_click(search.center(), gpui::Modifiers::none());
+        cx.simulate_input("abc");
+        cx.simulate_click(clear.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = host.read(cx).viewer().read(cx);
+            let search_field = &viewer.controls.recent_search.as_ref().unwrap().0;
+            assert!(search_field.read(cx).field().read(cx).is_disabled());
+            assert_eq!(search_field.read(cx).text(cx), "");
+            assert!(viewer.dialog_kind().is_none());
+        });
     }
 
     #[gpui::test]
