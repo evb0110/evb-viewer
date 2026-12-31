@@ -2741,6 +2741,8 @@ export default {
         errorTitle: 'Falha na atualização',
         errorDescription: 'Não foi possível concluir a atualização: {message}',
         checkFailedStatus: 'Não foi possível buscar',
+        githubBusyStatus: 'GitHub ocupado · Às {time}',
+        githubBusy: 'O GitHub está ocupado para esta rede. Nova tentativa às {time}.',
         checkFailed: 'A busca por atualizações falhou, mas sua versão atual continua funcionando: tente novamente em alguns minutos.',
         checkTimedOut: 'O tempo de espera da busca por atualizações acabou. Tente novamente mais tarde.',
         networkUnavailable:

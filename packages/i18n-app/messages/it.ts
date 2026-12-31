@@ -2744,6 +2744,8 @@ export default {
         errorTitle: 'Aggiornamento non riuscito',
         errorDescription: 'Impossibile completare l’aggiornamento: {message}',
         checkFailedStatus: 'Verifica non riuscita',
+        githubBusyStatus: 'GitHub occupato · Alle {time}',
+        githubBusy: 'GitHub è occupato per questa rete. Nuovo tentativo alle {time}.',
         checkFailed:
             'La ricerca degli aggiornamenti non è riuscita, ma la versione attuale continua a funzionare: riprova tra qualche minuto.',
         checkTimedOut: 'Il tempo per la ricerca degli aggiornamenti è scaduto. Riprova più tardi.',

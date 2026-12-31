@@ -2746,6 +2746,8 @@ export default {
         errorTitle: 'Update mislukt',
         errorDescription: 'Kan de update niet voltooien: {message}',
         checkFailedStatus: 'Controleren mislukt',
+        githubBusyStatus: 'GitHub druk · Opnieuw {time}',
+        githubBusy: 'GitHub is druk voor dit netwerk. We proberen het opnieuw om {time}.',
         checkFailed: 'Het zoeken naar updates is mislukt, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
         checkTimedOut: 'Het zoeken naar updates duurde te lang. Probeer het later opnieuw.',
         networkUnavailable:

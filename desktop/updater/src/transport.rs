@@ -4,7 +4,7 @@
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
@@ -218,6 +218,7 @@ enum Limit {
 
 pub(crate) struct Fetched {
     pub status: u16,
+    pub retry_at: Option<SystemTime>,
     pub body: Vec<u8>,
     pub set_cookies: Vec<String>,
     /// The website's `x-evb-release-catalog` header.
@@ -303,8 +304,22 @@ impl Transport {
             .get("x-evb-release-catalog")
             .and_then(|value| value.to_str().ok().map(str::to_owned));
         if status != 200 {
+            let headers = response.headers();
+            let seconds = |name: &str| {
+                let value = headers.get(name)?.to_str().ok()?.parse().ok()?;
+                Some(Duration::from_secs(value))
+            };
+            let retry_at = seconds("retry-after")
+                .and_then(|delay| SystemTime::now().checked_add(delay))
+                .or_else(|| {
+                    if headers.get("x-ratelimit-remaining")? != "0" {
+                        return None;
+                    }
+                    SystemTime::UNIX_EPOCH.checked_add(seconds("x-ratelimit-reset")?)
+                });
             return Ok(Fetched {
                 status,
+                retry_at,
                 body: Vec::new(),
                 set_cookies,
                 catalog,
@@ -331,6 +346,7 @@ impl Transport {
         }
         Ok(Fetched {
             status,
+            retry_at: None,
             body,
             set_cookies,
             catalog,

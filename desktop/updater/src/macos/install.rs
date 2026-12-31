@@ -118,7 +118,7 @@ impl Error {
     pub(crate) fn from_refusal(refusal: &Refusal) -> Self {
         let reason = match refusal {
             Refusal::Busy => Reason::Busy,
-            Refusal::Unavailable(_) => Reason::Unavailable,
+            Refusal::RateLimited(_) | Refusal::Unavailable(_) => Reason::Unavailable,
             Refusal::NotNewer { .. } | Refusal::Withdrawn { .. } | Refusal::Superseded { .. } => {
                 Reason::Version
             }

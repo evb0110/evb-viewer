@@ -2838,6 +2838,8 @@ export default {
         errorTitle: 'Не удалось выполнить обновление',
         errorDescription: 'Не удалось завершить обновление: {message}',
         checkFailedStatus: 'Не удалось проверить',
+        githubBusyStatus: 'GitHub занят · Повтор в {time}',
+        githubBusy: 'GitHub перегружен для этой сети. Повторим попытку в {time}.',
         checkFailed: 'Не удалось проверить обновления, но текущая версия продолжает работать: повторите попытку через несколько минут.',
         checkTimedOut: 'Время ожидания проверки обновлений истекло. Повторите попытку позже.',
         networkUnavailable:
