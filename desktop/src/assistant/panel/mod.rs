@@ -200,11 +200,13 @@ pub fn inherit_open(tab: &str, viewer: &Viewer, cx: &mut App) {
     }
     let owner = DocumentTab::of(tab.to_owned(), viewer, cx);
     ensure(&owner, cx);
-    runtime::recheck_on_return(cx);
-    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&owner) {
+    // A move keeps the live panel, including any pending provider check.
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&owner)
+        && !panel.open
+    {
         panel.open = true;
+        runtime::recheck_on_return(cx);
     }
-    cx.refresh_windows();
 }
 
 pub(super) fn complete_pending_send(
