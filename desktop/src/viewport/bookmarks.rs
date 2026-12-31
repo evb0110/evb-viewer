@@ -3835,34 +3835,35 @@ impl Viewer {
             .pt(px(crate::ui::tokens::SPACE_3XL * scale))
             .child(display_group);
         if !is_djvu {
-            let mut actions = div().flex().items_center().gap_1();
-            if chosen.len() > 1 {
-                actions = actions.child(
-                    crate::ui::IconButton::new(
-                        "bookmark-remove",
-                        "ph:trash",
-                        strings.count("bookmarks.deleteSelectedBookmarks", removed),
-                    )
-                    .size(px(32. * scale))
-                    .icon_size(px(16. * scale))
-                    .radius(px(crate::ui::tokens::CONTROL_RADIUS))
-                    .disabled(!editable)
-                    .icon_color(theme.error)
-                    .on_remove(cx.listener(
-                        |viewer, _: &ClickEvent, window, cx| {
+            let can_remove = editable && chosen.len() > 1;
+            let remove_label = if chosen.len() > 1 {
+                strings.count("bookmarks.deleteSelectedBookmarks", removed)
+            } else {
+                strings.text("bookmarks.removeBookmark").to_owned()
+            };
+            let actions = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    crate::ui::IconButton::new("bookmark-remove", "ph:trash", remove_label)
+                        .size(px(32. * scale))
+                        .icon_size(px(16. * scale))
+                        .radius(px(crate::ui::tokens::CONTROL_RADIUS))
+                        .disabled(!can_remove)
+                        .when(can_remove, |b| b.icon_color(theme.error))
+                        .on_remove(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                             viewer.commit_inline_editors(window, cx);
                             viewer.remove_bookmark(cx);
-                        },
-                    )),
+                        })),
+                )
+                .child(
+                    icon_button("bookmark-add", "bookmarks.addBookmark", "ph:plus", editable)
+                        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                            viewer.add_bookmark_from_toolbar(window, cx);
+                        })),
                 );
-            }
-            controls = controls.child(actions.child(
-                icon_button("bookmark-add", "bookmarks.addBookmark", "ph:plus", editable).on_click(
-                    cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.add_bookmark_from_toolbar(window, cx);
-                    }),
-                ),
-            ));
+            controls = controls.child(actions);
         }
 
         let count = shown.len();
@@ -6515,6 +6516,51 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
+        let bookmark_count = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                view.read(cx)
+                    .edit_snapshot()
+                    .unwrap()
+                    .1
+                    .metadata()
+                    .bookmarks
+                    .as_ref()
+                    .unwrap()
+                    .len()
+            })
+        };
+        let add_bounds = cx
+            .debug_bounds("icon-button:bookmark-add")
+            .expect("bookmark-add button");
+        let remove_bounds = cx
+            .debug_bounds("icon-button:bookmark-remove")
+            .expect("bookmark-remove button");
+        cx.simulate_click(remove_bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(bookmark_count(cx), 2);
+
+        select_path(&view, &[0], cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            cx.debug_bounds("icon-button:bookmark-add"),
+            Some(add_bounds)
+        );
+        cx.simulate_click(remove_bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(bookmark_count(cx), 2);
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.outline().unwrap().selection.toggle(vec![1]);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(
+            cx.debug_bounds("icon-button:bookmark-add"),
+            Some(add_bounds)
+        );
+
         let selectors = ["bookmark-controls"];
         let frames = crate::ui::kept::assert_stable_across_frames(cx, &selectors, |cx| {
             cx.update(|window, cx| {
@@ -6532,6 +6578,9 @@ mod tests {
             frames[0][0] && frames.last().unwrap()[0],
             "expected Bookmarks controls present across every frame: {frames:?}"
         );
+        cx.simulate_click(remove_bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(bookmark_count(cx), 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 

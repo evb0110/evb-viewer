@@ -2,7 +2,7 @@
 //! A printed page label is never a page index.
 use super::{Action, Command, Dialog, Panel, Targets, Viewer};
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::ControlStates as _;
+use crate::ui::{ControlStates as _, TooltipExt as _};
 use crate::{
     field::{self, Field},
     jobs::Stop,
@@ -2262,6 +2262,7 @@ impl Viewer {
 
             let bm_label = s.text("djvu.convertDialog.preserveBookmarks").to_owned();
             let bm_available = d.djvu_info_ok().is_some_and(|info| info.has_bookmarks);
+            let bm_no_bookmarks = d.djvu_info_ok().is_some_and(|info| !info.has_bookmarks);
             let bm_checked = d.bookmarks && bm_available;
             let bm_entity = cx.entity();
             let bm_row = div()
@@ -2269,7 +2270,9 @@ impl Viewer {
                 .debug_selector(|| "djvu-preserve-bookmarks".into())
                 .flex_none()
                 .pt(pad(tokens::SPACE_SM))
-                .when(!bm_available, |el| el.invisible())
+                .when(bm_no_bookmarks, |el| {
+                    el.app_tooltip(s.text("bookmarks.noBookmarks").to_owned(), "")
+                })
                 .child(
                     Checkbox::new("djvu-preserve-bookmarks-cb", bm_checked)
                         .label(bm_label)
@@ -4045,7 +4048,25 @@ mod tests {
             .expect("Retry button on DjVu metadata error");
         let bm_before = cx
             .debug_bounds("djvu-preserve-bookmarks")
-            .expect("bookmarks row reserves height even before metadata loads");
+            .expect("bookmarks row stays visible and disabled before metadata loads");
+        let bm_cb_before = cx
+            .debug_bounds("djvu-preserve-bookmarks-cb-box")
+            .expect("bookmarks checkbox rendered while disabled");
+        cx.simulate_click(bm_cb_before.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let Some(Dialog {
+                panel: Panel::Output(out),
+                ..
+            }) = &view.read(cx).controls.dialog
+            else {
+                panic!("djvu dialog open");
+            };
+            assert!(
+                out.bookmarks,
+                "disabled bookmarks checkbox must ignore clicks"
+            );
+        });
 
         // Click Retry -> succeeds with 1001 pages, bookmarks available, still zero estimator calls.
         cx.simulate_click(retry.center(), Modifiers::none());

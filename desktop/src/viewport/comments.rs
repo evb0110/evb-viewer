@@ -1049,7 +1049,7 @@ impl Viewer {
         let filter_reading = filter_gaps.is_none();
         let count_text = if filter_reading {
             strings.text("common.loading").to_owned()
-        } else if filtered {
+        } else if filtered && total > 0 {
             strings
                 .text("annotations.filteredCount")
                 .replace("{shown}", &strings.format_uint(count as u64))
@@ -1086,18 +1086,16 @@ impl Viewer {
                         .icon(None),
                     ),
             )
-            .when(total > 0 && (count > 0 || filtered), |h| {
-                h.child(
-                    div()
-                        .id(count_id)
-                        .message(count_voice, count_text.clone())
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .text_size(px(tokens::TEXT_SIZE_META * scale))
-                        .text_color(theme.muted)
-                        .child(count_text),
-                )
-            });
+            .child(
+                div()
+                    .id(count_id)
+                    .message(count_voice, count_text.clone())
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_size(px(tokens::TEXT_SIZE_META * scale))
+                    .text_color(theme.muted)
+                    .child(count_text),
+            );
         let mut panel = div()
             .flex()
             .flex_col()
@@ -4045,7 +4043,19 @@ mod tests {
             });
         });
 
-        // Empty document with text in the filter box must never display "0 of 0".
+        // Empty document shows "(0)" so the search field keeps its width, and typing in the
+        // filter box must still never display "0 of 0".
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let nodes = crate::ui::a11y_nodes(window);
+            assert!(
+                nodes.values().any(|node| {
+                    node["element_id"] == "Name(\"notes-count\")" && node["aria"]["label"] == "(0)"
+                }),
+                "expected '(0)' on notes-count when empty"
+            );
+        });
+        let empty_filter_width = cx.debug_bounds("notes-filter-slot").unwrap().size.width;
         cx.simulate_input("missing");
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -4055,7 +4065,26 @@ mod tests {
                 !tree.contains("0 of 0"),
                 "empty document filter must not render '0 of 0': {tree}"
             );
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .import(
+                        vec![entity("n-0", 0, Kind::Note, json!({"contents": "One"}))],
+                        "rev-0",
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                let field = viewer.tab.sidebar.as_mut().unwrap().notes_filter(cx);
+                field.update(cx, |f, cx| f.clear(window, cx));
+            });
         });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            cx.debug_bounds("notes-filter-slot").unwrap().size.width,
+            empty_filter_width,
+            "notes filter width must not change between (0) and (1)"
+        );
 
         // Large document: thousands separators for both unfiltered "(1,005)" and filtered
         // "3 of 1,005", with a distinct filtered live-status element id.
