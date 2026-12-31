@@ -14,6 +14,7 @@ use crate::{
     application::grant::Grant,
     engine::Error,
     history::annotations::Entity as Annotation,
+    history::ledger::Direction,
     history::pages::PageMap,
     jobs::{Stop, files},
     pilot_edit::{
@@ -225,6 +226,8 @@ pub struct SharedDocument {
     scan_progress: scan::ProgressThrottle,
     /// A page operation runs (M18): editing, Save and OCR wait.
     pub(super) paging_work: Option<files::Cancel>,
+    /// The latest Undo or Redo of a page operation, and the generation that shows it.
+    pub(super) step: Option<(Direction, u64)>,
     /// The page maps of the latest changes of the bytes, by the generation each made current (M18), and
     /// what Scan Cleanup choices that arrive later need to follow them. Last, its history entry.
     moves: Vec<(u64, std::sync::Arc<PageMap>, Carried, Option<u64>)>,
@@ -423,6 +426,7 @@ impl SharedDocument {
             scan_run: None,
             scan_progress: Default::default(),
             paging_work: None,
+            step: None,
             moves: Vec::new(),
             forgotten: 0,
             agent_step: None,
@@ -601,6 +605,10 @@ impl SharedDocument {
                 .omissions
                 .contains(&crate::pilot_edit::InventoryOmission::DocumentParseFailure)
         })
+    }
+
+    pub fn saving_intent(&self) -> Option<SaveKind> {
+        self.saving_intent
     }
 
     pub fn paging(&self) -> bool {

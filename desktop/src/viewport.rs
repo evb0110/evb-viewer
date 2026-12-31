@@ -1095,6 +1095,7 @@ pub struct Viewer {
     /// Shared 300 ms reveal-delay trackers so fast loads and saves never flash indicators.
     opening_delay: DelayedLoading,
     busy_loading: DelayedLoading,
+    working_loading: DelayedLoading,
     tab_busy_loading: DelayedLoading,
     review_loading: DelayedLoading,
     search_loading: DelayedLoading,
@@ -1381,6 +1382,7 @@ impl Viewer {
             drawn_place: Default::default(),
             opening_delay: DelayedLoading::default(),
             busy_loading: DelayedLoading::default(),
+            working_loading: DelayedLoading::default(),
             tab_busy_loading: DelayedLoading::default(),
             review_loading: DelayedLoading::default(),
             search_loading: DelayedLoading::default(),
@@ -3041,6 +3043,7 @@ impl Viewer {
         let Some(hold) = self.page_turn_hold.take() else {
             return;
         };
+        self.margins.zoom_before = None;
         let retire_unwanted = hold
             .zoom_before()
             .is_some_and(|before| cancelled || before.scale_factor != self.scale_factor);
@@ -3098,6 +3101,7 @@ impl Viewer {
     }
 
     fn apply_zoom(&mut self, zoom: Zoom, focus: (f64, f64)) {
+        self.margins.zoom_before = None;
         self.editor.note_tooltip.dismiss_on_viewport_change();
         if matches!(
             self.editor.feedback_state().map(|n| n.key()),
@@ -5758,7 +5762,14 @@ impl Viewer {
             });
             frame.clips = clips.collect();
         }
-        if all_complete && !pressed {
+        if all_complete && !pressed && self.margins.zoom_before.take().is_some() {
+            // The bars of this frame have the old number: number and page change in the next one.
+            if let Some(hold) = &self.page_turn_hold {
+                hold.show(&mut frame);
+            }
+            let viewer = cx.entity_id();
+            cx.defer(move |cx| cx.notify(viewer));
+        } else if all_complete && !pressed {
             self.zoom_waiting_sharp = false;
             self.last_complete_frame = (!frame.images.is_empty()).then(|| HeldFrame {
                 document_id: Some(doc_id),
@@ -6303,6 +6314,8 @@ impl Viewer {
         self.opening_delay.active(opening_active, cx);
         let busy_active = self.raw_busy_or_saving(cx);
         self.busy_loading.active(busy_active, cx);
+        let working = self.working(cx).is_some();
+        self.working_loading.active(working, cx);
         let tab_busy = self.tab_busy_active(cx);
         self.tab_busy_loading.active(tab_busy, cx);
         let searching = self.search_is_running(cx);
@@ -6331,7 +6344,12 @@ impl Viewer {
         if self.document.is_none() || matches!(self.status, Status::Opening) || no_fit {
             return "–".into();
         }
-        Self::format_zoom_pct(strings, self.zoom_percent())
+        Self::format_zoom_pct(strings, self.shown_zoom_percent())
+    }
+
+    /// Hide margins changes the zoom by itself: the number waits for the page.
+    pub(super) fn shown_zoom_percent(&self) -> i64 {
+        (self.margins.zoom_before).unwrap_or_else(|| self.zoom_percent())
     }
 
     /// The zoom in whole percent, a half rounded up, as every surface shows it. It is the zoom the

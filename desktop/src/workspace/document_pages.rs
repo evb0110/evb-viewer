@@ -7,6 +7,7 @@
 use super::{SharedDocument, session};
 use crate::{
     engine::Error,
+    history::ledger::Direction,
     history::pages::PageMap,
     jobs::{Stop, files},
     layout::PageBox,
@@ -340,6 +341,7 @@ impl SharedDocument {
             })
             .cancellable();
         self.paging_work = Some(cancel);
+        self.step = None;
         Ok(cx.spawn(async move |this, cx| {
             let Some(done) = task.await else {
                 return Err(Error::new("cancelled", "Cancelled"));
@@ -441,10 +443,12 @@ impl SharedDocument {
         edits.set_paging(true);
         cx.notify();
         ticket.set_review(self.review.snapshot());
+        let direction = ticket.direction();
         let place = self.work_lane(!self.published_destination);
         let (cancel, task) =
             files::run(place, cx.background_executor(), move || ticket.run()).cancellable();
         self.paging_work = Some(cancel);
+        self.step = Some((direction, self.generation));
         Ok(cx.spawn(async move |this, cx| {
             let Some(done) = task.await else {
                 return Err(Error::new("cancelled", "Cancelled"));
@@ -456,6 +460,12 @@ impl SharedDocument {
 
     pub fn paging_queued(&self) -> bool {
         self.paging_work.is_some_and(|c| c.is_queued())
+    }
+
+    /// The Undo or Redo of a page operation that a view of the generation `shown` still waits for.
+    pub fn stepping(&self, shown: u64) -> Option<Direction> {
+        let (direction, shows) = self.step?;
+        (self.paging() || shown < shows && shows == self.generation).then_some(direction)
     }
 
     pub fn cancel_paging(&mut self, cx: &mut Context<Self>) -> bool {
@@ -486,6 +496,7 @@ impl SharedDocument {
             self.adopt_projection(projection);
             let map = movement.as_ref().and_then(|(moved, _)| moved.as_deref());
             self.advance_generation(map);
+            self.step = self.step.map(|(direction, _)| (direction, self.generation));
             if let Some((moved, checkpoint)) = movement {
                 self.moved(moved, checkpoint);
             }

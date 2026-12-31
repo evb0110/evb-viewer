@@ -52,13 +52,9 @@ fn main() -> io::Result<ExitCode> {
         }
         [command] if command == "view" => {
             evb_native_support::allocator::return_freed_buffers();
-            // The window stays smooth only if a page being computed leaves it
-            // cores. More than half brought pages about a tenth faster.
             #[cfg(not(target_family = "wasm"))]
             let _ = rayon::ThreadPoolBuilder::new()
-                .num_threads(
-                    std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2)),
-                )
+                .num_threads(evb_engine::view::cores())
                 .build_global();
             evb_engine::view::serve(io::BufReader::new(io::stdin()), io::stdout().lock())?;
             Ok(ExitCode::SUCCESS)

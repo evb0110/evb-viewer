@@ -700,6 +700,15 @@ impl Viewer {
             .is_some_and(PilotEdit::editable)
     }
 
+    /// Whether an edit may start once a page operation that runs has ended.
+    pub(super) fn can_edit_after_paging(&self, cx: &gpui::App) -> bool {
+        self.editable()
+            || self.shared().is_some_and(|shared| {
+                let shared = shared.read(cx);
+                shared.paging() && shared.edits.as_ref().is_some_and(PilotEdit::ready)
+            })
+    }
+
     pub(super) fn can_annotate(&self) -> bool {
         self.document
             .as_ref()
@@ -1030,6 +1039,7 @@ impl Viewer {
             Ok(task) => task,
             Err(error) => return self.step_failed(&error),
         };
+        self.editor.feedback_key("");
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |viewer, cx| {

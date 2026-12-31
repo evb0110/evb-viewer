@@ -104,22 +104,29 @@ impl Running {
         }
     }
 
-    fn stop(&self) {
+    /// None once the system has the print.
+    fn handle(&self) -> Option<&Stop> {
         match self {
             Self::Docx(stop)
             | Self::Annotations(stop)
             | Self::Attachments(stop)
+            | Self::Choosing(stop, ..)
             | Self::Engine(stop, _)
-            | Self::SystemPrint(Some(stop)) => stop.stop(),
-            Self::Choosing(stop, _, check) => {
-                stop.stop();
-                check.abort();
-            }
-            Self::PreparingPrint(stop, queued) => {
-                stop.stop();
+            | Self::PreparingPrint(stop, _) => Some(stop),
+            Self::SystemPrint(stop) => stop.as_ref(),
+        }
+    }
+
+    fn stop(&self) {
+        if let Some(stop) = self.handle() {
+            stop.stop();
+        }
+        match self {
+            Self::Choosing(_, _, check) => check.abort(),
+            Self::PreparingPrint(_, queued) => {
                 queued.cancel();
             }
-            Self::SystemPrint(None) => {}
+            _ => {}
         }
     }
 }
@@ -161,16 +168,10 @@ impl Viewer {
     /// The export or print that ends with this view. A print the system has taken over does not.
     pub(super) fn export_job(&self) -> Option<(Job, Option<(u32, u32)>)> {
         let (running, done, total) = self.export.running.as_ref()?;
-        let (kind, stop) = match running {
-            Running::Docx(stop)
-            | Running::Annotations(stop)
-            | Running::Attachments(stop)
-            | Running::Choosing(stop, ..)
-            | Running::Engine(stop, _) => (JobKind::Export, stop),
-            Running::PreparingPrint(stop, _) | Running::SystemPrint(Some(stop)) => {
-                (JobKind::Print, stop)
-            }
-            Running::SystemPrint(None) => return None,
+        let stop = running.handle()?;
+        let kind = match running {
+            Running::PreparingPrint(..) | Running::SystemPrint(_) => JobKind::Print,
+            _ => JobKind::Export,
         };
         // The counts of a print or of one step among several are not pages of the result.
         let pages = (kind == JobKind::Export && *total > 0)
@@ -587,7 +588,10 @@ impl Viewer {
                 Running::PreparingPrint(..) => "print.preparing",
                 Running::SystemPrint(_) => "print.waitingForSystem",
             }));
-            let line = if matches!(active, Running::SystemPrint(_)) || total == 0 {
+            let stopping = active.handle().is_some_and(Stop::stopped);
+            let line = if stopping {
+                strings.text("pageOps.canceling").to_owned()
+            } else if matches!(active, Running::SystemPrint(_)) || total == 0 {
                 label.to_owned()
             } else {
                 let estimate = &self.export.estimate;
@@ -596,10 +600,11 @@ impl Viewer {
             let mut item = ToastItem::new(format!("export-{tab_id}"), ToastTone::Info, line)
                 .lifetime(ToastLifetime::Persistent)
                 .dismissible(false);
-            item.countdown = total > 0
+            item.countdown = !stopping
+                && total > 0
                 && !matches!(active, Running::SystemPrint(_))
                 && self.export.estimate.left().is_some();
-            if !matches!(active, Running::SystemPrint(None)) {
+            if !stopping && !matches!(active, Running::SystemPrint(None)) {
                 let cancel_label = strings
                     .text(if matches!(active, Running::Docx(_)) {
                         "toolbar.cancelDocxExport"
@@ -1430,6 +1435,15 @@ impl Viewer {
                     output::Outcome::Cancelled => Err("The export was cancelled.".into()),
                 });
                 let mut detail = None;
+                let action = match format {
+                    output::Format::Pdf if layout.is_some_and(|l| l.combine) => {
+                        Action::CombinePages
+                    }
+                    output::Format::Pdf if layout.is_some() => Action::ExportPdf,
+                    output::Format::Pdf => Action::ConvertDjvu,
+                    output::Format::MultipageTiff => Action::ExportTiff,
+                    _ => Action::ExportImages,
+                };
                 let (outcome, notice, reveal) = match result {
                     output::Outcome::Saved {
                         losses,
@@ -1488,18 +1502,16 @@ impl Viewer {
                             message.diagnostic_text()
                         ));
                         detail = message.detail;
-                        let retry = match format {
-                            output::Format::Pdf if layout.is_some_and(|l| l.combine) => {
-                                Action::CombinePages
-                            }
-                            output::Format::Pdf if layout.is_some() => Action::ExportPdf,
-                            output::Format::Pdf => Action::ConvertDjvu,
-                            output::Format::MultipageTiff => Action::ExportTiff,
-                            _ => Action::ExportImages,
-                        };
-                        ("failed", Some((message.line, true, Some(retry))), None)
+                        ("failed", Some((message.line, true, Some(action))), None)
                     }
-                    output::Outcome::Cancelled => ("cancelled", None, None),
+                    output::Outcome::Cancelled => {
+                        let line = format!(
+                            "{} · {}",
+                            strings.text(action.descriptor().1),
+                            strings.text("annotations.replyStatus.cancelled")
+                        );
+                        ("cancelled", Some((line, false, None)), None)
+                    }
                 };
                 viewer.export.outcome = notice.map(|(line, warn, retry)| ExportOutcome {
                     seq: next_export_outcome_seq(),
@@ -2011,6 +2023,9 @@ mod tests {
         assert!(!stop.stopped());
         cx.simulate_keystrokes("escape");
         assert!(stop.stopped());
+        let notice = cx.read(|cx| view.read(cx).export_toast("export", &view, cx).unwrap());
+        assert_eq!(notice.title.as_ref(), "Canceling…");
+        assert!(notice.actions.is_empty());
         let _ = fs::remove_dir_all(dir);
     }
 

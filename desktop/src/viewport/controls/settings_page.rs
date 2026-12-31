@@ -13,7 +13,7 @@ mod settings_providers;
 
 use super::{super::editor::SWATCHES, Viewer};
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::ControlStates as _;
+use crate::ui::{ControlStates as _, Held};
 use crate::{
     application::update,
     crash_report::Consent,
@@ -637,7 +637,8 @@ fn shortcuts_content(
 fn settings_button(
     id: &'static str,
     label: impl Into<SharedString>,
-    enabled: bool,
+    // None: it cannot be pressed.
+    enabled: Option<Held>,
     theme: Theme,
     palette: &tokens::Palette,
     scale: f32,
@@ -662,9 +663,9 @@ fn settings_button(
         .line_height(relative(tokens::LINE_HEIGHT_TEXT))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.text);
-    if enabled {
+    if let Some(held) = enabled {
         btn.keyboard_control(theme)
-            .control_states(theme.raised, false)
+            .control_states(theme.raised, held)
             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                 window.prevent_default()
             })
@@ -1345,7 +1346,7 @@ impl Viewer {
                             settings_button(
                                 "settings-page-retry",
                                 retry_label.clone(),
-                                true,
+                                Some(Held::Off),
                                 theme,
                                 &palette,
                                 scale,
@@ -1398,7 +1399,7 @@ impl Viewer {
             settings_button(
                 "settings-about-back",
                 label.clone(),
-                true,
+                Some(Held::Off),
                 theme,
                 &palette,
                 scale,
@@ -1829,15 +1830,13 @@ impl Viewer {
                     let btn = settings_button(
                         "settings-default-app-set",
                         default_app_set.clone(),
-                        !busy,
+                        Some(if busy { Held::Open } else { Held::Off }),
                         theme,
                         &palette,
                         scale,
                     )
-                    .when(!busy, |btn| {
-                        btn.on_click(|_: &ClickEvent, _, cx| {
-                            crate::default_app::request_make_default(cx);
-                        })
+                    .on_click(|_: &ClickEvent, _, cx| {
+                        crate::default_app::request_make_default(cx);
                     })
                     .child(default_app_set);
                     let button_control = div().flex().items_center().child(btn).into_any_element();
@@ -2362,7 +2361,10 @@ impl Viewer {
                             .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                     }
                 } else {
-                    settings_button(id, label.clone(), enabled, theme, &palette, scale)
+                    {
+                        let state = enabled.then_some(Held::Off);
+                        settings_button(id, label.clone(), state, theme, &palette, scale)
+                    }
                 }
                 .child(label);
                 if enabled {
@@ -2521,7 +2523,7 @@ impl Viewer {
             let open_about_btn = settings_button(
                 "settings-open-about",
                 open_about_label.clone(),
-                true,
+                Some(Held::Off),
                 theme,
                 &palette,
                 scale,
