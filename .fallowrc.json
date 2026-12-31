@@ -59,7 +59,6 @@
     "@sentry/core",
     "nuxt",
     "pdfjs-dist-codex-preview",
-    "puppeteer-core",
     "typescript7",
     "unhead"
   ],

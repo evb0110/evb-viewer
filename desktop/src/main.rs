@@ -4,14 +4,12 @@
 //! EVB Viewer Next (D12). M02: one window that asks the real engine for the
 //! page count and page sizes of the file named on the command line. M03:
 //! `--probe [LOG [X,Y]]` opens the toolkit gate's probe screen instead,
-//! with its window at X,Y on the display attached last when given. M04:
-//! `--view-check FILE LOG` runs the view-session checks without a window.
+//! with its window at X,Y on the display attached last when given.
 //! M05: `[--log LOG] [--tile N] [--size WxH] [--edits SLICE]
 //! [--script STEPS] [--pause MS] [--cycles N] FILE` reads a PDF or DjVu in the
 //! viewport. On macOS LOG.frames beside LOG tells what a scroll did to each frame, for
 //! `scripts/scroll-report.mjs`. M15 adds `[--memory-mib MIB]`: the section 5.5 tier of a host
-//! with that much memory (also `EVB_MEMORY_MIB`). M06: `--djvu-check FIXTURES LOG` runs workloads P05 and P06
-//! without a window.
+//! with that much memory (also `EVB_MEMORY_MIB`).
 //! M10: `--reader-teardown N --log LOG FILE_A FILE_B` keeps A open while
 //! opening, painting and closing a second reader N times.
 //! M09: `--print FILE [--printer NAME] [--save-to PDF]` prints through the
@@ -50,7 +48,6 @@ mod bounded_json;
 mod crash_report;
 mod default_app;
 mod djvu;
-mod djvu_check;
 mod engine;
 pub mod field;
 mod history;
@@ -88,7 +85,6 @@ mod test_exec;
 mod text_layout;
 mod tiles;
 mod ui;
-mod view_check;
 mod viewport;
 mod viewport_djvu;
 mod whiteboard;
@@ -215,18 +211,6 @@ fn main() {
         std::process::exit(svg::main());
     }
     #[allow(clippy::print_stderr)]
-    if first.as_deref() == Some("--view-check".as_ref()) {
-        let (Some(file), Some(log)) = (args.next(), args.next()) else {
-            eprintln!("Usage: evb-viewer-next --view-check FILE LOG");
-            std::process::exit(2);
-        };
-        if let Err(error) = view_check::run(file.into(), log.into()) {
-            eprintln!("evb-viewer-next: view check failed: {error}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    #[allow(clippy::print_stderr)]
     if first.as_deref() == Some("--job-check".as_ref()) {
         let (Some(file), Some(log)) = (args.next(), args.next()) else {
             eprintln!("Usage: evb-viewer-next --job-check FILE LOG");
@@ -234,18 +218,6 @@ fn main() {
         };
         if let Err(error) = job_check::run(file.into(), log.into()) {
             eprintln!("evb-viewer-next: job check failed: {error}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    #[allow(clippy::print_stderr)]
-    if first.as_deref() == Some("--djvu-check".as_ref()) {
-        let (Some(fixtures), Some(log)) = (args.next(), args.next()) else {
-            eprintln!("Usage: evb-viewer-next --djvu-check FIXTURES LOG");
-            std::process::exit(2);
-        };
-        if let Err(error) = djvu_check::run(fixtures.into(), log.into()) {
-            eprintln!("evb-viewer-next: DjVu check failed: {error}");
             std::process::exit(1);
         }
         return;

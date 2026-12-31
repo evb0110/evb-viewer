@@ -1255,6 +1255,7 @@ pub enum Reply {
     Data {
         generation: u64,
         data: Option<Value>,
+        #[cfg(test)]
         payload: Vec<u8>,
     },
     Released,
@@ -1276,6 +1277,7 @@ pub struct Tile {
     pub width: u32,
     pub height: u32,
     /// The engine reused its prepared page instead of preparing one.
+    #[cfg(test)]
     pub reused: bool,
     /// Characters are missing until this is done. Then the page has to be asked for again.
     pub fonts: Option<FontsReady>,
@@ -1320,6 +1322,7 @@ pub struct DjvuTile {
     pub generation: u64,
     pub rect: [u32; 4],
     /// False when the page has no layer for the mode; the tile is white.
+    #[cfg(test)]
     pub present: bool,
     pub counters: DjvuCounters,
     pub pixels: Vec<u8>,
@@ -1455,10 +1458,13 @@ fn read_reply(reader: &mut impl BufRead, fonts: &FontsReady) -> Result<Reply, Er
             partial,
             awaits_fonts,
         } => {
+            #[cfg(not(test))]
+            let _ = reused;
             let tile = Tile {
                 generation,
                 width,
                 height,
+                #[cfg(test)]
                 reused,
                 fonts: awaits_fonts.then(|| fonts.clone()),
                 pixels: payload,
@@ -1469,11 +1475,16 @@ fn read_reply(reader: &mut impl BufRead, fonts: &FontsReady) -> Result<Reply, Er
                 Reply::Tile(tile)
             }
         }
-        WireReply::Data { generation, data } => Reply::Data {
-            generation,
-            data,
-            payload,
-        },
+        WireReply::Data { generation, data } => {
+            #[cfg(not(test))]
+            let _ = payload;
+            Reply::Data {
+                generation,
+                data,
+                #[cfg(test)]
+                payload,
+            }
+        }
         WireReply::DjvuTile {
             generation,
             x,
@@ -1483,13 +1494,18 @@ fn read_reply(reader: &mut impl BufRead, fonts: &FontsReady) -> Result<Reply, Er
             present,
             counters,
             ..
-        } => Reply::DjvuTile(DjvuTile {
-            generation,
-            rect: [x, y, width, height],
-            present,
-            counters,
-            pixels: payload,
-        }),
+        } => {
+            #[cfg(not(test))]
+            let _ = present;
+            Reply::DjvuTile(DjvuTile {
+                generation,
+                rect: [x, y, width, height],
+                #[cfg(test)]
+                present,
+                counters,
+                pixels: payload,
+            })
+        }
         WireReply::Released => Reply::Released,
         WireReply::Closed => Reply::Closed,
         WireReply::Error {

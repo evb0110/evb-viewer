@@ -903,12 +903,6 @@ pub(crate) fn take_snapshot_for(
     )
 }
 
-/// The log as it is now, without private paths and secrets.
-#[allow(dead_code)]
-pub(crate) fn take_snapshot(language: &str, graphics: &str) -> io::Result<String> {
-    take_snapshot_for(Period::All, language, graphics, timestamp_now_millis())
-}
-
 fn build_details() -> String {
     let commit = option_env!("EVB_BUILD_COMMIT").unwrap_or("unknown");
     format!(
