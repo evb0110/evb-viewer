@@ -459,6 +459,7 @@ pub mod double {
     impl Fake {
         /// The capabilities the double treats as document edits.
         const WRITES: &[&str] = &[
+            "bookmarks.apply_plan",
             "bookmarks.update",
             "bookmarks.delete_batch",
             "bookmarks.set_style",
@@ -555,13 +556,18 @@ pub mod double {
                     id, input, dry_run, ..
                 } => {
                     let writes = !dry_run && Fake::WRITES.contains(&id.as_str());
-                    if writes
-                        && (matches!(
-                            id.as_str(),
-                            "bookmarks.delete_batch" | "bookmarks.set_style"
-                        ) || (id == "bookmarks.update" && input.get("items").is_some()))
+                    let mut result = json!({"ok": true, "actionId": id, "tabId": tab.tab_id,
+                        "currentPage": tab.current_page, "totalPages": tab.total_pages});
+                    if id == "bookmarks.preview_tree"
+                        || writes
+                            && (matches!(
+                                id.as_str(),
+                                "bookmarks.apply_plan"
+                                    | "bookmarks.delete_batch"
+                                    | "bookmarks.set_style"
+                            ) || (id == "bookmarks.update" && input.get("items").is_some()))
                     {
-                        use crate::assistant::mcp::bookmarks::{Outline, write};
+                        use crate::assistant::mcp::bookmarks::{Outline, plan, write};
                         let mut items = self.bookmarks.lock().unwrap();
                         let outline = Outline {
                             items: &items,
@@ -569,8 +575,18 @@ pub mod double {
                             dirty: tab.dirty,
                             untitled: "Untitled",
                         };
-                        if let Some(next) = write(&outline, &id, input.as_object().unwrap())?.next {
-                            *items = next;
+                        let args = input.as_object().unwrap();
+                        if writes {
+                            let edit = write(&outline, &id, args)?;
+                            result.as_object_mut().unwrap().extend(edit.extra);
+                            if let Some(next) = edit.next {
+                                *items = next;
+                            }
+                        } else {
+                            result
+                                .as_object_mut()
+                                .unwrap()
+                                .extend(plan(&outline, args, &id)?.1.as_object().unwrap().clone());
                         }
                     }
                     if writes {
@@ -578,8 +594,6 @@ pub mod double {
                         tab.content = Some(next);
                         tab.dirty = true;
                     }
-                    let mut result = json!({"ok": true, "actionId": id, "tabId": tab.tab_id,
-                        "currentPage": tab.current_page, "totalPages": tab.total_pages});
                     if dry_run {
                         result["dryRun"] = true.into();
                         result["wouldRun"] = true.into();

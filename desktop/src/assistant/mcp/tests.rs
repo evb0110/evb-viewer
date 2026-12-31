@@ -1332,6 +1332,17 @@ fn read_pages_reports_full_text_length_and_truncated_when_page_exceeds_max_chars
     );
 
     fake.page_texts.lock().unwrap().insert(3, "a".repeat(6005));
+    let sample = tool(
+        &cx,
+        "evb_read_action",
+        json!({"id":"document.read_pages","input":{"pages":[1,3],"edgesOnly":true}}),
+    );
+    let edges = &sample["structuredContent"]["pages"];
+    assert_eq!(edges[0]["first"], "abcdefghij");
+    assert_eq!(edges[0]["last"], "");
+    assert_eq!(edges[1]["first"], "a".repeat(160));
+    assert_eq!(edges[1]["last"], "a".repeat(40));
+    assert!(edges[1].get("text").is_none());
     let resource = call(
         &cx,
         "resources/read",
@@ -1739,6 +1750,75 @@ fn external_markup_refuses_a_fractional_occurrence() {
 #[test]
 fn external_bad_markup_kind_never_defaults_to_highlight() {
     refused_markup(json!({"text":"ffi","markup":3}), "markup");
+}
+
+#[test]
+fn printed_bookmarks_check_the_heading_on_preview_and_write() {
+    let mut document = tab("a", "book.pdf", "r1");
+    document.total_pages = Some(35);
+    document.page_labels = Some(crate::page_labels::PageLabels::from_report(
+        json!([
+            {"pageIndex":0,"style":"r"},{"pageIndex":7,"style":"D"},{"pageIndex":30,"style":"D"}
+        ]),
+        35,
+    ));
+    let scopes = Scopes::default();
+    let binding = bound(&scopes, document.guard());
+    let fake = Fake::new(vec![document]);
+    fake.page_texts.lock().unwrap().extend([
+        (8, "2. Field-notes\nMore text".into()),
+        (9, "2. Field-notes\nMore text".into()),
+        (10, "See the tidal tables in this volume.".into()),
+        (11, String::new()),
+        (14, "3. Tídal Tables".into()),
+        (21, "FIE-LD NOTES".into()),
+    ]);
+    let cx = Context {
+        identity: &identity(),
+        caller: internal(&scopes, &binding.session),
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    let apply = |id: &str, items: Value| {
+        tool(
+            &cx,
+            if id == "bookmarks.preview_tree" {
+                "evb_read_action"
+            } else {
+                "evb_run_action"
+            },
+            json!({"id":id,"input":{"bookmarks":items}}),
+        )["structuredContent"]
+            .clone()
+    };
+    let bad = apply(
+        "bookmarks.apply_plan",
+        json!([{"title":"Body","printedPage":"1"},{"title":"End","printedPage":"24"}]),
+    );
+    let error = bad["message"].as_str().unwrap();
+    assert!(
+        error.contains("Body")
+            && error.contains("[8, 31]")
+            && error.contains("End")
+            && error.contains("[]"),
+        "{error}"
+    );
+    assert!(fake.bookmarks.lock().unwrap().is_empty());
+    let items = json!([{"title":"Field notes","page":8},{"title":"Tidal tables","page":10},
+        {"title":"Plate","page":11,"items":[{"title":"Field notes","printedPage":"14"}]}]);
+    for id in ["bookmarks.preview_tree", "bookmarks.apply_plan"] {
+        let result = apply(id, items.clone());
+        let checks = &result["targetChecks"];
+        assert_eq!(checks["confirmed"], 1, "{result}");
+        assert_eq!(checks["unchecked"], 2);
+        assert_eq!(checks["notFoundOnPage"], 1);
+        assert_eq!(checks["unconfirmed"][1]["betterPage"], 14);
+        assert!(result.get("bookmarks").is_none() && result.get("plan").is_none());
+    }
+    assert_eq!(
+        fake.bookmarks.lock().unwrap()[2]["items"][0]["pageIndex"],
+        20
+    );
 }
 
 #[test]

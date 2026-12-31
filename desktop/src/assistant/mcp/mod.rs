@@ -113,6 +113,47 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
         }
     };
 
+    fn bookmark_fields(schema: &mut Value) {
+        if let Some(fields) = schema["properties"].as_object_mut() {
+            if fields.contains_key("pageYRatio") {
+                fields.insert(
+                    "printedPage".into(),
+                    json!({"type":"string",
+                    "description":"Exact current page label instead of page. Must be unique."}),
+                );
+            }
+            for field in fields.values_mut() {
+                if let Some(items) = field.get_mut("items") {
+                    bookmark_fields(items);
+                } else if field.get("properties").is_some() {
+                    bookmark_fields(field);
+                }
+            }
+        }
+    }
+    let extend = |id: &str, schema: &mut Value| match id {
+        "document.read_pages" => {
+            insert_prop(schema, (char_offset.0, &char_offset.1));
+            insert_prop(
+                schema,
+                (
+                    "edgesOnly",
+                    &json!({"type":"boolean","description":"Return only the first 160 and last 40 characters per page to sample headings and folios."}),
+                ),
+            );
+        }
+        "document.search" => insert_prop(schema, (search_offset.0, &search_offset.1)),
+        "bookmarks.read" => insert_prop(
+            schema,
+            (
+                "summaryOnly",
+                &json!({"type":"boolean","description":"Return counts, issues and revision without the tree."}),
+            ),
+        ),
+        id if id.starts_with("bookmarks.") => bookmark_fields(schema),
+        _ => {}
+    };
+
     // Next runs three layouts, not every Tesseract mode, and a run can go back to Automatic.
     let offer_layouts = |schema: &mut Value| {
         if let Some(mode) = schema.pointer_mut("/properties/pageSegmentationMode") {
@@ -158,7 +199,7 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
         match name.as_str() {
             "evb_read_document_pages" => {
                 if let Some(schema) = tool.get_mut("inputSchema") {
-                    insert_prop(schema, (char_offset.0, &char_offset.1));
+                    extend("document.read_pages", schema);
                 }
             }
             "evb_search_document" | "evb_viewer_search_open_document" => {
@@ -178,15 +219,10 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
                             .and_then(Value::as_str);
                         let turn = cap_id.is_some_and(rotates);
                         let ocr = cap_id == Some("ocr.start");
-                        let addition = match cap_id {
-                            Some("document.read_pages") => Some((char_offset.0, &char_offset.1)),
-                            Some("document.search") => Some((search_offset.0, &search_offset.1)),
-                            _ => None,
-                        };
-                        if let Some(addition) = addition
-                            && let Some(input_schema) = branch.pointer_mut("/properties/input")
+                        if let Some(id) = cap_id.map(str::to_owned)
+                            && let Some(schema) = branch.pointer_mut("/properties/input")
                         {
-                            insert_prop(input_schema, addition);
+                            extend(&id, schema);
                         }
                         if turn {
                             branch["properties"]["input"]["properties"] = rotation.clone();
@@ -223,15 +259,8 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
         {
             offer_layouts(schema);
         }
-        let addition = match capability.get("id").and_then(Value::as_str) {
-            Some("document.read_pages") => Some((char_offset.0, &char_offset.1)),
-            Some("document.search") => Some((search_offset.0, &search_offset.1)),
-            _ => None,
-        };
-        if let Some(addition) = addition
-            && let Some(schema) = capability.get_mut("inputSchema")
-        {
-            insert_prop(schema, addition);
+        if let Some(id) = capability["id"].as_str().map(str::to_owned) {
+            extend(&id, &mut capability["inputSchema"]);
         }
     }
 }
@@ -737,6 +766,12 @@ impl Context<'_> {
                 .into_iter()
                 .map(|entry| {
                     let chars = entry.text.chars().count();
+                    if params["edgesOnly"] == true {
+                        let first: String = entry.text.chars().take(160).collect();
+                        let last: String = entry.text.chars().skip(chars.saturating_sub(40).max(160)).collect();
+                        return json!({"page":entry.page,"first":first,"last":last,
+                            "incomplete":entry.incomplete_text || entry.text_unavailable});
+                    }
                     let start = char_offset.min(chars);
                     let has_text = !entry.text.trim().is_empty();
                     let slice: String = entry.text.chars().skip(start).take(max).collect();
@@ -1185,6 +1220,29 @@ fn run_action(params: &Value, cx: &Context, read_only: bool) -> Result<Value, St
             )
         }
         "annotation.create_text_markup" if !dry_run => cx.text_markup(&action, input),
+        _ if id.starts_with("bookmarks.") => {
+            let target = cx.target(&action)?;
+            let tab = target.1.clone();
+            let mut input = input;
+            bookmarks::resolve(&mut input, &tab)?;
+            let summary = input["summaryOnly"] == true;
+            let mut result = cx.tab_action(target, id, input, dry_run)?;
+            if summary && id == "bookmarks.read" {
+                if let Some(fields) = result.as_object_mut() {
+                    fields.remove("flat");
+                    fields.remove("bookmarks");
+                }
+            } else if !dry_run
+                && matches!(
+                    id,
+                    "bookmarks.preview_tree" | "bookmarks.apply_plan" | "bookmarks.set_tree"
+                )
+            {
+                bookmarks::check_targets(&mut result, &tab, cx);
+                cx.check_live()?;
+            }
+            Ok(result)
+        }
         _ => cx.tab_action(cx.target(&action)?, id, input, dry_run),
     }
 }

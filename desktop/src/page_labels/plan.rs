@@ -546,7 +546,7 @@ pub fn preview(
     let small = current_view["labels"].is_array()
         && proposed["labels"].is_array()
         && total as usize <= SMALL;
-    let plan = json!({
+    let mut plan = json!({
         "inputMode": mode,
         "ranges": proposed["ranges"],
         "diff": diff(total, &current, &next, small),
@@ -554,6 +554,14 @@ pub fn preview(
         "proposed": proposed,
         "currentViewerState": current_view["viewerState"],
     });
+    if input
+        .get("ranges")
+        .and_then(Value::as_array)
+        .is_some_and(|r| r.len() > next.len())
+    {
+        plan["normalization"] =
+            "Merged continuous ranges. All requested folios are preserved.".into();
+    }
     Ok((next, plan))
 }
 

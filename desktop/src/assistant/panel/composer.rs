@@ -73,39 +73,22 @@ pub(super) const PRESETS: [Preset; 3] = [
     },
 ];
 
-const LEAVE_UNSAVED_INSTRUCTION: &str = "Do not call file.save for this task (this overrides any general rule to save after verified writes). Leave the document unsaved after verifying the changes so the user can review the result first and undo it if needed.";
+const LEAVE_UNSAVED_INSTRUCTION: &str =
+    "Do not call file.save. Leave changes unsaved for review and undo.";
 
-pub(super) fn workflow(prompt: &str) -> &'static str {
-    mcp::contract()
-        .prompt_texts
-        .get(prompt)
-        .and_then(|t| t.as_str())
-        .unwrap_or_default()
-}
-
-fn without_auto_save(prompt: &str) -> String {
-    workflow(prompt).replace(
-        "and save with file.save only after a verified write.",
-        "to verify the write.",
-    )
+fn workflow(prompt: &str) -> &'static str {
+    mcp::contract().prompt_texts[prompt].as_str().unwrap()
 }
 
 pub(super) fn preset_workflow(kind: PresetKind) -> String {
-    match kind {
-        PresetKind::AddBookmarks => format!(
-            "{}\n{LEAVE_UNSAVED_INSTRUCTION}",
-            without_auto_save("evb_rebuild_verified_bookmarks"),
-        ),
-        PresetKind::NumberPages => format!(
-            "{}\n{LEAVE_UNSAVED_INSTRUCTION}",
-            without_auto_save("evb_number_pages_from_printed_pages"),
-        ),
-        PresetKind::DoBoth => format!(
-            "First number the pages so page labels match the printed numbering, then add bookmarks using those updated page labels.\n\nStep 1: Number pages:\n{}\n\nStep 2: Add bookmarks:\n{}\n\n{LEAVE_UNSAVED_INSTRUCTION}",
-            without_auto_save("evb_number_pages_from_printed_pages"),
-            without_auto_save("evb_rebuild_verified_bookmarks"),
-        ),
-    }
+    let labels = workflow("evb_number_pages_from_printed_pages");
+    let bookmarks = workflow("evb_rebuild_verified_bookmarks");
+    let steps = match kind {
+        PresetKind::AddBookmarks => bookmarks.into(),
+        PresetKind::NumberPages => labels.into(),
+        PresetKind::DoBoth => format!("{labels}\nThen use the updated labels. {bookmarks}"),
+    };
+    format!("{steps}\n{LEAVE_UNSAVED_INSTRUCTION}")
 }
 
 /// Content width inside the composer field for a panel of `panel_width` px:

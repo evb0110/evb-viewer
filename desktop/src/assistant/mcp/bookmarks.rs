@@ -1,6 +1,6 @@
 //! The bookmark reads, plans and writes of `createDocumentAgentBookmarks.ts`, over the outline the
 //! document's metadata holds: the catalog's own entries (`IPdfBookmarkEntry`), so an entry the plan
-//! does not touch keeps its destination, action and name. Pure: the caller reads the outline and
+//! does not touch keeps its destination, action and name. The caller reads the outline and
 //! commits the result as one undoable metadata edit on the UI thread, in the step that checked it.
 use super::input::{
     boolean, has, js_number, nullable_string, number, number_array, page_number, raw_string,
@@ -66,6 +66,192 @@ fn push_issue(issues: &mut Vec<Value>, issue: Value) {
     if issue["severity"] == "error" || issues.len() < MAX_ISSUE_COUNT {
         issues.push(issue);
     }
+}
+
+/// Resolve against the same tab snapshot that guards the write. Report all
+/// ambiguous folios together so a restart doesn't cost one preview per entry.
+pub(super) fn resolve(input: &mut Value, tab: &super::TabView) -> Result<(), String> {
+    fn visit(value: &mut Value, tab: &super::TabView, errors: &mut Vec<String>) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(|v| visit(v, tab, errors)),
+            Value::Object(fields) => {
+                if let Some(label) = fields.remove("printedPage") {
+                    let text = label.as_str().unwrap_or_default().trim();
+                    let mut pages = Vec::new();
+                    if !text.is_empty()
+                        && let Some(labels) = &tab.page_labels
+                    {
+                        if labels.present() {
+                            pages.extend(labels.matching_pages(text, false).take(20));
+                        } else if let Ok(page) = text.parse::<usize>()
+                            && page > 0
+                            && page as u64 <= tab.total_pages.unwrap_or(0)
+                            && page.to_string() == text
+                        {
+                            pages.push(page);
+                        }
+                    }
+                    if let [page] = pages.as_slice()
+                        && !["page", "pageNumber", "pageIndex", "namedDest", "dest"]
+                            .iter()
+                            .any(|key| fields.contains_key(*key))
+                    {
+                        fields.insert("page".into(), (*page).into());
+                    } else {
+                        let title = raw_string(fields, "title").unwrap_or("Bookmark");
+                        errors.push(format!(
+                            "{title}: printedPage {label}, candidate pages {pages:?}"
+                        ));
+                    }
+                }
+                fields.values_mut().for_each(|v| visit(v, tab, errors));
+            }
+            _ => {}
+        }
+    }
+    let mut errors = Vec::new();
+    visit(input, tab, &mut errors);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "No change. Replace these printedPage fields with page from the listed candidates in the correct section, or verify the page if missing. Keep the full tree. {}",
+            errors.join("; ")
+        ))
+    }
+}
+
+fn heading(text: &str) -> String {
+    use icu_normalizer::DecomposingNormalizerBorrowed;
+    DecomposingNormalizerBorrowed::new_nfkd()
+        .normalize_iter(text.chars())
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Check the normalized tree off the UI thread. A running head or a body
+/// mention is not evidence that a section starts here.
+pub(super) fn check_targets(result: &mut Value, tab: &super::TabView, cx: &super::Context) {
+    let plan = result.get("plan").unwrap_or(result);
+    let Some(flat) = plan["proposed"]["flat"].as_array() else {
+        return;
+    };
+    let total = tab.total_pages.unwrap_or_default();
+    let mut heads: HashMap<u64, Vec<String>> = HashMap::new();
+    let targets: Vec<_> = flat
+        .iter()
+        .map(|e| {
+            (
+                e["pageNumber"].as_u64().unwrap_or(0),
+                heading(e["title"].as_str().unwrap_or_default()),
+            )
+        })
+        .collect();
+    let near = |page: u64, radius| page.saturating_sub(radius).max(1)..=(page + radius).min(total);
+    // A distinct heading can sit below a running head with the same wording.
+    let occurrences = |lines: &[String], title: &str| {
+        let mut count = 0;
+        let mut exact = 0;
+        for line in lines {
+            if line == title {
+                count += 1;
+                exact += 1;
+            } else if line.trim_start_matches(char::is_numeric) == title
+                || title.trim_start_matches(char::is_numeric) == line
+            {
+                count += 1;
+            }
+        }
+        (count, exact)
+    };
+    // First read just the targets and adjacent pages. Only expand misses.
+    for radius in [1, 9] {
+        let pages: Vec<_> = targets
+            .iter()
+            .filter(|(page, title)| {
+                *page != 0
+                    && (radius == 1
+                        || heads.get(page).is_some_and(|lines| {
+                            !lines.is_empty() && occurrences(lines, title).0 == 0
+                        }))
+            })
+            .flat_map(|(page, _)| near(*page, radius))
+            .filter(|p| !heads.contains_key(p))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        for chunk in pages.chunks(super::pages::MAX_PAGES) {
+            if cx.check_live().is_err() {
+                return;
+            }
+            if let Ok(read) = cx.workspace.read_pages(tab, chunk, cx.cancel) {
+                for p in read {
+                    if !p.text_unavailable && !p.incomplete_text {
+                        heads.insert(
+                            p.page,
+                            p.text
+                                .replace("-\n", "")
+                                .lines()
+                                .map(heading)
+                                .filter(|s| s.chars().any(char::is_alphabetic))
+                                .take(6)
+                                .collect(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let mut exceptions = Vec::new();
+    let mut unchecked = 0;
+    for (entry, (page, title)) in flat.iter().zip(targets) {
+        let count = |p| heads.get(&p).map(|lines| occurrences(lines, &title));
+        let distinct = |p| {
+            let Some(n) = count(p) else { return false };
+            n.0 > 0 && near(p, 1).all(|other| other == p || count(other).is_some_and(|m| m < n))
+        };
+        if distinct(page) {
+            continue;
+        }
+        let unknown = heads.get(&page).is_none_or(Vec::is_empty)
+            || title.is_empty()
+            || count(page) != Some((0, 0));
+        let mut issue =
+            json!({"title":entry["title"],"page":entry["pageNumber"],"path":entry["path"]});
+        if unknown {
+            unchecked += 1;
+            issue["status"] = "unchecked".into();
+        } else {
+            issue["status"] = "not_found_on_page".into();
+            let mut better = near(page, 8).filter(|p| distinct(*p));
+            if let (Some(p), None) = (better.next(), better.next()) {
+                issue["betterPage"] = p.into();
+            }
+        }
+        exceptions.push(issue);
+    }
+    let checks = json!({"total":flat.len(), "confirmed":flat.len()-exceptions.len(),
+        "unchecked":unchecked, "notFoundOnPage":exceptions.len()-unchecked, "unconfirmed":exceptions});
+    if matches!(cx.caller, super::Caller::Internal(_)) {
+        let mut diff = plan["diff"].clone();
+        if let Some(fields) = diff.as_object_mut() {
+            fields.retain(|_, v| !v.is_array());
+        }
+        let summary = plan["proposed"]["summary"].clone();
+        let issues = plan["issues"].clone();
+        let fields = result.as_object_mut().unwrap();
+        fields.retain(|key, _| {
+            !matches!(
+                key.as_str(),
+                "flat" | "bookmarks" | "plan" | "proposed" | "issues"
+            )
+        });
+        fields.insert("summary".into(), summary);
+        fields.insert("structuralIssues".into(), issues);
+        fields.insert("diff".into(), diff);
+    }
+    result["targetChecks"] = checks;
 }
 
 /// `normalizeBookmarkPageIndex`.

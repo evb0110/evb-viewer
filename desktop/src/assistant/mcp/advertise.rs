@@ -73,14 +73,14 @@ pub(super) fn line(cap: &Value) -> String {
         "page_labels.preview" | "page_labels.apply_plan" => {
             "ranges replace ALL numbering; segments change only named inclusive spans by default"
         }
-        "page_labels.set_ranges" => "Replace ALL page-label ranges",
+        "page_labels.set_ranges" => "Replace ALL labels",
         "bookmarks.set_style" => "Path and range selectors require revision from bookmarks.read",
         "bookmarks.apply_plan" | "bookmarks.set_tree" => "Replace ALL bookmarks",
         "bookmarks.add" | "bookmarks.add_batch" | "bookmarks.update" => "Keep other bookmarks",
         "annotation.create_text_markup" => {
             "occurrence starts at 1 on this page. Reuse the literal search query, matchCase and wholeWord"
         }
-        "document.read_pages" => "Max 50; continue with every returned continuation field",
+        "document.read_pages" => "Max 50. Follow continuation fields",
         "annotation.update_note" => "Quoted text is literal",
         "history.undo" => "Undo, revert or take back",
         _ => title,
@@ -119,7 +119,7 @@ fn advertise(strict: &Value, caps: &[Value]) -> Value {
         "Run"
     };
     let mut description = format!(
-        r#"{purpose} {{"id":"action","input":{{}}}}. Fields in input, windowId?/tabId?/dryRun? outside. ? optional, + requires one. Bookmark={{title,page,pageYRatio?,items?:[Bookmark]}}. Revision and paths: latest bookmarks.read. evb_describe_capability."#
+        r#"{purpose} {{"id":"action","input":{{}}}}. Outside input: windowId?,tabId?,dryRun?. ? optional, + required. Bookmark={{title,page|printedPage:string,pageYRatio?,items?:[Bookmark]}}. Revision/paths: bookmarks.read. evb_describe_capability."#
     );
     for branch in strict["inputSchema"]["oneOf"].as_array().unwrap() {
         let props = &branch["properties"];
