@@ -345,9 +345,9 @@ impl Model {
     }
 
     /// The tab `delta` places from the one in front, wrapping (`cycleTab`).
-    pub fn cycle(&self, delta: isize) -> Option<String> {
+    pub fn cycle(&self, pending: Option<&str>, delta: isize) -> Option<String> {
         let tabs = self.tabs();
-        let current = self.active_tab()?;
+        let current = pending.or_else(|| self.active_tab().map(String::as_str))?;
         if tabs.len() <= 1 {
             return None;
         }
@@ -381,7 +381,7 @@ mod tests {
         model.insert("d".into(), Some(&right), true);
         assert_eq!(model.active_pane, right);
         assert_eq!(model.tabs(), ["a", "d"]);
-        assert_eq!(model.cycle(1).as_deref(), Some("a"));
+        assert_eq!(model.cycle(None, 1).as_deref(), Some("a"));
         assert_eq!(model.remove("d"), Some(Removed::PaneClosed));
         assert_eq!(model.panes.len(), 1);
         assert_eq!(model.active_tab().map(String::as_str), Some("a"));
@@ -423,14 +423,14 @@ mod tests {
         model.insert("scan".into(), None, true);
         let orphan = model.insert_scan_output("scan", false);
         assert_eq!(model.active_tab().map(String::as_str), Some("scan"));
-        assert_eq!(model.cycle(1), Some(orphan));
+        assert_eq!(model.cycle(None, 1), Some(orphan));
         let foreground = model.insert_scan_output("scan", true);
         assert_eq!(model.active_tab(), Some(&foreground));
 
         model.insert("reader".into(), None, true);
         let background = model.insert_scan_output("scan", true);
         assert_eq!(model.active_tab().map(String::as_str), Some("reader"));
-        assert_eq!(model.cycle(1), Some(background));
+        assert_eq!(model.cycle(None, 1), Some(background));
 
         model.activate("scan");
         let active = model.active_pane.clone();

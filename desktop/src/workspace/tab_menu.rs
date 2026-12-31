@@ -1,9 +1,7 @@
 //! A tab's context menu (`TabBar.vue`, W17): its commands in Stable's sections and order, for the
-//! tab it was opened on. Opening it changes nothing; the chosen command brings that tab to the
-//! front and acts on it (`handleTabContextCommand`). The list is separate from the surface that
-//! shows it, so an anchored menu can replace the command list without changing either.
-use super::{actions::MoveTabToWindow, window::WorkspaceHandle};
-use crate::shell::{catalog::Strings, commands};
+//! tab it was opened on. Opening it changes nothing. The chosen command acts on that tab.
+use super::window::WorkspaceHandle;
+use crate::shell::catalog::Strings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabCommand {
@@ -48,25 +46,6 @@ impl TabCommand {
             Self::SplitRight | Self::SplitDown => 1,
             Self::RevealInFolder | Self::CopyPath => 2,
             Self::MoveToNewWindow | Self::MoveToWindow(_) => 3,
-        }
-    }
-
-    /// The unified GPUI action dispatched for this tab context-menu command (C4).
-    pub fn gpui_action(self) -> Box<dyn gpui::Action> {
-        match self {
-            Self::NewTab => Box::new(commands::NewTab),
-            Self::ReopenClosedTab => Box::new(commands::ReopenClosedTab),
-            Self::Close => Box::new(commands::Close),
-            Self::CloseOthers => Box::new(commands::CloseOtherTabs),
-            Self::CloseToRight => Box::new(commands::CloseTabsToRight),
-            Self::SplitRight => Box::new(commands::SplitRight),
-            Self::SplitDown => Box::new(commands::SplitDown),
-            Self::RevealInFolder => Box::new(commands::RevealInFolder),
-            Self::CopyPath => Box::new(commands::CopyPath),
-            Self::MoveToNewWindow => Box::new(commands::MoveTabToNewWindow),
-            Self::MoveToWindow(handle) => Box::new(MoveTabToWindow {
-                window: handle.window_id().as_u64(),
-            }),
         }
     }
 }

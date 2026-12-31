@@ -1078,7 +1078,8 @@ impl Viewer {
             here: self.page.saturating_sub(1) as u32,
             labels: edits.is_some_and(|edits| edits.metadata().labels.is_some()),
             busy: self.editor.busy_non_save() || self.controls.picker,
-            loading: !kept && matches!(self.status, Status::Opening),
+            loading: self.tab.context.switching
+                || (!kept && matches!(self.status, Status::Opening)),
             modal: self.modal_open(cx),
             fullscreen: shell::fullscreen(window),
             continuous: self.continuous,

@@ -527,10 +527,11 @@ struct SideClose {
     answers: Confirmations,
 }
 
-/// A reader with no tab in the strip, menus or keyboard order until its first view commits.
+/// A reader waiting for its first picture. Only new tabs need an insertion point.
 struct Opening {
     id: String,
-    source: String,
+    source: Option<String>,
+    command: Option<TabCommand>,
     pending: std::rc::Weak<()>,
     closed: Option<session::ClosedTab>,
 }
@@ -1185,7 +1186,8 @@ impl WorkspaceWindow {
             let id = self.create_tab(seed.tab, window, cx);
             self.opening.push_back(Opening {
                 id,
-                source,
+                source: Some(source),
+                command: None,
                 pending: crate::application::pending_view(cx),
                 closed,
             });
@@ -1253,12 +1255,6 @@ impl WorkspaceWindow {
         let pane = seed.pane;
         let id = self.create_tab(seed.tab, window, cx);
         if !placed || self.model.pane_of(&id).is_none() {
-            let target = pane.as_ref().unwrap_or(&self.model.active_pane);
-            if let Some(tab) = self.model.pane(target).and_then(|p| p.active.as_ref())
-                && let Some(previous) = self.tabs.get(tab)
-            {
-                self.tabs[&id].update(cx, |v, cx| v.hold_tab_picture(previous, cx));
-            }
             self.model.insert(id.clone(), pane.as_deref(), true);
         }
         self.record_activation(&id, cx);
@@ -1441,6 +1437,17 @@ impl WorkspaceWindow {
         }
     }
 
+    fn switching(&self) -> Option<&str> {
+        self.opening
+            .front()
+            .filter(|o| o.source.is_none())
+            .map(|o| o.id.as_str())
+    }
+
+    fn placed_tabs(&self) -> usize {
+        self.model.panes.iter().map(|p| p.tabs.len()).sum()
+    }
+
     pub(super) fn activate(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
         // A new tab is already the active one here, so compare with the tab that asks.
         let asks = |viewer: &Entity<Viewer>| viewer.read(cx).deciding_close().is_some();
@@ -1458,11 +1465,27 @@ impl WorkspaceWindow {
                 viewer.leave_toolbar_transients(window, cx);
             });
         }
-        if let Some(previous) = self.model.pane_of(tab).and_then(|p| p.active.as_ref())
-            && previous != tab
-            && let (Some(from), Some(to)) = (self.tabs.get(previous), self.tabs.get(tab))
+        self.opening.pop_front_if(|o| o.source.is_none());
+        if self
+            .model
+            .pane_of(tab)
+            .is_some_and(|p| p.active.as_deref() != Some(tab))
+            && self.tabs.get(tab).is_some_and(|v| !v.read(cx).tab_ready())
         {
-            to.update(cx, |v, cx| v.hold_tab_picture(from, cx));
+            self.opening.push_front(Opening {
+                id: tab.into(),
+                source: None,
+                command: None,
+                pending: crate::application::pending_view(cx),
+                closed: None,
+            });
+            if let Some(handle) = self.tab_focuses.get(tab) {
+                window.focus(handle, cx);
+            }
+            self.sync_context(cx);
+            self.reconcile_tab_lifecycle(cx);
+            cx.notify();
+            return;
         }
         self.model.activate(tab);
         if leaving_settings {
@@ -1608,7 +1631,7 @@ impl WorkspaceWindow {
         let context = tab_menu::Context {
             index: pane.tabs.iter().position(|t| t == tab).unwrap_or_default(),
             pane_tabs: pane.tabs.len(),
-            window_tabs: self.tabs.len() - self.opening.len(),
+            window_tabs: self.placed_tabs(),
             moving: !self.outgoing.is_empty() || !self.incoming.is_empty(),
             can_split: self.model.can_split_pane(&pane.id),
             has_file: self.tabs[tab].read(cx).file(cx).is_some(),
@@ -1655,7 +1678,7 @@ impl WorkspaceWindow {
         }
     }
 
-    /// The chosen command acts on the tab the menu was opened on, in front (W17).
+    /// A tab menu names its own target even while another tab is on screen.
     fn run_tab_command(
         &mut self,
         tab: &str,
@@ -1663,12 +1686,36 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.tabs.contains_key(tab) {
+        use TabCommand::*;
+        if !self.tabs.contains_key(tab) || crate::application::update::sealed(cx) {
             return;
         }
-        self.activate(tab, window, cx);
-        let action = command.gpui_action();
-        self.dispatch_tab_action(action.as_ref(), window, cx);
+        if !matches!(command, Close | MoveToNewWindow | MoveToWindow(_))
+            && self.model.active_tab().is_none_or(|id| id != tab)
+        {
+            self.activate(tab, window, cx);
+            // Only these commands need a live document in front.
+            if matches!(command, SplitRight | SplitDown | CopyPath)
+                && let Some(opening) = self.opening.front_mut().filter(|o| o.id == tab)
+            {
+                opening.command = Some(command);
+                return;
+            }
+        }
+        match command {
+            NewTab => self.run_guarded(Action::NewTab, window, cx),
+            ReopenClosedTab => self.run_guarded(Action::ReopenClosedTab, window, cx),
+            Close => self.close_tab(tab, window, cx),
+            CloseOthers | CloseToRight => {
+                self.close_relative_tabs(tab, command == CloseOthers, window, cx)
+            }
+            SplitRight => self.split_linked_or_blank(Direction::Right, window, cx),
+            SplitDown => self.split_linked_or_blank(Direction::Down, window, cx),
+            RevealInFolder => self.reveal_in_folder(tab, cx),
+            CopyPath => self.dispatch_viewer_action(Action::CopyPath, Origin::Platform, window, cx),
+            MoveToNewWindow => self.transfer(tab, Target::NewWindow, window, cx),
+            MoveToWindow(handle) => self.transfer(tab, Target::Window(handle), window, cx),
+        }
         session::log(
             json!({"event": "tab-command", "tab": tab, "command": format!("{command:?}")}),
             cx,
@@ -1694,8 +1741,8 @@ impl WorkspaceWindow {
         self.run_guarded(action, window, cx);
     }
 
-    fn reveal_active_in_folder(&self, cx: &mut App) {
-        if let Some(path) = self.active_viewer().and_then(|v| v.read(cx).file(cx)) {
+    fn reveal_in_folder(&self, tab: &str, cx: &mut App) {
+        if let Some(path) = self.tabs.get(tab).and_then(|v| v.read(cx).file(cx)) {
             let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
         }
     }
@@ -1714,55 +1761,19 @@ impl WorkspaceWindow {
         }
     }
 
-    /// Dispatches a unified GPUI action produced by `TabCommand::gpui_action`
-    /// directly onto this workspace so newly activated tabs act synchronously
-    /// without waiting for a rendered dispatch frame.
-    fn dispatch_tab_action(
+    fn close_relative_tabs(
         &mut self,
-        action: &dyn gpui::Action,
+        tab: &str,
+        others: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let any = action.as_any();
-        if any.is::<commands::NewTab>() {
-            self.run_guarded(Action::NewTab, window, cx);
-        } else if any.is::<commands::ReopenClosedTab>() {
-            self.run_guarded(Action::ReopenClosedTab, window, cx);
-        } else if any.is::<commands::Close>() {
-            if let Some(tab) = self.model.active_tab().cloned() {
-                self.close_tab(&tab, window, cx);
-            }
-        } else if any.is::<commands::CloseOtherTabs>() {
-            self.close_relative_tabs(true, window, cx);
-        } else if any.is::<commands::CloseTabsToRight>() {
-            self.close_relative_tabs(false, window, cx);
-        } else if any.is::<commands::SplitRight>() {
-            self.split_linked_or_blank(Direction::Right, window, cx);
-        } else if any.is::<commands::SplitDown>() {
-            self.split_linked_or_blank(Direction::Down, window, cx);
-        } else if any.is::<commands::RevealInFolder>() {
-            self.reveal_active_in_folder(cx);
-        } else if any.is::<commands::CopyPath>() {
-            self.dispatch_viewer_action(Action::CopyPath, Origin::Platform, window, cx);
-        } else if any.is::<commands::MoveTabToNewWindow>() {
-            self.run_guarded(Action::MoveTabToNewWindow, window, cx);
-        } else if let Some(move_to) = any.downcast_ref::<MoveTabToWindow>() {
-            self.move_active_tab_to_window(move_to.window, window, cx);
-        } else {
-            debug_assert!(false, "unhandled tab command action: {}", action.name());
-        }
-    }
-
-    fn close_relative_tabs(&mut self, others: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.model.active_tab().cloned() else {
-            return;
-        };
         let pane_tabs = self
             .model
-            .pane_of(&tab)
+            .pane_of(tab)
             .map(|pane| pane.tabs.clone())
             .unwrap_or_default();
-        let Some(index) = pane_tabs.iter().position(|t| t == &tab) else {
+        let Some(index) = pane_tabs.iter().position(|t| t == tab) else {
             return;
         };
         let closing: VecDeque<String> = pane_tabs
@@ -2011,7 +2022,8 @@ impl WorkspaceWindow {
     fn sync_context(&mut self, cx: &mut Context<Self>) {
         self.reconcile_maximized_pane();
         let context = WorkspaceContext {
-            tabs: self.tabs.len() - self.opening.len(),
+            switching: self.switching().is_some(),
+            tabs: self.placed_tabs(),
             can_split: self.model.can_split(),
             is_split: self.model.panes.len() > 1,
             split_menu_open: self.split_menu.read(cx).is_open(),
@@ -2036,6 +2048,12 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         if crate::application::update::sealed(cx) {
+            return;
+        }
+        if action == Action::Close
+            && let Some(tab) = self.switching().map(str::to_owned)
+        {
+            self.close_tab(&tab, window, cx);
             return;
         }
         if let Some(viewer) = self.active_viewer().cloned() {
@@ -3666,7 +3684,7 @@ impl WorkspaceWindow {
             }
             Action::NextTab | Action::PreviousTab => {
                 let delta = if action == Action::NextTab { 1 } else { -1 };
-                if let Some(tab) = self.model.cycle(delta) {
+                if let Some(tab) = self.model.cycle(self.switching(), delta) {
                     self.activate(&tab, window, cx);
                 }
             }
@@ -4669,18 +4687,7 @@ impl WorkspaceWindow {
         {
             self.middle_press = None;
         }
-        let shown = self
-            .model
-            .pane_of(tab)
-            .filter(|p| p.active.as_deref() == Some(tab))
-            .map(|p| p.id.clone());
         let removed = self.model.remove(tab);
-        if let Some(next) = shown
-            .and_then(|id| self.model.pane(&id)?.active.as_ref())
-            .and_then(|id| self.tabs.get(id))
-        {
-            next.update(cx, |v, cx| v.hold_tab_picture(&viewer, cx));
-        }
         viewer.update(cx, |viewer, cx| viewer.close_confirmed(cx));
         if let Some(Removed::NeedsPlaceholder(pane)) = removed {
             self.add(
@@ -5536,7 +5543,10 @@ impl WorkspaceWindow {
         let mut model = self.model.clone();
         // A restart restores accepted readers, including those still waiting for pixels.
         for reader in self.opening.iter().filter(|o| o.pending.strong_count() > 0) {
-            let target = self.model.pane_of(&reader.source).map(|p| p.id.as_str());
+            let Some(source) = &reader.source else {
+                continue;
+            };
+            let target = self.model.pane_of(source).map(|p| p.id.as_str());
             model.insert(reader.id.clone(), target, true);
         }
         for tab in self.model.tabs() {
@@ -5960,8 +5970,11 @@ impl WorkspaceWindow {
                         let gap = px(tokens::SPACE_SM * scale);
                         tab.rounded_b(px(tokens::CONTROL_RADIUS)).mb(gap).pt(gap)
                     })
-                    .when(!shown, |tab| {
-                        tab.control_states(theme.strip.lifting(theme.text), false)
+                    .when(!shown, |button| {
+                        button.control_states(
+                            theme.strip.lifting(theme.text),
+                            self.switching() == Some(tab.as_str()),
+                        )
                     })
                     .when(moving, |tab| tab.opacity(0.6))
                     .when(divider, |tab| {
@@ -6800,7 +6813,13 @@ impl Render for WorkspaceWindow {
             if let Some(entry) = opening.closed {
                 session::push_closed_tab(entry, cx);
             }
-            self.remove_tab(&opening.id, window, cx);
+            if opening.source.is_some() {
+                self.remove_tab(&opening.id, window, cx);
+            } else {
+                self.focus_active(window, cx);
+                self.sync_context(cx);
+                self.reconcile_tab_lifecycle(cx);
+            }
         }
         // Before the chrome is built, so it names a document on the frame it appears.
         for viewer in self.tabs.values() {
@@ -6808,7 +6827,10 @@ impl Render for WorkspaceWindow {
         }
         let mut cache_chrome = !window.is_a11y_active();
         while let Some(opening) = self.opening.front() {
-            let target = self.model.pane_of(&opening.source).map(|p| p.id.clone());
+            let target = self
+                .model
+                .pane_of(opening.source.as_ref().unwrap_or(&opening.id))
+                .map(|p| p.id.clone());
             let Some((previous, source)) = self.pane_viewer(target.as_deref()) else {
                 break;
             };
@@ -6816,14 +6838,24 @@ impl Render for WorkspaceWindow {
             if !self.tabs[&opening.id].update(cx, |v, cx| v.prepare_opening_tab(pane, window, cx)) {
                 break;
             }
-            let id = self.opening.pop_front().unwrap().id;
+            let Opening {
+                id,
+                source,
+                command,
+                ..
+            } = self.opening.pop_front().unwrap();
             cache_chrome = false;
             cx.refresh_windows();
-            self.model.insert(id.clone(), target.as_deref(), true);
-            if target.is_none() {
-                self.close_vacant_tab(&previous, window, cx);
+            if source.is_some() {
+                self.model.insert(id.clone(), target.as_deref(), true);
+                if target.is_none() {
+                    self.close_vacant_tab(&previous, window, cx);
+                }
             }
             self.activate(&id, window, cx);
+            if let Some(command) = command {
+                self.run_tab_command(&id, command, window, cx);
+            }
         }
         self.sync_title(window, cx);
         self.reconcile_maximized_pane();
@@ -7204,15 +7236,21 @@ impl Render for WorkspaceWindow {
                 }
             }))
             .on_action(cx.listener(|w, _: &commands::CloseOtherTabs, window, cx| {
-                w.close_relative_tabs(true, window, cx);
+                if let Some(tab) = w.model.active_tab().cloned() {
+                    w.close_relative_tabs(&tab, true, window, cx);
+                }
             }))
             .on_action(
                 cx.listener(|w, _: &commands::CloseTabsToRight, window, cx| {
-                    w.close_relative_tabs(false, window, cx);
+                    if let Some(tab) = w.model.active_tab().cloned() {
+                        w.close_relative_tabs(&tab, false, window, cx);
+                    }
                 }),
             )
             .on_action(cx.listener(|w, _: &commands::RevealInFolder, _, cx| {
-                w.reveal_active_in_folder(cx);
+                if let Some(tab) = w.model.active_tab() {
+                    w.reveal_in_folder(tab, cx);
+                }
             }))
             .on_action(cx.listener(|w, _: &SplitRight, window, cx| {
                 w.split_linked_or_blank(Direction::Right, window, cx);
