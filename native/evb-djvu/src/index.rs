@@ -19,6 +19,11 @@ pub struct File {
     pub size: usize,
 }
 
+/// Pages that keep their decoded layers, and the bytes from which on the oldest
+/// make room for the next.
+const RECENT_PAGES: usize = if cfg!(target_arch = "wasm32") { 1 } else { 4 };
+const RECENT_BYTES: usize = 48 << 20;
+
 // The synchronous upstream resolver eagerly opens every page. The viewer
 // supplies a DIRM/NAVM index and permits reads only for the page in use.
 pub struct Document {
@@ -30,9 +35,8 @@ pub struct Document {
     pages: Vec<usize>,
     shared_metadata: Vec<([u8; 4], Vec<u8>)>,
     source: Option<DjVuDocument>,
-    current: Option<(usize, DjVuDocument)>,
-    /// The bundled page asked for last and the one before it, from one.
-    shown: [usize; 2],
+    /// Pages read one by one, the last one asked for at the end.
+    recent: Vec<(usize, DjVuDocument)>,
 }
 
 fn read_directory(data: &[u8]) -> Result<(Vec<File>, Vec<usize>)> {
@@ -260,8 +264,7 @@ impl Document {
             legacy,
             shared_metadata: vec![],
             source: None,
-            current: None,
-            shown: [0; 2],
+            recent: Vec::new(),
             outline: vec![],
             doc_type: "old-bundled",
         })
@@ -331,14 +334,13 @@ impl Document {
             doc_type,
             shared_metadata,
             source,
-            current: None,
-            shown: [0; 2],
+            recent: Vec::new(),
             page_count,
             outline,
         })
     }
     pub fn clear(&mut self) {
-        self.current = None;
+        self.recent.clear();
         if let Some(doc) = &mut self.source {
             doc.evict_render_caches();
         }
@@ -358,16 +360,20 @@ impl Document {
             return Err(Error::Invalid("DjVu page out of bounds"));
         }
         if let Some(doc) = &self.source {
-            // Two pages on screen take turns.
-            if self.shown[0] != page {
-                self.shown = [page, self.shown[0]];
-            }
-            let shown = self.shown.map(|page| page.saturating_sub(1));
-            doc.retain_render_caches(&shown);
+            doc.retain_render_caches(&[page - 1]);
             return Ok(doc.page(page - 1)?);
         }
-        if !matches!(&self.current,Some((number,_)) if *number==page) {
-            self.current = None;
+        if let Some(at) = self.recent.iter().position(|(number, _)| *number == page) {
+            let last = self.recent.remove(at);
+            self.recent.push(last);
+        } else {
+            // A page read ahead must not cost the one on screen its layers.
+            let bytes = |(_, doc): &(usize, DjVuDocument)| doc.render_cache_bytes();
+            while self.recent.len() >= RECENT_PAGES
+                || self.recent.iter().map(bytes).sum::<usize>() > RECENT_BYTES
+            {
+                self.recent.remove(0);
+            }
             let file = &self.files[self.pages[page - 1]];
             let mut read = |id: &str| self.legacy.get(id).cloned().map_or_else(|| read(id), Ok);
             let data = read(&file.id)?;
@@ -422,11 +428,11 @@ impl Document {
                     .ok_or(Error::Invalid("DjVu page too large"))?;
                 DjVuDocument::parse(&bytes)?
             };
-            self.current = Some((page, doc));
+            self.recent.push((page, doc));
         }
         Ok(self
-            .current
-            .as_ref()
+            .recent
+            .last()
             .ok_or(Error::Invalid("Missing DjVu page"))?
             .1
             .page(0)?)
