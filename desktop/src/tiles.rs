@@ -781,17 +781,26 @@ impl<I> Tiles<I> {
                 }
             }
         }
-        // Keep a larger committed thumbnail satisfying a smaller visible/overscan
-        // demand alive so it is not evicted during bucket downsizes (SB-T4).
-        let satisfied_holders: Vec<TileKey> = rail_visible
+        // A preview stands in for missing sharp pixels even before its first paint.
+        // Evicting it for read-ahead would make that same frame load it again.
+        let previews = self.disk_thumbnails.keys().filter(|preview| {
+            wanted
+                .iter()
+                .chain(&rail_visible)
+                .any(|key| key.same_picture(preview) && self.image(key).is_none())
+        });
+        let holders: Vec<TileKey> = rail_visible
             .iter()
             .chain(&rail_overscan)
-            .filter_map(|demand| self.larger_committed_thumbnail_key(demand).cloned())
+            .filter_map(|demand| self.larger_committed_thumbnail_key(demand))
+            .chain(previews)
+            .cloned()
             .collect();
-        for holder in &satisfied_holders {
+        for holder in &holders {
             if let Some(entry) = self.entries.get_mut(holder) {
                 entry.wanted = true;
-            } else if let Some(entry) = self.disk_thumbnails.get_mut(holder) {
+            }
+            if let Some(entry) = self.disk_thumbnails.get_mut(holder) {
                 entry.wanted = true;
             }
         }

@@ -4255,6 +4255,13 @@ mod tests {
 
         // 3. Disk previews (not preloaded in RAM): full ledger -> 0 background decodes across 20
         //    frames; once room returns, disk previews hydrate normally.
+        // The current view and its base fit, but a whole next view does not.
+        let pool = crate::ledger::Pool::new(crate::ledger::Policy {
+            cpu_bytes: 56 << 20,
+            gpu_bytes: 56 << 20,
+            ..crate::ledger::Policy::for_memory(Some(8 << 30))
+        });
+        cx.update(|cx| super::super::install_memory_pool_for_test(pool, cx));
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("rail-full-disk", cx);
         let hash = format!("{:064x}", 9);
         let cache = Arc::new(
@@ -4299,7 +4306,10 @@ mod tests {
             }
             viewer.prepare_rail(bounds, 1.0, cx);
         });
-        cx.run_until_parked();
+        // Check between tasks so an eviction and reload loop fails instead of hanging.
+        while cx.cx.executor().tick() {
+            assert!(cache.disk_decode_count() <= 6, "reloaded a cached preview");
+        }
         assert!(cache.disk_decode_count() > 0);
         cx.update(|_, cx| {
             let viewer = view.read(cx);
