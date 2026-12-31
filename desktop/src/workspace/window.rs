@@ -6803,10 +6803,10 @@ impl Render for WorkspaceWindow {
             self.remove_tab(&opening.id, window, cx);
         }
         // Before the chrome is built, so it names a document on the frame it appears.
-        for viewer in self.tabs.values() {
-            viewer.update(cx, |viewer, cx| viewer.commit_open_if_ready(cx));
-        }
         let mut cache_chrome = !window.is_a11y_active();
+        for viewer in self.tabs.values() {
+            cache_chrome &= !viewer.update(cx, |viewer, cx| viewer.commit_open_if_ready(cx));
+        }
         while let Some(opening) = self.opening.front() {
             let target = self.model.pane_of(&opening.source).map(|p| p.id.clone());
             let Some((previous, source)) = self.pane_viewer(target.as_deref()) else {

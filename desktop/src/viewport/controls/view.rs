@@ -4008,7 +4008,6 @@ impl Viewer {
             window,
             cx,
         );
-        let opening = self.opening_in_progress(cx);
         let open_panel = div()
             .id("start-open-panel")
             .flex()
@@ -4037,11 +4036,7 @@ impl Viewer {
                     .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.chrome)
-                    .when(opening, |b| {
-                        b.opacity(tokens::OPACITY_DISABLED)
-                            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                    })
-                    .when(!opening, |b| b.hover(|s| s.opacity(0.9)))
+                    .hover(|s| s.opacity(0.9))
                     .child(
                         svg()
                             .path("ph:folder-open")
