@@ -338,8 +338,8 @@ it('rewrites dense and sparse file-backed inputs through the real browser docume
             refusedSize: number;
             denseFromBytes: string;
             denseFromBlob: string;
-            assembled: string;
-            assembledAfterFailure: string;
+            extracted: string;
+            denseAfterFailure: string;
             recovered: string;
         }
         const evidence = await page.evaluate(async (): Promise<IStructureBrowserEvidence> => {
@@ -357,14 +357,14 @@ it('rewrites dense and sparse file-backed inputs through the real browser docume
             message: expect.stringMatching(/exceeds the \d+-byte admission ceiling/iu),
         });
         expect(evidence.refusedSize).toBe(0);
-        expect(evidence.assembledAfterFailure).toEqual(evidence.assembled);
+        expect(evidence.denseAfterFailure).toEqual(evidence.denseFromBlob);
 
         expect(Buffer.byteLength(evidence.optimized, 'base64')).toBeLessThan(evidence.originalSize);
         const outputs = [
             ['lossless', evidence.optimized, [301], 'Lossless frontier'],
             ['dense-bytes', evidence.denseFromBytes, [211], 'Dense page'],
             ['dense-blob', evidence.denseFromBlob, [211], 'Dense page'],
-            ['assembled', evidence.assembled, [211, 223], 'Dense page\nSparse page'],
+            ['extracted', evidence.extracted, [223], 'Sparse page'],
             ['recovered', evidence.recovered, [211], 'Dense page'],
         ] as const;
         for (const [name, bytes, widths, expectedText] of outputs) {

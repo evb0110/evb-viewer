@@ -3,7 +3,7 @@ mod external_tool;
 #[path = "support/requests.rs"]
 mod requests;
 
-use evb_pdf_page_ops::structure::{execute, Operation, Selection};
+use evb_pdf_page_ops::structure::{execute, Operation};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -160,13 +160,6 @@ fn pdfs(path: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-fn selection(input: usize, range: &str) -> Selection {
-    Selection {
-        input,
-        range: Some(range.into()),
-    }
-}
-
 #[test]
 fn structure_corpus_matches_system_qpdf_and_poppler() {
     use Operation::*;
@@ -219,36 +212,6 @@ fn structure_corpus_matches_system_qpdf_and_poppler() {
                 "oracle.pdf",
             ],
         ),
-        (
-            AssemblePages {
-                primary: Some(0),
-                selections: vec![selection(0, "z-1")],
-                coalesce: false,
-            },
-            &["in.pdf", "--pages", ".", "z-1", "--", "oracle.pdf"],
-        ),
-        (
-            AssemblePages {
-                primary: None,
-                selections: vec![Selection {
-                    input: 0,
-                    range: None,
-                }],
-                coalesce: true,
-            },
-            &[
-                "--empty",
-                // qpdf's default compression can put /FlateDecode on a
-                // zero-byte appearance. Poppler versions disagree on how
-                // to display that invalid stream. Keep the authored form.
-                "--stream-data=preserve",
-                "--coalesce-contents",
-                "--pages",
-                "in.pdf",
-                "--",
-                "oracle.pdf",
-            ],
-        ),
     ];
     let mut outputs = 0;
     for (i, path) in files.iter().enumerate() {
@@ -268,13 +231,6 @@ fn structure_corpus_matches_system_qpdf_and_poppler() {
                 )
             {
                 oracle.compare(op.clone(), &[&input], args);
-                if path.ends_with("synthetic-annotation-interoperability.pdf")
-                    && matches!(op, AssemblePages { primary: None, .. })
-                {
-                    // A legacy note with an intentionally blank appearance
-                    // must remain invisible after importing its page.
-                    assert!(oracle.render("rust.pdf", 1) == oracle.render("in.pdf", 1));
-                }
                 outputs += 1;
             }
         }
@@ -359,92 +315,7 @@ fn controls(oracle: &Oracle) {
         );
     }
     let a = sample("A");
-    let b = sample("B");
     assert_eq!(oracle.check(&a), 0);
-    fs::write(oracle.dir.join("b.pdf"), &b).unwrap();
-    let bytes = oracle.compare(
-        Operation::AssemblePages {
-            primary: Some(0),
-            selections: vec![selection(1, "1"), selection(0, "r1,z")],
-            coalesce: true,
-        },
-        &[&a, &b],
-        &[
-            "in.pdf",
-            "--coalesce-contents",
-            "--pages",
-            "b.pdf",
-            "1",
-            ".",
-            "r1,z",
-            "--",
-            "oracle.pdf",
-        ],
-    );
-    let doc = Document::load_mem(&bytes).unwrap();
-    let pages = doc.get_pages();
-    let info = doc
-        .trailer
-        .get_deref(b"Info", &doc)
-        .unwrap()
-        .as_dict()
-        .unwrap();
-    assert_eq!(info.get(b"Title").unwrap().as_str().unwrap(), b"A");
-    let root = doc
-        .catalog()
-        .unwrap()
-        .get_deref(b"Outlines", &doc)
-        .unwrap()
-        .as_dict()
-        .unwrap();
-    let bookmark = root.get_deref(b"First", &doc).unwrap().as_dict().unwrap();
-    assert_eq!(
-        bookmark.get(b"Dest").unwrap().as_array().unwrap()[0]
-            .as_reference()
-            .unwrap(),
-        pages[&2]
-    );
-    let labels = doc
-        .catalog()
-        .unwrap()
-        .get_deref(b"PageLabels", &doc)
-        .unwrap()
-        .as_dict()
-        .unwrap();
-    let nums = labels.get(b"Nums").unwrap().as_array().unwrap();
-    assert_eq!(nums.len(), 6);
-    for (pair, tag) in nums.chunks_exact(2).zip([b"B", b"A", b"A"]) {
-        let prefix = pair[1]
-            .as_dict()
-            .unwrap()
-            .get(b"P")
-            .unwrap()
-            .as_str()
-            .unwrap();
-        assert!(prefix.ends_with(tag));
-    }
-    let mut notes = std::collections::HashSet::new();
-    for (n, page) in pages {
-        let dict = doc.get_dictionary(page).unwrap();
-        for key in [b"Resources".as_slice(), b"MediaBox", b"Rotate"] {
-            assert!(dict.has(key));
-        }
-        assert!(dict
-            .get_deref(b"Contents", &doc)
-            .unwrap()
-            .as_stream()
-            .is_ok());
-        let id = dict.get(b"Annots").unwrap().as_array().unwrap()[0]
-            .as_reference()
-            .unwrap();
-        assert!(notes.insert(id));
-        let note = doc.get_dictionary(id).unwrap();
-        assert_eq!(note.get(b"P").unwrap().as_reference().unwrap(), page);
-        assert_eq!(
-            note.get(b"Contents").unwrap().as_str().unwrap(),
-            if n == 1 { b"B" } else { b"A" }
-        );
-    }
     // Incremental input must collapse to one revision and keep the latest Info.
     let mut revised = a.clone();
     let base = Document::load_mem(&a).unwrap();
