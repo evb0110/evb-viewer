@@ -16,8 +16,7 @@ const assets = [
     'latest-win-arm64.yml',
     `EVB-Viewer-${version}-amd64.deb`,
     `EVB-Viewer-${version}-arm64.deb`,
-    `EVB-Viewer-${version}-win-x64-provenance.json`,
-    `EVB-Viewer-${version}-win-arm64-provenance.json`,
+    'evb-viewer-native.json',
     'SHA256SUMS',
 ];
 const checksums = (names: string[]) =>
@@ -137,11 +136,9 @@ describe('release status', () => {
         expect((await check(common, common, true)).complete).toBe(false);
     });
 
-    it('accepts the native app, which has no Windows provenance files', async () => {
-        const native = [...assets.filter((name) => !name.endsWith('-provenance.json')), 'evb-viewer-native.json'];
-        expect((await summarizeReleaseStatus('v1.2.3', deps(native))).complete).toBe(true);
-        const half = assets.filter((name) => !name.endsWith('win-x64-provenance.json'));
-        expect((await summarizeReleaseStatus('v1.2.3', deps(half))).missing).toEqual([`EVB-Viewer-${version}-win-x64-provenance.json`]);
+    it('requires the native marker even if absent from the checksum list', async () => {
+        const withoutMarker = assets.filter((name) => name !== 'evb-viewer-native.json');
+        expect((await summarizeReleaseStatus('v1.2.3', deps(withoutMarker))).missing).toEqual(['evb-viewer-native.json']);
     });
 
     it('misses an Android package that the release was built with, although every file of it is gone', async () => {
@@ -168,7 +165,7 @@ describe('release status', () => {
 
     it('requires a published nightly, stable latest, exact workflow and complete signed Android set', async () => {
         const tag = 'v1.2.4-nightly.20261215.5';
-        const desktop = assets.map((name) => name.replace(version, tag.slice(1)));
+        const desktop = assets.filter((name) => name !== 'evb-viewer-native.json').map((name) => name.replace(version, tag.slice(1)));
         const apk = androidAssetNames(tag);
         const files = [...desktop, ...Object.values(apk)];
         const release = { tagName: tag, isDraft: false, isPrerelease: true, publishedAt: '2026-12-15T04:00:00Z' };

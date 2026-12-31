@@ -2,7 +2,6 @@ import { generateOcrLanguageProfiles } from '@scripts/build-ocr-language-profile
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateFirstUnsupportedAnnotationCharacter } from '@scripts/generateFirstUnsupportedAnnotationCharacter';
-import { generateReleaseTargetManifest } from '@scripts/generateReleaseTargetManifest';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -23,7 +22,6 @@ export async function generateBuildArtifacts({
             : [
                   generateFirstUnsupportedAnnotationCharacter({ projectRoot: targetRoot }),
                   generateOcrLanguageProfiles({ projectRoot: targetRoot }),
-                  generateReleaseTargetManifest({ projectRoot: targetRoot }),
               ]),
     ]);
     return changed.some(Boolean);

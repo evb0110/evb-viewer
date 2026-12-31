@@ -45,7 +45,6 @@
     "scripts/lib/pdfjs-package-path.mjs",
     "scripts/ocrQualityMetrics.mjs",
     "scripts/prune-build-artifacts.mjs",
-    "scripts/run-all-gates.mjs",
     "scripts/scan-cleanup-regress.mjs",
     "scripts/test-ocr-quality-corpus.mjs",
     "scripts/upload-sentry-sourcemaps.mjs",

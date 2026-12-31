@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { getCliErrorMessage } from '../lib/cli-error.mjs';
 import { DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL } from '../../packages/contracts/updateMirrorDefaults.mjs';
-import { builtDesktopApp, readDesktopFeed, shippedUpdaterLimits } from './desktopReleaseFiles.mjs';
+import { readDesktopFeed, shippedUpdaterLimits } from './desktopReleaseFiles.mjs';
 import { MIRROR_EXCLUDED_ASSETS } from './publish-release-mirror.mjs';
 import { isReleaseTagForChannel } from './releaseTag.mjs';
 
@@ -67,7 +67,6 @@ async function checkFiles(base, directory, names, version, retryDelayMs) {
             }
         });
     }
-    const app = builtDesktopApp(version, names);
     for (const feed of names.filter((name) => name.endsWith('.yml'))) {
         // Installed Electron versions choose the source with a HEAD request for this file.
         await get(`${base}/${feed}`, { method: 'HEAD' }, retryDelayMs, async () => {});
@@ -75,10 +74,7 @@ async function checkFiles(base, directory, names, version, retryDelayMs) {
         if (text !== (await readFile(path.join(directory, feed), 'utf8'))) {
             throw new Error(`${base}/${feed} differs from the file of this release`);
         }
-        const [update] = readDesktopFeed(feed, text, version, app);
-        if (!update) {
-            throw new Error(`${feed} lists nothing`);
-        }
+        const update = readDesktopFeed(feed, text, version);
         await get(`${base}/${update.url}`, {}, retryDelayMs, async (response) => {
             const hash = createHash('sha512');
             let size = 0;

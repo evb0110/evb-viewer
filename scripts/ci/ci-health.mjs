@@ -1013,7 +1013,7 @@ const DRAFT_JOBS = new Set([
     'Unit App & Core',
     'Unit App & Core (1/2)',
     'Unit App & Core (2/2)',
-    'Unit Electron & Scripts',
+    'Unit Scripts',
     'Unit Tests',
     'Typecheck And Unit Tests',
     'Build Browser WASM',

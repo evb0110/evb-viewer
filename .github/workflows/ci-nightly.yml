@@ -194,8 +194,8 @@ jobs:
           set -euo pipefail
           run_id="$(gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&event=push&status=completed&per_page=10" \
             --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id // empty')"
-          if [ -n "$run_id" ] && gh run download "$run_id" --repo "$GH_REPO" --name electron-e2e-build --dir "$RUNNER_TEMP/ci-engine"; then
-            tar -xf "$RUNNER_TEMP/ci-engine/electron-e2e-build.tar" .tmp/evb-engine native/target/test-fast/examples/fixture-codec
+          if [ -n "$run_id" ] && gh run download "$run_id" --repo "$GH_REPO" --name browser-e2e-build --dir "$RUNNER_TEMP/ci-engine"; then
+            tar -xf "$RUNNER_TEMP/ci-engine/browser-e2e-build.tar" .tmp/evb-engine native/target/test-fast/examples/fixture-codec
             echo "restored=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::No green desktop CI artifact found for ${GITHUB_SHA}"

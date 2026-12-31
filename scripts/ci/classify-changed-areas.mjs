@@ -215,7 +215,6 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     '.github/actions/setup-cargo-deny/**',
     '.github/actions/setup-release-env/**',
     'scripts/release/**',
-    'scripts/run-all-gates.mjs',
     'scripts/ci/ci-health.mjs',
     'scripts/ci/eval-history.mjs',
     'scripts/ci/ghaOffload.ts',
@@ -276,7 +275,6 @@ const DESKTOP_WASM_MANIFEST = 'scripts/desktopWasmManifest.mjs';
 // Editing them triggers strict_build + native_pdf_integration,
 // without dragging in unrelated browser specs.
 const RELEASE_PACKAGING_VALIDATOR_PATTERNS = Object.freeze([
-    'scripts/release/generated-release-targets.cjs',
     'scripts/release/assert-linux-glibc-baseline.mjs',
     'scripts/release/build-provenance.mjs',
     'scripts/release/windows-pe-dependencies.mjs',
