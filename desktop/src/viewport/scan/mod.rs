@@ -842,11 +842,15 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.scan_focused(window) {
-            return false;
-        }
         let keystroke = &event.keystroke;
         let key = keystroke.key.as_str();
+        // A clicked control keeps the focus, but has no use for these keys. A field has.
+        let past_control = self.scan.open
+            && matches!(key, "pagedown" | "pageup" | "home" | "end" | "c")
+            && crate::field::focused_edit_state(window, cx).is_none();
+        if !past_control && !self.scan_focused(window) {
+            return false;
+        }
         let m = keystroke.modifiers;
         let command = !m.alt && m.control != m.platform && m.secondary(cx);
         if command && matches!(key, "=" | "+") {
