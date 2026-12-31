@@ -317,6 +317,15 @@ impl Selection {
         }
     }
 
+    /// Puts the keyboard on `path`. Several chosen rows stay chosen; a single one gives way.
+    fn move_to(&mut self, path: Option<Path>) {
+        if self.chosen.len() > 1 {
+            self.cursor = path;
+        } else {
+            *self = Self::single(path);
+        }
+    }
+
     /// Adds or removes one row (Ctrl or Cmd click).
     fn toggle(&mut self, path: Path) {
         if !self.chosen.remove(&path) {
@@ -1896,11 +1905,7 @@ impl Viewer {
                             outline.marked = outline.marked.take().and_then(|(page, path)| {
                                 Some((page, remap_path(&path, &outcome.ops)?))
                             });
-                            if outline.selection.chosen.is_empty() {
-                                outline.selection = Selection::single(outcome.selected.clone());
-                            } else if outcome.selected.is_some() {
-                                outline.selection.cursor = outcome.selected.clone();
-                            }
+                            outline.selection.move_to(outcome.selected.clone());
                         }
                     }
                     // Opened branches follow the edit (SB-B4), and its result stays in view.
@@ -2390,7 +2395,7 @@ impl Viewer {
         match choice {
             Edit => {
                 if let Some(outline) = self.outline() {
-                    outline.selection.cursor = Some(path);
+                    outline.selection.move_to(Some(path));
                 }
                 self.start_rename(window, cx);
             }
@@ -3662,11 +3667,19 @@ impl Viewer {
             && outline.followed_page.replace(page) != Some(page)
             && outline.rename.is_none()
             && outline.drag.is_none()
-            && outline.held.is_none()
             && let Some(path) = outline.current_row(paths)
         {
+            // A single choice goes with the reader, so buttons and keys act on the marked row.
+            if outline.selection.chosen.len() == 1 {
+                outline.selection = Selection::single(Some(path.clone()));
+            }
             // Visible paths are in tree order. A closed branch stands for its children.
-            for depth in (1..=path.len()).rev() {
+            let depths = if outline.held.is_none() {
+                path.len()
+            } else {
+                0
+            };
+            for depth in (1..=depths).rev() {
                 if let Ok(index) =
                     shown.binary_search_by(|row| row.path.as_slice().cmp(&path[..depth]))
                 {
@@ -4072,9 +4085,14 @@ impl Viewer {
                         .filter_map(|index| {
                             let row = shown.get(index)?;
                             let on = chosen.contains(&row.path);
-                            let multi_selected = chosen.len() > 1 && on;
                             let at_cursor = cursor.as_ref() == Some(&row.path);
+                            let multi_selected = on && (chosen.len() > 1 || !at_cursor);
                             let is_current = current.as_ref() == Some(&row.path);
+                            // The row the keys act on, unless its fill already says so.
+                            let ringed = at_cursor
+                                && !multi_selected
+                                && focus.is_focused(window)
+                                && (!is_current || window.last_input_was_keyboard());
                             let is_collapsed = collapsed.contains(&row.path);
                             let is_dragging = drag_source
                                 .as_ref()
@@ -4279,14 +4297,7 @@ impl Viewer {
                                 .when(row_drop == Some(DropPosition::Child), |d| {
                                     d.bg(theme.bar.on).border_color(theme.primary)
                                 })
-                                // Shows the row the arrow keys are on, unless multi-selection does.
-                                .when(
-                                    at_cursor
-                                        && !multi_selected
-                                        && focus.is_focused(window)
-                                        && window.last_input_was_keyboard(),
-                                    |d| d.border_color(theme.primary),
-                                )
+                                .when(ringed, |d| d.border_color(theme.primary))
                                 .when(row_drop == Some(DropPosition::Before), |d| {
                                     d.child(
                                         div()
@@ -4421,10 +4432,8 @@ impl Viewer {
                             };
                             if can_edit {
                                 let actions_label = strings.text("bookmarks.actions").to_owned();
-                                let always_visible = on
-                                    || is_current
-                                    || is_renaming
-                                    || (at_cursor && focus.is_focused(window));
+                                let always_visible =
+                                    is_current || multi_selected || is_renaming || ringed;
                                 if !is_renaming && pending_new.is_none() {
                                     let remove = entity.clone();
                                     entry = entry.child(
@@ -6303,12 +6312,13 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.jump(if page == 1 { 2 } else { 1 });
+                cx.notify();
                 let focus = &viewer.tab.sidebar.as_ref().unwrap().focuses.outline;
                 window.focus(&focus.clone(), cx);
             })
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("space");
+        cx.simulate_keystrokes("end space");
         cx.run_until_parked();
         assert_eq!(cx.update(|_, cx| view.read(cx).page), page);
         let _ = std::fs::remove_dir_all(dir);
@@ -7759,6 +7769,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Whether shown row `index` is drawn with a fill or a ring, the pointer being elsewhere.
+    fn shows_mark(index: usize, cx: &mut gpui::VisualTestContext) -> bool {
+        let selector: &'static str = Box::leak(format!("bookmark-row-{index}").into_boxed_str());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let row = cx.debug_bounds(selector).expect("row");
+        cx.update(|window, _| {
+            let row = row.scale(window.scale_factor());
+            window.painted_quads().iter().any(|quad| {
+                quad.bounds == row
+                    && (!quad.background.is_transparent() || quad.border_color.a > 0.)
+            })
+        })
+    }
+
+    #[gpui::test]
+    fn delete_removes_the_marked_bookmark_after_scrolling_away(cx: &mut gpui::TestAppContext) {
+        let leaf = |title: &str, page: u32| json!({"title": title, "pageIndex": page, "items": []});
+        let items = vec![leaf("One", 0), leaf("Two", 1), leaf("Three", 2)];
+        let (dir, view, cx) = outline_tab("bookmarks-marked-delete", items, cx);
+        let titles = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let edits = view.read(cx).edit_snapshot().expect("edits").1;
+                titles(edits.metadata().bookmarks.as_ref().expect("bookmarks"))
+                    .into_iter()
+                    .map(|(_, title)| title)
+                    .collect::<Vec<_>>()
+            })
+        };
+        cx.simulate_resize(gpui::size(px(1200.), px(700.)));
+        view.update(cx, |viewer, _| viewer.continuous = true);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // The wheel turns back to page 1 while a double-click could still follow.
+        press_title(1, 1, cx);
+        assert_eq!(marked(&view, cx).as_deref(), Some("Two"));
+        let page = gpui::point(px(900.), px(400.));
+        cx.simulate_mouse_move(page, None, gpui::Modifiers::none());
+        cx.simulate_event(gpui::ScrollEvent {
+            position: page,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(5000.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).page), 1);
+        assert_eq!([0, 1, 2].map(|i| shows_mark(i, cx)), [true, false, false]);
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert_eq!(titles(cx), ["Two", "Three"], "the marked row goes");
+
+        // Moving the pointer leaves the ring on the row the arrow keys chose.
+        cx.simulate_keystrokes("end");
+        cx.simulate_mouse_move(page, None, gpui::Modifiers::none());
+        assert!(shows_mark(1, cx));
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert_eq!(titles(cx), ["Two"]);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn selecting_a_page_only_bookmark_keeps_the_current_place_once(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = outline_tab("bookmark-keep-place", five(), cx);
@@ -8133,6 +8203,10 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.jump(1);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, cx| {
                 viewer.outline().expect("outline").selection = Selection::single(Some(vec![5]));
                 cx.notify();
             });
