@@ -44,7 +44,7 @@ mod rail;
 mod deactivation_tests;
 
 use controls::NARROW_SETTINGS_HEIGHT;
-use preview::{NARROW_PREVIEW_HEIGHT, PREVIEW_ZOOM_FIT, step_preview_zoom};
+use preview::{NARROW_PREVIEW_HEIGHT, PREVIEW_ZOOM_FIT};
 use rail::{PAGE_LIST_DEFAULT, PAGE_LIST_MAX, PAGE_LIST_MIN, ScanRail};
 
 /// Selected 1-based page set with a monotonic revision counter so the top toolbar can detect
@@ -337,7 +337,7 @@ pub(super) struct Workspace {
     pub(in crate::viewport) demand: Vec<crate::tiles::TileKey>,
     pub(in crate::viewport) media: Option<(u32, [f64; 4])>,
     /// Preview zoom factor (`1.0` = Fit, up to `4.0`) and normalized pan offset (PR-S12).
-    zoom: f32,
+    pub(in crate::viewport) zoom: f32,
     pan: (f32, f32),
     pan_slack: crate::layout::Slack,
     drag: Option<Drag>,
@@ -809,6 +809,11 @@ impl Viewer {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn scan_zoom_for_test(&self) -> f32 {
+        self.scan.zoom
+    }
+
     fn scan_page_to(&mut self, page: u32, cx: &mut Context<Self>) {
         let page = page.clamp(1, self.scan_page_count());
         self.scan_select_page(page, gpui::Modifiers::none(), cx);
@@ -848,19 +853,6 @@ impl Viewer {
         let keystroke = &event.keystroke;
         let key = keystroke.key.as_str();
         let m = keystroke.modifiers;
-        let command = !m.alt && m.control != m.platform && m.secondary(cx);
-        if command && matches!(key, "=" | "+") {
-            self.scan_set_zoom(step_preview_zoom(self.scan.zoom, 1), cx);
-            return true;
-        }
-        if command && key == "-" {
-            self.scan_set_zoom(step_preview_zoom(self.scan.zoom, -1), cx);
-            return true;
-        }
-        if command && key == "0" {
-            self.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
-            return true;
-        }
         if m.control || m.platform || m.alt {
             return false;
         }

@@ -12902,6 +12902,65 @@ fn r17_1_closing_or_joining_active_pane_dismisses_open_toolbar_menu(cx: &mut gpu
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn the_zoom_keys_zoom_the_scan_preview_and_leave_the_pages_behind_it_alone(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::shell::{
+        catalog::Command,
+        commands::{Action, Origin},
+    };
+    let root = crate::store::testing::scratch("scan-zoom-keys");
+    let path = root.join("scan.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n%scan\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let readers = &cx.global::<Session>().readers;
+        let opened = readers.inert_pdf_pages(path.clone(), vec![PAGE; 2]);
+        let revision = crate::engine::file_revision(&path).unwrap();
+        // No edit state, so no scan detector starts.
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, None, cx));
+        window::open(options, vec![shared_seed(opened, shared)], None, cx);
+    });
+    cx.run_until_parked();
+    let (handle, mut view) = first_window(cx);
+    view.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    settle_and_draw(&mut view);
+    let viewer = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            let scan = Action::Reader(Command::ScanCleanup);
+            v.run_action(scan, Origin::Toolbar, window, cx)
+        })
+    });
+    settle_and_draw(&mut view);
+    let zooms = |view: &gpui::VisualTestContext| {
+        view.read(|cx| {
+            let v = viewer.read(cx);
+            (v.scan_zoom_for_test(), v.zoom_scale_for_test())
+        })
+    };
+    let (fit, pages) = zooms(&view);
+    let mut press = |key: &str| {
+        view.simulate_keystrokes(key);
+        settle_and_draw(&mut view);
+        let (preview, behind) = zooms(&view);
+        assert_eq!(behind, pages, "{key} reached the pages");
+        preview
+    };
+    assert!(press("secondary-=") > fit);
+    assert_eq!(press("secondary--"), fit);
+    let actual = press("secondary-0");
+    assert_ne!(actual, fit);
+    assert_eq!(press("secondary-0"), fit, "as the percentage button does");
+    let percentage = view.debug_bounds("scan-zoomreset").unwrap();
+    view.simulate_click(percentage.center(), gpui::Modifiers::none());
+    assert_eq!(zooms(&view), (actual, pages));
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// R17.1 edge case 5: Scan Cleanup open in Pane A while Pane B shows a normal
 /// PDF swaps the shared toolbar between `scan-toolbar` and `reader-toolbar`
 /// without closing Pane A's Scan Cleanup workspace.

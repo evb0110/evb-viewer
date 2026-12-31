@@ -426,7 +426,12 @@ impl Viewer {
     }
 
     fn agent_zoom(&self) -> f64 {
-        (self.scale(self.viewport) * 1e4).round() / 1e4
+        let scale = if self.scan_open() {
+            self.scan_scale()
+        } else {
+            self.scale(self.viewport)
+        };
+        (scale * 1e4).round() / 1e4
     }
 
     #[cfg(test)]

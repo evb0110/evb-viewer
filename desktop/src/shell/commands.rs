@@ -674,13 +674,14 @@ impl Action {
     }
 
     /// What stays available while the scan cleanup workspace stands in for the pages: leaving it,
-    /// the application, windows and tabs.
+    /// the application, windows and tabs, and the zoom, which its preview answers.
     fn beside_scan(self) -> bool {
         use Action::*;
         use Command::*;
         matches!(
             self,
-            Reader(ScanCleanup | OpenFile | Settings | Fullscreen)
+            Reader(ScanCleanup | OpenFile | Settings | Fullscreen | Zoom | ActualSize)
+                | ZoomOut
                 | Menu
                 | SearchCommands
                 | CopyPath

@@ -19,6 +19,8 @@ use crate::{
         settings::{Half, Options, OutputMode, PageOverride, PictureZoneLayer, ReadingOrder},
     },
     shell::{
+        catalog::Command,
+        commands::Action,
         settings::Settings,
         theme::{KeyboardControl as _, Theme},
     },
@@ -905,6 +907,24 @@ impl Viewer {
         }
     }
 
+    /// The preview's size against the paper, as its percentage shows it.
+    pub(in crate::viewport) fn scan_scale(&self) -> f64 {
+        f64::from(self.scan.zoom * self.scan.preview_ui.fit_scale)
+    }
+
+    pub(in crate::viewport) fn scan_zoom_command(
+        &mut self,
+        action: Action,
+        cx: &mut Context<Self>,
+    ) {
+        let direction = match action {
+            Action::Reader(Command::ActualSize) => return self.scan_toggle_zoom(None, cx),
+            Action::ZoomOut => -1,
+            _ => 1,
+        };
+        self.scan_set_zoom(step_preview_zoom(self.scan.zoom, direction), cx);
+    }
+
     fn scan_toggle_zoom(&mut self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         if !is_fit_zoom(self.scan.zoom) {
             self.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
@@ -1000,12 +1020,7 @@ impl Viewer {
         } else {
             fill(
                 strings.text("scanCleanup.preview.zoomValue"),
-                &[(
-                    "zoom",
-                    (self.scan.zoom * self.scan.preview_ui.fit_scale * 100.0)
-                        .round()
-                        .to_string(),
-                )],
+                &[("zoom", (self.scan_scale() * 100.0).round().to_string())],
             )
         };
         let toggle_zoom_label = fill(
