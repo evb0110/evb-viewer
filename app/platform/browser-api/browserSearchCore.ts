@@ -1,15 +1,12 @@
 import type { IPdfDocument } from '@app/types/pdfDocument';
-import { readBrowserPdfPageCropStatuses } from '@app/platform/browser-api/browserPdfOperation';
-import { openBrowserPdfRevision, type TBrowserPdfRevision } from '@app/platform/browser-api/browserPdfRevision';
+import { openBrowserPdfRevision } from '@app/platform/browser-api/browserPdfRevision';
 import { loadBrowserPdfDocument } from '@app/platform/browser-api/loadBrowserPdfDocument';
 import { getPdfPageWithAbort } from '@app/platform/browser-api/pdfPageAbort';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 import { extractBrowserSearchPageData, type IBrowserSearchPageData } from '@app/platform/browser-api/extractBrowserSearchPageText';
 import { SEARCH_MAX_NORMALIZED_PAGE_TEXT_BYTES } from '@contracts/search';
-import type { TPdfPageCropStatus } from '@pdf-core/pdfPageText';
-import { createEvbLayerTextReader, EVB_LAYER_WINDOW_PAGES } from '@app/platform/browser-api/browserOcrTextCatalog';
-import { range } from 'es-toolkit/math';
+import { createEvbLayerTextReader } from '@app/platform/browser-api/browserOcrTextCatalog';
 
 export const RECENT_WORD_GEOMETRY_MAX_PAGES = 32;
 export const RECENT_WORD_GEOMETRY_MAX_WORDS = 32_768;
@@ -119,87 +116,6 @@ async function openPinnedSearchRevision(pdfPath: string, signal?: AbortSignal) {
     }
 }
 
-interface IBrowserPageCropStatusReaderOptions {
-    pinnedRevision: TBrowserPdfRevision;
-    assertRevisionCurrent: (signal?: AbortSignal) => Promise<void>;
-    stopSignal: AbortSignal;
-}
-
-/**
- * Read crop statuses in the same bounded windows as OCR layer text. If a
- * page has a crop or the crop is unknown, extract visible text from the page.
- */
-function createBrowserPageCropStatusReader(pageCount: number, options: IBrowserPageCropStatusReaderOptions) {
-    const { pinnedRevision, assertRevisionCurrent, stopSignal } = options;
-    let cached:
-        | {
-              firstPage: number;
-              statuses: Promise<Map<number, TPdfPageCropStatus>>;
-              signal: AbortSignal | undefined;
-          }
-        | undefined;
-
-    const clear = () => {
-        cached = undefined;
-    };
-
-    const readStatus = async (pageNumber: number, signal?: AbortSignal): Promise<TPdfPageCropStatus> => {
-        const firstPage = pageNumber - ((pageNumber - 1) % EVB_LAYER_WINDOW_PAGES);
-        if (cached?.firstPage !== firstPage) {
-            const pages = range(firstPage, Math.min(pageCount + 1, firstPage + EVB_LAYER_WINDOW_PAGES));
-            const runCropRequest = async (source: Blob) => {
-                const report = await awaitWithAbort(readBrowserPdfPageCropStatuses(source, pages, signal), stopSignal);
-                return new Map(report.pages.map((entry) => [entry.pageNumber, entry.cropStatus]));
-            };
-            const statuses = (async () => {
-                await assertRevisionCurrent(signal);
-                try {
-                    return await pinnedRevision.withBlob(runCropRequest, combineSignals(stopSignal, signal));
-                } catch (error) {
-                    if (stopSignal.aborted || signal?.aborted) {
-                        throw error;
-                    }
-                    return new Map<number, TPdfPageCropStatus>();
-                } finally {
-                    await assertRevisionCurrent(signal);
-                }
-            })();
-            cached = { firstPage, signal, statuses };
-        }
-        const entry = cached;
-        let statuses: Map<number, TPdfPageCropStatus>;
-        try {
-            statuses = await awaitWithAbort(entry.statuses, combineSignals(stopSignal, signal));
-        } catch (error) {
-            if (cached === entry && (entry.signal?.aborted || stopSignal.aborted)) {
-                cached = undefined;
-            }
-            if (entry.signal?.aborted && !signal?.aborted && !stopSignal.aborted) {
-                return readStatus(pageNumber, signal);
-            }
-            throw error;
-        }
-        if (entry.signal?.aborted) {
-            if (cached === entry) {
-                cached = undefined;
-            }
-            if (stopSignal.aborted) {
-                throw stopSignal.reason;
-            }
-            if (signal?.aborted) {
-                throw createBrowserSearchCanceledError();
-            }
-            return readStatus(pageNumber, signal);
-        }
-        return statuses.get(pageNumber) ?? 'unknown';
-    };
-
-    return {
-        readStatus,
-        clear,
-    };
-}
-
 interface IRecentWordGeometryEntry {
     page: IExtractedBrowserSearchPage;
     wordCount: number;
@@ -228,7 +144,6 @@ async function openBrowserSearchDocument(
     let cachedWordCount = 0;
     let cachedGeometryBytes = 0;
     let evbLayerReader: ((pageNumber: number, signal?: AbortSignal) => Promise<string | undefined>) | null = null;
-    let cropStatusReader: ReturnType<typeof createBrowserPageCropStatusReader> | null = null;
 
     const clearRetainedState = () => {
         recentWordGeometry.clear();
@@ -236,8 +151,6 @@ async function openBrowserSearchDocument(
         cachedGeometryBytes = 0;
         wordBoxSupport.clear();
         evbLayerReader = null;
-        cropStatusReader?.clear();
-        cropStatusReader = null;
     };
 
     const destroyActiveDocument = async (awaitDestroy: boolean) => {
@@ -384,14 +297,7 @@ async function openBrowserSearchDocument(
         return activeDocument;
     };
 
-    // Pure EVB OCR pages read their decoded lines directly when proven uncropped,
-    // resolving visibility and crop status in bounded passes.
     evbLayerReader = createEvbLayerTextReader(pinnedRevision, pageCount);
-    cropStatusReader = createBrowserPageCropStatusReader(pageCount, {
-        pinnedRevision,
-        assertRevisionCurrent: (signal) => assertRevisionCurrent(signal),
-        stopSignal,
-    });
 
     const readEvbTextSafe = async (pageNumber: number, signal?: AbortSignal): Promise<string | undefined> => {
         const reader = evbLayerReader;
@@ -401,28 +307,6 @@ async function openBrowserSearchDocument(
         }
         try {
             return await awaitWithAbort(reader(pageNumber, signal), combineSignals(stopSignal, loadOptions.signal, signal));
-        } catch (error) {
-            if (destroyed) {
-                throw createDestroyedError();
-            }
-            if (failureSignal.aborted) {
-                throw failureSignal.reason;
-            }
-            if (signal?.aborted || loadOptions.signal?.aborted) {
-                throw createBrowserSearchCanceledError();
-            }
-            throw error;
-        }
-    };
-
-    const readCropStatusSafe = async (pageNumber: number, signal?: AbortSignal): Promise<TPdfPageCropStatus> => {
-        const reader = cropStatusReader;
-        if (reader === null) {
-            throwIfDestroyedOrFailed();
-            return 'unknown';
-        }
-        try {
-            return await reader.readStatus(pageNumber, signal);
         } catch (error) {
             if (destroyed) {
                 throw createDestroyedError();
@@ -468,26 +352,21 @@ async function openBrowserSearchDocument(
         throwIfDestroyedOrFailed();
         await throwIfBrowserSearchCanceled(options.shouldContinue, options.signal, loadOptions.signal);
         if (evbText !== undefined) {
-            const cropStatus = await readCropStatusSafe(pageNumber, effectiveCancelSignal);
-            throwIfDestroyedOrFailed();
-            await throwIfBrowserSearchCanceled(options.shouldContinue, options.signal, loadOptions.signal);
-            if (cropStatus === 'uncropped') {
-                await assertRevisionCurrent(options.signal, options.shouldContinue);
-                wordBoxSupport.set(pageNumber, false);
-                if (measureUtf8Bytes(evbText) > maxOutputBytes) {
-                    return {
-                        pageNumber,
-                        text: '',
-                        overBudget: true,
-                    };
-                }
-                // Pure-EVB uncropped pages bypass generic text extraction directly,
-                // matching catalog and avoiding mismatched word boxes.
+            await assertRevisionCurrent(options.signal, options.shouldContinue);
+            wordBoxSupport.set(pageNumber, false);
+            if (measureUtf8Bytes(evbText) > maxOutputBytes) {
                 return {
                     pageNumber,
-                    text: evbText,
+                    text: '',
+                    overBudget: true,
                 };
             }
+            // Pure-EVB uncropped pages bypass generic text extraction directly,
+            // matching catalog and avoiding mismatched word boxes.
+            return {
+                pageNumber,
+                text: evbText,
+            };
         }
 
         const pdfDocument = requireActiveDocument();
