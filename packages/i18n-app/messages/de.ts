@@ -2628,7 +2628,7 @@ export default {
         waitsForWork: 'Neustart, sobald die laufende Arbeit beendet ist.',
         waitsForDialog: 'Neustart, sobald der Dialog oder das Menü geschlossen ist.',
         waitsForDraft: 'Neustart, sobald die Nachricht an den Assistant gesendet oder gelöscht ist.',
-        waitsForChat: 'Neustart, sobald kein Chat mit dem Assistant mehr offen ist.',
+        waitsForFullscreen: 'Neustart, sobald Sie den Vollbildmodus verlassen.',
         waitsForCombine: 'Neustart, sobald die Liste zum Zusammenführen leer ist.',
         waitsForPause: 'Neustart nach zehn Minuten Pause.',
         restartNow: 'Jetzt neu starten',
