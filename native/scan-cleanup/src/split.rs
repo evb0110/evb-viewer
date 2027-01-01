@@ -1451,7 +1451,7 @@ fn offcut_decision(
     let no_text_rows_score = 1.0 - aligned_text_rows_score(&analysis.binary, fold.x);
     let evidence_product = boundary_score * discardable_score * width_score * no_text_rows_score;
 
-    let decision_x = fold.x;
+    let decision_x = dark_strip_middle(&analysis.gray, fold.x);
 
     diagnostics.offcut_boundary_score = boundary_score;
     diagnostics.offcut_empty_score = empty_score;
@@ -1520,6 +1520,33 @@ fn offcut_decision(
         evidence_product,
         *diagnostics,
     ))
+}
+
+/// The middle of the dark strip at `boundary_x`. The boundary is found on an
+/// edge of the strip, so a wide strip would leave most of itself on one side.
+/// A change of tone that does not come back is no strip, and keeps `boundary_x`.
+fn dark_strip_middle(gray: &GrayImage, boundary_x: f64) -> f64 {
+    const EDGE_TOLERANCE: usize = 3;
+    let center = clamp_cutter(gray.width(), boundary_x);
+    let reach = gray.width() / 20;
+    let start = center.saturating_sub(reach);
+    let tones = column_paper_tones(gray, start..(center + reach + 1).min(gray.width()));
+    let near = center - start;
+    let near = near.saturating_sub(EDGE_TOLERANCE)..(near + EDGE_TOLERANCE + 1).min(tones.len());
+    let Some(darkest) = near.min_by(|&a, &b| tones[a].total_cmp(&tones[b])) else {
+        return boundary_x;
+    };
+    let paper = tones.iter().copied().fold(0.0, f64::max);
+    if paper - tones[darkest] < BACKGROUND_MIN_CONTRAST {
+        return boundary_x;
+    }
+    let is_paper = |tone: &f64| *tone > (paper + tones[darkest]) * 0.5;
+    let before = tones[..darkest].iter().rposition(is_paper);
+    let after = tones[darkest..].iter().position(is_paper);
+    match (before, after) {
+        (Some(before), Some(after)) => start as f64 + (before + 1 + darkest + after) as f64 * 0.5,
+        _ => boundary_x,
+    }
 }
 
 /// Whether the strip beyond `boundary_x` is what the leaf lies on rather than
