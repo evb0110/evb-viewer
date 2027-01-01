@@ -557,37 +557,10 @@ fn matched_canvas_aligns_the_intrinsic_raster_inside_the_canvas() {
 
 #[test]
 fn spread_vertical_alignment_pins_asymmetric_crop_headroom_to_one_anchor() {
-    let canvas = DocumentCanvas {
-        width_points: 720.0,
-        height_points: 720.0,
-        width_px: 1_000,
-        height_px: 1_000,
-    };
+    let canvas = square_canvas();
     let placement = |top| CanvasPlacement {
-        content_width: 700,
-        content_height: 700,
-        left: 0,
         top,
-        requested_margins: [0; 4],
-        optical_content_centered: false,
-        optical_content_fit_failed: false,
-        optical_content_bounds_x: None,
-        intrinsic_overflow_left: 0,
-        intrinsic_overflow_right: 0,
-        intrinsic_overflow_top: 0,
-        fold_trim_left: 0,
-        fold_trim_right: 0,
-        fold_clip_left: 0,
-        fold_clip_right: 0,
-        materialization_left: 0,
-        materialization_source_offset_left: 0,
-        materialization_source_offset_right: 0,
-        margins_reduced: false,
-        margins_unavailable: false,
-        overflow: false,
-        ink_aligned: false,
-        paper_scale: 1.0,
-        undersized_paper: false,
+        ..standard_placement()
     };
     let mut placements = vec![
         Some((placement(100), canvas)),
@@ -613,37 +586,10 @@ fn spread_vertical_alignment_pins_asymmetric_crop_headroom_to_one_anchor() {
 
 #[test]
 fn deferred_spread_placement_uses_the_shared_vertical_content_anchor() {
-    let canvas = DocumentCanvas {
-        width_points: 720.0,
-        height_points: 720.0,
-        width_px: 1_000,
-        height_px: 1_000,
-    };
+    let canvas = square_canvas();
     let placement = |top| CanvasPlacement {
-        content_width: 700,
-        content_height: 700,
-        left: 0,
         top,
-        requested_margins: [0; 4],
-        optical_content_centered: false,
-        optical_content_fit_failed: false,
-        optical_content_bounds_x: None,
-        intrinsic_overflow_left: 0,
-        intrinsic_overflow_right: 0,
-        intrinsic_overflow_top: 0,
-        fold_trim_left: 0,
-        fold_trim_right: 0,
-        fold_clip_left: 0,
-        fold_clip_right: 0,
-        materialization_left: 0,
-        materialization_source_offset_left: 0,
-        materialization_source_offset_right: 0,
-        margins_reduced: false,
-        margins_unavailable: false,
-        overflow: false,
-        ink_aligned: false,
-        paper_scale: 1.0,
-        undersized_paper: false,
+        ..standard_placement()
     };
     let mut placements = vec![placement(100), placement(100)];
     let outputs = [
@@ -666,37 +612,13 @@ fn deferred_spread_placement_uses_the_shared_vertical_content_anchor() {
 
 #[test]
 fn deferred_vertical_alignment_leaves_a_single_page_unchanged() {
-    let canvas = DocumentCanvas {
-        width_points: 720.0,
-        height_points: 720.0,
-        width_px: 1_000,
-        height_px: 1_000,
-    };
+    let canvas = square_canvas();
     let original = CanvasPlacement {
-        content_width: 700,
-        content_height: 700,
         left: 150,
         top: 125,
         requested_margins: [10, 20, 30, 40],
-        optical_content_centered: false,
-        optical_content_fit_failed: false,
-        optical_content_bounds_x: None,
-        intrinsic_overflow_left: 0,
-        intrinsic_overflow_right: 0,
-        intrinsic_overflow_top: 0,
-        fold_trim_left: 0,
-        fold_trim_right: 0,
-        fold_clip_left: 0,
-        fold_clip_right: 0,
         materialization_left: 150,
-        materialization_source_offset_left: 0,
-        materialization_source_offset_right: 0,
-        margins_reduced: false,
-        margins_unavailable: false,
-        overflow: false,
-        ink_aligned: false,
-        paper_scale: 1.0,
-        undersized_paper: false,
+        ..standard_placement()
     };
     let mut placements = vec![original];
     let outputs = [deferred_output(3, PageHalf::Full, 1_000, Some(60.0))];
@@ -718,12 +640,7 @@ fn matched_canvas_aligns_intrinsic_whitespace_with_the_raster() {
         page_alignment: crate::PageAlignment::Center,
         ..CleanupOptions::default()
     };
-    let canvas = DocumentCanvas {
-        width_points: 720.0,
-        height_points: 720.0,
-        width_px: 1_000,
-        height_px: 1_000,
-    };
+    let canvas = square_canvas();
 
     // The intrinsic raster carries 50 px of synthetic paper to its left.
     // Placement aligns that raster as one unit; source-space crop origins
@@ -760,12 +677,7 @@ fn matched_canvas_centers_transformed_optical_ink_not_intrinsic_raster() {
         page_alignment: crate::PageAlignment::Center,
         ..CleanupOptions::default()
     };
-    let canvas = DocumentCanvas {
-        width_points: 720.0,
-        height_points: 720.0,
-        width_px: 1_000,
-        height_px: 1_000,
-    };
+    let canvas = square_canvas();
     let mut binary = BinaryImage::new(580, 820);
     binary.set(100, 100, true);
     binary.set(120, 100, true);
@@ -811,12 +723,7 @@ fn optical_bounds_ignore_a_sparse_corner_folio() {
         page_alignment: crate::PageAlignment::Center,
         ..CleanupOptions::default()
     };
-    let canvas = DocumentCanvas {
-        width_points: 480.0,
-        height_points: 288.0,
-        width_px: 480,
-        height_px: 288,
-    };
+    let canvas = optical_canvas();
     let placement = plan_canvas_placement_for_with_optical_center(
         400,
         240,
@@ -841,12 +748,7 @@ fn optical_placement_boundary_handles_empty_and_full_bleed_pages() {
         page_alignment: crate::PageAlignment::Center,
         ..CleanupOptions::default()
     };
-    let canvas = DocumentCanvas {
-        width_points: 480.0,
-        height_points: 288.0,
-        width_px: 480,
-        height_px: 288,
-    };
+    let canvas = optical_canvas();
     let empty = BinaryImage::new(400, 240);
     let empty_placement = plan_canvas_placement_for_with_optical_center(
         400,
@@ -1000,12 +902,7 @@ fn a_measured_optical_box_is_published_without_moving_the_placement() {
         page_alignment: crate::PageAlignment::TopCenter,
         ..CleanupOptions::default()
     };
-    let canvas = DocumentCanvas {
-        width_points: 480.0,
-        height_points: 288.0,
-        width_px: 480,
-        height_px: 288,
-    };
+    let canvas = optical_canvas();
     // Ink that sits well left of the middle of its retained raster: the
     // condition that used to pull the whole leaf sideways.
     let optical_content_bounds_x = Some((10.0, 200.0));
@@ -1287,12 +1184,7 @@ fn matched_canvas_keeps_requested_margins_on_the_final_grid() {
         margins_pixels: Some([20.0; 4]),
         ..CleanupOptions::default()
     };
-    let canvas = DocumentCanvas {
-        width_points: 720.0,
-        height_points: 720.0,
-        width_px: 1_000,
-        height_px: 1_000,
-    };
+    let canvas = square_canvas();
 
     let placement = plan_canvas_placement_for(
         1_000,
@@ -1727,7 +1619,7 @@ fn align_full_height_pair(
     let placement = CanvasPlacement {
         content_width: 60,
         content_height: 100,
-        ..warning_event_placement()
+        ..standard_placement()
     };
     let mut placements = vec![Some((placement, canvas)), Some((placement, canvas))];
     align_spread_vertical_placements(
@@ -1850,7 +1742,16 @@ fn spread_anchor_stops_at_a_tone_preservation_row() {
     assert_eq!(placed.get(30, 7 - trimmed), 128);
 }
 
-fn warning_event_canvas() -> DocumentCanvas {
+fn optical_canvas() -> DocumentCanvas {
+    DocumentCanvas {
+        width_points: 480.0,
+        height_points: 288.0,
+        width_px: 480,
+        height_px: 288,
+    }
+}
+
+fn square_canvas() -> DocumentCanvas {
     DocumentCanvas {
         width_points: 720.0,
         height_points: 720.0,
@@ -1859,7 +1760,7 @@ fn warning_event_canvas() -> DocumentCanvas {
     }
 }
 
-fn warning_event_placement() -> CanvasPlacement {
+fn standard_placement() -> CanvasPlacement {
     CanvasPlacement {
         content_width: 700,
         content_height: 700,
@@ -1891,7 +1792,7 @@ fn warning_event_placement() -> CanvasPlacement {
 #[test]
 fn placement_without_conditions_reports_no_warning_events() {
     assert_eq!(
-        canvas_placement_warning_events(warning_event_placement(), &warning_event_canvas(), true),
+        canvas_placement_warning_events(standard_placement(), &square_canvas(), true),
         Vec::new()
     );
 }
@@ -1903,11 +1804,11 @@ fn fitted_placement_reports_the_margin_box_it_was_fitted_into() {
         content_width: 600,
         content_height: 500,
         requested_margins: [24, 24, 24, 24],
-        ..warning_event_placement()
+        ..standard_placement()
     };
 
     assert_eq!(
-        canvas_placement_warning_events(placement, &warning_event_canvas(), true),
+        canvas_placement_warning_events(placement, &square_canvas(), true),
         vec![CanvasWarning::MatchedCanvasContentFitted {
             content_width: 600.0,
             content_height: 500.0,
@@ -1924,11 +1825,11 @@ fn intrinsic_overflow_reports_both_sides_it_extends_past() {
     let placement = CanvasPlacement {
         intrinsic_overflow_left: 7,
         intrinsic_overflow_right: 3,
-        ..warning_event_placement()
+        ..standard_placement()
     };
 
     assert_eq!(
-        canvas_placement_warning_events(placement, &warning_event_canvas(), true),
+        canvas_placement_warning_events(placement, &square_canvas(), true),
         vec![CanvasWarning::MatchedCanvasIntrinsicOverflow {
             left_px: 7,
             right_px: 3,
@@ -1940,11 +1841,11 @@ fn intrinsic_overflow_reports_both_sides_it_extends_past() {
 fn spread_headroom_trim_reports_the_rows_above_the_shared_anchor() {
     let placement = CanvasPlacement {
         intrinsic_overflow_top: 12,
-        ..warning_event_placement()
+        ..standard_placement()
     };
 
     assert_eq!(
-        canvas_placement_warning_events(placement, &warning_event_canvas(), true),
+        canvas_placement_warning_events(placement, &square_canvas(), true),
         vec![CanvasWarning::MatchedCanvasSpreadHeadroomTrimmed { top_px: 12 }]
     );
 }
@@ -1954,11 +1855,11 @@ fn fold_side_trim_reports_the_columns_each_leaf_lost() {
     let placement = CanvasPlacement {
         fold_trim_left: 5,
         fold_trim_right: 9,
-        ..warning_event_placement()
+        ..standard_placement()
     };
 
     assert_eq!(
-        canvas_placement_warning_events(placement, &warning_event_canvas(), true),
+        canvas_placement_warning_events(placement, &square_canvas(), true),
         vec![CanvasWarning::MatchedCanvasFoldColumnsDiscarded {
             left_columns: 5,
             right_columns: 9,
@@ -1970,15 +1871,15 @@ fn fold_side_trim_reports_the_columns_each_leaf_lost() {
 fn optical_centering_fallback_is_reported_only_with_detected_content() {
     let placement = CanvasPlacement {
         optical_content_fit_failed: true,
-        ..warning_event_placement()
+        ..standard_placement()
     };
 
     assert_eq!(
-        canvas_placement_warning_events(placement, &warning_event_canvas(), true),
+        canvas_placement_warning_events(placement, &square_canvas(), true),
         vec![CanvasWarning::MatchedCanvasOpticalCenteringFallback]
     );
     assert_eq!(
-        canvas_placement_warning_events(placement, &warning_event_canvas(), false),
+        canvas_placement_warning_events(placement, &square_canvas(), false),
         Vec::new()
     );
 }
@@ -1988,11 +1889,11 @@ fn reduced_and_unavailable_margins_report_their_own_codes() {
     let placement = CanvasPlacement {
         margins_reduced: true,
         margins_unavailable: true,
-        ..warning_event_placement()
+        ..standard_placement()
     };
 
     assert_eq!(
-        canvas_placement_warning_events(placement, &warning_event_canvas(), true),
+        canvas_placement_warning_events(placement, &square_canvas(), true),
         vec![
             CanvasWarning::MatchedCanvasMarginsReduced,
             CanvasWarning::MatchedCanvasMarginsUnavailable,
@@ -2005,11 +1906,11 @@ fn undersized_paper_reports_the_scale_it_was_placed_at() {
     let placement = CanvasPlacement {
         undersized_paper: true,
         paper_scale: 0.5,
-        ..warning_event_placement()
+        ..standard_placement()
     };
 
     assert_eq!(
-        canvas_placement_warning_events(placement, &warning_event_canvas(), true),
+        canvas_placement_warning_events(placement, &square_canvas(), true),
         vec![CanvasWarning::MatchedCanvasPaperDownscaled {
             paper_scale: 0.5,
             document_canvas_width: 1_000.0,
@@ -2022,8 +1923,8 @@ fn undersized_paper_reports_the_scale_it_was_placed_at() {
 
 #[test]
 fn plain_geometry_planes_drive_ownership_and_mask_composition() {
-    let canvas = warning_event_canvas();
-    let placement = warning_event_placement();
+    let canvas = square_canvas();
+    let placement = standard_placement();
     let mut mask = BinaryImage::new(8, 6);
     mask.set(2, 3, true);
     let planes = GeometryPlaneView {
@@ -2055,7 +1956,7 @@ fn composition_preserves_primary_and_tone_pixels() {
         width_px: 4,
         height_px: 4,
     };
-    let mut placement = warning_event_placement();
+    let mut placement = standard_placement();
     placement.content_width = 2;
     placement.content_height = 2;
     placement.left = 1;
@@ -2108,14 +2009,14 @@ fn mixed_restore_changes_owned_pixels_in_gray_and_color_planes() {
 
 #[test]
 fn canvas_metadata_facts_keep_margin_and_overflow_math_plain() {
-    let mut placement = warning_event_placement();
+    let mut placement = standard_placement();
     placement.content_width = 900;
     placement.content_height = 700;
     placement.left = 10;
     placement.top = 20;
     placement.intrinsic_overflow_left = 15;
     placement.intrinsic_overflow_top = 5;
-    let facts = canvas_metadata_facts(placement, &warning_event_canvas());
+    let facts = canvas_metadata_facts(placement, &square_canvas());
 
     assert_eq!(facts.soft_margins_pixels, [0, 15, 105, 285]);
     assert!(facts.canvas_overflow);
