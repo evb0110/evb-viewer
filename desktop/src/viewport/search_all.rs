@@ -1009,7 +1009,9 @@ impl AllSearch {
                     });
                     self.entries[idx].state = DocState::Searching;
                     let asks = Self::ask_drive(self.entries[idx].key, path, cx);
-                    let task = cx.spawn(async move |_, _| drop(futures::join!(task, asks)));
+                    let task = cx.spawn(async move |_, _| {
+                        futures::join!(task, asks);
+                    });
                     self.entries[idx].worker = Some((worker, task));
                     running += 1;
                 }
