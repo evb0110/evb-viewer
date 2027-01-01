@@ -5201,7 +5201,7 @@ fn sibling_cards_survive_commit_save_and_exhausted_local_undo(cx: &mut gpui::Tes
             let mut stale = v.editor.note_draft(cx).unwrap();
             let field = v.editor.active().unwrap().id();
             stale.text.clear();
-            v.editor.restore_note(stale, cx);
+            v.editor.restore_note(stale, None, cx);
             assert_eq!(v.editor.cards.len(), 1);
             assert_eq!(v.editor.active().unwrap().id(), field);
             assert_eq!(v.editor.note_draft(cx).unwrap().text, "Erste");
@@ -5435,10 +5435,10 @@ fn composing_card_stays_with_its_view(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn transfer_seed_refuses_a_marked_second_card(cx: &mut gpui::TestAppContext) {
+fn move_keeps_composed_text_and_undo_at_new_scale(cx: &mut gpui::TestAppContext) {
     use gpui::{EntityInputHandler as _, Focusable as _};
-    let (dir, view, cx) = editable_tab("transfer-marked", cx);
-    cx.update(|window, cx| {
+    let (dir, view, source) = editable_tab("transfer-marked", cx);
+    let seed = source.update(|window, cx| {
         view.update(cx, |v, cx| {
             v.edit_draft(sticky("first"), window, cx);
             v.edit_draft(sticky("second"), window, cx);
@@ -5458,8 +5458,27 @@ fn transfer_seed_refuses_a_marked_second_card(cx: &mut gpui::TestAppContext) {
             assert_eq!(seed.notes[0].text, "first");
             assert!(seed.notes[1].text.contains("日本"));
             assert!(!seed.notes[1].text.contains("に"));
+            seed
         })
     });
+    use crate::viewport::tab::tests::test_options;
+    let (moved, other) =
+        cx.add_window_view(|window, cx| Viewer::tab(test_options(), seed, window, cx));
+    other.simulate_scale_factor_change(1.5);
+    view.update(other, |old, cx| old.release(cx));
+    other.refresh().unwrap();
+    other.update(|window, cx| {
+        assert!(!view.read(cx).editor.composing());
+        let tab = moved.read(cx);
+        assert!(tab.note_draft(cx).unwrap().text.contains("日本"));
+        window.focus(&tab.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(crate::field::Undo), cx);
+    });
+    other.run_until_parked();
+    assert_eq!(
+        other.read(|cx| moved.read(cx).note_draft(cx).unwrap().text),
+        "second"
+    );
     let _ = fs::remove_dir_all(dir);
 }
 

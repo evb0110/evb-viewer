@@ -147,6 +147,7 @@ pub struct TabSeed {
     pub view: Option<ViewState>,
     pub(crate) history: History,
     pub notes: Vec<NoteDraft>,
+    pub(crate) note_fields: Vec<Entity<Field>>,
     /// A clean hidden restore may defer opening this checkpoint on the constrained tier.
     pub cold_checkpoint: Option<TabState>,
     /// Cloned visible painted tiles from the source pane (split or tab move)
@@ -647,6 +648,7 @@ pub(super) struct Tab {
     pending_view: Option<ViewState>,
     pub(super) blank_insert: Option<(u64, u32)>,
     pending_notes: Vec<NoteDraft>,
+    pending_fields: Vec<Entity<Field>>,
     /// The anchor the first layout of an opened document scrolls to.
     pub anchor: Option<Anchor>,
     /// What the checkpoint keeps of a tab whose document is still opening.
@@ -793,6 +795,7 @@ impl Viewer {
             mut view,
             history,
             notes,
+            note_fields,
             cold_checkpoint,
             stand_ins,
             preview_seed,
@@ -865,6 +868,7 @@ impl Viewer {
         }
         viewer.tab.pending_view = view;
         viewer.tab.pending_notes = notes;
+        viewer.tab.pending_fields = note_fields;
         viewer.tab.shared = shared;
         viewer.tab.from_disk = from_disk;
         if silent.is_some() {
@@ -1399,7 +1403,7 @@ impl Viewer {
 
     #[cfg(test)]
     pub(crate) fn restore_note_for_test(&mut self, note: NoteDraft, cx: &mut Context<Self>) {
-        self.editor.restore_note(note, cx);
+        self.editor.restore_note(note, None, cx);
         self.sync_note(cx);
         cx.notify();
     }
@@ -1560,7 +1564,8 @@ impl Viewer {
             return None;
         }
         if self.document.is_some() {
-            let mut seed = self.document_seed(cx)?;
+            let mut seed = self.linked_seed(cx)?;
+            (seed.notes, seed.note_fields) = self.editor.transfer_notes(cx);
             seed.history = self.tab.history.clone();
             seed.tab_id = Some(self.tab.id.clone());
             seed.export_outcome = self.export.outcome.clone();
@@ -1664,14 +1669,7 @@ impl Viewer {
     }
 
     /// A second view of this document for a split (`linkDocumentView`).
-    pub fn linked_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
-        let mut seed = self.document_seed(cx)?;
-        seed.notes.clear();
-        Some(seed)
-    }
-
-    /// What another view of the shown document starts from.
-    fn document_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
+    pub fn linked_seed(&self, _cx: &gpui::App) -> Option<TabSeed> {
         Some(TabSeed {
             initial: self.opened_clone().map(Ok),
             shared: Some(self.shared()?.clone()),
@@ -1680,7 +1678,6 @@ impl Viewer {
                 search: self.search_to_repeat(),
                 ..self.capture_view()
             }),
-            notes: self.editor.transfer_notes(cx),
             stand_ins: self.clone_visible_stand_ins(),
             preview_seed: self.clone_preview_seed(),
             lost_work: self.tab.lost_work.clone(),
@@ -2045,8 +2042,9 @@ impl Viewer {
             self.apply_pending_all_jump(pending, cx);
         }
         if !self.tab.pending_notes.is_empty() {
+            let mut fields = std::mem::take(&mut self.tab.pending_fields).into_iter();
             for note in std::mem::take(&mut self.tab.pending_notes) {
-                self.editor.restore_note(note, cx);
+                self.editor.restore_note(note, fields.next(), cx);
             }
             self.follow_note_draft(None, cx);
             self.hide_edited_label();
@@ -4297,7 +4295,7 @@ pub(super) mod tests {
             let draft = shared.read(cx).note("right").unwrap().clone();
             let right = cx.new(|cx| test_tab("right", shared.clone(), &grant, window, cx));
             right.update(cx, |view, cx| {
-                view.editor.restore_note(draft, cx);
+                view.editor.restore_note(draft, None, cx);
             });
             right
         });
@@ -4708,7 +4706,7 @@ pub(super) mod tests {
             }
             note.text = text.into();
             view.update(cx, |v, cx| {
-                v.editor.restore_note(note.clone(), cx);
+                v.editor.restore_note(note.clone(), None, cx);
                 v.sync_note(cx);
             });
             cx.run_until_parked();
@@ -5419,7 +5417,7 @@ pub(super) mod tests {
             a.update(cx, |viewer, cx| {
                 viewer.page = 2;
                 let note = NoteDraft::sticky(1, PAGE, [30., 150.], "#ffd400").unwrap();
-                viewer.editor.restore_note(note, cx);
+                viewer.editor.restore_note(note, None, cx);
             });
             // The registry finds a reader only while somebody holds it.
             let mut opened = None;

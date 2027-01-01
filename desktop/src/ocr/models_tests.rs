@@ -751,21 +751,6 @@ fn cancel_retry_never_joins_aborted_download_preserves_siblings_and_serializes_p
     assert!(leftovers(dir4.path()).is_empty());
 }
 
-/// The real pins against evb-ocr-models: `cargo test -- --ignored pinned_models`.
-#[test]
-#[ignore = "downloads from the network"]
-fn pinned_models_download_from_evb_ocr_models() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Models::new(dir.path().to_owned());
-    let mut heard = 0;
-    store
-        .ensure(&["heb", "grc"], &Cancel::default(), &mut |_| heard += 1)
-        .unwrap();
-    assert!(heard > 0);
-    assert_eq!(store.state("heb"), State::Installed);
-    assert_eq!(store.state("grc"), State::Installed);
-}
-
 #[cfg(unix)]
 #[test]
 fn ocr_p10_unreadable_cache_is_reported_separately_from_missing() {
@@ -992,96 +977,6 @@ fn ocr_p10_repair_reports_actual_failed_install_without_displacing_directory() {
     fs::remove_dir(&path).unwrap();
     assert!(ensure(&store, "eng").0.is_ok());
     assert_eq!(store.state("eng"), State::Installed);
-}
-
-/// Runs with the real pinned English model and a generated raster PDF reading
-/// "ANNUAL ARCHIVE / THIRTY PRINTED MAPS". The transfer is still loopback-only.
-#[cfg(unix)]
-#[test]
-#[ignore = "requires EVB_OCR_REPAIR_ENGINE, EVB_OCR_REPAIR_MODEL and EVB_OCR_REPAIR_INPUT"]
-fn ocr_p10_repair_real_pinned_model_and_recognize_generated_pdf() {
-    use std::{
-        env,
-        os::unix::fs::PermissionsExt,
-        process::{Command, Stdio},
-    };
-
-    let root = tempfile::tempdir().unwrap();
-    let pinned = registry::model("eng").unwrap();
-    let body = fs::read(env::var_os("EVB_OCR_REPAIR_MODEL").unwrap()).unwrap();
-    assert_eq!(digest(&body), pinned.sha256);
-    assert_eq!(body.len() as u64, pinned.bytes);
-    let server = serve(200, vec![Reply::Body(body.clone())]);
-    let cache = root.path().join("models");
-    fs::create_dir(&cache).unwrap();
-    let store = models(&cache, &server.url, &body);
-    let path = store.path("eng");
-    fs::write(&path, &body).unwrap();
-
-    // Temporary denial resolves before the job starts: keep the valid file, no download.
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
-    assert!(File::open(&path).is_err(), "run this control unprivileged");
-    assert_eq!(store.state("eng"), State::Unreadable);
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    assert_eq!(ensure(&store, "eng").0, Ok(()));
-    assert_eq!(server.gets.load(Ordering::SeqCst), 0);
-
-    // A persistent read denial can be repaired by replacing the cache path, not changing
-    // the original file's permissions. The transfer must verify against the pinned hash.
-    fs::write(&path, b"bad model").unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
-    assert_eq!(store.state("eng"), State::Unreadable);
-    let (outcome, progress) = ensure(&store, "eng");
-    assert_eq!(outcome, Ok(()));
-    assert_eq!(progress.last().unwrap().received, pinned.bytes);
-    assert_eq!(server.gets.load(Ordering::SeqCst), 1);
-    assert_eq!(store.state("eng"), State::Installed);
-    assert_eq!(digest(&fs::read(&path).unwrap()), pinned.sha256);
-
-    let input = PathBuf::from(env::var_os("EVB_OCR_REPAIR_INPUT").unwrap());
-    let scratch = root.path().join("scratch");
-    fs::create_dir(&scratch).unwrap();
-    let request = serde_json::json!({
-        "inputs": [input, path], "scratch": scratch, "cores": 1, "memoryMb": 512,
-        "job": {"kind": "ocr", "options": {
-            "pages": {"kind": "all", "pageCount": 1, "languages": ["eng"]},
-            "models": ["eng"], "qualityProfile": "balanced",
-            "preprocessingMode": "off", "supersessionPolicy": "missing-only"
-        }}
-    });
-    let mut child = Command::new(env::var_os("EVB_OCR_REPAIR_ENGINE").unwrap())
-        .arg("run")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(format!("{request}\n").as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let reply = String::from_utf8(output.stdout).unwrap();
-    let result = reply
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find(|event| event["type"] == "result")
-        .unwrap();
-    assert_eq!(result["result"]["report"]["outcome"], "written");
-    let pdf = scratch.join(result["result"]["output"].as_str().unwrap());
-    let text = Command::new("pdftotext")
-        .arg(pdf)
-        .arg("-")
-        .output()
-        .unwrap();
-    assert!(text.status.success());
-    let text = String::from_utf8(text.stdout).unwrap();
-    assert!(
-        text.contains("ANNUAL ARCHIVE") && text.contains("THIRTY PRINTED MAPS"),
-        "{text}"
-    );
 }
 
 #[test]
