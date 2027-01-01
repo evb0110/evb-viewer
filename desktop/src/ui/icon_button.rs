@@ -243,6 +243,7 @@ impl IconButton {
     /// For a button inside a focusable list row whose row owns the Tab stop.
     /// Keeps the button out of the Tab order so inactive rows do not add hidden
     /// stops, while keeping its pointer click, accessible name, and tooltip.
+    #[allow(dead_code)] // Adopted by list-row callers in follow-up work.
     pub fn in_list_row(mut self) -> Self {
         self.in_list_row = true;
         self
