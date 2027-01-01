@@ -1650,7 +1650,7 @@ fn calibrate_paper_field(
     // True tone is restored by its ownership field after this paper endpoint
     // is produced; text stays on the monotonic curve and is darkened later.
     let paper = f64::from(calibration.paper_luminance).max(1.0);
-    let knee_low = (paper - 64.0).max(0.0);
+    let knee_low = (paper - 60.0).max(0.0);
     let apply_paper_shoulder = calibration.apply_paper_shoulder;
     let scaled_lut: [u8; 256] =
         std::array::from_fn(|value| (value as f64 * 255.0 / paper).round().clamp(0.0, 255.0) as u8);
