@@ -13,6 +13,7 @@ import { parse as parseYaml } from 'yaml';
 import { linuxFloor, linuxMimeTypes, hostPackagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
 import { polkitPolicy } from './deb/polkit-policy.mjs';
 import { preinst } from './deb/preinst.mjs';
+import { prerm } from './deb/prerm.mjs';
 import { macDmgOptions, prepareMacBundle, verifyMacPackages } from './package-macos.mjs';
 import { checkWindowsPayload, prepareWindowsFiles, verifyWindowsInstaller } from './package-windows.mjs';
 
@@ -95,7 +96,7 @@ try {
             name: packageName,
             productName,
             version,
-            description: productName,
+            description: shipping.linux.synopsis,
             author: 'Eugene Barsky',
             homepage: 'https://github.com/evb0110/evb-viewer',
             license: 'MIT',
@@ -179,7 +180,9 @@ try {
             const floor = linuxFloor(versions, preview);
             const beforeInstall = path.join(stage, 'preinst');
             writeFileSync(beforeInstall, preinst(plan));
-            const fpm = ['--exclude', '*/resources/apparmor-profile', '--before-install', beforeInstall];
+            const beforeRemove = path.join(stage, 'prerm');
+            writeFileSync(beforeRemove, prerm(plan));
+            const fpm = ['--exclude', '*/resources/apparmor-profile', '--before-install', beforeInstall, '--before-remove', beforeRemove];
             if (policy) {
                 const file = path.join(stage, 'update.policy');
                 writeFileSync(file, policy.text);
@@ -262,7 +265,7 @@ try {
                 maintainer: shipping.linux.maintainer,
                 vendor: shipping.linux.vendor,
                 synopsis: shipping.linux.synopsis + (preview ? ' (native preview)' : ''),
-                ...(stable && { description: shipping.linux.description }),
+                description: shipping.linux.description,
                 // The window's app ID (Identity::package_name), so the dock groups it
                 // with this entry.
                 desktop: { entry: { ...shipping.linux.desktop.entry, StartupWMClass: packageName } },
@@ -316,7 +319,20 @@ try {
             if (readFileSync(path.join(control, 'preinst'), 'utf8') !== preinst(plan)) {
                 throw new Error('Unexpected Debian preinst');
             }
-            const scripts = ['postinst', 'postrm'].map((name) => readFileSync(path.join(control, name), 'utf8')).join('\n');
+            if (readFileSync(path.join(control, 'prerm'), 'utf8') !== prerm(plan)) {
+                throw new Error('Unexpected Debian prerm');
+            }
+            const scripts = ['prerm', 'postinst', 'postrm'].map((name) => readFileSync(path.join(control, name), 'utf8')).join('\n');
+            if (/update-alternatives/u.test(readFileSync(path.join(control, 'postrm'), 'utf8'))) {
+                throw new Error('postrm must not remove update-alternatives after files are deleted');
+            }
+            const desktopFile = path.join(stage, 'desktop-check');
+            mkdirSync(desktopFile, { recursive: true });
+            execFileSync('dpkg-deb', ['-x', file, desktopFile]);
+            const desktopEntry = readFileSync(path.join(desktopFile, 'usr/share/applications', executable + '.desktop'), 'utf8');
+            if (!desktopEntry.includes('Comment=' + shipping.linux.description)) {
+                throw new Error('Unexpected desktop Comment in Debian package');
+            }
             const listing = execFileSync('dpkg-deb', ['--contents', file], { encoding: 'utf8' });
             if (/chrome-sandbox|apparmor-profile|apparmor_parser|userns|\bunshare\b/u.test(scripts + listing)) {
                 throw new Error('Unexpected Chromium sandbox integration in native Debian package');
