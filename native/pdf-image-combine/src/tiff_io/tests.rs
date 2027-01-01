@@ -1492,3 +1492,15 @@ fn rgb16_strips_keep_low_bytes_and_predictor_across_deflate_blocks() {
     assert_eq!(count, 2);
     fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn count_tiff_pages_rejects_cyclic_ifd_chain() {
+    let mut cyclic = b"II*\0\x08\0\0\0".to_vec();
+    cyclic.extend_from_slice(&0u16.to_le_bytes()); // 0 tags at offset 8
+    cyclic.extend_from_slice(&8u32.to_le_bytes()); // next IFD loops back to offset 8
+    let err = count_tiff_pages(Cursor::new(cyclic)).unwrap_err();
+    assert!(
+        err.to_string().contains("cyclic"),
+        "unexpected error: {err}"
+    );
+}

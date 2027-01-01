@@ -1,22 +1,19 @@
 use crate::{image::assert_pixel_limit, Result};
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Read, Seek},
+    io::{BufRead, BufReader, Cursor, Read, Seek},
 };
 
 const NETPBM_READER_BUF_CAPACITY: usize = 256 * 1024;
 
-struct CountingReader<R: Read> {
-    inner: BufReader<R>,
+struct CountingReader<R: BufRead> {
+    inner: R,
     offset: u64,
 }
 
-impl<R: Read> CountingReader<R> {
-    fn new(reader: R) -> Self {
-        Self {
-            inner: BufReader::with_capacity(NETPBM_READER_BUF_CAPACITY, reader),
-            offset: 0,
-        }
+impl<R: BufRead> CountingReader<R> {
+    fn new(inner: R) -> Self {
+        Self { inner, offset: 0 }
     }
 
     fn bytes_read(&self) -> u64 {
@@ -62,6 +59,16 @@ impl<R: Read> CountingReader<R> {
                 digits.push(byte);
                 continue;
             }
+            if byte == b'#' {
+                loop {
+                    match self.read_byte()? {
+                        Some(b'\n') => break,
+                        Some(_) => continue,
+                        None => return Err(format!("Truncated {label} in Netpbm header").into()),
+                    }
+                }
+                break;
+            }
             if !byte.is_ascii_whitespace() {
                 return Err(format!("Invalid {label} terminator in Netpbm header").into());
             }
@@ -96,7 +103,7 @@ pub(crate) struct OwnedNetpbm {
     pub(crate) pixels: Vec<u8>,
 }
 
-fn read_netpbm_header<R: Read>(
+fn read_netpbm_header<R: BufRead>(
     reader: &mut CountingReader<R>,
     max_pixels: u64,
 ) -> Result<NetpbmHeader> {
@@ -167,7 +174,8 @@ fn read_netpbm_reader_inner<R: Read + Seek>(
     // A caller-supplied handle may already be positioned past the start of the
     // file, so the header and raster are bounded from that position.
     let start_position = source.stream_position()?;
-    let mut reader = CountingReader::new(source);
+    let mut reader =
+        CountingReader::new(BufReader::with_capacity(NETPBM_READER_BUF_CAPACITY, source));
     let header = read_netpbm_header(&mut reader, max_pixels)?;
     if allow_pbm {
         if header.channels != 0 {
@@ -258,34 +266,21 @@ pub(crate) struct PbmP4Header {
 
 /// Parses and limit-checks a PBM P4 header without touching the raster.
 pub(crate) fn probe_pbm_p4_header(data: &[u8], max_pixels: u64) -> Result<PbmP4Header> {
-    if data.len() < 4 {
-        return Err("PBM P4 payload is too short".into());
-    }
-    if data.get(0..2) != Some(b"P4") {
+    let mut reader = CountingReader::new(Cursor::new(data));
+    let header = read_netpbm_header(&mut reader, max_pixels)?;
+    if header.channels != 0 {
         return Err("Unsupported PBM format".into());
     }
-
-    let mut offset = 2usize;
-    let width = read_netpbm_number(data, &mut offset, "width")?;
-    let height = read_netpbm_number(data, &mut offset, "height")?;
-    // Enforce the pixel ceiling from the parsed header before copying the
-    // payload, matching the file reader so a hostile byte input cannot force a
-    // large allocation ahead of the guardrail.
-    assert_pixel_limit(width, height, max_pixels)?;
-    consume_netpbm_header_terminator(data, &mut offset, "PBM P4")?;
-
-    let row_stride = (width as usize)
+    let row_stride = (header.width as usize)
         .checked_add(7)
         .ok_or("Invalid PBM P4 row stride")?
         / 8;
-    let data_size = row_stride
-        .checked_mul(height as usize)
-        .ok_or("Invalid PBM P4 payload size")?;
+    let data_size = netpbm_payload_size(header)?;
     Ok(PbmP4Header {
-        width,
-        height,
+        width: header.width,
+        height: header.height,
         row_stride,
-        data_offset: offset,
+        data_offset: reader.bytes_read() as usize,
         data_size,
     })
 }
@@ -310,30 +305,13 @@ pub fn parse_pbm_p4(data: &[u8], max_pixels: u64) -> Result<PbmP4Image> {
 }
 
 pub(crate) fn parse_netpbm(data: &[u8], max_pixels: u64) -> Result<NetpbmData<'_>> {
-    if data.len() < 4 {
-        return Err("Netpbm payload is too short".into());
+    let mut reader = CountingReader::new(Cursor::new(data));
+    let header = read_netpbm_header(&mut reader, max_pixels)?;
+    if header.channels == 0 {
+        return Err("Unsupported Netpbm format".into());
     }
-
-    let channels = match data.get(0..2) {
-        Some(b"P5") => 1,
-        Some(b"P6") => 3,
-        _ => return Err("Unsupported Netpbm format".into()),
-    };
-
-    let mut offset = 2usize;
-    let width = read_netpbm_number(data, &mut offset, "width")?;
-    let height = read_netpbm_number(data, &mut offset, "height")?;
-    assert_pixel_limit(width, height, max_pixels)?;
-    let maxval = read_netpbm_number(data, &mut offset, "maxval")?;
-    if maxval != 255 {
-        return Err(format!("Unsupported maxval {maxval} (only maxval 255 is supported)").into());
-    }
-    consume_netpbm_header_terminator(data, &mut offset, "Netpbm")?;
-
-    let data_size = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|value| value.checked_mul(channels as usize))
-        .ok_or("Invalid Netpbm payload size")?;
+    let offset = reader.bytes_read() as usize;
+    let data_size = netpbm_payload_size(header)?;
     let data_end = offset
         .checked_add(data_size)
         .ok_or("Invalid Netpbm payload size")?;
@@ -342,68 +320,11 @@ pub(crate) fn parse_netpbm(data: &[u8], max_pixels: u64) -> Result<NetpbmData<'_
         .ok_or("Truncated Netpbm payload")?;
 
     Ok(NetpbmData {
-        width,
-        height,
-        channels,
+        width: header.width,
+        height: header.height,
+        channels: header.channels,
         pixels,
     })
-}
-
-fn read_netpbm_number(data: &[u8], offset: &mut usize, label: &str) -> Result<u32> {
-    skip_netpbm_whitespace_and_comments(data, offset);
-    if *offset >= data.len() {
-        return Err(format!("Missing {label} in Netpbm header").into());
-    }
-
-    let start = *offset;
-    while *offset < data.len() && data[*offset].is_ascii_digit() {
-        *offset += 1;
-    }
-    if start == *offset {
-        return Err(format!("Invalid {label} in Netpbm header").into());
-    }
-
-    let value = std::str::from_utf8(&data[start..*offset])?.parse::<u32>()?;
-    if value == 0 {
-        return Err(format!("Invalid {label} in Netpbm header").into());
-    }
-    Ok(value)
-}
-
-fn skip_netpbm_whitespace_and_comments(data: &[u8], offset: &mut usize) {
-    while *offset < data.len() {
-        let byte = data[*offset];
-        if byte == b'#' {
-            while *offset < data.len() && data[*offset] != b'\n' {
-                *offset += 1;
-            }
-            if *offset < data.len() {
-                *offset += 1;
-            }
-            continue;
-        }
-        if is_whitespace_byte(byte) {
-            *offset += 1;
-            continue;
-        }
-        break;
-    }
-}
-
-fn consume_netpbm_header_terminator(data: &[u8], offset: &mut usize, label: &str) -> Result<()> {
-    if *offset >= data.len() || !is_whitespace_byte(data[*offset]) {
-        return Err(format!("Invalid {label} header terminator").into());
-    }
-    if data[*offset] == b'\r' && data.get(*offset + 1) == Some(&b'\n') {
-        *offset += 2;
-    } else {
-        *offset += 1;
-    }
-    Ok(())
-}
-
-fn is_whitespace_byte(byte: u8) -> bool {
-    matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
 pub(crate) fn is_rgb_data_grayscale(pixels: &[u8], total_pixels: usize) -> bool {
@@ -572,5 +493,27 @@ mod tests {
         pixels[sparse_color_offset + 1] = 8;
 
         assert!(!is_rgb_data_grayscale(&pixels, total_pixels));
+    }
+
+    #[test]
+    fn netpbm_file_and_slice_agree_on_form_feed_and_adjacent_comment() {
+        let data = b"P5\x0c2#adjacent\n1\n255\n\x11\x22";
+        let from_slice = parse_netpbm(data, 16).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "evb-pdf-image-combine-formfeed-{}.pgm",
+            std::process::id()
+        ));
+        std::fs::write(&path, data).unwrap();
+        let from_file = read_netpbm_file(File::open(&path).unwrap(), 16).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert_eq!(
+            (from_slice.width, from_slice.height, from_slice.pixels),
+            (
+                from_file.width,
+                from_file.height,
+                from_file.pixels.as_slice()
+            )
+        );
+        assert_eq!(from_slice.pixels, &[0x11, 0x22]);
     }
 }

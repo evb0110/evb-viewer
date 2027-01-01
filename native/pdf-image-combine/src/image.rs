@@ -1,11 +1,4 @@
-use std::{
-    borrow::Cow,
-    env,
-    fs::File,
-    io::{BufReader, Cursor, Read},
-    path::Path,
-    sync::OnceLock,
-};
+use std::{borrow::Cow, env, fs::File, io::Cursor, path::Path, sync::OnceLock};
 
 #[cfg(not(target_family = "wasm"))]
 use evb_image_codecs::jpeg::preflight_jpeg_metadata;
@@ -24,13 +17,14 @@ use evb_raster_io::{
 };
 
 use crate::{
+    file_extension,
     flate::{
         deflate_up_filtered_rgb_grayscale, deflate_up_filtered_rgb_grayscale_if_smaller,
         deflate_up_filtered_slices, deflate_up_filtered_slices_if_smaller, extract_rgb_channel0,
     },
     jpx::{parse_jpx_metadata, validate_jpx_codestream},
     netpbm::{is_rgb_data_grayscale, parse_netpbm, read_netpbm_file, NetpbmData, OwnedNetpbm},
-    pdf::{ImagePage, ImagePayload},
+    pdf::{icc_profile_matches_channels, ImagePage, ImagePayload},
     tiff_io::{visit_tiff_pdf_pages_from_reader, TiffBudget},
     too_large_error, ImageProcessing, PdfBuildOptions, PdfPageSize, Result, DEFAULT_DPI,
 };
@@ -80,10 +74,7 @@ pub(crate) enum PdfImageCompression {
 }
 
 fn image_extension(path: &Path) -> String {
-    path.extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase()
+    file_extension(&path.to_string_lossy()).to_ascii_lowercase()
 }
 
 fn is_tiff_extension(extension: &str) -> bool {
@@ -609,7 +600,7 @@ pub(crate) fn visit_image_pages_from_file(
     default_dpi: Option<u32>,
     max_tiff_frames: usize,
     budget: Option<TiffBudget<'_, '_>>,
-    mut on_page: impl FnMut(ImagePage) -> Result<()>,
+    mut on_page: impl FnMut(ImagePage, u16) -> Result<()>,
 ) -> Result<usize> {
     let extension = image_extension(path);
     if is_tiff_extension(&extension) {
@@ -621,153 +612,180 @@ pub(crate) fn visit_image_pages_from_file(
             default_dpi,
             max_tiff_frames,
             budget,
-            on_page,
+            |page| on_page(page, 0),
         );
     }
 
-    let page = match extension.as_str() {
-        "png" => read_png_page_from_reader(BufReader::new(file), max_pixels, default_dpi)?,
-        "jpg" | "jpeg" => read_jpeg_page(read_file(file)?, max_pixels, default_dpi)?,
-        "jp2" => read_jpx_page(read_file(file)?, max_pixels, default_dpi)?,
-        "bmp" | "gif" | "webp" => {
-            read_decoded_raster_page(&extension, &read_file(file)?, max_pixels, default_dpi)?
-        }
-        "pgm" | "ppm" => {
-            read_netpbm_page_from_file(file, max_pixels, default_dpi.unwrap_or(DEFAULT_DPI))?
-        }
+    let (page, rotation) = match extension.as_str() {
+        "png" => read_oriented_png_page(&read_file(file)?, max_pixels, default_dpi)?,
+        "jpg" | "jpeg" => read_oriented_jpeg_page(
+            read_file(file)?,
+            max_pixels,
+            default_dpi,
+            &path.to_string_lossy(),
+        )?,
+        "jp2" => (read_jpx_page(read_file(file)?, max_pixels, default_dpi)?, 0),
+        "bmp" | "gif" | "webp" => read_oriented_decoded_raster_page(
+            &extension,
+            &read_file(file)?,
+            max_pixels,
+            default_dpi,
+        )?,
+        "pgm" | "ppm" => (
+            read_netpbm_page_from_file(file, max_pixels, default_dpi.unwrap_or(DEFAULT_DPI))?,
+            0,
+        ),
         _ => return Err(format!("Unsupported image extension: {}", path.display()).into()),
     };
 
-    on_page(page)?;
+    on_page(page, rotation)?;
     Ok(1)
 }
 
-pub(crate) fn visit_image_pages_from_loaded_file_bytes(
-    path: &Path,
-    bytes: Vec<u8>,
+pub(crate) fn visit_image_pages_from_source_bytes(
+    name: &str,
+    bytes: Cow<'_, [u8]>,
     max_pixels: u64,
     default_dpi: Option<u32>,
     max_tiff_frames: usize,
     budget: Option<TiffBudget<'_, '_>>,
-    mut on_page: impl FnMut(ImagePage) -> Result<()>,
+    mut on_page: impl FnMut(ImagePage, u16) -> Result<()>,
 ) -> Result<usize> {
-    let extension = image_extension(path);
+    let extension = file_extension(name).to_ascii_lowercase();
     if is_tiff_extension(&extension) {
         return visit_tiff_pdf_pages_from_reader(
-            Cursor::new(bytes),
+            Cursor::new(bytes.as_ref()),
             None,
-            &path.to_string_lossy(),
+            name,
             max_pixels,
             default_dpi,
             max_tiff_frames,
             budget,
-            on_page,
+            |page| on_page(page, 0),
         );
     }
 
-    let page = match extension.as_str() {
-        "png" => read_png_page_from_bytes(&bytes, max_pixels, default_dpi)?,
-        "jpg" | "jpeg" => read_jpeg_page(bytes, max_pixels, default_dpi)?,
-        "jp2" => read_jpx_page(bytes, max_pixels, default_dpi)?,
-        "bmp" | "gif" | "webp" => {
-            read_decoded_raster_page(&extension, &bytes, max_pixels, default_dpi)?
+    let (page, rotation) = match extension.as_str() {
+        "png" => read_oriented_png_page(bytes.as_ref(), max_pixels, default_dpi)?,
+        "jpg" | "jpeg" => {
+            read_oriented_jpeg_page(bytes.into_owned(), max_pixels, default_dpi, name)?
         }
-        "pgm" | "ppm" => read_netpbm_page(&bytes, max_pixels, default_dpi.unwrap_or(DEFAULT_DPI))?,
-        _ => return Err(format!("Unsupported image extension: {}", path.display()).into()),
+        "jp2" => (
+            read_jpx_page(bytes.into_owned(), max_pixels, default_dpi)?,
+            0,
+        ),
+        "bmp" | "gif" | "webp" => {
+            read_oriented_decoded_raster_page(&extension, bytes.as_ref(), max_pixels, default_dpi)?
+        }
+        "pgm" | "ppm" => (
+            read_netpbm_page(
+                bytes.as_ref(),
+                max_pixels,
+                default_dpi.unwrap_or(DEFAULT_DPI),
+            )?,
+            0,
+        ),
+        _ => return Err(format!("Unsupported image extension: {name}").into()),
     };
 
-    on_page(page)?;
+    on_page(page, rotation)?;
     Ok(1)
 }
 
-pub(crate) fn read_image_page_from_loaded_file_bytes(
-    path: &Path,
-    bytes: Vec<u8>,
+pub(crate) fn read_image_page_from_source_bytes(
+    name: &str,
+    bytes: Cow<'_, [u8]>,
     options: &PdfBuildOptions,
     compression: PdfImageCompression,
     processing: ImageProcessing,
     page_size: Option<PdfPageSize>,
     size_guardrail: Option<JpegSizeGuardrail>,
-) -> Result<ImagePage> {
-    let extension = image_extension(path);
+) -> Result<(ImagePage, u16)> {
+    let extension = file_extension(name).to_ascii_lowercase();
     match (extension.as_str(), compression) {
         (
             "pgm" | "ppm",
             PdfImageCompression::Jpeg { quality }
             | PdfImageCompression::JpegWithFlateFallback { quality },
-        ) => {
-            let use_flate_fallback = matches!(
-                compression,
-                PdfImageCompression::JpegWithFlateFallback { .. }
-            );
+        ) => Ok((
             read_netpbm_jpeg_page(
-                &bytes,
+                bytes.as_ref(),
                 options.max_pixels,
                 options.default_dpi.unwrap_or(DEFAULT_DPI),
                 quality,
                 processing,
                 page_size,
                 size_guardrail,
-                use_flate_fallback,
-            )
-        }
+                matches!(
+                    compression,
+                    PdfImageCompression::JpegWithFlateFallback { .. }
+                ),
+            )?,
+            0,
+        )),
         (
             "png",
             PdfImageCompression::Jpeg { quality }
             | PdfImageCompression::JpegWithFlateFallback { quality },
-        ) => {
-            let use_flate_fallback = matches!(
+        ) => read_png_jpeg_page(
+            bytes.as_ref(),
+            options.max_pixels,
+            options.default_dpi,
+            quality,
+            processing,
+            page_size,
+            size_guardrail,
+            matches!(
                 compression,
                 PdfImageCompression::JpegWithFlateFallback { .. }
-            );
-            read_png_jpeg_page(
-                &bytes,
-                options.max_pixels,
-                options.default_dpi,
-                quality,
-                processing,
-                page_size,
-                size_guardrail,
-                use_flate_fallback,
-            )
-        }
+            ),
+        ),
         (
             "bmp" | "gif" | "webp",
             PdfImageCompression::Jpeg { quality }
             | PdfImageCompression::JpegWithFlateFallback { quality },
-        ) => {
-            let use_flate_fallback = matches!(
+        ) => read_decoded_raster_jpeg_page(
+            &extension,
+            bytes.as_ref(),
+            options.max_pixels,
+            options.default_dpi,
+            quality,
+            processing,
+            page_size,
+            size_guardrail,
+            matches!(
                 compression,
                 PdfImageCompression::JpegWithFlateFallback { .. }
-            );
-            read_decoded_raster_jpeg_page(
-                &extension,
-                &bytes,
-                options.max_pixels,
-                options.default_dpi,
-                quality,
-                processing,
-                page_size,
-                size_guardrail,
-                use_flate_fallback,
-            )
-        }
-        ("jpg" | "jpeg", _) => read_jpeg_page(bytes, options.max_pixels, options.default_dpi),
-        ("jp2", PdfImageCompression::Auto) => {
-            read_jpx_page(bytes, options.max_pixels, options.default_dpi)
-        }
-        ("bmp" | "gif" | "webp", PdfImageCompression::Auto) => {
-            read_decoded_raster_page(&extension, &bytes, options.max_pixels, options.default_dpi)
-        }
-        ("pgm" | "ppm", _) => read_netpbm_page(
-            &bytes,
-            options.max_pixels,
-            options.default_dpi.unwrap_or(DEFAULT_DPI),
+            ),
         ),
+        ("jpg" | "jpeg", _) => read_oriented_jpeg_page(
+            bytes.into_owned(),
+            options.max_pixels,
+            options.default_dpi,
+            name,
+        ),
+        ("jp2", PdfImageCompression::Auto) => Ok((
+            read_jpx_page(bytes.into_owned(), options.max_pixels, options.default_dpi)?,
+            0,
+        )),
+        ("bmp" | "gif" | "webp", PdfImageCompression::Auto) => read_oriented_decoded_raster_page(
+            &extension,
+            bytes.as_ref(),
+            options.max_pixels,
+            options.default_dpi,
+        ),
+        ("pgm" | "ppm", _) => Ok((
+            read_netpbm_page(
+                bytes.as_ref(),
+                options.max_pixels,
+                options.default_dpi.unwrap_or(DEFAULT_DPI),
+            )?,
+            0,
+        )),
         ("png", PdfImageCompression::Auto) => {
-            read_png_page_from_bytes(&bytes, options.max_pixels, options.default_dpi)
+            read_oriented_png_page(bytes.as_ref(), options.max_pixels, options.default_dpi)
         }
-        _ => Err(format!("Unsupported image extension: {}", path.display()).into()),
+        _ => Err(format!("Unsupported image extension: {name}").into()),
     }
 }
 
@@ -801,154 +819,6 @@ pub(crate) fn read_owned_netpbm_page(
     }
 }
 
-pub(crate) fn visit_image_pages_from_bytes(
-    file_name: &str,
-    bytes: &[u8],
-    max_pixels: u64,
-    default_dpi: Option<u32>,
-    max_tiff_frames: usize,
-    budget: Option<TiffBudget<'_, '_>>,
-    mut on_page: impl FnMut(ImagePage) -> Result<()>,
-) -> Result<usize> {
-    let extension = file_name
-        .rsplit_once('.')
-        .map(|(_, extension)| extension)
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if is_tiff_extension(&extension) {
-        return visit_tiff_pdf_pages_from_reader(
-            Cursor::new(bytes),
-            None,
-            file_name,
-            max_pixels,
-            default_dpi,
-            max_tiff_frames,
-            budget,
-            on_page,
-        );
-    }
-
-    let page = match extension.as_str() {
-        "png" => read_png_page_from_reader(Cursor::new(bytes), max_pixels, default_dpi)?,
-        "jpg" | "jpeg" => read_jpeg_page(bytes.to_vec(), max_pixels, default_dpi)?,
-        "jp2" => read_jpx_page(bytes.to_vec(), max_pixels, default_dpi)?,
-        "bmp" | "gif" | "webp" => {
-            read_decoded_raster_page(&extension, bytes, max_pixels, default_dpi)?
-        }
-        "pgm" | "ppm" => read_netpbm_page(bytes, max_pixels, default_dpi.unwrap_or(DEFAULT_DPI))?,
-        _ => return Err(format!("Unsupported image extension: {file_name}").into()),
-    };
-    on_page(page)?;
-    Ok(1)
-}
-
-pub(crate) fn read_image_page_from_bytes(
-    file_name: &str,
-    bytes: &[u8],
-    options: &PdfBuildOptions,
-    compression: PdfImageCompression,
-    processing: ImageProcessing,
-    page_size: Option<PdfPageSize>,
-    size_guardrail: Option<JpegSizeGuardrail>,
-) -> Result<ImagePage> {
-    let extension = file_name
-        .rsplit_once('.')
-        .map(|(_, extension)| extension)
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match (extension.as_str(), compression) {
-        (
-            "pgm" | "ppm",
-            PdfImageCompression::Jpeg { quality }
-            | PdfImageCompression::JpegWithFlateFallback { quality },
-        ) => {
-            let use_flate_fallback = matches!(
-                compression,
-                PdfImageCompression::JpegWithFlateFallback { .. }
-            );
-            read_netpbm_jpeg_page(
-                bytes,
-                options.max_pixels,
-                options.default_dpi.unwrap_or(DEFAULT_DPI),
-                quality,
-                processing,
-                page_size,
-                size_guardrail,
-                use_flate_fallback,
-            )
-        }
-        (
-            "png",
-            PdfImageCompression::Jpeg { quality }
-            | PdfImageCompression::JpegWithFlateFallback { quality },
-        ) => {
-            let use_flate_fallback = matches!(
-                compression,
-                PdfImageCompression::JpegWithFlateFallback { .. }
-            );
-            read_png_jpeg_page(
-                bytes,
-                options.max_pixels,
-                options.default_dpi,
-                quality,
-                processing,
-                page_size,
-                size_guardrail,
-                use_flate_fallback,
-            )
-        }
-        (
-            "bmp" | "gif" | "webp",
-            PdfImageCompression::Jpeg { quality }
-            | PdfImageCompression::JpegWithFlateFallback { quality },
-        ) => {
-            let use_flate_fallback = matches!(
-                compression,
-                PdfImageCompression::JpegWithFlateFallback { .. }
-            );
-            read_decoded_raster_jpeg_page(
-                &extension,
-                bytes,
-                options.max_pixels,
-                options.default_dpi,
-                quality,
-                processing,
-                page_size,
-                size_guardrail,
-                use_flate_fallback,
-            )
-        }
-        ("pgm" | "ppm", PdfImageCompression::Auto)
-            if matches!(processing, ImageProcessing::None) =>
-        {
-            read_netpbm_page(
-                bytes,
-                options.max_pixels,
-                options.default_dpi.unwrap_or(DEFAULT_DPI),
-            )
-        }
-        ("pgm" | "ppm", PdfImageCompression::Auto) => {
-            Err("Netpbm byte-input processing requires JPEG compression".into())
-        }
-        (_, _) if !matches!(processing, ImageProcessing::None) => {
-            Err("WASM byte-input processing currently supports PGM/PPM Netpbm inputs only".into())
-        }
-        ("png", PdfImageCompression::Auto) => {
-            read_png_page_from_reader(Cursor::new(bytes), options.max_pixels, options.default_dpi)
-        }
-        ("bmp" | "gif" | "webp", PdfImageCompression::Auto) => {
-            read_decoded_raster_page(&extension, bytes, options.max_pixels, options.default_dpi)
-        }
-        ("jpg" | "jpeg", _) => {
-            read_jpeg_page(bytes.to_vec(), options.max_pixels, options.default_dpi)
-        }
-        ("jp2", PdfImageCompression::Auto) => {
-            read_jpx_page(bytes.to_vec(), options.max_pixels, options.default_dpi)
-        }
-        _ => Err(format!("Unsupported image extension: {file_name}").into()),
-    }
-}
-
 pub(crate) fn read_file(file: File) -> Result<Vec<u8>> {
     read_open_file_bounded(file, max_image_input_bytes(), "image input").map_err(Into::into)
 }
@@ -959,23 +829,6 @@ fn png_error(error: RasterError) -> Box<dyn std::error::Error> {
         RasterError::TooLarge(message) => too_large_error(message),
         error => error.into(),
     }
-}
-
-fn read_png_page_from_reader<R: std::io::Read>(
-    reader: R,
-    max_pixels: u64,
-    default_dpi: Option<u32>,
-) -> Result<ImagePage> {
-    let bytes = read_bounded_reader(reader)?;
-    read_png_page_from_bytes(&bytes, max_pixels, default_dpi)
-}
-
-fn read_png_page_from_bytes(
-    bytes: &[u8],
-    max_pixels: u64,
-    default_dpi: Option<u32>,
-) -> Result<ImagePage> {
-    read_oriented_png_page(bytes, max_pixels, default_dpi).map(|(page, _)| page)
 }
 
 pub(crate) fn read_oriented_png_page(
@@ -1013,16 +866,6 @@ pub(crate) fn read_oriented_png_page(
     }
 }
 
-fn read_bounded_reader<R: Read>(reader: R) -> Result<Vec<u8>> {
-    let max_bytes = max_image_input_bytes();
-    let mut bytes = Vec::new();
-    reader.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > max_bytes {
-        return Err(format!("Image input exceeds the {max_bytes}-byte safety limit").into());
-    }
-    Ok(bytes)
-}
-
 fn png_dpi(density: Option<PngDensity>, default_dpi: Option<u32>) -> (u32, u32) {
     density
         .map(|density| (density.x_dpi, density.y_dpi))
@@ -1046,13 +889,16 @@ fn png_flate_page(png: CompressedPng, default_dpi: Option<u32>) -> ImagePage {
     );
 
     let (dpi_x, dpi_y) = png_dpi(png.density, default_dpi);
+    let icc_profile = png
+        .icc_profile
+        .filter(|profile| icc_profile_matches_channels(profile, colors));
     ImagePage {
         width: png.width,
         height: png.height,
         dpi_x: f64::from(dpi_x),
         dpi_y: f64::from(dpi_y),
         color_space,
-        icc_profile: png.icc_profile,
+        icc_profile,
         payload: ImagePayload::RawFlate {
             bits: 8,
             data: png.idat,
@@ -1087,13 +933,16 @@ fn png_composited_flate_page(
         deflate_up_filtered_slices(&pixels, png.width as usize * 3, png.height as usize)?
     };
     let (dpi_x, dpi_y) = png_dpi(png.density, default_dpi);
+    let icc_profile = png
+        .icc_profile
+        .filter(|profile| icc_profile_matches_channels(profile, colors));
     Ok(ImagePage {
         width: png.width,
         height: png.height,
         dpi_x: f64::from(dpi_x),
         dpi_y: f64::from(dpi_y),
         color_space: if gray { "DeviceGray" } else { "DeviceRGB" },
-        icc_profile: png.icc_profile,
+        icc_profile,
         payload: ImagePayload::RawFlate {
             bits: 8,
             data: compressed,
@@ -1126,13 +975,16 @@ fn png_normalized_flate_page(
     let compressed =
         deflate_up_filtered_slices(&pixels, columns as usize * colors, png.height as usize)?;
     let (dpi_x, dpi_y) = png_dpi(png.density, default_dpi);
+    let icc_profile = png
+        .icc_profile
+        .filter(|profile| icc_profile_matches_channels(profile, colors));
     Ok(ImagePage {
         width: png.width,
         height: png.height,
         dpi_x: f64::from(dpi_x),
         dpi_y: f64::from(dpi_y),
         color_space,
-        icc_profile: png.icc_profile,
+        icc_profile,
         payload: ImagePayload::RawFlate {
             bits: 8,
             data: compressed,
@@ -1142,10 +994,6 @@ fn png_normalized_flate_page(
             ),
         },
     })
-}
-
-fn read_jpeg_page(bytes: Vec<u8>, max_pixels: u64, default_dpi: Option<u32>) -> Result<ImagePage> {
-    read_oriented_jpeg_page(bytes, max_pixels, default_dpi, "JPEG").map(|(page, _)| page)
 }
 
 fn png_exif_rotation(payload: Option<&[u8]>) -> u16 {
@@ -1170,9 +1018,9 @@ pub(crate) fn read_oriented_jpeg_page(
     assert_pixel_limit(metadata.width, metadata.height, max_pixels)
         .map_err(|err| too_large_error(format!("{name}: {err}")))?;
     validate_jpeg_decodable(&bytes, metadata.width, metadata.height)?;
-    let color_space = match metadata.components {
-        1 => "DeviceGray",
-        3 => "DeviceRGB",
+    let (channels, color_space) = match metadata.components {
+        1 => (1, "DeviceGray"),
+        3 => (3, "DeviceRGB"),
         _ => {
             return Err(
                 format!("Unsupported JPEG component count: {}", metadata.components).into(),
@@ -1184,6 +1032,9 @@ pub(crate) fn read_oriented_jpeg_page(
         .dpi
         .or_else(|| default_dpi.map(|dpi| (dpi, dpi)))
         .unwrap_or((DEFAULT_DPI, DEFAULT_DPI));
+    let icc_profile = metadata
+        .icc_profile
+        .filter(|profile| icc_profile_matches_channels(profile, channels));
     Ok((
         ImagePage {
             width: metadata.width,
@@ -1191,7 +1042,7 @@ pub(crate) fn read_oriented_jpeg_page(
             dpi_x: f64::from(dpi_x),
             dpi_y: f64::from(dpi_y),
             color_space,
-            icc_profile: metadata.icc_profile,
+            icc_profile,
             payload: ImagePayload::Jpeg { data: bytes },
         },
         exif_pdf_rotation(metadata.orientation),
@@ -1201,7 +1052,13 @@ pub(crate) fn read_oriented_jpeg_page(
 fn read_jpx_page(bytes: Vec<u8>, max_pixels: u64, default_dpi: Option<u32>) -> Result<ImagePage> {
     let metadata = parse_jpx_metadata(&bytes)?;
     assert_pixel_limit(metadata.width, metadata.height, max_pixels)?;
-    let icc_profile = validate_jpx_codestream(&bytes, metadata)?;
+    let (channels, color_space) = if metadata.components == 1 {
+        (1, "DeviceGray")
+    } else {
+        (3, "DeviceRGB")
+    };
+    let icc_profile = validate_jpx_codestream(&bytes, metadata)?
+        .filter(|profile| icc_profile_matches_channels(profile, channels));
     let dpi = f64::from(default_dpi.unwrap_or(DEFAULT_DPI));
     let (dpi_x, dpi_y) = metadata.dpi.unwrap_or((dpi, dpi));
     Ok(ImagePage {
@@ -1209,11 +1066,7 @@ fn read_jpx_page(bytes: Vec<u8>, max_pixels: u64, default_dpi: Option<u32>) -> R
         height: metadata.height,
         dpi_x,
         dpi_y,
-        color_space: if metadata.components == 1 {
-            "DeviceGray"
-        } else {
-            "DeviceRGB"
-        },
+        color_space,
         icc_profile,
         payload: ImagePayload::Jpx { data: bytes },
     })
@@ -1241,32 +1094,6 @@ fn color_space_channels(color_space: &str) -> usize {
     } else {
         3
     }
-}
-
-pub(crate) fn icc_profile_matches_channels(profile: &[u8], channels: usize) -> bool {
-    if profile.len() < 128 || profile.get(36..40) != Some(b"acsp") {
-        return false;
-    }
-    let declared_len =
-        u32::from_be_bytes([profile[0], profile[1], profile[2], profile[3]]) as usize;
-    if declared_len < 128 || declared_len > profile.len() {
-        return false;
-    }
-    match profile.get(16..20) {
-        Some(b"GRAY") => channels == 1,
-        Some(b"RGB ") => channels == 3,
-        _ => false,
-    }
-}
-
-fn read_decoded_raster_page(
-    extension: &str,
-    bytes: &[u8],
-    max_pixels: u64,
-    default_dpi: Option<u32>,
-) -> Result<ImagePage> {
-    read_oriented_decoded_raster_page(extension, bytes, max_pixels, default_dpi)
-        .map(|(page, _)| page)
 }
 
 pub(crate) fn read_oriented_decoded_raster_page(
@@ -1333,40 +1160,24 @@ pub(crate) fn read_oriented_decoded_raster_page(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn read_decoded_raster_jpeg_page(
-    extension: &str,
-    bytes: &[u8],
+fn encode_prepared_raster_jpeg_page(
+    prepared: PreparedNetpbmPixels<'_>,
+    dpi_x: f64,
+    dpi_y: f64,
+    icc_profile: Option<Vec<u8>>,
     max_pixels: u64,
-    default_dpi: Option<u32>,
     quality: u8,
-    processing: ImageProcessing,
     page_size: Option<PdfPageSize>,
     size_guardrail: Option<JpegSizeGuardrail>,
     use_flate_fallback: bool,
 ) -> Result<ImagePage> {
-    let decoded = decode_raster_by_extension(extension, bytes, max_pixels)?;
-    let (dpi_x, dpi_y) = decoded
-        .dpi
-        .or_else(|| default_dpi.map(|dpi| (dpi, dpi)))
-        .unwrap_or((DEFAULT_DPI, DEFAULT_DPI));
     // Keep 3-channel RGB encoding whenever we are retaining an RGB ICC profile
     // so equal-channel RGB pixels never collapse to 1-channel DeviceGray with a
     // 3-channel RGB ICC profile.
-    let preserve_rgb = decoded
-        .icc_profile
-        .as_deref()
-        .is_some_and(|profile| icc_profile_matches_channels(profile, 3));
-    let prepared = apply_jpeg_processing(
-        PreparedNetpbmPixels {
-            width: decoded.width,
-            height: decoded.height,
-            channels: 3,
-            pixels: Cow::Owned(decoded.rgb),
-        },
-        max_pixels,
-        processing,
-        page_size,
-    )?;
+    let preserve_rgb = prepared.channels == 3
+        && icc_profile
+            .as_deref()
+            .is_some_and(|profile| icc_profile_matches_channels(profile, 3));
     let (prepared, _, (jpeg_data, jpeg_color_space)) = encode_with_size_guardrail(
         prepared,
         max_pixels,
@@ -1380,14 +1191,14 @@ fn read_decoded_raster_jpeg_page(
         if let Some(flate) =
             encode_prepared_netpbm_as_flate_if_smaller(&prepared, is_gray, jpeg_data.len())?
         {
-            let icc_profile = decoded.icc_profile.filter(|profile| {
+            let icc_profile = icc_profile.filter(|profile| {
                 icc_profile_matches_channels(profile, color_space_channels(flate.color_space))
             });
             return Ok(ImagePage {
                 width: prepared.width,
                 height: prepared.height,
-                dpi_x: f64::from(dpi_x),
-                dpi_y: f64::from(dpi_y),
+                dpi_x,
+                dpi_y,
                 color_space: flate.color_space,
                 icc_profile,
                 payload: ImagePayload::RawFlate {
@@ -1398,18 +1209,61 @@ fn read_decoded_raster_jpeg_page(
             });
         }
     }
-    let icc_profile = decoded.icc_profile.filter(|profile| {
+    let icc_profile = icc_profile.filter(|profile| {
         icc_profile_matches_channels(profile, color_space_channels(jpeg_color_space))
     });
     Ok(ImagePage {
         width: prepared.width,
         height: prepared.height,
-        dpi_x: f64::from(dpi_x),
-        dpi_y: f64::from(dpi_y),
+        dpi_x,
+        dpi_y,
         color_space: jpeg_color_space,
         icc_profile,
         payload: ImagePayload::Jpeg { data: jpeg_data },
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_decoded_raster_jpeg_page(
+    extension: &str,
+    bytes: &[u8],
+    max_pixels: u64,
+    default_dpi: Option<u32>,
+    quality: u8,
+    processing: ImageProcessing,
+    page_size: Option<PdfPageSize>,
+    size_guardrail: Option<JpegSizeGuardrail>,
+    use_flate_fallback: bool,
+) -> Result<(ImagePage, u16)> {
+    let decoded = decode_raster_by_extension(extension, bytes, max_pixels)?;
+    let rotation = exif_pdf_rotation(decoded.orientation);
+    let (dpi_x, dpi_y) = decoded
+        .dpi
+        .or_else(|| default_dpi.map(|dpi| (dpi, dpi)))
+        .unwrap_or((DEFAULT_DPI, DEFAULT_DPI));
+    let prepared = apply_jpeg_processing(
+        PreparedNetpbmPixels {
+            width: decoded.width,
+            height: decoded.height,
+            channels: 3,
+            pixels: Cow::Owned(decoded.rgb),
+        },
+        max_pixels,
+        processing,
+        page_size,
+    )?;
+    let page = encode_prepared_raster_jpeg_page(
+        prepared,
+        f64::from(dpi_x),
+        f64::from(dpi_y),
+        decoded.icc_profile,
+        max_pixels,
+        quality,
+        page_size,
+        size_guardrail,
+        use_flate_fallback,
+    )?;
+    Ok((page, rotation))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1422,7 +1276,7 @@ fn read_png_jpeg_page(
     page_size: Option<PdfPageSize>,
     size_guardrail: Option<JpegSizeGuardrail>,
     use_flate_fallback: bool,
-) -> Result<ImagePage> {
+) -> Result<(ImagePage, u16)> {
     let png = read_png_metadata(
         bytes,
         PassthroughLimits {
@@ -1432,6 +1286,7 @@ fn read_png_jpeg_page(
         },
     )
     .map_err(png_error)?;
+    let rotation = png_exif_rotation(png.exif_metadata.as_deref());
     let (channels, pixels) = match png.color_type {
         PngColorType::Gray8 if png.transparency.is_none() => {
             let decoded = decode_png_gray(
@@ -1502,62 +1357,22 @@ fn read_png_jpeg_page(
         processing,
         page_size,
     )?;
-    let preserve_rgb = channels == 3
-        && png
-            .icc_profile
-            .as_deref()
-            .is_some_and(|profile| icc_profile_matches_channels(profile, 3));
-    let (prepared, _, (data, color_space)) = encode_with_size_guardrail(
+    let (dpi_x, dpi_y) = png_dpi(png.density, default_dpi);
+    let icc_profile = png
+        .icc_profile
+        .filter(|profile| icc_profile_matches_channels(profile, usize::from(channels)));
+    let page = encode_prepared_raster_jpeg_page(
         prepared,
+        f64::from(dpi_x),
+        f64::from(dpi_y),
+        icc_profile,
         max_pixels,
         quality,
         page_size,
         size_guardrail,
-        false,
+        use_flate_fallback,
     )?;
-    if use_flate_fallback {
-        let is_gray = !preserve_rgb && color_space == "DeviceGray";
-        if let Some(flate) =
-            encode_prepared_netpbm_as_flate_if_smaller(&prepared, is_gray, data.len())?
-        {
-            let (dpi_x, dpi_y) = png_dpi(png.density, default_dpi);
-            let icc_profile = png.icc_profile.filter(|profile| {
-                icc_profile_matches_channels(profile, color_space_channels(flate.color_space))
-            });
-            return Ok(ImagePage {
-                width: prepared.width,
-                height: prepared.height,
-                dpi_x: f64::from(dpi_x),
-                dpi_y: f64::from(dpi_y),
-                color_space: flate.color_space,
-                icc_profile,
-                payload: ImagePayload::RawFlate {
-                    bits: 8,
-                    data: flate.data,
-                    decode_params: flate.decode_params,
-                },
-            });
-        }
-    }
-    let (dpi_x, dpi_y) = png_dpi(png.density, default_dpi);
-    Ok(ImagePage {
-        width: prepared.width,
-        height: prepared.height,
-        dpi_x: f64::from(dpi_x),
-        dpi_y: f64::from(dpi_y),
-        color_space,
-        icc_profile: if color_space == "DeviceGray"
-            && matches!(
-                png.color_type,
-                PngColorType::Gray8 | PngColorType::GrayAlpha8
-            ) {
-            png.icc_profile
-                .filter(|profile| icc_profile_matches_channels(profile, 1))
-        } else {
-            None
-        },
-        payload: ImagePayload::Jpeg { data },
-    })
+    Ok((page, rotation))
 }
 
 fn read_netpbm_page_from_file(file: File, max_pixels: u64, dpi: u32) -> Result<ImagePage> {
@@ -1714,43 +1529,17 @@ fn read_netpbm_jpeg_page_data(
     use_flate_fallback: bool,
 ) -> Result<ImagePage> {
     let prepared = prepare_netpbm_for_jpeg(netpbm, max_pixels, processing, page_size)?;
-    let (prepared, _, (jpeg_data, jpeg_color_space)) = encode_with_size_guardrail(
+    encode_prepared_raster_jpeg_page(
         prepared,
+        f64::from(dpi),
+        f64::from(dpi),
+        None,
         max_pixels,
         quality,
         page_size,
         size_guardrail,
-        false,
-    )?;
-    if use_flate_fallback {
-        let is_gray = jpeg_color_space == "DeviceGray";
-        if let Some(flate) =
-            encode_prepared_netpbm_as_flate_if_smaller(&prepared, is_gray, jpeg_data.len())?
-        {
-            return Ok(ImagePage {
-                width: prepared.width,
-                height: prepared.height,
-                dpi_x: f64::from(dpi),
-                dpi_y: f64::from(dpi),
-                color_space: flate.color_space,
-                icc_profile: None,
-                payload: ImagePayload::RawFlate {
-                    bits: 8,
-                    data: flate.data,
-                    decode_params: flate.decode_params,
-                },
-            });
-        }
-    }
-    Ok(ImagePage {
-        width: prepared.width,
-        height: prepared.height,
-        dpi_x: f64::from(dpi),
-        dpi_y: f64::from(dpi),
-        color_space: jpeg_color_space,
-        icc_profile: None,
-        payload: ImagePayload::Jpeg { data: jpeg_data },
-    })
+        use_flate_fallback,
+    )
 }
 
 /// JPEG bytes and the PDF colour space they decode to.
@@ -2187,7 +1976,7 @@ mod tests {
             data: &[0; 110],
         })
         .unwrap();
-        let Err(error) = read_png_page_from_bytes(&png, 100, None) else {
+        let Err(error) = read_oriented_png_page(&png, 100, None) else {
             panic!("a PNG over the ceiling was read");
         };
         let native_error = error.downcast_ref::<NativeError>().unwrap();
@@ -2730,13 +2519,27 @@ mod tests {
         }
     }
 
-    fn synthetic_icc_profile(color_space: &[u8; 4], total_len: usize) -> Vec<u8> {
-        let len = total_len.max(128);
-        let mut profile = vec![0u8; len];
-        profile[0..4].copy_from_slice(&(len as u32).to_be_bytes());
-        profile[16..20].copy_from_slice(color_space);
-        profile[36..40].copy_from_slice(b"acsp");
-        profile
+    use crate::pdf::synthetic_icc_profile;
+
+    fn read_image_page_from_bytes(
+        file_name: &str,
+        bytes: &[u8],
+        options: &PdfBuildOptions,
+        compression: PdfImageCompression,
+        processing: ImageProcessing,
+        page_size: Option<PdfPageSize>,
+        size_guardrail: Option<JpegSizeGuardrail>,
+    ) -> Result<ImagePage> {
+        read_image_page_from_source_bytes(
+            file_name,
+            Cow::Borrowed(bytes),
+            options,
+            compression,
+            processing,
+            page_size,
+            size_guardrail,
+        )
+        .map(|(page, _)| page)
     }
 
     fn wrap_vp8l_webp_with_icc(
@@ -3322,5 +3125,64 @@ mod tests {
             ImagePayload::RawFlate { data, .. } => assert_eq!(data, &expected_gray_flate),
             _ => panic!("expected RawFlate payload on flat gray page"),
         }
+    }
+
+    #[test]
+    fn equal_channel_rgb_png_with_rgb_icc_preserves_rgb_and_drops_corrupt_tag_table() {
+        let encoded = encode_png(PixelBuffer::Rgb {
+            width: 16,
+            height: 16,
+            stride: 48,
+            data: &[128u8; 16 * 16 * 3],
+        })
+        .unwrap();
+        let make_png = |icc: &[u8]| {
+            let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
+            z.write_all(icc).unwrap();
+            let mut iccp = b"RGB\0\0".to_vec();
+            iccp.extend(z.finish().unwrap());
+            let mut png = encoded[..33].to_vec();
+            append_test_chunk(&mut png, b"iCCP", &iccp);
+            png.extend_from_slice(&encoded[33..]);
+            png
+        };
+
+        let rgb_icc = synthetic_icc_profile(b"RGB ", 256);
+        let png = make_png(&rgb_icc);
+        for compression in [
+            PdfImageCompression::Jpeg { quality: 85 },
+            PdfImageCompression::JpegWithFlateFallback { quality: 85 },
+        ] {
+            let page = read_image_page_from_bytes(
+                "rgb.png",
+                &png,
+                &PdfBuildOptions::default(),
+                compression,
+                ImageProcessing::None,
+                None,
+                None,
+            )
+            .unwrap();
+            assert_eq!(page.color_space, "DeviceRGB");
+            assert_eq!(page.icc_profile.as_deref(), Some(rgb_icc.as_slice()));
+        }
+
+        // Damaged tag table (offset beyond declared length) is stripped on PNG and JPEG.
+        let mut bad_icc = synthetic_icc_profile(b"RGB ", 256);
+        bad_icc[136..140].copy_from_slice(&999u32.to_be_bytes());
+        let bad_png = make_png(&bad_icc);
+        let png_page = read_oriented_png_page(&bad_png, 1024, None).unwrap().0;
+        assert!(png_page.icc_profile.is_none());
+
+        let mut jpeg = Vec::new();
+        let mut encoder = jpeg_encoder::Encoder::new(&mut jpeg, 85);
+        encoder.add_icc_profile(&bad_icc).unwrap();
+        encoder
+            .encode(&[128u8; 3], 1, 1, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        let jpeg_page = read_oriented_jpeg_page(jpeg, 1024, None, "bad.jpg")
+            .unwrap()
+            .0;
+        assert!(jpeg_page.icc_profile.is_none());
     }
 }
