@@ -26,7 +26,7 @@ const { values } = parseArgs({
 if (!values.bin) {
     throw new Error('Expected --bin NEW_DIR');
 }
-const fastProfile = values.fast || process.env.EVB_FAST_PAYLOAD === '1';
+const fastProfile = false; // measuring branch: the real release profile, with symbols and frame pointers
 const bin = path.resolve(values.bin);
 const plan = hostPackagePlan(values);
 const { distribution, windowsPublisher, macTeam } = plan.expected;
@@ -35,7 +35,7 @@ if (values.part !== undefined && (plan.platform !== 'darwin' || !['app', 'engine
 }
 reserveOutput(bin);
 const win = plan.platform === 'win32';
-const baseEnv = { ...process.env };
+const baseEnv = { ...process.env, RUSTFLAGS: '-C force-frame-pointers=yes' };
 if (fastProfile) {
     process.stderr.write(
         'WARNING: build-payload.mjs --fast uses LTO=off, CGU=16, opt-level=2, incremental=true; valid for behaviour checks only, NOT for performance measurements (G08/G09/M25).\n',

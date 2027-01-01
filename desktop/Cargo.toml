@@ -170,7 +170,7 @@ codegen-units = 1
 lto = "thin"
 overflow-checks = true
 panic = "unwind"
-strip = "symbols"
+strip = "none"
 
 [profile.release.package."*"]
 overflow-checks = false
