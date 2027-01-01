@@ -1327,7 +1327,8 @@ pub(crate) fn restart_hold_key(cx: &App) -> &'static str {
 
 /// What the restart nobody asked for waits for, in the words of its notice: work that is not saved,
 /// what is under way, and, while the reader is `in_use` of the app, a place no start brings back.
-/// The reading position, Back and Forward, zoom, panels, tabs and page choices of a scan come back.
+/// The reading position, Back and Forward, zoom, panels, tabs, page choices of a scan and finished
+/// chats come back. Full screen may be a presentation, so in front it holds without a limit.
 pub(crate) fn restart_waits_for(in_use: bool, cx: &mut App) -> Option<&'static str> {
     use crate::viewport::RestartState;
     match tab_restart_state(cx) {
@@ -1336,12 +1337,14 @@ pub(crate) fn restart_waits_for(in_use: bool, cx: &mut App) -> Option<&'static s
         _ => {}
     }
     let (mut unsaved, mut dialog, mut place) = (unsaved(cx), about_window(cx).is_some(), false);
+    let mut full = false;
     for window in workspaces(cx) {
         let _ = window.update(cx, |workspace, window, cx| {
             dialog |= workspace.has_dialog(window, cx)
                 || crate::ui::WindowOverlays::menu_open(window, cx);
-            place |= crate::shell::fullscreen(window)
-                || crate::field::focused_edit_state(window, cx).is_some_and(|e| e.can_undo);
+            full |= crate::shell::fullscreen(window);
+            place |=
+                full || crate::field::focused_edit_state(window, cx).is_some_and(|e| e.can_undo);
             for (_, viewer) in workspace.owned_tabs() {
                 let viewer = viewer.read(cx);
                 unsaved |= viewer.shows_unsaved(cx);
@@ -1355,11 +1358,16 @@ pub(crate) fn restart_waits_for(in_use: bool, cx: &mut App) -> Option<&'static s
         Some("updates.waitsForDialog")
     } else if !can_restart(cx) || is_changing(cx) || cx.has_active_drag() {
         Some("updates.waitsForWork")
-    } else if crate::assistant::runtime::has_conversation(cx) {
-        Some("updates.waitsForChat")
+    } else if full && !in_background(cx) {
+        Some("updates.waitsForFullscreen")
     } else {
         (in_use && place).then_some("updates.waitsForPause")
     }
+}
+
+/// Whether the next start comes back from the checkpoints written now.
+pub(super) fn restarting_for_update(cx: &App) -> bool {
+    cx.global::<Session>().restarting.is_some() || crate::application::update::sealed(cx)
 }
 
 /// Whether the reader works in another app, so that a restart must not come to the front.
@@ -3232,6 +3240,7 @@ fn fail_restarting(mut restarting: Restarting, unwritten: bool, cx: &mut App) {
         };
         on_ready(Err(key), cx);
     }
+    cx.defer(write_checkpoints);
 }
 
 /// Notifies an in-flight update restart that a post-save tab reopen finished.
@@ -3426,6 +3435,7 @@ pub fn cancel_update_restart(cx: &mut App) {
         });
     }
     crate::application::update::cancel_restart(cx);
+    cx.defer(write_checkpoints);
 }
 
 /// Whether any window currently has a document-changing gesture or focused IME
@@ -3466,6 +3476,8 @@ pub fn clear_update_restart(cx: &mut App) {
             workspace.dismiss_update_restart_prompt(window, cx);
         });
     }
+    // The chats leave the disk again.
+    cx.defer(write_checkpoints);
 }
 
 /// Brings the front window (or requests windowless attention) when an update
