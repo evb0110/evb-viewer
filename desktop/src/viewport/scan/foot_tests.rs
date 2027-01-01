@@ -8,7 +8,7 @@ use crate::{
     },
     viewport::tab::tests::uneditable_tab,
 };
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, size};
+use gpui::{Entity, KeyUpEvent, Modifiers, MouseButton, TestAppContext, VisualTestContext, size};
 use std::{path::PathBuf, time::Duration};
 
 const LOCALES: [&str; 9] = ["en", "de", "es", "fr", "it", "nl", "pt", "pt-BR", "ru"];
@@ -940,6 +940,32 @@ fn cleaned_page_click_and_drag_leave_the_result_alone(cx: &mut TestAppContext) {
     checked(&view, &dir, cx, &[]);
     preview(&view, cx);
     assert!(shown(cx, "scan-crop-legend"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn releasing_c_after_clicking_advanced_restores_the_cleaned_page(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-compare-key", PAGES, cx);
+    checked(&view, &dir, cx, &[]);
+    preview(&view, cx);
+    cx.update(|window, _| window.activate_window());
+    click(cx, "scan-advanced");
+    assert!(shown(cx, "scan-cleaned"));
+    for leave in [true, false] {
+        cx.simulate_keystrokes("c");
+        draw(cx);
+        assert!(shown(cx, "scan-original"));
+        if leave {
+            cx.deactivate_window();
+            cx.update(|window, _| window.activate_window());
+        } else {
+            cx.simulate_event(KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("c").unwrap(),
+            });
+        }
+        draw(cx);
+        assert!(shown(cx, "scan-cleaned"), "leave window: {leave}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 

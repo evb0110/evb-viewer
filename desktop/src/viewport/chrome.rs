@@ -52,6 +52,15 @@ impl SharedChrome {
         self.toolbar.read(cx).viewer.clone()
     }
 
+    // The toolbar and reader are siblings. Capture release above both, even after a focus change.
+    pub(crate) fn scan_key_up(&self, event: &gpui::KeyUpEvent, cx: &mut App) {
+        if event.keystroke.key.as_str() == "c"
+            && let Some(viewer) = self.viewer(cx)
+        {
+            viewer.update(cx, Viewer::scan_release_compare_original);
+        }
+    }
+
     /// Rebinds both chrome bars to `next`. Switching away from a previous
     /// viewer commits its active inline editors on that viewer (never on `next`)
     /// and closes any open anchored menu.
@@ -674,6 +683,7 @@ impl Render for ChromeViewerHost {
             .flex_col()
             .bg(theme.chrome)
             .text_color(theme.text)
+            .capture_key_up(cx.listener(|host, event, _, cx| host.chrome.scan_key_up(event, cx)))
             .on_key_down(crate::workspace::window::navigate_tab)
             .child(self.chrome.toolbar().clone())
             .child(div().flex_1().min_h_0().child(self.viewer.clone()))

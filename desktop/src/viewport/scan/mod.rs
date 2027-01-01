@@ -24,8 +24,8 @@ use crate::{
     ui,
 };
 use gpui::{
-    AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent, KeyUpEvent, Pixels, Point, Role,
-    SharedString, Window, div, prelude::*, px,
+    AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent, Pixels, Point, Role, SharedString,
+    Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::{collections::BTreeSet, sync::Arc};
@@ -468,23 +468,12 @@ impl Viewer {
     }
 
     pub(in crate::viewport) fn scan_clear_compare_original(&mut self) -> bool {
-        if self.scan.compare_original_held {
-            self.scan.compare_original_held = false;
-            true
-        } else {
-            false
-        }
+        std::mem::take(&mut self.scan.compare_original_held)
     }
 
     pub(in crate::viewport) fn scan_release_compare_original(&mut self, cx: &mut Context<Self>) {
         if self.scan_clear_compare_original() {
             cx.notify();
-        }
-    }
-
-    pub(in crate::viewport) fn scan_key_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
-        if event.keystroke.key.as_str() == "c" {
-            self.scan_release_compare_original(cx);
         }
     }
 

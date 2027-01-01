@@ -84,9 +84,9 @@ use crate::{
 use futures::{StreamExt, channel::mpsc as channel};
 use gpui::{
     Bounds, BoxShadow, ContentMask, Context, Corners, FocusHandle, Hitbox, HitboxBehavior,
-    IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, PinchEvent, Pixels, Point, Render, RenderImage, Role, ScrollEvent,
-    Styled, Task, Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, size,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, PinchEvent, Pixels, Point, Render, RenderImage, Role, ScrollEvent, Styled, Task,
+    Window, canvas, div, fill, hsla, point, prelude::*, px, rgb, size,
 };
 use serde_json::{Value, json};
 use std::{
@@ -7041,9 +7041,6 @@ impl Render for Viewer {
                     .track_focus(&self.focus)
             })
             .on_key_down(cx.listener(Self::on_key))
-            .capture_key_up(cx.listener(|viewer, event: &KeyUpEvent, _, cx| {
-                viewer.scan_key_up(event, cx);
-            }))
             // The mouse's side buttons step through the reading history of the view under them.
             .on_mouse_down(
                 MouseButton::Navigate(gpui::NavigationDirection::Back),

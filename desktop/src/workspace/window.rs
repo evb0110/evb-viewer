@@ -7095,6 +7095,9 @@ impl Render for WorkspaceWindow {
                 )
             })
             .key_context("Workspace")
+            .capture_key_up(
+                cx.listener(|workspace, event, _, cx| workspace.chrome.scan_key_up(event, cx)),
+            )
             .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
                 if crate::application::update::sealed(cx) {
                     cx.stop_propagation();
