@@ -49,19 +49,19 @@ overrides:
   '@sentry/browser': 10.75.2
   seroval: 1.6.11
   node-forge: 1.4.4
-  glob@>=9: 14.0.6
-  glob@14>minimatch: 11.0.10
-  '@electron/asar@3.4.1>glob': 14.0.6
-  rimraf@2.6.3>glob: 14.0.6
-  '@electron/asar@3.4.1>minimatch': 11.0.10
-  '@electron/asar@4.3.0>minimatch': 11.0.10
-  '@electron/universal@2.0.3>minimatch': 11.0.10
-  '@eslint/config-array@0.21.2>minimatch': 11.0.10
-  '@eslint/eslintrc@3.3.7>minimatch': 11.0.10
-  app-builder-lib@26.15.3>minimatch: 11.0.10
-  dir-compare@4.2.0>minimatch: 11.0.10
-  eslint@9.39.5>minimatch: 11.0.10
-  readdir-glob@3.0.0>minimatch: 11.0.10
+  glob@>=9: 14.0.9
+  glob@14>minimatch: 11.0.23
+  '@electron/asar@3.4.1>glob': 14.0.9
+  rimraf@2.6.3>glob: 14.0.9
+  '@electron/asar@3.4.1>minimatch': 11.0.23
+  '@electron/asar@4.3.0>minimatch': 11.0.23
+  '@electron/universal@2.0.3>minimatch': 11.0.23
+  '@eslint/config-array@0.21.2>minimatch': 11.0.23
+  '@eslint/eslintrc@3.3.7>minimatch': 11.0.23
+  app-builder-lib@26.15.3>minimatch: 11.0.23
+  dir-compare@4.2.0>minimatch: 11.0.23
+  eslint@9.39.5>minimatch: 11.0.23
+  readdir-glob@3.0.0>minimatch: 11.0.23
   app-builder-lib@26.15.3>ejs: 7.0.2
   oxlint: 1.91.0
   oxlint>oxlint-tsgolint: '-'
@@ -1017,8 +1017,8 @@ packages:
   '@ioredis/commands@1.10.0':
     resolution: {integrity: sha512-UmeW7z4LfctwoQ5wkhVzgq8tXkreED2xZGpX+Bg+zA+WJFZCT6c062AfCK/Dfk81xZnnwdhJCUMkitihRaoC2Q==}
 
-  '@isaacs/nonrecursive-glob-match@1.1.0':
-    resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
+  '@isaacs/nonrecursive-glob-match@1.1.11':
+    resolution: {integrity: sha512-sOusAQgGncjOTVw+B4F9fZOiyW4Azu+iMCg7zGOSCCUE6G3NgYL7FITkl2vb1sKbSTbZq+7vbd9OYqcGi4ls2g==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -2819,8 +2819,8 @@ packages:
     resolution: {integrity: sha512-apC2+fspHGI3mMKj+dGevkGo/tCqVB8jMb6i+OX+E29p0Iposz07fABkRIfVUPNd5A5VbuOz1bZbnmkKLYF+wQ==}
     engines: {node: '>= 5.10.0'}
 
-  brace-expansion@5.0.12:
-    resolution: {integrity: sha512-YovQ3rzhaLMIrDjNDMkNS01tea93qhEhG5xy8f6+R0l+dw3Ki+5sCoIoI942iuLZTHWogWktgwVDhU09iNEimQ==}
+  brace-expansion@5.1.6:
+    resolution: {integrity: sha512-5lEFQ+l0ycwynRkc7f9Cny32Pe2tmBvE2G7qtlXR+bFo270j9N0v5pUDuJQDzbzFPwVjEEijs70FMeAnv4bsSw==}
     engines: {node: 20 || >=22}
 
   braces@3.0.3:
@@ -3753,8 +3753,8 @@ packages:
     resolution: {integrity: sha512-XxwI8EOhVQgWp6iDL+3b0r86f4d6AX6zSU55HfB4ydCEuXLXc5FcYeOu+nnGftS4TEju/11rt4KJPTMgbfmv4A==}
     engines: {node: '>=10.13.0'}
 
-  glob@14.0.6:
-    resolution: {integrity: sha512-OwXjVP2svY5EyLY75Vek96C8qK43gqrt4xsZ+qSILdnaEiJPXkd62mcfUSNx/TQErQRdu5uM5kF67sfONragKw==}
+  glob@14.0.9:
+    resolution: {integrity: sha512-b/6Wnp44YaDWEjgsUduPeOq2X/1/ZvhRpSOwKI5+QpCtLKGpCydMXuQDcmiqFOVosTOoI+g7vXwZrmpz9bU9Lw==}
     engines: {node: 18 || 20 || >=22}
 
   global-agent@3.0.0:
@@ -4378,8 +4378,8 @@ packages:
     resolution: {integrity: sha512-z0yWI+4FDrrweS8Zmt4Ej5HdJmky15+L2e6Wgn3+iK5fWzb6T3fhNFq2+MeTRb064c6Wr4N/wv0DzQTjNzHNGQ==}
     engines: {node: '>=10'}
 
-  minimatch@11.0.10:
-    resolution: {integrity: sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw==}
+  minimatch@11.0.23:
+    resolution: {integrity: sha512-WHiydKyU5ZyO/Oyu3Cvgzx/P6Gxh8B7Gef9f+AprkOKVyFkCFuxPxvf1zCG1RUiQ1XkKINqazRCtpQSWgAm4Hw==}
     engines: {node: 20 || >=22}
 
   minimist@1.2.8:
@@ -6477,13 +6477,13 @@ snapshots:
   '@electron/asar@3.4.1(patch_hash=f8e19f073eba63bc25a6b761e1beb7904415a96cc5d7f4f140bfd9a449fc79f3)':
     dependencies:
       commander: 5.1.0
-      glob: 14.0.6
-      minimatch: 11.0.10
+      glob: 14.0.9
+      minimatch: 11.0.23
 
   '@electron/asar@4.3.0':
     dependencies:
-      glob: 14.0.6
-      minimatch: 11.0.10
+      glob: 14.0.9
+      minimatch: 11.0.23
 
   '@electron/fuses@1.8.0':
     dependencies:
@@ -6542,7 +6542,7 @@ snapshots:
       debug: 4.4.3
       dir-compare: 4.2.0(patch_hash=e7105815fed68ac9909670f4742dc1939a40e4acfa6927cb332f029ad492bd01)
       fs-extra: 11.4.1
-      minimatch: 11.0.10
+      minimatch: 11.0.23
       plist: 3.1.0
     transitivePeerDependencies:
       - supports-color
@@ -6681,7 +6681,7 @@ snapshots:
     dependencies:
       '@eslint/object-schema': 2.1.7
       debug: 4.4.3
-      minimatch: 11.0.10
+      minimatch: 11.0.23
     transitivePeerDependencies:
       - supports-color
     optional: true
@@ -6705,7 +6705,7 @@ snapshots:
       ignore: 5.3.2
       import-fresh: 3.3.1
       js-yaml: 4.3.3
-      minimatch: 11.0.10
+      minimatch: 11.0.23
       strip-json-comments: 3.1.1
     transitivePeerDependencies:
       - supports-color
@@ -6894,7 +6894,7 @@ snapshots:
 
   '@ioredis/commands@1.10.0': {}
 
-  '@isaacs/nonrecursive-glob-match@1.1.0': {}
+  '@isaacs/nonrecursive-glob-match@1.1.11': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
@@ -8377,7 +8377,7 @@ snapshots:
       async-sema: 3.1.1
       bindings: 1.5.0
       estree-walker: 2.0.2
-      glob: 14.0.6
+      glob: 14.0.9
       graceful-fs: 4.2.11
       node-gyp-build: 4.8.4
       picomatch: 4.0.7
@@ -8704,7 +8704,7 @@ snapshots:
       js-yaml: 4.3.3
       json5: 2.2.3
       lazy-val: 1.0.5
-      minimatch: 11.0.10
+      minimatch: 11.0.23
       pkijs: 3.4.1
       plist: 3.1.0
       proper-lockfile: 4.1.2
@@ -8864,7 +8864,7 @@ snapshots:
     dependencies:
       big-integer: 1.6.52
 
-  brace-expansion@5.0.12:
+  brace-expansion@5.1.6:
     dependencies:
       balanced-match: 4.0.4
 
@@ -9220,7 +9220,7 @@ snapshots:
 
   dir-compare@4.2.0(patch_hash=e7105815fed68ac9909670f4742dc1939a40e4acfa6927cb332f029ad492bd01):
     dependencies:
-      minimatch: 11.0.10
+      minimatch: 11.0.23
       p-limit: 3.1.0
 
   dmg-builder@26.15.3(electron-builder-squirrel-windows@26.15.3):
@@ -9496,7 +9496,7 @@ snapshots:
       is-glob: 4.0.3
       json-stable-stringify-without-jsonify: 1.0.1
       lodash.merge: 4.6.2
-      minimatch: 11.0.10
+      minimatch: 11.0.23
       natural-compare: 1.4.0
       optionator: 0.9.4
     optionalDependencies:
@@ -9793,9 +9793,9 @@ snapshots:
       is-glob: 4.0.3
     optional: true
 
-  glob@14.0.6:
+  glob@14.0.9:
     dependencies:
-      minimatch: 11.0.10
+      minimatch: 11.0.23
       minipass: 7.1.3
       path-scurry: 3.0.0
 
@@ -10386,10 +10386,10 @@ snapshots:
 
   mimic-response@3.1.0: {}
 
-  minimatch@11.0.10:
+  minimatch@11.0.23:
     dependencies:
-      '@isaacs/nonrecursive-glob-match': 1.1.0
-      brace-expansion: 5.0.12
+      '@isaacs/nonrecursive-glob-match': 1.1.11
+      brace-expansion: 5.1.6
 
   minimist@1.2.8: {}
 
@@ -11342,7 +11342,7 @@ snapshots:
 
   readdir-glob@3.0.0:
     dependencies:
-      minimatch: 11.0.10
+      minimatch: 11.0.23
 
   readdirp@5.1.1: {}
 
@@ -11405,11 +11405,11 @@ snapshots:
 
   rimraf@2.6.3(patch_hash=edec2274e8d72a90c2402db10d0470289fc43ce30e2c3936e8e70b7b40e14393):
     dependencies:
-      glob: 14.0.6
+      glob: 14.0.9
 
   rimraf@6.1.4:
     dependencies:
-      glob: 14.0.6
+      glob: 14.0.9
       package-json-from-dist: 1.0.1
 
   roarr@2.15.4:
