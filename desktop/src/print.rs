@@ -35,6 +35,8 @@ struct Request {
     dialog_parent: Option<DialogParent>,
     #[cfg(windows)]
     expected_sheets: Option<u32>,
+    #[cfg(windows)]
+    finishing: std::cell::Cell<Option<futures::channel::oneshot::Sender<()>>>,
     #[cfg(any(target_os = "linux", windows))]
     stop: crate::jobs::Stop,
 }
@@ -97,6 +99,8 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
         dialog_parent: None,
         #[cfg(windows)]
         expected_sheets: None,
+        #[cfg(windows)]
+        finishing: std::cell::Cell::new(None),
         #[cfg(any(target_os = "linux", windows))]
         stop: crate::jobs::Stop::default(),
     };
@@ -159,7 +163,10 @@ pub(crate) fn deliver_prepared(
     actual_size: bool,
     #[cfg(any(target_os = "linux", windows))] stop: crate::jobs::Stop,
     #[cfg(any(target_os = "linux", windows))] parent: DialogParent,
+    finishing: futures::channel::oneshot::Sender<()>,
 ) -> Result<serde_json::Value, Error> {
+    #[cfg(not(windows))]
+    let _ = finishing;
     let title = if layout {
         let name = title.file_stem().unwrap_or_default().to_string_lossy();
         PathBuf::from(format!("{name} ({sheets}).pdf"))
@@ -177,10 +184,25 @@ pub(crate) fn deliver_prepared(
         dialog_parent: Some(parent),
         #[cfg(windows)]
         expected_sheets: Some(sheets),
+        #[cfg(windows)]
+        finishing: std::cell::Cell::new(Some(finishing)),
         #[cfg(any(target_os = "linux", windows))]
         stop,
     };
     handoff(path, &request)
+}
+
+/// Checks for a late Cancel right before handing control to the driver's final
+/// close (`EndDoc`), then signals that Cancel can no longer stop the job.
+#[cfg(any(windows, test))]
+fn finish_print(
+    stop: &crate::jobs::Stop,
+    on_finishing: impl FnOnce(),
+    end_doc: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
+    raster::check(stop)?;
+    on_finishing();
+    end_doc()
 }
 
 /// Give the portal the X11 toplevel that initiated Print. An unparented dialog
@@ -932,7 +954,18 @@ mod platform {
             },
             |png, size, dpi| printer.page(png, size, dpi, request.actual_size),
         )
-        .and_then(|reduction| printer.finish().map(|()| reduction))
+        .and_then(|reduction| {
+            super::finish_print(
+                &request.stop,
+                || {
+                    if let Some(tx) = request.finishing.take() {
+                        let _ = tx.send(());
+                    }
+                },
+                || printer.finish(),
+            )
+            .map(|()| reduction)
+        })
         .inspect_err(|_| unsafe {
             AbortDoc(printer.0);
         })?;
@@ -1210,5 +1243,35 @@ mod tests {
         assert_eq!(fs::read(&source).unwrap(), b"original");
         assert_eq!(fs::read(&copy).unwrap(), b"other");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn finish_print_notifies_finishing_before_end_doc_unless_already_stopped() {
+        let stop = crate::jobs::Stop::default();
+        let mut events = Vec::new();
+        super::finish_print(
+            &stop,
+            || events.push("finishing"),
+            || {
+                events.push("end_doc");
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(events, ["finishing", "end_doc"]);
+
+        stop.stop();
+        let mut called = false;
+        let error = super::finish_print(
+            &stop,
+            || called = true,
+            || {
+                called = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "cancelled");
+        assert!(!called, "stopped print must abort instead of finishing");
     }
 }
