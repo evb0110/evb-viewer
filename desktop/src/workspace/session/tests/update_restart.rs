@@ -2783,6 +2783,7 @@ fn the_window_used_last_is_in_front_after_a_start(cx: &mut gpui::TestAppContext)
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
         cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<Session>().front.is_empty()));
         std::fs::remove_dir_all(&profile.root).unwrap();
     }
 }

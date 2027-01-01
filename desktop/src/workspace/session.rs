@@ -540,6 +540,7 @@ pub fn install(
     });
     cx.on_window_closed(|cx, closed| {
         let session = cx.global_mut::<Session>();
+        session.front.retain(|used| used.window_id() != closed);
         session
             .pending_scan_failures
             .retain(|failure| failure.shown_in != Some(closed));
