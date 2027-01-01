@@ -1,4 +1,4 @@
-//! Task Manager tab-like page (`Help > Task Manager` and More tools search).
+//! Task Manager tab-like page (`Window > Task Manager` and More tools search).
 //!
 //! Drawing the page asks for the next sample, once a second and off the UI thread. A closed page,
 //! a hidden tab or a window that draws no frames therefore samples nothing.
@@ -1730,7 +1730,7 @@ mod tests {
             "{copied}"
         );
 
-        // The Help menu includes Task Manager, at any depth.
+        // The application menu includes Task Manager.
         fn lists_task_manager(entries: &[ui::MenuEntry<super::super::Choice>]) -> bool {
             entries.iter().any(|entry| match entry {
                 ui::MenuEntry::Submenu { entries, .. } => lists_task_manager(entries),
@@ -1744,14 +1744,14 @@ mod tests {
                 _ => false,
             })
         }
-        let has_help_entry = cx.update(|window, cx| {
+        let has_menu_entry = cx.update(|window, cx| {
             viewer.read_with(cx, |v, cx| {
                 lists_task_manager(&v.app_menu_entries(window, cx))
             })
         });
         assert!(
-            has_help_entry,
-            "Task Manager must appear in Help / More tools"
+            has_menu_entry,
+            "Task Manager must appear in the application menu"
         );
 
         cx.update(|window, cx| {
