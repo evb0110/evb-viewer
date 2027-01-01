@@ -646,9 +646,6 @@ pub(super) struct Tab {
     pub history: History,
     pending_view: Option<ViewState>,
     pub(super) blank_insert: Option<(u64, u32)>,
-    /// What the reader's last Undo or Redo changed, until this view shows that generation of the bytes
-    /// and has gone there.
-    pub(super) changed_places: Option<(u64, Vec<crate::pilot_edit::Place>)>,
     pending_notes: Vec<NoteDraft>,
     /// The anchor the first layout of an opened document scrolls to.
     pub anchor: Option<Anchor>,
@@ -1271,7 +1268,6 @@ impl Viewer {
         if self.tab.shared.as_ref().map(|owner| owner.entity_id()) != Some(shared.entity_id()) {
             self.tab.blank_insert = None;
             self.controls.undo_notice = None;
-            self.tab.changed_places = None;
         }
         self.tab.shared = Some(shared);
     }
@@ -2465,7 +2461,6 @@ impl Viewer {
         self.tab.cold = None;
         self.tab.blank_insert = None;
         self.controls.undo_notice = None;
-        self.tab.changed_places = None;
         self.controls.mark_menu_stale();
         if !std::mem::take(&mut self.tab.attached) {
             return;
@@ -2649,7 +2644,7 @@ impl Viewer {
             return;
         };
         self.clear_quiet();
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         let before = self.scroll;
         let mut anchor = Anchor::page_start(target.sheet);
         if let (Some(point), Some(page)) = (target.point, self.displayed_box(target.sheet)) {
@@ -2787,7 +2782,7 @@ impl Viewer {
 
     pub(super) fn search_jump(&mut self, page: usize, cx: &mut Context<Self>) {
         self.clear_quiet();
-        self.wheel.fence();
+        self.wheel.fence(&mut self.scroll);
         if let Some(key) = self.history_key(cx) {
             let live = self.history_anchor();
             self.tab

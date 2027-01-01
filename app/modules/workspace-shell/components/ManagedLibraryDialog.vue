@@ -304,7 +304,8 @@ function fileActions(file: IManagedPdf): IAppMenuItem[][] {
 }
 
 .library-document:focus-visible {
-    outline: var(--app-drop-indicator-height) solid var(--app-primary);
+    outline: 2px solid var(--app-toolbar-focus-ring);
+    outline-offset: 2px;
 }
 
 .library-document-name,

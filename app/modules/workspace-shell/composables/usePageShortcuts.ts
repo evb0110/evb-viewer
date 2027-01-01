@@ -58,10 +58,32 @@ interface IPageShortcutsDeps {
 // A dialog owns the keys pressed in it; the document behind it does not act.
 // The sidebar a narrow window lays over the page still belongs to the document.
 export function isInDialog(target: EventTarget | null) {
+    if (typeof document !== 'undefined' && document.documentElement.hasAttribute('data-modal-open')) {
+        return true;
+    }
     return (
         typeof Element !== 'undefined' &&
         target instanceof Element &&
         target.closest('[role="dialog"]:not(.sidebar-wrapper), [role="alertdialog"]') !== null
+    );
+}
+
+/** Zen fullscreen yields Escape to any open modal or dialog before exiting fullscreen. */
+export function shouldExitZenModeOnEscape(
+    event: Pick<KeyboardEvent, 'key' | 'isComposing' | 'defaultPrevented' | 'target' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>,
+    state: {
+        isFullscreen: boolean;
+        hasOpenModal: boolean;
+    },
+) {
+    return (
+        state.isFullscreen &&
+        !state.hasOpenModal &&
+        !event.defaultPrevented &&
+        !event.isComposing &&
+        event.key === 'Escape' &&
+        hasNoShortcutModifiers(event) &&
+        !isInDialog(event.target)
     );
 }
 

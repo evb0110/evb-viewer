@@ -49,7 +49,7 @@ fn a_cut_through_the_starts_of_a_contents_column_moves_to_clean_paper() {
     column(&mut binary, 540, 900);
     let support = support(&binary, None);
     let cut = support
-        .certify(545.0, (545.0, 545.0), local_corridor(545.0), 545.0)
+        .certify(545.0, local_corridor(545.0), 545.0)
         .unwrap();
     assert_eq!(cut.certification, CutterCertification::Repaired);
     // Nearest certified column: the facing column's first glyph minus the
@@ -59,22 +59,16 @@ fn a_cut_through_the_starts_of_a_contents_column_moves_to_clean_paper() {
 }
 
 #[test]
-fn a_safe_cut_is_kept_and_an_unsafe_fold_strip_collapses() {
+fn a_safe_cut_is_kept() {
     let mut binary = BinaryImage::new(WIDTH, HEIGHT);
     column(&mut binary, 100, 440);
     column(&mut binary, 560, 900);
     let support = support(&binary, None);
     let kept = support
-        .certify(500.0, (480.0, 520.0), local_corridor(500.0), 500.0)
+        .certify(500.0, local_corridor(500.0), 500.0)
         .unwrap();
     assert_eq!(kept.certification, CutterCertification::Kept);
     assert_eq!(kept.x, 500.0);
-    // A fold strip reaching into the facing column's starts.
-    let collapsed = support
-        .certify(500.0, (480.0, 565.0), local_corridor(500.0), 500.0)
-        .unwrap();
-    assert_eq!(collapsed.certification, CutterCertification::FoldCollapsed);
-    assert_eq!(collapsed.x, 500.0);
 }
 
 #[test]
@@ -111,7 +105,7 @@ fn a_bordered_plate_and_its_caption_stay_whole_on_one_leaf() {
     }
     let support = support(&binary, None);
     let cut = support
-        .certify(536.0, (530.0, 540.0), local_corridor(536.0), 536.0)
+        .certify(536.0, local_corridor(536.0), 536.0)
         .unwrap();
     assert_eq!(cut.certification, CutterCertification::Repaired);
     assert!(cut.x <= 530.0 - 6.0 && cut.x >= 440.0 + 6.0);
@@ -143,13 +137,13 @@ fn an_owned_rail_does_not_block_the_cut_it_runs_under() {
     paint(&mut binary, 499, 0, 3, HEIGHT);
     let unowned = support(&binary, None);
     let repaired = unowned
-        .certify(500.0, (500.0, 500.0), local_corridor(500.0), 500.0)
+        .certify(500.0, local_corridor(500.0), 500.0)
         .unwrap();
     assert_eq!(repaired.certification, CutterCertification::Repaired);
     let mut owned = BinaryImage::new(WIDTH, HEIGHT);
     paint(&mut owned, 498, 0, 5, HEIGHT);
     let kept = support(&binary, Some(&owned))
-        .certify(500.0, (500.0, 500.0), local_corridor(500.0), 500.0)
+        .certify(500.0, local_corridor(500.0), 500.0)
         .unwrap();
     assert_eq!(kept.certification, CutterCertification::Kept);
 }
@@ -161,9 +155,7 @@ fn a_binding_band_does_not_make_a_detached_edge_speck_protected() {
     paint(&mut binary, 434, 300, 6, 11);
     paint(&mut binary, 453, 0, 128, HEIGHT);
     paint(&mut binary, 450, HEIGHT - 1, 1, 1);
-    let certify = |support: &ProtectedSupport| {
-        support.certify(500.0, (500.0, 500.0), local_corridor(500.0), 500.0)
-    };
+    let certify = |support: &ProtectedSupport| support.certify(500.0, local_corridor(500.0), 500.0);
 
     let measured = support(&binary, None);
     assert!(
@@ -183,34 +175,6 @@ fn a_binding_band_does_not_make_a_detached_edge_speck_protected() {
 }
 
 #[test]
-fn an_unowned_plate_border_in_the_measured_fold_blocks_the_cut() {
-    let mut source = GrayImage::new(WIDTH, HEIGHT, 245);
-    for y in 0..HEIGHT {
-        for x in 480..520 {
-            source.set(x, y, (150 + x.abs_diff(500) * 5).min(245) as u8);
-        }
-    }
-    let protect = |source: &GrayImage| {
-        let mut owned = BinaryImage::new(WIDTH, HEIGHT);
-        own_tonal_fold(&mut owned, source, (480, 520), 150.0);
-        let ink = scan_primitives::threshold::threshold_global(source, 180);
-        support(&ink, Some(&owned))
-    };
-    assert!(protect(&source).clean(480, 520), "a bare shadow is owned");
-    for y in 90..510 {
-        for x in 498..501 {
-            source.set(x, y, 30);
-        }
-    }
-    let support = protect(&source);
-    let cut = support
-        .certify(499.0, (480.0, 520.0), local_corridor(499.0), 499.0)
-        .unwrap();
-    assert_eq!(cut.certification, CutterCertification::Repaired);
-    assert!((cut.x - 499.0).abs() >= 7.0);
-}
-
-#[test]
 fn a_thin_printed_rule_near_the_raster_edge_still_blocks_the_cut() {
     let mut binary = BinaryImage::new(WIDTH, HEIGHT);
     paint(&mut binary, 400, 1, 200, 1);
@@ -224,7 +188,7 @@ fn content_filling_the_corridor_leaves_no_automatic_cut() {
     paint(&mut binary, 150, 100, 700, 400);
     let support = support(&binary, None);
     assert!(support
-        .certify(500.0, (500.0, 500.0), local_corridor(500.0), 500.0)
+        .certify(500.0, local_corridor(500.0), 500.0)
         .is_none());
 }
 
@@ -235,13 +199,13 @@ fn ties_prefer_clearance_then_the_expectation_then_the_smaller_column() {
     paint(&mut binary, 495, 300, 11, 11);
     let support = support(&binary, None);
     let cut = support
-        .certify(500.0, (500.0, 500.0), local_corridor(500.0), 500.0)
+        .certify(500.0, local_corridor(500.0), 500.0)
         .unwrap();
     // Columns 488 and 512 are equally near; equal clearance, equal distance
     // to the expectation, so the smaller column wins.
     assert_eq!(cut.x, 488.0);
     let leaning = support
-        .certify(500.0, (500.0, 500.0), local_corridor(500.0), 520.0)
+        .certify(500.0, local_corridor(500.0), 520.0)
         .unwrap();
     assert_eq!(leaning.x, 512.0);
 }

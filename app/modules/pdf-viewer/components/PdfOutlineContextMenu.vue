@@ -290,4 +290,9 @@ function removeBookmark(id: string) {
         0 0 0 1px var(--app-sidebar-bg),
         0 0 0 3px var(--app-text);
 }
+
+.bookmarks-color-swatch:focus-visible {
+    outline: 2px solid var(--app-toolbar-focus-ring);
+    outline-offset: 2px;
+}
 </style>

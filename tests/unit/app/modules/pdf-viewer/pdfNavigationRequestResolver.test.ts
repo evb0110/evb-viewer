@@ -1,9 +1,34 @@
 // @vitest-environment happy-dom
 
 import { describe, expect, it, vi } from 'vitest';
+import { findPdfSearchMatches } from '@pdf-core';
+import type { ISearchMatchOptions } from '@contracts/search';
 import { cast } from '@tests/helpers/cast';
 import { resolvePdfNavigationAnchor, resolveTextAnchorRect } from '@app/modules/pdf-viewer/runtime/viewport/pdfNavigationRequestResolver';
 import type { IDocumentNavigationRequest } from '@app/modules/document-viewer/public/navigation';
+
+vi.mock('@app/platform/browser-api/public', () => ({
+    matchBrowserSearchPageWindowInWorker: vi.fn(
+        async (text: string, query: string, options: ISearchMatchOptions, maxMatches: number, resultOffset: number) => {
+            const all = options.useRegex
+                ? [...text.matchAll(new RegExp(query, options.matchCase ? 'gu' : 'giu'))]
+                      .filter(([match]) => match.length > 0)
+                      .map((match) => ({
+                          startOffset: match.index,
+                          endOffset: match.index + match[0].length,
+                      }))
+                : findPdfSearchMatches(text, query, options);
+            const sliced = all.slice(resultOffset, resultOffset + maxMatches);
+            return {
+                matches: sliced.map((match, index) => ({
+                    ...match,
+                    pageMatchIndex: resultOffset + index,
+                })),
+                truncated: all.length > resultOffset + maxMatches,
+            };
+        },
+    ),
+}));
 
 function request(overrides: Partial<IDocumentNavigationRequest> = {}): IDocumentNavigationRequest {
     return {
@@ -100,13 +125,13 @@ describe('PDF navigation request resolver', () => {
         ).toEqual(anchor);
     });
 
-    it('resolves the requested duplicate occurrence from its canonical search range', () => {
+    it('resolves the requested duplicate occurrence from its canonical search range', async () => {
         const originalGetBoundingClientRect = Range.prototype.getBoundingClientRect;
         const container = needlePage('first needle ', 'second needle');
 
         try {
             expect(
-                resolveTextAnchorRect(container, {
+                await resolveTextAnchorRect(container, {
                     kind: 'text-anchor',
                     page: 2,
                     text: 'needle',
@@ -126,7 +151,7 @@ describe('PDF navigation request resolver', () => {
         }
     });
 
-    it('navigates to a folded word with its trailing accent drawn as its own span', () => {
+    it('navigates to a folded word with its trailing accent drawn as its own span', async () => {
         const { container, spans } = textPage(2, 10, 10, 100, 200, ['ἀγορα', '\u0301']);
         const accent = spans[1]!;
 
@@ -142,7 +167,7 @@ describe('PDF navigation request resolver', () => {
 
         try {
             expect(
-                resolveTextAnchorRect(container, {
+                await resolveTextAnchorRect(container, {
                     kind: 'text-anchor',
                     page: 2,
                     text: 'ἀγορά',
@@ -170,13 +195,13 @@ describe('PDF navigation request resolver', () => {
         }
     });
 
-    it('prefers the page-local occurrence over a drifted identical canonical range', () => {
+    it('prefers the page-local occurrence over a drifted identical canonical range', async () => {
         const originalGetBoundingClientRect = Range.prototype.getBoundingClientRect;
         const container = needlePage('first needle ', 'second needle');
 
         try {
             expect(
-                resolveTextAnchorRect(container, {
+                await resolveTextAnchorRect(container, {
                     kind: 'text-anchor',
                     page: 2,
                     text: 'needle',
@@ -205,13 +230,13 @@ describe('PDF navigation request resolver', () => {
         }
     });
 
-    it('uses the page-local occurrence when native offsets do not fit the text layer', () => {
+    it('uses the page-local occurrence when native offsets do not fit the text layer', async () => {
         const originalGetBoundingClientRect = Range.prototype.getBoundingClientRect;
         const container = needlePage('needle first', 'needle second', 'needle third');
 
         try {
             expect(
-                resolveTextAnchorRect(container, {
+                await resolveTextAnchorRect(container, {
                     kind: 'text-anchor',
                     page: 2,
                     text: 'needle',
@@ -238,7 +263,7 @@ describe('PDF navigation request resolver', () => {
         }
     });
 
-    it('resolves a hyphenated cross-line match using per-span rects without sweeping across br elements', () => {
+    it('resolves a hyphenated cross-line match using per-span rects without sweeping across br elements', async () => {
         const { container, line1, line2 } = hyphenatedPage('ускорением');
         Object.defineProperty(container, 'clientWidth', {
             value: 600,
@@ -331,7 +356,7 @@ describe('PDF navigation request resolver', () => {
 
             // At normal zoom where both halves fit horizontally, frame the union
             // of line 1 and line 2 without pulling top to 0.
-            expect(resolveTextAnchorRect(container, target)).toEqual({
+            expect(await resolveTextAnchorRect(container, target)).toEqual({
                 left: 0.04,
                 top: 0.65,
                 width: 0.92,
@@ -344,7 +369,7 @@ describe('PDF navigation request resolver', () => {
                 value: 200,
                 configurable: true,
             });
-            expect(resolveTextAnchorRect(container, target)).toEqual({
+            expect(await resolveTextAnchorRect(container, target)).toEqual({
                 left: 0.84,
                 top: 0.65,
                 width: 0.12,
@@ -355,104 +380,62 @@ describe('PDF navigation request resolver', () => {
         }
     });
 
-    it('resolves a regex match across a hyphenated line break even when canonical offsets drifted', () => {
-        const { container, line1, line2, line3 } = hyphenatedPage('абсолютное ускорение');
-
-        const originalGetClientRects = Range.prototype.getClientRects;
-        Range.prototype.getClientRects = vi.fn(function (this: Range) {
-            if (this.startContainer === line1.firstChild) {
-                return cast<DOMRectList>([
-                    {
-                        left: 420,
-                        top: 650,
-                        right: 480,
-                        bottom: 670,
-                        width: 60,
-                        height: 20,
-                    },
-                ]);
-            }
-            if (this.startContainer === line2.firstChild) {
-                return cast<DOMRectList>([
-                    {
-                        left: 20,
-                        top: 680,
-                        right: 35,
-                        bottom: 700,
-                        width: 15,
-                        height: 20,
-                    },
-                ]);
-            }
-            if (this.startContainer === line3.firstChild) {
-                return cast<DOMRectList>([
-                    {
-                        left: 100,
-                        top: 740,
-                        right: 160,
-                        bottom: 760,
-                        width: 60,
-                        height: 20,
-                    },
-                ]);
-            }
-            return cast<DOMRectList>([]);
-        });
+    it('resolves a drifted regex match through the worker match owner using pageMatchIndex even without prefix/suffix', async () => {
+        const originalGetBoundingClientRect = Range.prototype.getBoundingClientRect;
+        const container = needlePage('item 42 first', 'item 42 second', 'item 42 third');
 
         try {
-            // Two occurrences of "корен" on the page, disambiguated by prefix/suffix.
+            // Reconciles the requested occurrence through the worker match owner even
+            // without prefix/suffix context because pageMatchIndex identifies it.
             expect(
-                resolveTextAnchorRect(container, {
+                await resolveTextAnchorRect(container, {
                     kind: 'text-anchor',
-                    page: 80,
-                    text: 'корен',
-                    prefix: 'относительным ус',
-                    suffix: 'иями, а слагаемое',
-                    pageMatchIndex: 0,
-                    searchQuery: 'корен',
+                    page: 2,
+                    text: 'item 42',
+                    pageMatchIndex: 1,
+                    searchQuery: 'item\\s+\\d+',
                     searchOptions: {
                         matchCase: false,
                         wholeWord: false,
                         useRegex: true,
                     },
                     searchRange: {
-                        startOffset: 0,
-                        endOffset: 5,
+                        startOffset: 500,
+                        endOffset: 507,
                     },
                 }),
             ).toEqual({
-                left: 0.04,
-                top: 0.65,
-                width: 0.92,
+                left: 0.4,
+                top: 0.5,
+                width: 0.2,
                 height: 0.05,
             });
 
-            // Without disambiguating context on duplicate regex matches, keep
-            // page-level navigation instead of jumping to an arbitrary match.
+            // Without pageMatchIndex on a multi-hit page, keep page-level navigation
+            // instead of jumping to an arbitrary duplicate.
             expect(
-                resolveTextAnchorRect(container, {
+                await resolveTextAnchorRect(container, {
                     kind: 'text-anchor',
-                    page: 80,
-                    text: 'корен',
-                    pageMatchIndex: 0,
-                    searchQuery: 'корен',
+                    page: 2,
+                    text: 'item 42',
+                    searchQuery: 'item\\s+\\d+',
                     searchOptions: {
                         matchCase: false,
                         wholeWord: false,
                         useRegex: true,
                     },
                     searchRange: {
-                        startOffset: 0,
-                        endOffset: 5,
+                        startOffset: 500,
+                        endOffset: 507,
                     },
                 }),
             ).toBeNull();
         } finally {
-            Range.prototype.getClientRects = originalGetClientRects;
+            Range.prototype.getBoundingClientRect = originalGetBoundingClientRect;
         }
     });
 
-    it('disambiguates overlapping literal candidates for drifted regex targets using context', () => {
+    it('resolves anchored regex targets directly through the worker without requiring literal context', async () => {
         const { container } = textPage(4, 0, 0, 500, 1000, ['banana']);
 
         const originalGetClientRects = Range.prototype.getClientRects;
@@ -471,11 +454,10 @@ describe('PDF navigation request resolver', () => {
 
         try {
             expect(
-                resolveTextAnchorRect(container, {
+                await resolveTextAnchorRect(container, {
                     kind: 'text-anchor',
                     page: 4,
                     text: 'ana',
-                    prefix: 'ban',
                     searchQuery: 'ana$',
                     searchOptions: {
                         matchCase: false,
@@ -493,30 +475,12 @@ describe('PDF navigation request resolver', () => {
                 width: 0.12,
                 height: 0.02,
             });
-
-            expect(
-                resolveTextAnchorRect(container, {
-                    kind: 'text-anchor',
-                    page: 4,
-                    text: 'ana',
-                    searchQuery: 'ana$',
-                    searchOptions: {
-                        matchCase: false,
-                        wholeWord: false,
-                        useRegex: true,
-                    },
-                    searchRange: {
-                        startOffset: 0,
-                        endOffset: 3,
-                    },
-                }),
-            ).toBeNull();
         } finally {
             Range.prototype.getClientRects = originalGetClientRects;
         }
     });
 
-    it('keeps page-level navigation instead of selecting a later hit when the text layer match count disagrees', () => {
+    it('keeps page-level navigation instead of selecting a later hit when the text layer match count disagrees', async () => {
         const { container, textLayer } = textPage(1, 0, 0, 300, 800, ['i', 'n', 'in second', 'in last', 'ski', 'ng', '\u05d0']);
 
         const selectedTexts: string[] = [];
@@ -542,7 +506,7 @@ describe('PDF navigation request resolver', () => {
             // Search indexed 3 occurrences ("in", "in second", "in last"), while the
             // text layer separates "i"/"n" (2 hits with inferred spaces) and joins
             // "ski"/"ng" into "sking" (4 hits without inferred spaces).
-            const rect = resolveTextAnchorRect(container, {
+            const rect = await resolveTextAnchorRect(container, {
                 kind: 'text-anchor',
                 page: 1,
                 text: 'in',
@@ -577,7 +541,7 @@ describe('PDF navigation request resolver', () => {
             twoHitTextLayer.append(...twoHitSpans);
             textLayer.replaceWith(twoHitTextLayer);
             selectedTexts.length = 0;
-            const firstHitRect = resolveTextAnchorRect(container, {
+            const firstHitRect = await resolveTextAnchorRect(container, {
                 kind: 'text-anchor',
                 page: 1,
                 text: 'in',

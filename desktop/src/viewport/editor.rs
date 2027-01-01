@@ -16,6 +16,8 @@ fn take_choice_gate() -> Option<futures::channel::oneshot::Receiver<()>> {
 
 #[cfg(test)]
 mod save_tests;
+#[cfg(test)]
+mod step_tests;
 use super::{Document, Error, PageBox, PilotEdit, Viewer};
 use crate::{
     field::Field,
@@ -487,8 +489,14 @@ impl Editor {
         self.feedback_notice(NoticeText::Key(key), Some(detail), false);
     }
     /// A page operation that failed: the document is as it was before it.
-    pub(super) fn feedback_unchanged(&mut self, key: &'static str, detail: Option<String>) {
-        self.feedback_notice(NoticeText::Unchanged(key), detail, false);
+    /// `file` is the one among several that could not be read.
+    pub(super) fn feedback_unchanged(
+        &mut self,
+        key: &'static str,
+        detail: Option<String>,
+        file: Option<String>,
+    ) {
+        self.feedback_notice(NoticeText::Unchanged(key, file), detail, false);
     }
     pub(super) fn feedback_error(&mut self, fallback: &'static str, error: &Error) {
         self.feedback_refused(NoticeText::from_error(error, fallback), error);
@@ -964,7 +972,7 @@ impl Viewer {
         self.step_history(redo, None, cx);
     }
 
-    /// One Undo or Redo. Only a reader step takes the view to what changed.
+    /// One Undo or Redo. The view stays where it is.
     pub(super) fn step_history(
         &mut self,
         redo: bool,
@@ -993,7 +1001,6 @@ impl Viewer {
             (shared.has_open_note(), shared.has_open_picture())
         });
         use crate::pilot_edit::Step;
-        let places = edits.next_places(direction);
         match edits.begin_step(direction, note_open || picture_open) {
             Ok(Step::Done(true)) => {
                 if !self.commit_edits(edits, cx) {
@@ -1008,10 +1015,6 @@ impl Viewer {
                     self.drop_missing(&edits);
                 }
                 self.stepped(redo, cx);
-                if !by_agent {
-                    self.tab.changed_places = Some((self.shown_generation(), places));
-                    self.show_changed_places(cx);
-                }
             }
             Ok(Step::Done(false)) => self.editor.feedback_key(""),
             Ok(Step::File(ticket)) => self.run_step(*ticket, redo, by_agent, cx),
@@ -1048,13 +1051,7 @@ impl Viewer {
                 }
                 match result {
                     Ok(()) => {
-                        let generation = shared.read(cx).generation;
                         if let Some(edits) = shared.read(cx).edits.clone() {
-                            if !by_agent {
-                                // This view reads the new bytes first.
-                                viewer.tab.changed_places =
-                                    Some((generation, edits.stepped_places()));
-                            }
                             viewer.rested = false;
                             if !viewer.note_waits_for_pages(cx) {
                                 viewer.drop_missing(&edits);

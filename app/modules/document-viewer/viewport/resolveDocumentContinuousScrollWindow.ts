@@ -4,6 +4,7 @@ import {
     EMPTY_DOCUMENT_VIEWER_PAGE_RANGE,
 } from '@app/modules/document-viewer/virtualization/pageVirtualization';
 import type { IDocumentZoomPageLayout } from '@app/modules/document-viewer/zoomAnchor';
+import { atDocumentEnd, pageVisibilityScore } from '@app/modules/document-viewer/layout/pdfViewportGeometry';
 import { normalizeDocumentPageNumber } from '@app/modules/document-viewer/documentPageRange';
 
 interface IDocumentContinuousScrollWindow {
@@ -45,6 +46,7 @@ interface IResolveVisibleIndicatorPageOptions {
     totalPages: number;
     viewportHeight: number;
     viewportWidth: number;
+    contentHeight?: number;
 }
 
 interface IContinuousScrollBoundsState {
@@ -149,12 +151,9 @@ function getGeometryPageTop(geometry: IDocumentContinuousScrollGeometry, pageGap
 }
 
 /**
- * The page the indicator names: the current page while it stays fully
- * visible, otherwise the qualifying page with the greatest visible-area fraction.
- * A page qualifies when at least a quarter of the smaller of its height and the
- * viewport height intersects the viewport, so a page whose centre is nearer
- * but which lies wholly offscreen is never named. Ties keep the lower page.
- * If no intersecting page qualifies, name the most visible intersecting page.
+ * The page the indicator names, using the same `pageVisibilityScore` and
+ * `atDocumentEnd` rules as PDF scrolling so mixed-size pages switch
+ * consistently across viewers. Ties keep the lower page.
  */
 export function resolveDocumentVisiblePageForIndicator(options: IResolveVisibleIndicatorPageOptions) {
     const pageCount = Math.min(options.totalPages, options.pageLayouts.length);
@@ -165,19 +164,7 @@ export function resolveDocumentVisiblePageForIndicator(options: IResolveVisibleI
     const viewportBottom = viewportTop + options.viewportHeight;
     const viewportLeft = Math.max(0, options.scrollLeft);
     const viewportRight = viewportLeft + options.viewportWidth;
-    const currentPage = normalizeDocumentPageNumber(options.currentPage, pageCount);
-    const current = options.pageLayouts[currentPage - 1]!;
-    const currentLeft = current.left ?? 0;
-    if (
-        current.height > 0 &&
-        current.width > 0 &&
-        current.top >= viewportTop &&
-        current.top + current.height <= viewportBottom &&
-        currentLeft >= viewportLeft &&
-        currentLeft + current.width <= viewportRight
-    ) {
-        return currentPage;
-    }
+    const viewportArea = options.viewportWidth * options.viewportHeight;
 
     // Rows are ordered by top, but facing pages can have different bottoms.
     // Start with the row at the viewport top, including both facing pages.
@@ -197,9 +184,7 @@ export function resolveDocumentVisiblePageForIndicator(options: IResolveVisibleI
     }
 
     let visiblePage: number | null = null;
-    let greatestFraction = 0;
-    let fallbackPage: number | null = null;
-    let fallbackFraction = 0;
+    let bestScore = -1;
     for (let index = first; index < pageCount; index += 1) {
         const { top, height, width, left = 0 } = options.pageLayouts[index]!;
         if (top >= viewportBottom) {
@@ -210,17 +195,22 @@ export function resolveDocumentVisiblePageForIndicator(options: IResolveVisibleI
         }
         const visibleHeight = measureIntersectionHeight(top, top + height, viewportTop, viewportBottom);
         const visibleWidth = measureIntersectionHeight(left, left + width, viewportLeft, viewportRight);
-        const fraction = (visibleHeight * visibleWidth) / (height * width);
-        if (fraction > fallbackFraction) {
-            fallbackPage = index + 1;
-            fallbackFraction = fraction;
+        const visibleArea = visibleHeight * visibleWidth;
+        if (visibleArea <= 0) {
+            continue;
         }
-        if (visibleHeight >= Math.min(height, options.viewportHeight) / 4 && fraction > greatestFraction) {
+        const score = pageVisibilityScore(visibleArea, height * width, viewportArea);
+        if (score > bestScore) {
             visiblePage = index + 1;
-            greatestFraction = fraction;
+            bestScore = score;
         }
     }
-    return visiblePage ?? fallbackPage;
+    if (visiblePage === null) {
+        return null;
+    }
+    const lastLayout = options.pageLayouts[pageCount - 1]!;
+    const contentHeight = options.contentHeight ?? lastLayout.top + lastLayout.height;
+    return atDocumentEnd(viewportTop, options.viewportHeight, contentHeight) ? pageCount : visiblePage;
 }
 
 function normalizeGapPx(value: number) {
