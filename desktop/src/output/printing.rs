@@ -1267,50 +1267,64 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let write_fixture = |name: &str, bad_annot_page: Option<u32>| {
-            let mut bytes = b"%PDF-1.7\n".to_vec();
-            let mut offsets = vec![0usize];
-            let mut push_obj = |body: String| {
+            fn push_obj(bytes: &mut Vec<u8>, offsets: &mut Vec<usize>, body: String) -> usize {
                 offsets.push(bytes.len());
                 let id = offsets.len() - 1;
                 bytes.extend_from_slice(format!("{id} 0 obj\n{body}\nendobj\n").as_bytes());
                 id
-            };
-            push_obj("<< /Type /Catalog /Pages 2 0 R >>".into());
+            }
+            let mut bytes = b"%PDF-1.7\n".to_vec();
+            let mut offsets = vec![0usize];
+            push_obj(
+                &mut bytes,
+                &mut offsets,
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            );
             let mut page_ids = Vec::new();
             let pages_slot = offsets.len();
             offsets.push(0);
             for index in 0..5u32 {
                 let width = 200 + index * 20;
-                let content_id = push_obj({
+                let content_id = push_obj(&mut bytes, &mut offsets, {
                     let stream = format!("{} 40 40 80 re f", 20 + index * 25);
                     format!(
                         "<< /Length {} >>\nstream\n{stream}\nendstream",
                         stream.len()
                     )
                 });
-                let ap_id = push_obj({
+                let ap_id = push_obj(&mut bytes, &mut offsets, {
                     let stream = "1 0 0 rg 0 0 60 18 re f";
                     format!(
                         "<< /Type /XObject /Subtype /Form /BBox [0 0 60 18] /Length {} >>\nstream\n{stream}\nendstream",
                         stream.len()
                     )
                 });
-                let mut annots = vec![push_obj(format!(
-                    "<< /Type /Annot /Subtype /FreeText /Rect [10 {} 70 {}] /F 4 /AP << /N {ap_id} 0 R >> >>",
-                    180 + index * 15,
-                    198 + index * 15,
-                ))];
+                let mut annots = vec![push_obj(
+                    &mut bytes,
+                    &mut offsets,
+                    format!(
+                        "<< /Type /Annot /Subtype /FreeText /Rect [10 {} 70 {}] /F 4 /AP << /N {ap_id} 0 R >> >>",
+                        180 + index * 15,
+                        198 + index * 15,
+                    ),
+                )];
                 if bad_annot_page == Some(index + 1) {
                     annots.push(push_obj(
+                        &mut bytes,
+                        &mut offsets,
                         "<< /Type /Annot /Subtype /Stamp /Rect [10 10 40 40] /F 4 >>".into(),
                     ));
                 }
                 let annot_refs: Vec<String> =
                     annots.into_iter().map(|id| format!("{id} 0 R")).collect();
-                let page_id = push_obj(format!(
-                    "<< /Type /Page /Parent {pages_slot} 0 R /MediaBox [0 0 {width} 300] /Contents {content_id} 0 R /Annots [{}] >>",
-                    annot_refs.join(" ")
-                ));
+                let page_id = push_obj(
+                    &mut bytes,
+                    &mut offsets,
+                    format!(
+                        "<< /Type /Page /Parent {pages_slot} 0 R /MediaBox [0 0 {width} 300] /Contents {content_id} 0 R /Annots [{}] >>",
+                        annot_refs.join(" ")
+                    ),
+                );
                 page_ids.push(page_id);
             }
             let kids: Vec<String> = page_ids.iter().map(|id| format!("{id} 0 R")).collect();
@@ -1522,42 +1536,6 @@ mod tests {
         }
 
         // Omitted annotation on page 4: Print keeps remapped warning, Layout Export fails identically.
-        let mut bad_source = super::super::tests::local_source(&root, bad_path);
-        bad_source.total = 5;
-        let bad_export = Export {
-            format: Format::Pdf,
-            pages: vec![1, 2, 3, 4, 5],
-            conversion: Conversion::Original,
-            bookmarks: false,
-        };
-        let (bad_source, bad_snapshot) = bad_source.layout_input(&stop).unwrap();
-        let (single_print, _) = bad_export
-            .compose_pdf(
-                &bad_source,
-                bad_snapshot.clone(),
-                Default::default(),
-                ViewMode::Facing,
-                json!("facing auto"),
-                u64::MAX,
-                &stop,
-                &mut |_, _| {},
-            )
-            .unwrap();
-        let (grouped_print, _) = bad_export
-            .compose_pdf(
-                &bad_source,
-                bad_snapshot.clone(),
-                Default::default(),
-                ViewMode::Facing,
-                json!("facing auto"),
-                1,
-                &stop,
-                &mut |_, _| {},
-            )
-            .unwrap();
-        assert_eq!(single_print.omitted, 1);
-        assert_eq!(single_print.warnings[0].page, 4);
-        assert_identical(&single_print, &grouped_print, 3);
         let export_layout = PdfLayout {
             print: Print {
                 layout: ViewMode::Facing,
@@ -1566,32 +1544,70 @@ mod tests {
             marks: true,
             ..Default::default()
         };
-        let single_err = bad_export
-            .compose_layout_with_budget(
-                bad_snapshot.clone(),
-                export_layout,
-                &bad_source,
-                u64::MAX,
-                &stop,
-                &mut |_, _| {},
-            )
-            .err()
-            .expect("single-pass layout export should fail on omitted annotation");
-        let grouped_err = bad_export
-            .compose_layout_with_budget(
-                bad_snapshot,
-                export_layout,
-                &bad_source,
-                1,
-                &stop,
-                &mut |_, _| {},
-            )
-            .err()
-            .expect("grouped layout export should fail on omitted annotation");
-        assert_eq!(single_err.code, "omitted");
-        assert_eq!(single_err.message, "4");
-        assert_eq!(grouped_err.code, single_err.code);
-        assert_eq!(grouped_err.message, single_err.message);
+        for (pages, expected_sheets) in [(vec![1, 2, 3, 4, 5], 3u32), (vec![1, 3, 4, 5], 2u32)] {
+            let mut bad_source = super::super::tests::local_source(&root, bad_path.clone());
+            bad_source.total = 5;
+            let bad_export = Export {
+                format: Format::Pdf,
+                pages,
+                conversion: Conversion::Original,
+                bookmarks: false,
+            };
+            let (bad_source, bad_snapshot) = bad_source.layout_input(&stop).unwrap();
+            let (single_print, _) = bad_export
+                .compose_pdf(
+                    &bad_source,
+                    bad_snapshot.clone(),
+                    Default::default(),
+                    ViewMode::Facing,
+                    json!("facing auto"),
+                    u64::MAX,
+                    &stop,
+                    &mut |_, _| {},
+                )
+                .unwrap();
+            let (grouped_print, _) = bad_export
+                .compose_pdf(
+                    &bad_source,
+                    bad_snapshot.clone(),
+                    Default::default(),
+                    ViewMode::Facing,
+                    json!("facing auto"),
+                    1,
+                    &stop,
+                    &mut |_, _| {},
+                )
+                .unwrap();
+            assert_eq!(single_print.omitted, 1);
+            assert_eq!(single_print.warnings[0].page, 4);
+            assert_identical(&single_print, &grouped_print, expected_sheets);
+            let single_err = bad_export
+                .compose_layout_with_budget(
+                    bad_snapshot.clone(),
+                    export_layout,
+                    &bad_source,
+                    u64::MAX,
+                    &stop,
+                    &mut |_, _| {},
+                )
+                .err()
+                .expect("single-pass layout export should fail on omitted annotation");
+            let grouped_err = bad_export
+                .compose_layout_with_budget(
+                    bad_snapshot,
+                    export_layout,
+                    &bad_source,
+                    1,
+                    &stop,
+                    &mut |_, _| {},
+                )
+                .err()
+                .expect("grouped layout export should fail on omitted annotation");
+            assert_eq!(single_err.code, "omitted");
+            assert_eq!(single_err.message, "4");
+            assert_eq!(grouped_err.code, single_err.code);
+            assert_eq!(grouped_err.message, single_err.message);
+        }
         crate::jobs::cleanup_done();
     }
 }
