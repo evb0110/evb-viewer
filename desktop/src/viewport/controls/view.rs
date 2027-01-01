@@ -1905,7 +1905,7 @@ impl Viewer {
                     } else {
                         super::FocusReturn::None
                     };
-                    viewer.commit_zoom_popover(return_focus, window, cx);
+                    viewer.commit_zoom_popover(return_focus, false, window, cx);
                 }),
             )
             .child(body);
@@ -5896,11 +5896,21 @@ mod tests {
         let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("zoom-popover-custom", cx);
         cx.run_until_parked();
 
+        use crate::viewport::Zoom;
+        view.update(cx, |v, _| v.zoom_to(Zoom::FitWidth, v.centre()));
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| viewer.toggle_zoom_popover(window, cx));
         });
         cx.run_until_parked();
-
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.controls.zoom_popover_field().is_none());
+            assert!(matches!(v.zoom, Zoom::FitWidth), "{:?}", v.zoom);
+        });
+        cx.update(|window, cx| view.update(cx, |v, cx| v.open_zoom_popover(window, cx)));
+        cx.run_until_parked();
         // Opens with current zoom % selected.
         let field = cx.update(|window, cx| {
             let viewer = view.read(cx);
