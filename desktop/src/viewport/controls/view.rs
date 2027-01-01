@@ -7827,6 +7827,95 @@ mod tests {
     }
 
     #[gpui::test]
+    fn modal_dialog_covers_sidebar_centers_in_window_and_closes_on_sidebar_click(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            shell::commands::Action,
+            viewport::tab::{Panel as SidebarPanel, tests::editable_tab},
+        };
+
+        let (dir, view, cx) = editable_tab("modal-sidebar-window", cx);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.resize(gpui::size(px(1440.), px(900.)));
+            view.update(cx, |viewer, cx| {
+                viewer.status = crate::viewport::Status::Open;
+                viewer.show_sidebar_panel(SidebarPanel::Annotations, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let sidebar_scroll = cx
+            .debug_bounds("sidebar-scroll")
+            .expect("sidebar must be visible");
+        assert!(sidebar_scroll.size.width > px(150.));
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::ExportImages, Origin::Toolbar, target, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let backdrop = cx
+            .debug_bounds("dialog-backdrop")
+            .expect("modal backdrop must be painted");
+        let surface = cx
+            .debug_bounds("dialog-surface")
+            .expect("modal surface must be painted");
+        let toolbar = cx.read(|cx| {
+            view.read(cx)
+                .buttons
+                .iter()
+                .find(|(id, _)| *id == "toolbar-scan-ocr")
+                .unwrap()
+                .1
+        });
+
+        assert_eq!(
+            backdrop.left(),
+            px(0.),
+            "backdrop must cover the sidebar on the left"
+        );
+        assert_eq!(
+            backdrop.right(),
+            px(1440.),
+            "backdrop must reach the window's right edge"
+        );
+        assert!(
+            backdrop.top() >= toolbar.bottom(),
+            "backdrop must start under the toolbar: backdrop={backdrop:?}, toolbar={toolbar:?}"
+        );
+        assert!(
+            backdrop.bottom() < px(900.),
+            "backdrop must leave the status bar uncovered: backdrop={backdrop:?}"
+        );
+        assert!(
+            (surface.center().x - px(720.)).abs() <= px(1.),
+            "dialog must be centered in the window, not only the page area: surface={surface:?}"
+        );
+
+        // Clicking inside the sidebar closes the dialog.
+        cx.simulate_click(sidebar_scroll.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            cx.read(|cx| view.read(cx).controls.dialog_kind()),
+            None,
+            "clicking inside the sidebar must dismiss the modal dialog"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn task_triggers_switch_between_icons_and_labels_and_keep_keyboard_focus(
         cx: &mut gpui::TestAppContext,
     ) {

@@ -7099,6 +7099,16 @@ impl Render for WorkspaceWindow {
             }
         });
         let overlays = self.caption_overlays(theme, window, cx);
+        let workspace_body = ui::dialog::modal_host(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(div().flex_1().min_w_0().size_full().child(panes))
+                .children(assistant),
+            window,
+            cx,
+        );
         let root = div()
             .id("workspace")
             .relative()
@@ -7378,14 +7388,7 @@ impl Render for WorkspaceWindow {
         .child(scroll_keeper())
         .children(top_strip)
         .child(shared_toolbar)
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(div().flex_1().min_w_0().size_full().child(panes))
-                .children(assistant),
-        )
+        .child(workspace_body)
         .children(shared_status_bar)
         .children(overlays)
         .children(ui::menu_layer(&self.split_menu, window, cx))

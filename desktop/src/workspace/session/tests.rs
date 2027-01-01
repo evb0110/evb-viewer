@@ -20399,3 +20399,142 @@ fn edited_picture_close_prompt_save_opens_save_dialog_and_keeps_tab_on_cancel(
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn modal_dialog_in_split_covers_sidebar_and_both_halves_and_closes_on_outside_click(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("modal-dialog-split-window");
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (handle, _) = three_tabs(&root, cx);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(820.)));
+    view.run_until_parked();
+
+    let (first_pane, first_viewer) = handle
+        .update(&mut view, |w, _, _| {
+            let tabs = w.agent_tabs().1;
+            let tab = tabs.last().unwrap();
+            (tab.1.clone(), tab.3.clone())
+        })
+        .unwrap();
+
+    view.update(|window, cx| {
+        window.activate_window();
+        let focus = first_viewer.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        window.dispatch_action(Box::new(crate::shell::commands::ToggleSidebar), cx);
+    });
+    settle_and_draw(&mut view);
+
+    // Split right so the window has sidebar + left half + right half.
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.open_split_menu(&first_pane, window, cx);
+            w.choose_split_for_test(super::super::layout::Direction::Right, window, cx);
+        })
+        .unwrap();
+    settle_and_draw(&mut view);
+
+    let right_viewer = handle
+        .update(&mut view, |w, _, _| {
+            w.agent_tabs()
+                .1
+                .into_iter()
+                .find(|(_, pane, ..)| pane.as_str() != first_pane.as_str())
+                .map(|(_, _, _, viewer)| viewer.clone())
+                .unwrap()
+        })
+        .unwrap();
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, _| w.active_viewer().cloned())
+            .unwrap(),
+        Some(right_viewer.clone())
+    );
+
+    let sidebar_bounds = view
+        .debug_bounds("sidebar-scroll")
+        .expect("sidebar must be visible in split");
+    let left_content = view
+        .debug_bounds(format!("content-{first_pane}").leak())
+        .expect("left split pane must be visible");
+
+    // Open Print dialog from the active right half.
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::Print), cx);
+    });
+    settle_and_draw(&mut view);
+    assert!(
+        view.read(|cx| right_viewer.read(cx).modal_open(cx)),
+        "Print must open a modal dialog in the right split half"
+    );
+
+    let top_strip = view
+        .debug_bounds("workspace-top-strip")
+        .expect("top strip must be visible");
+    let backdrop = view
+        .debug_bounds("dialog-backdrop")
+        .expect("modal backdrop must be painted");
+    let surface = view
+        .debug_bounds("dialog-surface")
+        .expect("modal surface must be painted");
+
+    assert_eq!(
+        backdrop.left(),
+        gpui::px(0.),
+        "backdrop must cover the sidebar"
+    );
+    assert_eq!(
+        backdrop.right(),
+        gpui::px(1440.),
+        "backdrop must cover both split halves"
+    );
+    assert!(
+        backdrop.top() > top_strip.bottom(),
+        "backdrop must sit below the tab bar and toolbar: backdrop={backdrop:?}, top_strip={top_strip:?}"
+    );
+    assert!(
+        backdrop.bottom() < gpui::px(820.),
+        "backdrop must leave the status bar uncovered: backdrop={backdrop:?}"
+    );
+    assert!(
+        (surface.center().x - gpui::px(720.)).abs() <= gpui::px(1.),
+        "dialog in a split must center in the whole window: surface={surface:?}"
+    );
+
+    // Click in the inactive left half (outside the dialog): closes the dialog and stays in the right pane.
+    let left_outside = gpui::point(
+        left_content.left() + gpui::px(24.),
+        left_content.top() + gpui::px(24.),
+    );
+    assert!(!surface.contains(&left_outside));
+    view.simulate_click(left_outside, gpui::Modifiers::none());
+    settle_and_draw(&mut view);
+    assert!(
+        !view.read(|cx| right_viewer.read(cx).modal_open(cx)),
+        "clicking in the other split half must dismiss the modal dialog"
+    );
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, _| w.active_viewer().cloned())
+            .unwrap(),
+        Some(right_viewer.clone()),
+        "dismissing by clicking the other split half must not switch panes"
+    );
+
+    // Re-open Print and click inside the sidebar: closes the dialog.
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::Print), cx);
+    });
+    settle_and_draw(&mut view);
+    assert!(view.read(|cx| right_viewer.read(cx).modal_open(cx)));
+    view.simulate_click(sidebar_bounds.center(), gpui::Modifiers::none());
+    settle_and_draw(&mut view);
+    assert!(
+        !view.read(|cx| right_viewer.read(cx).modal_open(cx)),
+        "clicking in the sidebar must dismiss the modal dialog in a split"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
