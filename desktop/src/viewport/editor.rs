@@ -3038,6 +3038,7 @@ impl Viewer {
                             && matches!(saved, Saved::Done)
                             && !partial
                             && !later;
+                        let adopted = saved != Saved::Unadopted;
                         match saved {
                             Saved::Done if viewer.retained_output() => viewer.editor.reset_tools(),
                             Saved::Done => viewer.editor.feedback_key(""),
@@ -3076,7 +3077,7 @@ impl Viewer {
                                 crate::workspace::session::add_lasting_notice(notice, cx)
                             });
                         }
-                        viewer.settle_close(true, cx);
+                        viewer.settle_close(adopted, cx);
                     }
                     Err(error) => {
                         if repick {
