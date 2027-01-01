@@ -268,6 +268,7 @@ pub(super) fn show(sandbox: &Sandbox, id: &str, original: &Path, protected: bool
         partial: false,
         directories: [(TAB.into(), id.into())].into(),
         workspace: Workspace {
+            sidebar_open: None,
             native_placement: None,
             version: 1,
             captured_at: 1,

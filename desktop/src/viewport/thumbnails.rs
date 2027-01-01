@@ -3032,7 +3032,7 @@ mod tests {
 
             // Below the dock threshold the overlay fits thumbnails the same way.
             viewer.set_pane(size(px(500.), px(700.)));
-            assert!(super::super::tab::sidebar_is_overlay(500.0));
+            assert!(super::super::tab::sidebar_is_overlay(500.0, 1));
             viewer.prepare_rail(bounds_for(392.0), 2.0, cx);
             let aspect = viewer.sample_rail_aspect_ratio();
             let expected = RowLayout::compute(392.0, 600.0, aspect, 1.0).slot_thumb_w as f32;

@@ -1703,7 +1703,7 @@ pub(super) mod tests {
         cx.run_until_parked();
         cx.read(|cx| {
             let sidebar = view.read(cx).tab.sidebar.as_ref().expect("sidebar open");
-            assert!(sidebar.open && sidebar.panel == super::super::tab::Panel::Search);
+            assert!(view.read(cx).search_visible());
             assert_eq!(
                 sidebar.text, "Row",
                 "Escape must keep sidebar.text for Cmd/Ctrl+F recall"
@@ -1885,8 +1885,7 @@ pub(super) mod tests {
             "CancelSearch outside Panel::Search must not clear active Search matches"
         );
         cx.read(|cx| {
-            let sidebar = view.read(cx).tab.sidebar.as_ref().expect("sidebar open");
-            assert!(sidebar.open && sidebar.panel == Panel::Annotations);
+            assert!(view.read(cx).annotations_panel_open());
         });
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1905,9 +1904,8 @@ pub(super) mod tests {
 
             // Ctrl+F / focus_search switches to the dedicated Search tab and focuses its query.
             viewer.focus_search(window, cx);
+            assert!(viewer.search_visible());
             let sidebar = viewer.tab.sidebar.as_ref().unwrap();
-            assert!(sidebar.open);
-            assert_eq!(sidebar.panel, Panel::Search);
             let query = sidebar.query.as_ref().expect("search query field exists");
             assert!(
                 query.read(cx).focus_handle(cx).is_focused(window),
@@ -2446,15 +2444,12 @@ impl Viewer {
     }
 
     pub(super) fn search_visible(&self) -> bool {
-        self.tab
-            .sidebar
-            .as_ref()
-            .is_some_and(|sidebar| sidebar.open && sidebar.panel == super::tab::Panel::Search)
+        self.panel_open(super::tab::Panel::Search)
     }
 
     /// Only a visible Search tab keeps a subscription. A pending window
     /// resumes at its own offset when the reader returns to this pane.
-    pub(super) fn search_visibility_changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn search_visibility_changed(&mut self, cx: &mut Context<Self>) {
         let visible = self.search_visible();
         if !visible || self.in_all_search() {
             super::search_all::AllSearch::reconcile_consumers(cx);

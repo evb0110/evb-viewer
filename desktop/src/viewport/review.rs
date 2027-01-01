@@ -414,27 +414,28 @@ impl Viewer {
     }
 
     pub(super) fn review_stacked(&self, cx: &App) -> bool {
-        let width = self.reading_width(cx);
+        let width = f32::from(self.pane.width);
         self.review.open
             && width > 0.0
             && width < REVIEW_STACK_BREAKPOINT * cx.global::<Settings>().active.scale()
     }
 
-    /// The width of the pages beside a docked sidebar and text review, as the layout rounds it.
+    /// The width of the pages beside a text review, as the layout rounds it.
     pub(super) fn page_width(&self, window: &Window, cx: &App) -> f32 {
-        let [sidebar, sidebar_sash] = self.docked_widths(cx);
         let [review, review_sash] = if self.review.open && !self.review_stacked(cx) {
             [self.review_effective_width(cx), ui::Sash::GAP]
         } else {
             [0.0; 2]
         };
-        let beside = [sidebar, sidebar_sash, review, review_sash];
-        let beside: Pixels = beside.iter().map(|w| window.pixel_snap(px(*w))).sum();
+        let beside: Pixels = [review, review_sash]
+            .iter()
+            .map(|w| window.pixel_snap(px(*w)))
+            .sum();
         f32::from(self.pane.width - beside)
     }
 
     pub(crate) fn review_effective_width(&self, cx: &App) -> f32 {
-        let pane_width = self.reading_width(cx);
+        let pane_width = f32::from(self.pane.width);
         if self.review_stacked(cx) {
             return pane_width.max(REVIEW_MIN_NARROW_WIDTH);
         }
@@ -449,8 +450,8 @@ impl Viewer {
     }
 
     #[cfg(test)]
-    pub(crate) fn review_width_limits(&self, cx: &App) -> (f32, f32) {
-        let reading_w = self.reading_width(cx);
+    pub(crate) fn review_width_limits(&self) -> (f32, f32) {
+        let reading_w = f32::from(self.pane.width);
         let min_w = clamp_review_width(REVIEW_WIDTH_MIN, reading_w);
         let max_w = clamp_review_width(REVIEW_WIDTH_MAX, reading_w).max(min_w);
         (min_w, max_w)
@@ -2435,7 +2436,7 @@ impl Viewer {
             }
         };
 
-        let reading_w = self.reading_width(cx);
+        let reading_w = f32::from(self.pane.width);
         let min_w = clamp_review_width(REVIEW_WIDTH_MIN, reading_w);
         let max_w = clamp_review_width(REVIEW_WIDTH_MAX, reading_w).max(min_w);
         let default_w = if reading_w > 0.0 {

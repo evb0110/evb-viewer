@@ -946,7 +946,8 @@ impl Action {
             Reader(OptimizePdfForInteraction) => (focus.pdf, editing && !focus.saving),
             Reader(NavigateBack) => (open, focus.back && !composing),
             Reader(NavigateForward) => (open, focus.forward && !composing),
-            Reader(ToggleSidebar) => (open, true),
+            // A half without a document can still close the sidebar that stands beside it.
+            Reader(ToggleSidebar) => (open || focus.sidebar, true),
             // A12 (M20): the result joins the document's history, so it needs an editable PDF.
             Reader(Ocr) => (focus.pdf, editing),
             Reader(ToggleTextReview) => (focus.pdf, (!composing || focus.review) && !focus.saving),

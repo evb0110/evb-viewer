@@ -33,12 +33,17 @@ use crate::{
 };
 use gpui::{
     AnyElement, AppContext, Axis, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Role,
-    Styled, Subscription, Task, Window, div, prelude::*, px,
+    Focusable, FontWeight, IntoElement, KeyDownEvent, ParentElement, Pixels, Role, Styled,
+    Subscription, Task, Window, div, prelude::*, px,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+    time::Instant,
+};
 
 /// Stable's sidebar dock threshold (`WorkspaceDocumentSidebar.vue` / C6):
 /// below 548 px the sidebar opens as an overlay with a scrim backdrop; at
@@ -54,22 +59,58 @@ const NUMBERING_PANE_MIN_HEIGHT: f32 = 330.0;
 /// Holds the heading and the whole Number Pages form.
 const NUMBERING_PANEL_HEIGHT: f32 = 620.0;
 
-/// Whether a viewer pane of `pane_width` logical pixels shows the sidebar as
-/// an overlay instead of docking it beside the pages.
-pub fn sidebar_is_overlay(pane_width: f32) -> bool {
-    pane_width < SIDEBAR_DOCK_THRESHOLD
+/// The width `columns` of halves side by side need beyond the first one's.
+fn more_columns(columns: usize) -> f32 {
+    columns.saturating_sub(1) as f32 * (SIDEBAR_MIN_DOCUMENT_WIDTH + ui::Sash::GAP)
 }
 
-/// Effective pixel width of a docked sidebar, keeping at least
-/// `SIDEBAR_MIN_DOCUMENT_WIDTH` (320 px) for the document beside the sidebar
-/// and its resize sash without rewriting the saved width preference.
-pub fn docked_sidebar_width(logical_width: f32, pane_width: f32, scale: f32) -> f32 {
-    let desired = logical_width.clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32) * scale;
-    if pane_width >= SIDEBAR_DOCK_THRESHOLD {
-        let max_width = (pane_width - SIDEBAR_MIN_DOCUMENT_WIDTH - ui::Sash::GAP).max(0.0);
-        desired.min(max_width)
-    } else {
-        desired
+/// Whether a window body of `width` pixels with `columns` of halves side by side shows the sidebar
+/// as an overlay instead of docking it beside them.
+pub fn sidebar_is_overlay(width: f32, columns: usize) -> bool {
+    width < SIDEBAR_DOCK_THRESHOLD + more_columns(columns)
+}
+
+/// The widest a docked sidebar can be: each column of halves beside it keeps
+/// `SIDEBAR_MIN_DOCUMENT_WIDTH`.
+pub fn docked_sidebar_limit(width: f32, columns: usize) -> f32 {
+    (width - SIDEBAR_MIN_DOCUMENT_WIDTH - ui::Sash::GAP - more_columns(columns)).max(0.0)
+}
+
+/// Whether the window's one sidebar is open. All tabs of a window hold the same answer.
+#[derive(Clone, Default)]
+pub(crate) struct SidebarSide {
+    open: Rc<Cell<bool>>,
+    sash: SashKey,
+}
+
+impl SidebarSide {
+    pub(crate) fn is_open(&self) -> bool {
+        self.open.get()
+    }
+
+    /// For a window being built, before anything shows it.
+    pub(crate) fn start(&self, open: bool) {
+        self.open.set(open);
+    }
+}
+
+/// How the sidebar stands in its window in this frame.
+#[derive(Clone, Copy)]
+pub(super) struct SidebarPlace {
+    pub width: Pixels,
+    /// How wide its edge can be dragged.
+    limit: f32,
+    height: Pixels,
+    pub overlay: bool,
+}
+
+impl SidebarPlace {
+    /// The width it takes from the halves beside it, its edge included.
+    pub(super) fn taken(&self, window: &Window) -> Pixels {
+        if self.overlay {
+            return px(0.0);
+        }
+        self.width + window.pixel_snap(px(ui::Sash::GAP))
     }
 }
 
@@ -118,6 +159,8 @@ pub struct TabSeed {
     pub silent: Option<Silent>,
     /// The Settings, Combine or Task Manager page of a moved tab.
     pub tool: super::controls::ToolPage,
+    /// The sidebar of the tab's window.
+    pub(crate) side: SidebarSide,
 }
 
 /// Unsaved work of this tab that the last start could not open. A later start brings it back into the
@@ -223,16 +266,23 @@ pub fn resolve_tab_lifecycle(
 /// A tab follows the shared defaults until the reader resizes a panel in it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PanelWidths {
-    pub sidebar: Option<u16>,
     pub assistant: Option<u16>,
 }
 
 /// The same layout travels with a live tab and its checkpoint. Search text stays in memory.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Panels {
+    /// The window owns whether the sidebar is open. Each tab writes it down too: a window saved
+    /// by 0.2.7 or a moved tab has no other record.
     sidebar: Option<(bool, Panel)>,
     assistant: bool,
     widths: PanelWidths,
+}
+
+impl Panels {
+    pub(crate) fn sidebar_open(&self) -> bool {
+        self.sidebar.is_some_and(|(open, _)| open)
+    }
 }
 
 /// Where a view is in its document, and what it carries when it moves or goes cold.
@@ -418,6 +468,8 @@ pub enum TabEvent {
     },
     FileOpened(PathBuf),
     Workspace(Action),
+    /// The sidebar of the window opened or closed.
+    SidebarTurned,
     ZoomedAtPointer,
     /// Toggle the workspace split-view menu anchored to the shared toolbar button.
     ToggleSplitMenu,
@@ -482,7 +534,6 @@ pub(super) enum Panel {
 }
 
 pub(super) struct Sidebar {
-    pub open: bool,
     pub panel: Panel,
     /// The Annotations tab's filter and prepared list.
     pub notes_query: Option<Entity<crate::ui::SearchField>>,
@@ -519,9 +570,8 @@ pub(super) struct Sidebar {
 }
 
 impl Sidebar {
-    pub(super) fn new(open: bool, text: String, cx: &mut gpui::App) -> Self {
+    pub(super) fn new(text: String, cx: &mut gpui::App) -> Self {
         Self {
-            open,
             panel: Panel::Pages,
             notes_query: None,
             notes: None,
@@ -786,8 +836,10 @@ impl Viewer {
             lost_work,
             silent,
             tool,
+            side,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
+        viewer.side = side;
         viewer.tab.viewer_id = Some(cx.entity_id());
         let restored_owner = restore_group.as_ref().and_then(|group| {
             group.pending.borrow_mut().push(cx.weak_entity());
@@ -1503,7 +1555,7 @@ impl Viewer {
             hide_margins: self.margins.on,
             anchor: self.document.as_ref().map(|_| self.live_anchor()),
             panels: Panels {
-                sidebar: self.tab.sidebar.as_ref().map(|s| (s.open, s.panel)),
+                sidebar: Some((self.side.is_open(), self.sidebar_panel())),
                 assistant: crate::assistant::panel::is_open(&self.tab.id, self, cx),
                 widths: self.panel_widths,
             },
@@ -1538,6 +1590,7 @@ impl Viewer {
             seed.tab_id = Some(self.tab.id.clone());
             seed.export_outcome = self.export.outcome.clone();
             seed.holders = self.tab.holders;
+            seed.side = self.side.clone();
             return Some(seed);
         }
         let shared = self.shared().cloned();
@@ -1566,6 +1619,7 @@ impl Viewer {
             lost_work: self.tab.lost_work.clone(),
             silent: self.tab.silent,
             tool: self.tool_page(),
+            side: self.side.clone(),
             ..TabSeed::default()
         })
     }
@@ -1952,6 +2006,10 @@ impl Viewer {
             self.hand = false;
             self.editor.tool = Some(super::editor::Tool::Draw);
             self.record(json!({"event": "whiteboard-draw-armed"}));
+            // Its tools are in the Annotations panel.
+            if self.tab.sidebar.is_none() {
+                self.sidebar_mut(cx).panel = Panel::Annotations;
+            }
         }
         if let Some(view) = self.tab.pending_view.take() {
             let count = self.pages().len().max(1);
@@ -1972,7 +2030,7 @@ impl Viewer {
                     crate::assistant::panel::inherit_open(&self.tab.id, self, cx);
                 }
             }
-            if let Some((open, panel)) = view.panels.sidebar {
+            if let Some((_, panel)) = view.panels.sidebar {
                 let (text, scope) = view.query;
                 match &mut self.tab.sidebar {
                     // A reopen keeps the sidebar as it is now, with its focus handles, so the page
@@ -1981,14 +2039,13 @@ impl Viewer {
                     Some(sidebar) if self.tab.reopening => sidebar.found = None,
                     // A tab that wakes up asks for its own again.
                     Some(sidebar) => {
-                        sidebar.open = open;
                         sidebar.text = text;
                         sidebar.panel = panel;
                         sidebar.search_scope = scope;
                         self.resume_search(cx);
                     }
                     None => {
-                        let mut sidebar = Sidebar::new(open, text, cx);
+                        let mut sidebar = Sidebar::new(text, cx);
                         sidebar.panel = panel;
                         sidebar.search_scope = scope;
                         self.tab.sidebar = Some(sidebar);
@@ -2667,19 +2724,65 @@ impl Viewer {
         cx.notify();
     }
 
+    /// This tab's part of the sidebar, made when it is first needed.
+    pub(super) fn sidebar_mut(&mut self, cx: &mut gpui::App) -> &mut Sidebar {
+        self.tab
+            .sidebar
+            .get_or_insert_with(|| Sidebar::new(String::new(), cx))
+    }
+
+    /// The panel the sidebar shows, or would show, for this tab.
+    pub(super) fn sidebar_panel(&self) -> Panel {
+        self.tab
+            .sidebar
+            .as_ref()
+            .map_or_else(Panel::default, |s| s.panel)
+    }
+
+    pub(super) fn panel_open(&self, panel: Panel) -> bool {
+        self.side.is_open() && self.sidebar_panel() == panel
+    }
+
+    /// Whether the page shown here is without a document of its own for the sidebar to show.
+    pub(super) fn without_sidebar(&self, cx: &gpui::App) -> bool {
+        self.is_tool_page()
+            || self.scan_open()
+            || self.keeping_start_while_opening(cx)
+            || (self.document.is_none()
+                && !self.is_cold()
+                && !matches!(self.status, Status::Opening | Status::Presenting))
+    }
+
+    /// Whether the sidebar stands beside this view when it is in use. Alone in its window, a page
+    /// without a document takes the whole width.
+    pub(crate) fn sidebar_shown(&self, cx: &gpui::App) -> bool {
+        self.side.is_open() && (self.tab.context.is_split || !self.without_sidebar(cx))
+    }
+
+    /// Opens or closes the sidebar of the window.
+    pub(super) fn turn_sidebar(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.side.open.replace(open) == open {
+            return;
+        }
+        let query = self.tab.sidebar.as_ref().map(|s| s.text.as_str());
+        let line = json!({"event": "sidebar", "open": open, "panel": format!("{:?}", self.sidebar_panel()),
+            "query": query.unwrap_or_default(), "selected": self.page, "page": self.page});
+        self.record(line);
+        self.search_visibility_changed(cx);
+        cx.emit(TabEvent::SidebarTurned);
+        cx.notify();
+    }
+
     /// Hides or shows the sidebar; its query, selection and the reading position stay.
     pub(crate) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_inline_editors(window, cx);
-        let page = self.page;
-        if self.tab.sidebar.is_none() {
-            self.tab.sidebar = Some(Sidebar::new(false, String::new(), cx));
-        }
-        let sidebar = self.tab.sidebar.as_mut().unwrap();
-        sidebar.open = !sidebar.open;
-        if sidebar.open {
+        let open = !self.side.is_open();
+        if open {
+            let reading = self.focus.clone();
+            let sidebar = self.sidebar_mut(cx);
             match sidebar.panel {
                 Panel::Pages => window.focus(&sidebar.focuses.rail, cx),
-                Panel::Annotations | Panel::Attachments => window.focus(&self.focus, cx),
+                Panel::Annotations | Panel::Attachments => window.focus(&reading, cx),
                 Panel::Bookmarks => window.focus(&sidebar.focuses.outline, cx),
                 Panel::Search => {
                     let text = sidebar.text.clone();
@@ -2699,11 +2802,7 @@ impl Viewer {
         } else {
             window.focus(&self.focus, cx);
         }
-        let line = json!({"event": "sidebar", "open": sidebar.open, "panel": format!("{:?}", sidebar.panel),
-            "query": sidebar.text, "selected": page, "page": page});
-        self.record(line);
-        self.search_visibility_changed(cx);
-        cx.notify();
+        self.turn_sidebar(open, cx);
     }
 
     pub(super) fn sidebar_jump(&mut self, page: usize, cx: &mut Context<Self>) {
@@ -2806,15 +2905,10 @@ impl Viewer {
 
     /// Opens the sidebar on the Search tab with its query focused and selected (Ctrl+F).
     pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.tab.sidebar.as_ref().is_some_and(|s| s.open) {
+        if !self.side.is_open() {
             self.toggle_sidebar(window, cx);
         }
-        if self
-            .tab
-            .sidebar
-            .as_ref()
-            .is_some_and(|s| s.panel != Panel::Search)
-        {
+        if self.sidebar_panel() != Panel::Search {
             self.show_sidebar_panel(Panel::Search, window, cx);
         }
         if let Some(sidebar) = self.tab.sidebar.as_mut() {
@@ -2835,12 +2929,7 @@ impl Viewer {
     }
 
     pub(super) fn cancel_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self
-            .tab
-            .sidebar
-            .as_ref()
-            .is_some_and(|s| s.open && s.panel == Panel::Search)
-        {
+        if !self.search_visible() {
             return;
         }
         if self.cancel_search_run(cx) {
@@ -2849,17 +2938,8 @@ impl Viewer {
         if self.in_all_search() {
             self.leave_all_search(cx);
         }
-        let closed = self.tab.sidebar.as_mut().map(|sidebar| {
-            sidebar.open = false;
-            (sidebar.panel, sidebar.text.clone())
-        });
         self.run_search("", cx);
-        if let Some((panel, query)) = closed {
-            let line = json!({"event": "sidebar", "open": false, "panel": format!("{panel:?}"),
-                "query": query, "selected": self.page, "page": self.page});
-            self.record(line);
-            self.search_visibility_changed(cx);
-        }
+        self.turn_sidebar(false, cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -2884,54 +2964,46 @@ impl Viewer {
         }
     }
 
-    /// The pane's height, or the window's for a view without a host.
-    fn effective_pane_height(&self, window: &Window) -> f32 {
-        let height = f32::from(self.pane.height);
-        if height > 0.0 {
-            height
-        } else {
-            f32::from(window.viewport_size().height)
-        }
-    }
-
     pub(crate) fn sidebar_sash_id(&self) -> gpui::ElementId {
-        ("sidebar-resize-sash", self.tab.sash_key.0).into()
-    }
-
-    fn sidebar_width(&self, cx: &gpui::App) -> f32 {
-        self.panel_widths
-            .sidebar
-            .map(f32::from)
-            .unwrap_or_else(|| cx.global::<Settings>().active.sidebar_width as f32)
-    }
-
-    /// The widths of a docked sidebar and its resize sash.
-    pub(crate) fn docked_widths(&self, cx: &gpui::App) -> [f32; 2] {
-        let pane = f32::from(self.pane.width);
-        let Some(_sidebar) = self.tab.sidebar.as_ref().filter(|sidebar| sidebar.open) else {
-            return [0.0; 2];
-        };
-        if sidebar_is_overlay(pane) {
-            return [0.0; 2];
-        }
-        let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
-        let width = ui::Sash::live_size(self.sidebar_sash_id(), cx)
-            .unwrap_or_else(|| docked_sidebar_width(self.sidebar_width(cx), pane, scale));
-        [width, ui::Sash::GAP]
-    }
-
-    /// The width beside a docked sidebar, for the pages and the text review.
-    pub(super) fn reading_width(&self, cx: &gpui::App) -> f32 {
-        let [sidebar, sash] = self.docked_widths(cx);
-        f32::from(self.pane.width) - sidebar - sash
+        ("sidebar-resize-sash", self.side.sash.0).into()
     }
 
     pub(super) fn sidebar_dragging(&self, cx: &gpui::App) -> bool {
-        self.tab
-            .sidebar
-            .as_ref()
-            .is_some_and(|_| ui::Sash::is_dragging(self.sidebar_sash_id(), cx))
+        ui::Sash::is_dragging(self.sidebar_sash_id(), cx)
+    }
+
+    /// Where the sidebar stands in a window body of this size with `columns` of halves side by side.
+    pub(super) fn sidebar_place(
+        &self,
+        body: gpui::Size<Pixels>,
+        columns: usize,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> SidebarPlace {
+        let active = &cx.global::<Settings>().active;
+        let width = f32::from(body.width);
+        let overlay = sidebar_is_overlay(width, columns);
+        let limit = if overlay {
+            (width - 32.0).max(200.0)
+        } else {
+            docked_sidebar_limit(width, columns)
+        };
+        let kept = (active.sidebar_width as f32)
+            .clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32)
+            * active.scale();
+        let live = ui::Sash::live_size(self.sidebar_sash_id(), cx).filter(|_| !overlay);
+        SidebarPlace {
+            width: window.pixel_snap(px(live.unwrap_or_else(|| kept.min(limit)))),
+            limit,
+            height: body.height,
+            overlay,
+        }
+    }
+
+    /// The sidebar no longer shows this view: nothing of it asks for pictures or takes a click.
+    pub(super) fn leave_sidebar(&mut self) {
+        self.rail.hide();
+        self.clear_note_bounds();
     }
 
     pub(super) fn sidebar_summary(
@@ -3169,79 +3241,65 @@ impl Viewer {
         )
     }
 
-    /// The grip on a docked sidebar's edge, drawn over the page beside it.
-    pub(super) fn sidebar_grip(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let [width, _] = self.docked_widths(cx);
-        if width <= 0.0 {
-            return None;
-        }
+    /// The grip on a docked sidebar's edge, drawn over the half beside it.
+    pub(super) fn sidebar_grip(&self, place: SidebarPlace, cx: &Context<Self>) -> AnyElement {
+        let width = f32::from(place.width);
         let active = &cx.global::<Settings>().active;
         let scale = active.scale().max(0.5);
-        let pane_width = f32::from(self.pane.width);
         let min_px = SIDEBAR_WIDTH_MIN as f32 * scale;
-        let max_px = if pane_width >= SIDEBAR_DOCK_THRESHOLD {
-            (pane_width - SIDEBAR_MIN_DOCUMENT_WIDTH - ui::Sash::GAP)
-                .clamp(min_px, SIDEBAR_WIDTH_MAX as f32 * scale)
-        } else {
-            SIDEBAR_WIDTH_MAX as f32 * scale
-        };
+        let max_px = place.limit.clamp(min_px, SIDEBAR_WIDTH_MAX as f32 * scale);
         let default_px =
             (crate::shell::settings::SIDEBAR_WIDTH_DEFAULT as f32 * scale).clamp(min_px, max_px);
         let entity = cx.entity();
-        Some(
-            ui::Sash::new(
-                self.sidebar_sash_id(),
-                active.strings.text("sidebar.panelLabel").to_owned(),
-                Axis::Horizontal,
-                width,
-                ui::SashPanel::Before,
-                // No panel has a control in these 8 px; the scrollbar of the page list ends before them.
-                [ui::SashAdjacent::Panel, ui::SashAdjacent::Panel],
-                width,
-                min_px..=max_px,
-                default_px,
-                move |next_px, change, _, cx| {
-                    entity.update(cx, |viewer, cx| {
-                        if change == ui::SashChange::Finished {
-                            let rounded = f64::from(next_px / scale)
-                                .round()
-                                .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
-                            viewer.panel_widths.sidebar = Some(rounded as u16);
-                            Settings::set_preference(PreferenceEdit::SidebarWidth(rounded), cx);
-                            viewer.record(json!({"event": "sidebar-width", "width": rounded}));
-                            viewer.rested = false;
-                        }
-                        cx.notify();
-                    });
-                },
-            )
-            .into_any_element(),
+        ui::Sash::new(
+            self.sidebar_sash_id(),
+            active.strings.text("sidebar.panelLabel").to_owned(),
+            Axis::Horizontal,
+            width,
+            ui::SashPanel::Before,
+            // No panel has a control in these 8 px; the scrollbar of the page list ends before them.
+            [ui::SashAdjacent::Panel, ui::SashAdjacent::Panel],
+            width,
+            min_px..=max_px,
+            default_px,
+            move |next_px, change, _, cx| {
+                entity.update(cx, |viewer, cx| {
+                    if change == ui::SashChange::Finished {
+                        let rounded = f64::from(next_px / scale)
+                            .round()
+                            .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+                        Settings::set_preference(PreferenceEdit::SidebarWidth(rounded), cx);
+                        viewer.record(json!({"event": "sidebar-width", "width": rounded}));
+                        viewer.rested = false;
+                    }
+                    cx.notify();
+                });
+            },
         )
+        .into_any_element()
     }
 
-    /// Builds the sidebar shell as either `(Some(docked), None)` when the pane
-    /// is at least `SIDEBAR_DOCK_THRESHOLD` (548 px) wide, or `(None, Some(overlay))`
-    /// with a clickable scrim backdrop below 548 px.
-    pub(super) fn sidebar_elements(
+    /// What the window's sidebar shows while this view is in use.
+    pub(super) fn sidebar_element(
         &mut self,
+        place: SidebarPlace,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (Option<AnyElement>, Option<AnyElement>) {
-        let pane_width = self.effective_pane_width(window);
-        let persisted_width = self.sidebar_width(cx);
-        let live_px = ui::Sash::live_size(self.sidebar_sash_id(), cx);
+    ) -> AnyElement {
+        // The inspector's groups add only this frame's controls.
+        self.style_buttons.clear();
+        if self.document.is_none() || self.without_sidebar(cx) {
+            return self.grey_sidebar(f32::from(place.width), cx);
+        }
+        // Keep `self.page` current before the lists read it, in fullscreen too, where no toolbar runs.
+        self.fit_before_toolbar(window, cx);
         let has_attachments = self.has_attachments();
-        let Some(sidebar) = self.tab.sidebar.as_mut().filter(|s| s.open) else {
-            self.rail.hide();
-            self.clear_note_bounds();
-            return (None, None);
-        };
+        let sidebar = self.sidebar_mut(cx);
         if !has_attachments && sidebar.panel == Panel::Attachments {
             sidebar.panel = Panel::Pages;
         }
         let panel = sidebar.panel;
         let numbering_open = sidebar.numbering_open;
-        let overlay = sidebar_is_overlay(pane_width);
         if let Some(query) = &sidebar.query {
             sidebar.text = query.read(cx).text().to_owned();
         }
@@ -3249,22 +3307,17 @@ impl Viewer {
         let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
         let scale = active.scale();
-        let persisted_width =
-            persisted_width.clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
-        let effective_width = if overlay {
-            (persisted_width * scale).min((pane_width - 32.0).max(200.0))
-        } else {
-            live_px.unwrap_or_else(|| docked_sidebar_width(persisted_width, pane_width, scale))
-        };
+        let effective_width = f32::from(place.width);
         let column = ui::panel::Column::new(effective_width, scale);
         let compact_tabs = effective_width < 460.0;
-        let text = sidebar.text.clone();
+        let text = self.sidebar_mut(cx).text.clone();
         let search_label = strings.text("sidebar.search").to_owned();
-        let query = sidebar
+        let query = self
+            .sidebar_mut(cx)
             .query
             .get_or_insert_with(|| Self::new_query_field(&text, search_label, cx))
             .clone();
-        let tabs = self.sidebar_tabs(panel, compact_tabs, cx);
+        let tabs = self.sidebar_tabs(Some(panel), compact_tabs, cx);
         let summary = self.sidebar_summary(panel, &strings);
         let header = self.sidebar_header(panel, summary, theme, &strings, cx);
         let pages = (panel == Panel::Pages).then(|| {
@@ -3307,7 +3360,7 @@ impl Viewer {
         // Then the open Number Pages form is shown whole, so that only one area scrolls.
         let whole_form = panel == Panel::Pages
             && numbering_open
-            && self.effective_pane_height(window) < NUMBERING_PANE_MIN_HEIGHT * scale;
+            && f32::from(place.height) < NUMBERING_PANE_MIN_HEIGHT * scale;
         let min_height = if whole_form {
             NUMBERING_PANEL_HEIGHT
         } else {
@@ -3410,18 +3463,9 @@ impl Viewer {
                 )
             });
 
+        let modal = self.modal_open(cx);
         let shell =
-            div()
-                .id("sidebar")
-                .role(Role::Complementary)
-                .aria_label(strings.text("sidebar.panelLabel").to_owned())
-                .flex()
-                .flex_col()
-                .flex_none()
-                .w(px(effective_width))
-                .h_full()
-                .bg(theme.chrome)
-                .when(overlay, |el| el.border_r_1().border_color(theme.border))
+            self.sidebar_shell(effective_width, cx)
                 .on_action(cx.listener(|viewer, _: &field::CommitSearch, _, cx| {
                     viewer.submit_search(true, cx)
                 }))
@@ -3434,11 +3478,7 @@ impl Viewer {
                 .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, window, cx| {
                     if !event.keystroke.modifiers.modified()
                         && event.keystroke.key.as_str() == "escape"
-                        && viewer
-                            .tab
-                            .sidebar
-                            .as_ref()
-                            .is_some_and(|s| s.open && s.panel == Panel::Search)
+                        && viewer.search_visible()
                     {
                         viewer.cancel_search(window, cx);
                         cx.stop_propagation();
@@ -3456,44 +3496,59 @@ impl Viewer {
                         .min_h_0()
                         .overflow_y_scroll()
                         .child(panel_body),
-                );
+                )
+                // A dialog of the half in use holds its sidebar too.
+                .when(modal, |shell| {
+                    shell.child(div().absolute().inset_0().occlude())
+                });
+        // The list's own keys come first, then the reader's.
+        Self::reader_input(div().id("sidebar-host").size_full(), cx)
+            .child(shell)
+            .into_any_element()
+    }
 
-        if overlay {
-            let scrim = div()
-                .id("sidebar-scrim")
-                .flex_1()
-                .h_full()
-                .bg(theme.scrim)
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                    viewer.toggle_sidebar(window, cx);
-                }));
-            let overlay_el = div()
-                .id("sidebar-overlay")
-                .absolute()
-                .inset_0()
-                .flex()
-                .flex_row()
-                .occlude()
-                .child(shell.shadow_lg())
-                .child(scrim)
-                .into_any_element();
-            (None, Some(overlay_el))
+    fn sidebar_shell(&self, width: f32, cx: &gpui::App) -> gpui::Stateful<gpui::Div> {
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        div()
+            .id("sidebar")
+            .role(Role::Complementary)
+            .aria_label(active.strings.text("sidebar.panelLabel").to_owned())
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(width))
+            .h_full()
+            .bg(theme.chrome)
+            .text_color(theme.text)
+    }
+
+    /// The sidebar beside a half without a document: in its place, with nothing to press.
+    fn grey_sidebar(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let active = &cx.global::<Settings>().active;
+        let scale = active.scale();
+        let muted = Theme::new(active.dark).muted;
+        let text = if self.scan_open() {
+            "scanCleanup.workspaceTitle"
         } else {
-            let docked = div()
-                .id("sidebar-docked")
-                .flex()
-                .flex_row()
-                .flex_none()
-                .h_full()
-                .child(shell)
-                .child(ui::Sash::placeholder(Axis::Horizontal))
-                .into_any_element();
-            (Some(docked), None)
-        }
+            "status.noFileOpen"
+        };
+        // A document on its way in has no text of its own to show yet.
+        let text = self
+            .without_sidebar(cx)
+            .then(|| active.strings.text(text).to_owned());
+        let tabs = self.sidebar_tabs(None, width < 460.0, cx);
+        self.sidebar_shell(width, cx)
+            .child(tabs)
+            .children(text.map(|text| {
+                div()
+                    .p(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                    .text_size(ui::font_px(cx, tokens::FONT_SIZE_XS))
+                    .text_color(muted)
+                    .child(text)
+            }))
+            .into_any_element()
     }
 }
 
@@ -4458,6 +4513,7 @@ pub(super) mod tests {
                     active_pane_id: None,
                     active_tab_id: None,
                     layout: None,
+                    sidebar_open: None,
                     panes: vec![],
                     tabs: vec![TabState {
                         tab_id: "alpha".into(),
@@ -6178,7 +6234,7 @@ pub(super) mod tests {
             (false, false, Some("Search failed".to_owned())),
         ] {
             view.update_in(cx, |viewer, _, cx| {
-                viewer.tab.sidebar = Some(Sidebar::new(false, query.text.clone(), cx));
+                viewer.tab.sidebar = Some(Sidebar::new(query.text.clone(), cx));
                 viewer.search_from(query.clone(), None, cx);
                 let found = viewer.found_mut().unwrap();
                 found.searching = running;
@@ -6567,10 +6623,10 @@ pub(super) mod tests {
 
     #[test]
     fn sidebar_dock_threshold_matches_stable_548px() {
-        assert!(sidebar_is_overlay(547.9));
-        assert!(sidebar_is_overlay(400.0));
-        assert!(!sidebar_is_overlay(548.0));
-        assert!(!sidebar_is_overlay(1280.0));
+        assert!(sidebar_is_overlay(547.9, 1));
+        assert!(!sidebar_is_overlay(548.0, 1));
+        // Each more column of halves needs its own 320 px and a divider.
+        assert!(sidebar_is_overlay(868.0, 2) && !sidebar_is_overlay(869.0, 2));
     }
 
     /// A drawn tab on a six-page file, in a session that remembers reading positions.
@@ -6666,13 +6722,7 @@ pub(super) mod tests {
                 seed.view = Some(state);
                 let tab = cx.new(|cx| Viewer::tab(test_options(), seed, window, cx));
                 let tab = tab.read(cx);
-                assert!(
-                    tab.tab
-                        .sidebar
-                        .as_ref()
-                        .is_some_and(|s| s.open && s.panel == Panel::Bookmarks),
-                    "{id}"
-                );
+                assert!(tab.sidebar_panel() == Panel::Bookmarks, "{id}");
                 assert!(panel::is_open(id, tab, cx), "{id}");
             }
         });
@@ -7407,9 +7457,9 @@ pub(super) mod tests {
         let none = gpui::Modifiers::none();
 
         // Dragging updates live size without writing settings on every frame.
-        cx.simulate_mouse_down(center, MouseButton::Left, none);
+        cx.simulate_mouse_down(center, gpui::MouseButton::Left, none);
         let target = gpui::point(center.x + px(88.0), center.y);
-        cx.simulate_mouse_move(target, Some(MouseButton::Left), none);
+        cx.simulate_mouse_move(target, Some(gpui::MouseButton::Left), none);
         cx.read(|cx| {
             assert_eq!(ui::Sash::live_size(sash_id.clone(), cx), Some(360.0));
             assert_eq!(
@@ -7419,7 +7469,7 @@ pub(super) mod tests {
             );
         });
         // Releasing persists the final clamped width.
-        cx.simulate_mouse_up(target, MouseButton::Left, none);
+        cx.simulate_mouse_up(target, gpui::MouseButton::Left, none);
         cx.read(|cx| {
             assert_eq!(cx.global::<Settings>().active.sidebar_width, 360.0);
             assert!(ui::Sash::live_size(sash_id.clone(), cx).is_none());
@@ -7431,13 +7481,17 @@ pub(super) mod tests {
             .read(|cx| crate::ui::sash::painted_sash(sash_id, cx).unwrap())
             .line
             .center();
-        cx.simulate_mouse_down(center, MouseButton::Left, none);
+        cx.simulate_mouse_down(center, gpui::MouseButton::Left, none);
         cx.simulate_mouse_move(
             gpui::point(px(1500.0), center.y),
-            Some(MouseButton::Left),
+            Some(gpui::MouseButton::Left),
             none,
         );
-        cx.simulate_mouse_up(gpui::point(px(1500.0), center.y), MouseButton::Left, none);
+        cx.simulate_mouse_up(
+            gpui::point(px(1500.0), center.y),
+            gpui::MouseButton::Left,
+            none,
+        );
         cx.read(|cx| {
             assert_eq!(
                 cx.global::<Settings>().active.sidebar_width,
@@ -7445,18 +7499,6 @@ pub(super) mod tests {
             );
         });
 
-        // Docked vs overlay follows 548 px pane threshold.
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.set_pane(gpui::size(px(500.), px(700.)));
-                let (docked, overlay) = viewer.sidebar_elements(window, cx);
-                assert!(docked.is_none() && overlay.is_some());
-
-                viewer.set_pane(gpui::size(px(600.), px(700.)));
-                let (docked, overlay) = viewer.sidebar_elements(window, cx);
-                assert!(docked.is_some() && overlay.is_none());
-            });
-        });
         let _ = fs::remove_dir_all(&dir);
     }
 

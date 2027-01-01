@@ -138,6 +138,7 @@ impl Folder {
                 active_pane_id: Some("pane".into()),
                 active_tab_id: Some("tab".into()),
                 layout: Some(Node::leaf("pane")),
+                sidebar_open: None,
                 panes: vec![checkpoint::PaneState {
                     pane_id: "pane".into(),
                     tab_ids: vec!["tab".into()],

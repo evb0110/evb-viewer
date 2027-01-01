@@ -1115,7 +1115,8 @@ mod pointer_tests {
                 let v = view.read(cx);
                 (
                     v.page_hitbox.as_ref().unwrap().bounds,
-                    v.tab.sidebar.as_ref().map(|s| (s.open, s.panel)),
+                    v.side.is_open(),
+                    v.sidebar_panel(),
                 )
             })
         };
@@ -1311,11 +1312,7 @@ mod pointer_tests {
         cx.update(|window, cx| {
             view.update(cx, |v, cx| {
                 v.platform(Edit, window, cx);
-                assert!(
-                    v.tab.sidebar.as_ref().is_some_and(
-                        |s| s.open && s.panel == crate::viewport::tab::Panel::Annotations
-                    )
-                );
+                assert!(v.annotations_panel_open());
                 assert!(Edit.state(v.focus_state(window, cx)).selected);
                 v.toggle_sidebar(window, cx);
                 assert!(!Edit.state(v.focus_state(window, cx)).selected);

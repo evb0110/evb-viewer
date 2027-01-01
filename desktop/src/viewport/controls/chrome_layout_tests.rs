@@ -57,11 +57,11 @@ impl Render for Bars {
                 .when(scan_sample(f32::from(width) as i32), |root| {
                     root.child(viewer.scan_toolbar_element(width, window, cx))
                 })
-                .child(
-                    div()
-                        .w(px(240.))
-                        .child(viewer.sidebar_tabs(Panel::Annotations, true, cx)),
-                )
+                .child(div().w(px(240.)).child(viewer.sidebar_tabs(
+                    Some(Panel::Annotations),
+                    true,
+                    cx,
+                )))
         })
     }
 }
@@ -540,16 +540,15 @@ impl Render for DetailBars {
             viewer.sidebar_bounds.clear();
             viewer.set_pane(window.viewport_size());
             let sidebar = viewer.tab.sidebar.as_mut().unwrap();
-            sidebar.open = true;
             sidebar.panel = self.1;
-            let (docked, overlay) = viewer.sidebar_elements(window, cx);
+            let size = window.viewport_size();
+            let place = viewer.sidebar_place(size, 1, window, cx);
             let sidebar = div()
                 .relative()
                 .flex_none()
-                .w_full()
                 .h(px(400.))
-                .children(docked)
-                .children(overlay);
+                .w(place.width)
+                .child(viewer.sidebar_element(place, window, cx));
             div()
                 .size_full()
                 .flex()

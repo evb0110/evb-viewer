@@ -177,6 +177,10 @@ pub struct Workspace {
     pub active_pane_id: Option<String>,
     pub active_tab_id: Option<String>,
     pub layout: Option<Node>,
+    /// Native: whether the window's sidebar is open. Before it belonged to the window, each tab kept
+    /// its own answer in `panels`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_open: Option<bool>,
     pub panes: Vec<PaneState>,
     pub tabs: Vec<TabState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,6 +190,16 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    pub fn sidebar_open(&self) -> bool {
+        self.sidebar_open.unwrap_or_else(|| {
+            self.tabs
+                .iter()
+                .find(|tab| Some(&tab.tab_id) == self.active_tab_id.as_ref())
+                .and_then(|tab| tab.panels)
+                .is_some_and(|panels| panels.sidebar_open())
+        })
+    }
+
     fn single_pane(mut tabs: Vec<TabState>) -> Self {
         let pane = super::model::new_id("pane");
         for tab in &mut tabs {
@@ -199,6 +213,7 @@ impl Workspace {
             active_pane_id: Some(pane.clone()),
             active_tab_id: active_tab_id.clone(),
             layout: Some(Node::leaf(&pane)),
+            sidebar_open: None,
             panes: vec![PaneState {
                 pane_id: pane,
                 tab_ids: tabs.iter().map(|tab| tab.tab_id.clone()).collect(),
@@ -1224,6 +1239,7 @@ mod tests {
                 .filter_map(|(tab, dir, _)| Some((tab.to_string(), (*dir)?.to_string())))
                 .collect(),
             workspace: Workspace {
+                sidebar_open: None,
                 native_placement: None,
                 version: 1,
                 captured_at,
