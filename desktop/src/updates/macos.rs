@@ -278,6 +278,7 @@ impl Installer for ByHand {
         _: &PublisherPolicy,
         _: &Attempt,
     ) -> Result<Release, Blocked> {
-        self.0.open(stage)
+        let open = self.0.open(stage)?;
+        Ok(Box::new(move |_| open()))
     }
 }

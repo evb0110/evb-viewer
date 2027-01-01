@@ -201,6 +201,7 @@ mod tests {
             mode,
             display: Some("disconnected".into()),
             bounds: rect(65., 77., 860., 540.),
+            below: None,
         }
     }
 
