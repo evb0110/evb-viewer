@@ -3287,8 +3287,7 @@ impl Viewer {
             clear_label,
             cx,
         )
-        .neutral_small()
-        .disabled(!has_recent);
+        .neutral_small();
         let search_wrapper = div()
             .debug_selector(|| "recent-search-box".into())
             .when(stacked_actions, |d| d.w_full())
@@ -3322,10 +3321,12 @@ impl Viewer {
                     .icon("ph:trash")
                     .icon_only(icon_only_actions)
                     .aria_label(clear_aria)
-                    .disabled(!has_recent)
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.dispatch(Action::ClearRecent, Origin::Toolbar, None, window, cx);
-                    })),
+                    .press(crate::ui::Press::when(
+                        has_recent,
+                        cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                            viewer.dispatch(Action::ClearRecent, Origin::Toolbar, None, window, cx);
+                        }),
+                    )),
             )
         };
 
@@ -3428,9 +3429,9 @@ impl Viewer {
                         .child(err_text),
                 )
                 .child(
-                    Button::outline("recent-retry", retry_text, theme, scale)
-                        .disabled(retrying)
-                        .on_click(|_, _, cx| session::retry_recent(cx)),
+                    Button::outline("recent-retry", retry_text, theme, scale).press(
+                        crate::ui::Press::when(!retrying, |_, _, cx| session::retry_recent(cx)),
+                    ),
                 )
                 .into_any_element()
         } else if filtered.is_empty() {

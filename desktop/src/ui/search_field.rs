@@ -10,6 +10,7 @@
 //!   the same 32 px bordered frame, optional leading icon, placeholder, and
 //!   focus ring while keeping direct `Field` ownership.
 use super::{
+    Access,
     tokens::{
         COMPACT_TOUCH_TARGET, CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_ICON_SM,
         CONTROL_LINE_HEIGHT_SM, CONTROL_LINE_HEIGHT_XS, CONTROL_RADIUS, FOCUS_RING_WIDTH,
@@ -149,7 +150,7 @@ pub fn search_field(
         })),
         trailing: Vec::new(),
         width: None,
-        disabled: false,
+        access: Access::Edit,
         invalid: false,
         height: CONTROL_HEIGHT_SM,
         touch: false,
@@ -176,7 +177,7 @@ pub fn text_field(
         on_clear: None,
         trailing: Vec::new(),
         width: None,
-        disabled: false,
+        access: Access::Edit,
         invalid: false,
         height: CONTROL_HEIGHT_SM,
         touch: false,
@@ -198,7 +199,7 @@ pub struct FieldFrame {
     on_clear: Option<ClearHandler>,
     trailing: Vec<AnyElement>,
     width: Option<Pixels>,
-    disabled: bool,
+    access: Access,
     invalid: bool,
     height: f32,
     touch: bool,
@@ -251,8 +252,11 @@ impl FieldFrame {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+    /// Whether the reader may change the text. It reaches the editor itself: a read-only field
+    /// is grey, and its text can still be selected and copied. A field its owner switched off
+    /// (`Field::set_disabled`) is grey by itself.
+    pub fn access(mut self, access: Access) -> Self {
+        self.access = access;
         self
     }
 
@@ -311,6 +315,11 @@ impl RenderOnce for FieldFrame {
                 field.set_inline_text_layout(text_size * scale, line_height * scale, cx);
             });
         }
+        let read_only = self.access == Access::ReadOnly;
+        if self.field.read(cx).is_read_only() != read_only {
+            self.field
+                .update(cx, |field, cx| field.set_read_only(read_only, cx));
+        }
         let focus_handle = self.field.focus_handle(cx);
         let focused = focus_handle.is_focused(window);
         let focus_ink = if self.invalid {
@@ -321,8 +330,9 @@ impl RenderOnce for FieldFrame {
         } else {
             theme.primary
         };
-        let disabled = self.disabled;
-        let show_clear = !is_empty && !disabled && self.clear_label.is_some();
+        let disabled = self.field.read(cx).is_disabled();
+        let grey = disabled || read_only;
+        let show_clear = !is_empty && !grey && self.clear_label.is_some();
 
         let focus_on_click = focus_handle.clone();
         let frame_id = self.id.to_string();
@@ -355,7 +365,7 @@ impl RenderOnce for FieldFrame {
             })
             .when_some(self.width, |el, w| el.w(w))
             .when(self.width.is_none(), |el| el.w_full())
-            .when(disabled, |el| el.opacity(OPACITY_DISABLED))
+            .when(grey, |el| el.opacity(OPACITY_DISABLED))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 if !disabled {
                     focus_on_press(&focus_on_click, window, cx);
@@ -406,7 +416,7 @@ impl RenderOnce for FieldFrame {
         let input_area = {
             let paste_field = self.field.clone();
             input_area.on_mouse_down(MouseButton::Middle, move |event, window, cx| {
-                if !disabled {
+                if !grey {
                     window.prevent_default();
                     cx.stop_propagation();
                     paste_field.update(cx, |field, cx| {

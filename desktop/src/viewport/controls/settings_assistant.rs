@@ -6,13 +6,13 @@ use super::{
     can_edit_settings, matches_query,
     settings_providers::{
         AddForm, AssistantSettingsState, Detail, Kind, Modal, Setting, Split, args_configured,
-        instances,
+        instances, may_edit,
     },
 };
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::ui::swatch;
-use crate::ui::{Button, ButtonLook};
+use crate::ui::{Access, Button, ButtonLook, Press};
 use crate::{
     assistant::{
         self,
@@ -685,8 +685,7 @@ fn render_assistant_band(
     });
     let last_checked =
         assistant.and_then(|a| a.statuses.values().map(|status| status.checked).max());
-    // A file this version cannot read is not changed either.
-    let editable = layout.editable && assistant.is_some_and(|a| a.instances_error.is_none());
+    let editable = may_edit(cx);
     let layout = AssistantSectionLayout { editable, ..layout };
     let error = state
         .read(cx)
@@ -758,8 +757,9 @@ fn render_assistant_band(
             } else {
                 "ph:arrows-clockwise"
             })
-            .disabled(any_checking)
-            .on_click(move |_, _, cx| refresh_all_providers(selected_for_refresh.clone(), cx)),
+            .press(Press::when(!any_checking, move |_, _, cx| {
+                refresh_all_providers(selected_for_refresh.clone(), cx)
+            })),
         );
 
     let error_banner = error.map(|error| {
@@ -1455,8 +1455,9 @@ fn render_status_section(
     } else {
         "ph:arrows-clockwise"
     })
-    .disabled(checking)
-    .on_click(move |_, _, cx| refresh_single_provider(refresh_instance.clone(), cx));
+    .press(Press::when(!checking, move |_, _, cx| {
+        refresh_single_provider(refresh_instance.clone(), cx)
+    }));
 
     let color = instance.accent_color.as_deref();
     let accent_label = strings.text("assistant.accentColor").to_owned();
@@ -1527,7 +1528,8 @@ fn render_status_section(
             "#2563eb",
             cx,
         )
-        .compact(),
+        .compact()
+        .access(Access::when(layout.editable)),
     )
     .children(color.map(|_| {
         let clear = act(state, |s, window, cx| s.set_accent(None, window, cx));
@@ -1662,7 +1664,7 @@ fn setting_field(
             cx,
         )
         .small()
-        .disabled(!layout.editable),
+        .access(Access::when(layout.editable)),
     )
     .into_any_element()
 }
@@ -1729,8 +1731,10 @@ fn render_runtime_section(
                         layout,
                     )
                     .icon_color(layout.theme.error)
-                    .disabled(state.read(cx).storing)
-                    .on_click(move |_, window, cx| clear(window, cx)),
+                    .press(Press::task(
+                        layout.editable && !state.read(cx).storing,
+                        clear,
+                    )),
                 )
             });
         let control = if let Some(error) = detail.args_error.as_ref().filter(|_| secret) {
@@ -1815,11 +1819,10 @@ fn render_environment_section(
                 )
                 .small()
                 .icon("ph:plus")
-                .disabled(!layout.editable)
-                .on_click({
+                .press(Press::when(layout.editable, {
                     let add = act(state, |s, window, cx| s.add_variable(window, cx));
                     move |_, window, cx| add(window, cx)
-                }),
+                })),
             ),
     )
     // Always laid out, so a message never moves the rows below it.
@@ -1850,7 +1853,7 @@ fn render_environment_section(
                     .child(
                         ui::text_field(field, name, placeholder, cx)
                             .small()
-                            .disabled(!layout.editable || field.read(cx).is_disabled()),
+                            .access(Access::when(layout.editable)),
                     )
             };
         let toggle = act(state, move |s, window, cx| {
@@ -1991,8 +1994,7 @@ fn render_models_section(
             scale,
         )
         .small()
-        .disabled(!layout.editable)
-        .on_click(move |_, window, cx| set(window, cx))
+        .press(Press::task(layout.editable, set))
     });
     let toolbar = div()
         .flex()
@@ -2036,8 +2038,7 @@ fn render_models_section(
                     )
                     .small()
                     .icon("ph:plus")
-                    .disabled(!layout.editable)
-                    .on_click(move |_, window, cx| open(window, cx)),
+                    .press(Press::task(layout.editable, open)),
                 ),
             )
         });
@@ -2052,10 +2053,11 @@ fn render_models_section(
             Driver::Pi => "anthropic/claude-sonnet-4-5",
         };
         let input = |field: &Entity<Field>, id: &'static str, placeholder: String| {
-            div()
-                .min_w_0()
-                .when(two_col, |d| d.flex_1())
-                .child(ui::text_field(field, id, placeholder, cx).small())
+            div().min_w_0().when(two_col, |d| d.flex_1()).child(
+                ui::text_field(field, id, placeholder, cx)
+                    .small()
+                    .access(Access::when(layout.editable)),
+            )
         };
         field_keys(div(), add.clone(), cancel.clone())
             .flex()
@@ -2083,8 +2085,7 @@ fn render_models_section(
                             scale,
                         )
                         .small()
-                        .disabled(!layout.editable)
-                        .on_click(move |_, window, cx| add(window, cx)),
+                        .press(Press::task(layout.editable, add)),
                     )
                     .child(
                         Button::quiet(
@@ -2386,13 +2387,11 @@ pub(super) fn render_modal(
     .keyboard(false)
     .on_dismiss(close_label, close.clone())
     .button(cancel)
-    .button(
-        ui::DialogButton::primary(
-            strings.text("assistant.addProvider").to_owned(),
-            submit.clone(),
-        )
-        .disabled(state.read(cx).storing),
-    )
+    .button(ui::DialogButton::with(
+        ButtonLook::Primary,
+        strings.text("assistant.addProvider").to_owned(),
+        Press::task(layout.editable && !state.read(cx).storing, submit.clone()),
+    ))
     .child(render_add_form(state, form, layout, cx))
     .children(
         state
@@ -2711,25 +2710,27 @@ fn render_mcp_band(
     };
     let primary_btn = Button::new(look, "settings-mcp-primary", primary_label, theme, scale)
         .icon(primary_icon)
-        .disabled(if ends {
-            !crate::application::update::accepting(cx)
-        } else {
-            !layout.editable || mcp.busy
-        })
-        .on_click(move |_, window, cx| {
+        .press(Press::when(
             if ends {
-                return runtime::end_external(cx);
-            }
-            if !can_edit_settings(cx) {
-                return;
-            }
-            if !needs_repair {
-                runtime::ask_external(window, cx);
-            } else if cx.has_global::<Assistant>() {
-                runtime::repair(window, cx);
-                assistant::panel::open_guide(window, cx);
-            }
-        });
+                crate::application::update::accepting(cx)
+            } else {
+                layout.editable && !mcp.busy
+            },
+            move |_, window, cx| {
+                if ends {
+                    return runtime::end_external(cx);
+                }
+                if !can_edit_settings(cx) {
+                    return;
+                }
+                if !needs_repair {
+                    runtime::ask_external(window, cx);
+                } else if cx.has_global::<Assistant>() {
+                    runtime::repair(window, cx);
+                    assistant::panel::open_guide(window, cx);
+                }
+            },
+        ));
     // What needs repair can be switched off instead.
     let disable_btn = needs_repair.then(|| {
         Button::outline(
@@ -2739,8 +2740,10 @@ fn render_mcp_band(
             scale,
         )
         .icon("ph:warning-circle")
-        .disabled(!crate::application::update::accepting(cx))
-        .on_click(|_, _, cx| runtime::end_external(cx))
+        .press(Press::when(
+            crate::application::update::accepting(cx),
+            |_, _, cx| runtime::end_external(cx),
+        ))
     });
 
     let opener = guide_focus.clone();
@@ -3306,7 +3309,7 @@ mod tests {
             let layout = AssistantSectionLayout {
                 theme,
                 scale,
-                editable: true,
+                editable: can_edit_settings(cx),
                 main_width: width,
                 two_col: width >= 544.0 * scale,
                 display_font: ui::display_font(cx),
@@ -4104,6 +4107,108 @@ mod tests {
         draw(cx);
         toggle(cx);
         assert!(rig.record("codex")["launchArgsSecret"].is_null());
+    }
+
+    /// The stored secret stays, and a field keeps its text, which can still be copied.
+    #[gpui::test]
+    fn read_only_settings_clear_nothing_and_take_no_text(cx: &mut TestAppContext) {
+        use crate::assistant::{
+            providers::store,
+            secrets::{Store, double::Memory},
+        };
+        use gpui::Focusable as _;
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        let secrets = Store::open(rig.profile.path(), Box::new(Memory::new()));
+        let secret = vec![(store::LAUNCH_ARGS.to_owned(), "--synthetic".to_owned())];
+        store::whole::edit(rig.profile.path(), &secrets, "codex", &secret, |i| {
+            i.launch_args_secret = true;
+        })
+        .unwrap();
+        cx.update(|_, cx| prepare_on_open(cx));
+        let read_only = |on: bool, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                cx.global_mut::<Settings>().error = on.then_some("errors.settings.fileUnusable");
+            });
+            draw(cx);
+        };
+        let clear = |cx: &mut VisualTestContext| {
+            draw(cx);
+            let page = rig.state(cx).read_with(cx, |s, _| s.page_scroll.clone());
+            let top = cx
+                .debug_bounds("icon-button:settings-args-clear")
+                .unwrap()
+                .top();
+            page.set_offset(gpui::point(px(0.), page.offset().y + px(300.) - top));
+            click("icon-button:settings-args-clear", cx);
+        };
+        let field = rig.state(cx).read_with(cx, |s, _| {
+            s.detail
+                .as_ref()
+                .unwrap()
+                .field(Setting::DisplayName)
+                .clone()
+        });
+        read_only(true, cx);
+        clear(cx);
+        assert_eq!(rig.record("codex")["launchArgsSecret"], true);
+
+        cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+        draw(cx);
+        let all = if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        };
+        cx.simulate_keystrokes(all);
+        cx.simulate_input("Other");
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        cx.read(|cx| {
+            assert_eq!(field.read(cx).text(), "Codex");
+            assert_eq!(field.read(cx).caret(), (0, 5), "it can be selected");
+        });
+        assert_eq!(rig.record("codex")["displayName"], "Codex");
+
+        read_only(false, cx);
+        clear(cx);
+        assert!(rig.record("codex")["launchArgsSecret"].is_null());
+    }
+
+    /// Adding a provider saves the text by the same rules as changing one.
+    #[gpui::test]
+    fn a_new_provider_keeps_its_arguments_and_waits_for_the_input_method(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (rig, mut cx) = setup_host(cx);
+        let cx = &mut cx;
+        click("settings-providers-add-row", cx);
+        let state = rig.state(cx);
+        let [name, args] = state.update(cx, |s, _| {
+            let form = s.add_form().unwrap();
+            [Setting::DisplayName, Setting::LaunchArgs].map(|setting| form.field(setting).clone())
+        });
+        cx.update(|window, cx| {
+            args.update(cx, |f, cx| f.set_text("--title 'a '  ", window, cx));
+            name.update(cx, |f, cx| {
+                f.set_text("Work", window, cx);
+                f.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+            });
+        });
+        draw(cx);
+        let before = rig.saved();
+        state.update(cx, |s, cx| s.submit_add(cx));
+        draw(cx);
+        assert_eq!(
+            rig.saved(),
+            before,
+            "the text of the input method is not final"
+        );
+        cx.update(|window, cx| {
+            name.update(cx, |f, cx| f.replace_text_in_range(None, "", window, cx));
+        });
+        state.update(cx, |s, cx| s.submit_add(cx));
+        draw(cx);
+        assert_eq!(rig.record("codex_work")["launchArgs"], "--title 'a '  ");
     }
 
     #[gpui::test]

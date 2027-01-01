@@ -7,7 +7,7 @@
 //! `PdfSidebarPageNumbering.vue`), never as a modal dialog.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::Button;
+use crate::ui::{Button, Press};
 use crate::{
     field::{self, Field},
     history::metadata::{self, LabelRange},
@@ -827,10 +827,12 @@ impl Viewer {
 
         let apply = Button::primary("sidebar-numbering-apply", apply_label, theme, scale)
             .wide()
-            .disabled(!target_valid)
-            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                viewer.apply_sidebar_numbering(cx);
-            }));
+            .press(Press::when(
+                target_valid,
+                cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                    viewer.apply_sidebar_numbering(cx);
+                }),
+            ));
 
         // The target line stays with Apply: it names the pages Apply will number.
         let footer = div()

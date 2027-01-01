@@ -966,8 +966,9 @@ fn moving_a_foreign_label_translates_its_paint_in_preview_and_both_writers() {
             },
             ink.to_vec(),
         ));
+        let subtype = source.add_object(Object::Name(b"FreeText".to_vec()));
         let root = source.add_object(dictionary! {
-            "Type" => "Annot", "Subtype" => "FreeText", "P" => page,
+            "Type" => "Annot", "Subtype" => subtype, "P" => page,
             "NM" => Object::string_literal("label"), "Contents" => Object::string_literal("Label"),
             "Rect" => vec![10.into(), 20.into(), 90.into(), 50.into()],
             "DA" => Object::string_literal("/Bold 12 Tf 0 g"), "AP" => dictionary!{"N" => form}
@@ -1141,7 +1142,8 @@ fn original_text_box_appearance_survives_edit_save_undo_save_with_state_oc_and_m
             let form = source.add_object(Stream::new(dictionary! {"Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(),0.into(),140.into(),50.into()], "Resources" => dictionary! {"Font" => dictionary! {"Foreign" => font}}}, b"BT /Foreign 18 Tf 0.0666667 0.0941176 0.152941 rg 0 20 Td (Original text) Tj ET".to_vec()));
             let group = source.add_object(dictionary! {"Type" => "OCG", "Name" => Object::string_literal("Original layer")});
             let optional = source.add_object(dictionary! {"Type" => "OCMD", "OCGs" => vec![Object::Reference(group)], "P" => "AnyOff"});
-            let root = source.add_object(dictionary! {"Type" => "Annot", "Subtype" => "FreeText", "P" => page, "NM" => Object::string_literal("history-text"), "Contents" => Object::string_literal("Original text"), "Rect" => vec![10.into(),20.into(),150.into(),70.into()], "DA" => Object::string_literal("/Foreign 18 Tf 0.0666667 0.0941176 0.152941 rg"), "AP" => dictionary! {"N" => dictionary! {"Chosen" => form}}, "AS" => "Chosen", "OC" => optional, "F" => 12});
+            let subtype = source.add_object(Object::Name(b"FreeText".to_vec()));
+            let root = source.add_object(dictionary! {"Type" => "Annot", "Subtype" => subtype, "P" => page, "NM" => Object::string_literal("history-text"), "Contents" => Object::string_literal("Original text"), "Rect" => vec![10.into(),20.into(),150.into(),70.into()], "DA" => Object::string_literal("/Foreign 18 Tf 0.0666667 0.0941176 0.152941 rg"), "AP" => dictionary! {"N" => dictionary! {"Chosen" => form}}, "AS" => "Chosen", "OC" => optional, "F" => 12});
             if append {
                 let contents = source.add_object(Object::string_literal("Original text"));
                 source.get_dictionary_mut(root).unwrap().set("Contents", contents);

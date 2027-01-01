@@ -1047,6 +1047,13 @@ impl Stop {
         self.lock().0
     }
 
+    /// The same estimate Task Manager reads, for the job currently using this handle.
+    pub(crate) fn left(&self) -> Option<u64> {
+        let slot = self.lock();
+        let (supervisor, id) = slot.1.as_ref()?;
+        supervisor.shared.lock().jobs.get(id)?.estimate.left()
+    }
+
     /// Names the run this handle belongs to. No other run of the process has the same number.
     pub fn run(&self) -> u64 {
         self.run

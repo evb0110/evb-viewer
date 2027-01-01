@@ -2,7 +2,7 @@
 //! A printed page label is never a page index.
 use super::{Action, Command, Dialog, Panel, Targets, Viewer};
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::Button;
+use crate::ui::{Button, ButtonLook, Press};
 use crate::ui::{ControlStates as _, TooltipExt as _};
 use crate::{
     field::{self, Field},
@@ -2578,13 +2578,13 @@ impl Viewer {
                 viewer.choose_row(Row::Cancel, 1, window, cx)
             })
         };
-        let apply_disabled = !can_apply || (pdf && !ready);
-        let apply = ui::DialogButton::primary(apply_label, move |window, cx| {
+        let may_apply = can_apply && (!pdf || ready);
+        let apply = Press::task(may_apply, move |window, cx| {
             apply.update(cx, |viewer, cx| {
                 viewer.choose_row(Row::Apply, 1, window, cx)
             })
-        })
-        .disabled(apply_disabled);
+        });
+        let apply = ui::DialogButton::with(ButtonLook::Primary, apply_label, apply);
         let mut modal = ui::Dialog::new(&dialog.focus, title)
             .width(target_width)
             .keyboard(false)
@@ -2597,11 +2597,14 @@ impl Viewer {
         if printable {
             let viewer = cx.entity();
             modal = modal.button(
-                ui::DialogButton::secondary(d.caption(Row::PrintLayout, &s), move |w, cx| {
-                    viewer.update(cx, |v, cx| v.choose_row(Row::PrintLayout, 1, w, cx))
-                })
-                .leading()
-                .disabled(apply_disabled),
+                ui::DialogButton::with(
+                    ButtonLook::Outline,
+                    d.caption(Row::PrintLayout, &s),
+                    Press::task(may_apply, move |w, cx| {
+                        viewer.update(cx, |v, cx| v.choose_row(Row::PrintLayout, 1, w, cx))
+                    }),
+                )
+                .leading(),
             );
         }
         modal

@@ -3771,8 +3771,8 @@ impl Viewer {
                     .radius(px(crate::ui::tokens::CONTROL_RADIUS))
                     .disabled(!enabled)
             };
-        let text_button = |id: &'static str, key: &'static str, enabled: bool| {
-            Button::outline(id, strings.text(key).to_owned(), theme, scale).disabled(!enabled)
+        let text_button = |id: &'static str, key: &'static str| {
+            Button::outline(id, strings.text(key).to_owned(), theme, scale)
         };
         let removed = roots(&chosen).len();
         let display_group = div()
@@ -3934,10 +3934,11 @@ impl Viewer {
                     .child(draft.field.clone())
                     .when(choosing_parent, |panel| {
                         panel.child(
-                            text_button("bookmark-use-root", "bookmarks.addTopLevel", true)
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                            text_button("bookmark-use-root", "bookmarks.addTopLevel").on_click(
+                                cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                     viewer.choose_bookmark_target(None, window, cx)
-                                })),
+                                }),
+                            ),
                         )
                     }),
             )
@@ -4011,7 +4012,7 @@ impl Viewer {
                         .child(draft.field.clone())
                 } else {
                     slot.child(
-                        text_button("bookmark-add-first", "bookmarks.addFirst", true).on_click(
+                        text_button("bookmark-add-first", "bookmarks.addFirst").on_click(
                             cx.listener(|viewer, _: &ClickEvent, window, cx| {
                                 viewer.add_bookmark_from_toolbar(window, cx)
                             }),

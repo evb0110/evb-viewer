@@ -13,7 +13,7 @@ use crate::{
         theme::{KeyboardControl, Theme},
     },
     ui::{
-        ControlStates as _, Held, StateColors, tokens,
+        ControlStates as _, Held, Press, StateColors, tokens,
         tooltip::{TOOLTIP_DELAY, TooltipExt as _, arm_tooltips, dismiss_active_tooltips},
     },
 };
@@ -21,9 +21,6 @@ use gpui::{
     Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, KeyDownEvent,
     MouseButton, Pixels, Role, SharedString, Window, div, prelude::*, px,
 };
-use std::rc::Rc;
-
-type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 enum Content {
     Icon(&'static str),
@@ -60,7 +57,7 @@ pub struct IconButton {
     border_color: Option<Hsla>,
     focus: Option<FocusHandle>,
     hover_group: Option<SharedString>,
-    on_click: Option<ClickHandler>,
+    press: Option<Press>,
 }
 
 impl IconButton {
@@ -121,7 +118,7 @@ impl IconButton {
             border_color: None,
             focus: None,
             hover_group: None,
-            on_click: None,
+            press: None,
         }
     }
 
@@ -272,14 +269,14 @@ impl IconButton {
         })
     }
 
-    /// Activation handler wired through GPUI `.on_click` so assistive
-    /// technology (AT-SPI, UIA, macOS AX) can press/invoke this control.
-    pub fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some(Rc::new(handler));
+    /// What it does for the pointer, the keys and a screen reader, or that it refuses now.
+    pub fn press(mut self, press: Press) -> Self {
+        self.press = Some(press);
         self
+    }
+
+    pub fn on_click(self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.press(Press::run(handler))
     }
 }
 
@@ -290,6 +287,12 @@ pub(crate) fn first_click(count: usize) -> bool {
 
 impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (disabled, reason) = match &self.press {
+            Some(Press::Refused(reason)) => {
+                (true, reason.clone().or(Some(self.disabled_reason.clone())))
+            }
+            _ => (self.disabled, Some(self.disabled_reason.clone())),
+        };
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
@@ -317,8 +320,8 @@ impl RenderOnce for IconButton {
             .hover_fg
             .unwrap_or(if selected { theme.primary } else { theme.text });
 
-        let detail = if self.disabled {
-            self.disabled_reason.clone()
+        let detail = if disabled {
+            reason.unwrap_or_default()
         } else {
             SharedString::default()
         };
@@ -340,7 +343,7 @@ impl RenderOnce for IconButton {
             .id(self.id)
             .role(self.role)
             .when_else(
-                self.navigates && !self.disabled,
+                self.navigates && !disabled,
                 super::navigation_cursor,
                 |el| el.cursor_default(),
             )
@@ -401,7 +404,7 @@ impl RenderOnce for IconButton {
         };
 
         let states = self.states.unwrap_or(theme.bar);
-        if self.disabled {
+        if disabled {
             button = button
                 .when(selected, |el| states.mark_on(el))
                 .opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
@@ -413,10 +416,8 @@ impl RenderOnce for IconButton {
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                     window.prevent_default();
                 });
-            if let Some(handler) = self.on_click {
-                button = button.on_click(move |event, window, cx| {
-                    handler(event, window, cx);
-                });
+            if let Some(Press::Run(action)) = self.press {
+                button = button.on_click(move |event, window, cx| action(event, window, cx));
             }
         }
 
@@ -469,7 +470,7 @@ impl RenderOnce for IconButton {
 mod tests {
     use super::*;
     use gpui::{Context, TestAppContext, VisualTestContext};
-    use std::cell::Cell;
+    use std::{cell::Cell, rc::Rc};
 
     struct Host {
         clicks: Rc<Cell<usize>>,

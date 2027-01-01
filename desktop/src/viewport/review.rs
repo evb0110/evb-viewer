@@ -9,7 +9,7 @@
 //! the paragraph list.
 use super::Viewer;
 use crate::shell::status::{Message as _, Voice};
-use crate::ui::Button;
+use crate::ui::{Button, Press};
 use crate::{
     field::Field,
     ocr::{
@@ -1965,11 +1965,13 @@ impl Viewer {
             let reset_label = text(cx, "textReview.reset");
             let reset_button = Button::quiet("review-reset", reset_label, theme, scale)
                 .small()
-                .disabled(!can_reset)
                 .hosted(selected_tool == Some(Tool::Reset))
-                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                    viewer.review_activate(Tool::Reset, window, cx);
-                }));
+                .press(Press::when(
+                    can_reset,
+                    cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        viewer.review_activate(Tool::Reset, window, cx);
+                    }),
+                ));
 
             let edit_group = div()
                 .id("review-tool-group")
@@ -1998,11 +2000,13 @@ impl Viewer {
                         .small()
                         .trailing("ph:caret-down")
                         .opens(copy_open)
-                        .disabled(!can_copy)
                         .hosted(selected_tool == Some(Tool::Copy))
-                        .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                            viewer.review_activate(Tool::Copy, window, cx);
-                        })),
+                        .press(Press::when(
+                            can_copy,
+                            cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                viewer.review_activate(Tool::Copy, window, cx);
+                            }),
+                        )),
                 )
                 .child(
                     canvas(move |bounds, _, _| copy_bounds.set(bounds), |_, _, _, _| {})
@@ -2013,11 +2017,13 @@ impl Viewer {
             let export_label = text(cx, "toolbar.exportDocx");
             let export_button = Button::primary("review-exportdocx", export_label, theme, scale)
                 .small()
-                .disabled(!can_export)
                 .hosted(selected_tool == Some(Tool::ExportDocx))
-                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                    viewer.review_activate(Tool::ExportDocx, window, cx);
-                }));
+                .press(Press::when(
+                    can_export,
+                    cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                        viewer.review_activate(Tool::ExportDocx, window, cx);
+                    }),
+                ));
 
             let action_group = div()
                 .id("review-actions")
@@ -2094,11 +2100,13 @@ impl Viewer {
             if has_correction {
                 let apply_label = text(cx, "textReview.apply");
                 let apply_button = Button::outline("review-apply", apply_label, theme, scale)
-                    .disabled(!tools.contains(&(Tool::Apply, true)))
                     .hosted(selected_tool == Some(Tool::Apply))
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.review_activate(Tool::Apply, window, cx);
-                    }));
+                    .press(Press::when(
+                        tools.contains(&(Tool::Apply, true)),
+                        cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                            viewer.review_activate(Tool::Apply, window, cx);
+                        }),
+                    ));
                 Some(
                     div()
                         .flex()

@@ -99,7 +99,10 @@ impl PageAnnotationIndex {
                 let Some(name) = read_annotation_name(dict) else {
                     continue;
                 };
-                match annotation_subtype(dict).as_str() {
+                match annotation_subtype_name(document, dict)
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
                     "text" => {
                         named
                             .text_by_name
@@ -488,7 +491,7 @@ fn validate_note_geometry_document_postconditions_with_index(
         let target_id = (update.object_number, update.generation_number);
         let target = resolve_note_target(document, target_id)?;
         let target_dict = document.dictionary(target.annotation_id)?;
-        let target_subtype = annotation_subtype(target_dict);
+        let target_subtype = target.annotation_subtype;
         if target_subtype != "text" && target_subtype != "freetext" {
             return Err("Note geometry target has an unsupported subtype".into());
         }
