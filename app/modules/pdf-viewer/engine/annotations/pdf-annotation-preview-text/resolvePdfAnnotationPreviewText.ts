@@ -2,13 +2,15 @@ import { isFiniteNumber } from '@contracts/runtimeGuards';
 import type { IAnnotationMarkerRect } from '@app/types/annotations';
 import { clamp01 } from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 import { normalizeMarkerRect } from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizeMarkerRect';
+import {
+    joinSelectedText,
+    type ISelectedTextPiece,
+} from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildHighlightQuadsFromSelection';
 import { isTextMarkupSubtype } from '@app/services/pdf/annotationSubtype';
 import type {
     IPdfTextPreviewItem,
     IPdfTextPreviewViewport,
 } from '@app/modules/pdf-viewer/engine/annotations/pdf-annotation-preview-text/pdfAnnotationPreviewTextTypes';
-
-const MAX_PREVIEW_TEXT_LENGTH = 280;
 
 const TARGET_RECT_PADDING = 0.006;
 
@@ -18,8 +20,7 @@ const MIN_UNPADDED_CROSS_AXIS_OVERLAP_RATIO = 0.5;
 
 const TEXT_RANGE_EPSILON = 1e-6;
 
-interface ITextPreviewItemGeometry {
-    readonly text: string;
+interface ITextPreviewItemGeometry extends ISelectedTextPiece {
     readonly rect: Readonly<IAnnotationMarkerRect>;
     /** The page axis the text runs along, and whether it runs against it. */
     readonly horizontal: boolean;
@@ -39,17 +40,6 @@ function hasUsableViewport(viewport: IPdfTextPreviewViewport | null | undefined)
         viewport.width > 0 &&
         viewport.height > 0,
     );
-}
-
-function clampPreviewText(text: string) {
-    if (text.length <= MAX_PREVIEW_TEXT_LENGTH) {
-        return text;
-    }
-    return `${text.slice(0, MAX_PREVIEW_TEXT_LENGTH - 1).trimEnd()}...`;
-}
-
-function joinPreviewSegments(segments: string[]) {
-    return clampPreviewText(segments.join(' ').replace(/\s+/g, ' ').trim());
 }
 
 function expandMarkerRect(rect: IAnnotationMarkerRect) {
@@ -99,6 +89,9 @@ function toTextItemGeometry(item: IPdfTextPreviewItem, viewport: IPdfTextPreview
         ? {
               rect,
               horizontal,
+              baseline: horizontal ? origin[1] / viewport.height : origin[0] / viewport.width,
+              inlineStart: horizontal ? rect.left : rect.top,
+              inlineEnd: horizontal ? rect.left + rect.width : rect.top + rect.height,
               reversed: horizontal ? dx < 0 : dy < 0,
           }
         : null;
@@ -113,14 +106,12 @@ function intervalContains(value: number, start: number, end: number) {
 }
 
 function toTextRangeForTarget(
-    { text, rect: textRect, horizontal: isHorizontal, reversed }: ITextPreviewItemGeometry,
+    { text, rect: textRect, horizontal: isHorizontal, reversed, inlineStart, inlineEnd }: ITextPreviewItemGeometry,
     targetRect: IAnnotationMarkerRect,
 ) {
     const expandedTarget = expandMarkerRect(targetRect);
 
-    const inlineStart = isHorizontal ? textRect.left : textRect.top;
-    const inlineLength = isHorizontal ? textRect.width : textRect.height;
-    const inlineEnd = inlineStart + inlineLength;
+    const inlineLength = inlineEnd - inlineStart;
     const expandedTargetInlineStart = isHorizontal ? expandedTarget.left : expandedTarget.top;
     const expandedTargetInlineLength = isHorizontal ? expandedTarget.width : expandedTarget.height;
     const expandedTargetInlineEnd = expandedTargetInlineStart + expandedTargetInlineLength;
@@ -199,7 +190,7 @@ function mergeTextRanges(ranges: ITextRange[]) {
     return merged;
 }
 
-function extractTextItemSegments(item: ITextPreviewItemGeometry, targets: readonly IAnnotationMarkerRect[]) {
+function extractTextItemSegments(item: ITextPreviewItemGeometry, targets: readonly IAnnotationMarkerRect[]): ISelectedTextPiece[] {
     const { text } = item;
     const ranges = mergeTextRanges(
         targets.flatMap((target) => {
@@ -208,7 +199,7 @@ function extractTextItemSegments(item: ITextPreviewItemGeometry, targets: readon
         }),
     );
 
-    return ranges.map((range) => text.slice(range.start, range.end).trim()).filter(Boolean);
+    return ranges.length > 0 ? [{ ...item, text: ranges.map((range) => text.slice(range.start, range.end)).join(' ') }] : [];
 }
 
 function resolvePreviewTextForTargets(
@@ -220,13 +211,7 @@ function resolvePreviewTextForTargets(
         return null;
     }
 
-    const segments: string[] = [];
-    for (const item of textItems) {
-        segments.push(...extractTextItemSegments(item, targets));
-    }
-
-    const previewText = joinPreviewSegments(segments);
-    return previewText || null;
+    return joinSelectedText(textItems.flatMap((item) => extractTextItemSegments(item, targets))) || null;
 }
 
 /** Prepares ordered text geometry for one page extraction, shared by its highlights. */
@@ -238,9 +223,6 @@ export function createPdfAnnotationPreviewTextResolver(
         textItems.length > 0 && hasUsableViewport(viewport)
             ? textItems.flatMap((item) => {
                   const text = item.str ?? '';
-                  if (!text.trim()) {
-                      return [];
-                  }
                   const geometry = toTextItemGeometry(item, viewport);
                   return geometry
                       ? [
