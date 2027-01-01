@@ -245,7 +245,7 @@ impl SharedDocument {
                             if phase == run::Phase::Validating {
                                 session::log(json!({"event": "ocr-validating"}), cx);
                             }
-                            if matches!(&document.ocr.status, Status::Running(p) if *p != run::Phase::Stopping)
+                            if matches!(&document.ocr.status, Status::Running(p) if *p != run::Phase::Stopping && *p != phase)
                             {
                                 let downloading = matches!(phase, run::Phase::Models(_));
                                 if downloading
