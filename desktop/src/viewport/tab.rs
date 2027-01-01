@@ -70,12 +70,6 @@ pub fn sidebar_is_overlay(width: f32, columns: usize) -> bool {
     width < SIDEBAR_DOCK_THRESHOLD + more_columns(columns)
 }
 
-/// The widest a docked sidebar can be: each column of halves beside it keeps
-/// `SIDEBAR_MIN_DOCUMENT_WIDTH`.
-pub fn docked_sidebar_limit(width: f32, columns: usize) -> f32 {
-    (width - SIDEBAR_MIN_DOCUMENT_WIDTH - ui::Sash::GAP - more_columns(columns)).max(0.0)
-}
-
 /// Whether the window's one sidebar is open. All tabs of a window hold the same answer.
 #[derive(Clone, Default)]
 pub(crate) struct SidebarSide {
@@ -2982,7 +2976,7 @@ impl Viewer {
         let limit = if overlay {
             (width - 32.0).max(200.0)
         } else {
-            docked_sidebar_limit(width, columns)
+            (width - SIDEBAR_MIN_DOCUMENT_WIDTH - ui::Sash::GAP - more_columns(columns)).max(0.0)
         };
         let kept = (active.sidebar_width as f32)
             .clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32)
