@@ -4845,6 +4845,18 @@ mod tests {
     use super::*;
     use lopdf::{dictionary, Stream};
 
+    fn summary(u: &RasterUse) -> (&'static str, i64, i64, i64, u32, i64, i64) {
+        (
+            u.kind,
+            u.width_px,
+            u.height_px,
+            u.bits_per_component,
+            u.object_number,
+            u.x_ppi,
+            u.y_ppi,
+        )
+    }
+
     use crate::page_sizes::{
         collect_page_sizes,
         tests::{create_test_document, create_test_document_with_pages},
@@ -5539,17 +5551,6 @@ mod tests {
 
         assert!(direct.complete);
         assert!(indirect.complete);
-        let summary = |u: &RasterUse| {
-            (
-                u.kind,
-                u.width_px,
-                u.height_px,
-                u.bits_per_component,
-                u.object_number,
-                u.x_ppi,
-                u.y_ppi,
-            )
-        };
         assert_eq!(
             direct.uses.iter().map(summary).collect::<Vec<_>>(),
             vec![("image", 200, 400, 8, direct_img.0, 144, 144)]
@@ -5731,17 +5732,6 @@ mod tests {
         let inventory = page_raster_inventory(&document, page_id, 1 << 20).unwrap();
 
         assert!(inventory.complete);
-        let summary = |u: &RasterUse| {
-            (
-                u.kind,
-                u.width_px,
-                u.height_px,
-                u.bits_per_component,
-                u.object_number,
-                u.x_ppi,
-                u.y_ppi,
-            )
-        };
         assert_eq!(
             inventory.uses.iter().map(summary).collect::<Vec<_>>(),
             vec![
@@ -5808,17 +5798,6 @@ mod tests {
         let inventory = page_raster_inventory(&document, page_id, 1 << 20).unwrap();
 
         assert!(inventory.complete);
-        let summary = |u: &RasterUse| {
-            (
-                u.kind,
-                u.width_px,
-                u.height_px,
-                u.bits_per_component,
-                u.object_number,
-                u.x_ppi,
-                u.y_ppi,
-            )
-        };
         assert_eq!(
             inventory.uses.iter().map(summary).collect::<Vec<_>>(),
             vec![
@@ -8976,8 +8955,7 @@ mod tests {
         assert_eq!(json["pages"][0]["rasterUses"].as_array().unwrap().len(), 0);
     }
 
-    #[test]
-    fn s6_i3_refuses_conflicting_placements_of_same_foreground_and_mask() {
+    fn mrc_planes(wrapped_background: bool) -> (Document, ObjectId, ObjectId, ObjectId) {
         use base64::Engine;
         let jp2_bg = base64::engine::general_purpose::STANDARD
             .decode("AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAFGanAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAADDAAH/k8P1AwlxPMfwBAjYz+wGBEUewfeBAALwwPvAgAiGwPvAgAnXwPgCgHxgQAJlB8BwMAfGBAgEwPsA4A+MCAGZogPAfMEgPmDADy9kSwy2FrhTVsA+AOAfGFAQMRUOOo+xNsD6QsB8wUAPM/cQlA4+nUXFwHwiwHwigCIcCByRLAMYHkTAOCgHBiFvLVsXwHwiwHwiACIcaOEtLVzhHcARwBEANUkdZq2gCEB7wBHAEYA2oRlnann/2Q==")
@@ -9011,6 +8989,19 @@ mod tests {
             },
             jp2_fg,
         ));
+        let (filter, background) = if wrapped_background {
+            let mut flate_bg = Stream::new(Dictionary::new(), jp2_bg);
+            flate_bg.compress().unwrap();
+            (
+                Object::Array(vec![
+                    Object::Name(b"FlateDecode".to_vec()),
+                    Object::Name(b"JPXDecode".to_vec()),
+                ]),
+                flate_bg.content,
+            )
+        } else {
+            (Object::Name(b"JPXDecode".to_vec()), jp2_bg)
+        };
         let bg_id = doc.add_object(Stream::new(
             dictionary! {
                 "Type" => "XObject",
@@ -9019,20 +9010,24 @@ mod tests {
                 "Height" => 24,
                 "ColorSpace" => "DeviceRGB",
                 "BitsPerComponent" => 8,
-                "Filter" => "JPXDecode",
+                "Filter" => filter,
             },
-            jp2_bg,
+            background,
         ));
-        // Same foreground object painted full-page AND again at half size with an offset.
-        let content_id = doc.add_object(Stream::new(
-            Dictionary::new(),
-            b"q 16 0 0 24 0 0 cm /Bg Do /Fg Do Q q 8 0 0 12 4 6 cm /Fg Do Q".to_vec(),
-        ));
+        (doc, pages_id, fg_id, bg_id)
+    }
+
+    fn mrc_page(
+        mut doc: Document,
+        pages_id: ObjectId,
+        content_id: ObjectId,
+        xobjects: Dictionary,
+    ) -> Vec<u8> {
         let page_id = doc.add_object(dictionary! {
             "Type" => "Page",
             "Parent" => pages_id,
             "MediaBox" => vec![0.into(), 0.into(), 16.into(), 24.into()],
-            "Resources" => dictionary! { "XObject" => dictionary! { "Bg" => bg_id, "Fg" => fg_id } },
+            "Resources" => dictionary! { "XObject" => xobjects },
             "Contents" => content_id,
         });
         doc.set_object(
@@ -9043,20 +9038,42 @@ mod tests {
         doc.trailer.set("Root", cat);
         let mut pdf_bytes = Vec::new();
         doc.save_to(&mut pdf_bytes).unwrap();
+        pdf_bytes
+    }
+
+    fn extract_layer(pdf_bytes: &[u8], layer: &str) -> (ExtractMrcDecodedOutcome, Vec<u8>) {
+        let mut out = Vec::new();
+        let outcome = extract_mrc_decoded_source(
+            pdf_bytes,
+            pdf_bytes.len() as u64,
+            &serde_json::to_vec(&serde_json::json!({
+                "pageNumber": 1,
+                "layer": layer,
+            }))
+            .unwrap(),
+            &mut out,
+        )
+        .unwrap();
+        (outcome, out)
+    }
+
+    #[test]
+    fn s6_i3_refuses_conflicting_placements_of_same_foreground_and_mask() {
+        let (mut doc, pages_id, fg_id, bg_id) = mrc_planes(false);
+        // Same foreground object painted full-page AND again at half size with an offset.
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"q 16 0 0 24 0 0 cm /Bg Do /Fg Do Q q 8 0 0 12 4 6 cm /Fg Do Q".to_vec(),
+        ));
+        let pdf_bytes = mrc_page(
+            doc,
+            pages_id,
+            content_id,
+            dictionary! { "Bg" => bg_id, "Fg" => fg_id },
+        );
 
         for layer in ["selectionMask", "foreground", "background"] {
-            let mut out = Vec::new();
-            let outcome = extract_mrc_decoded_source(
-                pdf_bytes.as_slice(),
-                pdf_bytes.len() as u64,
-                &serde_json::to_vec(&serde_json::json!({
-                    "pageNumber": 1,
-                    "layer": layer,
-                }))
-                .unwrap(),
-                &mut out,
-            )
-            .unwrap();
+            let (outcome, out) = extract_layer(&pdf_bytes, layer);
             assert_eq!(
                 outcome,
                 ExtractMrcDecodedOutcome::Unsupported {
@@ -9070,51 +9087,7 @@ mod tests {
 
     #[test]
     fn s7_i3_checks_form_resource_scope_default_rgb_override() {
-        use base64::Engine;
-        let jp2_bg = base64::engine::general_purpose::STANDARD
-            .decode("AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAFGanAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAADDAAH/k8P1AwlxPMfwBAjYz+wGBEUewfeBAALwwPvAgAiGwPvAgAnXwPgCgHxgQAJlB8BwMAfGBAgEwPsA4A+MCAGZogPAfMEgPmDADy9kSwy2FrhTVsA+AOAfGFAQMRUOOo+xNsD6QsB8wUAPM/cQlA4+nUXFwHwiwHwigCIcCByRLAMYHkTAOCgHBiFvLVsXwHwiwHwiACIcaOEtLVzhHcARwBEANUkdZq2gCEB7wBHAEYA2oRlnann/2Q==")
-            .unwrap();
-        let jp2_fg = base64::engine::general_purpose::STANDARD
-            .decode("AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAE/anAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAAC8AAH/k8D5gQAG0sfeBAMqx9gECCfB8AICwIQIwPvAgAncwPsA4A+MCAJtpwnAfSDgD4AQCP3cBMD4AoA+MCABnwPAfMEgPmDADy9kSwy2FmwnocA+AOAfGFAQMQwOOo+xNsD4wUB8wQAPLw499ufAfAHAfCKAIhwJLAMYHkTAOCgHBiFvLVsXwHwiwHwBgCIcaOEtLVziwBLAEQA2nZXUG2atoAiAZ23AEcARgDahGWdqef/Z")
-            .unwrap();
-        let mut doc = Document::with_version("1.7");
-        let pages_id = doc.new_object_id();
-        let mask_id = doc.add_object(Stream::new(
-            dictionary! {
-                "Type" => "XObject",
-                "Subtype" => "Image",
-                "Width" => 16,
-                "Height" => 24,
-                "ColorSpace" => "DeviceGray",
-                "BitsPerComponent" => 1,
-            },
-            vec![0xAAu8; 48],
-        ));
-        let fg_id = doc.add_object(Stream::new(
-            dictionary! {
-                "Type" => "XObject",
-                "Subtype" => "Image",
-                "Width" => 16,
-                "Height" => 24,
-                "ColorSpace" => "DeviceRGB",
-                "BitsPerComponent" => 8,
-                "Filter" => "JPXDecode",
-                "SMask" => mask_id,
-            },
-            jp2_fg,
-        ));
-        let bg_id = doc.add_object(Stream::new(
-            dictionary! {
-                "Type" => "XObject",
-                "Subtype" => "Image",
-                "Width" => 16,
-                "Height" => 24,
-                "ColorSpace" => "DeviceRGB",
-                "BitsPerComponent" => 8,
-                "Filter" => "JPXDecode",
-            },
-            jp2_bg,
-        ));
+        let (mut doc, pages_id, fg_id, bg_id) = mrc_planes(false);
         let cal_rgb = Object::Array(vec![
             Object::Name(b"CalRGB".to_vec()),
             Object::Dictionary(dictionary! {
@@ -9136,35 +9109,10 @@ mod tests {
             b"q 16 0 0 24 0 0 cm /Bg Do /Fg Do Q".to_vec(),
         ));
         let content_id = doc.add_object(Stream::new(Dictionary::new(), b"/F Do".to_vec()));
-        let page_id = doc.add_object(dictionary! {
-            "Type" => "Page",
-            "Parent" => pages_id,
-            "MediaBox" => vec![0.into(), 0.into(), 16.into(), 24.into()],
-            "Resources" => dictionary! { "XObject" => dictionary! { "F" => form_id } },
-            "Contents" => content_id,
-        });
-        doc.set_object(
-            pages_id,
-            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
-        );
-        let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-        doc.trailer.set("Root", cat);
-        let mut pdf_bytes = Vec::new();
-        doc.save_to(&mut pdf_bytes).unwrap();
+        let pdf_bytes = mrc_page(doc, pages_id, content_id, dictionary! { "F" => form_id });
 
         for layer in ["selectionMask", "foreground", "background"] {
-            let mut out = Vec::new();
-            let outcome = extract_mrc_decoded_source(
-                pdf_bytes.as_slice(),
-                pdf_bytes.len() as u64,
-                &serde_json::to_vec(&serde_json::json!({
-                    "pageNumber": 1,
-                    "layer": layer,
-                }))
-                .unwrap(),
-                &mut out,
-            )
-            .unwrap();
+            let (outcome, out) = extract_layer(&pdf_bytes, layer);
             assert_eq!(
                 outcome,
                 ExtractMrcDecodedOutcome::Unsupported {
@@ -9178,89 +9126,20 @@ mod tests {
 
     #[test]
     fn s8_i3_refuses_transport_wrapped_jpx_background_for_entire_cohort() {
-        use base64::Engine;
-
-        let jp2_bg = base64::engine::general_purpose::STANDARD
-            .decode("AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAFGanAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAADDAAH/k8P1AwlxPMfwBAjYz+wGBEUewfeBAALwwPvAgAiGwPvAgAnXwPgCgHxgQAJlB8BwMAfGBAgEwPsA4A+MCAGZogPAfMEgPmDADy9kSwy2FrhTVsA+AOAfGFAQMRUOOo+xNsD6QsB8wUAPM/cQlA4+nUXFwHwiwHwigCIcCByRLAMYHkTAOCgHBiFvLVsXwHwiwHwiACIcaOEtLVzhHcARwBEANUkdZq2gCEB7wBHAEYA2oRlnann/2Q==")
-            .unwrap();
-        let jp2_fg = base64::engine::general_purpose::STANDARD
-            .decode("AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAE/anAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAAC8AAH/k8D5gQAG0sfeBAMqx9gECCfB8AICwIQIwPvAgAncwPsA4A+MCAJtpwnAfSDgD4AQCP3cBMD4AoA+MCABnwPAfMEgPmDADy9kSwy2FmwnocA+AOAfGFAQMQwOOo+xNsD4wUB8wQAPLw499ufAfAHAfCKAIhwJLAMYHkTAOCgHBiFvLVsXwHwiwHwBgCIcaOEtLVziwBLAEQA2nZXUG2atoAiAZ23AEcARgDahGWdqef/Z")
-            .unwrap();
-        let mut flate_bg = Stream::new(Dictionary::new(), jp2_bg);
-        flate_bg.compress().unwrap();
-        let wrapped_bg = flate_bg.content;
-
-        let mut doc = Document::with_version("1.7");
-        let pages_id = doc.new_object_id();
-        let mask_id = doc.add_object(Stream::new(
-            dictionary! {
-                "Type" => "XObject",
-                "Subtype" => "Image",
-                "Width" => 16,
-                "Height" => 24,
-                "ColorSpace" => "DeviceGray",
-                "BitsPerComponent" => 1,
-            },
-            vec![0xAAu8; 48],
-        ));
-        let fg_id = doc.add_object(Stream::new(
-            dictionary! {
-                "Type" => "XObject",
-                "Subtype" => "Image",
-                "Width" => 16,
-                "Height" => 24,
-                "ColorSpace" => "DeviceRGB",
-                "BitsPerComponent" => 8,
-                "Filter" => "JPXDecode",
-                "SMask" => mask_id,
-            },
-            jp2_fg,
-        ));
-        let bg_id = doc.add_object(Stream::new(
-            dictionary! {
-                "Type" => "XObject",
-                "Subtype" => "Image",
-                "Width" => 16,
-                "Height" => 24,
-                "ColorSpace" => "DeviceRGB",
-                "BitsPerComponent" => 8,
-                "Filter" => vec![Object::Name(b"FlateDecode".to_vec()), Object::Name(b"JPXDecode".to_vec())],
-            },
-            wrapped_bg,
-        ));
+        let (mut doc, pages_id, fg_id, bg_id) = mrc_planes(true);
         let content_id = doc.add_object(Stream::new(
             Dictionary::new(),
             b"q 16 0 0 24 0 0 cm /Bg Do /Fg Do Q".to_vec(),
         ));
-        let page_id = doc.add_object(dictionary! {
-            "Type" => "Page",
-            "Parent" => pages_id,
-            "MediaBox" => vec![0.into(), 0.into(), 16.into(), 24.into()],
-            "Resources" => dictionary! { "XObject" => dictionary! { "Bg" => bg_id, "Fg" => fg_id } },
-            "Contents" => content_id,
-        });
-        doc.set_object(
+        let pdf_bytes = mrc_page(
+            doc,
             pages_id,
-            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+            content_id,
+            dictionary! { "Bg" => bg_id, "Fg" => fg_id },
         );
-        let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-        doc.trailer.set("Root", cat);
-        let mut pdf_bytes = Vec::new();
-        doc.save_to(&mut pdf_bytes).unwrap();
 
         for layer in ["selectionMask", "foreground", "background"] {
-            let mut out = Vec::new();
-            let outcome = extract_mrc_decoded_source(
-                pdf_bytes.as_slice(),
-                pdf_bytes.len() as u64,
-                &serde_json::to_vec(&serde_json::json!({
-                    "pageNumber": 1,
-                    "layer": layer,
-                }))
-                .unwrap(),
-                &mut out,
-            )
-            .unwrap();
+            let (outcome, out) = extract_layer(&pdf_bytes, layer);
             assert_eq!(
                 outcome,
                 ExtractMrcDecodedOutcome::Unsupported {
@@ -9274,54 +9153,8 @@ mod tests {
 
     #[test]
     fn s10_i3_ignores_unused_default_gray_in_form_for_device_rgb_background() {
-        use base64::Engine;
-
-        let jp2_bg = base64::engine::general_purpose::STANDARD
-            .decode("AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAFGanAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAADDAAH/k8P1AwlxPMfwBAjYz+wGBEUewfeBAALwwPvAgAiGwPvAgAnXwPgCgHxgQAJlB8BwMAfGBAgEwPsA4A+MCAGZogPAfMEgPmDADy9kSwy2FrhTVsA+AOAfGFAQMRUOOo+xNsD6QsB8wUAPM/cQlA4+nUXFwHwiwHwigCIcCByRLAMYHkTAOCgHBiFvLVsXwHwiwHwiACIcaOEtLVzhHcARwBEANUkdZq2gCEB7wBHAEYA2oRlnann/2Q==")
-            .unwrap();
-        let jp2_fg = base64::engine::general_purpose::STANDARD
-            .decode("AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAGAAAABAAAwcHAAAAAAAPY29scgEAAAAAABAAAAE/anAyY/9P/1EALwAAAAAAEAAAABgAAAAAAAAAAAAAABAAAAAYAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQUEBAAA/1wAIyJ3Hnbqdup2vG8AbwBu4mdMZ0xnZFADUANQRVfSV9JXYf9kABEAAUtha2FkdS12NS4yLjH/kAAKAAAAAAC8AAH/k8D5gQAG0sfeBAMqx9gECCfB8AICwIQIwPvAgAncwPsA4A+MCAJtpwnAfSDgD4AQCP3cBMD4AoA+MCABnwPAfMEgPmDADy9kSwy2FmwnocA+AOAfGFAQMQwOOo+xNsD4wUB8wQAPLw499ufAfAHAfCKAIhwJLAMYHkTAOCgHBiFvLVsXwHwiwHwBgCIcaOEtLVziwBLAEQA2nZXUG2atoAiAZ23AEcARgDahGWdqef/Z")
-            .unwrap();
-
         let build_pdf = |form_default_key: &str, cs_name: &[u8]| -> Vec<u8> {
-            let mut doc = Document::with_version("1.7");
-            let pages_id = doc.new_object_id();
-            let mask_id = doc.add_object(Stream::new(
-                dictionary! {
-                    "Type" => "XObject",
-                    "Subtype" => "Image",
-                    "Width" => 16,
-                    "Height" => 24,
-                    "ColorSpace" => "DeviceGray",
-                    "BitsPerComponent" => 1,
-                },
-                vec![0xAAu8; 48],
-            ));
-            let fg_id = doc.add_object(Stream::new(
-                dictionary! {
-                    "Type" => "XObject",
-                    "Subtype" => "Image",
-                    "Width" => 16,
-                    "Height" => 24,
-                    "ColorSpace" => "DeviceRGB",
-                    "BitsPerComponent" => 8,
-                    "Filter" => "JPXDecode",
-                    "SMask" => mask_id,
-                },
-                jp2_fg.clone(),
-            ));
-            let bg_id = doc.add_object(Stream::new(
-                dictionary! {
-                    "Type" => "XObject",
-                    "Subtype" => "Image",
-                    "Width" => 16,
-                    "Height" => 24,
-                    "ColorSpace" => "DeviceRGB",
-                    "BitsPerComponent" => 8,
-                    "Filter" => "JPXDecode",
-                },
-                jp2_bg.clone(),
-            ));
+            let (mut doc, pages_id, fg_id, bg_id) = mrc_planes(false);
             let cal_cs = Object::Array(vec![
                 Object::Name(cs_name.to_vec()),
                 Object::Dictionary(dictionary! {
