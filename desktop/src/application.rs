@@ -1348,6 +1348,7 @@ pub fn run(
         field::install(cx);
         cx.set_global(settings);
         crate::ui::install(cx);
+        Settings::follow_text_size(cx);
         crate::ui::motion::follow_system(cx);
         crate::ui::contrast::follow_system(cx);
         if let Some(updates) = updates {
