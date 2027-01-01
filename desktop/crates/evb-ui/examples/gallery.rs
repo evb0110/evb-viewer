@@ -135,7 +135,7 @@ impl Gallery {
         let body = || div().p_2().bg(theme.bg_muted).child("Opened");
         line("motion")
             .child(motion::icon("ph:circle-notch", px(16.), theme.text))
-            .child(div().w(px(120.)).h(px(6.)).child(bar))
+            .child(div().w(px(120.)).h(px(6.)).overflow_hidden().child(bar))
             .child(unfold.keyboard_control(theme).child(caret).on_click(toggle))
             .children(
                 self.open
