@@ -184,7 +184,7 @@ const entryPointCards = computed(() => [
   {
     id: 'chrome-extension',
     icon: 'i-ph-google-chrome-logo',
-    title: t('home.entryPoints.chromeExtension.title'),
+    title: t('home.hero.chromeExtension'),
     description: t('home.entryPoints.chromeExtension.description'),
     points: [
       { id: 'point1', text: t('home.entryPoints.chromeExtension.point1') },
@@ -276,7 +276,7 @@ const platformRows = computed(() => [
   },
   {
     id: 'chrome-extension',
-    os: t('features.platforms.chromeExtension'),
+    os: t('home.hero.chromeExtension'),
     architectures: t('features.platforms.chromeArch'),
     installerTypes: t('features.platforms.chromeInstallers'),
   },

@@ -4,14 +4,6 @@ export default {
         description:
             'Ferramentas offline para limpar digitalizações brutas e arquivos DjVu, fazer OCR, adicionar anotações e exportar PDFs no navegador e no macOS, Windows, Linux e Android. Gratuito e com licença MIT.',
     },
-    header: {
-        nav: {
-            home: 'Início',
-            features: 'Recursos',
-            docs: 'Documentação',
-        },
-        github: 'GitHub',
-    },
     colorMode: {
         switchToDark: 'Mudar para modo escuro',
         switchToLight: 'Mudar para modo claro',
@@ -86,7 +78,7 @@ export default {
             downloadFor: 'Baixar para {platform}',
             downloadInstaller: 'Baixar {installerLabel}',
             browseInstallers: 'Ver todos os instaladores',
-            chromeExtension: 'Extensão Chrome',
+            chromeExtension: 'Extensão para o Chrome',
             openInBrowser: 'Usar no navegador',
         },
         film: {
@@ -236,7 +228,7 @@ export default {
                 },
                 assistant: {
                     question: 'Ele usa IA?',
-                    answer: 'O EVB Assistant é opcional e vem desativado por padrão. Se ativado, ele usa sua própria conta do Codex, Claude ou Pi e pode expor um servidor MCP local; limpeza de digitalizações, OCR, busca e exportação nunca usam o assistente.',
+                    answer: 'Só se você ativar o assistente opcional no aplicativo desktop. Ele vem desativado por padrão. Precisa do Codex, Claude ou Pi no seu computador e da sua própria conta, e envia a esse provedor as páginas necessárias para uma resposta. Limpeza de digitalizações, OCR, busca e exportação nunca usam o assistente. Outra configuração, também desativada por padrão, permite que outros aplicativos de IA no seu computador usem o EVB Viewer (MCP).',
                 },
             },
         },
@@ -253,7 +245,6 @@ export default {
                 point3: 'Limpe digitalizações, reconheça o texto e edite as páginas',
             },
             chromeExtension: {
-                title: 'Extensão para o Chrome',
                 description:
                     'Ideal quando você abre links PDF e DjVu no Chrome e quer que o EVB Viewer substitua o visualizador integrado.',
                 point1: 'Substitui o visualizador de PDF do Chrome e abre links DjVu',
@@ -355,7 +346,6 @@ export default {
             unsupportedNote:
                 'O aplicativo para desktop não funciona no Windows 7, 8 ou 8.1 nem em Macs com Intel. No Windows 7, 8 e 8.1, use o aplicativo web no Firefox 115 ESR. Em navegadores sem acesso ao sistema de arquivos, como Firefox e Safari, salvar baixa uma cópia.',
             chrome: 'Chrome',
-            chromeExtension: 'Extensão para o Chrome',
             chromeArch: 'Chrome 128+ e navegadores Chromium',
             chromeInstallers: 'Chrome Web Store',
             macOs: 'macOS',
@@ -394,7 +384,6 @@ export default {
             li4: 'O OCR no navegador lê os mesmos idiomas do aplicativo desktop. Você pode limpar as digitalizações no navegador antes de executar o OCR.',
         },
         chromeExtension: {
-            heading: 'Extensão para o Chrome',
             intro: 'Instale o EVB Viewer pela Chrome Web Store para substituir o visualizador de PDF integrado do Chrome e abrir links PDF e DjVu diretamente no espaço de trabalho do EVB Viewer.',
             li1: 'Abre links da web para arquivos PDF e DjVu no EVB Viewer mantendo o endereço do documento na barra de URL do Chrome.',
             li2: 'Executa localmente pesquisa, anotações, edição de páginas, OCR, limpeza de digitalizações e conversão de DjVu para PDF no armazenamento da extensão.',
@@ -407,7 +396,6 @@ export default {
         bookmarks: {
             title: 'Nesta página',
             browserQuickstart: 'Início rápido no navegador',
-            chromeExtension: 'Extensão para o Chrome',
             workspaceOverview: 'Visão geral do espaço de trabalho',
             unsignedInstallation: 'Instalação',
             openAndCombine: 'Abrir e combinar arquivos',
@@ -507,7 +495,7 @@ export default {
         },
         ocrExport: {
             heading: 'OCR e exportações',
-            intro: 'Limpe as páginas digitalizadas antes de iniciar o reconhecimento de texto. Ambas as funções estão disponíveis no navegador, na extensão do Chrome e no aplicativo para computador.',
+            intro: 'Limpe as páginas digitalizadas antes de iniciar o reconhecimento de texto. Ambas as funções estão disponíveis no navegador, na extensão para o Chrome e no aplicativo para computador.',
             li1: 'O popup de OCR suporta modos de todas as páginas, página atual ou intervalo personalizado.',
             li2: 'Pesquise idiomas por nome ou código; o seletor os agrupa em Selecionados, Instalados e Disponíveis para baixar.',
             li3: 'Você pode parar o OCR em execução e acompanhar o progresso página por página. No computador, parar o reconhecimento de texto mantém as páginas já concluídas.',

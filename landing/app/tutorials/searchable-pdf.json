@@ -5,8 +5,8 @@
     "steps": [
       {
         "id": "open-ocr",
-        "title": "More tools (…) → OCR",
-        "text": "Open the scan. At the top right choose More tools (…) → OCR. On a wide toolbar click OCR (Aa) directly."
+        "title": "More tools (…) → Recognize text (OCR)…",
+        "text": "Open the scan. At the top right choose More tools (…) → Recognize text (OCR)…. On a wide toolbar the command is also under Scan & OCR. The video still shows its old name, OCR."
       },
       {
         "id": "all-pages",
@@ -52,8 +52,8 @@
     "steps": [
       {
         "id": "open-ocr",
-        "title": "Ещё (…) → OCR",
-        "text": "Откройте скан. Справа вверху выберите «Ещё» (…) → OCR. Если на панели есть значок OCR (Aa), нажмите его."
+        "title": "Ещё (…) → Распознать текст (OCR)…",
+        "text": "Откройте скан. Справа вверху выберите «Ещё» (…) → «Распознать текст (OCR)…». На широкой панели эта команда есть и в меню «Скан и OCR». В видео она ещё называется OCR."
       },
       {
         "id": "all-pages",
@@ -99,8 +99,8 @@
     "steps": [
       {
         "id": "open-ocr",
-        "title": "Plus d’outils (…) → OCR",
-        "text": "Ouvrez le scan. En haut à droite, choisissez « Plus d’outils » (…) → OCR. Si le bouton OCR (Aa) est visible, cliquez directement dessus."
+        "title": "Plus d’outils (…) → Reconnaître le texte (OCR)…",
+        "text": "Ouvrez le scan. En haut à droite, choisissez « Plus d’outils » (…) → « Reconnaître le texte (OCR)… ». Sur une barre d’outils large, la commande se trouve aussi sous « Scan et OCR ». La vidéo montre encore son ancien nom, OCR."
       },
       {
         "id": "all-pages",
@@ -146,8 +146,8 @@
     "steps": [
       {
         "id": "open-ocr",
-        "title": "Weitere Werkzeuge (…) → OCR",
-        "text": "Öffnen Sie den Scan. Wählen Sie oben rechts „Weitere Werkzeuge“ (…) → OCR oder klicken Sie direkt auf OCR (Aa), falls sichtbar."
+        "title": "Weitere Werkzeuge (…) → Text erkennen (OCR)…",
+        "text": "Öffnen Sie den Scan. Wählen Sie oben rechts „Weitere Werkzeuge“ (…) → „Text erkennen (OCR)…“. In einer breiten Symbolleiste finden Sie den Befehl auch unter „Scan & OCR“. Im Video heißt er noch OCR."
       },
       {
         "id": "all-pages",
@@ -193,8 +193,8 @@
     "steps": [
       {
         "id": "open-ocr",
-        "title": "Más herramientas (…) → OCR",
-        "text": "Abre el escaneo. Arriba a la derecha elige «Más herramientas» (…) → OCR. Si ves OCR (Aa) en la barra, haz clic directamente en él."
+        "title": "Más herramientas (…) → Reconocer texto (OCR)…",
+        "text": "Abre el escaneo. Arriba a la derecha elige «Más herramientas» (…) → «Reconocer texto (OCR)…». En una barra ancha, el comando también está en «Escaneo y OCR». En el vídeo aún se llama OCR."
       },
       {
         "id": "all-pages",
@@ -240,8 +240,8 @@
     "steps": [
       {
         "id": "open-ocr",
-        "title": "Altri strumenti (…) → OCR",
-        "text": "Apri la scansione. In alto a destra scegli «Altri strumenti» (…) → OCR oppure fai clic su OCR (Aa) se è visibile."
+        "title": "Altri strumenti (…) → Riconosci testo (OCR)…",
+        "text": "Apri la scansione. In alto a destra scegli «Altri strumenti» (…) → «Riconosci testo (OCR)…». Su una barra larga il comando è anche in «Scansione e OCR». Nel video si chiama ancora OCR."
       },
       {
         "id": "all-pages",
@@ -287,8 +287,8 @@
     "steps": [
       {
         "id": "open-ocr",
-        "title": "Mais ferramentas (…) → OCR",
-        "text": "Abra o PDF digitalizado. No canto superior direito, escolha «Mais ferramentas» (…) → OCR. Se vir OCR (Aa) na barra, clique diretamente nessa opção."
+        "title": "Mais ferramentas (…) → Reconhecer texto (OCR)…",
+        "text": "Abra o PDF digitalizado. No canto superior direito, escolha «Mais ferramentas» (…) → «Reconhecer texto (OCR)…». Numa barra larga, o comando também está em «Digitalização e OCR». No vídeo ainda se chama OCR."
       },
       {
         "id": "all-pages",
@@ -334,8 +334,8 @@
     "steps": [
       {
         "id": "open-ocr",
-        "title": "Mais ferramentas (…) → OCR",
-        "text": "Abra o PDF digitalizado. No canto superior direito, escolha “Mais ferramentas” (…) → OCR. Se vir OCR (Aa) na barra, clique diretamente nessa opção."
+        "title": "Mais ferramentas (…) → Reconhecer texto (OCR)…",
+        "text": "Abra o PDF digitalizado. No canto superior direito, escolha “Mais ferramentas” (…) → “Reconhecer texto (OCR)…”. Em uma barra larga, o comando também está em “Digitalização e OCR”. No vídeo ele ainda se chama OCR."
       },
       {
         "id": "all-pages",
@@ -381,8 +381,8 @@
     "steps": [
       {
         "id": "open-ocr",
-        "title": "Meer gereedschap (…) → OCR",
-        "text": "Open de scan. Kies rechtsboven ‘Meer gereedschap’ (…) → OCR. Als OCR (Aa) al op de werkbalk staat, klikt u daar direct op."
+        "title": "Meer gereedschap (…) → Tekst herkennen (OCR)…",
+        "text": "Open de scan. Kies rechtsboven ‘Meer gereedschap’ (…) → ‘Tekst herkennen (OCR)…’. Op een brede werkbalk staat de opdracht ook onder ‘Scan en OCR’. In de video heet die nog OCR."
       },
       {
         "id": "all-pages",

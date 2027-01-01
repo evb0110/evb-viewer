@@ -4,14 +4,6 @@ export default {
         description:
             'Ferramentas offline para limpar digitalizações brutas e ficheiros DjVu, fazer OCR, adicionar anotações e exportar PDFs no navegador e no macOS, Windows, Linux e Android. Gratuito e com licença MIT.',
     },
-    header: {
-        nav: {
-            home: 'Início',
-            features: 'Funcionalidades',
-            docs: 'Documentação',
-        },
-        github: 'GitHub',
-    },
     colorMode: {
         switchToDark: 'Mudar para modo escuro',
         switchToLight: 'Mudar para modo claro',
@@ -86,7 +78,7 @@ export default {
             downloadFor: 'Transferir para {platform}',
             downloadInstaller: 'Transferir {installerLabel}',
             browseInstallers: 'Ver todos os instaladores',
-            chromeExtension: 'Extensão Chrome',
+            chromeExtension: 'Extensão para o Chrome',
             openInBrowser: 'Usar no navegador',
         },
         film: {
@@ -236,7 +228,7 @@ export default {
                 },
                 assistant: {
                     question: 'Usa IA?',
-                    answer: 'O EVB Assistant é opcional e vem desativado por predefinição. Se o ativar, usa a sua própria conta Codex, Claude ou Pi e pode expor um servidor MCP local; a limpeza das digitalizações, o OCR, a pesquisa e a exportação nunca o usam.',
+                    answer: 'Só se ativar o assistente opcional na aplicação desktop. Vem desativado por predefinição. Precisa do Codex, Claude ou Pi no seu computador e da sua própria conta, e envia a esse fornecedor as páginas necessárias para uma resposta. A limpeza das digitalizações, o OCR, a pesquisa e a exportação nunca o usam. Outra definição, também desativada por predefinição, permite que outras aplicações de IA no seu computador usem o EVB Viewer (MCP).',
                 },
             },
         },
@@ -253,7 +245,6 @@ export default {
                 point3: 'Limpeza de digitalizações, reconhecimento de texto e edição de páginas',
             },
             chromeExtension: {
-                title: 'Extensão para o Chrome',
                 description: 'Ideal quando abre ligações PDF e DjVu no Chrome e quer que o EVB Viewer substitua o visualizador integrado.',
                 point1: 'Substitui o visualizador de PDF do Chrome e abre ligações DjVu',
                 point2: 'Executa localmente pesquisa, anotações, edição de páginas, OCR e limpeza de digitalizações',
@@ -356,7 +347,6 @@ export default {
             unsupportedNote:
                 'A aplicação de secretária não funciona no Windows 7, 8 ou 8.1 nem nos Mac com Intel. No Windows 7, 8 e 8.1, use a aplicação Web no Firefox 115 ESR. Em navegadores sem acesso ao sistema de ficheiros, como o Firefox e o Safari, guardar transfere uma cópia.',
             chrome: 'Chrome',
-            chromeExtension: 'Extensão para o Chrome',
             chromeArch: 'Chrome 128+ e navegadores Chromium',
             chromeInstallers: 'Chrome Web Store',
             macOs: 'macOS',
@@ -395,7 +385,6 @@ export default {
             li4: 'O OCR no navegador lê os mesmos idiomas da aplicação desktop. Pode limpar as digitalizações no navegador antes de executar o OCR.',
         },
         chromeExtension: {
-            heading: 'Extensão para o Chrome',
             intro: 'Instale o EVB Viewer a partir da Chrome Web Store para substituir o visualizador de PDF integrado do Chrome e abrir ligações PDF e DjVu diretamente no espaço de trabalho do EVB Viewer.',
             li1: 'Abre ligações web para ficheiros PDF e DjVu no EVB Viewer mantendo o endereço do documento na barra de URL do Chrome.',
             li2: 'Executa localmente pesquisa, anotações, edição de páginas, OCR, limpeza de digitalizações e conversão de DjVu para PDF no armazenamento da extensão.',
@@ -408,7 +397,6 @@ export default {
         bookmarks: {
             title: 'Nesta página',
             browserQuickstart: 'Início rápido no navegador',
-            chromeExtension: 'Extensão para o Chrome',
             workspaceOverview: 'Visão geral do espaço de trabalho',
             unsignedInstallation: 'Instalação',
             openAndCombine: 'Abrir e combinar ficheiros',
