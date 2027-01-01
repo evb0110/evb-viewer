@@ -7260,11 +7260,6 @@ impl Viewer {
     }
 
     #[cfg(test)]
-    pub(crate) fn rail_scroll_for_test(&self) -> f32 {
-        self.rail.scroll
-    }
-
-    #[cfg(test)]
     pub(crate) fn page_for_test(&self) -> usize {
         self.page
     }
