@@ -867,7 +867,7 @@ fn detect_content_at_analysis_scale(
     if matches!(purpose, ContentAnalysisPurpose::Semantic) {
         // The text evidence is complete here. Everything below trims and
         // qualifies crop bounds, which only the crop scan reports.
-        let text = with_written_columns(text, &candidate_image, &blocks, calibration);
+        let text = with_written_columns(text, &candidate_image, calibration);
         return ContentScan::Semantic(ContentAnalysisEvidence {
             text_line_count: text.summary.line_count,
             median_line_height: text.median_line_height,
@@ -2928,62 +2928,64 @@ fn build_text_line_mask(
 /// of its ink in long columns one sign wide, and the signs of a column follow
 /// each other closer than half a sign. The numbers of a table stand farther
 /// apart, a line gap each. Any other page keeps the lines found in `text`.
+///
+/// The page is read as one piece: the boxes of content blocks can overlap, so
+/// a column could count twice there.
 fn with_written_columns(
     mut text: TextLineMask,
     content: &BinaryImage,
-    blocks: &[BlockStats],
     calibration: PageCalibration,
 ) -> TextLineMask {
+    let Some(bounds) = binary_bounds(content) else {
+        return text;
+    };
     let sign = calibration.nominal_text_height();
     let half_sign = (0.5 * sign) as usize;
-    let mut columns = Vec::new();
-    let (mut ink, mut column_ink) = (0, 0);
-    for block in blocks.iter().filter(|block| block.initialized) {
-        let mut histogram = vec![0usize; block.width()];
-        for y in block.top..=block.bottom {
-            for (i, count) in histogram.iter_mut().enumerate() {
-                *count += usize::from(content.get(block.left + i, y));
-            }
-        }
-        ink += histogram.iter().sum::<usize>();
-        let mut left = block.left;
-        // A running head, a line under it and specks leave a little ink
-        // between the columns.
-        for band in histogram.split(|&count| 20 * count <= block.height()) {
-            let (column_left, width) = (left, band.len());
-            left += width + 1;
-            if !(0.5 * sign..=2.5 * sign).contains(&(width as f64)) {
-                continue;
-            }
-            let right = column_left + width - 1;
-            let inked: Vec<usize> = (block.top..=block.bottom)
-                .filter(|&y| content.count_black_in_row_range(y, column_left, right) > 0)
-                .collect();
-            let mut gaps: Vec<usize> = inked
-                .windows(2)
-                .map(|pair| pair[1] - pair[0] - 1)
-                .filter(|&gap| gap > 0)
-                .collect();
-            // A solid bar has no gaps, a column has one after most signs.
-            if gaps.len() < 3 || inked.len() < 3 * width {
-                continue;
-            }
-            let middle = gaps.len() / 2;
-            if *gaps.select_nth_unstable(middle).1 > half_sign {
-                continue;
-            }
-            columns.push((block, column_left, right, inked[0], inked[inked.len() - 1]));
-            column_ink += band.iter().sum::<usize>();
+    let mut histogram = vec![0usize; content.width()];
+    for y in bounds.top..=bounds.bottom {
+        for (x, count) in histogram.iter_mut().enumerate() {
+            *count += usize::from(content.get(x, y));
         }
     }
-    if columns.len() < MIN_WRITTEN_COLUMNS || 2 * column_ink <= ink {
+    let mut columns = Vec::new();
+    let mut column_ink = 0;
+    let mut next = 0;
+    // A running head, a line under it and specks leave a little ink between
+    // the columns.
+    for band in histogram.split(|&count| 20 * count <= bounds.height()) {
+        let (left, width) = (next, band.len());
+        next += width + 1;
+        if !(0.5 * sign..=2.5 * sign).contains(&(width as f64)) {
+            continue;
+        }
+        let right = left + width - 1;
+        let inked: Vec<usize> = (bounds.top..=bounds.bottom)
+            .filter(|&y| content.count_black_in_row_range(y, left, right) > 0)
+            .collect();
+        let mut gaps: Vec<usize> = inked
+            .windows(2)
+            .map(|pair| pair[1] - pair[0] - 1)
+            .filter(|&gap| gap > 0)
+            .collect();
+        // A solid bar has no gaps, a column has one after most signs.
+        if gaps.len() < 3 || inked.len() < 3 * width {
+            continue;
+        }
+        let middle = gaps.len() / 2;
+        if *gaps.select_nth_unstable(middle).1 > half_sign {
+            continue;
+        }
+        columns.push((left, right, inked[0], inked[inked.len() - 1]));
+        column_ink += band.iter().sum::<usize>();
+    }
+    if columns.len() < MIN_WRITTEN_COLUMNS || 2 * column_ink <= histogram.iter().sum() {
         return text;
     }
     let mut filled = BinaryImage::new(content.width(), content.height());
-    for &(block, left, right, top, bottom) in &columns {
+    for &(left, right, top, bottom) in &columns {
         // Small signs beside a column explain how to read it.
-        let beside_left = left.saturating_sub(half_sign).max(block.left);
-        let beside_right = (right + half_sign).min(block.right);
+        let beside_left = left.saturating_sub(half_sign);
+        let beside_right = (right + half_sign).min(content.width() - 1);
         for y in top..=bottom {
             filled.set_row_range(y, left, right);
             text.vicinity_mask
@@ -2994,7 +2996,7 @@ fn with_written_columns(
     }
     let mut widths: Vec<usize> = columns
         .iter()
-        .map(|column| column.2 + 1 - column.1)
+        .map(|column| column.1 + 1 - column.0)
         .collect();
     text.summary.line_count = widths.len();
     let middle = widths.len() / 2;
@@ -4425,6 +4427,18 @@ mod tests {
         let evidence = sheet_evidence(&image);
         assert_eq!(evidence.text_line_count, 14);
         assert!(evidence.written_columns.is_some());
+    }
+
+    #[test]
+    fn a_column_broken_by_paper_counts_once() {
+        // Paragraphs of different length leave wide gaps at different heights.
+        let text = (0..14).flat_map(|line| {
+            let pause = 8 + line * 5 % 11;
+            (0..30)
+                .filter(move |sign| !(pause..pause + 3).contains(sign))
+                .map(move |sign| (80 + sign * 18, 90 + line * 32))
+        });
+        assert_eq!(signs(14, true, text).text_line_count, 14);
     }
 
     #[test]
